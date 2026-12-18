@@ -117,9 +117,18 @@ export function CommandPalette({
   const [loadingDatabases, setLoadingDatabases] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const fetchInFlightRef = useRef(false);
 
   const effectiveOrgId = orgId ?? fetchedOrgId;
   const effectiveDatabases = databases ?? fetchedDatabases ?? [];
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Global ⌘K / Ctrl+K shortcut.
   useEffect(() => {
@@ -133,32 +142,41 @@ export function CommandPalette({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Reset search & focus input on open; lazily load org databases if not supplied via props.
+  // Reset search & focus input only when the palette opens.
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActiveIndex(0);
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
-
-    if (!databases && fetchedDatabases === null && !loadingDatabases) {
-      setLoadingDatabases(true);
-      void getHomeState()
-        .then((res) => {
-          if (res.overview) {
-            setFetchedOrgId(res.overview.orgId);
-            setFetchedDatabases(res.overview.databases);
-          } else {
-            setFetchedDatabases([]);
-          }
-        })
-        .catch(() => {
-          setFetchedDatabases([]);
-        })
-        .finally(() => setLoadingDatabases(false));
-    }
-
     return () => cancelAnimationFrame(frame);
-  }, [open, databases, fetchedDatabases, loadingDatabases]);
+  }, [open]);
+
+  // Lazily load org databases on first open when not supplied via props,
+  // independent of the search input so typing while loading is never cleared.
+  useEffect(() => {
+    if (!open || databases !== undefined || fetchedDatabases !== null || fetchInFlightRef.current) {
+      return;
+    }
+    fetchInFlightRef.current = true;
+    setLoadingDatabases(true);
+    void getHomeState()
+      .then((res) => {
+        if (!mountedRef.current) return;
+        if (res.overview) {
+          setFetchedOrgId(res.overview.orgId);
+          setFetchedDatabases(res.overview.databases);
+        } else {
+          setFetchedDatabases([]);
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current) setFetchedDatabases([]);
+      })
+      .finally(() => {
+        fetchInFlightRef.current = false;
+        if (mountedRef.current) setLoadingDatabases(false);
+      });
+  }, [open, databases, fetchedDatabases]);
 
   const closeAndRun = useCallback((fn: () => void) => {
     setOpen(false);

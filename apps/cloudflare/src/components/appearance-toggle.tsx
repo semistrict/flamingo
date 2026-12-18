@@ -164,7 +164,6 @@ export function AppearanceToggle({ className }: { className?: string }) {
         <ActiveIcon className="size-4 sm:size-3.5" />
       </MenuTrigger>
       <MenuContent align="end" className="min-w-36">
-        <MenuGroupLabel>Appearance</MenuGroupLabel>
         <MenuRadioGroup
           value={appearance}
           onValueChange={(value) => {
@@ -173,6 +172,7 @@ export function AppearanceToggle({ className }: { className?: string }) {
             }
           }}
         >
+          <MenuGroupLabel>Appearance</MenuGroupLabel>
           {OPTIONS.map(({ value, label: optionLabel, Icon }) => (
             <MenuRadioItem key={value} value={value}>
               <Icon className="size-3.5 text-muted-foreground" />

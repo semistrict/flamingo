@@ -147,7 +147,7 @@ export function InboxView({
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(referenceNowMs);
-  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
 
   const { events, nextBeforeSeq } = listState;
@@ -574,50 +574,56 @@ export function InboxView({
     : unreadCount > 0;
 
   const groupedEvents = useMemo(() => {
-    const groups: Array<{ label: string; items: Array<{ event: InboxEvent; index: number }> }> = [];
-    events.forEach((ev, index) => {
+    const groups: Array<{ label: string; items: InboxEvent[] }> = [];
+    for (const ev of events) {
       const label = dayBucketLabel(ev.ts, nowMs);
       const last = groups.at(-1);
       if (last && last.label === label) {
-        last.items.push({ event: ev, index });
+        last.items.push(ev);
       } else {
-        groups.push({ label, items: [{ event: ev, index }] });
+        groups.push({ label, items: [ev] });
       }
-    });
+    }
     return groups;
   }, [events, nowMs]);
 
-  // Clamp keyboard triage index when items change or filter resets.
+  // Clear keyboard triage focus when switching filters.
   useEffect(() => {
-    setFocusedIndex(null);
+    setFocusedEventId(null);
   }, [filter, databaseFilter]);
 
+  // Drop focus if the focused event is no longer in the visible list.
   useEffect(() => {
-    setFocusedIndex((prev) => {
+    setFocusedEventId((prev) => {
       if (prev === null) return null;
-      if (events.length === 0) return null;
-      return Math.min(prev, events.length - 1);
+      return events.some((item) => item.id === prev) ? prev : null;
     });
-  }, [events.length]);
+  }, [events]);
 
   useEffect(() => {
-    if (focusedIndex === null) return;
-    const row = listContainerRef.current?.querySelector<HTMLElement>(
-      `[data-inbox-index="${focusedIndex}"]`,
-    );
-    row?.scrollIntoView({ block: "nearest" });
-  }, [focusedIndex]);
+    if (focusedEventId === null) return;
+    const rows = listContainerRef.current?.querySelectorAll<HTMLElement>("[data-inbox-event-id]");
+    if (!rows) return;
+    for (const row of rows) {
+      if (row.dataset.inboxEventId === focusedEventId) {
+        row.scrollIntoView({ block: "nearest" });
+        break;
+      }
+    }
+  }, [focusedEventId]);
 
   const triageStateRef = useRef({
     events,
-    focusedIndex,
+    filter,
+    focusedEventId,
     handleOpenEvent,
     handleMarkRead,
     handleArchive,
   });
   triageStateRef.current = {
     events,
-    focusedIndex,
+    filter,
+    focusedEventId,
     handleOpenEvent,
     handleMarkRead,
     handleArchive,
@@ -645,27 +651,32 @@ export function InboxView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isInteractiveTarget(e.target) || hasOpenOverlay()) return;
-      const { events: items, focusedIndex: idx } = triageStateRef.current;
+      const { events: items, filter: activeFilter, focusedEventId: activeId } = triageStateRef.current;
       if (items.length === 0) return;
 
+      const currentIdx = activeId !== null ? items.findIndex((item) => item.id === activeId) : -1;
       const key = e.key;
       if (key === "j" || key === "ArrowDown") {
         e.preventDefault();
-        setFocusedIndex((prev) => (prev === null ? 0 : Math.min(prev + 1, items.length - 1)));
+        const nextIdx = currentIdx < 0 ? 0 : Math.min(currentIdx + 1, items.length - 1);
+        setFocusedEventId(items[nextIdx]?.id ?? null);
         return;
       }
       if (key === "k" || key === "ArrowUp") {
         e.preventDefault();
-        setFocusedIndex((prev) => (prev === null ? items.length - 1 : Math.max(prev - 1, 0)));
+        const nextIdx = currentIdx < 0 ? items.length - 1 : Math.max(currentIdx - 1, 0);
+        setFocusedEventId(items[nextIdx]?.id ?? null);
         return;
       }
-      if (key === "Escape" && idx !== null) {
-        setFocusedIndex(null);
+      if (key === "Escape" && activeId !== null) {
+        setFocusedEventId(null);
         return;
       }
 
-      const activeEvent = idx !== null ? items[idx] : null;
+      const activeEvent = currentIdx >= 0 ? items[currentIdx] : null;
       if (!activeEvent) return;
+
+      const adjacentEventId = items[currentIdx + 1]?.id ?? items[currentIdx - 1]?.id ?? null;
 
       if (key === "Enter") {
         // Avoid double-triggering if focus is already on an inner button.
@@ -675,9 +686,14 @@ export function InboxView({
       } else if (key === "r") {
         if (activeEvent.archivedAt !== null) return;
         e.preventDefault();
-        void triageStateRef.current.handleMarkRead(activeEvent, activeEvent.readAt !== null);
+        const markUnread = activeEvent.readAt !== null;
+        if (activeFilter === "unread" && !markUnread) {
+          setFocusedEventId(adjacentEventId);
+        }
+        void triageStateRef.current.handleMarkRead(activeEvent, markUnread);
       } else if (key === "e") {
         e.preventDefault();
+        setFocusedEventId(adjacentEventId);
         void triageStateRef.current.handleArchive(activeEvent, activeEvent.archivedAt === null);
       }
     };
@@ -838,11 +854,11 @@ export function InboxView({
                 {group.label}
               </h2>
               <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card/70">
-                {group.items.map(({ event, index }) => {
+                {group.items.map((event) => {
                   const appearance = eventAppearance(event.kind);
                   const Icon = appearance.icon;
                   const isUnread = event.readAt === null && event.archivedAt === null;
-                  const isFocused = focusedIndex === index;
+                  const isFocused = focusedEventId === event.id;
                   const actor = formatActorLabel(event.actor, currentUserId);
                   const db = event.databaseId ? dbById.get(event.databaseId) : null;
                   const dbName = db?.name ?? event.databaseName;
@@ -852,10 +868,10 @@ export function InboxView({
                   return (
                     <div
                       key={event.id}
-                      data-inbox-index={index}
+                      data-inbox-event-id={event.id}
                       data-focused={isFocused ? "true" : undefined}
                       onMouseEnter={() => {
-                        if (focusedIndex !== null) setFocusedIndex(index);
+                        if (focusedEventId !== null) setFocusedEventId(event.id);
                       }}
                       className={`group flex items-start gap-3 px-4 py-3.5 transition-colors ${
                         isFocused
