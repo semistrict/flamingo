@@ -1051,6 +1051,7 @@ export interface DatabaseSummary {
     id: string;
     orgId: string;
     name: string;
+    slug?: string;
     ownerId: string | null;
     folderId: string | null;
     folderName: string | null;
@@ -1084,6 +1085,8 @@ export interface DatabaseSummary {
 export interface CreateDatabaseInput {
   name?: string;
   id?: string;
+  /** Optional custom DNS-safe URL slug (auto-generated from `name` when omitted). */
+  slug?: string;
   template?: string;
   folderId?: string | null;
   /** Optional extension slugs or tarball URLs to install when creating the database. */

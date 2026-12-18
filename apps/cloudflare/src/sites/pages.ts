@@ -27,9 +27,17 @@ import { htmlPage } from "../html-page.ts";
 import { jsonError } from "../http.ts";
 import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
+import {
+  buildSubdomainSetCookies,
+  extractRawCookie,
+  resolvePrimaryOrigin,
+  resolveSessionCookieDomain,
+  withSubdomainSessionCookie,
+} from "../lib/site-url.ts";
 import { databaseRoles } from "../auth.ts";
 import { listEffectiveExtensions } from "../extensions.ts";
 import { mintExtSandboxToken } from "./extensions.ts";
+import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "./routing.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
 import {
@@ -49,28 +57,55 @@ import {
 
 /**
  * Hosted sites (`flamingo:pages`):
- * - `/sites/<orgId>/<databaseId>/<route>`: the shell, Flamingo's page holding the viewer's
- *   session, which frames the site in a sandbox and bridges it to the database.
+ * - `https://<orgSlug>.<SITE_SUBDOMAIN_BASE>/<appSlug>/<route>`: clean org-subdomain shell.
+ * - `/s/<orgSlug>/<appSlug>/<route>`: zero-config short-path shell (localhost & self-hosted).
+ * - `/sites/<orgId>/<databaseId>/<route>`: permanent canonical immutable shell fallback.
  * - `/sandbox/<token>/<route>`: the site's own files, served with an opaque-origin sandbox CSP.
  */
 
-const SITE_RE = /^\/sites\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
-const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
-
 export async function handleSitePageRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
-  const site = SITE_RE.exec(url.pathname);
-  const sandbox = SANDBOX_RE.exec(url.pathname);
-  if (!site && !sandbox) return null;
+  const parsed = parseSiteRoute(url, env.SITE_SUBDOMAIN_BASE);
+  if (!parsed) {
+    if (url.pathname === "/s" || url.pathname.startsWith("/s/")) {
+      return new Response("Site not found", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    return null;
+  }
 
   const timing = new ServerTiming();
-  const response = site
-    ? await serveShell(request, env, url, {
-        orgId: decodeURIComponent(site[1]!),
-        databaseId: decodeURIComponent(site[2]!),
-        route: site[3] ?? "",
-      }, timing)
-    : await serveSandbox(request, env, sandbox![1]!, sandbox![2] ?? "", timing);
+  let response: Response;
+  if (parsed.kind === "sandbox") {
+    response = await serveSandbox(request, env, parsed.token, parsed.route, timing);
+  } else if (parsed.kind === "canonical") {
+    response = await serveShell(
+      request,
+      env,
+      url,
+      {
+        orgId: parsed.orgId,
+        databaseId: parsed.databaseId,
+        route: parsed.route,
+        siteBase: parsed.siteBase,
+        isSubdomain: false,
+      },
+      timing,
+    );
+  } else {
+    const primaryOrigin = resolvePrimaryOrigin(env, url);
+    const target = await timing.measure("route", () => resolveSlugSiteTarget(env, parsed, primaryOrigin));
+    if (!target) {
+      response = new Response("Site not found", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    } else {
+      response = await serveShell(request, env, url, target, timing);
+    }
+  }
   timing.mark("total");
   response.headers.set("Server-Timing", timing.header());
   return response;
@@ -98,28 +133,40 @@ async function serveShell(
   request: Request,
   env: Env,
   url: URL,
-  site: { orgId: string; databaseId: string; route: string },
+  site: ResolvedSiteTarget,
   timing: ServerTiming,
 ): Promise<Response> {
+  const viewerRequest = withSubdomainSessionCookie(request, env, url);
+  const primaryOrigin = resolvePrimaryOrigin(env, url);
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
-    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, request, site, { refresh: true }));
+    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, viewerRequest, site, { refresh: true }));
   } catch (err) {
-    const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
+    const rawSetCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
+    const setCookie = buildSubdomainSetCookies(rawSetCookie, env, url);
     const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
     const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
     if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
-      const loginUrl = new URL("/auth/login", url.origin);
-      loginUrl.searchParams.set("return_to", `${url.pathname}${url.search}`);
+      const loginUrl = new URL("/auth/login", primaryOrigin);
+      const returnTo =
+        site.isSubdomain && url.origin !== primaryOrigin
+          ? resolveSessionCookieDomain(env, url)
+            ? `${url.origin}${url.pathname}${url.search}`
+            : site.orgSlug && site.dbSlug
+              ? `/s/${encodeURIComponent(site.orgSlug)}/${encodeURIComponent(site.dbSlug)}/${site.route}${url.search}`
+              : `/sites/${encodeURIComponent(site.orgId)}/${encodeURIComponent(site.databaseId)}/${site.route}${url.search}`
+          : `${url.pathname}${url.search}`;
+      loginUrl.searchParams.set("return_to", returnTo);
       const redirectHeaders = new Headers({ Location: loginUrl.toString(), "Cache-Control": "no-store" });
       for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
       return new Response(null, { status: 302, headers: redirectHeaders });
     }
     if (flg.code === "ORG_MISMATCH" && acceptsHtml) {
+      const consoleHref = site.isSubdomain && url.origin !== primaryOrigin ? `${primaryOrigin}/` : "/";
       const res = htmlPage({
         title: "Organization access required",
         status: flg.status,
-        body: `<h1>Organization access required</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p><p><a href="/">Open Flamingo Console</a></p>`,
+        body: `<h1>Organization access required</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p><p><a href="${escapeHtml(consoleHref)}">Open Flamingo Console</a></p>`,
       });
       if (setCookie.length === 0) return res;
       const out = new Response(res.body, res);
@@ -130,7 +177,11 @@ async function serveShell(
     for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
     return jsonError(flg, errHeaders);
   }
-  const { auth, session, setCookie, previewHideChrome } = viewer;
+  const { auth, session, setCookie: rawSetCookie, previewHideChrome } = viewer;
+  const setCookie = buildSubdomainSetCookies(rawSetCookie, env, url, {
+    verifiedHostSessionValue: session ? extractRawCookie(request, "__Host-bouncer_session") : null,
+    hasScopedSessionCookie: extractRawCookie(request, "__Secure-bouncer_session") !== null,
+  });
   const db = databaseStub(env, site.orgId, site.databaseId);
   let page: ResolvedSitePage | null;
   try {
@@ -144,7 +195,12 @@ async function serveShell(
     throw err;
   }
   if (!page) {
-    return new Response("Page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    const notFoundHeaders = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
+    if (setCookie.length > 0) {
+      notFoundHeaders.set("Cache-Control", "no-store");
+      for (const cookie of setCookie) notFoundHeaders.append("Set-Cookie", cookie);
+    }
+    return new Response("Page not found", { status: 404, headers: notFoundHeaders });
   }
 
   const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId)}`;
@@ -158,7 +214,7 @@ async function serveShell(
     return new Response(null, { status: 302, headers });
   }
 
-  const siteBase = `/sites/${encodeURIComponent(site.orgId)}/${encodeURIComponent(site.databaseId)}`;
+  const siteBase = site.siteBase;
   const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const trackMemberOpen =

@@ -1,4 +1,5 @@
 import { accountUser, managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import { OrgSlugStore, SLUG_TABLES_SQL, validateSlugInput, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
 import {
@@ -12,8 +13,10 @@ import {
   FlamingoError,
   formatApiKey,
   generateSecret,
+  isValidSlug,
   normalizeScopes,
   OrgThemeInputSchema,
+  slugifyName,
   USAGE_METRICS,
   type ActorAgentContext,
   type AuditActor,
@@ -177,6 +180,7 @@ const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
 export class OrgDO extends FlamingoDurableObject {
   private readonly audit: AuditLogStore;
   private readonly teams: OrgTeamStore;
+  private readonly slugs: OrgSlugStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
@@ -188,12 +192,16 @@ export class OrgDO extends FlamingoDurableObject {
       revoke: (db, team) => this.env.DATABASE_DO
         .getByName(doNames.database(this.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
     });
+    this.slugs = new OrgSlugStore(ctx.storage.sql, {
+      transaction: (fn) => ctx.storage.transactionSync(fn),
+    });
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
         ctx.storage.sql.exec(TEAM_TABLES_SQL);
+        ctx.storage.sql.exec(SLUG_TABLES_SQL);
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
@@ -214,6 +222,7 @@ export class OrgDO extends FlamingoDurableObject {
             temporary_expires_at INTEGER,
             bouncer_org_id TEXT,
             app_origin TEXT,
+            org_slug TEXT,
             created_at TEXT NOT NULL
           );
 
@@ -360,6 +369,7 @@ export class OrgDO extends FlamingoDurableObject {
           ["_org_meta", "temporary_expires_at", "INTEGER"],
           ["_org_meta", "bouncer_org_id", "TEXT"],
           ["_org_meta", "app_origin", "TEXT"],
+          ["_org_meta", "org_slug", "TEXT"],
           ["_databases", "import_token", "TEXT"],
           ["_databases", "import_started_at", "INTEGER"],
           ["_databases", "folder_id", "TEXT"],
@@ -376,6 +386,7 @@ export class OrgDO extends FlamingoDurableObject {
           ["_databases", "site_preview_updated_at", "TEXT"],
         ]);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
+        this.slugs.backfillMissingSync();
       });
       if (this.teams.hasPendingSync()) await this.scheduleAlarm(Date.now() + 30_000);
     });
@@ -421,6 +432,7 @@ export class OrgDO extends FlamingoDurableObject {
           temporary_expires_at: number | null;
           bouncer_org_id: string | null;
           app_origin: string | null;
+          org_slug: string | null;
           created_at: string;
         }>("SELECT * FROM _org_meta LIMIT 1")
         .toArray()[0] ?? null
@@ -572,6 +584,7 @@ export class OrgDO extends FlamingoDurableObject {
   async initOrg(input: {
     orgId: string;
     name: string;
+    slug?: string | null;
     plan?: string;
     opsLimit?: number;
     storageLimitBytes?: number;
@@ -581,7 +594,7 @@ export class OrgDO extends FlamingoDurableObject {
     temporaryExpiresAt?: number | null;
     bouncerOrgId?: string | null;
     appOrigin?: string | null;
-  }): Promise<{ orgId: string; name: string; plan: string; temporary?: boolean }> {
+  }): Promise<{ orgId: string; name: string; plan: string; slug?: string | null; temporary?: boolean }> {
     const now = new Date();
     const { periodStart, periodEnd } = billingPeriod(now);
     const isTemporary = input.temporary === true;
@@ -592,6 +605,11 @@ export class OrgDO extends FlamingoDurableObject {
       isTemporary && typeof input.temporaryExpiresAt === "number" && Number.isFinite(input.temporaryExpiresAt)
         ? Math.floor(input.temporaryExpiresAt)
         : null;
+    const normalizedExplicitSlug =
+      typeof input.slug === "string" && isValidSlug(input.slug.trim().toLowerCase())
+        ? input.slug.trim().toLowerCase()
+        : null;
+    const derivedOrgSlug = normalizedExplicitSlug ?? (input.name?.trim() ? slugifyName(input.name, "workspace") : null);
 
     let scheduleCleanupAt: number | null = null;
     this.ctx.storage.transactionSync(() => {
@@ -599,8 +617,8 @@ export class OrgDO extends FlamingoDurableObject {
       if (!existing) {
         this.ctx.storage.sql.exec(
           `INSERT INTO _org_meta
-           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, created_at)
-           VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, org_slug, created_at)
+           VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           input.orgId,
           input.name,
           isTemporary ? "temporary" : permanentPlan,
@@ -614,6 +632,7 @@ export class OrgDO extends FlamingoDurableObject {
           temporaryExpiresAt,
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
+          derivedOrgSlug,
           now.toISOString(),
         );
         if (isTemporary && temporaryExpiresAt !== null) {
@@ -634,7 +653,8 @@ export class OrgDO extends FlamingoDurableObject {
                storage_limit_bytes = MAX(storage_limit_bytes, ?),
                name = ?,
                bouncer_org_id = COALESCE(bouncer_org_id, ?),
-               app_origin = COALESCE(app_origin, ?)
+               app_origin = COALESCE(app_origin, ?),
+               org_slug = COALESCE(?, org_slug, ?)
            WHERE org_id = ?`,
           permanentPlan,
           permanentOpsLimit,
@@ -642,6 +662,8 @@ export class OrgDO extends FlamingoDurableObject {
           input.name || existing.name,
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
+          normalizedExplicitSlug,
+          derivedOrgSlug,
           existing.org_id,
         );
         return;
@@ -654,16 +676,35 @@ export class OrgDO extends FlamingoDurableObject {
           `UPDATE _org_meta
            SET temporary_expires_at = ?,
                bouncer_org_id = COALESCE(bouncer_org_id, ?),
-               app_origin = COALESCE(app_origin, ?)
+               app_origin = COALESCE(app_origin, ?),
+               org_slug = COALESCE(?, org_slug, ?)
            WHERE org_id = ?`,
           nextExpiresAt,
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
+          normalizedExplicitSlug,
+          derivedOrgSlug,
           existing.org_id,
         );
         if (nextExpiresAt !== null) {
           scheduleCleanupAt = nextExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
         }
+        return;
+      }
+
+      // Permanent org re-init: update org_slug when explicitly provided or backfill if missing.
+      if (normalizedExplicitSlug && existing.org_slug !== normalizedExplicitSlug) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ?",
+          normalizedExplicitSlug,
+          existing.org_id,
+        );
+      } else if (!existing.org_slug && derivedOrgSlug) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
+          derivedOrgSlug,
+          existing.org_id,
+        );
       }
     });
 
@@ -676,6 +717,7 @@ export class OrgDO extends FlamingoDurableObject {
       orgId: meta.org_id,
       name: meta.name,
       plan: meta.plan,
+      ...(meta.org_slug ? { slug: meta.org_slug } : {}),
       ...(meta.temporary === 1 ? { temporary: true } : {}),
     };
   }
@@ -758,6 +800,49 @@ export class OrgDO extends FlamingoDurableObject {
     this.teams.syncUserGrant(databaseId, userId, granted);
   }
 
+  /* ----------------------------- Organization & Database Slugs ----------------------------- */
+
+  async getOrgSlug(): Promise<string | null> {
+    const meta = this.getMetaOrNull();
+    if (!meta) return null;
+    if (meta.org_slug) return meta.org_slug;
+    if (!meta.name?.trim()) return null;
+    const derived = slugifyName(meta.name, "workspace");
+    this.ctx.storage.sql.exec(
+      "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
+      derived,
+      meta.org_id,
+    );
+    return derived;
+  }
+
+  async setOrgSlug(rawSlug: string): Promise<{ orgId: string; slug: string }> {
+    const meta = this.getMetaOrThrow();
+    const slug = validateSlugInput(rawSlug, "organization");
+    this.ctx.storage.sql.exec("UPDATE _org_meta SET org_slug = ? WHERE org_id = ?", slug, meta.org_id);
+    return { orgId: meta.org_id, slug };
+  }
+
+  async resolveDatabaseSlug(slug: string): Promise<ResolvedDatabaseSlug | null> {
+    if (!this.getMetaOrNull()) return null;
+    return this.slugs.resolve(slug);
+  }
+
+  async getDatabaseSlug(databaseId: string): Promise<string | null> {
+    if (!this.getMetaOrNull()) return null;
+    return this.slugs.getForDatabase(databaseId);
+  }
+
+  async setDatabaseSlug(databaseId: string, slug: string): Promise<ResolvedDatabaseSlug> {
+    this.getMetaOrThrow();
+    return this.slugs.setSlug(databaseId, slug);
+  }
+
+  async listDatabaseSlugs(): Promise<ResolvedDatabaseSlug[]> {
+    if (!this.getMetaOrNull()) return [];
+    return this.slugs.listAll();
+  }
+
   async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
     if (!caller) throw new FlamingoError("UNAUTHENTICATED", "A caller is required for organization discovery.");
     return this.readOverview(caller);
@@ -769,7 +854,19 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   private async readOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest"> | null): Promise<OrgOverview> {
-    const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
+    const meta = this.ctx.storage.transactionSync(() => {
+      const m = this.billingMetaSync();
+      if (!m.org_slug && m.name?.trim()) {
+        const derived = slugifyName(m.name, "workspace");
+        this.ctx.storage.sql.exec(
+          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
+          derived,
+          m.org_id,
+        );
+        return { ...m, org_slug: derived };
+      }
+      return m;
+    });
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
         `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
@@ -869,6 +966,7 @@ export class OrgDO extends FlamingoDurableObject {
     name: string;
     ownerId: string | null;
     id?: string;
+    slug?: string;
     folderId?: string | null;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
@@ -886,6 +984,7 @@ export class OrgDO extends FlamingoDurableObject {
     name: string;
     ownerId: string | null;
     id?: string;
+    slug?: string;
     folderId?: string | null;
     importToken?: string;
     actorAgent?: ActorAgentContext | null;
@@ -942,6 +1041,9 @@ export class OrgDO extends FlamingoDurableObject {
       }
     }
     if (existing) {
+      this.ctx.storage.transactionSync(() => {
+        this.slugs.assignForDatabaseSync(existing!.id, existing!.name);
+      });
       if (existing.has_site === null) {
         await this.backfillMissingSiteInfo(meta.org_id, [existing.id]);
         existing =
@@ -979,6 +1081,9 @@ export class OrgDO extends FlamingoDurableObject {
     }
 
     const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
+    if (input.slug !== undefined) {
+      this.slugs.assertRequestedAvailableSync(input.slug, dbId);
+    }
     const resolvedActor = input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent);
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
@@ -1026,6 +1131,7 @@ export class OrgDO extends FlamingoDurableObject {
         input.importToken ? Date.now() : null,
         input.importToken ? null : 0,
       );
+      this.slugs.assignForDatabaseSync(dbId, input.name, input.slug, now);
       if (input.ownerId) this.teams.syncUserGrant(dbId, input.ownerId, true);
       this.audit.recordSync({
         action: "database.create",
@@ -1355,6 +1461,7 @@ export class OrgDO extends FlamingoDurableObject {
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.teams.clearDatabase(input.databaseId);
+      this.slugs.deleteDatabaseSync(input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
       this.audit.recordSync({
         action: "database.delete",

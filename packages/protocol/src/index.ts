@@ -1,4 +1,5 @@
 export * from "./ids.ts";
+export * from "./slugs.ts";
 export * from "./teams.ts";
 export * from "./errors.ts";
 export * from "./input.ts";

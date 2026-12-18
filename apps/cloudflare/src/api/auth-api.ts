@@ -1,6 +1,12 @@
 import { doNames, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
+import {
+  buildSubdomainSetCookies,
+  extractRawCookie,
+  resolvePrimaryOrigin,
+  withSubdomainSessionCookie,
+} from "../lib/site-url.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { provisionBouncerTemporaryAccount, readBouncerSession } from "../bouncer.ts";
 
@@ -89,11 +95,19 @@ export async function handleAuthRequest(request: Request, env: Env, url: URL): P
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
+    const sessionRequest = withSubdomainSessionCookie(request, env, url);
+    const { session, setCookie } = await readBouncerSession(sessionRequest, env, { refresh: true });
+    const scopedCookies = buildSubdomainSetCookies(setCookie, env, url, {
+      verifiedHostSessionValue: session ? extractRawCookie(request, "__Host-bouncer_session") : null,
+      hasScopedSessionCookie: extractRawCookie(request, "__Secure-bouncer_session") !== null,
+    });
     const headers = new Headers({ "Cache-Control": "no-store" });
-    for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
+    for (const cookie of scopedCookies) headers.append("Set-Cookie", cookie);
     if (!session) {
-      return Response.json({ authenticated: false, loginUrl: `${url.origin}/auth/login` }, { headers });
+      return Response.json(
+        { authenticated: false, loginUrl: `${resolvePrimaryOrigin(env, url)}/auth/login` },
+        { headers },
+      );
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
     const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(auth);

@@ -30,7 +30,7 @@ export interface ShellConfig {
   extensions?: ShellExtensionMount[];
   /** Optional cache partition key (e.g. role simulation) so preview caches never mix across personas. */
   cachePartition?: string;
-  /** `/sites/<orgId>/<databaseId>`: the address-bar base of the site. */
+  /** Address-bar base of the site (`/<appSlug>`, `/s/<orgSlug>/<appSlug>`, or `/sites/<orgId>/<databaseId>`). */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */
   sandboxBase: string;
