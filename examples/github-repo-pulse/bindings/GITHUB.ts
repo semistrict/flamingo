@@ -1,8 +1,8 @@
 // flamingo:bindings/GITHUB: server-side Gatekeeper binding for GitHub Repo Pulse.
 //
 // Uses `this.env.APIS.open("github")` to inspect caller-approved repository grants and hand out
-// single-repository `RepoHandle` capabilities (`RpcTarget`) that enforce `assertAllowed("repo", fullName)`
-// on creation and re-verify before every GitHub API read.
+// single-repository `RepoHandle` capabilities (`RpcTarget`) that enforce strict fail-closed
+// `require("repo", fullName)` on creation and re-verify before every GitHub API read.
 import { RpcTarget } from "cloudflare:workers";
 
 export interface ApprovedRepo {
@@ -71,7 +71,7 @@ export class RepoHandle extends RpcTarget {
   /** Fetch live repository metadata from GitHub for this single approved repository. */
   async info(): Promise<RepoInfo> {
     const api = this.#env.APIS.open(GITHUB_API_ID);
-    await api.assertAllowed("repo", this.#fullName);
+    await api.require("repo", this.#fullName);
 
     const res = await api.fetch(`${GITHUB_API_BASE}/repos/${this.#fullName}`, {
       method: "GET",
@@ -114,7 +114,7 @@ export class RepoHandle extends RpcTarget {
     }
 
     const api = this.#env.APIS.open(GITHUB_API_ID);
-    await api.assertAllowed("repo", this.#fullName);
+    await api.require("repo", this.#fullName);
 
     const res = await api.fetch(
       `${GITHUB_API_BASE}/repos/${this.#fullName}/pulls?state=${encodeURIComponent(prState)}&per_page=30`,
@@ -169,7 +169,15 @@ export default class GitHubGatekeeper {
   /** Return the caller's approved GitHub repositories when the `github` connection is ready, or [] otherwise. */
   async listApprovedRepos(): Promise<ApprovedRepo[]> {
     const api = this.env.APIS.open(GITHUB_API_ID);
-    const state = await api.state();
+    let state: FlamingoApiGrantState;
+    try {
+      state = await api.state();
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === "NOT_FOUND") {
+        return [];
+      }
+      throw err;
+    }
     if (state !== "ready") {
       return [];
     }
@@ -182,11 +190,11 @@ export default class GitHubGatekeeper {
 
   /**
    * Hand out a scoped capability for a single GitHub repository (`owner/repo`) after validating
-   * its format and enforcing `assertAllowed("repo", fullName)` on `flamingo:apis/github`.
+   * its format and enforcing strict fail-closed `require("repo", fullName)` on `flamingo:apis/github`.
    */
   async openRepo(fullName: string): Promise<RepoHandle> {
     const normalized = validateRepoFullName(fullName);
-    await this.env.APIS.open(GITHUB_API_ID).assertAllowed("repo", normalized);
+    await this.env.APIS.open(GITHUB_API_ID).require("repo", normalized);
     return new RepoHandle(this.env, normalized);
   }
 }

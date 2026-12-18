@@ -131,7 +131,6 @@ export function mountExtensionsHost(opts: {
     getActiveSidebarExtId: () => activeSidebarExtId,
     getPageBridge: () => pageBridge,
     setSidebarOpen,
-    ensureSidebarLoaded,
   };
 
   for (const mount of mounts) {

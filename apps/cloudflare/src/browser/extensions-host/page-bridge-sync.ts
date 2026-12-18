@@ -1,6 +1,6 @@
 import { RpcTarget, type RpcStub } from "capnweb";
 import type { PageAnchorTriggerEvent, PageBridgeRpcApi } from "@flamingo/protocol";
-import type { ShellBridgeCallbackApi } from "../page-bridge.ts";
+import type { ShellBridgeCallbackApi } from "../page-bridge/types.ts";
 import type { MountedExtensionState } from "./types.ts";
 
 export function replayStateToPageBridge(

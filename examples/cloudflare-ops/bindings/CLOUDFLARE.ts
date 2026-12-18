@@ -68,6 +68,7 @@ interface CfR2Raw {
 
 interface CloudflareGrantSets {
   accounts: Set<string> | null;
+  accountGrants: FlamingoGrantedResource[];
   zones: Set<string> | null;
   workers: Set<string> | null;
   d1: Set<string> | null;
@@ -167,9 +168,39 @@ function forbiddenScope(message: string): Error {
   return err;
 }
 
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 function safeDocId(prefix: string, raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
-  return `${prefix}_${cleaned || "item"}`;
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const base = cleaned.length > 80 ? `${cleaned.slice(0, 71)}_${fnv1aHex(raw)}` : cleaned || "item";
+  return `${prefix}_${base}`;
+}
+
+async function queryAll(
+  db: FlamingoDatabase,
+  collection: string,
+  where?: FlamingoQuery["where"],
+): Promise<FlamingoRecord[]> {
+  const records: FlamingoRecord[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await db.query({
+      collection,
+      ...(where ? { where } : {}),
+      limit: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+    records.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return records;
 }
 
 function toGrantSet(grants: FlamingoGrantedResource[]): Set<string> | null {
@@ -179,6 +210,7 @@ function toGrantSet(grants: FlamingoGrantedResource[]): Set<string> | null {
 function emptyGrantSets(): CloudflareGrantSets {
   return {
     accounts: new Set<string>(),
+    accountGrants: [],
     zones: new Set<string>(),
     workers: new Set<string>(),
     d1: new Set<string>(),
@@ -189,6 +221,7 @@ function emptyGrantSets(): CloudflareGrantSets {
 function unrestrictedGrantSets(): CloudflareGrantSets {
   return {
     accounts: null,
+    accountGrants: [],
     zones: null,
     workers: null,
     d1: null,
@@ -279,25 +312,27 @@ export class WorkerHandle extends RpcTarget {
     const bySafeId = await this.#env.DB.get(`cf_workers/${safeDocId("wrk", `${this.#accountId}_${this.#scriptName}`)}`);
     if (bySafeId) {
       const data = bySafeId.data as Record<string, unknown>;
-      if (
-        (data.accountId === undefined || data.accountId === this.#accountId) &&
-        (data.scriptName === undefined || data.scriptName === this.#scriptName)
-      ) {
+      if (data.accountId === this.#accountId && data.scriptName === this.#scriptName) {
         return bySafeId;
       }
     }
 
-    const { records } = await this.#env.DB.query({
-      collection: "cf_workers",
-      where: { accountId: { $eq: this.#accountId } },
-      limit: 100,
-    });
-    return (
-      records.find((r) => {
+    let cursor: string | null = null;
+    do {
+      const page = await this.#env.DB.query({
+        collection: "cf_workers",
+        where: { accountId: { $eq: this.#accountId } },
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      const match = page.records.find((r) => {
         const data = r.data as Record<string, unknown>;
-        return data.scriptName === this.#scriptName || r.id === this.#scriptName;
-      }) ?? null
-    );
+        return data.accountId === this.#accountId && data.scriptName === this.#scriptName;
+      });
+      if (match) return match;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return null;
   }
 
   /** Return a concise summary for this Worker script, or null if not yet synced. */
@@ -346,12 +381,21 @@ export class ZoneHandle extends RpcTarget {
       }
     }
     if (!record) {
-      const { records } = await this.#env.DB.query({ collection: "cf_zones", limit: 100 });
-      record =
-        records.find((r) => {
-          const data = r.data as Record<string, unknown>;
-          return data.zoneId === this.#zoneId || r.id === this.#zoneId;
-        }) ?? null;
+      let cursor: string | null = null;
+      do {
+        const page = await this.#env.DB.query({
+          collection: "cf_zones",
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        });
+        record =
+          page.records.find((r) => {
+            const data = r.data as Record<string, unknown>;
+            return data.zoneId === this.#zoneId || r.id === this.#zoneId;
+          }) ?? null;
+        if (record) break;
+        cursor = page.nextCursor;
+      } while (cursor);
     }
     if (record) {
       const acctId = (record.data as Record<string, unknown>).accountId;
@@ -389,19 +433,19 @@ export default class CloudflareOps {
   async status(): Promise<OpsStatus> {
     const meta = await this.env.DB.get("cf_meta/latest");
     const data = (meta?.data ?? {}) as Record<string, unknown>;
-    const demoMode = data.demoMode === true || !data.connected;
+    const demoMode = data.demoMode === true;
     const analytics = (data.analytics24h ?? null) as OpsStatus["analytics24h"];
 
-    const [allowed, accountsRes, zonesRes, workersRes, d1Res, r2Res] = await Promise.all([
+    const [allowed, accountsRecords, zonesRecords, workersRecords, d1Records, r2Records] = await Promise.all([
       this.#resolveGrants("caller", { allowDemoSample: demoMode }),
-      this.env.DB.query({ collection: "cf_accounts", limit: 100 }),
-      this.env.DB.query({ collection: "cf_zones", limit: 100 }),
-      this.env.DB.query({ collection: "cf_workers", limit: 100 }),
-      this.env.DB.query({ collection: "cf_d1", limit: 100 }),
-      this.env.DB.query({ collection: "cf_r2", limit: 100 }),
+      queryAll(this.env.DB, "cf_accounts"),
+      queryAll(this.env.DB, "cf_zones"),
+      queryAll(this.env.DB, "cf_workers"),
+      queryAll(this.env.DB, "cf_d1"),
+      queryAll(this.env.DB, "cf_r2"),
     ]);
 
-    const visibleAccounts = accountsRes.records.filter((r) => {
+    const visibleAccounts = accountsRecords.filter((r) => {
       const acctId = typeof r.data.accountId === "string" ? r.data.accountId : r.id;
       return isAccountAllowed(allowed.accounts, acctId);
     });
@@ -426,28 +470,28 @@ export default class CloudflareOps {
       return true;
     };
 
-    const visibleZones = zonesRes.records.filter((r) => {
+    const visibleZones = zonesRecords.filter((r) => {
       const recAccountId = typeof r.data.accountId === "string" ? r.data.accountId : "";
       if (!matchesScope(recAccountId)) return false;
       const zoneId = typeof r.data.zoneId === "string" ? r.data.zoneId : r.id;
       return !allowed.zones || allowed.zones.has(zoneId);
     });
 
-    const visibleWorkers = workersRes.records.filter((r) => {
+    const visibleWorkers = workersRecords.filter((r) => {
       const recAccountId = typeof r.data.accountId === "string" ? r.data.accountId : "";
       if (!matchesScope(recAccountId)) return false;
       const scriptName = typeof r.data.scriptName === "string" ? r.data.scriptName : r.id;
       return !allowed.workers || allowed.workers.has(`${recAccountId}/${scriptName}`);
     });
 
-    const visibleD1 = d1Res.records.filter((r) => {
+    const visibleD1 = d1Records.filter((r) => {
       const recAccountId = typeof r.data.accountId === "string" ? r.data.accountId : "";
       if (!matchesScope(recAccountId)) return false;
       const uuid = typeof r.data.uuid === "string" ? r.data.uuid : r.id;
       return !allowed.d1 || allowed.d1.has(uuid);
     });
 
-    const visibleR2 = r2Res.records.filter((r) => {
+    const visibleR2 = r2Records.filter((r) => {
       const recAccountId = typeof r.data.accountId === "string" ? r.data.accountId : "";
       if (!matchesScope(recAccountId)) return false;
       const name = typeof r.data.name === "string" ? r.data.name : r.id;
@@ -477,13 +521,13 @@ export default class CloudflareOps {
   async summary(accountId?: string): Promise<AccountSummary | null> {
     const meta = await this.env.DB.get("cf_meta/latest");
     const metaData = (meta?.data ?? {}) as Record<string, unknown>;
-    const demoMode = metaData.demoMode === true || !metaData.connected;
-    const [allowed, accountsRes] = await Promise.all([
+    const demoMode = metaData.demoMode === true;
+    const [allowed, accountsRecords] = await Promise.all([
       this.#resolveGrants("caller", { allowDemoSample: demoMode }),
-      this.env.DB.query({ collection: "cf_accounts", limit: 100 }),
+      queryAll(this.env.DB, "cf_accounts"),
     ]);
 
-    const visibleAccounts = accountsRes.records.filter((r) => {
+    const visibleAccounts = accountsRecords.filter((r) => {
       const acctId = typeof r.data.accountId === "string" ? r.data.accountId : r.id;
       return isAccountAllowed(allowed.accounts, acctId);
     });
@@ -504,11 +548,11 @@ export default class CloudflareOps {
     }
     if (!targetId) return null;
 
-    const [zones, workers, d1, r2] = await Promise.all([
-      this.env.DB.query({ collection: "cf_zones", where: { accountId: { $eq: targetId } }, limit: 100 }),
-      this.env.DB.query({ collection: "cf_workers", where: { accountId: { $eq: targetId } }, limit: 100 }),
-      this.env.DB.query({ collection: "cf_d1", where: { accountId: { $eq: targetId } }, limit: 100 }),
-      this.env.DB.query({ collection: "cf_r2", where: { accountId: { $eq: targetId } }, limit: 100 }),
+    const [zonesRecords, workersRecords, d1Records, r2Records] = await Promise.all([
+      queryAll(this.env.DB, "cf_zones", { accountId: { $eq: targetId } }),
+      queryAll(this.env.DB, "cf_workers", { accountId: { $eq: targetId } }),
+      queryAll(this.env.DB, "cf_d1", { accountId: { $eq: targetId } }),
+      queryAll(this.env.DB, "cf_r2", { accountId: { $eq: targetId } }),
     ]);
 
     const account = visibleAccounts.find((r) => {
@@ -516,19 +560,19 @@ export default class CloudflareOps {
       return acctId === targetId || r.id === targetId || r.id === safeDocId("acc", targetId);
     });
 
-    const visibleZones = zones.records.filter((r) => {
+    const visibleZones = zonesRecords.filter((r) => {
       const zoneId = typeof r.data.zoneId === "string" ? r.data.zoneId : r.id;
       return !allowed.zones || allowed.zones.has(zoneId);
     });
-    const visibleWorkers = workers.records.filter((r) => {
+    const visibleWorkers = workersRecords.filter((r) => {
       const scriptName = typeof r.data.scriptName === "string" ? r.data.scriptName : r.id;
       return !allowed.workers || allowed.workers.has(`${targetId}/${scriptName}`);
     });
-    const visibleD1 = d1.records.filter((r) => {
+    const visibleD1 = d1Records.filter((r) => {
       const uuid = typeof r.data.uuid === "string" ? r.data.uuid : r.id;
       return !allowed.d1 || allowed.d1.has(uuid);
     });
-    const visibleR2 = r2.records.filter((r) => {
+    const visibleR2 = r2Records.filter((r) => {
       const name = typeof r.data.name === "string" ? r.data.name : r.id;
       return !allowed.r2 || allowed.r2.has(`${targetId}/${name}`);
     });
@@ -598,24 +642,34 @@ export default class CloudflareOps {
       );
     }
 
-    const accountsRes = await cfGet<CfAccountRaw[]>(api, "/client/v4/accounts?per_page=50");
-    if (!accountsRes.ok) {
-      if (accountsRes.authFailure) {
+    let accounts: CfAccountRaw[];
+    if (allowed.accounts) {
+      // When explicit org account grants exist, the Cloudflare API proxy restricts requests to
+      // /client/v4/accounts/{id}/* (blocking unscoped /client/v4/accounts listing). Use the
+      // org-approved account grants directly as the authoritative ceiling.
+      accounts = allowed.accountGrants.map((g) => ({
+        id: g.id,
+        name: typeof g.label === "string" && g.label.trim().length > 0 ? g.label.trim() : g.id,
+        type: "standard",
+      }));
+    } else {
+      const accountsRes = await cfGet<CfAccountRaw[]>(api, "/client/v4/accounts?per_page=50");
+      if (!accountsRes.ok) {
+        if (accountsRes.authFailure) {
+          return {
+            ok: false,
+            needsConnection: true,
+            message:
+              "Connect and approve the 'cloudflare' organization connection in Settings -> Connections (with automation enabled for server bindings).",
+          };
+        }
         return {
           ok: false,
-          needsConnection: true,
-          message:
-            "Connect and approve the 'cloudflare' organization connection in Settings -> Connections (with automation enabled for server bindings).",
+          message: `Failed to list Cloudflare accounts: ${accountsRes.message}`,
         };
       }
-      return {
-        ok: false,
-        message: `Failed to list Cloudflare accounts: ${accountsRes.message}`,
-      };
+      accounts = Array.isArray(accountsRes.data) ? accountsRes.data : [];
     }
-
-    const rawAccounts = Array.isArray(accountsRes.data) ? accountsRes.data : [];
-    const accounts = allowed.accounts ? rawAccounts.filter((a) => allowed.accounts!.has(a.id)) : rawAccounts;
     if (accounts.length === 0) {
       return {
         ok: false,
@@ -767,91 +821,107 @@ export default class CloudflareOps {
       })),
     );
 
-    await this.#replaceCollection(
-      "cf_zones",
-      active.id,
-      zones.map((z) => ({
-        id: safeDocId("zone", z.id),
-        data: {
-          accountId: active.id,
-          zoneId: z.id,
-          name: z.name,
-          status: z.status ?? "unknown",
-          paused: Boolean(z.paused),
-          plan: z.plan?.name ?? "Free",
-          nameServers: z.name_servers ?? [],
-          modifiedOn: z.modified_on ?? null,
-          syncedAt,
-        },
-      })),
-    );
+    if (zonesRes.ok) {
+      await this.#replaceCollection(
+        "cf_zones",
+        active.id,
+        zones.map((z) => ({
+          id: safeDocId("zone", z.id),
+          data: {
+            accountId: active.id,
+            zoneId: z.id,
+            name: z.name,
+            status: z.status ?? "unknown",
+            paused: Boolean(z.paused),
+            plan: z.plan?.name ?? "Free",
+            nameServers: z.name_servers ?? [],
+            modifiedOn: z.modified_on ?? null,
+            syncedAt,
+          },
+        })),
+      );
+    }
 
-    await this.#replaceCollection(
-      "cf_workers",
-      active.id,
-      workers.map((w) => ({
-        id: safeDocId("wrk", `${active.id}_${w.id}`),
-        data: {
-          accountId: active.id,
-          scriptName: w.id,
-          compatibilityDate: w.compatibility_date ?? "—",
-          usageModel: w.usage_model ?? "standard",
-          handlers: w.handlers ?? [],
-          modifiedOn: w.modified_on ?? w.created_on ?? null,
-          syncedAt,
-        },
-      })),
-    );
+    if (workersRes.ok) {
+      await this.#replaceCollection(
+        "cf_workers",
+        active.id,
+        workers.map((w) => ({
+          id: safeDocId("wrk", `${active.id}_${w.id}`),
+          data: {
+            accountId: active.id,
+            scriptName: w.id,
+            compatibilityDate: w.compatibility_date ?? "—",
+            usageModel: w.usage_model ?? "standard",
+            handlers: w.handlers ?? [],
+            modifiedOn: w.modified_on ?? w.created_on ?? null,
+            syncedAt,
+          },
+        })),
+      );
+    }
 
-    await this.#replaceCollection(
-      "cf_d1",
-      active.id,
-      d1Databases.map((d) => ({
-        id: safeDocId("d1", d.uuid),
-        data: {
-          accountId: active.id,
-          uuid: d.uuid,
-          name: d.name,
-          version: d.version ?? "production",
-          numTables: Number(d.num_tables ?? 0),
-          fileSize: Number(d.file_size ?? 0),
-          createdAt: d.created_at ?? null,
-          syncedAt,
-        },
-      })),
-    );
+    if (d1Res.ok) {
+      await this.#replaceCollection(
+        "cf_d1",
+        active.id,
+        d1Databases.map((d) => ({
+          id: safeDocId("d1", d.uuid),
+          data: {
+            accountId: active.id,
+            uuid: d.uuid,
+            name: d.name,
+            version: d.version ?? "production",
+            numTables: Number(d.num_tables ?? 0),
+            fileSize: Number(d.file_size ?? 0),
+            createdAt: d.created_at ?? null,
+            syncedAt,
+          },
+        })),
+      );
+    }
 
-    await this.#replaceCollection(
-      "cf_r2",
-      active.id,
-      r2Buckets.map((b) => ({
-        id: safeDocId("r2", `${active.id}_${b.name}`),
-        data: {
-          accountId: active.id,
-          name: b.name,
-          location: b.location ?? "auto",
-          storageClass: b.storage_class ?? "Standard",
-          creationDate: b.creation_date ?? null,
-          syncedAt,
-        },
-      })),
-    );
+    if (r2Res.ok) {
+      await this.#replaceCollection(
+        "cf_r2",
+        active.id,
+        r2Buckets.map((b) => ({
+          id: safeDocId("r2", `${active.id}_${b.name}`),
+          data: {
+            accountId: active.id,
+            name: b.name,
+            location: b.location ?? "auto",
+            storageClass: b.storage_class ?? "Standard",
+            creationDate: b.creation_date ?? null,
+            syncedAt,
+          },
+        })),
+      );
+    }
 
-    await this.#replaceCollection(
-      "cf_telemetry",
-      active.id,
-      telemetryRows.map((row) => ({
-        id: row.id,
-        data: {
-          accountId: active.id,
-          service: row.service,
-          requests: row.requests,
-          errors: row.errors,
-          subrequests: row.subrequests,
-          source: row.source,
-          syncedAt,
-        },
-      })),
+    if (gqlRes.ok || obsRes.ok) {
+      await this.#replaceCollection(
+        "cf_telemetry",
+        active.id,
+        telemetryRows.map((row) => ({
+          id: row.id,
+          data: {
+            accountId: active.id,
+            service: row.service,
+            requests: row.requests,
+            errors: row.errors,
+            subrequests: row.subrequests,
+            source: row.source,
+            syncedAt,
+          },
+        })),
+      );
+    }
+
+    const allowedAccountIds = new Set(accounts.map((a) => a.id));
+    await this.#pruneDisallowedAccountRecords(
+      ["cf_zones", "cf_workers", "cf_d1", "cf_r2", "cf_telemetry"],
+      allowedAccountIds,
     );
 
     const metaPayload = {
@@ -936,6 +1006,7 @@ export default class CloudflareOps {
 
     return {
       accounts: toGrantSet(accounts),
+      accountGrants: accounts,
       zones: toGrantSet(zones),
       workers: toGrantSet(workers),
       d1: toGrantSet(d1),
@@ -943,23 +1014,35 @@ export default class CloudflareOps {
     };
   }
 
+  async #pruneDisallowedAccountRecords(
+    collections: readonly string[],
+    allowedAccountIds: Set<string>,
+  ): Promise<void> {
+    const pages = await Promise.all(collections.map((collection) => queryAll(this.env.DB, collection)));
+    const ops: FlamingoBatchOperation[] = [];
+    for (const records of pages) {
+      for (const record of records) {
+        const recAccountId = typeof record.data.accountId === "string" ? record.data.accountId : "";
+        if (!allowedAccountIds.has(recAccountId)) {
+          ops.push({ op: "delete", path: record.path });
+        }
+      }
+    }
+    for (let i = 0; i < ops.length; i += 80) {
+      await this.env.DB.batch(ops.slice(i, i + 80));
+    }
+  }
+
   async #replaceCollection(
     collection: string,
     accountId: string | null,
     nextItems: Array<{ id: string; data: Record<string, unknown> }>,
   ): Promise<void> {
-    const existingRecords: FlamingoRecord[] = [];
-    let cursor: string | null = null;
-    do {
-      const page = await this.env.DB.query({
-        collection,
-        ...(accountId ? { where: { accountId: { $eq: accountId } } } : {}),
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
-      existingRecords.push(...page.records);
-      cursor = page.nextCursor;
-    } while (cursor);
+    const existingRecords = await queryAll(
+      this.env.DB,
+      collection,
+      accountId ? { accountId: { $eq: accountId } } : undefined,
+    );
 
     const existingIds = new Set(existingRecords.map((r) => r.id));
     const nextIds = new Set(nextItems.map((item) => item.id));

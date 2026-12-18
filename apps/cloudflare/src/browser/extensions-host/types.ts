@@ -78,7 +78,6 @@ export interface ExtensionsHostRuntime {
   getActiveSidebarExtId(): string | null;
   getPageBridge(): RpcStub<PageBridgeRpcApi> | null;
   setSidebarOpen(extId: string, open: boolean): void;
-  ensureSidebarLoaded(state: MountedExtensionState): void;
 }
 
 export class Subscription extends RpcTarget implements SiteSubscription {

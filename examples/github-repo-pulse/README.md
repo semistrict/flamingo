@@ -11,7 +11,7 @@ npx @semistrict/flamingo sync examples/github-repo-pulse --create --seed
 1. **Explore immediately on Day 1:** The dashboard opens with a realistic sample snapshot (`acme/edge-runtime`) so your team can inspect the layout right away.
 2. **Pick one GitHub repository in-place:** Click **Pick GitHub Repository** in the header. Flamingo's trusted Shell modal (`site.apis.open("github").requestAccess({ resource: { kind: "repo", label: "GitHub Repository" } })`) lets you connect GitHub, approve this database's grant, and pick a single repository without exposing your full repository list to the sandboxed page.
 3. **Refresh live data under strict isolation:** Once approved, the header shows a **`Scoped to <owner>/<repo>`** badge and enables **Refresh live from GitHub** to fetch `/repos/<owner>/<repo>/pulls`, `/issues`, and `/releases`. Any request outside that repository is blocked server-side by Flamingo's connection broker.
-4. **Use scoped capabilities from agents (`code_execute`):** The `GITHUB` Gatekeeper binding hands out a single-repository `RepoHandle` (`RpcTarget`) that enforces `assertAllowed("repo", fullName)` on creation and re-verifies before every GitHub fetch:
+4. **Use scoped capabilities from agents (`code_execute`):** The `GITHUB` Gatekeeper binding hands out a single-repository `RepoHandle` (`RpcTarget`) backed by strict fail-closed `require("repo", fullName)` checks on creation and before every GitHub fetch. `GITHUB.openRepo(fullName)` requires an explicit repository grant (exact case match) and fails closed with `FORBIDDEN_SCOPE` whenever no repository has been approved:
 
 ```ts
 export default async function (env) {

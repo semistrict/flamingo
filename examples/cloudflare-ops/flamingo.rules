@@ -9,10 +9,10 @@ function isOperator() {
   );
 }
 
-// All organization members can view the dashboard and cached Cloudflare snapshots.
-// The `cloudflare` connection is org-scoped: `CLOUDFLARE.sync()` persists only the org-approved
-// resource ceiling into shared snapshot collections, while `CLOUDFLARE` read methods (`status`,
-// `summary`, `openWorker`, `openZone`, `WorkerHandle`, `ZoneHandle`) enforce caller grants.
+// Cached `cf_*` snapshot collections store the org-approved Cloudflare resource ceiling written
+// by `CLOUDFLARE.sync()` and are readable by org members so live dashboards render via LiveQuery.
+// Per-caller grant enforcement happens in `CLOUDFLARE.status()`, `summary()`, `openWorker()`,
+// and `openZone()` (and their `WorkerHandle` / `ZoneHandle` capabilities), not on direct `cf_*` reads.
 match /{document=**} {
   allow read: if isOrgMember();
   allow write: if isOperator();

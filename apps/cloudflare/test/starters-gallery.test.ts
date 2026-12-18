@@ -822,4 +822,261 @@ describe("Built-in Day-1 Starter Gallery", () => {
       restore();
     }
   });
+
+  it("fails closed with FORBIDDEN_SCOPE in GITHUB.openRepo() when the GitHub connection is ready with zero repo grants", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const admin = await signInTestUser("gh-zero-admin", "org_gh_zero_grants", ["admin"]);
+      const member = await signInTestUser("gh-zero-member", "org_gh_zero_grants", ["member"]);
+      const envWithoutFeatured = { ...env, FEATURED_TEMPLATES: undefined };
+      const created = await createDatabase(envWithoutFeatured, admin.auth, { template: "github-repo-pulse" });
+      const runner = databaseCodeRunner(env, ORIGIN, { orgId: admin.orgId, databaseId: created.id });
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "github",
+            kind: "bearer",
+            preset: "github",
+            host: "api.github.com",
+            secret: "ghp_zero_grants_secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      // Approve the GitHub connection as ready with ZERO repo resource grants.
+      expect(
+        (
+          await SELF.fetch(`${admin.base}/dbs/${created.id}/apis/github/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const upstreamHits: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (new URL(req.url).hostname === "api.github.com") {
+          upstreamHits.push(req.url);
+          return Response.json({ full_name: "any/private-repo", private: true });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      const approvedRun = await runner.execute(
+        member.auth,
+        `export default async (env) => env.GITHUB.listApprovedRepos()`,
+      );
+      expect(approvedRun.result).toEqual([]);
+
+      let deniedErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.GITHUB.openRepo("any/private-repo").info()`,
+        );
+      } catch (caught) {
+        deniedErr = caught;
+      }
+      expect(toFlamingoError(deniedErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
+  });
+
+  it("prunes stale cf_zones, cf_workers, cf_d1, cf_r2, and cf_telemetry rows for revoked accounts during CLOUDFLARE.sync()", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const admin = await signInTestUser("cf-prune-admin", "org_cf_prune_starter", ["admin"]);
+      const envWithoutFeatured = { ...env, FEATURED_TEMPLATES: undefined };
+      const created = await createDatabase(envWithoutFeatured, admin.auth, { template: "cloudflare-ops" });
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(admin.orgId, created.id));
+      const runner = databaseCodeRunner(env, ORIGIN, { orgId: admin.orgId, databaseId: created.id });
+
+      const ACCOUNT_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const ACCOUNT_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const ZONE_A = "11111111111111111111111111111111";
+      const ZONE_B = "22222222222222222222222222222222";
+
+      // Seed cached snapshot rows for both ACCOUNT_A (still approved) and ACCOUNT_B (revoked from org ceiling).
+      await dbStub.batch(admin.auth, [
+        {
+          op: "create",
+          collection: "cf_accounts",
+          id: `acc_${ACCOUNT_A}`,
+          data: { accountId: ACCOUNT_A, name: "Prod Account A", type: "enterprise" },
+        },
+        {
+          op: "create",
+          collection: "cf_zones",
+          id: `zone_${ZONE_A}`,
+          data: { accountId: ACCOUNT_A, zoneId: ZONE_A, name: "prod.acme.dev", status: "active" },
+        },
+        {
+          op: "create",
+          collection: "cf_accounts",
+          id: `acc_${ACCOUNT_B}`,
+          data: { accountId: ACCOUNT_B, name: "Revoked Account B", type: "standard" },
+        },
+        {
+          op: "create",
+          collection: "cf_zones",
+          id: `zone_${ZONE_B}`,
+          data: { accountId: ACCOUNT_B, zoneId: ZONE_B, name: "revoked.example.com", status: "active" },
+        },
+        {
+          op: "create",
+          collection: "cf_workers",
+          id: `wrk_${ACCOUNT_B}_legacy-worker`,
+          data: { accountId: ACCOUNT_B, scriptName: "legacy-worker", handlers: ["fetch"] },
+        },
+        {
+          op: "create",
+          collection: "cf_d1",
+          id: "d1_revoked_db",
+          data: { accountId: ACCOUNT_B, uuid: "revoked-d1-uuid", name: "revoked-db" },
+        },
+        {
+          op: "create",
+          collection: "cf_r2",
+          id: `r2_${ACCOUNT_B}_revoked-bucket`,
+          data: { accountId: ACCOUNT_B, name: "revoked-bucket" },
+        },
+        {
+          op: "create",
+          collection: "cf_telemetry",
+          id: `gql_${ACCOUNT_B}_legacy-worker`,
+          data: { accountId: ACCOUNT_B, service: "legacy-worker", requests: 10, errors: 0, subrequests: 0 },
+        },
+      ]);
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "cloudflare",
+            kind: "bearer",
+            preset: "cloudflare",
+            host: "api.cloudflare.com",
+            secret: "cfat_prune_test_secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      // Org ceiling approves ONLY ACCOUNT_A (ACCOUNT_B was revoked).
+      expect(
+        (
+          await SELF.fetch(`${admin.base}/dbs/${created.id}/apis/cloudflare/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [{ kind: "account", id: ACCOUNT_A, label: "Prod Account A" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const parsed = new URL(req.url);
+        if (parsed.hostname === "api.cloudflare.com") {
+          if (parsed.pathname === "/client/v4/accounts") {
+            return Response.json({
+              success: true,
+              result: [
+                { id: ACCOUNT_A, name: "Prod Account A", type: "enterprise" },
+                { id: ACCOUNT_B, name: "Revoked Account B", type: "standard" },
+              ],
+            });
+          }
+          if (parsed.pathname === "/client/v4/zones") {
+            return Response.json({
+              success: true,
+              result: [{ id: ZONE_A, name: "prod.acme.dev", status: "active", paused: false, plan: { name: "Enterprise" } }],
+            });
+          }
+          if (parsed.pathname === `/client/v4/accounts/${ACCOUNT_A}/workers/scripts`) {
+            return Response.json({
+              success: true,
+              result: [{ id: "edge-api", compatibility_date: "2026-11-01", usage_model: "standard", handlers: ["fetch"] }],
+            });
+          }
+          if (parsed.pathname === `/client/v4/accounts/${ACCOUNT_A}/d1/database`) {
+            return Response.json({ success: true, result: [] });
+          }
+          if (parsed.pathname === `/client/v4/accounts/${ACCOUNT_A}/r2/buckets`) {
+            return Response.json({ success: true, result: { buckets: [] } });
+          }
+          if (parsed.pathname === "/client/v4/graphql") {
+            return Response.json({
+              success: true,
+              data: { viewer: { accounts: [{ workersInvocationsAdaptive: [] }] } },
+            });
+          }
+          if (parsed.pathname === `/client/v4/accounts/${ACCOUNT_A}/workers/observability/telemetry/query`) {
+            return Response.json({ success: true, result: { events: [] } });
+          }
+          return Response.json({ success: false, errors: [{ message: `Unexpected path: ${parsed.pathname}` }] }, { status: 404 });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      const syncRun = await runner.execute(
+        admin.auth,
+        `export default async (env) => env.CLOUDFLARE.sync()`,
+      );
+      expect(syncRun.result).toMatchObject({
+        ok: true,
+        accountId: ACCOUNT_A,
+        counts: { accounts: 1, workers: 1, d1: 0, r2: 0, telemetry: 0 },
+      });
+
+      const queryCollection = async (collection: string) =>
+        (
+          (await dbStub.queryRecords(admin.auth, {
+            collection,
+            collectionGroup: false,
+            recursive: false,
+            limit: 100,
+            explain: false,
+          })) as unknown as QueryResponse
+        ).records;
+
+      const [accounts, zones, workers, d1, r2, telemetry] = await Promise.all([
+        queryCollection("cf_accounts"),
+        queryCollection("cf_zones"),
+        queryCollection("cf_workers"),
+        queryCollection("cf_d1"),
+        queryCollection("cf_r2"),
+        queryCollection("cf_telemetry"),
+      ]);
+
+      expect(accounts.map((r) => r.data.accountId)).toEqual([ACCOUNT_A]);
+      expect(zones.map((r) => ({ accountId: r.data.accountId, zoneId: r.data.zoneId }))).toEqual([
+        { accountId: ACCOUNT_A, zoneId: ZONE_A },
+      ]);
+      expect(workers.map((r) => ({ accountId: r.data.accountId, scriptName: r.data.scriptName }))).toEqual([
+        { accountId: ACCOUNT_A, scriptName: "edge-api" },
+      ]);
+      expect(d1).toEqual([]);
+      expect(r2).toEqual([]);
+      expect(telemetry).toEqual([]);
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
+  });
 });
