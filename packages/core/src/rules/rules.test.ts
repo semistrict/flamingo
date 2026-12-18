@@ -1,3 +1,4 @@
+import { codeCallerOf } from "../code/runtime.ts";
 import { describe, expect, it } from "vitest";
 import { FlamingoError, type AuthContext, type RulesExpr, type RulesetAst } from "@flamingo/protocol";
 import {
@@ -1110,5 +1111,34 @@ describe("rules formatting comments & failing condition trace (#16592, #16590)",
         ],
       },
     ]);
+  });
+});
+
+describe("organization team claims", () => {
+  const auth: AuthContext = {
+    ...member("usr_ada"),
+    teams: [
+      { id: "tm_1", slug: "engineering", role: "lead" },
+      { id: "tm_2", slug: "design", role: "member" },
+    ],
+    isGuest: true,
+    dbRoles: ["viewer"],
+    claims: { flamingo: { teams: ["finance"], team_leads: ["design"], is_guest: false } },
+  };
+
+  it("uses the same server-controlled team and guest claims for rules and code", () => {
+    const claims = "request.auth.token.flamingo";
+    expect(check(`${claims}.teams.hasAny(['design']) && ${claims}.is_guest`, { auth })).toBe(true);
+    expect(check(`'engineering' in ${claims}.team_leads`, { auth })).toBe(true);
+    expect(check(`'finance' in ${claims}.teams || 'design' in ${claims}.team_leads`, { auth })).toBe(false);
+    expect(codeCallerOf(auth)).toMatchObject({
+      teams: ["engineering", "design"], team_leads: ["engineering"], is_guest: true,
+    });
+    expect(check(`${claims}.teams.size() == 0 && ${claims}.team_leads.size() == 0 && !${claims}.is_guest`)).toBe(true);
+  });
+
+  it("accepts a team-restricted write in the rules audit", () => {
+    const rules = "match /notes/{id} { allow write: if request.auth.token.flamingo.teams.hasAny(['engineering']); }";
+    expect(runSecurityAudit(rules).state).toBe("pass");
   });
 });

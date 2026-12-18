@@ -11,6 +11,7 @@ import {
   type AuditActor,
   type AuditSource,
   type AuthContext,
+  type MemberContext,
   type OidcProviderConfig,
 } from "@flamingo/protocol";
 import { holdsOwnerRole, sha256Hex } from "@flamingo/core";
@@ -336,7 +337,7 @@ async function buildAuthFromVerified(
 ): Promise<AuthContext> {
   const memberStub = env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId));
   const existingMember = await memberStub.getMemberContext();
-  let member: { id: string; roles: string[]; dbGrants: string[] };
+  let member: MemberContext;
   if (!existingMember) {
     const created = await memberStub.upsertMember({
       orgId: input.orgId,
@@ -348,7 +349,7 @@ async function buildAuthFromVerified(
     member = { id: created.memberId, roles: [...created.roles], dbGrants: [...created.dbGrants] };
   } else {
     member = {
-      id: existingMember.id,
+      ...existingMember,
       roles:
         input.extraRoles && input.extraRoles.length > 0
           ? [...new Set([...existingMember.roles, ...input.extraRoles])]
@@ -357,12 +358,15 @@ async function buildAuthFromVerified(
     };
   }
 
+  const teams = member.teams ?? [];
+  const isGuest = member.isGuest || member.roles.includes("guest");
   let dbRoles: string[] = [];
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
     assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
     const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
-    dbRoles = await dbStub.getPrincipalRoles(input.principalId);
+    dbRoles = await dbStub.getPrincipalRoles(input.principalId, teams.map((team) => team.id));
+    if (isGuest) assertGuestGrant(member, dbRoles, input.databaseId);
     if (input.sessionId) {
       const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...dbRoles]);
       session = await dbStub.resolveSessionForCaller(input.sessionId, input.principalId, isAdmin);
@@ -425,6 +429,8 @@ async function buildAuthFromVerified(
     uid: input.principalId,
     issuer: input.issuer,
     member,
+    teams,
+    isGuest,
     dbRoles,
     agent:
       input.principalType === "agent"
@@ -459,6 +465,22 @@ export function threadAuth(env: Env, auth: AuthContext, thread: string | null) {
   };
 }
 
+/** Guests have database access only. They cannot manage the shared catalog or inspect org-wide logs. */
+export function orgMemberOnly(auth: AuthContext): AuthContext {
+  if (auth.isGuest) throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot manage or inspect organization-wide resources.");
+  return auth;
+}
+
+/** A wildcard grant alone never opens a database to a guest, even with permissive rules. */
+export function assertGuestGrant(member: MemberContext | null, dbRoles: string[], databaseId: string): void {
+  if (!dbRoles.length && !member?.dbGrants.includes(databaseId)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Guests need an explicit grant to this database.", {
+      details: { databaseId },
+      hint: "Ask a database owner to grant you or one of your teams a database role.",
+    });
+  }
+}
+
 /** Org members reach a database only through their grants (`*` or its id); others are checked by the caller. */
 export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, databaseId: string): void {
   if (auth.member && !auth.member.dbGrants.includes("*") && !auth.member.dbGrants.includes(databaseId)) {
@@ -482,8 +504,7 @@ export async function assertOrgAdmin(
     throw new FlamingoError("UNAUTHENTICATED", `Authentication is required to ${action}.`);
   }
   const member = await env.MEMBER_DO.getByName(doNames.member(auth.orgId, auth.uid)).getMemberContext();
-  const roles = member?.roles ?? auth.member?.roles ?? [];
-  if (!roles.includes("admin")) {
+  if (auth.isGuest || member?.isGuest || !member?.roles.includes("admin")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `Only organization admins can ${action}.`, {
       details: { requiredRole: "admin" },
       hint: "Ask an organization admin to perform this action, or switch to an organization where you have the admin role.",

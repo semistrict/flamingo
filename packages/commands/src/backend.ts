@@ -1,5 +1,10 @@
 import type {
   ActiveRulesBundle,
+  Team,
+  TeamDetails,
+  TeamInput,
+  TeamMember,
+  TeamRole,
   ConnectionChange,
   AgentSessionInfo,
   ViewEdit,
@@ -109,6 +114,16 @@ export interface FlamingoBackend {
   /** Refuse (`FORBIDDEN_SCOPE`) unless the caller has the organization `admin` role; `action` says what for. */
   assertOrgAdmin(auth: AuthContext, action: string): Promise<void>;
   orgOverview(auth: AuthContext): Promise<OrgOverview>;
+  teamsList(auth: AuthContext): Promise<Team[]>;
+  teamCreate(auth: AuthContext, input: TeamInput): Promise<Team>;
+  team(auth: AuthContext, teamId: string): {
+    get(): Promise<TeamDetails>;
+    update(patch: Partial<TeamInput>): Promise<Team>;
+    delete(): Promise<{ deleted: true; teamId: string }>;
+    addMember(userId: string, role: TeamRole): Promise<TeamMember>;
+    setMemberRole(userId: string, role: TeamRole): Promise<TeamMember>;
+    removeMember(userId: string): Promise<{ removed: true; teamId: string; userId: string }>;
+  };
   orgWorkspace(auth: AuthContext): Promise<WorkspaceSummary>;
   inboxQuery(auth: AuthContext, input: InboxQueryInput): Promise<InboxQueryResponse>;
   inboxWatch(auth: AuthContext, input: InboxWatchInput): Promise<InboxWatchResponse>;

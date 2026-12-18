@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FlamingoError } from "@flamingo/protocol";
 import { commandNamed, FLAMINGO_COMMANDS, findCommand, isCommandPermitted, runCommand } from "./index.ts";
@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(66);
+    expect(names).toHaveLength(67);
     expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
@@ -326,5 +326,54 @@ describe("@flamingo/commands", () => {
       expect(desc.toLowerCase()).toContain("stable");
       expect(desc.toLowerCase()).toContain("retr");
     }
+  });
+});
+
+describe("organization teams", () => {
+  const manage = commandNamed("teams_manage");
+  const backend = stubBackend({
+    assertOrgAdmin: async (auth) => {
+      if (!auth.member?.roles.includes("admin")) throw new FlamingoError("FORBIDDEN_SCOPE", "Admin required.");
+    },
+    teamsList: async () => [],
+    team: () => ({
+      get: vi.fn(), update: vi.fn(), delete: vi.fn(), removeMember: vi.fn(), setMemberRole: vi.fn(),
+      addMember: async (userId, role) => ({ userId, role, addedAt: "2026-01-01T00:00:00.000Z" }),
+    }),
+  });
+
+  it("requires org:manage and admin for writes and org:read for discovery", async () => {
+    const add = { action: "add_member", teamId: "tm_1", userId: "usr_1" };
+    const member = testAuth(["org:manage"]);
+    member.member!.roles = ["member"];
+    for (const auth of [testAuth(["org:read"]), member]) {
+      await expect(runCommand(manage, backend, auth, add)).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    }
+    await expect(runCommand(manage, backend, testAuth(["org:manage"]), add))
+      .resolves.toMatchObject({ userId: "usr_1", role: "member" });
+    const inspect = commandNamed("org_inspect");
+    await expect(runCommand(inspect, backend, testAuth(["org:read"]), { section: "teams" })).resolves.toEqual([]);
+    await expect(runCommand(inspect, backend, testAuth(["billing:read"]), { section: "teams" }))
+      .rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+  });
+
+  it("validates slugs, membership changes and partial updates without resetting omitted fields", () => {
+    for (const slug of ["x", "BAD", "team_", "-team", "team-", "a".repeat(49)]) {
+      expect(manage.input.safeParse({ action: "create", name: "Team", slug }).success).toBe(false);
+    }
+    const update = { action: "update", teamId: "tm_1", slug: "test-42" };
+    expect(manage.input.parse(update)).toEqual(update);
+    expect(manage.input.safeParse({ action: "update", teamId: "tm_1" }).success).toBe(false);
+    expect(manage.input.safeParse({ action: "set_member_role", teamId: "tm_1", userId: "usr_1" }).success).toBe(false);
+    expect(manage.input.safeParse({ action: "remove_member", teamId: "tm_1" }).success).toBe(false);
+  });
+
+  it("preserves simulated team information and role targets", () => {
+    const auth = { uid: "usr_1", teams: ["design"], teamLeads: ["engineering"], isGuest: true };
+    expect(commandNamed("rules_inspect").input.parse({
+      action: "test", databaseId: "db_1", method: "get", path: "notes/a", auth,
+    })).toMatchObject({ auth });
+    const grant = { action: "set_roles", databaseId: "db_1", principalId: "team:engineering", roles: ["editor"] };
+    expect(commandNamed("rules_manage").input.parse(grant)).toEqual(grant);
   });
 });

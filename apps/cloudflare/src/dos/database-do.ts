@@ -165,7 +165,7 @@ import {
 } from "@flamingo/core";
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { assertDatabaseGrant, resolveAuthContext } from "../auth.ts";
+import { assertDatabaseGrant, assertGuestGrant, resolveAuthContext } from "../auth.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
@@ -502,7 +502,7 @@ export interface RollbackResult {
 }
 
 /** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
-type TaskKind = "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex";
+type TaskKind = "role_sync" | "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex";
 
 const KEYLESS_ENTRIES = [
   "initialize",
@@ -837,6 +837,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
       this.retireDeveloperRoleSync();
+      // Existing databases backfill direct grants on first activation, off the request path.
+      if (this.getMetaValue("org_id") && !this.getMetaValue("role_catalog")) {
+        this.ctx.storage.transactionSync(() => {
+          this.scheduleTaskSync("role_sync", Date.now());
+          this.setMetaValue("role_catalog", "1");
+        });
+      }
 
       // Opt-in FTS5 full-text index table
       try {
@@ -938,6 +945,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       );
     }
     this.assertNotImportingSync(auth);
+    if (auth.isGuest || auth.member?.isGuest) {
+      assertGuestGrant(auth.member, this.rolesForAuth(auth), meta.databaseId);
+    }
     return meta;
   }
 
@@ -991,7 +1001,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
       return { ...simulated, session: this.currentSessionSync(simulated) };
     }
-    const withRoles = { ...auth, dbRoles: auth.uid ? this.getPrincipalRolesSync(auth.uid) : [] };
+    const withRoles = { ...auth, dbRoles: this.rolesForAuth(auth) };
     return { ...withRoles, session: this.currentSessionSync(withRoles) };
   }
 
@@ -1034,6 +1044,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.setMetaValue("database_id", input.databaseId);
       this.setMetaValue("name", input.name);
       this.setMetaValue("owner_id", input.ownerId ?? "");
+      this.setMetaValue("role_catalog", "1");
       this.setMetaValue("seq", "0");
       this.setMetaValue("quota_ops_remaining", "0");
       this.setMetaValue("quota_storage_remaining", "0");
@@ -1535,18 +1546,44 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Database-Scoped Roles ----------------------------- */
 
-  private getPrincipalRolesSync(principalId: string): string[] {
-    const row = this.ctx.storage.sql
-      .exec<{ roles_json: string }>(
-        "SELECT roles_json FROM _db_roles WHERE principal_id = ?",
-        principalId,
-      )
-      .toArray()[0];
-    return row ? (JSON.parse(row.roles_json) as string[]) : [];
+  private rolesForAuth(auth: AuthContext): string[] {
+    const teams = auth.teams ?? auth.member?.teams;
+    return auth.uid ? this.getPrincipalRolesSync(auth.uid, teams?.map((team) => team.id)) : [];
   }
 
-  async getPrincipalRoles(principalId: string): Promise<string[]> {
-    return this.getPrincipalRolesSync(principalId);
+  private getPrincipalRolesSync(principalId: string, teamIds: string[] = []): string[] {
+    const sql = this.ctx.storage.sql;
+    if (!teamIds.length) {
+      const row = sql.exec<{ roles_json: string }>(
+        "SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId,
+      ).toArray()[0];
+      return row ? JSON.parse(row.roles_json) as string[] : [];
+    }
+    // One bound JSON array also works for callers in more teams than SQLite's parameter limit.
+    const rows = sql.exec<{ roles_json: string }>(
+      `SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_roles r ON r.principal_id = ids.value
+       ORDER BY ids.key`, JSON.stringify([principalId, ...teamIds]),
+    ).toArray();
+    return [...new Set(rows.flatMap((row) => JSON.parse(row.roles_json) as string[]))];
+  }
+
+  async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
+    return this.getPrincipalRolesSync(principalId, teamIds);
+  }
+
+  /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
+  async revokeDeletedTeam(teamId: string): Promise<void> {
+    if (!teamId.startsWith("tm_")) throw new FlamingoError("INVALID_QUERY", "Expected a team ID.");
+    this.ctx.storage.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
+  }
+
+  private async syncRoleCatalog() {
+    const meta = this.getMetaOrThrow();
+    const deleted = await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
+      .replaceDatabaseGrants(meta.databaseId, this.listRolesSync());
+    if (deleted.length) {
+      this.ctx.storage.sql.exec("DELETE FROM _db_roles WHERE principal_id IN (SELECT value FROM json_each(?))", JSON.stringify(deleted));
+    }
   }
 
   async setPrincipalRoles(
@@ -1554,15 +1591,14 @@ export class DatabaseDO extends FlamingoDurableObject {
     principalId: string,
     roles: string[],
   ): Promise<{ principalId: string; roles: string[] }> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseOwner(hydrated)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Only a database owner can assign database roles.",
-        { details: { requiredRole: "owner" } },
-      );
+    const meta = this.assertOrg(auth);
+    const org = this.env.ORG_DO.getByName(doNames.org(meta.orgId));
+    if (principalId.startsWith("team:")) {
+      this.assertOwner(auth, "assign database roles");
+      principalId = await org.resolveTeamSlug(principalId.slice(5));
     }
+    const hydrated = this.assertOwner(auth, "assign database roles");
+    const isTeam = principalId.startsWith("tm_");
     const cleanRoles = [...new Set(roles.map((r) => r.trim()).filter(Boolean))];
     if (cleanRoles.includes("developer")) {
       throw new FlamingoError("INVALID_QUERY", "There is no 'developer' role: owners manage a database.", {
@@ -1588,21 +1624,30 @@ export class DatabaseDO extends FlamingoDurableObject {
         nowIso: now,
       });
     });
-    const meta = this.getMetaSync();
-    if (meta) {
-      await this.emitActivity(meta, hydrated, {
-        kind: "role.set",
-        title:
-          cleanRoles.length > 0
-            ? `Granted ${cleanRoles.join(", ")} role`
-            : "Removed database roles",
-        body: `Principal: ${principalId}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=internals`,
-        details: { principalId, roles: cleanRoles },
-        forceUnreadForUserIds: [principalId],
-        nowIso: now,
-      });
+    try {
+      if (isTeam) {
+        await org.syncDatabaseTeamRoles(meta.databaseId, principalId, cleanRoles);
+      } else if (principalId.startsWith("usr_")) {
+        await org.syncDatabaseUserGrant(meta.databaseId, principalId, cleanRoles.length > 0);
+      }
+    } catch (error) {
+      const failure = toFlamingoError(error);
+      if (isTeam && failure.code === "NOT_FOUND") {
+        await this.revokeDeletedTeam(principalId);
+        throw failure;
+      }
+      // The local grant and its audit entry already committed. Repair discovery from current grants.
+      this.scheduleTaskSync("role_sync", Date.now() + 15_000);
     }
+    await this.emitActivity(meta, hydrated, {
+      kind: "role.set",
+      title: cleanRoles.length > 0 ? `Granted ${cleanRoles.join(", ")} role` : "Removed database roles",
+      body: `Principal: ${principalId}`,
+      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=internals`,
+      details: { principalId, roles: cleanRoles },
+      forceUnreadForUserIds: isTeam ? [] : [principalId],
+      nowIso: now,
+    });
     return { principalId, roles: cleanRoles };
   }
 
@@ -1617,6 +1662,10 @@ export class DatabaseDO extends FlamingoDurableObject {
         "Only a database owner can list database roles.",
       );
     }
+    return this.listRolesSync();
+  }
+
+  private listRolesSync() {
     return this.ctx.storage.sql
       .exec<{ principal_id: string; roles_json: string }>(
         "SELECT principal_id, roles_json FROM _db_roles ORDER BY principal_id ASC",
@@ -2347,6 +2396,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       return { id: raw.id ?? `mcp_${handle}`, name, handle, kind: raw.kind ?? "coding" };
     })();
 
+    const leads = new Set(input.auth?.teamLeads);
+    const slugs = new Set([...(input.auth?.teams ?? []), ...leads]);
     const simulated: AuthContext =
       input.auth === undefined
         ? this.hydrateAuth(auth)
@@ -2357,6 +2408,10 @@ export class DatabaseDO extends FlamingoDurableObject {
             issuer: null,
             member: { id: `mem_${meta.orgId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
             dbRoles: input.auth.dbRoles ?? [],
+            teams: [...slugs].map((slug) => ({
+              id: `simulated:${slug}`, slug, role: leads.has(slug) ? "lead" : "member",
+            })),
+            isGuest: input.auth.isGuest ?? false,
             agent:
               input.auth.principalType === "agent"
                 ? {
@@ -2772,12 +2827,19 @@ export class DatabaseDO extends FlamingoDurableObject {
             roles: [...freshMember.roles],
             dbGrants: [...freshMember.dbGrants],
           },
-          dbRoles: this.getPrincipalRolesSync(actorUid),
+          dbRoles: this.getPrincipalRolesSync(actorUid, freshMember.teams?.map((team) => team.id)),
           agent: null,
           session: null,
           claims: {},
           scopes: raw.scopes,
         };
+        if (freshMember.isGuest) {
+          try {
+            assertGuestGrant(freshMember, actorAuth.dbRoles, databaseId);
+          } catch (error) {
+            return { ok: false, error: toFlamingoError(error) };
+          }
+        }
         if (!isDatabaseOwner(actorAuth)) {
           return {
             ok: false,
@@ -2810,11 +2872,22 @@ export class DatabaseDO extends FlamingoDurableObject {
         ),
       };
     }
+    const teams = freshMember.teams ?? [];
+    const isGuest = freshMember.isGuest ?? false;
+    if (isGuest) {
+      try {
+        assertGuestGrant(freshMember, this.getPrincipalRolesSync(raw.uid, teams.map((team) => team.id)), databaseId);
+      } catch (error) {
+        return { ok: false, error: toFlamingoError(error) };
+      }
+    }
     const prevRoles = raw.member?.roles ?? [];
     const prevGrants = raw.member?.dbGrants ?? [];
     const changed =
       !raw.member ||
       raw.member.id !== freshMember.id ||
+      raw.isGuest !== isGuest ||
+      JSON.stringify(raw.teams) !== JSON.stringify(teams) ||
       prevRoles.length !== freshMember.roles.length ||
       prevGrants.length !== freshMember.dbGrants.length ||
       prevRoles.some((r, i) => r !== freshMember.roles[i]) ||
@@ -2826,11 +2899,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       ok: true,
       auth: {
         ...raw,
-        member: {
-          id: freshMember.id,
-          roles: [...freshMember.roles],
-          dbGrants: [...freshMember.dbGrants],
-        },
+        member: freshMember,
+        teams,
+        isGuest,
       },
       changed: true,
     };
@@ -2883,6 +2954,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.getMetaSync();
     if (meta) {
       assertDatabaseGrant(auth, meta.databaseId);
+      if (auth.isGuest) assertGuestGrant(auth.member, this.rolesForAuth(auth), meta.databaseId);
     }
     return this.hydrateAuth(auth);
   }
@@ -5817,7 +5889,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     for (const p of auth?.session?.participants ?? []) {
       ids.add(p);
     }
-    return [...ids];
+    return [...ids].filter((id) => !id.startsWith("tm_"));
   }
 
   private async emitActivity(
@@ -6208,6 +6280,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.cachedRules = null;
       this.startIndexRebuildSync();
       this.recordRollbackSync(hydrated, result);
+      this.scheduleTaskSync("role_sync", Date.now());
       await this.syncSiteSummaryToOrg(meta);
       await this.emitActivity(meta, hydrated, {
         kind: "checkpoint.rollback",
@@ -6231,6 +6304,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     // Only someone who may roll the database back may record a rollback in its audit log.
     const hydrated = this.rollbackCallerSync(auth);
     this.recordRollbackSync(hydrated, rollback);
+    this.scheduleTaskSync("role_sync", Date.now());
     // Clear cached site metadata so OrgDO lazily refreshes it from the restored database.
     await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
       .resetDatabaseSiteInfo(meta.databaseId)
@@ -6804,6 +6878,11 @@ export class DatabaseDO extends FlamingoDurableObject {
           "A signed-in member of this organization is required for realtime connections.",
         ),
       );
+    }
+    try {
+      this.assertOrg(preAuth);
+    } catch (err) {
+      return jsonError(err);
     }
     if (!preAuth.scopes.includes("*") && !preAuth.scopes.includes("data:read")) {
       return jsonError(
@@ -7988,6 +8067,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
   private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
+    role_sync: { needsKeys: false, run: (db) => db.syncRoleCatalog() },
     usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
     idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
     asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },

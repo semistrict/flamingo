@@ -68,7 +68,7 @@ import {
 import { cloneDatabase } from "./copies.ts";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
-import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import { auditActorFromAuth, orgMemberOnly, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { currentSiteAuth, resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
 import { rpcGuard } from "./rpc-errors.ts";
@@ -318,7 +318,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 
   async admin(): Promise<DatabaseAdminRpcApi> {
     return rpcGuard(async () => {
-      const dbRoles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
+      const dbRoles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid, this.auth.teams?.map((team) => team.id)) : [];
       const hydrated: AuthContext = { ...this.auth, dbRoles };
       if (!isDatabaseOwner(hydrated)) {
         throw new FlamingoError(
@@ -784,23 +784,24 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
   }
 
   private stub() {
-    return this.env.ORG_DO.getByName(doNames.org(this.auth.orgId));
+    return this.env.ORG_DO.getByName(doNames.org(orgMemberOnly(this.auth).orgId));
   }
 
   overview(): Promise<OrgOverview> {
-    return rpcGuard(() => this.stub().getOverview());
+    return rpcGuard(() => this.env.ORG_DO.getByName(doNames.org(this.auth.orgId))
+      .getOverview(this.auth.isGuest ? this.auth : undefined));
   }
 
   createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta> {
-    return rpcGuard(() => createDatabase(this.env, this.auth, input, "rpc"));
+    return rpcGuard(() => createDatabase(this.env, orgMemberOnly(this.auth), input, "rpc"));
   }
 
   cloneDatabase(input: CloneDatabaseInput): Promise<ClonedDatabase> {
-    return rpcGuard(() => cloneDatabase(this.env, this.auth, input, "rpc"));
+    return rpcGuard(() => cloneDatabase(this.env, orgMemberOnly(this.auth), input, "rpc"));
   }
 
   listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return rpcGuard(() => listVisibleTemplates(this.env, this.auth.orgId));
+    return rpcGuard(() => listVisibleTemplates(this.env, orgMemberOnly(this.auth).orgId));
   }
 
   deleteDatabase(input: {

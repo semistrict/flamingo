@@ -22,6 +22,7 @@ describe("@flamingo/mcp", () => {
     expect(all).toEqual([
       "org_inspect",
       "org_manage",
+      "teams_manage",
       "inbox_read",
       "inbox_manage",
       "database_inspect",
@@ -104,6 +105,8 @@ describe("@flamingo/mcp", () => {
     expect(memberOrg).toContain("inbox_manage");
     expect(memberOrg).toContain("database_inspect");
     expect(memberOrg).not.toContain("org_manage");
+    expect(memberOrg).not.toContain("teams_manage");
+    expect(await toolNames(testAuth(["org:manage"]))).toContain("teams_manage");
     expect(memberOrg).not.toContain("database_manage");
 
     const readOnly = await toolNames(testAuth(["data:read"]));
@@ -188,6 +191,22 @@ describe("@flamingo/mcp", () => {
       query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 25, explain: false },
     });
     expect(recordToolCall).toHaveBeenCalledWith(auth, "records_query", "db_1");
+  });
+
+  it("delivers a validated team membership change to the organization backend", async () => {
+    const addMember = vi.fn<ReturnType<FlamingoBackend["team"]>["addMember"]>(async (userId, role) => ({
+      userId, role, addedAt: "2026-01-01T00:00:00.000Z",
+    }));
+    const team = vi.fn<FlamingoBackend["team"]>(() => ({
+      get: vi.fn(), update: vi.fn(), delete: vi.fn(), removeMember: vi.fn(), setMemberRole: vi.fn(), addMember,
+    }));
+    const auth = testAuth(["org:manage"]);
+    const client = await connect({ auth, backend: stubBackend({ assertOrgAdmin: async () => {}, team }) });
+    const change = { teamId: "tm_1", userId: "usr_1", role: "lead" };
+    const result = await client.callTool({ name: "teams_manage", arguments: { action: "add_member", ...change } });
+    expect(result.isError).not.toBe(true);
+    expect(team).toHaveBeenCalledWith(auth, change.teamId);
+    expect(addMember).toHaveBeenCalledWith(change.userId, change.role);
   });
 
   it("returns failures as the canonical error envelope", async () => {

@@ -64,7 +64,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         method: RulesTestInputSchema.shape.method.optional().describe("For action='test': operation method (read/get/list/write/create/update/delete/invoke)."),
         path: RulesTestInputSchema.shape.path.optional().describe("For action='test': document path, e.g. 'users/usr_1/notes/n1'."),
         rules: RulesTestInputSchema.shape.rules.describe("For action='test': optional draft rules source to test instead of active rules."),
-        auth: RulesTestInputSchema.shape.auth.describe("For action='test': simulated signed-in org member caller (omitted = caller)."),
+        auth: RulesTestInputSchema.shape.auth.describe("For action='test': simulate a member with optional teams, teamLeads and isGuest (omitted = caller)."),
         resource: RulesTestInputSchema.shape.resource.describe("For action='test': stored document (omitted/null = does not exist)."),
         requestData: RulesTestInputSchema.shape.requestData.describe("For action='test': incoming write data (request.resource.data)."),
       })
@@ -115,7 +115,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     description: [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
       "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`); pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries bump the rules version);",
-      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
+      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...`, `agt_...`, `tm_...` or `team:<slug>`).",
       "Tip: with shell access, call `project_sync` to download `flamingo.rules` + `flamingo.jsonc`, edit locally with your normal file/grep tools, and `rsync` back with validation and an automatic checkpoint.",
     ].join(" "),
     requiredScopes: ["rules:write"],
@@ -125,7 +125,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         action: z.enum(["apply", "set_roles"]).describe("Rules or role write operation."),
         bundle: DatabaseRulesBundleSchema.optional().describe("For action='apply': Security Rules and index settings bundle."),
         idempotencyKey: z.string().min(1).optional().describe("For action='apply': idempotency key for safe retries."),
-        principalId: z.string().min(1).optional().describe("For action='set_roles': target user or agent ID ('usr_...' or 'agt_...')."),
+        principalId: z.string().min(1).optional().describe("For action='set_roles': user, agent or team ID, or team:<slug> (e.g. team:engineering)."),
         roles: z.array(z.string().min(1)).optional().describe("For action='set_roles': roles to assign (replaces existing; pass [] to clear)."),
       })
       .superRefine((input, ctx) => {

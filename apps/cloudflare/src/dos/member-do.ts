@@ -13,6 +13,7 @@ import {
   type InboxWatchInput,
   type InboxWatchResponse,
   type MemberContext,
+  type MemberTeamSummary,
   type MemberDatabaseState,
   type MemberWorkspaceState,
   type PrincipalType,
@@ -25,7 +26,7 @@ import type {
 } from "../sites/browser-session-types.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
-import { renameColumn } from "./sql-schema.ts";
+import { addMissingColumns, renameColumn } from "./sql-schema.ts";
 
 const MAX_PREVIEW_SESSIONS_PER_MEMBER = 4;
 export const MAX_TABS_PER_PREVIEW_SESSION = 8;
@@ -95,6 +96,10 @@ export class MemberDO extends FlamingoDurableObject {
           created_at INTEGER NOT NULL
         );
       `);
+      addMissingColumns(ctx.storage.sql, [
+        ["_member_meta", "teams_json", "TEXT NOT NULL DEFAULT '[]'"],
+        ["_member_meta", "teams_revision", "INTEGER NOT NULL DEFAULT 0"],
+      ]);
       const cols = new Set(
         this.ctx.storage.sql
           .exec<{ name: string }>("PRAGMA table_info(_preview_browser_sessions)")
@@ -323,10 +328,25 @@ export class MemberDO extends FlamingoDurableObject {
     };
   }
 
+  async syncTeams(teams: MemberTeamSummary[], revision?: number): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `UPDATE _member_meta SET teams_json = ?, teams_revision = COALESCE(?, teams_revision)
+       WHERE ? IS NULL OR teams_revision < ?`,
+      JSON.stringify(teams), revision ?? null, revision ?? null, revision ?? null,
+    );
+  }
+
   async getMemberContext(): Promise<MemberContext | null> {
-    const rec = await this.getMember();
-    if (!rec) return null;
-    return { id: rec.memberId, roles: rec.roles, dbGrants: rec.dbGrants };
+    const row = this.ctx.storage.sql.exec<{
+      member_id: string; roles_json: string; db_grants_json: string; teams_json: string;
+    }>("SELECT member_id, roles_json, db_grants_json, teams_json FROM _member_meta LIMIT 1").toArray()[0];
+    if (!row) return null;
+    const roles = JSON.parse(row.roles_json) as string[];
+    return {
+      id: row.member_id, roles, dbGrants: JSON.parse(row.db_grants_json) as string[],
+      teams: JSON.parse(row.teams_json) as MemberTeamSummary[],
+      isGuest: roles.includes("guest"),
+    };
   }
 
   async grantDatabase(databaseId: string): Promise<string[]> {

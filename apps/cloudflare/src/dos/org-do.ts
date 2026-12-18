@@ -1,5 +1,6 @@
 import { managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
-import type { AuthContext } from "@flamingo/protocol";
+import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
+import type { AuthContext, TeamInput } from "@flamingo/protocol";
 import {
   createId,
   monotonicIdFactory,
@@ -174,14 +175,24 @@ const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
  */
 export class OrgDO extends FlamingoDurableObject {
   private readonly audit: AuditLogStore;
+  private readonly teams: OrgTeamStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.teams = new OrgTeamStore(ctx.storage.sql, {
+      transaction: (fn) => ctx.storage.transactionSync(fn),
+      scheduleRetry: () => this.scheduleAlarm(Date.now() + 30_000),
+      syncMember: (uid, teams, revision) => this.env.MEMBER_DO
+        .getByName(doNames.member(this.getMetaOrThrow().org_id, uid)).syncTeams(teams, revision),
+      revoke: (db, team) => this.env.DATABASE_DO
+        .getByName(doNames.database(this.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
+    });
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
+        ctx.storage.sql.exec(TEAM_TABLES_SQL);
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
@@ -365,6 +376,7 @@ export class OrgDO extends FlamingoDurableObject {
         ]);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
       });
+      if (this.teams.hasPendingSync()) await this.scheduleAlarm(Date.now() + 30_000);
     });
   }
 
@@ -644,7 +656,52 @@ export class OrgDO extends FlamingoDurableObject {
     );
   }
 
-  async getOverview(): Promise<OrgOverview> {
+  async createTeam(input: TeamInput) {
+    this.getMetaOrThrow();
+    return this.teams.create(input);
+  }
+
+  async listTeams() { return this.teams.list(); }
+  async getTeam(teamId: string) { return this.teams.get(teamId); }
+  async resolveTeamSlug(slug: string) { return this.teams.resolve(slug); }
+
+  async updateTeam(input: Partial<TeamInput> & { teamId: string }) {
+    return this.teams.update(input);
+  }
+
+  async deleteTeam(teamId: string) { return this.teams.delete(teamId); }
+
+  async addTeamMember(input: Omit<TeamMemberInput, "role"> & { role?: TeamMemberInput["role"] }) {
+    const orgId = this.getMetaOrThrow().org_id;
+    const member = await this.env.MEMBER_DO.getByName(doNames.member(orgId, input.userId)).getMember();
+    if (member?.principalType !== "user" || member.orgId !== orgId || member.principalId !== input.userId) {
+      throw new FlamingoError("NOT_FOUND", "Choose an existing user in this organization.");
+    }
+    return this.teams.changeMember({ ...input, role: input.role ?? "member" }, "add");
+  }
+
+  async setTeamMemberRole(input: TeamMemberInput) {
+    return this.teams.changeMember(input, "set_role");
+  }
+
+  async removeTeamMember(input: Omit<TeamMemberInput, "role">) {
+    await this.teams.changeMember(input, "remove");
+    return { removed: true as const, ...input };
+  }
+
+  async syncDatabaseTeamRoles(databaseId: string, teamId: string, roles: string[]) {
+    this.teams.syncDatabaseRoles(databaseId, teamId, roles);
+  }
+
+  async replaceDatabaseGrants(databaseId: string, grants: Array<{ principalId: string; roles: string[] }>) {
+    return this.teams.replaceDatabaseGrants(databaseId, grants);
+  }
+
+  async syncDatabaseUserGrant(databaseId: string, userId: string, granted: boolean) {
+    this.teams.syncUserGrant(databaseId, userId, granted);
+  }
+
+  async getOverview(caller?: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
     const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
@@ -662,6 +719,10 @@ export class OrgDO extends FlamingoDurableObject {
         .toArray();
     }
 
+    if (caller?.isGuest) {
+      const visible = this.teams.guestDatabases(caller.uid ?? "", caller.member?.dbGrants ?? []);
+      dbRows = dbRows.filter((row) => visible.has(row.id));
+    }
     const themeVersion = this.getOrgThemeVersionSync();
     const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
 
@@ -716,9 +777,9 @@ export class OrgDO extends FlamingoDurableObject {
           }
         : {}),
       databases,
-      folders,
-      agents,
-      oidcProviders,
+      folders: caller?.isGuest ? folders.filter((f) => databases.some((db) => db.folderId === f.id)) : folders,
+      agents: caller?.isGuest ? [] : agents,
+      oidcProviders: caller?.isGuest ? [] : oidcProviders,
       quota: {
         opsLimit: meta.ops_limit,
         opsUsed: meta.ops_used,
@@ -897,6 +958,7 @@ export class OrgDO extends FlamingoDurableObject {
         input.importToken ? Date.now() : null,
         input.importToken ? null : 0,
       );
+      if (input.ownerId) this.teams.syncUserGrant(dbId, input.ownerId, true);
       this.audit.recordSync({
         action: "database.create",
         resourceType: "database",
@@ -1224,6 +1286,7 @@ export class OrgDO extends FlamingoDurableObject {
             .toArray()[0]
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
+      this.teams.clearDatabase(input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
       this.audit.recordSync({
         action: "database.delete",
@@ -2726,6 +2789,11 @@ export class OrgDO extends FlamingoDurableObject {
       if (!current || current.temporary !== 1) return;
       for (const table of [
         "_org_meta",
+        "_team_sync_outbox",
+        "_team_members",
+        "_database_teams",
+        "_database_user_grants",
+        "_teams",
         "_databases",
         "_folders",
         "_templates",
@@ -2756,8 +2824,9 @@ export class OrgDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
       this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
     });
+    await this.teams.flush();
     const nextTemp = await this.handleTemporaryExpiry(now);
-    if (nextTemp !== null) await this.ctx.storage.setAlarm(Math.max(nextTemp, Date.now()));
+    if (nextTemp !== null) await this.scheduleAlarm(Math.max(nextTemp, Date.now()));
   }
 }
 

@@ -118,6 +118,7 @@ export interface DatabaseAdminRpcApi {
   templateGet(): Promise<DatabaseTemplateInfo | null>;
   /** Mark this database as an organization template (`null` stops it being one). */
   templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null>;
+  /** Team principals accept a stable tm_ ID or team:<slug>. Responses always use IDs. */
   setRole(principalId: string, roles: string[]): Promise<{ principalId: string; roles: string[] }>;
   listRoles(): Promise<Array<{ principalId: string; roles: string[] }>>;
   checkpoint(label?: string): Promise<CheckpointRecord>;

@@ -29,7 +29,7 @@ import {
   setDatabaseTemplate,
   summarizeDatabase,
 } from "./templates.ts";
-import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth } from "./auth.ts";
+import { assertDatabaseGrant, assertOrgAdmin, orgMemberOnly, auditActorFromAuth } from "./auth.ts";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { readBoundedText } from "./http.ts";
@@ -78,6 +78,11 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     return env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
   };
 
+  const manageTeams = async <T>(auth: AuthContext, change: (org: ReturnType<typeof orgStub>) => Promise<T>) => {
+    await assertOrgAdmin(env, auth, "manage organization teams");
+    return change(orgStub(auth));
+  };
+
   const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
     orgConnections: async (auth) => ({
@@ -95,10 +100,30 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     connectionsInspect: (auth, section) => inspectConnections(env, origin, auth, section),
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
     connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
-    orgOverview: (auth) => orgStub(auth).getOverview(),
+    orgOverview: (auth) => orgStub(auth).getOverview(auth.isGuest ? auth : undefined),
+    teamsList: async (auth) => {
+      const teams = await orgStub(auth).listTeams();
+      if (!auth.isGuest) return teams;
+      const mine = new Set(auth.teams?.map((team) => team.id));
+      return teams.filter((team) => mine.has(team.id));
+    },
+    teamCreate: (auth, input) => manageTeams(auth, (org) => org.createTeam(input)),
+    team: (auth, teamId) => {
+      if (auth.isGuest && !auth.teams?.some((team) => team.id === teamId)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Guests can only inspect teams they belong to.");
+      }
+      return {
+        get: () => orgStub(auth).getTeam(teamId),
+        update: (patch) => manageTeams(auth, (org) => org.updateTeam({ ...patch, teamId })),
+        delete: () => manageTeams(auth, (org) => org.deleteTeam(teamId)),
+        addMember: (userId, role) => manageTeams(auth, (org) => org.addTeamMember({ teamId, userId, role })),
+        removeMember: (userId) => manageTeams(auth, (org) => org.removeTeamMember({ teamId, userId })),
+        setMemberRole: (userId, role) => manageTeams(auth, (org) => org.setTeamMemberRole({ teamId, userId, role })),
+      };
+    },
     orgWorkspace: async (auth) => {
       const [rawOverview, ws] = await Promise.all([
-        orgStub(auth).getOverview(),
+        orgStub(auth).getOverview(auth.isGuest ? auth : undefined),
         memberStub(auth).getWorkspaceState(),
       ]);
       const overview = rawOverview as unknown as OrgOverview;
@@ -188,7 +213,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       memberStub(auth).setDatabaseStarred(input.databaseId, input.starred),
     workspaceSetMuted: (auth, input) =>
       memberStub(auth).setDatabaseMuted(input.databaseId, input.muted),
-    orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
+    orgAuditLog: (auth, input) => orgStub(orgMemberOnly(auth)).queryAuditLog(input),
     orgThemeGet: async (auth) => {
       const record = (await orgStub(auth).getOrgTheme()) as OrgThemeRecord | null;
       return resolveOrgTheme(record);
@@ -205,25 +230,25 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       };
       return resolveOrgTheme(record);
     },
-    databaseCreate: (auth, input) => createDatabase(env, auth, input, source),
-    databaseClone: (auth, input) => cloneDatabase(env, auth, input, source),
+    databaseCreate: (auth, input) => createDatabase(env, orgMemberOnly(auth), input, source),
+    databaseClone: (auth, input) => cloneDatabase(env, orgMemberOnly(auth), input, source),
     databaseRename: (auth, input) =>
-      orgStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
     logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
     logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
     databaseMove: (auth, input) =>
-      orgStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseMoveMany: (auth, input) =>
-      orgStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderCreate: (auth, input) =>
-      orgStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderRename: (auth, input) =>
-      orgStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderDelete: (auth, input) =>
-      orgStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     extensionsList: async (auth, input) => {
       const extensions = input.databaseId
         ? await listEffectiveExtensions(env, auth.orgId, input.databaseId)
@@ -255,7 +280,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       }
       return dbStub(auth, input.databaseId).removeExtension(auth, input.extensionId);
     },
-    templatesList: (auth) => listVisibleTemplates(env, auth.orgId),
+    templatesList: (auth) => listVisibleTemplates(env, orgMemberOnly(auth).orgId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseOwner(env, auth, input.databaseId);
       return setDatabaseTemplate(
@@ -268,7 +293,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       );
     },
     databaseDelete: (auth, input) =>
-      orgStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+      orgStub(orgMemberOnly(auth)).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) => {
@@ -433,7 +458,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         ifVersion: input.ifVersion,
         ignoreHtmlErrors: input.ignoreHtmlErrors,
       }),
-    usageReport: (auth, input) => orgStub(auth).getUsageReport({ databaseId: input.databaseId }),
+    usageReport: (auth, input) => orgStub(orgMemberOnly(auth)).getUsageReport({ databaseId: input.databaseId }),
     apisList: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
       // Workers RPC stub types cannot express `Record<string, unknown>` document data.

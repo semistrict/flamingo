@@ -1,5 +1,5 @@
 import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, QueryResponse, RecordEnvelope, WatchEvent } from "@flamingo/protocol";
-import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
+import { authDisplayName, getEffectiveRoles, teamClaims } from "../rules/flamingo.ts";
 
 /**
  * The seam between Flamingo's code runner (runtime-agnostic: what `env` holds, who code runs for,
@@ -157,12 +157,13 @@ export interface CodeThrown {
 export type CodeOutcome = ({ ok: true; value: unknown } | { ok: false; thrown: CodeThrown }) & CodeLogs;
 
 /** `env.CALLER` of `auth` (hydrated: its roles and session as the database holds them). */
-export function codeCallerOf(auth: AuthContext): CodeCaller {
+export function codeCallerOf(auth: AuthContext): CodeCaller & ReturnType<typeof teamClaims> {
   return {
     uid: auth.uid,
     principalType: auth.principalType,
     name: authDisplayName(auth),
     roles: getEffectiveRoles(auth),
+    ...teamClaims(auth),
     agent: auth.agent ? { id: auth.agent.id, name: auth.agent.name ?? null, kind: auth.agent.kind } : null,
     session: auth.session
       ? { id: auth.session.id, agentId: auth.session.agentId, participants: [...auth.session.participants] }

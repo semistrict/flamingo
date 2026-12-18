@@ -47,6 +47,16 @@ export function holdsOwnerRole(roles: Iterable<string>): boolean {
   return false;
 }
 
+/** Team claims come only from the authenticated membership snapshot, never from IdP claims. */
+export function teamClaims(auth: AuthContext) {
+  const teams = auth.teams ?? auth.member?.teams ?? [];
+  return {
+    teams: teams.map((team) => team.slug),
+    team_leads: teams.filter((team) => team.role === "lead").map((team) => team.slug),
+    is_guest: auth.isGuest ?? auth.member?.isGuest ?? false,
+  };
+}
+
 export function getEffectiveRoles(auth: AuthContext): string[] {
   const combined = auth.roleSimulation
     ? [...new Set(auth.roleSimulation.roles)]
@@ -120,6 +130,7 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     org_id: auth.orgId,
     org_member: auth.member !== null,
     roles: getEffectiveRoles(auth),
+    ...teamClaims(auth),
     is_owner: isOwner,
     // Deprecated (undocumented): `is_owner`'s earlier name, kept for rules written before it,
     // released extensions included.

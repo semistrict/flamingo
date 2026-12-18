@@ -6,6 +6,7 @@ export const ID_PREFIXES = {
   folder: "fld",
   user: "usr",
   member: "mem",
+  team: "tm",
   agent: "agt",
   session: "ses",
   record: "rec",

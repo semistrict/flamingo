@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TeamSlugSchema, type MemberTeamSummary } from "./teams.ts";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
 import { queryWhereIssue } from "./query-where.ts";
@@ -263,6 +264,8 @@ export interface DatabaseAgentInfo {
 }
 
 export interface MemberContext {
+  teams?: MemberTeamSummary[];
+  isGuest?: boolean;
   id: string;
   roles: string[];
   dbGrants: string[];
@@ -298,6 +301,8 @@ export interface AuthRoleSimulation {
 }
 
 export interface AuthContext {
+  teams?: MemberTeamSummary[];
+  isGuest?: boolean;
   /** Set by the outside API broker only for a real browser session. */
   personalSession?: boolean;
   orgId: string;
@@ -475,6 +480,9 @@ export const SimulatedAuthSchema = z.object({
   roles: z.array(z.string().min(1)).default([]),
   /** Optional database-scoped roles merged into `request.auth.token.flamingo.roles`. */
   dbRoles: z.array(z.string().min(1)).optional(),
+  teams: z.array(TeamSlugSchema).optional(),
+  teamLeads: z.array(TeamSlugSchema).optional(),
+  isGuest: z.boolean().optional(),
   /** Optional display name (`request.auth.token.flamingo.display_name`). */
   displayName: z.string().min(1).nullable().optional(),
   /** Optional coding/runtime agent acting for this caller (`request.auth.token.flamingo.actor_agent`). Pass a name string (e.g. `"Robin"`) or object. */

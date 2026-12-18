@@ -63,7 +63,7 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
           target: match,
           ...at,
           warning: `'allow ${allow.methods.join(", ")}' on '${match}' lets every organization member ${writes.join("/")} documents without a role or ownership check.`,
-          solution: "Require a role check or an ownership check such as `resource.flamingo.owner_id == request.auth.uid`.",
+          solution: "Require a team check (`request.auth.token.flamingo.teams.hasAny(['engineering'])`), a role check or an ownership check such as `resource.flamingo.owner_id == request.auth.uid`.",
         });
       }
       continue;

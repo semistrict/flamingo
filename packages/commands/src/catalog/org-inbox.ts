@@ -6,6 +6,10 @@ import {
   MAX_INBOX_QUERY_LIMIT,
   MAX_INBOX_WATCH_TIMEOUT_MS,
   OrgThemeInputSchema,
+  TeamIdSchema,
+  TeamInputSchema,
+  TeamMemberSchema,
+  TeamRoleSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "../command.ts";
 import { READ_ONLY, AuditFilterShape, peekStringField } from "./shared.ts";
@@ -18,6 +22,7 @@ export const ORG_INBOX_COMMANDS = [
       "Read organization-level information (choose `section`, default `'overview'`):",
       "`connections` — open the signed-in organization connection manager to register service keys or OAuth apps, manage maintainers and approve database requests;",
       "`overview` — compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs (call this first to discover database/folder IDs);",
+      "`teams` — list organization teams or supply `teamId` to see a team’s members and database roles;",
       "`workspace` — the signed-in user's starred databases, recently opened databases, recently edited databases, and unread inbox count;",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-page layout rules (call before authoring `flamingo:pages`);",
       "`templates` — org and featured public templates you can pass to `database_manage({ action: 'create', template })`;",
@@ -32,6 +37,7 @@ export const ORG_INBOX_COMMANDS = [
       } else if (
         section === "connections" ||
         section === "overview" ||
+        section === "teams" ||
         section === "workspace" ||
         section === "theme" ||
         section === "templates" ||
@@ -42,9 +48,10 @@ export const ORG_INBOX_COMMANDS = [
     },
     input: z.object({
       section: z
-        .enum(["overview", "workspace", "connections", "theme", "templates", "audit_log", "usage"])
+        .enum(["overview", "teams", "workspace", "connections", "theme", "templates", "audit_log", "usage"])
         .default("overview")
         .describe("Which organization section to read (default 'overview')."),
+      teamId: TeamIdSchema.optional().describe("For section='teams', inspect one team by ID."),
       databaseId: z.string().min(1).optional().describe("Optional database filter when section='usage'."),
       ...AuditFilterShape,
     }),
@@ -55,6 +62,8 @@ export const ORG_INBOX_COMMANDS = [
           return backend.orgConnections(auth);
         case "overview":
           return backend.orgOverview(auth);
+        case "teams":
+          return input.teamId ? backend.team(auth, input.teamId).get() : backend.teamsList(auth);
         case "workspace":
           return backend.orgWorkspace(auth);
         case "theme":
@@ -110,6 +119,65 @@ export const ORG_INBOX_COMMANDS = [
       switch (input.action) {
         case "set_theme":
           return backend.orgThemeSet(auth, { theme: input.theme ?? null });
+      }
+    },
+  }),
+
+  defineCommand({
+    name: "teams_manage",
+    title: "Manage Organization Teams",
+    description: [
+      "Organization admins with org:manage can create a team (slug, name), update or delete one (teamId),",
+      "or add_member, remove_member and set_member_role (teamId, userId, role 'member' or 'lead').",
+      "Discover team IDs with org_inspect({ section: 'teams' }). Database roles granted to team:<slug> survive renames.",
+    ].join(" "),
+    requiredScopes: ["org:manage"],
+    authorize: (backend, auth) => backend.assertOrgAdmin(auth, "manage organization teams"),
+    input: z.object({
+      action: z.enum(["create", "update", "delete", "add_member", "remove_member", "set_member_role"]),
+      teamId: TeamIdSchema.optional(),
+      slug: TeamInputSchema.shape.slug.optional(),
+      name: TeamInputSchema.shape.name.optional(),
+      description: TeamInputSchema.shape.description.unwrap().optional(),
+      color: TeamInputSchema.shape.color.unwrap().optional(),
+      external: TeamInputSchema.shape.external.unwrap().optional(),
+      userId: TeamMemberSchema.shape.userId.optional(),
+      role: TeamRoleSchema.optional(),
+    }).superRefine((input, ctx) => {
+      const requireField = (key: keyof typeof input) => {
+        if (input[key] === undefined) ctx.addIssue({
+          code: "custom", path: [key], message: `${key} is required for ${input.action}.`,
+        });
+      };
+      if (input.action === "create") {
+        requireField("slug");
+        requireField("name");
+      } else {
+        requireField("teamId");
+      }
+      if (input.action === "update" && !Object.keys(TeamInputSchema.shape).some((key) => key in input)) {
+        ctx.addIssue({ code: "custom", message: "Supply at least one team field to update." });
+      }
+      if (["add_member", "remove_member", "set_member_role"].includes(input.action)) requireField("userId");
+      if (input.action === "set_member_role") requireField("role");
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    run: (backend, auth, { action, teamId, userId, role, ...fields }): Promise<unknown> => {
+      if (action === "create") {
+        return backend.teamCreate(auth, { ...fields, name: fields.name!, slug: fields.slug! });
+      }
+      const team = backend.team(auth, teamId!);
+      switch (action) {
+        case "update":
+          return team.update(fields);
+        case "delete":
+          return team.delete();
+        case "add_member":
+          return team.addMember(userId!, role ?? "member");
+        case "remove_member":
+          return team.removeMember(userId!);
+        case "set_member_role":
+          return team.setMemberRole(userId!, role!);
       }
     },
   }),
