@@ -110,6 +110,12 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       expect(createdTeam.slug).toBe("engineering");
       expect(createdTeam.name).toBe("Engineering");
 
+      // Have member visit once so their MEMBER_DO record is provisioned before adding to a team
+      const memberInitRes = await SELF.fetch(`${APP_ORIGIN}/api/console/teams`, {
+        headers: sameOriginHeaders(memberCookie),
+      });
+      expect(memberInitRes.status).toBe(200);
+
       // Admin adds member and promotes to lead
       const addMemberRes = await SELF.fetch(
         `${APP_ORIGIN}/api/console/teams/${encodeURIComponent(createdTeam.id)}/members`,
@@ -473,7 +479,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
     // Declare an indexed field on `tickets` so we can verify both `indexed` and `scan` explain modes
     await t.dbStub.rulesApply(t.owner, {
       rules: "match /tickets/{id} { allow read, write: if true; }",
-      indexedFields: { tickets: ["priority"] },
+      indexedFields: [{ match: "tickets/{id}", fields: ["priority"] }],
     });
 
     // Seed 125 records via batch (in chunks of 50)
