@@ -276,7 +276,7 @@ describe("sub-account resource grants", () => {
         ],
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/workers/scripts",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/workers/scripts",
           itemsPath: "result",
           idField: "id",
           labelField: "id",
@@ -298,7 +298,7 @@ describe("sub-account resource grants", () => {
         ],
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/d1/database",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/d1/database",
           itemsPath: "result",
           idField: "uuid",
           labelField: "name",
@@ -321,7 +321,7 @@ describe("sub-account resource grants", () => {
         ],
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/r2/buckets",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/r2/buckets",
           itemsPath: "result.buckets",
           idField: "name",
           labelField: "name",
@@ -349,6 +349,7 @@ describe("sub-account resource grants", () => {
         label: "Notion Database",
         pluralLabel: "Notion Databases",
         enforced: true,
+        idNormalize: "strip-hyphens",
         appliesTo: { hosts: ["api.notion.com"], pathPrefixes: ["/v1/databases/"] },
         pathTemplates: ["/v1/databases/{id}", "/v1/databases/{id}/*"],
         discovery: {
@@ -380,8 +381,11 @@ describe("sub-account resource grants", () => {
       expect(awsBucket).toMatchObject({
         kind: "s3_bucket",
         enforced: true,
-        discovery: { format: "aws_s3_buckets_xml", idField: "Name", labelField: "Name" },
+        discovery: { format: "xml", xmlItemTag: "Bucket", idField: "Name", labelField: "Name" },
       });
+      expect(awsBucket?.disallowPattern).toBeTruthy();
+      expect(awsBucket?.appliesTo?.hosts?.length).toBeGreaterThan(0);
+      expect(awsBucket?.matchRules?.length).toBeGreaterThan(0);
       expect(awsBucket?.hostTemplates).toBeUndefined();
       expect(awsBucket?.pathTemplates).toBeUndefined();
 
@@ -542,6 +546,7 @@ describe("sub-account resource grants", () => {
         ["aws", { kind: "s3_bucket", id: "My-Upper-Bucket", label: "bad" }],
         ["aws", { kind: "s3_bucket", id: "bad..bucket", label: "bad" }],
         ["aws", { kind: "s3_bucket", id: "bad.-bucket", label: "bad" }],
+        ["aws", { kind: "s3_bucket", id: "bad-.bucket", label: "bad" }],
         ["aws", { kind: "s3_bucket", id: "a/b", label: "bad" }],
         // Google calendar whitespace, slashes, query/hash, traversal
         ["google", { kind: "calendar", id: "a/b", label: "bad" }],
@@ -824,6 +829,9 @@ describe("sub-account resource grants", () => {
         ["s3.us-east-1.amazonaws.com", "/logs-prod/%2e%2e/other-bucket/a"],
         ["other-bucket.s3.us-east-1.amazonaws.com", "/"],
         ["other-bucket.s3.us-east-1.amazonaws.com", "/logs-prod/a"],
+        ["other.dotted.bucket.s3.us-east-1.amazonaws.com", "/a"],
+        ["s3.other-bucket.s3.us-east-1.amazonaws.com", "/logs-prod/secret"],
+        ["other-bucket.s3-us-east-1.amazonaws.com", "/a"],
         ["logs-prod-2.s3.amazonaws.com", "/a"],
         ["ab.s3.us-east-1.amazonaws.com", "/a"],
       ] as const) {
@@ -837,6 +845,35 @@ describe("sub-account resource grants", () => {
           `expected ${host}${pathname} to be blocked`,
         ).toBe(false);
       }
+
+      // Dotted S3 bucket names work in both virtual-hosted and path-style URLs
+      const dottedBucket: GrantedResource[] = [
+        { kind: "s3_bucket", id: "my.prod-bucket-01", label: "my.prod-bucket-01" },
+      ];
+      expect(
+        checkGrantedResourceAccess({
+          providerId: "aws",
+          resources: dottedBucket,
+          host: "my.prod-bucket-01.s3.us-east-1.amazonaws.com",
+          pathname: "/reports/q1.csv",
+        }),
+      ).toEqual({ ok: true });
+      expect(
+        checkGrantedResourceAccess({
+          providerId: "aws",
+          resources: dottedBucket,
+          host: "s3.us-east-1.amazonaws.com",
+          pathname: "/my.prod-bucket-01/reports/q1.csv",
+        }),
+      ).toEqual({ ok: true });
+      expect(
+        checkGrantedResourceAccess({
+          providerId: "aws",
+          resources: dottedBucket,
+          host: "evil.my.prod-bucket-01.s3.us-east-1.amazonaws.com",
+          pathname: "/reports/q1.csv",
+        }).ok,
+      ).toBe(false);
 
       // Combined region + s3_bucket intersection
       const regionAndBucket: GrantedResource[] = [

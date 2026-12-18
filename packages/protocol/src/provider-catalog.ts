@@ -2,7 +2,6 @@ import {
   awsOidcServiceHost,
   GrantedResourceSchema,
   isAwsServiceEndpointHost,
-  isValidAwsS3Bucket,
   type AllowedOperationRule,
   type AwsOidcServiceId,
   type GrantedResource,
@@ -57,12 +56,14 @@ export interface ProviderResourceDiscovery {
   url: string;
   /** Optional JSON request body for POST discovery endpoints (e.g. Linear GraphQL, Notion Search). */
   body?: string;
-  /** Optional parent resource kind used to resolve URL placeholders such as `{accountId}`. */
+  /** Optional parent resource kind used to resolve the `{parent}` URL placeholder. */
   parentKind?: string;
   /** Optional dotted path to the array inside JSON response (omit if root is an array). */
   itemsPath?: string;
-  /** For XML responses (e.g. AWS S3 ListBuckets). */
-  format?: "json" | "aws_s3_buckets_xml";
+  /** Response format (`"json"` by default, or `"xml"` with `xmlItemTag`). */
+  format?: "json" | "xml";
+  /** Repeating XML element tag name when `format` is `"xml"`. */
+  xmlItemTag?: string;
   idField: string;
   labelField: string;
   /** Optional dotted/nested path to the label (overrides `labelField` when set). */
@@ -74,6 +75,13 @@ export interface ProviderResourceDiscovery {
   staticOptions?: readonly ProviderResourceOption[];
   /** Optional extra headers (e.g. GitHub Accept header). */
   headers?: Readonly<Record<string, string>>;
+}
+
+export interface ProviderResourceMatchRule {
+  /** Optional host template (`{id}` = resource ID, `*` = single DNS label, `**` = one or more labels). */
+  host?: string;
+  /** Optional path template (`{id}` / `{encodedId}`, single-segment `*`, or trailing `/*`). */
+  path?: string;
 }
 
 export interface ProviderResourceType {
@@ -100,10 +108,19 @@ export interface ProviderResourceType {
    * Example for GitHub repo `owner/repo`: `["/repos/{id}", "/repos/{id}/*"]`.
    */
   pathTemplates?: readonly string[];
-  /** Optional host templates (e.g. AWS region `*.{id}.amazonaws.com`). */
+  /** Optional host templates (e.g. AWS region `**.{id}.amazonaws.com`). */
   hostTemplates?: readonly string[];
+  /**
+   * Optional declarative host+path match rules. A rule matches when both its `host` (if present)
+   * and `path` (if present) match; a granted resource permits the request if any rule matches.
+   */
+  matchRules?: readonly ProviderResourceMatchRule[];
   /** Optional regex validating resource IDs before compiling constraints (prevents path injection). */
   idPattern?: string;
+  /** Optional regex rejecting otherwise pattern-matching IDs (e.g. IPv4 literals or adjacent separators). */
+  disallowPattern?: string;
+  /** Optional normalization applied when comparing resource IDs against request segments. */
+  idNormalize?: "strip-hyphens" | "lowercase";
   /** Whether selecting this resource constrains proxied API requests server-side (true by default). */
   enforced?: boolean;
 }
@@ -403,7 +420,8 @@ const providers = [
           labelField: "title.0.plain_text",
           subtitleField: "url",
         },
-        idPattern: "^[a-fA-F0-9-]{32,36}$",
+        idPattern: "^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+        idNormalize: "strip-hyphens",
         appliesTo: {
           hosts: ["api.notion.com"],
           pathPrefixes: ["/v1/databases/"],
@@ -631,7 +649,7 @@ const providers = [
         description: "Limit Cloudflare Workers API access to specific scripts.",
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/workers/scripts",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/workers/scripts",
           itemsPath: "result",
           idField: "id",
           labelField: "id",
@@ -655,7 +673,7 @@ const providers = [
         description: "Limit Cloudflare D1 API access to specific databases.",
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/d1/database",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/d1/database",
           itemsPath: "result",
           idField: "uuid",
           labelField: "name",
@@ -680,7 +698,7 @@ const providers = [
         description: "Limit Cloudflare R2 API access to specific buckets.",
         discovery: {
           method: "GET",
-          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/r2/buckets",
+          url: "https://api.cloudflare.com/client/v4/accounts/{parent}/r2/buckets",
           itemsPath: "result.buckets",
           idField: "name",
           labelField: "name",
@@ -808,7 +826,8 @@ const providers = [
         },
         idPattern: "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
         hostTemplates: [
-          "*.{id}.amazonaws.com",
+          "**.{id}.amazonaws.com",
+          "**.{id}.amazonaws.com.cn",
           "ce.us-east-1.amazonaws.com",
           "sts.amazonaws.com",
           "sts.{id}.amazonaws.com",
@@ -823,11 +842,47 @@ const providers = [
         discovery: {
           method: "GET",
           url: "https://s3.{region}.amazonaws.com/",
-          format: "aws_s3_buckets_xml",
+          format: "xml",
+          xmlItemTag: "Bucket",
           idField: "Name",
           labelField: "Name",
         },
         idPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+        disallowPattern: "\\.\\.|\\.-|-\\.|^\\d{1,3}(?:\\.\\d{1,3}){3}$",
+        appliesTo: {
+          hosts: [
+            "**.s3.**.amazonaws.com",
+            "**.s3.amazonaws.com",
+            "**.s3-*.amazonaws.com",
+            "s3.**.amazonaws.com",
+            "s3-*.amazonaws.com",
+            "s3.amazonaws.com",
+            "**.s3.**.amazonaws.com.cn",
+            "**.s3-*.amazonaws.com.cn",
+            "s3.**.amazonaws.com.cn",
+            "s3-*.amazonaws.com.cn",
+          ],
+        },
+        matchRules: [
+          { host: "{id}.s3.*.amazonaws.com" },
+          { host: "{id}.s3.dualstack.*.amazonaws.com" },
+          { host: "{id}.s3.amazonaws.com" },
+          { host: "{id}.s3-*.amazonaws.com" },
+          { host: "{id}.s3.*.amazonaws.com.cn" },
+          { host: "{id}.s3.dualstack.*.amazonaws.com.cn" },
+          { host: "s3.*.amazonaws.com", path: "/{id}" },
+          { host: "s3.*.amazonaws.com", path: "/{id}/*" },
+          { host: "s3.dualstack.*.amazonaws.com", path: "/{id}" },
+          { host: "s3.dualstack.*.amazonaws.com", path: "/{id}/*" },
+          { host: "s3.amazonaws.com", path: "/{id}" },
+          { host: "s3.amazonaws.com", path: "/{id}/*" },
+          { host: "s3-*.amazonaws.com", path: "/{id}" },
+          { host: "s3-*.amazonaws.com", path: "/{id}/*" },
+          { host: "s3.*.amazonaws.com.cn", path: "/{id}" },
+          { host: "s3.*.amazonaws.com.cn", path: "/{id}/*" },
+          { host: "s3.dualstack.*.amazonaws.com.cn", path: "/{id}" },
+          { host: "s3.dualstack.*.amazonaws.com.cn", path: "/{id}/*" },
+        ],
         enforced: true,
       },
     ],
@@ -971,10 +1026,6 @@ export function matchApiPath(allowedPattern: string, requestPath: string): boole
 const RESOURCE_HOST_RE =
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DANGEROUS_PATH_ESCAPE_RE = /%(?:2f|5c|2e|25|0[0-9a-f]|1[0-9a-f]|7f)/i;
-const AWS_S3_PATH_STYLE_RE =
-  /^s3(?:(?:\.dualstack)?\.[a-z]{2}(?:-[a-z]+)+-\d+|-[a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com(?:\.cn)?$/;
-const AWS_S3_VIRTUAL_HOST_RE =
-  /^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3(?:(?:\.dualstack)?\.[a-z]{2}(?:-[a-z]+)+-\d+|-[a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com(?:\.cn)?$/;
 
 export type ResourceAccessCheckResult =
   | { ok: true }
@@ -996,25 +1047,20 @@ function isSafeResourceId(id: string): boolean {
   return id.split("/").every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
-const NOTION_UUID_RE =
-  /^[a-f0-9]{32}$|^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-
-function normalizeNotionUuid(id: string): string | null {
-  if (!NOTION_UUID_RE.test(id)) return null;
-  const hex = id.replaceAll("-", "").toLowerCase();
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+function matchesResourceIdPatterns(
+  resourceType: Pick<ProviderResourceType, "idPattern" | "disallowPattern">,
+  id: string,
+): boolean {
+  if (resourceType.idPattern && !new RegExp(resourceType.idPattern).test(id)) return false;
+  if (resourceType.disallowPattern && new RegExp(resourceType.disallowPattern).test(id)) return false;
+  return true;
 }
 
 function isValidResourceIdForType(
-  providerId: ProviderId,
   resourceType: ProviderResourceType,
   id: string,
 ): boolean {
-  if (!isSafeResourceId(id)) return false;
-  if (resourceType.idPattern && !new RegExp(resourceType.idPattern).test(id)) return false;
-  if (providerId === "aws" && resourceType.kind === "s3_bucket" && !isValidAwsS3Bucket(id)) return false;
-  if (providerId === "notion" && resourceType.kind === "database" && !NOTION_UUID_RE.test(id)) return false;
-  return true;
+  return isSafeResourceId(id) && matchesResourceIdPatterns(resourceType, id);
 }
 
 /** Validate a granted resource against its provider catalog entry and ID safety rules. */
@@ -1050,7 +1096,7 @@ export function validateGrantedResource(
       },
     );
   }
-  if (!isValidResourceIdForType(provider.id, resourceType, parsed.data.id)) {
+  if (!isValidResourceIdForType(resourceType, parsed.data.id)) {
     throw new FlamingoError(
       "INVALID_QUERY",
       `Invalid ${resourceType.label} ID '${parsed.data.id}' for ${provider.name}.`,
@@ -1092,26 +1138,67 @@ function parseSafePathname(
   return { segments, hasTrailingSlash };
 }
 
-function matchHostLabels(
-  tParts: readonly string[],
+type HostPatternToken =
+  | { kind: "multi" }
+  | { kind: "glob"; value: string }
+  | { kind: "literal"; value: string };
+
+function tokenizeHostTemplate(template: string, id?: string): HostPatternToken[] {
+  const tokens: HostPatternToken[] = [];
+  for (const raw of template.toLowerCase().split(".")) {
+    if (id !== undefined && raw.includes("{id}")) {
+      for (const seg of raw.replaceAll("{id}", id.toLowerCase()).split(".")) {
+        tokens.push({ kind: "literal", value: seg });
+      }
+    } else if (raw === "**") {
+      tokens.push({ kind: "multi" });
+    } else if (raw.includes("*")) {
+      tokens.push({ kind: "glob", value: raw });
+    } else {
+      tokens.push({ kind: "literal", value: raw });
+    }
+  }
+  return tokens;
+}
+
+function matchHostGlobLabel(patternLabel: string, hostLabel: string): boolean {
+  if (patternLabel === "*") return hostLabel.length > 0;
+  const escaped = patternLabel.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".+");
+  return new RegExp(`^${escaped}$`).test(hostLabel);
+}
+
+function matchHostTokens(
+  tokens: readonly HostPatternToken[],
   hParts: readonly string[],
   ti = 0,
   hi = 0,
 ): boolean {
-  if (ti === tParts.length) return hi === hParts.length;
-  if (tParts[ti] === "*") {
+  if (ti === tokens.length) return hi === hParts.length;
+  const token = tokens[ti]!;
+  if (token.kind === "multi") {
     for (let nextHi = hi + 1; nextHi <= hParts.length; nextHi++) {
-      if (matchHostLabels(tParts, hParts, ti + 1, nextHi)) return true;
+      if (matchHostTokens(tokens, hParts, ti + 1, nextHi)) return true;
     }
     return false;
   }
-  if (hi >= hParts.length || tParts[ti] !== hParts[hi]) return false;
-  return matchHostLabels(tParts, hParts, ti + 1, hi + 1);
+  if (hi >= hParts.length) return false;
+  const hostLabel = hParts[hi]!;
+  const matched =
+    token.kind === "glob" ? matchHostGlobLabel(token.value, hostLabel) : token.value === hostLabel;
+  if (!matched) return false;
+  return matchHostTokens(tokens, hParts, ti + 1, hi + 1);
+}
+
+function matchHostPattern(pattern: string, hostLower: string): boolean {
+  return matchHostTokens(tokenizeHostTemplate(pattern), hostLower.split("."));
 }
 
 function matchHostTemplate(template: string, id: string, hostLower: string): boolean {
-  const compiled = template.replaceAll("{id}", id).toLowerCase();
-  return matchHostLabels(compiled.split("."), hostLower.split("."));
+  return matchHostTokens(tokenizeHostTemplate(template, id), hostLower.split("."));
+}
+
+function normalizeResourceId(value: string, mode: "strip-hyphens" | "lowercase"): string {
+  return mode === "strip-hyphens" ? value.replaceAll("-", "").toLowerCase() : value.toLowerCase();
 }
 
 function matchPathTemplate(
@@ -1119,6 +1206,7 @@ function matchPathTemplate(
   id: string,
   segments: readonly string[],
   hasTrailingSlash: boolean,
+  resourceType?: Pick<ProviderResourceType, "idPattern" | "disallowPattern" | "idNormalize">,
 ): boolean {
   if (!template.startsWith("/")) return false;
   if (template === "/") return segments.length === 0;
@@ -1128,16 +1216,28 @@ function matchPathTemplate(
   const isWildcard = rawParts.at(-1) === "*";
   if (isWildcard) rawParts.pop();
 
-  const expanded: string[] = [];
+  const idNormalize = resourceType?.idNormalize;
+  type PathSlot =
+    | { kind: "wildcard" }
+    | { kind: "literal"; value: string }
+    | { kind: "normalizedId"; value: string };
+
+  const expanded: PathSlot[] = [];
   for (const part of rawParts) {
-    if (part === "{encodedId}") {
-      expanded.push(id);
+    if (part === "*") {
+      expanded.push({ kind: "wildcard" });
+    } else if ((part === "{id}" || part === "{encodedId}") && idNormalize && !id.includes("/")) {
+      expanded.push({ kind: "normalizedId", value: normalizeResourceId(id, idNormalize) });
+    } else if (part === "{encodedId}") {
+      expanded.push({ kind: "literal", value: id });
     } else if (part.includes("{encodedId}")) {
-      expanded.push(part.replaceAll("{encodedId}", id));
+      expanded.push({ kind: "literal", value: part.replaceAll("{encodedId}", id) });
     } else if (part.includes("{id}")) {
-      expanded.push(...part.replaceAll("{id}", id).split("/"));
+      for (const seg of part.replaceAll("{id}", id).split("/")) {
+        expanded.push({ kind: "literal", value: seg });
+      }
     } else {
-      expanded.push(part);
+      expanded.push({ kind: "literal", value: part });
     }
   }
 
@@ -1149,63 +1249,20 @@ function matchPathTemplate(
   }
 
   for (let i = 0; i < expanded.length; i++) {
-    if (expanded[i] === "*") {
-      const seg = segments[i];
+    const slot = expanded[i]!;
+    const seg = segments[i]!;
+    if (slot.kind === "wildcard") {
       if (!seg || seg === "." || seg === ".." || seg.includes("/")) return false;
       continue;
     }
-    if (segments[i] !== expanded[i]) return false;
+    if (slot.kind === "normalizedId") {
+      if (resourceType && !matchesResourceIdPatterns(resourceType, seg)) return false;
+      if (normalizeResourceId(seg, idNormalize!) !== slot.value) return false;
+      continue;
+    }
+    if (seg !== slot.value) return false;
   }
   return true;
-}
-
-function matchResourcePathTemplates(
-  providerId: ProviderId,
-  resourceType: ProviderResourceType,
-  id: string,
-  segments: readonly string[],
-  hasTrailingSlash: boolean,
-): boolean {
-  let effectiveId = id;
-  let effectiveSegments = segments;
-  if (providerId === "notion" && resourceType.kind === "database") {
-    const normalizedId = normalizeNotionUuid(id);
-    if (!normalizedId) return false;
-    effectiveId = normalizedId;
-    if (segments.length >= 3 && segments[0] === "v1" && segments[1] === "databases") {
-      const normalizedSegment = normalizeNotionUuid(segments[2]!);
-      if (normalizedSegment) {
-        effectiveSegments = [segments[0], segments[1], normalizedSegment, ...segments.slice(3)];
-      }
-    }
-  }
-  return resourceType.pathTemplates!.some((tpl) =>
-    matchPathTemplate(tpl, effectiveId, effectiveSegments, hasTrailingSlash),
-  );
-}
-
-type ParsedAwsS3Host =
-  | { isS3: false }
-  | { isS3: true; style: "path" }
-  | { isS3: true; style: "virtual"; bucket: string };
-
-function parseAwsS3Host(hostLower: string): ParsedAwsS3Host {
-  if (AWS_S3_PATH_STYLE_RE.test(hostLower)) {
-    return { isS3: true, style: "path" };
-  }
-  const virtualMatch = AWS_S3_VIRTUAL_HOST_RE.exec(hostLower);
-  if (virtualMatch) {
-    const bucket = virtualMatch[1]!;
-    return { isS3: true, style: "virtual", bucket: isValidAwsS3Bucket(bucket) ? bucket : "" };
-  }
-  if (
-    (hostLower.endsWith(".amazonaws.com") || hostLower.endsWith(".amazonaws.com.cn")) &&
-    (hostLower.startsWith("s3.") || hostLower.includes(".s3."))
-  ) {
-    // Unrecognized S3-shaped host: fail closed as an S3 host with no valid bucket.
-    return { isS3: true, style: "virtual", bucket: "" };
-  }
-  return { isS3: false };
 }
 
 function groupResourcesByKind(
@@ -1297,7 +1354,7 @@ function resourceTypeAppliesTo(
 ): boolean {
   const scope = resourceType.appliesTo;
   if (!scope) return true;
-  if (scope.hosts?.length && !scope.hosts.some((h) => h.toLowerCase() === hostLower)) {
+  if (scope.hosts?.length && !scope.hosts.some((h) => matchHostPattern(h, hostLower))) {
     return false;
   }
   if (scope.pathPrefixes?.length && !scope.pathPrefixes.some((p) => matchesPathPrefix(p, decodedPath))) {
@@ -1315,9 +1372,8 @@ function resourceTypeAppliesTo(
  * - Empty `resources` permits all requests already allowed by the connection grant.
  * - Non-empty `resources` with a missing or unrecognized `providerId` fails closed.
  * - Within a resource `kind`, granted resources are unioned (any approved resource matches).
- * - Distinct enforced constraint axes (e.g. `aws:region` and `aws:s3_bucket`) are intersected.
- * - Non-S3 AWS hosts pass `aws:s3_bucket` checks while still being governed by `aws:region`.
- * - Resource types declaring `appliesTo` govern only requests matching those hosts and path prefixes.
+ * - Distinct enforced constraint axes are intersected once their `appliesTo` scope matches.
+ * - Resource types declaring `appliesTo` govern only requests matching those hosts and paths.
  */
 export function checkGrantedResourceAccess(input: {
   providerId: ProviderId | "google" | null | undefined;
@@ -1363,7 +1419,7 @@ export function checkGrantedResourceAccess(input: {
     }
     if (resourceType.enforced === false) continue;
     for (const item of items) {
-      if (!isValidResourceIdForType(provider.id, resourceType, item.id)) {
+      if (!isValidResourceIdForType(resourceType, item.id)) {
         return {
           ok: false,
           reason: `Granted ${resourceType.label} ID '${item.id}' is invalid.`,
@@ -1408,39 +1464,11 @@ export function checkGrantedResourceAccess(input: {
       continue;
     }
 
-    // AWS S3 bucket constraints apply only to S3 hosts and enforce exact bucket boundaries
-    // across both virtual-hosted and path-style URLs (blocking root `/` listing and other buckets).
-    if (provider.id === "aws" && resourceType.kind === "s3_bucket") {
-      const s3Host = parseAwsS3Host(hostLower);
-      if (!s3Host.isS3) continue;
-      const grantedBuckets = new Set(items.map((item) => item.id));
-      if (s3Host.style === "virtual") {
-        if (!grantedBuckets.has(s3Host.bucket)) {
-          return {
-            ok: false,
-            reason: `S3 bucket '${s3Host.bucket || hostLower}' is outside the granted ${resourceType.pluralLabel}.`,
-            hint: `Request access to this S3 bucket or target one of the granted buckets: ${[...grantedBuckets].join(", ")}.`,
-          };
-        }
-      } else {
-        const pathBucket = parsedPath.segments[0];
-        if (!pathBucket || !grantedBuckets.has(pathBucket)) {
-          return {
-            ok: false,
-            reason: pathBucket
-              ? `S3 bucket '${pathBucket}' is outside the granted ${resourceType.pluralLabel}.`
-              : "Listing all S3 buckets at '/' is not allowed when access is narrowed to specific S3 buckets.",
-            hint: `Target one of the granted S3 buckets (${[...grantedBuckets].join(", ")}) or request access to another bucket.`,
-          };
-        }
-      }
-      continue;
-    }
-
+    const hasMatchRules = Boolean(resourceType.matchRules?.length);
     const hasHostTemplates = Boolean(resourceType.hostTemplates?.length);
     const hasPathTemplates = Boolean(resourceType.pathTemplates?.length);
 
-    if (!hasHostTemplates && !hasPathTemplates) {
+    if (!hasMatchRules && !hasHostTemplates && !hasPathTemplates) {
       return {
         ok: false,
         reason: `Resource kind '${resourceType.kind}' for ${provider.name} cannot be enforced without host or path rules.`,
@@ -1448,29 +1476,36 @@ export function checkGrantedResourceAccess(input: {
       };
     }
 
-    // Unscoped path-only groups on disjoint namespaces (e.g. Cloudflare account + zone)
+    // Unscoped path-only groups on disjoint namespaces (e.g. account + zone)
     // are unioned so granting both allows either namespace while rejecting everything else.
-    // Scoped groups (`appliesTo`) are intersected directly once their scope matches.
-    if (!hasHostTemplates && hasPathTemplates && !resourceType.appliesTo) {
+    // Scoped groups (`appliesTo`) and rule-based groups (`matchRules`) are intersected directly once their scope matches.
+    if (!hasMatchRules && !hasHostTemplates && hasPathTemplates && !resourceType.appliesTo) {
       unscopedPathGroups.push(group);
       continue;
     }
 
     const matched = items.some((item) => {
+      if (hasMatchRules) {
+        return resourceType.matchRules!.some((rule) => {
+          if (!rule.host && !rule.path) return false;
+          const hostOk = !rule.host || matchHostTemplate(rule.host, item.id, hostLower);
+          if (!hostOk) return false;
+          return (
+            !rule.path ||
+            matchPathTemplate(rule.path, item.id, parsedPath.segments, parsedPath.hasTrailingSlash, resourceType)
+          );
+        });
+      }
       const hostOk =
         !hasHostTemplates ||
         resourceType.hostTemplates!.some((tpl) => matchHostTemplate(tpl, item.id, hostLower));
       if (!hostOk) return false;
-      const pathOk =
+      return (
         !hasPathTemplates ||
-        matchResourcePathTemplates(
-          provider.id,
-          resourceType,
-          item.id,
-          parsedPath.segments,
-          parsedPath.hasTrailingSlash,
-        );
-      return pathOk;
+        resourceType.pathTemplates!.some((tpl) =>
+          matchPathTemplate(tpl, item.id, parsedPath.segments, parsedPath.hasTrailingSlash, resourceType),
+        )
+      );
     });
 
     if (!matched) {
@@ -1485,12 +1520,8 @@ export function checkGrantedResourceAccess(input: {
   if (unscopedPathGroups.length > 0) {
     const matchedPath = unscopedPathGroups.some(({ resourceType, items }) =>
       items.some((item) =>
-        matchResourcePathTemplates(
-          provider.id,
-          resourceType,
-          item.id,
-          parsedPath.segments,
-          parsedPath.hasTrailingSlash,
+        resourceType.pathTemplates!.some((tpl) =>
+          matchPathTemplate(tpl, item.id, parsedPath.segments, parsedPath.hasTrailingSlash, resourceType),
         ),
       ),
     );

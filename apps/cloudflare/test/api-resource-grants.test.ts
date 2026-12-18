@@ -1550,7 +1550,7 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
     }
   });
 
-  it("discovers Cloudflare D1, R2, and Workers with {accountId} resolution and blocks unapproved D1 databases server-side", async () => {
+  it("discovers Cloudflare D1, R2, and Workers with generic {parent} resolution and blocks unapproved D1 databases server-side", async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -1601,7 +1601,7 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
           expect(req.headers.get("Authorization")).toBe("Bearer cfat_sub_secret_token");
           cfRequests.push(`${req.method} ${target.pathname}${target.search}`);
 
-          if (target.pathname === "/client/v4/accounts" && target.search === "?per_page=1") {
+          if (target.pathname === "/client/v4/accounts" && target.search === "?per_page=50") {
             return Response.json({
               success: true,
               result: [{ id: autoAccountId, name: "Auto Default Account" }],
@@ -1638,7 +1638,7 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
         return fallback(input, init);
       }) as typeof fetch;
 
-      // 1. Before any cloudflare:account is picked, R2 discovery auto-resolves accountId via /client/v4/accounts?per_page=1
+      // 1. Before any cloudflare:account is picked, R2 discovery auto-resolves {parent} via cloudflare:account discovery
       const r2DiscRes = await SELF.fetch(`${api}/cf/resources?kind=r2_bucket`, { headers: admin.headers });
       expect(r2DiscRes.status).toBe(200);
       const r2Disc = await r2DiscRes.json<ApiResourcesDiscoveryResponse>();
@@ -1653,12 +1653,12 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
         ],
       });
       expect(cfRequests).toEqual([
-        "GET /client/v4/accounts?per_page=1",
+        "GET /client/v4/accounts?per_page=50",
         `GET /client/v4/accounts/${autoAccountId}/r2/buckets`,
       ]);
       cfRequests.length = 0;
 
-      // 2. Grant a specific cloudflare:account -> D1 and Worker discovery use the granted account without calling /accounts?per_page=1
+      // 2. Grant a specific cloudflare:account -> D1 and Worker discovery use the granted account without calling /accounts
       expect(
         (
           await SELF.fetch(`${api}/cf/resources`, {
