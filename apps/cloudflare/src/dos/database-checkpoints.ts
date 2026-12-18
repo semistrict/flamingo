@@ -163,7 +163,6 @@ export class DatabaseCheckpointsStore {
       DELETE FROM _checkpoints;
       DELETE FROM _checkpoint_parts;
     `);
-    this.restoreArmed = false;
   }
 
   /** Recent checkpoints for the owner inspector overview. */

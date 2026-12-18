@@ -4,6 +4,7 @@ import { Link2, Loader2 } from "lucide-react";
 import {
   appendSlugSuffix,
   isReservedSubdomain,
+  isValidSlug,
   MAX_SLUG_LENGTH,
   SLUG_PATTERN,
 } from "@flamingo/protocol";
@@ -34,6 +35,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
+import { resolveDatabaseSiteBaseUrl } from "@/lib/site-url.ts";
 import {
   createInspectorRecord,
   deleteInspectorRecord,
@@ -402,16 +404,18 @@ function buildSlugPreviewUrl(params: {
   slug: string;
   siteRoute: string | null;
 }): string {
+  const candidateSlug = params.slug.trim().toLowerCase();
+  const previewSlug = isValidSlug(candidateSlug) ? candidateSlug : "your-slug";
+  const baseUrl = resolveDatabaseSiteBaseUrl({
+    origin: params.origin,
+    subdomainBase: params.siteSubdomainBase,
+    orgId: params.orgId,
+    orgSlug: params.orgSlug,
+    databaseId: params.databaseId,
+    databaseSlug: previewSlug,
+  });
   const cleanRoute = (params.siteRoute ?? "").replace(/^\/+/, "");
-  const previewSlug = params.slug || "your-slug";
-  if (params.orgSlug && params.siteSubdomainBase) {
-    return `https://${params.orgSlug}.${params.siteSubdomainBase}/${previewSlug}/${cleanRoute}`;
-  }
-  const baseOrigin = params.origin.replace(/\/+$/, "");
-  if (params.orgSlug) {
-    return `${baseOrigin}/s/${params.orgSlug}/${previewSlug}/${cleanRoute}`;
-  }
-  return `${baseOrigin}/sites/${encodeURIComponent(params.orgId)}/${encodeURIComponent(params.databaseId)}/${cleanRoute}`;
+  return `${baseUrl}${cleanRoute}`;
 }
 
 export function EditSlugDialog({

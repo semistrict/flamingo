@@ -27,11 +27,6 @@ import {
 } from "./rules/rules-helpers";
 import { RulesPlayground } from "./rules/rules-playground-panel";
 
-export { SecurityAuditPanel } from "./rules/rules-audit-panel";
-export { AstView, CodeEditor, SegmentedToggle } from "./rules/rules-code-pane";
-export { DiagnosticsList } from "./rules/rules-diagnostics";
-export { RulesPlayground } from "./rules/rules-playground-panel";
-
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
