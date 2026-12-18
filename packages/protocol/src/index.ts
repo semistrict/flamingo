@@ -2,6 +2,7 @@ export * from "./ids.ts";
 export * from "./errors.ts";
 export * from "./input.ts";
 export * from "./limits.ts";
+export * from "./query-where.ts";
 export * from "./paths.ts";
 export * from "./rules-ast.ts";
 export * from "./types.ts";

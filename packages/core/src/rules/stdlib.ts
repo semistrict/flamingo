@@ -12,6 +12,7 @@ import {
   stringify,
   typeOf,
   type RulesValue,
+  type WorkBudget,
 } from "./values.ts";
 import { compileRegex, RegexLimitError, RegexSyntaxError, type Regex } from "./regex.ts";
 
@@ -102,7 +103,11 @@ function expectItems(name: string, v: RulesValue, pos: RulesSourcePos | undefine
   throw new RulesEvalError(`${name}() expects a list or set, got ${typeOf(v)}`, pos);
 }
 
-export function callGlobal(name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+function asSet(name: string, value: RulesValue, pos: RulesSourcePos | undefined, work: WorkBudget): RulesSet {
+  return value instanceof RulesSet ? value : new RulesSet(expectItems(name, value, pos), work);
+}
+
+export function callGlobal(name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
   switch (name) {
     case "debug":
       arity(name, args, 1, pos);
@@ -128,7 +133,7 @@ export function callGlobal(name: string, args: RulesValue[], pos: RulesSourcePos
     }
     case "string":
       arity(name, args, 1, pos);
-      return stringify(args[0]!);
+      return stringify(args[0]!, work);
     case "path":
       arity(name, args, 1, pos);
       return RulesPath.parse(expectString(name, args[0]!, pos));
@@ -198,11 +203,11 @@ export function callGlobal(name: string, args: RulesValue[], pos: RulesSourcePos
   throw new RulesEvalError(`Unknown function '${name}'`, pos);
 }
 
-export function callMethod(receiver: RulesValue, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
-  if (typeof receiver === "string") return stringMethod(receiver, name, args, pos);
-  if (Array.isArray(receiver)) return listMethod(receiver, name, args, pos);
-  if (receiver instanceof RulesMap) return mapMethod(receiver, name, args, pos);
-  if (receiver instanceof RulesSet) return setMethod(receiver, name, args, pos);
+export function callMethod(receiver: RulesValue, name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
+  if (typeof receiver === "string") return stringMethod(receiver, name, args, pos, work);
+  if (Array.isArray(receiver)) return listMethod(receiver, name, args, pos, work);
+  if (receiver instanceof RulesMap) return mapMethod(receiver, name, args, pos, work);
+  if (receiver instanceof RulesSet) return setMethod(receiver, name, args, pos, work);
   if (receiver instanceof RulesMapDiff) return mapDiffMethod(receiver, name, args, pos);
   if (receiver instanceof RulesTimestamp) return timestampMethod(receiver, name, args, pos);
   if (receiver instanceof RulesDuration) return durationMethod(receiver, name, args, pos);
@@ -213,42 +218,46 @@ export function callMethod(receiver: RulesValue, name: string, args: RulesValue[
   throw new RulesEvalError(`Method '${name}' is not defined on ${typeOf(receiver)}`, pos);
 }
 
-function stringMethod(s: string, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+function stringMethod(s: string, name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
   switch (name) {
     case "size":
       arity(name, args, 0, pos);
+      work.charge(s.length);
       return BigInt([...s].length);
     case "lower":
       arity(name, args, 0, pos);
+      work.charge(s.length);
       return s.toLowerCase();
     case "upper":
       arity(name, args, 0, pos);
+      work.charge(s.length);
       return s.toUpperCase();
     case "trim":
       arity(name, args, 0, pos);
+      work.charge(s.length);
       return s.trim();
     case "matches": {
       arity(name, args, 1, pos);
       const re = regex(name, args[0]!, pos);
-      return runRegex(() => re.test(s), pos);
+      return runRegex(() => re.test(s, work), pos);
     }
     case "split": {
       arity(name, args, 1, pos);
       const re = regex(name, args[0]!, pos);
-      return runRegex(() => re.split(s), pos);
+      return runRegex(() => re.split(s, work), pos);
     }
     case "replace": {
       arity(name, args, 2, pos);
       const re = regex(name, args[0]!, pos);
       const replacement = expectString(name, args[1]!, pos);
-      return runRegex(() => re.replace(s, replacement), pos);
+      return runRegex(() => re.replace(s, replacement, work), pos);
     }
   }
   throw new RulesEvalError(`Method '${name}' is not defined on string`, pos);
 }
 
-function listMethod(list: RulesValue[], name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
-  const set = () => new RulesSet(list);
+function listMethod(list: RulesValue[], name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
+  const set = () => new RulesSet(list, work);
   switch (name) {
     case "size":
       arity(name, args, 0, pos);
@@ -257,24 +266,29 @@ function listMethod(list: RulesValue[], name: string, args: RulesValue[], pos: R
     case "hasAny":
     case "hasOnly":
       arity(name, args, 1, pos);
-      return setMethod(set(), name, args, pos);
+      return setMethod(set(), name, args, pos, work);
     case "toSet":
       arity(name, args, 0, pos);
       return set();
-    case "concat":
+    case "concat": {
       arity(name, args, 1, pos);
-      return [...list, ...expectItems(name, args[0]!, pos)];
+      const other = expectItems(name, args[0]!, pos);
+      work.charge(list.length + other.length);
+      return list.concat(other);
+    }
     case "removeAll": {
       arity(name, args, 1, pos);
-      const remove = new RulesSet(expectItems(name, args[0]!, pos));
-      return list.filter((item) => !remove.has(item));
+      const remove = asSet(name, args[0]!, pos, work);
+      return list.filter((item) => !remove.has(item, work));
     }
     case "join": {
       arity(name, args, 1, pos);
       const sep = expectString(name, args[0]!, pos);
+      work.charge(list.length + Math.max(0, list.length - 1) * sep.length);
       return list
         .map((item) => {
           if (typeof item !== "string") throw new RulesEvalError("join() requires a list of strings", pos);
+          work.charge(item.length);
           return item;
         })
         .join(sep);
@@ -283,28 +297,31 @@ function listMethod(list: RulesValue[], name: string, args: RulesValue[], pos: R
   throw new RulesEvalError(`Method '${name}' is not defined on list`, pos);
 }
 
-function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
   switch (name) {
     case "size":
       arity(name, args, 0, pos);
       return BigInt(map.size);
     case "keys":
       arity(name, args, 0, pos);
+      work.charge(map.size);
       return map.keys();
     case "values":
       arity(name, args, 0, pos);
+      work.charge(map.size);
       return map.values();
     case "diff": {
       arity(name, args, 1, pos);
       const other = args[0];
       if (!(other instanceof RulesMap)) throw new RulesEvalError("diff() expects a map", pos);
-      return new RulesMapDiff(map, other);
+      return new RulesMapDiff(map, other, work);
     }
     case "get": {
       arity(name, args, 2, pos);
       const key = args[0]!;
       const fallback = args[1]!;
       const keys = typeof key === "string" ? [key] : Array.isArray(key) ? key : null;
+      if (keys) work.charge(keys.length);
       if (!keys || keys.some((k) => typeof k !== "string")) {
         throw new RulesEvalError("get() key must be a string or a list of strings", pos);
       }
@@ -319,34 +336,37 @@ function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSo
   throw new RulesEvalError(`Method '${name}' is not defined on map`, pos);
 }
 
-function setMethod(set: RulesSet, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+function setMethod(set: RulesSet, name: string, args: RulesValue[], pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
   switch (name) {
     case "size":
       arity(name, args, 0, pos);
       return BigInt(set.items.length);
     case "hasAll":
       arity(name, args, 1, pos);
-      return expectItems(name, args[0]!, pos).every((item) => set.has(item));
+      return expectItems(name, args[0]!, pos).every((item) => set.has(item, work));
     case "hasAny":
       arity(name, args, 1, pos);
-      return expectItems(name, args[0]!, pos).some((item) => set.has(item));
+      return expectItems(name, args[0]!, pos).some((item) => set.has(item, work));
     case "hasOnly": {
       arity(name, args, 1, pos);
-      const allowed = new RulesSet(expectItems(name, args[0]!, pos));
-      return set.items.every((item) => allowed.has(item));
+      const allowed = asSet(name, args[0]!, pos, work);
+      return set.items.every((item) => allowed.has(item, work));
     }
-    case "union":
+    case "union": {
       arity(name, args, 1, pos);
-      return new RulesSet([...set.items, ...expectItems(name, args[0]!, pos)]);
+      const other = expectItems(name, args[0]!, pos);
+      work.charge(set.items.length + other.length);
+      return new RulesSet(set.items.concat(other), work);
+    }
     case "intersection": {
       arity(name, args, 1, pos);
-      const other = new RulesSet(expectItems(name, args[0]!, pos));
-      return new RulesSet(set.items.filter((item) => other.has(item)));
+      const other = asSet(name, args[0]!, pos, work);
+      return new RulesSet(set.items.filter((item) => other.has(item, work)), work);
     }
     case "difference": {
       arity(name, args, 1, pos);
-      const other = new RulesSet(expectItems(name, args[0]!, pos));
-      return new RulesSet(set.items.filter((item) => !other.has(item)));
+      const other = asSet(name, args[0]!, pos, work);
+      return new RulesSet(set.items.filter((item) => !other.has(item, work)), work);
     }
   }
   throw new RulesEvalError(`Method '${name}' is not defined on set`, pos);

@@ -4,6 +4,7 @@ import {
   MAX_QUERY_SCAN_DOCUMENTS,
   matchPathTemplate,
   normalizePath,
+  validateQueryWhere,
   type IndexedFieldsSpec,
   type QueryWhere,
   type RulesDiagnostic,
@@ -230,6 +231,7 @@ export function planIndexLookup(
   where: QueryWhere | undefined,
   settings: { indexedFields: readonly IndexedFieldsSpec[]; vectorFields: readonly VectorFieldsSpec[] },
 ): IndexPlan {
+  validateQueryWhere(where);
   const equalities = conjunctiveEqualities(where);
   const indexableFields = fieldsIndexedThroughout(settings.indexedFields, scope);
   const indexable = new Set(indexableFields);

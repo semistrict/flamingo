@@ -1,6 +1,7 @@
 import { newHttpBatchRpcSession, newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   errorFromResponse,
+  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   toFlamingoError,
   uploadIntentBody,
@@ -12,6 +13,7 @@ import {
   type OrgRpcApi,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
+import { validateQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 
 /**
@@ -73,11 +75,14 @@ export async function throwHttpError(res: Response): Promise<never> {
   throw await errorFromResponse(res);
 }
 
+const REFRESH_TIMEOUT_MS = 30_000;
+
 interface ActiveRealtimeSub {
   frame: LiveQuerySubscribeFrame;
   onFrame: (frame: LiveQueryServerFrame) => void;
   lastSeq: number;
   hasReceivedData: boolean;
+  awaitingRegistration: boolean;
 }
 
 /**
@@ -90,6 +95,10 @@ class SharedRealtimeSocket {
   private authReady = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private refresh: "fetching" | "sent" | null = null;
+  private expiresAt: number | null = null;
+  private principalId: string | null | undefined;
 
   constructor(
     private readonly url: string,
@@ -104,6 +113,7 @@ class SharedRealtimeSocket {
       onFrame,
       lastSeq: frame.afterSeq ?? 0,
       hasReceivedData: false,
+      awaitingRegistration: false,
     };
     this.subs.set(frame.subId, sub);
 
@@ -114,8 +124,9 @@ class SharedRealtimeSocket {
     }
 
     return () => {
-      if (!this.subs.delete(frame.subId)) return;
-      if (this.ws && this.authReady && this.ws.readyState === this.ws.OPEN) {
+      if (this.subs.get(frame.subId) !== sub) return;
+      this.subs.delete(frame.subId);
+      if (this.ws && this.ws.readyState === this.ws.OPEN) {
         this.ws.send(JSON.stringify({ op: "unsubscribe", subId: frame.subId }));
       }
       if (this.subs.size === 0) {
@@ -130,6 +141,85 @@ class SharedRealtimeSocket {
     } catch {
       // Socket closed mid-send; close handler will reconnect.
     }
+  }
+
+  private resume(ws: WebSocket, replacing = false): void {
+    this.authReady = true;
+    for (const sub of this.subs.values()) {
+      // A live event from the old registration can race the replacement. Its change
+      // will be replayed after "subscribed", so don't advance the cursor twice.
+      sub.awaitingRegistration = replacing && sub.hasReceivedData;
+      const outbound = sub.hasReceivedData
+        ? { ...sub.frame, includeInitial: false, afterSeq: sub.lastSeq }
+        : sub.frame;
+      this.sendFrame(ws, outbound);
+    }
+  }
+
+  private cancelRefreshTimer(): void {
+    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+  }
+
+  private scheduleRefresh(ws: WebSocket, expiresAt: number | null): void {
+    this.cancelRefreshTimer();
+    const unchanged = this.expiresAt === expiresAt;
+    this.expiresAt = expiresAt;
+    if (!this.getToken || expiresAt === null || !Number.isFinite(expiresAt)) return;
+    const ttl = expiresAt - Date.now();
+    // Some getters cache until expiry. Avoid repeatedly halving the same token's lifetime.
+    const lead = unchanged ? 0 : Math.min(60_000, ttl / 2);
+    const refreshAt = expiresAt - lead;
+    const arm = () => {
+      const delay = Math.max(1, refreshAt - Date.now());
+      this.refreshTimer = setTimeout(() => {
+        if (this.ws !== ws) return;
+        if (Date.now() < refreshAt) arm();
+        else void this.refreshToken(ws);
+      }, Math.min(delay, 0x7fffffff));
+    };
+    arm();
+  }
+
+  private failAuth(error: Extract<LiveQueryServerFrame, { op: "error" }>): void {
+    const active = [...this.subs.values()];
+    this.subs.clear();
+    this.teardown();
+    for (const sub of active) sub.onFrame({ ...error, subId: sub.frame.subId });
+  }
+
+  private async refreshToken(ws: WebSocket): Promise<void> {
+    // Keep the flight open until auth_ok, including while the server verifies the token.
+    if (this.refresh) return;
+    this.cancelRefreshTimer();
+    this.refresh = "fetching";
+    this.refreshTimer = setTimeout(() => {
+      if (this.ws !== ws) return;
+      this.failAuth({
+        op: "error", code: "TOKEN_EXPIRED", message: "Live query authentication timed out.",
+        hint: "Check connectivity and resync the live query.",
+      });
+    }, REFRESH_TIMEOUT_MS);
+    try {
+      const token = await this.getToken?.();
+      if (this.ws !== ws) return;
+      if (!token) throw new Error("Missing token");
+      this.refresh = "sent";
+      ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
+    } catch {
+      if (this.ws !== ws) return;
+      this.failAuth({
+        op: "error", code: "TOKEN_EXPIRED", message: "Could not refresh the live query token.",
+        hint: "Sign in again and resync the live query.",
+      });
+    }
+  }
+
+  private resetAuth(): void {
+    this.authReady = false;
+    this.refresh = null;
+    this.expiresAt = null;
+    this.cancelRefreshTimer();
   }
 
   private open(): void {
@@ -147,7 +237,7 @@ class SharedRealtimeSocket {
         // Transient token refresh failure: close this stalled socket and retry with backoff.
         if (this.ws !== ws) return;
         this.ws = null;
-        this.authReady = false;
+        this.resetAuth();
         try {
           ws.close();
         } catch {
@@ -163,14 +253,7 @@ class SharedRealtimeSocket {
       if (token) {
         ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
       }
-      this.authReady = true;
-      for (const sub of this.subs.values()) {
-        const outbound: LiveQuerySubscribeFrame =
-          sub.hasReceivedData && sub.lastSeq > 0
-            ? { ...sub.frame, includeInitial: false, afterSeq: sub.lastSeq }
-            : sub.frame;
-        this.sendFrame(ws, outbound);
-      }
+      this.resume(ws);
     });
 
     ws.addEventListener("message", (evt) => {
@@ -190,15 +273,55 @@ class SharedRealtimeSocket {
         return;
       }
 
-      if (parsed.op === "auth_ok" || parsed.op === "pong" || parsed.op === "presence") {
+      if (parsed.op === "auth_ok") {
+        if (this.principalId !== undefined && parsed.principalId !== this.principalId) {
+          this.failAuth({
+            op: "error", code: "UNAUTHENTICATED", message: "The live query account changed.",
+            hint: "Create a new client for the signed-in account.",
+          });
+          return;
+        }
+        this.principalId = parsed.principalId;
+        const oldExpiry = this.expiresAt;
+        const refreshed = this.refresh === "sent";
+        if (refreshed) this.refresh = null;
+        if (refreshed && parsed.expiresAt !== null && parsed.expiresAt <= Date.now()) {
+          this.failAuth({
+            op: "error", code: "TOKEN_EXPIRED", message: "The refreshed token has already expired.",
+            hint: "Return a fresh token from getToken().",
+          });
+          return;
+        }
+        this.scheduleRefresh(ws, parsed.expiresAt);
+        // Same-principal auth preserves registrations. Only replay if delivery may have paused.
+        if (refreshed && (!this.authReady || (oldExpiry !== null && oldExpiry <= Date.now()))) {
+          this.resume(ws, true);
+        }
         return;
       }
+      if (parsed.op === "pong" || parsed.op === "presence") return;
 
       const subId = "subId" in parsed ? parsed.subId : undefined;
-      if (subId) {
-        // Route strictly by subId: never deliver late frames for a closed subscription to another subscriber.
-        const target = this.subs.get(subId);
-        if (!target) return;
+      // Never route a late frame from a closed subscription to another subscriber.
+      const target = subId ? this.subs.get(subId) : undefined;
+      if (subId && !target) return;
+      if (parsed.op === "error") {
+        // Delivery can pause while the server verifies a proactive refresh. A subsequent
+        // socket-wide failure is the auth rejection, whereas scoped errors may still be queued.
+        const paused = parsed.code === "TOKEN_EXPIRED" && this.authReady;
+        if (!subId && this.refresh === "sent" && !paused) {
+          this.failAuth(parsed);
+          return;
+        }
+        if (parsed.code === "TOKEN_EXPIRED" && this.getToken) {
+          this.authReady = false;
+          void this.refreshToken(ws);
+          return;
+        }
+      }
+      if (target) {
+        if (parsed.op === "subscribed") target.awaitingRegistration = false;
+        if (target.awaitingRegistration && parsed.op !== "error") return;
         if (parsed.op === "snapshot" || parsed.op === "event" || parsed.op === "synced") {
           target.hasReceivedData = true;
           target.lastSeq = Math.max(target.lastSeq, parsed.seq);
@@ -217,7 +340,7 @@ class SharedRealtimeSocket {
     ws.addEventListener("close", () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      this.authReady = false;
+      this.resetAuth();
       if (this.subs.size > 0) {
         this.scheduleReconnect();
       }
@@ -240,7 +363,8 @@ class SharedRealtimeSocket {
       this.reconnectTimer = null;
     }
     this.reconnectAttempts = 0;
-    this.authReady = false;
+    this.principalId = undefined;
+    this.resetAuth();
     const ws = this.ws;
     this.ws = null;
     if (ws) {
@@ -365,6 +489,7 @@ export class HttpTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
+    validateQueryOptions(frame, DEFAULT_LIVE_QUERY_LIMIT);
     if (!this.realtime) {
       const rtUrl = this.dbUrl(this.config.enforceRules ? "/realtime?enforceRules=1" : "/realtime").replace(
         /^http/,

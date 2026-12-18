@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_LIVE_QUERY_LIMIT,
+  DEFAULT_QUERY_LIMIT,
+  LiveQueryClientFrameSchema,
+  LiveQuerySchema,
+  OidcProviderConfigSchema,
+  QueryRequestSchema,
+  validateQueryLimit,
+} from "./index.ts";
+
+const request = { collection: "tasks", op: "subscribe", subId: "s" };
+const schemas = [QueryRequestSchema, LiveQuerySchema, LiveQueryClientFrameSchema];
+
+describe("query and subscription inputs", () => {
+  it("only defaults omitted limits and accepts both endpoints", () => {
+    expect(validateQueryLimit(undefined)).toBe(DEFAULT_QUERY_LIMIT);
+    expect(QueryRequestSchema.parse(request).limit).toBe(25);
+    expect(LiveQuerySchema.parse(request).limit).toBe(DEFAULT_LIVE_QUERY_LIMIT);
+    expect(LiveQueryClientFrameSchema.parse(request)).toMatchObject({ limit: 50 });
+    for (const limit of [1, 100]) {
+      expect(validateQueryLimit(limit)).toBe(limit);
+      for (const schema of schemas) expect(schema.safeParse({ ...request, limit }).success).toBe(true);
+    }
+  });
+
+  it.each([0, -1, 1.25, 101, NaN, Infinity, "5", null, false, {}, [1]])("rejects limit %j", (limit) => {
+    expect(() => validateQueryLimit(limit)).toThrow(expect.objectContaining({ code: "INVALID_QUERY", hint: expect.stringContaining("100") }));
+    for (const schema of schemas) expect(schema.safeParse({ ...request, limit }).success).toBe(false);
+  });
+
+  it.each(["$in", "$nin", "$notIn", "$containsAny"])("bounds %s in nested clauses", (op) => {
+    for (const size of [30, 31]) {
+      const where = { $or: [{}, { $and: [{ tags: { [op]: Array(size).fill(0) } }] }] };
+      for (const schema of schemas) expect(schema.safeParse({ ...request, where }).success).toBe(size === 30);
+    }
+  });
+
+  it("checks branches, operand types and unknown operators while leaving literals alone", () => {
+    for (const invalid of [
+      { $and: [] }, { $or: Array(11).fill({}) }, { $or: [null] }, { $and: ["x"] }, { $what: [] },
+      { x: { $in: 1 } }, { x: { $exists: 0 } }, { x: { $startsWith: true } }, { x: { $gt: {} } },
+      { x: { $unknown: 1 } }, { x: { $eq: 1, extra: 2 } },
+    ]) {
+      const where = { $and: [{ $or: [{}, invalid] }] };
+      for (const schema of schemas) expect(schema.safeParse({ ...request, where }).success).toBe(false);
+    }
+    const where = { profile: { name: "Ada", nested: { $ts: "literal" } }, stamp: { $eq: { $ts: "time" } } };
+    expect(QueryRequestSchema.parse({ ...request, where }).where).toEqual(where);
+  });
+});
+
+it("requires one nonblank audience for each OIDC provider", () => {
+  const provider = { id: "work", issuer: "https://id.example", jwksUri: "https://id.example/keys" };
+  for (const audience of [undefined, "", "  ", null, [], ["app"]]) {
+    expect(OidcProviderConfigSchema.safeParse({ ...provider, audience }).success).toBe(false);
+  }
+  expect(OidcProviderConfigSchema.parse({ ...provider, audience: "app" }).audience).toBe("app");
+});

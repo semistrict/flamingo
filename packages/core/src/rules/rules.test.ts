@@ -815,6 +815,29 @@ describe("rules evaluation", () => {
     ).toThrow("denied by rules");
   });
 
+  it("stops evaluating alternative allows once request work is exhausted", () => {
+    const rules = rulesFor(`match /tasks/{t} {
+      allow get: if resource.data.items.toSet().size() == 0;
+      allow get: if true;
+    }`);
+    const items = Array.from({ length: 2_000 }, (_, i) => [i]);
+    const result = rules.authorize({
+      method: "get", path: "tasks/t", auth: member("usr_alice"), resource: doc("tasks/t", { items }),
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.evaluations[0]?.error).toContain("work units");
+  });
+
+  it("shares regex work across documents while giving each query a fresh budget", () => {
+    const rules = rulesFor("match /tasks/{t} { allow list: if resource.data.name.matches('a+'); }");
+    const input = { auth: member("usr_alice"), scope: "tasks", collectionPath: "tasks", query: {} };
+    const documents = ["a", "b", "c"].map((id) => doc(`tasks/${id}`, { name: "a".repeat(200_000) }));
+    expect(() => rules.assertQueryAllowed({ ...input, documents })).toThrow("denied by rules");
+    for (const document of documents) {
+      expect(() => rules.assertQueryAllowed({ ...input, documents: [document] })).not.toThrow();
+    }
+  });
+
   it("shares one get()/exists() budget across a query's documents, reading each document once", () => {
     const projects = Array.from({ length: 11 }, (_, i) => doc(`projects/p${i}`, { open: true }));
     const shared = doc("settings/global", { open: true });
