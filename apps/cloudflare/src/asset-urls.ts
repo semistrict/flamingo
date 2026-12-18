@@ -26,8 +26,11 @@ export const ASSET_MULTIPART_PATH_PREFIX = "/v1/assets/multipart/";
 
 const WORKER_ASSET_PATH_PREFIXES = [ASSET_DOWNLOAD_PATH_PREFIX, ASSET_UPLOAD_PATH_PREFIX, ASSET_PART_PATH_PREFIX, ASSET_MULTIPART_PATH_PREFIX];
 
-/** How long a minted upload or download URL stays valid. */
+/** How long a minted upload URL stays valid. */
 export const ASSET_URL_TTL_SECONDS = 900;
+
+/** How long a minted download URL stays valid. */
+export const ASSET_DOWNLOAD_TTL_SECONDS = 3600;
 
 /**
  * The size of every part of a multipart upload but the last, and the largest file uploaded in one
@@ -137,7 +140,7 @@ export interface AssetUrlContext {
 
 /** A URL to download file `assetId`. */
 export async function assetDownloadUrl(ctx: AssetUrlContext, assetId: string): Promise<{ url: string; expiresAt: string }> {
-  const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
+  const exp = Date.now() + ASSET_DOWNLOAD_TTL_SECONDS * 1000;
   const token = await sealJson(ctx.env, "asset-download", tokenPayload(ctx, assetId, exp));
   return { url: `${normalizedOrigin(ctx.origin)}${ASSET_DOWNLOAD_PATH_PREFIX}${token}`, expiresAt: new Date(exp).toISOString() };
 }

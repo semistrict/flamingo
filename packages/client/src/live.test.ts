@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newHttpBatchRpcResponse, RpcTarget } from "capnweb";
 import { FlamingoError, type BatchOperation, type RecordEnvelope } from "@flamingo/protocol";
-import { createClient, createLiveQuery, HttpTransport, InMemoryCacheStorage, op } from "./index.ts";
+import { createClient, createLiveQuery, earliestAssetExpiryMs, HttpTransport, InMemoryCacheStorage, op } from "./index.ts";
 
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
@@ -81,6 +81,7 @@ async function flushMicrotasks() {
 describe("LiveQuery & SharedRealtimeSocket", () => {
   afterEach(() => {
     MockWebSocket.instances = [];
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -1086,5 +1087,288 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  function createFakeDocument(initialState: "visible" | "hidden" = "visible") {
+    let visibilityState = initialState;
+    const listeners = new Set<() => void>();
+    const addEventListener = vi.fn((type: string, fn: () => void) => {
+      if (type === "visibilitychange") listeners.add(fn);
+    });
+    const removeEventListener = vi.fn((type: string, fn: () => void) => {
+      if (type === "visibilitychange") listeners.delete(fn);
+    });
+    const doc = {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener,
+      removeEventListener,
+    };
+    const setVisibility = (next: "visible" | "hidden") => {
+      visibilityState = next;
+      for (const fn of [...listeners]) fn();
+    };
+    return { doc, listeners, addEventListener, removeEventListener, setVisibility };
+  }
+
+  function assetRef(id: string, expiresAtMs: number) {
+    return {
+      $asset: id,
+      url: `https://api.flamingo.dev/v1/assets/get/${id}`,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  it("finds earliest valid $asset.expiresAt across nested objects/arrays and guards cycles/depth", () => {
+    const base = Date.UTC(2026, 11, 18, 12, 0, 0);
+    const cyclic: Record<string, unknown> = { label: "loop" };
+    cyclic.self = cyclic;
+
+    // Build an object nested deeper than depth 12
+    let deep: Record<string, unknown> = { file: assetRef("ast_deep", base + 1_000) };
+    for (let i = 0; i < 14; i++) deep = { nested: deep };
+
+    const records: RecordEnvelope[] = [
+      rec("media", "m_1", {
+        cover: assetRef("ast_late", base + 3_600_000),
+        invalid: { $asset: "ast_bad", url: "https://x", expiresAt: "not-a-date" },
+        unhydrated: { $asset: "ast_raw" },
+        cyclic,
+        deep,
+      }),
+      rec("media", "m_2", {
+        nested: {
+          gallery: [
+            { caption: "first", thumb: assetRef("ast_mid", base + 1_800_000) },
+            { caption: "second", thumb: assetRef("ast_early", base + 600_000) },
+          ],
+        },
+      }),
+    ];
+
+    expect(earliestAssetExpiryMs(records)).toBe(base + 600_000);
+    expect(earliestAssetExpiryMs([rec("media", "m_empty", { title: "plain" })])).toBeNull();
+  });
+
+  it("schedules automatic resync 2 minutes before earliest $asset.expiresAt across nested fields when visible", async () => {
+    vi.useFakeTimers();
+    const base = Date.UTC(2026, 11, 18, 12, 0, 0);
+    vi.setSystemTime(base);
+
+    const { doc } = createFakeDocument("visible");
+    vi.stubGlobal("document", doc);
+
+    const db = createClient({ ...config, cache: false });
+    const live = db.collection("media").live();
+    const unsub = live.subscribe(() => {});
+
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+
+    const firstSub = JSON.parse(ws.sent[0]!) as { subId: string };
+    ws.deliver({
+      op: "snapshot",
+      subId: firstSub.subId,
+      seq: 1,
+      records: [
+        rec("media", "m_1", { video: assetRef("ast_1", base + 3_600_000) }),
+        rec("media", "m_2", {
+          slides: [
+            { image: assetRef("ast_2", base + 1_800_000) },
+            { nested: { thumb: assetRef("ast_3", base + 900_000) } },
+          ],
+        }),
+      ],
+    });
+
+    // Earliest is +15m (900_000ms); refresh lead is 2m (120_000ms) -> fires at 780_000ms.
+    await vi.advanceTimersByTimeAsync(779_999);
+    expect(ws.sent).toHaveLength(1);
+    expect(live.getSnapshot().status).toBe("live");
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(live.getSnapshot().status).toBe("reconnecting");
+    expect(ws.sent).toHaveLength(3);
+    const resub = JSON.parse(ws.sent[1]!) as { op: string; subId: string; includeInitial: boolean };
+    const unsubFrame = JSON.parse(ws.sent[2]!) as { op: string; subId: string };
+    expect(resub).toMatchObject({ op: "subscribe", includeInitial: true });
+    expect(unsubFrame).toEqual({ op: "unsubscribe", subId: firstSub.subId });
+
+    // Server delivers fresh 1h URLs -> next resync scheduled 58m later.
+    const refreshedAt = Date.now();
+    ws.deliver({
+      op: "snapshot",
+      subId: resub.subId,
+      seq: 2,
+      records: [rec("media", "m_1", { video: assetRef("ast_1", refreshedAt + 3_600_000) })],
+    });
+    expect(live.getSnapshot().status).toBe("live");
+
+    await vi.advanceTimersByTimeAsync(3_479_999);
+    expect(ws.sent).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.sent).toHaveLength(5);
+
+    unsub();
+    live.close();
+  });
+
+  it("pauses asset refresh timers while hidden and immediately resyncs on visibilitychange when stale", async () => {
+    vi.useFakeTimers();
+    const base = Date.UTC(2026, 11, 18, 12, 0, 0);
+    vi.setSystemTime(base);
+
+    const { doc, setVisibility } = createFakeDocument("hidden");
+    vi.stubGlobal("document", doc);
+
+    const db = createClient({ ...config, cache: false });
+    const live = db.collection("media").live();
+    const unsub = live.subscribe(() => {});
+
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+
+    const firstSub = JSON.parse(ws.sent[0]!) as { subId: string };
+    ws.deliver({
+      op: "snapshot",
+      subId: firstSub.subId,
+      seq: 1,
+      records: [rec("media", "m_1", { video: assetRef("ast_1", base + 3_600_000) })],
+    });
+
+    // Hidden tab must not arm any background timer, even past expiry (overnight).
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(8 * 3_600_000);
+    expect(ws.sent).toHaveLength(1);
+
+    // Flipping back to visible with an expired $asset triggers resync immediately.
+    setVisibility("visible");
+    expect(live.getSnapshot().status).toBe("reconnecting");
+    expect(ws.sent).toHaveLength(3);
+    const secondSub = JSON.parse(ws.sent[1]!) as { op: string; subId: string; includeInitial: boolean };
+    expect(secondSub).toMatchObject({ op: "subscribe", includeInitial: true });
+
+    // Deliver fresh 1h URLs while visible -> timer arms, then hiding clears it,
+    // and returning before the 2m lead schedules the remaining wait without immediate resync.
+    const now2 = Date.now();
+    ws.deliver({
+      op: "snapshot",
+      subId: secondSub.subId,
+      seq: 2,
+      records: [rec("media", "m_1", { video: assetRef("ast_1", now2 + 3_600_000) })],
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    setVisibility("hidden");
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(600_000); // 10m elapsed, 48m left until lead threshold
+    expect(ws.sent).toHaveLength(3);
+
+    setVisibility("visible");
+    expect(ws.sent).toHaveLength(3); // Still fresh, no immediate resync
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2_879_999);
+    expect(ws.sent).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.sent).toHaveLength(5);
+
+    unsub();
+    live.close();
+  });
+
+  it("enforces the 15s backoff guard so already-expired $asset timestamps never tight-loop", async () => {
+    vi.useFakeTimers();
+    const base = Date.UTC(2026, 11, 18, 12, 0, 0);
+    vi.setSystemTime(base);
+
+    const { doc, setVisibility } = createFakeDocument("visible");
+    vi.stubGlobal("document", doc);
+
+    const db = createClient({ ...config, cache: false });
+    const live = db.collection("media").live();
+    const unsub = live.subscribe(() => {});
+
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+
+    const sub1 = JSON.parse(ws.sent[0]!) as { subId: string };
+    // Simulate client clock skew where server's expiresAt appears already expired
+    const staleRecord = () => rec("media", "m_1", { video: assetRef("ast_1", base - 60_000) });
+    ws.deliver({ op: "snapshot", subId: sub1.subId, seq: 1, records: [staleRecord()] });
+
+    // First automatic resync fires on next tick (delay 0)
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.sent).toHaveLength(3);
+    const sub2 = JSON.parse(ws.sent[1]!) as { subId: string };
+
+    // Server replies with an already-expired timestamp again
+    ws.deliver({ op: "snapshot", subId: sub2.subId, seq: 2, records: [staleRecord()] });
+
+    // Even hiding/showing tab within 15s must respect the 15s backoff guard
+    await vi.advanceTimersByTimeAsync(5_000);
+    setVisibility("hidden");
+    setVisibility("visible");
+    expect(ws.sent).toHaveLength(3);
+
+    // Still no second resync at 14,999ms since the first refresh
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(ws.sent).toHaveLength(3);
+
+    // At exactly 15,000ms since the first refresh, second resync fires
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.sent).toHaveLength(5);
+
+    unsub();
+    live.close();
+  });
+
+  it("cleans up asset refresh timers and visibilitychange listener on close()", async () => {
+    vi.useFakeTimers();
+    const base = Date.UTC(2026, 11, 18, 12, 0, 0);
+    vi.setSystemTime(base);
+
+    const { doc, listeners, addEventListener, removeEventListener, setVisibility } = createFakeDocument("visible");
+    vi.stubGlobal("document", doc);
+
+    const db = createClient({ ...config, cache: false });
+    const live = db.collection("media").live();
+    const unsub = live.subscribe(() => {});
+
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+    expect(addEventListener).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(listeners.size).toBe(1);
+
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+
+    const sub = JSON.parse(ws.sent[0]!) as { subId: string };
+    ws.deliver({
+      op: "snapshot",
+      subId: sub.subId,
+      seq: 1,
+      records: [rec("media", "m_1", { video: assetRef("ast_1", base + 3_600_000) })],
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    unsub();
+    live.close();
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(removeEventListener).toHaveBeenCalledTimes(1);
+    expect(removeEventListener).toHaveBeenCalledWith("visibilitychange", addEventListener.mock.calls[0]![1]);
+    expect(listeners.size).toBe(0);
+
+    // Advancing timers and toggling visibility after close must do nothing
+    setVisibility("hidden");
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(7_200_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
   });
 });
