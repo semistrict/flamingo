@@ -155,6 +155,49 @@ export default class AwsOps {
   }
 
   /**
+   * Gatekeeper resource discovery for `<flamingo-access-modal>` and hosted pages.
+   * Lists selectable AWS Lambda functions (`"lambda_function"`) or EC2 instances
+   * (`"ec2_instance"`) from the cached snapshot collections.
+   */
+  async listResources(kind: string): Promise<Array<{ id: string; label: string; subtitle?: string }>> {
+    if (kind === "lambda_function") {
+      const { records } = await this.env.DB.query({ collection: "aws_lambdas", limit: 100 });
+      return records
+        .map((record) => {
+          const data = record.data as Record<string, unknown>;
+          const id =
+            typeof data.functionName === "string" && data.functionName.trim()
+              ? data.functionName.trim()
+              : record.id;
+          const runtime = typeof data.runtime === "string" && data.runtime.trim() ? data.runtime.trim() : "unknown";
+          const memoryMb = Number(data.memoryMb ?? 0);
+          const subtitle = Number.isFinite(memoryMb) && memoryMb > 0 ? `${runtime} · ${memoryMb} MB` : runtime;
+          return { id, label: id, subtitle };
+        })
+        .sort((a, b) => a.label.localeCompare(b.label));
+    }
+    if (kind === "ec2_instance") {
+      const { records } = await this.env.DB.query({ collection: "aws_instances", limit: 100 });
+      return records
+        .map((record) => {
+          const data = record.data as Record<string, unknown>;
+          const id =
+            typeof data.instanceId === "string" && data.instanceId.trim()
+              ? data.instanceId.trim()
+              : record.id;
+          const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : id;
+          const label = name !== id ? `${name} (${id})` : id;
+          const state = typeof data.state === "string" && data.state.trim() ? data.state.trim() : "unknown";
+          const instanceType =
+            typeof data.instanceType === "string" && data.instanceType.trim() ? data.instanceType.trim() : "unknown";
+          return { id, label, subtitle: `${state} · ${instanceType}` };
+        })
+        .sort((a, b) => a.label.localeCompare(b.label));
+    }
+    return [];
+  }
+
+  /**
    * Sync live AWS Lambda, S3, EC2, CloudWatch Alarms, and Cost Explorer spend snapshots using the
    * organization's keyless `aws_oidc` connection (zero static IAM keys).
    */

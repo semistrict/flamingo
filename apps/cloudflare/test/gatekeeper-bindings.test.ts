@@ -1,0 +1,653 @@
+import { SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import {
+  doNames,
+  expandPresetBundles,
+  parseJsonc,
+  type ApiAccessContext,
+  type ApiResourcesDiscoveryResponse,
+  type AuthContext,
+  type BatchOperation,
+  type PageApiStatus,
+  type ProjectSeedDocument,
+} from "@flamingo/protocol";
+import AWS_OPS_SOURCE from "../../../examples/aws-ops/bindings/AWS_OPS.ts?raw";
+import AWS_OPS_SEED from "../../../examples/aws-ops/seed.jsonc?raw";
+import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+import { env } from "./env.ts";
+
+const GATEKEEPER_RULES = `
+match /{document=**} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+match /flamingo:apis/{api} {
+  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+match /flamingo:bindings/{binding} {
+  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+`;
+
+async function signIn(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
+  const id_token = fakeBouncer.signIdToken({
+    sub,
+    name: sub,
+    org_id: bouncerOrgId,
+    org_name: "Gatekeeper Org",
+    roles,
+    permissions: ["db:manage"],
+  });
+  const cookie = await fakeBouncer.signIn({ id_token });
+  const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
+  const me = await (
+    await SELF.fetch(APP_ORIGIN + "/auth/me", { headers })
+  ).json<{ user: { id: string }; org: { orgId: string } }>();
+  const uid = me.user.id;
+  const orgId = me.org.orgId;
+  const auth: AuthContext = {
+    uid,
+    orgId,
+    member: { id: "mem_" + orgId + ":" + uid, roles, dbGrants: ["*"] },
+    dbRoles: [],
+    principalType: "user",
+    claims: { name: sub },
+    session: null,
+    agent: null,
+    scopes: ["*"],
+    issuer: null,
+    personalSession: true,
+  };
+  const org = env.ORG_DO.getByName(doNames.org(orgId));
+  const base = APP_ORIGIN + "/v1/orgs/" + orgId;
+  const manage = (fields: Record<string, string>) =>
+    SELF.fetch(base + "/connections", {
+      headers,
+      method: "POST",
+      body: new URLSearchParams({ uid, ...fields }),
+      redirect: "manual",
+    });
+
+  async function createDatabase(name: string) {
+    const { id } = await org.createDatabase({ name, ownerId: uid });
+    const db = env.DATABASE_DO.getByName(doNames.database(orgId, id));
+    await db.rulesApply(auth, { rules: GATEKEEPER_RULES, indexes: [] });
+    const api = base + "/dbs/" + id + "/apis";
+    return { id, db, api };
+  }
+
+  return { headers, org, uid, orgId, auth, base, manage, createDatabase };
+}
+
+describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", () => {
+  it("exposes custom resourceTypes with enforced: false and merges catalog types with catalog precedence", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-access-admin", "org_gk_access", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Access DB");
+
+      // 1. Custom non-catalog API with declarative gatekeeperBinding + resourceTypes
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Internal Ops API",
+          hosts: ["api.ops-demo.example"],
+          auth: { type: "connection", name: "ops-svc" },
+          gatekeeperBinding: "OPS_GK",
+          resourceTypes: [
+            {
+              kind: "service",
+              label: "Service",
+              description: "Internal microservices managed by Ops.",
+              idPattern: "^svc-[a-z0-9-]+$",
+            },
+            {
+              kind: "env",
+              label: "Environment",
+              pluralLabel: "Environments",
+            },
+          ],
+        },
+        { id: "ops" },
+      );
+
+      const customRes = await SELF.fetch(`${api}/ops/access`, { headers: admin.headers });
+      expect(customRes.status).toBe(200);
+      const customAccess = await customRes.json<ApiAccessContext>();
+      expect(customAccess.provider).toBeNull();
+      expect(customAccess.availableResourceTypes).toEqual([
+        {
+          kind: "service",
+          label: "Service",
+          pluralLabel: "Services",
+          description: "Internal microservices managed by Ops.",
+          enforced: false,
+        },
+        {
+          kind: "env",
+          label: "Environment",
+          pluralLabel: "Environments",
+          description: "",
+          enforced: false,
+        },
+      ]);
+
+      // 2. Catalog-matched GitHub API also declaring an overlapping 'repo' and a new 'workflow'
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-svc",
+        kind: "bearer",
+      });
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          ...ghSpec,
+          name: "GitHub Gatekeeper",
+          gatekeeperBinding: "GH_GK",
+          resourceTypes: [
+            {
+              kind: "repo",
+              label: "Overridden Repo",
+              description: "Should yield to catalog repo.",
+            },
+            {
+              kind: "workflow",
+              label: "Workflow",
+              pluralLabel: "Workflows",
+              description: "GitHub Actions workflows.",
+            },
+          ],
+        },
+        { id: "gh-gk" },
+      );
+
+      const mergedRes = await SELF.fetch(`${api}/gh-gk/access`, { headers: admin.headers });
+      expect(mergedRes.status).toBe(200);
+      const mergedAccess = await mergedRes.json<ApiAccessContext>();
+      expect(mergedAccess.availableResourceTypes.map((r) => r.kind)).toEqual(["repo", "workflow"]);
+      expect(mergedAccess.availableResourceTypes[0]).toMatchObject({
+        kind: "repo",
+        label: "Repository",
+        enforced: true,
+      });
+      expect(mergedAccess.availableResourceTypes[1]).toEqual({
+        kind: "workflow",
+        label: "Workflow",
+        pluralLabel: "Workflows",
+        description: "GitHub Actions workflows.",
+        enforced: false,
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("invokes stored binding listResources(kind) in Worker Loader isolate and sanitizes returned items", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-discover-admin", "org_gk_discover", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Discovery DB");
+
+      // Seed examples/aws-ops data and install the reference AWS_OPS binding
+      const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(AWS_OPS_SEED);
+      const seedOps: BatchOperation[] = documents.map((d) => ({
+        op: "create",
+        collection: d.collection,
+        id: d.id,
+        data: d.data,
+      }));
+      await db.batch(admin.auth, seedOps);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Reference AWS Ops Gatekeeper binding.",
+          source: AWS_OPS_SOURCE,
+        },
+        { id: "AWS_OPS" },
+      );
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "AWS Read-Only Ops",
+          hosts: ["lambda.us-east-1.amazonaws.com", "ec2.us-east-1.amazonaws.com"],
+          auth: { type: "connection", name: "aws" },
+          gatekeeperBinding: "AWS_OPS",
+          resourceTypes: [
+            {
+              kind: "lambda_function",
+              label: "Lambda Function",
+              pluralLabel: "Lambda Functions",
+              idPattern: "^[a-zA-Z0-9_-]{1,64}$",
+            },
+            {
+              kind: "ec2_instance",
+              label: "EC2 Instance",
+              pluralLabel: "EC2 Instances",
+              idPattern: "^i-[a-f0-9]{8,17}$",
+            },
+          ],
+        },
+        { id: "aws" },
+      );
+
+      // Lambda functions discovered via AWS_OPS.listResources("lambda_function")
+      const lambdaRes = await SELF.fetch(`${api}/aws/resources?kind=lambda_function`, { headers: admin.headers });
+      expect(lambdaRes.status).toBe(200);
+      const lambdaBody = await lambdaRes.json<ApiResourcesDiscoveryResponse>();
+      expect(lambdaBody).toMatchObject({
+        kind: "lambda_function",
+        label: "Lambda Function",
+        pluralLabel: "Lambda Functions",
+        enforced: false,
+        selected: [],
+      });
+      expect(lambdaBody.error).toBeUndefined();
+      expect(lambdaBody.items).toContainEqual({
+        id: "checkout-authorizer-prod",
+        label: "checkout-authorizer-prod",
+        subtitle: "nodejs22.x · 512 MB",
+      });
+      expect(lambdaBody.items).toContainEqual({
+        id: "telemetry-event-enricher",
+        label: "telemetry-event-enricher",
+        subtitle: "python3.13 · 256 MB",
+      });
+
+      // EC2 instances discovered via AWS_OPS.listResources("ec2_instance")
+      const ec2Res = await SELF.fetch(`${api}/aws/resources?kind=ec2_instance`, { headers: admin.headers });
+      expect(ec2Res.status).toBe(200);
+      const ec2Body = await ec2Res.json<ApiResourcesDiscoveryResponse>();
+      expect(ec2Body.enforced).toBe(false);
+      expect(ec2Body.items).toContainEqual({
+        id: "i-0a1b2c3d4e5f01",
+        label: "api-worker-1a (i-0a1b2c3d4e5f01)",
+        subtitle: "running · c7g.xlarge",
+      });
+      expect(ec2Body.items).toContainEqual({
+        id: "i-0a1b2c3d4e5f05",
+        label: "staging-bastion-1a (i-0a1b2c3d4e5f05)",
+        subtitle: "stopped · t4g.small",
+      });
+
+      // Sanitization & bounding: >200 items, duplicates, unsafe IDs, control chars, oversized labels
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Noisy gatekeeper for sanitization tests.",
+          source: `export default class NoisyGk {
+            async listResources(kind: string): Promise<unknown[]> {
+              const out: unknown[] = [
+                null,
+                "not-an-object",
+                { id: "", label: "Empty ID" },
+                { id: "../escape", label: "Traversal" },
+                { id: "bad\\u0007ctrl", label: "Control Char" },
+                { id: "x".repeat(260), label: "Too Long ID" },
+                { id: "svc-1", label: "Service\\nOne", subtitle: "sub\\t" + "a".repeat(300) },
+                { id: "svc-1", label: "Duplicate Service One" },
+              ];
+              for (let i = 2; i <= 250; i++) {
+                out.push({ id: "svc-" + i, label: "Service " + i, subtitle: kind });
+              }
+              return out;
+            }
+          }`,
+        },
+        { id: "NOISY_GK" },
+      );
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Noisy API",
+          hosts: ["api.noisy-demo.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "NOISY_GK",
+          resourceTypes: [{ kind: "service", label: "Service" }],
+        },
+        { id: "noisy" },
+      );
+
+      const noisyRes = await SELF.fetch(`${api}/noisy/resources?kind=service`, { headers: admin.headers });
+      expect(noisyRes.status).toBe(200);
+      const noisyBody = await noisyRes.json<ApiResourcesDiscoveryResponse>();
+      expect(noisyBody.enforced).toBe(false);
+      expect(noisyBody.items).toHaveLength(200);
+      expect(noisyBody.items[0]).toEqual({
+        id: "svc-1",
+        label: "Service One",
+        subtitle: ("sub " + "a".repeat(300)).slice(0, 256),
+      });
+      expect(noisyBody.items.some((i) => i.id.includes(".."))).toBe(false);
+      expect(noisyBody.items.some((i) => i.id.includes("\u0007"))).toBe(false);
+      expect(noisyBody.items.every((i) => i.id.length <= 256)).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("handles missing bindings, missing listResources methods, and thrown errors gracefully without stack traces", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-errors-admin", "org_gk_errors", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Errors DB");
+
+      // 1. Binding does not exist
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Missing GK API",
+          hosts: ["api.missing-gk.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "MISSING_GK",
+          resourceTypes: [{ kind: "item", label: "Item" }],
+        },
+        { id: "missing" },
+      );
+
+      const missingRes = await SELF.fetch(`${api}/missing/resources?kind=item`, { headers: admin.headers });
+      expect(missingRes.status).toBe(200);
+      const missingBody = await missingRes.json<ApiResourcesDiscoveryResponse>();
+      expect(missingBody).toEqual({
+        kind: "item",
+        label: "Item",
+        pluralLabel: "Items",
+        enforced: false,
+        items: [],
+        selected: [],
+        error: "Gatekeeper binding 'MISSING_GK' does not expose listResources(kind).",
+      });
+
+      // 2. Binding exists but does not implement listResources
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Binding without listResources.",
+          source: `export default class PingOnly {
+            async ping(): Promise<string> {
+              return "pong";
+            }
+          }`,
+        },
+        { id: "PING_ONLY" },
+      );
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "No List Method API",
+          hosts: ["api.ping-only.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "PING_ONLY",
+          resourceTypes: [{ kind: "item", label: "Item" }],
+        },
+        { id: "ping-only" },
+      );
+
+      const noMethodRes = await SELF.fetch(`${api}/ping-only/resources?kind=item`, { headers: admin.headers });
+      expect(noMethodRes.status).toBe(200);
+      const noMethodBody = await noMethodRes.json<ApiResourcesDiscoveryResponse>();
+      expect(noMethodBody.items).toEqual([]);
+      expect(noMethodBody.error).toBe("Gatekeeper binding 'PING_ONLY' does not expose listResources(kind).");
+
+      // 3. Binding implements listResources but throws an error
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Binding whose listResources throws.",
+          source: `export default class BrokenGk {
+            async listResources(_kind: string): Promise<Array<{ id: string; label: string }>> {
+              throw new Error("upstream service unavailable");
+            }
+          }`,
+        },
+        { id: "BROKEN_GK" },
+      );
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Broken GK API",
+          hosts: ["api.broken-gk.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "BROKEN_GK",
+          resourceTypes: [{ kind: "item", label: "Item" }],
+        },
+        { id: "broken" },
+      );
+
+      const brokenRes = await SELF.fetch(`${api}/broken/resources?kind=item`, { headers: admin.headers });
+      expect(brokenRes.status).toBe(200);
+      const brokenBody = await brokenRes.json<ApiResourcesDiscoveryResponse>();
+      expect(brokenBody.items).toEqual([]);
+      expect(brokenBody.error).toContain("upstream service unavailable");
+      expect(brokenBody.error).not.toContain("at BrokenGk");
+      expect(brokenBody.error).not.toContain("\n");
+    } finally {
+      restore();
+    }
+  });
+
+  it("validates custom resources against idPattern and safety rules on PUT /resources and persists them in GET /apis", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-put-admin", "org_gk_put", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Persist DB");
+
+      // Create org bearer connection for custom host
+      const createdConn = await admin.manage({
+        action: "create",
+        name: "ops-svc",
+        kind: "bearer",
+        host: "api.ops-demo.example",
+        secret: "ops-bearer-secret",
+      });
+      expect(createdConn.status).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Custom Ops Gatekeeper.",
+          source: `export default class OpsGk {
+            async listResources(kind: string): Promise<Array<{ id: string; label: string; subtitle?: string }>> {
+              if (kind === "lambda_fn") {
+                return [
+                  { id: "fn-billing", label: "Billing Worker", subtitle: "nodejs22.x · 512 MB" },
+                  { id: "fn-search", label: "Search Indexer", subtitle: "python3.13 · 1024 MB" },
+                ];
+              }
+              return [];
+            }
+          }`,
+        },
+        { id: "OPS_GK" },
+      );
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Ops Gatekeeper API",
+          hosts: ["api.ops-demo.example"],
+          auth: { type: "connection", name: "ops-svc" },
+          gatekeeperBinding: "OPS_GK",
+          resourceTypes: [
+            {
+              kind: "lambda_fn",
+              label: "Function",
+              pluralLabel: "Functions",
+              idPattern: "^fn-[a-z0-9-]+$",
+            },
+          ],
+        },
+        { id: "ops" },
+      );
+
+      // Approve connection grant for this database
+      const approveRes = await SELF.fetch(`${api}/ops/approve`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(approveRes.status).toBe(200);
+
+      // Reject ID not matching idPattern
+      const badPatternRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "lambda_fn",
+          resources: [{ kind: "lambda_fn", id: "invalid_name", label: "Invalid" }],
+        }),
+      });
+      expect(badPatternRes.status).toBe(400);
+      expect(await badPatternRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      // Reject ID with path traversal '..'
+      const badDotDotRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "lambda_fn",
+          resources: [{ kind: "lambda_fn", id: "fn-foo..bar", label: "Traversal" }],
+        }),
+      });
+      expect(badDotDotRes.status).toBe(400);
+      expect(await badDotDotRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      // Reject ID with control character
+      const badCtrlRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "lambda_fn",
+          resources: [{ kind: "lambda_fn", id: "fn-bad\x00id", label: "Control" }],
+        }),
+      });
+      expect(badCtrlRes.status).toBe(400);
+      expect(await badCtrlRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      // Reject ID longer than 256 characters
+      const badLenRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "lambda_fn",
+          resources: [{ kind: "lambda_fn", id: "fn-" + "a".repeat(260), label: "Too Long" }],
+        }),
+      });
+      expect(badLenRes.status).toBe(400);
+      expect(await badLenRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      // Persist valid selection
+      const putRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "lambda_fn",
+          resources: [
+            { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker", subtitle: "nodejs22.x · 512 MB" },
+          ],
+        }),
+      });
+      expect(putRes.status).toBe(200);
+      const putBody = await putRes.json<{ ok: boolean; resources: Array<{ kind: string; id: string }>; status: PageApiStatus }>();
+      expect(putBody.ok).toBe(true);
+      expect(putBody.resources).toEqual([
+        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker", subtitle: "nodejs22.x · 512 MB" },
+      ]);
+      expect(putBody.status.resources).toEqual(putBody.resources);
+
+      // Verify GET /apis returns persisted selection in PageApiStatus.resources
+      const listRes = await SELF.fetch(api, { headers: admin.headers });
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json<{ apis: PageApiStatus[] }>();
+      expect(listBody.apis.find((a) => a.id === "ops")?.resources).toEqual([
+        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker", subtitle: "nodejs22.x · 512 MB" },
+      ]);
+
+      // Verify GET /apis/:apiId/resources?kind=... includes selected resources alongside discovered items
+      const discRes = await SELF.fetch(`${api}/ops/resources?kind=lambda_fn`, { headers: admin.headers });
+      expect(discRes.status).toBe(200);
+      const discBody = await discRes.json<ApiResourcesDiscoveryResponse>();
+      expect(discBody.selected).toEqual([
+        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker", subtitle: "nodejs22.x · 512 MB" },
+      ]);
+      expect(discBody.items).toHaveLength(2);
+
+      // Clear selection by kind
+      const clearRes = await SELF.fetch(`${api}/ops/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "lambda_fn", clear: true }),
+      });
+      expect(clearRes.status).toBe(200);
+      const listAfterClear = await (await SELF.fetch(api, { headers: admin.headers })).json<{ apis: PageApiStatus[] }>();
+      expect(listAfterClear.apis.find((a) => a.id === "ops")?.resources).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("blocks X-Flamingo-Shared-View from invoking Gatekeeper binding discovery", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-sv-admin", "org_gk_sv", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Shared View DB");
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Records a marker if listResources is ever invoked.",
+          source: `export default class SpyGk {
+            async listResources(kind: string): Promise<Array<{ id: string; label: string }>> {
+              await this.env.DB.create("spy_calls", { kind }, { id: "called" });
+              return [{ id: "res-1", label: "Secret Resource" }];
+            }
+          }`,
+        },
+        { id: "SPY_GK" },
+      );
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Spy API",
+          hosts: ["api.spy-demo.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "SPY_GK",
+          resourceTypes: [{ kind: "secret_item", label: "Secret Item" }],
+        },
+        { id: "spy" },
+      );
+
+      const svRes = await SELF.fetch(`${api}/spy/resources?kind=secret_item`, {
+        headers: { ...admin.headers, "X-Flamingo-Shared-View": "1" },
+      });
+      expect(svRes.status).toBe(403);
+      expect(await svRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+      // Confirm the Gatekeeper binding was never executed
+      const marker = await db.getRecord(admin.auth, "spy_calls/called");
+      expect(marker).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+});

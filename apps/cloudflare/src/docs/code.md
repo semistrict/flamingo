@@ -174,6 +174,74 @@ match /polls/{poll} {
 
 With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client: pages, apps and agent code alike.
 
+## Gatekeeper Bindings (Pluggable Resource Discovery & Scoped Capabilities)
+
+A stored binding can act as a **Gatekeeper** for any outside API in `flamingo:apis`—supplying domain-specific sub-account resource pickers and typed, scoped `RpcTarget` capabilities with zero provider-specific code in Flamingo's core:
+
+1. **Declare `gatekeeperBinding` and `resourceTypes` on the `flamingo:apis` document:**
+
+```json
+{
+  "name": "AWS Read-Only Ops",
+  "hosts": ["lambda.us-east-1.amazonaws.com", "ec2.us-east-1.amazonaws.com"],
+  "auth": { "type": "connection", "name": "aws" },
+  "gatekeeperBinding": "AWS_OPS",
+  "resourceTypes": [
+    {
+      "kind": "lambda_function",
+      "label": "Lambda Function",
+      "pluralLabel": "Lambda Functions",
+      "description": "Functions visible to this app.",
+      "idPattern": "^[a-zA-Z0-9_-]{1,64}$"
+    }
+  ]
+}
+```
+
+2. **Expose `listResources(kind)` and scoped capability methods on the binding:**
+
+```ts
+import { RpcTarget } from "cloudflare:workers";
+
+export class ScopedFunction extends RpcTarget {
+  #name: string;
+  constructor(name: string) {
+    super();
+    this.#name = name;
+  }
+  async metrics(): Promise<{ name: string; invocations: number }> {
+    return { name: this.#name, invocations: 0 };
+  }
+}
+
+export default class AwsOps {
+  declare private env: BindingEnv;
+
+  async listResources(kind: string): Promise<Array<{ id: string; label: string; subtitle?: string }>> {
+    if (kind !== "lambda_function") return [];
+    const { records } = await this.env.DB.query({ collection: "aws_lambdas", limit: 100 });
+    return records.map((r) => ({
+      id: String(r.data.functionName ?? r.id),
+      label: String(r.data.functionName ?? r.id),
+      subtitle: `${String(r.data.runtime ?? "unknown")} · ${Number(r.data.memoryMb ?? 0)} MB`,
+    }));
+  }
+
+  /** Hand out a scoped capability only for an approved function. */
+  async openFunction(name: string): Promise<ScopedFunction> {
+    if (!this.env.CALLER.roles.includes("owner") && !this.env.CALLER.roles.includes("admin")) {
+      throw new Error("Only operators can open function capabilities.");
+    }
+    return new ScopedFunction(name);
+  }
+}
+```
+
+- **Resource picker integration:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/access` merges custom `resourceTypes` (marked `enforced: false` at the HTTP proxy layer, because enforcement lives in the Gatekeeper binding's methods) alongside any built-in provider catalog resource types (deduplicated by `kind`, with catalog types taking precedence).
+- **Sandboxed discovery:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/resources?kind=<kind>` invokes `env[gatekeeperBinding].listResources(kind)` inside a bounded Dynamic Worker isolate as the signed-in caller (`allow invoke` applies; `X-Flamingo-Shared-View` is always blocked). Returned entries are sanitized (max 200 items, valid IDs without `..` or control characters, labels/subtitles capped at 256 characters).
+- **Validation & persistence:** `PUT /v1/orgs/:t/dbs/:d/apis/:apiId/resources` validates custom resource IDs against `idPattern` (if configured) and ID safety checks (rejecting `..`, control characters, and IDs over 256 characters), persists the selection on the connection grant, and surfaces it in `GET /apis` (`PageApiStatus.resources`).
+- See `examples/aws-ops/bindings/AWS_OPS.ts` for a complete reference Gatekeeper binding supporting `"lambda_function"` and `"ec2_instance"`.
+
 ## MCP Tools
 
 | Tool | Purpose |

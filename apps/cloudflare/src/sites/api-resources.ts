@@ -17,6 +17,7 @@ import {
   type ApiResourcesDiscoveryResponse,
   type AuthContext,
   type AwsOidcServiceId,
+  type CustomResourceType,
   type DatabaseMeta,
   type GrantedResource,
   type PageApi,
@@ -28,6 +29,7 @@ import {
 } from "@flamingo/protocol";
 import { getAtFieldPath, signAwsRequest, validateAwsServiceHost } from "@flamingo/core";
 import { auditActorFromAuth } from "../auth.ts";
+import { databaseCodeRunner } from "../code/service.ts";
 import {
   denied,
   isAwsOidc,
@@ -46,6 +48,8 @@ const SHARED_VIEW_HEADER = "X-Flamingo-Shared-View";
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const MAX_DISCOVERY_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_DISCOVERED_PARENTS = 5;
+const MAX_GATEKEEPER_RESOURCES = 200;
+const RESOURCE_KIND_RE = /^[a-z0-9][a-z0-9_-]*$/;
 
 interface InspectedPageApi {
   id: string;
@@ -515,6 +519,205 @@ function resolveProviderForApi(
   return info?.registration ? providerFor(info.registration) : matchProviderByHosts(hosts);
 }
 
+function findCustomResourceType(api: PageApi, kind: string): CustomResourceType | null {
+  return api.resourceTypes?.find((rt) => rt.kind === kind) ?? null;
+}
+
+function mergeAvailableResourceTypes(
+  providerEntry: Provider | undefined,
+  customTypes: readonly CustomResourceType[] | undefined,
+): ApiAccessResourceTypeInfo[] {
+  const merged: ApiAccessResourceTypeInfo[] = [];
+  const seen = new Set<string>();
+  for (const rt of providerEntry?.resourceTypes ?? []) {
+    if (seen.has(rt.kind)) continue;
+    seen.add(rt.kind);
+    merged.push({
+      kind: rt.kind,
+      label: rt.label,
+      pluralLabel: rt.pluralLabel,
+      description: rt.description,
+      enforced: rt.enforced !== false,
+    });
+  }
+  for (const ct of customTypes ?? []) {
+    if (seen.has(ct.kind)) continue;
+    seen.add(ct.kind);
+    merged.push({
+      kind: ct.kind,
+      label: ct.label,
+      pluralLabel: ct.pluralLabel ?? `${ct.label}s`,
+      description: ct.description ?? "",
+      enforced: false,
+    });
+  }
+  return merged;
+}
+
+function isSafeCustomResourceId(id: string): boolean {
+  if (!id || id.length > 256) return false;
+  if (id.includes("..")) return false;
+  if (/[\x00-\x1f\x7f]/.test(id)) return false;
+  return true;
+}
+
+function validateCustomGrantedResource(
+  customType: CustomResourceType,
+  resource: GrantedResource,
+): GrantedResource {
+  const id = resource.id;
+  if (!isSafeCustomResourceId(id)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid ${customType.label} ID '${id}'.`, {
+      details: { kind: customType.kind, id },
+      hint: `Select a valid ${customType.label} identifier (max 256 characters, without '..' or control characters).`,
+    });
+  }
+  if (customType.idPattern) {
+    let pattern: RegExp;
+    try {
+      pattern = new RegExp(customType.idPattern);
+    } catch {
+      throw new FlamingoError("INVALID_QUERY", `Resource type '${customType.kind}' has an invalid idPattern.`, {
+        details: { kind: customType.kind },
+      });
+    }
+    if (!pattern.test(id)) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Invalid ${customType.label} ID '${id}': does not match required pattern.`,
+        {
+          details: { kind: customType.kind, id },
+          hint: `Provide a ${customType.label} identifier matching ${customType.idPattern}.`,
+        },
+      );
+    }
+  }
+  return resource;
+}
+
+function validateApiGrantedResource(
+  providerEntry: Provider | undefined,
+  api: PageApi,
+  item: GrantedResource,
+): GrantedResource {
+  const catalogType = providerEntry ? findProviderResourceType(providerEntry.id, item.kind) : null;
+  if (catalogType && providerEntry) {
+    return validateGrantedResource(providerEntry.id, item);
+  }
+  const customType = findCustomResourceType(api, item.kind);
+  if (customType) {
+    return validateCustomGrantedResource(customType, item);
+  }
+  if (providerEntry) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Provider '${providerEntry.id}' does not support resource kind '${item.kind}'.`,
+    );
+  }
+  throw new FlamingoError("INVALID_QUERY", `This API does not support resource kind '${item.kind}'.`);
+}
+
+function sanitizeDisplayText(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, 256) : undefined;
+}
+
+function sanitizeGatekeeperResources(raw: unknown): ProviderResourceOption[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ProviderResourceOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (items.length >= MAX_GATEKEEPER_RESOURCES) break;
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const rawId = typeof record.id === "string" ? record.id.trim() : "";
+    if (!isSafeCustomResourceId(rawId) || seen.has(rawId)) continue;
+    seen.add(rawId);
+    const label = sanitizeDisplayText(record.label) ?? rawId;
+    const subtitle = sanitizeDisplayText(record.subtitle);
+    items.push({ id: rawId, label, ...(subtitle ? { subtitle } : {}) });
+  }
+  return items;
+}
+
+function sanitizeGatekeeperErrorMessage(bindingName: string, rawMessage: string): string {
+  const firstLine = rawMessage.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const stripped = firstLine
+    .replace(/^The code threw [A-Za-z0-9_$]+:\s*/, "")
+    .replace(/^Starting env\.[A-Z0-9_]+ threw [A-Za-z0-9_$]+:\s*/, "")
+    .trim();
+  if (!stripped) {
+    return `Gatekeeper binding '${bindingName}' failed to list resources.`;
+  }
+  return `Gatekeeper binding '${bindingName}' failed to list resources: ${stripped.slice(0, 200)}`;
+}
+
+async function discoverGatekeeperResources(
+  env: Env,
+  origin: string,
+  scope: { orgId: string; databaseId: string },
+  auth: AuthContext,
+  bindingName: string,
+  kind: string,
+): Promise<DiscoveryResult> {
+  const missingMsg = `Gatekeeper binding '${bindingName}' does not expose listResources(kind).`;
+  const source = [
+    "export default async function (env) {",
+    `  const binding = env[${JSON.stringify(bindingName)}];`,
+    "  if (!binding) return { __gkStatus: 'missing_binding' };",
+    `  const items = await binding.listResources(${JSON.stringify(kind)});`,
+    "  return { __gkStatus: 'ok', items };",
+    "}",
+  ].join("\n");
+
+  const runner = databaseCodeRunner(env, origin, scope);
+  let result: unknown;
+  try {
+    const executed = await runner.execute(auth, source);
+    result = executed.result;
+  } catch (err) {
+    const flg = toFlamingoError(err);
+    const msg = flg.message || "";
+    if (
+      flg.code === "NOT_FOUND" ||
+      /does not implement.*listResources|listResources.*not a function|no method.*listResources|has no binding/i.test(msg)
+    ) {
+      return { ok: false, error: missingMsg };
+    }
+    if (flg.code === "CODE_TIMEOUT") {
+      return { ok: false, error: `Gatekeeper binding '${bindingName}' timed out while listing resources.` };
+    }
+    if (flg.code === "FORBIDDEN_SCOPE") {
+      return { ok: false, error: flg.message };
+    }
+    if (flg.code === "CODE_ERROR") {
+      const described = await runner.describe(auth, bindingName).catch(() => null);
+      if (
+        !described ||
+        Array.isArray(described) ||
+        described.kind !== "binding" ||
+        !described.methods?.includes("listResources")
+      ) {
+        return { ok: false, error: missingMsg };
+      }
+    }
+    return { ok: false, error: sanitizeGatekeeperErrorMessage(bindingName, msg) };
+  }
+
+  if (!result || typeof result !== "object") {
+    return { ok: false, error: `Gatekeeper binding '${bindingName}' returned an invalid resource list.` };
+  }
+  const payload = result as Record<string, unknown>;
+  if (payload.__gkStatus === "missing_binding") {
+    return { ok: false, error: missingMsg };
+  }
+  if (!Array.isArray(payload.items)) {
+    return { ok: false, error: `Gatekeeper binding '${bindingName}' returned an invalid resource list.` };
+  }
+  return { ok: true, items: sanitizeGatekeeperResources(payload.items) };
+}
+
 async function buildAccessState(
   env: Env,
   url: URL,
@@ -526,14 +729,7 @@ async function buildAccessState(
   opts: { isSharedView: boolean; hasBearer: boolean; oauthConnected?: boolean },
 ) {
   const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
-  const availableResourceTypes: ApiAccessResourceTypeInfo[] =
-    providerEntry?.resourceTypes?.map((rt) => ({
-      kind: rt.kind,
-      label: rt.label,
-      pluralLabel: rt.pluralLabel,
-      description: rt.description,
-      enforced: rt.enforced !== false,
-    })) ?? [];
+  const availableResourceTypes = mergeAvailableResourceTypes(providerEntry, inspected.api.resourceTypes);
 
   const { canSetup, canApprove, isEligiblePersonalUser } = computePermissions(auth, info, opts);
 
@@ -702,10 +898,12 @@ async function handleApprove(
     if (parsed.data.resources.length > 0) {
       const [info] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
       const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
-      if (!providerEntry) {
+      if (!providerEntry && !inspected.api.resourceTypes?.length) {
         throw new FlamingoError("INVALID_QUERY", "This connection's provider does not support sub-account resource grants.");
       }
-      validatedResources = parsed.data.resources.map((item) => validateGrantedResource(providerEntry.id, item));
+      validatedResources = parsed.data.resources.map((item) =>
+        validateApiGrantedResource(providerEntry, inspected.api, item),
+      );
     } else {
       validatedResources = [];
     }
@@ -808,6 +1006,9 @@ async function handleDiscoverResources(
   if (!kind) {
     throw new FlamingoError("INVALID_QUERY", "Specify a 'kind' query parameter.");
   }
+  if (kind.length > 64 || !RESOURCE_KIND_RE.test(kind)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid resource kind '${kind}'.`);
+  }
 
   const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
@@ -817,19 +1018,52 @@ async function handleDiscoverResources(
     : null;
 
   const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
-  if (!providerEntry) {
-    throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
+  const catalogResourceType = providerEntry ? findProviderResourceType(providerEntry.id, kind) : null;
+  const customResourceType = findCustomResourceType(inspected.api, kind);
+  const gatekeeperBinding = inspected.api.gatekeeperBinding;
+
+  const effectiveResources = info?.hasGrant ? info.resources : [];
+  const selected = effectiveResources.filter((r) => r.kind === kind);
+
+  if (gatekeeperBinding && (customResourceType || !catalogResourceType)) {
+    const label = customResourceType?.label ?? kind;
+    const pluralLabel = customResourceType?.pluralLabel ?? (customResourceType ? `${customResourceType.label}s` : `${kind}s`);
+    const result = await discoverGatekeeperResources(env, url.origin, scope, auth, gatekeeperBinding, kind);
+    const body: ApiResourcesDiscoveryResponse = {
+      kind,
+      label,
+      pluralLabel,
+      enforced: false,
+      items: result.ok ? result.items : [],
+      selected,
+      ...(result.ok ? {} : { error: result.error }),
+    };
+    return Response.json(body, { headers: NO_STORE_HEADERS });
   }
-  const resourceType = findProviderResourceType(providerEntry.id, kind);
-  if (!resourceType) {
+
+  if (!catalogResourceType) {
+    if (customResourceType) {
+      const body: ApiResourcesDiscoveryResponse = {
+        kind: customResourceType.kind,
+        label: customResourceType.label,
+        pluralLabel: customResourceType.pluralLabel ?? `${customResourceType.label}s`,
+        enforced: false,
+        items: [],
+        selected,
+        error: "Configure a gatekeeperBinding on this API to browse custom resources.",
+      };
+      return Response.json(body, { headers: NO_STORE_HEADERS });
+    }
+    if (!providerEntry) {
+      throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
+    }
     throw new FlamingoError(
       "INVALID_QUERY",
       `Provider '${providerEntry.id}' does not support resource kind '${kind}'.`,
     );
   }
 
-  const effectiveResources = info?.hasGrant ? info.resources : [];
-  const selected = effectiveResources.filter((r) => r.kind === kind);
+  const resourceType = catalogResourceType;
   const enforced = resourceType.enforced !== false;
   const discoveryResponse = (items: ProviderResourceOption[], error?: string): Response => {
     const body: ApiResourcesDiscoveryResponse = {
@@ -843,6 +1077,10 @@ async function handleDiscoverResources(
     };
     return Response.json(body, { headers: NO_STORE_HEADERS });
   };
+
+  if (!providerEntry) {
+    throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
+  }
 
   const { discovery } = resourceType;
   if (discovery.staticOptions) {
@@ -956,7 +1194,7 @@ async function handlePutResources(
   }
 
   const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
-  if (!providerEntry) {
+  if (!providerEntry && !inspected.api.resourceTypes?.length) {
     throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
   }
 
@@ -964,11 +1202,16 @@ async function handlePutResources(
   const rawResources: GrantedResource[] = "clear" in parsed.data ? [] : parsed.data.resources;
 
   if (kind !== undefined) {
-    if (!findProviderResourceType(providerEntry.id, kind)) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Provider '${providerEntry.id}' does not support resource kind '${kind}'.`,
-      );
+    const catalogType = providerEntry ? findProviderResourceType(providerEntry.id, kind) : null;
+    const customType = findCustomResourceType(inspected.api, kind);
+    if (!catalogType && !customType) {
+      if (providerEntry) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Provider '${providerEntry.id}' does not support resource kind '${kind}'.`,
+        );
+      }
+      throw new FlamingoError("INVALID_QUERY", `This API does not support resource kind '${kind}'.`);
     }
     for (const item of rawResources) {
       if (item.kind !== kind) {
@@ -980,7 +1223,7 @@ async function handlePutResources(
     }
   }
 
-  const validated = rawResources.map((item) => validateGrantedResource(providerEntry.id, item));
+  const validated = rawResources.map((item) => validateApiGrantedResource(providerEntry, inspected.api, item));
 
   let updatedInfo: ConnectionConsumerInspection;
   let oauthConnected: boolean | undefined;

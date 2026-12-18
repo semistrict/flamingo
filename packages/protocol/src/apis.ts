@@ -725,6 +725,29 @@ export const PageApiAuthSchema = z.discriminatedUnion("type", [
 export type PageApiAuth = z.infer<typeof PageApiAuthSchema>;
 export type PageApiOAuth = Extract<PageApiAuth, { type: "oauth2" }>;
 
+export const CustomResourceTypeSchema = z
+  .object({
+    kind: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/),
+    label: z.string().min(1).max(64),
+    pluralLabel: z.string().min(1).max(64).optional(),
+    description: z.string().max(240).optional(),
+    /** Optional regex to validate selected resource IDs before storing. */
+    idPattern: z
+      .string()
+      .max(256)
+      .refine((pattern) => {
+        try {
+          new RegExp(pattern);
+          return true;
+        } catch {
+          return false;
+        }
+      }, "Must be a valid regular expression.")
+      .optional(),
+  })
+  .strict();
+export type CustomResourceType = z.infer<typeof CustomResourceTypeSchema>;
+
 export const PageApiSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
@@ -738,6 +761,14 @@ export const PageApiSchema = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
     auth: PageApiAuthSchema,
+    /** Optional stored binding (`flamingo:bindings`) implementing `listResources(kind)` for custom resource discovery. */
+    gatekeeperBinding: z
+      .string()
+      .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+      .refine((name) => name !== "DB" && name !== "CALLER", "'DB' and 'CALLER' are reserved env names.")
+      .optional(),
+    /** Optional custom selectable resource kinds advertised by this API / Gatekeeper binding. */
+    resourceTypes: z.array(CustomResourceTypeSchema).max(16).optional(),
   })
   .strict();
 export type PageApi = z.infer<typeof PageApiSchema>;
