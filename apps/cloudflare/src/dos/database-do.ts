@@ -51,8 +51,6 @@ import {
   type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
-  EditRecordAssetInputSchema,
-  type ExpandedAsset,
   type FullTextFieldsSpec,
   type IdentityValue,
   type InboxDetailValue,
@@ -72,7 +70,6 @@ import {
   type LogsWatchResponse,
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
-  MAX_PROXY_ASSET_BYTES,
   RESTORE_WINDOW_DAYS,
   RESTORE_WINDOW_MS,
   type StoredObjectRef,
@@ -84,13 +81,11 @@ import {
   type QueryResponse,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
-  ReadRecordAssetInputSchema,
   type RecordEnvelope,
   type RecordsWatchRequest,
   type RecordsWatchResponse,
   type RulesApplyResult,
   type RulesPlanResult,
-  type DatabaseCopyAsset,
   type DatabaseCopyKind,
   type DatabaseCopyManifest,
   type DatabaseCopyOrigin,
@@ -106,7 +101,6 @@ import {
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import {
-  applyAssetTextEdits,
   applyAtomicPatch,
   bindingModule,
   codeCallerOf,
@@ -118,31 +112,25 @@ import {
   planSecretWrites,
   setAtFieldPath,
   mapDbRefs,
-  buildAssetFieldUpdatePatch,
   compileExtensionRules,
   DatabaseRules,
   type CompiledRules,
   defaultRulesBundle,
-  expandAssetsInData,
   extractAssetIds,
   extractRefs,
   formatHtmlLintSummary,
   generateEd25519Keypair,
-  getAssetIdAtField,
   isAuthenticatedOrgMember,
   isDatabaseOwner,
-  isEditableTextMime,
   isHtmlPage,
   lintPageHtml,
   matchesWhere,
-  MAX_EDITABLE_ASSET_BYTES,
   mintSealedIdentity,
   nullifyRefsToTarget,
   prepareRulesBundle,
   type PreparedRulesBundle,
   processDbRefsForWrite,
   processIdentityFieldsForWrite,
-  readAssetTextSlice,
   refreshIdentityParticipants,
   resolveInlineServerTimestamps,
   runSecurityAudit,
@@ -192,11 +180,11 @@ import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
   OBJECT_TABLES_SQL,
-  type AssetObjectRow,
   type NewObject,
 } from "./database-objects.ts";
+import { ASSET_TABLES_SQL, DatabaseAssetsStore } from "./database-assets.ts";
 import { contentCacheControl } from "../content-cache.ts";
-import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../asset-urls.ts";
+import type { AssetTarget } from "../asset-urls.ts";
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
@@ -238,18 +226,6 @@ const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
   [RESERVED_APIS_COLLECTION, "outside APIs"],
   [RESERVED_BINDINGS_COLLECTION, "bindings"],
 ]);
-
-/** Staging files costs storage: only signed-in org members whose credential carries `assets:write`. */
-function assertCanStageAssets(auth: AuthContext): void {
-  if (!isAuthenticatedOrgMember(auth)) {
-    throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to upload files.");
-  }
-  if (!auth.scopes.includes("*") && !auth.scopes.includes("assets:write")) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'assets:write' scope.", {
-      details: { requiredScope: "assets:write" },
-    });
-  }
-}
 
 function bearerPlan(apiId: string, accessToken: string): ApiCallPlan {
   return { apiId, headers: { Authorization: `Bearer ${accessToken}` }, query: {} };
@@ -420,18 +396,7 @@ function assertPreparedVersion(
   });
 }
 
-const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
-/**
- * How long an orphaned file (no record references it any longer) keeps its row and object before
- * asset GC removes them: the whole restore window, so rolling back to any checkpoint that can still
- * be restored, from when a record referenced the file, brings back a file that is still there.
- */
-const ASSET_ORPHAN_RETENTION_MS = RESTORE_WINDOW_MS;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-/** Files asset GC claims per run at most (a full batch runs it again at once). */
-const ASSET_GC_BATCH = 500;
-/** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
-const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
@@ -507,6 +472,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly secretStore: SecretStore;
   /** Its objects in asset storage (files, page files, site preview): names, keys, deletion. */
   private readonly objects: DatabaseObjects;
+  /** Assets table state, upload/download intents, text edits, ref-counting, and orphan GC. */
+  private readonly assetsStore: DatabaseAssetsStore;
   /** Reads and writes SQLite columns in plain text (and decodes any legacy sealed BLOBs). */
   private readonly codec: DataCodec;
   private readonly records: RecordStore;
@@ -521,7 +488,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
     sessionMetadata: ColumnCodec;
-    assetFilename: ColumnCodec;
     checkpointLabel: ColumnCodec;
     checkpointSnapshot: ColumnCodec;
     secretRequestLabel: ColumnCodec;
@@ -578,6 +544,28 @@ export class DatabaseDO extends FlamingoDurableObject {
       scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
     });
     this.codec = new DataCodec(this.keyring);
+    this.assetsStore = new DatabaseAssetsStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      objects: this.objects,
+      codec: this.codec,
+      publicOrigin: () => this.env.PUBLIC_ORIGIN,
+      meta,
+      scheduleAssetGcSync: (at) => this.scheduleTaskSync("asset_gc", at),
+      assertInitialized: () => {
+        this.getMetaOrThrow();
+      },
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      rules: () => this.rules(),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
+      validatePageHtmlIfNeeded: (collectionPath, data, opts) =>
+        this.validatePageHtmlIfNeeded(collectionPath, data, opts),
+    });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
     const indexDeps = {
       sql: ctx.storage.sql,
@@ -607,7 +595,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       idempotencyRequest: column("_idempotency", "request_hash"),
       idempotencyResponse: column("_idempotency", "response_json"),
       sessionMetadata: column("_sessions", "metadata_json"),
-      assetFilename: column("_assets", "filename"),
       checkpointLabel: column("_checkpoints", "label"),
       checkpointSnapshot: column("_checkpoints", "snapshot_json"),
       secretRequestLabel: column("_secret_requests", "label"),
@@ -639,7 +626,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       rulesForPath: (path) => this.rulesForPath(path),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
-      expandRecordAssets: (record, auth, origin) => this.expandRecordAssets(record, auth, origin),
+      expandRecordAssets: (record, auth, origin) => this.assetsStore.expandRecordAssets(record, auth, origin),
       queryPageSync: (hydrated, req, onRead) => this.queryPageSync(hydrated, req, onRead),
       finishQueryPage: (hydrated, req, page, origin) => this.finishQueryPage(hydrated, req, page, origin),
       findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
@@ -701,22 +688,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
         ${INDEX_TABLES_SQL}
 
-        CREATE TABLE IF NOT EXISTS _assets (
-          id TEXT PRIMARY KEY,
-          object_key TEXT NOT NULL UNIQUE,
-          object_key_id TEXT,
-          uploaded_at INTEGER,
-          status TEXT NOT NULL,
-          filename TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          sha256 TEXT,
-          ref_count INTEGER NOT NULL DEFAULT 0,
-          expires_at INTEGER,
-          orphan_since INTEGER,
-          created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_assets_gc ON _assets (status, expires_at, orphan_since);
+        ${ASSET_TABLES_SQL}
 
         CREATE TABLE IF NOT EXISTS _idempotency (
           key TEXT PRIMARY KEY,
@@ -771,7 +743,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
-      this.forgetDeclaredHashesSync();
+      this.assetsStore.forgetDeclaredHashesSync();
       this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
@@ -801,13 +773,6 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Metadata & Initialization ----------------------------- */
 
   /**
-   * `_assets.sha256` holds only hashes Flamingo computed from the bytes (see `ExpandedAsset.sha256`).
-   * Earlier versions also stored the hash an upload intent declared, unchecked, and de-duplicated
-   * intents on it (through `idx_assets_sha`); no row tells such a value apart from a computed one,
-   * so every stored hash is forgotten once (a computed one is computed again with the file's next
-   * version). Schema setup: runs in the constructor.
-   */
-  /**
    * `owner` is the one database role that manages a database. Earlier versions also had
    * `developer`, which granted exactly the same and came with it: whoever holds it holds `owner`
    * instead. Runs at schema setup, and after a checkpoint restore brings older rows back.
@@ -822,13 +787,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       )
       WHERE EXISTS (SELECT 1 FROM json_each(_db_roles.roles_json) WHERE value = 'developer')
     `);
-  }
-
-  private forgetDeclaredHashesSync(): void {
-    if (this.getMetaValue(ASSET_HASHES_COMPUTED_META) !== null) return;
-    this.ctx.storage.sql.exec("DROP INDEX IF EXISTS idx_assets_sha");
-    this.ctx.storage.sql.exec("UPDATE _assets SET sha256 = NULL WHERE sha256 IS NOT NULL");
-    this.setMetaValue(ASSET_HASHES_COMPUTED_META, "1");
   }
 
   private getMetaValue(key: string): string | null {
@@ -1054,25 +1012,12 @@ export class DatabaseDO extends FlamingoDurableObject {
   async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
     const returnedOps = Math.max(0, Math.floor(this.remainingOpsSync() || 0));
     const quotaResetsAt = this.getMetaValue("quota_resets_at");
-    const keys = [
-      ...this.ctx.storage.sql
-        .exec<{ object_key: string }>("SELECT object_key FROM _assets")
-        .toArray()
-        .map((r) => r.object_key),
-      ...this.objects.queuedDeletesSync(),
-      // Aborted uploads still to clean up (their files' rows are gone).
-      ...this.objects.uploads.objectKeysSync(),
-    ];
-    await this.objects.uploads.abortAll();
-    for (let i = 0; i < keys.length; i += 1000) await this.objects.store.delete(keys.slice(i, i + 1000));
-    this.objects.uploads.clearSync();
+    await this.assetsStore.purgeAllAssets();
     this.ctx.storage.sql.exec(`
       DELETE FROM _records;
-      DELETE FROM _object_deletes;
       DELETE FROM _index_entries;
       DELETE FROM _vector_entries;
       DELETE FROM _refs;
-      DELETE FROM _assets;
       DELETE FROM _view_invitations;
       DELETE FROM _session_threads;
       DELETE FROM _sessions;
@@ -1934,11 +1879,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
   async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
     this.getMetaOrThrow();
-    return readCopyPage(
-      this.records,
-      { sql: this.ctx.storage.sql, filenames: this.columns.assetFilename, objects: this.objects },
-      cursor,
-    );
+    return readCopyPage(this.records, this.assetsStore.copySource(), cursor);
   }
 
   /**
@@ -1996,7 +1937,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const page: DatabaseCopyPage = await source.exportCopyPage(cursor);
       for (const asset of page.assets) {
         if (copiedAssets.has(asset.id)) continue;
-        await this.copyAsset(asset);
+        await this.assetsStore.copyAsset(asset);
         copiedAssets.add(asset.id);
       }
       for (const record of page.records) {
@@ -2108,32 +2049,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       });
     }
     await this.syncSiteSummaryToOrg(meta);
-  }
-
-  /**
-   * Copy a source file into this database's storage and register it, unreferenced until written:
-   * read with the source's key, written under this database's.
-   */
-  private async copyAsset(asset: DatabaseCopyAsset): Promise<void> {
-    const source = await this.objects.store.get(asset.object);
-    if (!source?.body) {
-      throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
-    }
-    const target = await this.objects.newAsset(asset.id);
-    // Stream the object (files may be far larger than the Worker's memory).
-    await this.objects.store.put(target.ref, source.body, { contentType: asset.mimeType, sizeBytes: source.sizeBytes });
-    this.ctx.storage.transactionSync(() =>
-      this.insertAssetSync({
-        id: asset.id,
-        object: target,
-        status: "committed",
-        filename: asset.filename,
-        mimeType: asset.mimeType,
-        sizeBytes: asset.sizeBytes,
-        sha256: asset.sha256,
-        expiresAt: null,
-      }),
-    );
   }
 
   /**
@@ -2570,28 +2485,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         createdAt: c.created_at,
       }));
 
-    const assets = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        filename: SqlStorageValue;
-        mime_type: string;
-        size_bytes: number;
-        status: string;
-        ref_count: number;
-        created_at: number;
-      }>(
-        "SELECT id, filename, mime_type, size_bytes, status, ref_count, created_at FROM _assets ORDER BY created_at DESC LIMIT 50",
-      )
-      .toArray()
-      .map((a) => ({
-        id: a.id,
-        filename: this.columns.assetFilename.decodeText(a.id, a.filename) ?? "",
-        mimeType: a.mime_type,
-        sizeBytes: Number(a.size_bytes),
-        status: a.status,
-        refCount: Number(a.ref_count),
-        createdAt: Number(a.created_at),
-      }));
+    const assets = this.assetsStore.listRecentAssetsSync(50);
 
     const sessions = this.ctx.storage.sql
       .exec<{
@@ -3037,433 +2931,73 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Assets (objects in asset storage) ----------------------------- */
 
-  /** Register a file's row (inside a transaction), recording the data key its object is stored under. */
-  private insertAssetSync(row: {
-    id: string;
-    object: NewObject;
-    status: "staging" | "staged_verified" | "committed";
-    filename: string;
-    mimeType: string;
-    sizeBytes: number;
-    sha256: string | null;
-    expiresAt: number | null;
-  }): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _assets (id, object_key, object_key_id, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?)`,
-      row.id,
-      row.object.ref.objectKey,
-      row.object.keyId,
-      row.status,
-      this.columns.assetFilename.encodeText(row.id, row.filename),
-      row.mimeType,
-      row.sizeBytes,
-      row.sha256,
-      row.expiresAt,
-      Date.now(),
-    );
-    if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
-  }
-
-  /**
-   * A file's row as far as its object is concerned (`null` when there is no such file): by asset id,
-   * or by the name of its current object (legacy URL tokens).
-   */
-  private assetRowSync(target: AssetTarget) {
-    const [column, value] = "assetId" in target ? ["id", target.assetId] : ["object_key", target.objectKey];
-    return (
-      this.ctx.storage.sql
-        .exec<AssetObjectRow & { id: string; status: string; mime_type: string; size_bytes: number }>(
-          `SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE ${column} = ?`,
-          value,
-        )
-        .toArray()[0] ?? null
-    );
-  }
-
-  /**
-   * For the Worker serving a Worker-signed URL (`/v1/assets/get|put/...`): how to read (`"read"`)
-   * or upload (`"upload"`, only while the file awaits its upload) a file's current object, with its
-   * key. The URL names the file, not the object, so it keeps working when the object is renamed
-   * (re-encryption). Fails like every entry once the database's key is revoked, so nothing is served.
-   */
   async assetObject(
     target: AssetTarget,
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
-    this.getMetaOrThrow();
-    let row = this.assetRowSync(target);
-    if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
-    if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
-    if (purpose === "upload" && this.objects.uploads.hasUploadSync(row.id)) {
-      throw new FlamingoError("INVALID_QUERY", "This file is uploaded in parts, not in one request.", {
-        details: { assetId: row.id },
-        hint: "Upload each part to its URL in the intent's multipart description, then complete the upload.",
-      });
-    }
-    return {
-      ref: await this.objects.ref(row),
-      contentType: row.mime_type,
-      sizeBytes: Number(row.size_bytes),
-      cacheControl: contentCacheControl(),
-    };
+    return this.assetsStore.assetObject(target, purpose);
   }
 
-  /**
-   * For the Worker, once it has stored an upload where {@link assetObject} told it (`sha256`: of the
-   * bytes it stored, computed as they passed through): confirm the file still has its object there.
-   * The file may have expired while the upload ran, or moved to another object: then nothing may
-   * stay under the name the upload wrote, which no file names, and the client is told to upload again.
-   */
   async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
-    this.getMetaOrThrow();
-    const row = this.assetRowSync(target);
-    // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
-    if (row && this.objects.noteUploadedSync(row.id, objectKey, sha256)) return;
-    // No record references this object (its file still awaited its upload), so no checkpoint's
-    // record can either: it is not restorable content.
-    if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
-    throw row ? uploadTargetMovedError(row.id) : notAwaitingUploadError();
+    return this.assetsStore.assetUploadStored(target, objectKey, sha256);
   }
 
-  /**
-   * For the Worker serving a multipart upload's part URL: where the part goes (with the object's
-   * key), while the file awaits that upload and the part has that exact size.
-   */
   async assetUploadPart(
     target: UploadTarget,
     part: { partNumber: number; sizeBytes: number },
   ): Promise<{ ref: StoredObjectRef; storageUploadId: string }> {
-    this.getMetaOrThrow();
-    return this.objects.uploads.partTarget(target, part);
+    return this.assetsStore.assetUploadPart(target, part);
   }
 
-  /** For the Worker, once storage took a part (`etag`) or refused it (`null`: no such upload any longer). */
-  async assetUploadPartStored(target: UploadTarget, part: { partNumber: number; sizeBytes: number; etag: string | null }): Promise<void> {
-    this.getMetaOrThrow();
-    return this.objects.uploads.partStored(target, part);
+  async assetUploadPartStored(
+    target: UploadTarget,
+    part: { partNumber: number; sizeBytes: number; etag: string | null },
+  ): Promise<void> {
+    return this.assetsStore.assetUploadPartStored(target, part);
   }
 
-  /** For the Worker serving a multipart upload's `POST`: assemble its parts into the file. */
   async completeAssetUpload(target: UploadTarget): Promise<{ assetId: string; status: "staging"; sizeBytes: number }> {
-    this.getMetaOrThrow();
-    return this.objects.uploads.complete(target);
+    return this.assetsStore.completeAssetUpload(target);
   }
 
-  /** For the Worker serving a multipart upload's `DELETE`: give it up, removing the file. */
   async abortAssetUpload(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
-    this.getMetaOrThrow();
-    return this.objects.uploads.abort(target);
+    return this.assetsStore.abortAssetUpload(target);
   }
 
-  /** For the Worker rendering this database's site preview: where to write it, and under which key. */
   async sitePreviewObject(): Promise<NewObject> {
-    this.getMetaOrThrow();
-    return this.objects.newSitePreview();
+    return this.assetsStore.sitePreviewObject();
   }
 
-  /**
-   * For the Worker serving this database's stored site preview: how to read it, or `null` when it
-   * must not be served (not this database's, or a legacy one stored without a customer key).
-   */
   async storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
-    this.getMetaOrThrow();
-    return this.objects.storedSitePreview(stored);
+    return this.assetsStore.storedSitePreviewObject(stored);
   }
 
   async createAssetIntent(
     auth: AuthContext,
     req: AssetIntentRequest,
   ): Promise<AssetIntentResponse> {
-    const meta = this.assertOrg(auth);
-    assertCanStageAssets(auth);
-    this.objects.assertAcceptsSize(req.sizeBytes);
-    await this.ensureQuota(meta, 1);
-
-    // Every intent is a new file with its own object: nothing is shared between files.
-    const assetId = createId("asset");
-    const object = await this.objects.newAsset(assetId);
-    const intent = await this.objects.uploadIntent(assetId, object.ref, {
-      mimeType: req.mimeType,
-      sizeBytes: req.sizeBytes,
-      origin: this.env.PUBLIC_ORIGIN,
-    });
-
-    try {
-      this.ctx.storage.transactionSync(() => {
-        this.insertAssetSync({
-          id: assetId,
-          object,
-          status: "staging",
-          filename: req.filename,
-          mimeType: req.mimeType,
-          sizeBytes: req.sizeBytes,
-          // Computed if the bytes pass through the Worker in one request (`assetUploadStored`).
-          sha256: null,
-          // A multipart upload's URLs live longer: the file awaits its upload until they expire.
-          expiresAt: Math.max(Date.now() + ASSET_STAGING_TTL_MS, intent.expiresAt),
-        });
-        if (intent.upload) this.objects.uploads.openSync(assetId, intent.upload);
-      });
-    } catch (err) {
-      // Not registered, so asset GC would never find it: abort the storage upload now.
-      if (intent.upload) await this.objects.uploads.discard(intent.upload);
-      throw err;
-    }
-
-    return { assetId, status: "staging", ...intent.fields };
+    return this.assetsStore.createAssetIntent(auth, req);
   }
 
-  /**
-   * Store a small file (`< 1 MiB`, uploaded in one request through the Worker) under this
-   * database's key and register it, verified and unreferenced until a record points at it.
-   */
   async uploadSmallAsset(
     auth: AuthContext,
     input: { filename: string; mimeType: string; bytes: Uint8Array },
   ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
-    const meta = this.assertOrg(auth);
-    assertCanStageAssets(auth);
-    if (input.bytes.byteLength >= MAX_PROXY_ASSET_BYTES) {
-      throw new FlamingoError("ASSET_TOO_LARGE", "Single-request uploads are limited to files < 1 MiB.", {
-        hint: "Create an upload intent instead (assets_write({ action: 'upload', sizeBytes, ... })), then PUT the file to its uploadUrl.",
-      });
-    }
-    await this.ensureQuota(meta, 1);
-    return this.storeVerifiedAsset(auth, { assetId: createId("asset"), ...input });
+    return this.assetsStore.uploadSmallAsset(auth, input);
   }
 
-  /** Write a file's bytes to storage and register it as `staged_verified` (removing the object if that fails). */
-  private async storeVerifiedAsset(
-    auth: AuthContext,
-    input: { assetId: string; filename: string; mimeType: string; bytes: Uint8Array },
-  ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
-    const object = await this.objects.newAsset(input.assetId);
-    const sha256 = await sha256Hex(input.bytes);
-    await this.objects.store.put(object.ref, input.bytes, { contentType: input.mimeType });
-    try {
-      this.ctx.storage.transactionSync(() => {
-        this.insertAssetSync({
-          id: input.assetId,
-          object,
-          status: "staged_verified",
-          filename: input.filename,
-          mimeType: input.mimeType,
-          sizeBytes: input.bytes.byteLength,
-          sha256,
-          expiresAt: Date.now() + ASSET_STAGING_TTL_MS,
-        });
-        this.chargeUsageSync(auth, "asset.ingress_bytes", input.bytes.byteLength, false);
-      });
-    } catch (err) {
-      // Not registered, so asset GC would never find it: remove the object now.
-      await this.objects.store.delete([object.ref.objectKey]);
-      throw err;
-    }
-    return { assetId: input.assetId, status: "staged_verified", sizeBytes: input.bytes.byteLength, sha256 };
-  }
-
-  /**
-   * Read a line slice and/or search matches inside a text-based `$asset` field on a record.
-   */
   async readRecordAssetText(
     auth: AuthContext,
     rawInput: ReadRecordAssetInput,
   ): Promise<ReadRecordAssetResult> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    await this.ensureQuota(meta, 1);
-
-    const parsedInput = ReadRecordAssetInputSchema.safeParse(rawInput);
-    if (!parsedInput.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid readRecordAssetText input: ${parsedInput.error.issues.map((i) => i.message).join("; ")}`,
-      );
-    }
-    const input = parsedInput.data;
-    const parsedPath = parseDocumentPath(input.path);
-    const rec = this.getRecordSync(parsedPath.documentPath);
-    if (!rec) {
-      throw new FlamingoError("NOT_FOUND", `Record '${parsedPath.documentPath}' not found.`);
-    }
-    this.rules().assertAllowed({ method: "get", path: rec.path, auth: hydrated, resource: rec });
-
-    const assetId = getAssetIdAtField(rec.data, input.field);
-    if (!assetId) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Field '${input.field}' on '${rec.path}' does not hold an accessible { $asset } reference.`,
-      );
-    }
-
-    const assetRow = this.editableAssetRowSync(assetId);
-
-    if (!assetRow) {
-      throw new FlamingoError("NOT_FOUND", `Asset '${assetId}' not found.`);
-    }
-    if (!isEditableTextMime(assetRow.mime_type)) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Asset '${assetRow.filename}' (${assetRow.mime_type}) is binary; only text-based assets support text inspection and partial edits.`,
-      );
-    }
-    if (assetRow.size_bytes > MAX_EDITABLE_ASSET_BYTES) {
-      throw new FlamingoError(
-        "ASSET_TOO_LARGE",
-        `Asset '${assetRow.filename}' (${assetRow.size_bytes} bytes) exceeds the 10 MiB limit for partial text operations.`,
-      );
-    }
-
-    const text = await this.objects.readText(assetRow);
-    if (text === null) {
-      throw new FlamingoError("NOT_FOUND", `The stored object of asset '${assetId}' is missing.`);
-    }
-    const slice = readAssetTextSlice(text, {
-      startLine: input.startLine,
-      endLine: input.endLine,
-      query: input.query,
-      caseSensitive: input.caseSensitive,
-    });
-
-    this.chargeUsageSync(hydrated, "op.read", 1);
-
-    return {
-      assetId: assetRow.id,
-      filename: assetRow.filename,
-      mimeType: assetRow.mime_type,
-      sizeBytes: assetRow.size_bytes,
-      ...slice,
-    };
+    return this.assetsStore.readRecordAssetText(auth, rawInput);
   }
 
-  /**
-   * Atomically apply partial find/replace edits to a text-based `$asset` field on a record,
-   * store the edited text as a new file (its own immutable object), and swap `{ $asset }` on the
-   * record with Security Rules authorization, version checking, ref-counting, and LiveQuery dispatch.
-   */
   async editRecordAsset(
     auth: AuthContext,
     rawInput: EditRecordAssetInput,
   ): Promise<EditRecordAssetResult> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    await this.ensureQuota(meta, 2);
-
-    const parsedInput = EditRecordAssetInputSchema.safeParse(rawInput);
-    if (!parsedInput.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid editRecordAsset input: ${parsedInput.error.issues.map((i) => i.message).join("; ")}`,
-      );
-    }
-    const input = parsedInput.data;
-    const parsedPath = parseDocumentPath(input.path);
-
-    const existingRec = this.getRecordSync(parsedPath.documentPath);
-    if (!existingRec) {
-      throw new FlamingoError("NOT_FOUND", `Record '${parsedPath.documentPath}' not found.`);
-    }
-    if (input.ifVersion !== undefined && existingRec.version !== input.ifVersion) {
-      throw new FlamingoError(
-        "VERSION_CONFLICT",
-        `Version mismatch on '${parsedPath.documentPath}': expected v${input.ifVersion}, found v${existingRec.version}.`,
-      );
-    }
-
-    // Fail fast before uploading; `updateRecord` re-authorizes with the final document data.
-    this.rules().assertAllowed({
-      method: "update",
-      path: existingRec.path,
-      auth: hydrated,
-      resource: existingRec,
-      requestData: existingRec.data,
-    });
-
-    const previousAssetId = getAssetIdAtField(existingRec.data, input.field);
-    if (!previousAssetId) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Field '${input.field}' on '${existingRec.path}' does not hold a { $asset } reference.`,
-      );
-    }
-
-    const assetRow = this.editableAssetRowSync(previousAssetId);
-
-    if (!assetRow) {
-      throw new FlamingoError("NOT_FOUND", `Asset '${previousAssetId}' not found.`);
-    }
-    if (!isEditableTextMime(assetRow.mime_type)) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Asset '${assetRow.filename}' (${assetRow.mime_type}) is binary; only text-based assets support partial find/replace edits.`,
-      );
-    }
-    if (assetRow.size_bytes > MAX_EDITABLE_ASSET_BYTES) {
-      throw new FlamingoError(
-        "ASSET_TOO_LARGE",
-        `Asset '${assetRow.filename}' (${assetRow.size_bytes} bytes) exceeds the 10 MiB limit for partial text edits.`,
-      );
-    }
-
-    const sourceText = await this.objects.readText(assetRow);
-    if (sourceText === null) {
-      throw new FlamingoError("NOT_FOUND", `The stored object of asset '${previousAssetId}' is missing.`);
-    }
-    const { content, replacements } = applyAssetTextEdits(sourceText, input.edits);
-
-    // Lint/validate resulting HTML when partially editing a `flamingo:pages` HTML asset
-    await this.validatePageHtmlIfNeeded(existingRec.collection, existingRec.data, {
-      ignoreHtmlErrors: input.ignoreHtmlErrors,
-      assetText: content,
-      mimeType: assetRow.mime_type,
-    });
-
-    const newBytes = new TextEncoder().encode(content);
-    if (newBytes.byteLength > MAX_EDITABLE_ASSET_BYTES) {
-      throw new FlamingoError(
-        "ASSET_TOO_LARGE",
-        `Edited asset (${newBytes.byteLength} bytes) exceeds the 10 MiB partial-edit limit.`,
-      );
-    }
-    // The edited text is a new file with its own object.
-    const newAssetId = createId("asset");
-    await this.storeVerifiedAsset(hydrated, {
-      assetId: newAssetId,
-      filename: assetRow.filename,
-      mimeType: assetRow.mime_type,
-      bytes: newBytes,
-    });
-
-    const patch = buildAssetFieldUpdatePatch(existingRec.data, input.field, newAssetId);
-    const updatedRecord = await this.updateRecord(auth, existingRec.path, patch, {
-      ifVersion: input.ifVersion ?? existingRec.version,
-      // Already validated above against `content` (or explicitly overridden by caller)
-      ignoreHtmlErrors: true,
-    });
-
-    return {
-      record: updatedRecord,
-      previousAssetId,
-      assetId: newAssetId,
-      filename: assetRow.filename,
-      mimeType: assetRow.mime_type,
-      sizeBytes: newBytes.byteLength,
-      replacements,
-    };
-  }
-
-  /** An asset's row for text inspection and edits (filename decoded), or `null`. */
-  private editableAssetRowSync(
-    assetId: string,
-  ): (AssetObjectRow & { id: string; filename: string; mime_type: string; size_bytes: number }) | null {
-    const row = this.ctx.storage.sql
-      .exec<AssetObjectRow & { id: string; filename: SqlStorageValue; mime_type: string; size_bytes: number }>(
-        "SELECT id, object_key, object_key_id, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
-        assetId,
-      )
-      .toArray()[0];
-    return row ? { ...row, filename: this.columns.assetFilename.decodeText(row.id, row.filename) ?? "" } : null;
+    return this.assetsStore.editRecordAsset(auth, rawInput);
   }
 
   /**
@@ -3489,15 +3023,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     } else if (data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)) {
       const assetId = (data.asset as Record<string, unknown>).$asset;
       if (typeof assetId === "string") {
-        const assetRow = this.ctx.storage.sql
-          .exec<AssetObjectRow & { size_bytes: number }>(
-            "SELECT object_key, object_key_id, size_bytes FROM _assets WHERE id = ?",
-            assetId,
-          )
-          .toArray()[0];
-        if (assetRow && assetRow.size_bytes <= MAX_EDITABLE_ASSET_BYTES) {
-          html = await this.objects.readText(assetRow);
-        }
+        html = await this.assetsStore.readTextIfEditable(assetId);
       }
     }
 
@@ -3517,158 +3043,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         },
       );
     }
-  }
-
-  /** Verify staging assets were uploaded (with the right size) before committing a record write. */
-  private async verifyStagingAssetsInR2(assetIds: string[]): Promise<void> {
-    if (assetIds.length === 0) return;
-    for (const assetId of assetIds) {
-      const row = this.ctx.storage.sql
-        .exec<AssetObjectRow & { id: string; status: string; size_bytes: number }>(
-          "SELECT id, object_key, object_key_id, status, size_bytes FROM _assets WHERE id = ?",
-          assetId,
-        )
-        .toArray()[0];
-
-      if (!row) {
-        throw new FlamingoError("ASSET_NOT_UPLOADED", `Referenced asset '${assetId}' does not exist.`);
-      }
-      if (row.status === "committed" || row.status === "staged_verified") {
-        continue;
-      }
-      const head = await this.objects.store.head(await this.objects.ref(row));
-      if (!head && this.objects.uploads.hasUploadSync(assetId)) {
-        throw new FlamingoError("ASSET_NOT_UPLOADED", `Asset '${assetId}' is uploaded in parts, and its upload has not been completed.`, {
-          details: { assetId },
-          hint: "Upload every part to its URL in the intent's multipart description, then POST to its complete URL before committing.",
-        });
-      }
-      if (!head) {
-        throw new FlamingoError(
-          "ASSET_NOT_UPLOADED",
-          `Asset '${assetId}' has not been uploaded yet.`,
-          { details: { assetId } },
-        );
-      }
-      if (head.sizeBytes !== row.size_bytes) {
-        throw new FlamingoError(
-          "ASSET_NOT_UPLOADED",
-          `Asset '${assetId}' size mismatch: expected ${row.size_bytes} bytes, found ${head.sizeBytes}.`,
-          { details: { assetId, expectedBytes: row.size_bytes, actualBytes: head.sizeBytes } },
-        );
-      }
-    }
-  }
-
-  private adjustAssetRefCountsSync(
-    auth: AuthContext,
-    addedIds: string[],
-    removedIds: string[],
-  ): void {
-    const now = Date.now();
-    for (const id of addedIds) {
-      const row = this.ctx.storage.sql
-        .exec<{ status: string; size_bytes: number; ref_count: number }>(
-          "SELECT status, size_bytes, ref_count FROM _assets WHERE id = ?",
-          id,
-        )
-        .toArray()[0];
-      // Verified before the transaction, and removed since: asset GC claimed it (its upload expired,
-      // or its retention as an orphan ended) while the write awaited storage.
-      if (!row) {
-        throw new FlamingoError("ASSET_NOT_UPLOADED", `Referenced asset '${id}' no longer exists (it expired, or was collected).`, {
-          details: { assetId: id },
-          hint: "Upload the file again and reference the new asset.",
-        });
-      }
-      if (row.status === "staging") {
-        this.chargeUsageSync(auth, "asset.ingress_bytes", row.size_bytes, false);
-        // Verified there (an interrupted completion may have left its upload looking open): no
-        // request may abort or change it any longer.
-        this.objects.uploads.removeSync([id]);
-      }
-      this.ctx.storage.sql.exec(
-        "UPDATE _assets SET status = 'committed', ref_count = ref_count + 1, expires_at = NULL, orphan_since = NULL WHERE id = ?",
-        id,
-      );
-    }
-
-    for (const id of removedIds) {
-      const row = this.ctx.storage.sql
-        .exec<{ ref_count: number }>("SELECT ref_count FROM _assets WHERE id = ?", id)
-        .toArray()[0];
-      if (!row) continue;
-      const nextCount = Math.max(0, row.ref_count - 1);
-      if (nextCount === 0) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _assets SET ref_count = 0, status = 'orphan', orphan_since = ? WHERE id = ?",
-          now,
-          id,
-        );
-        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
-      } else {
-        this.ctx.storage.sql.exec("UPDATE _assets SET ref_count = ? WHERE id = ?", nextCount, id);
-      }
-    }
-  }
-
-  /**
-   * Set every file's reference count from these documents, which replaced the database's without
-   * going through the writes that keep the counts (a snapshot restore). A file they reference is
-   * committed again, however long it was an orphan; one they no longer reference is an orphan from now.
-   */
-  private recountAssetReferencesSync(records: readonly PlainRecordRow[]): void {
-    const sql = this.ctx.storage.sql;
-    const counts = new Map<string, number>();
-    for (const record of records) {
-      for (const id of extractAssetIds(JSON.parse(record.data_json))) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    const now = Date.now();
-    // Files awaiting their upload or commit have no references to count.
-    const files = sql.exec<{ id: string; status: string }>("SELECT id, status FROM _assets WHERE status IN ('committed', 'orphan')").toArray();
-    for (const file of files) {
-      const count = counts.get(file.id) ?? 0;
-      if (count > 0) {
-        sql.exec("UPDATE _assets SET status = 'committed', ref_count = ?, expires_at = NULL, orphan_since = NULL WHERE id = ?", count, file.id);
-      } else if (file.status === "committed") {
-        sql.exec("UPDATE _assets SET ref_count = 0, status = 'orphan', orphan_since = ? WHERE id = ?", now, file.id);
-        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
-      }
-    }
-  }
-
-  private async expandRecordAssets(
-    record: RecordEnvelope,
-    auth: AuthContext,
-    origin?: string,
-  ): Promise<RecordEnvelope> {
-    const ids = extractAssetIds(record.data);
-    if (ids.length === 0) return record;
-
-    const assetOrigin = origin ?? this.env.PUBLIC_ORIGIN;
-    const expandedData = await expandAssetsInData(record.data, async (assetId) => {
-      const row = this.ctx.storage.sql
-        .exec<{ id: string; mime_type: string; size_bytes: number; sha256: string | null }>(
-          "SELECT id, mime_type, size_bytes, sha256 FROM _assets WHERE id = ?",
-          assetId,
-        )
-        .toArray()[0];
-      if (!row) return null;
-
-      const signed = await this.objects.downloadUrl(row.id, assetOrigin);
-
-      this.chargeUsageSync(auth, "asset.egress_ops", 1, false);
-      return {
-        $asset: row.id,
-        url: signed.url,
-        expiresAt: signed.expiresAt,
-        sizeBytes: row.size_bytes,
-        mimeType: row.mime_type,
-        sha256: row.sha256,
-      } satisfies ExpandedAsset;
-    });
-
-    return { ...record, data: expandedData };
   }
 
   /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
@@ -3883,7 +3257,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       auth: hydrated,
       resource: rec,
     });
-    return this.expandRecordAssets(rec, hydrated);
+    return this.assetsStore.expandRecordAssets(rec, hydrated);
   }
 
   async createRecord(
@@ -3939,7 +3313,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
 
     const assetIds = extractAssetIds(resolvedData);
-    await this.verifyStagingAssetsInR2(assetIds);
+    await this.assetsStore.verifyStagingAssetsInR2(assetIds);
     await this.validatePageHtmlIfNeeded(col.collectionPath, resolvedData, {
       ignoreHtmlErrors: opts?.ignoreHtmlErrors || opts?._copy,
     });
@@ -3999,7 +3373,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         parsedDoc.documentPath,
         resolvedData,
       );
-      this.adjustAssetRefCountsSync(hydrated, assetIds, []);
+      this.assetsStore.adjustAssetRefCountsSync(hydrated, assetIds, []);
       this.chargeUsageSync(hydrated, "op.write", 1);
       this.touchAgentFromAuthSync(hydrated, nowIso);
 
@@ -4029,7 +3403,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         await this.emitRecordWriteActivity(meta, hydrated, col.collectionPath, "create", record);
       }
     }
-    const expanded = await this.expandRecordAssets(record, hydrated);
+    const expanded = await this.assetsStore.expandRecordAssets(record, hydrated);
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
@@ -4098,7 +3472,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       false,
     );
     const previewAssets = extractAssetIds(resolvedNextData);
-    await this.verifyStagingAssetsInR2(previewAssets);
+    await this.assetsStore.verifyStagingAssetsInR2(previewAssets);
     await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, resolvedNextData, {
       ignoreHtmlErrors: opts?.ignoreHtmlErrors,
     });
@@ -4170,7 +3544,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const newAssets = new Set(extractAssetIds(nextData));
       const added = [...newAssets].filter((a) => !oldAssets.has(a));
       const removed = [...oldAssets].filter((a) => !newAssets.has(a));
-      this.adjustAssetRefCountsSync(hydrated, added, removed);
+      this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
       this.chargeUsageSync(hydrated, "op.write", 1);
       this.touchAgentFromAuthSync(hydrated, nowIso);
 
@@ -4219,7 +3593,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         await this.emitRecordWriteActivity(meta, hydrated, parsedDoc.collectionPath, "update", after);
       }
     }
-    const expanded = await this.expandRecordAssets(after, hydrated);
+    const expanded = await this.assetsStore.expandRecordAssets(after, hydrated);
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
@@ -4288,7 +3662,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
           this.pageApis.deleteApiSync(parsedTarget.id);
         }
-        this.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
+        this.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
         this.chargeUsageSync(hydrated, "op.delete", 1);
 
         const seq = this.recordChangeLogSync(
@@ -4451,7 +3825,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<QueryResponse> {
     const { pageSlice, nextCursor, rulesChecked, rowsScanned, bytesScanned, indexUsed } = page;
     const expanded = await Promise.all(
-      pageSlice.map((rec) => this.expandRecordAssets(selectRecordFields(rec, req.select), hydrated, origin)),
+      pageSlice.map((rec) => this.assetsStore.expandRecordAssets(selectRecordFields(rec, req.select), hydrated, origin)),
     );
 
     const opsCharged = Math.max(1, expanded.length);
@@ -4656,7 +4030,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           throw new FlamingoError("DOCUMENT_TOO_LARGE", "Document JSON exceeds 1 MiB limit.");
         }
         const assetIds = extractAssetIds(prepared.data);
-        await this.verifyStagingAssetsInR2(assetIds);
+        await this.assetsStore.verifyStagingAssetsInR2(assetIds);
         await this.validatePageHtmlIfNeeded(col.collectionPath, prepared.data, {
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         });
@@ -4731,7 +4105,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
         }
         const previewAssets = extractAssetIds(prepared.data);
-        await this.verifyStagingAssetsInR2(previewAssets);
+        await this.assetsStore.verifyStagingAssetsInR2(previewAssets);
         await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, prepared.data, {
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         });
@@ -4958,7 +4332,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
           this.pageApis.deleteApiSync(parsedTarget.id);
         }
-        this.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
+        this.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
         this.chargeUsageSync(hydrated, "op.delete", 1);
 
         const delSeq = this.recordChangeLogSync(
@@ -5005,7 +4379,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             item.path,
             created.data,
           );
-          this.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
+          this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
           this.chargeUsageSync(hydrated, "op.write", 1);
           this.touchAgentFromAuthSync(hydrated, nowIso);
           const nextSeq = this.recordChangeLogSync(item.col.collectionPath, item.col.collectionName, null, created);
@@ -5037,7 +4411,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           const newAssets = new Set(extractAssetIds(updated.data));
           const added = [...newAssets].filter((a) => !oldAssets.has(a));
           const removed = [...oldAssets].filter((a) => !newAssets.has(a));
-          this.adjustAssetRefCountsSync(hydrated, added, removed);
+          this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
           this.chargeUsageSync(hydrated, "op.write", 1);
           this.touchAgentFromAuthSync(hydrated, nowIso);
           const nextSeq = this.recordChangeLogSync(
@@ -5121,7 +4495,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       txOut.out.results.map(async (item) => {
         if (item && typeof item === "object" && "data" in item && "path" in item) {
           const rec = item as RecordEnvelope;
-          const expanded = await this.expandRecordAssets(rec, hydrated);
+          const expanded = await this.assetsStore.expandRecordAssets(rec, hydrated);
           return rec.commitSeq ? { ...expanded, commitSeq: rec.commitSeq } : expanded;
         }
         return item;
@@ -5730,11 +5104,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       const assetObj = data.asset as { $asset?: string } | undefined;
       let assetMimeType: string | null = null;
       if (assetObj && typeof assetObj.$asset === "string") {
-        const assetRow = this.ctx.storage.sql
-          .exec<{ mime_type: string }>("SELECT mime_type FROM _assets WHERE id = ?", assetObj.$asset)
-          .toArray()[0];
-        if (!assetRow) continue;
-        assetMimeType = assetRow.mime_type;
+        assetMimeType = this.assetsStore.getAssetMimeTypeSync(assetObj.$asset);
+        if (assetMimeType === null) continue;
       }
 
       const contentType =
@@ -5981,24 +5352,19 @@ export class DatabaseDO extends FlamingoDurableObject {
     // Serve R2-backed $asset if present
     const assetObj = data.asset as { $asset?: string } | undefined;
     if (assetObj && typeof assetObj.$asset === "string") {
-      const assetRow = this.ctx.storage.sql
-        .exec<AssetObjectRow & { mime_type: string }>(
-          "SELECT object_key, object_key_id, mime_type FROM _assets WHERE id = ?",
-          assetObj.$asset,
-        )
-        .toArray()[0];
-      if (!assetRow) return null;
+      const resolved = await this.assetsStore.resolveAssetForPage(assetObj.$asset);
+      if (!resolved) return null;
       return {
         pageId: matchedRec.id,
         route,
         databaseName: meta.name,
         contentType:
-          typeof data.contentType === "string" ? data.contentType : assetRow.mime_type,
+          typeof data.contentType === "string" ? data.contentType : resolved.mimeType,
         cacheControl,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
-        object: await this.objects.ref(assetRow),
+        object: resolved.object,
       };
     }
 
@@ -6135,7 +5501,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
         this.records.restoreSync(snap.records);
         // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
-        this.recountAssetReferencesSync(snap.records);
+        this.assetsStore.recountAssetReferencesSync(snap.records);
         this.indexes.restoreRefsSync(snap.refs);
         for (const ru of snap.rules) {
           this.ctx.storage.sql.exec(
@@ -6322,12 +5688,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       .toArray()
       .map((r) => r.id);
 
-    const assetRow = this.ctx.storage.sql
-      .exec<{ cnt: number; total_bytes: number }>(
-        "SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM _assets WHERE status != 'deleted'",
-      )
-      .toArray()[0];
-
     return {
       database: {
         id: meta.databaseId,
@@ -6353,10 +5713,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       })),
       pages,
       apis,
-      assets: {
-        count: Number(assetRow?.cnt ?? 0),
-        totalBytes: Number(assetRow?.total_bytes ?? 0),
-      },
+      assets: this.assetsStore.summarizeAssetsSync(),
     };
   }
 
@@ -6590,64 +5947,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (next !== null) this.scheduleTaskSync("idempotency_gc", next);
   }
 
-  /**
-   * Asset GC (alarm task): remove files whose upload intent expired without a record committing
-   * them (never referenced, so not restorable content), and orphaned files once the restore window
-   * has passed since their last reference went (no restorable checkpoint references them then).
-   *
-   * Each file is claimed before anything of it is deleted: one transaction decides, at that moment,
-   * which files are still collectable, removes their rows and queues their objects for deletion
-   * (`claimCollectableAssetsSync`). Storage is only touched afterwards, from the durable queue. A
-   * file a record references while GC waits on storage is no longer collectable when it is claimed,
-   * and keeps its bytes; a record referencing a file once it is claimed is refused (its row is gone).
-   */
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
-    // What earlier runs, re-encryption and aborted uploads left to storage.
-    await this.objects.drainDeletes(now);
-    const claimed = this.ctx.storage.transactionSync(() => this.claimCollectableAssetsSync(now));
-    if (claimed > 0) await this.objects.drainDeletes(now);
-    // A full batch: more may be collectable now.
-    if (claimed === ASSET_GC_BATCH) this.scheduleTaskSync("asset_gc", now);
-    // Come back when the next upload expires or the next orphan's retention ends.
-    const next = this.ctx.storage.sql
-      .exec<{ at: number | null }>(
-        `SELECT MIN(at) AS at FROM (
-           SELECT expires_at AS at FROM _assets WHERE status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL
-           UNION ALL
-           SELECT orphan_since + ? AS at FROM _assets WHERE status = 'orphan' AND orphan_since IS NOT NULL
-         )`,
-        ASSET_ORPHAN_RETENTION_MS,
-      )
-      .one().at;
-    if (next !== null) this.scheduleTaskSync("asset_gc", next);
-    return { deletedAssets: claimed };
-  }
-
-  /**
-   * Claim the files collectable at `now` (at most {@link ASSET_GC_BATCH}; call in a transaction):
-   * remove their rows, and queue their objects for deletion (an unfinished upload's object through
-   * its abort, which aborts the storage upload first). Returns how many were claimed.
-   */
-  private claimCollectableAssetsSync(now: number): number {
-    const claimed = this.ctx.storage.sql
-      .exec<{ id: string; object_key: string }>(
-        `SELECT id, object_key FROM _assets
-         WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
-            OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)
-         LIMIT ?`,
-        now,
-        now - ASSET_ORPHAN_RETENTION_MS,
-        ASSET_GC_BATCH,
-      )
-      .toArray();
-    if (claimed.length === 0) return 0;
-    const ids = claimed.map((a) => a.id);
-    const deletedByUploads = this.objects.uploads.abortSync(ids);
-    this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
-    for (const a of claimed) {
-      if (!deletedByUploads.has(a.object_key)) this.objects.queueDeleteSync(a.object_key, now);
-    }
-    return claimed.length;
+    return this.assetsStore.runAssetGc(now);
   }
 }
 
