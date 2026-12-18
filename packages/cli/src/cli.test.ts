@@ -52,7 +52,13 @@ async function flamingo(
   argv: string[],
   backend: Partial<FlamingoBackend> = {},
   scopes?: string[],
-  opts?: { fetchCatalog?: typeof globalThis.fetch; signal?: AbortSignal; env?: Record<string, string | undefined> },
+  opts?: {
+    fetchCatalog?: typeof globalThis.fetch;
+    signal?: AbortSignal;
+    env?: Record<string, string | undefined>;
+    isInteractive?: boolean;
+    confirm?: (prompt: string) => Promise<boolean>;
+  },
 ) {
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -61,6 +67,8 @@ async function flamingo(
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
       env: { FLAMINGO_CONFIG_DIR: configDir, ...opts?.env },
+      isInteractive: opts?.isInteractive,
+      confirm: opts?.confirm,
     },
     transport: async () => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -601,7 +609,7 @@ describe("flamingo CLI: pages push", () => {
         sizeBytes: 4,
         sha256: "x",
       }));
-      const res = await flamingo(["pages", "push", dir, "--spa", "--prune", "--db", "db_1"], {
+      const res = await flamingo(["pages", "push", dir, "--spa", "--prune", "--force", "--db", "db_1"], {
         recordsQuery: async () => ({
           ...emptyPage,
           records: [indexId, "pg_stale"].map((id) => ({
@@ -688,10 +696,15 @@ describe("flamingo CLI: pages push", () => {
       } as unknown as QueryResponse["records"][number];
 
       // 1. Prune-only push (0 uploaded, 1 pruned) -> emits next guidance with siteUrl
-      const pruneOnly = await flamingo(["pages", "push", dir, "--prune", "--db", "db_1", "--org", "org_1"], {
-        recordsQuery: async () => ({ ...emptyPage, records: [matchingIndex, staleRecord] }),
-        recordsMutate: async () => ({ results: [] }),
-      });
+      const pruneOnly = await flamingo(
+        ["pages", "push", dir, "--prune", "--db", "db_1", "--org", "org_1"],
+        {
+          recordsQuery: async () => ({ ...emptyPage, records: [matchingIndex, staleRecord] }),
+          recordsMutate: async () => ({ results: [] }),
+        },
+        undefined,
+        { isInteractive: true, confirm: async () => true },
+      );
       expect(pruneOnly.code).toBe(0);
       const pruneOut = JSON.parse(pruneOnly.stdout) as { uploaded: number; pruned: number; siteUrl?: string; next?: string };
       expect(pruneOut.uploaded).toBe(0);

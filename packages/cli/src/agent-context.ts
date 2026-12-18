@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
-import type { CliIo } from "./cli-command.ts";
+import { FlamingoError } from "@flamingo/protocol";
+import type { CliContext, CliIo } from "./cli-command.ts";
 
 export interface DetectedAgentEnvironment {
   /** Human-readable name sent in `X-Flamingo-Agent-Name`. */
@@ -74,4 +75,46 @@ export async function promptConfirm(io: CliIo, promptText: string): Promise<bool
   } finally {
     rl.close();
   }
+}
+
+export interface DestructiveConfirmOptions {
+  /** Bypass confirmation when `--force` was explicitly passed. */
+  force?: boolean;
+  /** Extra metadata merged into `FlamingoError.details` on non-interactive refusal. */
+  details?: Record<string, unknown>;
+  /** Tailor the non-interactive recovery hint to whether `--dry-run` is supported (default `true`). */
+  supportsDryRun?: boolean;
+}
+
+/**
+ * Shared destructive-action confirmation guard used by both server commands and destructive
+ * native workflows.
+ *
+ * - Returns `true` immediately when `options.force === true`.
+ * - Throws `FlamingoError("INVALID_QUERY")` when running non-interactively (piped, CI, or agent harness).
+ * - Otherwise prompts `Confirm <label>? [y/N]` on stderr and returns `false` (after printing `"Aborted."`) if declined.
+ */
+export async function confirmDestructiveAction(
+  ctx: Pick<CliContext, "io">,
+  label: string,
+  options: DestructiveConfirmOptions = {},
+): Promise<boolean> {
+  if (options.force === true) return true;
+  if (isNonInteractive(ctx.io)) {
+    const dryRunNote = options.supportsDryRun === false ? "" : " (or preview with --dry-run)";
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to run destructive command '${label}' without --force in non-interactive mode.`,
+      {
+        details: { command: label, destructive: true, ...options.details },
+        hint: `Destructive action requires --force in non-interactive mode${dryRunNote}.`,
+      },
+    );
+  }
+  const confirmed = await promptConfirm(ctx.io, `Confirm ${label}? [y/N]`);
+  if (!confirmed) {
+    ctx.io.stderr("Aborted.");
+    return false;
+  }
+  return true;
 }

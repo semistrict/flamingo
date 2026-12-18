@@ -62,9 +62,10 @@ if [[ -n "${BOUNCER_ORIGIN_SEED:-}" && ! "$BOUNCER_ORIGIN_SEED" =~ ^bqs_[A-Za-z0
   SECRET_PROBLEMS+=("BOUNCER_ORIGIN_SEED is not an ML-DSA-65 origin seed ('bqs_' and 43 base64url characters)")
 fi
 check_secret PLATFORM_ADMIN_SECRET "${PLATFORM_ADMIN_SECRET:-}"
-# Access key IDs are short by design (20 characters on AWS): only a published default is rejected.
+# External object-store credentials may be shorter than 32 chars (e.g. 20-char AWS access key IDs
+# or bring-your-own S3-compatible secrets): only a published development default is rejected.
 check_secret AWS_ACCESS_KEY_ID "${AWS_ACCESS_KEY_ID:-}" 1
-check_secret AWS_SECRET_ACCESS_KEY "${AWS_SECRET_ACCESS_KEY:-}"
+check_secret AWS_SECRET_ACCESS_KEY "${AWS_SECRET_ACCESS_KEY:-}" 1
 
 if [[ -n "${WORKERD_CLUSTER_BUCKET:-}" ]]; then
   if [[ -n "${WORKERD_CLUSTER_KEY:-}" ]]; then

@@ -466,7 +466,9 @@ function safeDecodeURIComponent(segment: string): string {
  * - For S3 (`service === "s3"`): preserve path segments and slashes without normalization,
  *   single-encoding each segment.
  * - For all other services: normalize `.`/`..` and repeated slashes per RFC 3986,
- *   and double-encode each segment.
+ *   and URI-encode each raw wire segment once so unencoded reserved characters (such as `:`
+ *   in Lambda qualifiers or ARNs) encode to `%3A` while already-percent-encoded bytes
+ *   (such as `%20` or `%E1%88%B4`) encode once more (`%2520`, `%25E1%2588%25B4`).
  */
 function canonicalizeUri(pathname: string, service: string): string {
   if (!pathname || pathname === "/") return "/";
@@ -486,8 +488,7 @@ function canonicalizeUri(pathname: string, service: string): string {
     if (seg === "..") {
       normalized.pop();
     } else {
-      const once = awsUriEncode(safeDecodeURIComponent(seg), true);
-      normalized.push(awsUriEncode(once, true));
+      normalized.push(awsUriEncode(seg, true));
     }
   }
 

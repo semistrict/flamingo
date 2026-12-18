@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
 import { parseCsvImport } from "@flamingo/core/csv";
 import { FlamingoError, MAX_BATCH_OPS, parseCollectionPath, parseDocumentPath } from "@flamingo/protocol";
+import { confirmDestructiveAction } from "../../agent-context.ts";
 import { fetchSingleRecord } from "../../assets.ts";
 import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
 import { exportRecords, importRecords, parseImportPayload, readJsonObject, writeExportFile } from "../../records.ts";
@@ -93,6 +94,11 @@ const recordsDeleteCommand: CliCommand = {
   async run(ctx, { positionals: [docPath], options }) {
     const { documentPath } = parseDocumentPath(docPath!);
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    const confirmed = await confirmDestructiveAction(ctx, `records delete ${documentPath}`, {
+      force: options.force === true,
+      supportsDryRun: false,
+    });
+    if (!confirmed) return 1;
     const databaseId = await requireDatabaseId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
       databaseId,
@@ -140,6 +146,7 @@ const recordsImportCommand: CliCommand = {
   path: ["records", "import"],
   category: "Records",
   summary: "Import records from CSV, NDJSON, JSON array, or seed.json (or - for stdin)",
+  supportsDryRun: true,
   positionals: [{ name: "file" }],
   options: {
     format: { type: "string", valueName: "csv|json|ndjson", description: "Detect CSV by .csv extension, or specify csv for stdin" },

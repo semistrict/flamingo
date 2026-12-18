@@ -568,7 +568,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
     // Editing index.html and pushing updates `flamingo:pages/home` in place with `route: "/"`.
     await writeFile(join(pullDir, "index.html"), "<h1>Updated Root</h1>");
     const mutations: BatchOperation[][] = [];
-    const pushed = await flamingo(["pages", "push", pullDir, "--spa", "--prune", "--db", "db_1", "--org", "org_1"], {
+    const pushed = await flamingo(["pages", "push", pullDir, "--spa", "--prune", "--force", "--db", "db_1", "--org", "org_1"], {
       backend: {
         recordsQuery: async () => ({ ...emptyPage, records: [rootRecord] }),
         recordsMutate: async (_auth, { operations }) => {
@@ -624,7 +624,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
     await writeFile(join(pullDir, "docs", "index.html"), "<h1>Docs v2</h1>");
 
     const mutations: BatchOperation[][] = [];
-    const pushed = await flamingo(["pages", "push", pullDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+    const pushed = await flamingo(["pages", "push", pullDir, "--prune", "--force", "--db", "db_1", "--org", "org_1"], {
       backend: {
         recordsQuery: async () => ({ ...emptyPage, records: existingRecords }),
         recordsMutate: async (_auth, { operations }) => {
@@ -673,7 +673,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
       makeRecord("flamingo:pages/index", { route: "/docs/index.html" }),
     ];
     const mutations: BatchOperation[] = [];
-    const result = await flamingo(["pages", "push", workDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+    const result = await flamingo(["pages", "push", workDir, "--prune", "--force", "--db", "db_1", "--org", "org_1"], {
       backend: {
         recordsQuery: async () => ({ ...emptyPage, records }),
         recordsMutate: async (_auth, { operations }) => {
@@ -696,7 +696,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
     const records = [makeRecord(`flamingo:pages/${id}`, { route: "/b.js" })];
     const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>();
     const assetsUpload = vi.fn<FlamingoBackend["assetsUpload"]>();
-    const result = await flamingo(["pages", "push", workDir, "--prune", "--always-asset", "--db", "db_1", "--org", "org_1"], {
+    const result = await flamingo(["pages", "push", workDir, "--prune", "--force", "--always-asset", "--db", "db_1", "--org", "org_1"], {
       backend: { recordsQuery: async () => ({ ...emptyPage, records }), recordsMutate, assetsUpload },
     });
     expect(result.code).toBe(1);
@@ -766,7 +766,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
 
     // `pages push --prune` updates the active '/' record and prunes the shadowed '/index.html' duplicate.
     const mutations: BatchOperation[][] = [];
-    const reconciled = await flamingo(["pages", "push", pushDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+    const reconciled = await flamingo(["pages", "push", pushDir, "--prune", "--force", "--db", "db_1", "--org", "org_1"], {
       backend: {
         recordsQuery: async () => ({ ...emptyPage, records: collidingRecords }),
         recordsMutate: async (_auth, { operations }) => {

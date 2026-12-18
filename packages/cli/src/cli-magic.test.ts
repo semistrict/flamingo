@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
-import { type FlamingoBackend } from "@flamingo/commands";
+import { findCommand, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { FLAMINGO_MCP_SCOPES, type OrgOverview, type QueryResponse } from "@flamingo/protocol";
@@ -14,7 +14,8 @@ import { AGENT_ENV_VARS, detectAgentEnvironment, resolveAgentName } from "./agen
 import { CredentialStore } from "./auth/credential-store.ts";
 import { highlightJson, printJson, type CliIo } from "./cli-command.ts";
 import { runCli } from "./cli.ts";
-import { redactSensitiveFields } from "./commands/server-commands.ts";
+import { isDestructiveInvocation, redactSensitiveFields } from "./commands/server-commands.ts";
+import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 
 let configDir: string;
 let workDir: string;
@@ -421,6 +422,450 @@ describe("universal --dry-run & destructive guard", () => {
     expect(confirmed.code, confirmed.stderr).toBe(0);
     expect(databaseDelete).toHaveBeenCalledTimes(1);
     expect(prompts).toEqual(["Confirm database manage delete? [y/N]", "Confirm database manage delete? [y/N]"]);
+  });
+
+  it("refuses --dry-run on every workflow without supportsDryRun (including records delete) before executing", async () => {
+    const expectedDryRunWorkflows = new Set([
+      "sync",
+      "pull",
+      "pages push",
+      "pages pull",
+      "rules push",
+      "records import",
+      "org theme push",
+    ]);
+
+    for (const cmd of WORKFLOW_COMMANDS) {
+      const name = cmd.path.join(" ");
+      if (cmd.supportsDryRun === true) {
+        expect(expectedDryRunWorkflows.has(name), `unexpected supportsDryRun workflow '${name}'`).toBe(true);
+        continue;
+      }
+      expect(expectedDryRunWorkflows.has(name), `workflow '${name}' should declare supportsDryRun: true`).toBe(false);
+      const res = await runTestCli([...cmd.path, "--dry-run", "--json-errors"], { failOnConnect: true });
+      expect(res.code, `expected '${name} --dry-run' to exit 1`).toBe(1);
+      expect(res.transport).not.toHaveBeenCalled();
+      const envelope = JSON.parse(res.stderr) as { error: { code: string; message: string; hint?: string } };
+      expect(envelope.error.code).toBe("INVALID_QUERY");
+      expect(envelope.error.message).toBe(`'${name}' does not support --dry-run.`);
+      expect(envelope.error.hint).toBeTruthy();
+    }
+
+    // Regression check: `flamingo records delete tasks/1 --dry-run` NEVER deletes real data.
+    const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>();
+    const delDry = await runTestCli(
+      ["records", "delete", "tasks/1", "--db", "db_1", "--dry-run", "--json-errors"],
+      { backend: { recordsMutate } },
+    );
+    expect(delDry.code).toBe(1);
+    expect(recordsMutate).not.toHaveBeenCalled();
+    expect(delDry.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(delDry.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        message: "'records delete' does not support --dry-run.",
+      },
+    });
+  });
+
+  it("guards destructive connections_manage, rules_manage, sessions_manage, and non-dispatch destructiveHint actions", async () => {
+    const blockedServerCalls: Array<{ argv: string[]; expectedCommand: string }> = [
+      {
+        argv: ["connections", "manage", "rotate", "--name", "github", "--revision", "rev_1"],
+        expectedCommand: "connections manage rotate",
+      },
+      {
+        argv: ["connections", "manage", "suspend", "--name", "github", "--revision", "rev_1"],
+        expectedCommand: "connections manage suspend",
+      },
+      {
+        argv: ["connections", "manage", "disconnect", "--name", "github"],
+        expectedCommand: "connections manage disconnect",
+      },
+      {
+        argv: ["connections", "manage", "disconnect-here", "--name", "github", "--db", "db_1", "--api", "gh"],
+        expectedCommand: "connections manage disconnect-here",
+      },
+      {
+        argv: ["rules", "manage", "apply", "--db", "db_1", "--bundle", '{"rules":""}'],
+        expectedCommand: "rules manage apply",
+      },
+      {
+        argv: ["rules", "manage", "set-roles", "--db", "db_1", "--principal-id", "usr_1", "--roles", '["editor"]'],
+        expectedCommand: "rules manage set-roles",
+      },
+      {
+        argv: ["sessions", "manage", "close", "--db", "db_1", "--session-id", "ses_1"],
+        expectedCommand: "sessions manage close",
+      },
+      {
+        argv: ["view", "click", "--db", "db_1", "--ref", "e1"],
+        expectedCommand: "view click",
+      },
+      {
+        argv: ["view", "eval", "document.title", "--db", "db_1"],
+        expectedCommand: "view eval",
+      },
+    ];
+
+    for (const { argv, expectedCommand } of blockedServerCalls) {
+      const res = await runTestCli([...argv, "--json-errors"], { failOnConnect: true });
+      expect(res.code, `expected ${expectedCommand} to be blocked`).toBe(1);
+      expect(res.transport).not.toHaveBeenCalled();
+      const envelope = JSON.parse(res.stderr) as { error: { code: string; details: Record<string, unknown>; hint: string } };
+      expect(envelope.error.code).toBe("INVALID_QUERY");
+      expect(envelope.error.details).toMatchObject({ command: expectedCommand, destructive: true });
+      expect(envelope.error.hint).toContain("--force");
+    }
+
+    // Session cancel and discovered destructiveHint commands are also detected by isDestructiveInvocation.
+    const sessionsSpec = findCommand("sessions_manage")!;
+    expect(isDestructiveInvocation(sessionsSpec, { action: "cancel" }, true)).toBe(true);
+    expect(isDestructiveInvocation(sessionsSpec, { action: "close" }, true)).toBe(true);
+    expect(isDestructiveInvocation(sessionsSpec, { action: "get" }, true)).toBe(false);
+    expect(
+      isDestructiveInvocation(
+        {
+          name: "code_execute",
+          title: "Execute Code",
+          description: "",
+          requiredScopes: ["data:read"],
+          inputSchema: { type: "object", properties: {} },
+        },
+        { databaseId: "db_1", code: "export default () => 1" },
+        false,
+      ),
+    ).toBe(true);
+
+    // Non-destructive connections_manage action (`test`) is NOT blocked by the destructive guard.
+    const connTest = vi.fn<FlamingoBackend["connectionsManage"]>(async () => ({ ok: true }));
+    const testRes = await runTestCli(["connections", "manage", "test", "--name", "github"], {
+      backend: { connectionsManage: connTest },
+      scopes: [...FLAMINGO_MCP_SCOPES, "connections:manage"],
+    });
+    expect(testRes.code, testRes.stderr).toBe(0);
+    expect(connTest).toHaveBeenCalledTimes(1);
+
+    // Passing --force executes guarded server actions cleanly.
+    const sessionsManage = vi.fn<FlamingoBackend["sessionsManage"]>(async () => ({
+      sessionId: "ses_1",
+      status: "closed",
+    }));
+    const closed = await runTestCli(
+      ["sessions", "manage", "close", "--db", "db_1", "--session-id", "ses_1", "--force"],
+      { backend: { sessionsManage } },
+    );
+    expect(closed.code, closed.stderr).toBe(0);
+    expect(sessionsManage).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards destructive native workflows (records delete, sync --prune, pages push --prune, pull --clean, pages pull --clean) while respecting --dry-run", async () => {
+    const projectDir = join(workDir, "proj");
+    const pagesDir = join(projectDir, "pages");
+    await mkdir(pagesDir, { recursive: true });
+    await writeFile(
+      join(projectDir, "flamingo.jsonc"),
+      JSON.stringify({ schemaVersion: 1, name: "demo", pages: { dir: "pages" } }),
+    );
+    await writeFile(join(pagesDir, "index.html"), "<h1>Hi</h1>");
+
+    // 1. records delete: blocked without --force, prompts interactively, succeeds with --force
+    const delBlocked = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1", "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(delBlocked.code).toBe(1);
+    expect(delBlocked.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(delBlocked.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        details: { command: "records delete tasks/t1", destructive: true },
+        hint: "Destructive action requires --force in non-interactive mode.",
+      },
+    });
+
+    const delDeclinedPrompts: string[] = [];
+    const delDeclined = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1"], {
+      failOnConnect: true,
+      isInteractive: true,
+      confirm: async (prompt) => {
+        delDeclinedPrompts.push(prompt);
+        return false;
+      },
+    });
+    expect(delDeclined.code).toBe(1);
+    expect(delDeclinedPrompts).toEqual(["Confirm records delete tasks/t1? [y/N]"]);
+    expect(delDeclined.stderr).toContain("Aborted.");
+
+    const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>(async () => ({
+      results: [{ deleted: true, path: "tasks/t1" }],
+      ops: { read: 0, write: 0, delete: 1, quotaRemaining: 10 },
+    }));
+    const delForced = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1", "--force"], {
+      backend: { recordsMutate },
+    });
+    expect(delForced.code, delForced.stderr).toBe(0);
+    expect(recordsMutate).toHaveBeenCalledTimes(1);
+
+    // 2. sync --prune: blocked without --force, allowed on --dry-run without --force
+    const syncBlocked = await runTestCli(["sync", projectDir, "--prune", "--db", "db_1", "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(syncBlocked.code).toBe(1);
+    expect(syncBlocked.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(syncBlocked.stderr)).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { command: "sync --prune", destructive: true } },
+    });
+
+    const syncDry = await runTestCli(["sync", projectDir, "--prune", "--dry-run"], { failOnConnect: true });
+    expect(syncDry.code, syncDry.stderr).toBe(0);
+    expect(JSON.parse(syncDry.stdout)).toMatchObject({ dryRun: true, offline: true });
+
+    // 3. pages push --prune: blocked without --force, allowed on --dry-run without --force
+    const pushBlocked = await runTestCli(["pages", "push", pagesDir, "--prune", "--db", "db_1", "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(pushBlocked.code).toBe(1);
+    expect(pushBlocked.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(pushBlocked.stderr)).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { command: "pages push --prune", destructive: true } },
+    });
+
+    const pushDry = await runTestCli(["pages", "push", pagesDir, "--prune", "--dry-run", "--db", "db_1", "--org", "org_1"], {
+      backend: { recordsQuery: async () => emptyPage },
+    });
+    expect(pushDry.code, pushDry.stderr).toBe(0);
+    expect(JSON.parse(pushDry.stdout)).toMatchObject({ dryRun: true, uploaded: 1 });
+
+    // 4. pull --clean: blocked without --force, allowed on --dry-run without --force, allowed with --force
+    const pullDir = join(workDir, "pulled");
+    await mkdir(join(pullDir, "pages"), { recursive: true });
+    await writeFile(join(pullDir, "pages", "stale.html"), "<p>stale</p>");
+
+    const pullBlocked = await runTestCli(["pull", pullDir, "--clean", "--db", "db_1", "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(pullBlocked.code).toBe(1);
+    expect(pullBlocked.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(pullBlocked.stderr)).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { command: "pull --clean", destructive: true } },
+    });
+
+    const pullBackend: Partial<FlamingoBackend> = {
+      orgOverview: async () =>
+        ({
+          orgId: "org_1",
+          name: "Acme",
+          plan: "pro",
+          databases: [{ id: "db_1", orgId: "org_1", ownerId: null, name: "Demo", folderId: null, createdAt: "2026-01-01T00:00:00Z" }],
+          folders: [],
+          agents: [],
+          oidcProviders: [],
+          quota: {
+            opsLimit: 100_000,
+            opsUsed: 0,
+            opsRemaining: 100_000,
+            storageBytesUsed: 0,
+            storageBytesLimit: 1_000_000_000,
+            resetsAt: "2027-01-01T00:00:00.000Z",
+          },
+        }) as OrgOverview,
+      databaseSummary: async () =>
+        ({
+          id: "db_1",
+          name: "Demo",
+          orgId: "org_1",
+          template: null,
+        }) as unknown as Awaited<ReturnType<FlamingoBackend["databaseSummary"]>>,
+      rulesGet: async () =>
+        ({
+          version: 1,
+          rules: "",
+          indexes: [],
+          indexedFields: [],
+          fullTextFields: [],
+          vectorFields: [],
+        }) as unknown as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>,
+      extensionsList: async () =>
+        ({ extensions: [], featured: [], agents: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["extensionsList"]>>,
+      apisList: async () => ({ apis: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["apisList"]>>,
+      bindingsList: async () => ({ bindings: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["bindingsList"]>>,
+      templatesList: async () => [] as unknown as Awaited<ReturnType<FlamingoBackend["templatesList"]>>,
+      recordsQuery: async () => ({
+        ...emptyPage,
+        records: [
+          {
+            id: "pg_index",
+            path: "flamingo:pages/pg_index",
+            collection: "flamingo:pages",
+            version: 1,
+            ownerId: null,
+            sessionId: null,
+            createdBy: null,
+            updatedBy: null,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            data: { route: "/index.html", contentType: "text/html; charset=utf-8", body: "<h1>Live</h1>" },
+          },
+        ],
+      }),
+    };
+
+    const pullDry = await runTestCli(["pull", pullDir, "--clean", "--dry-run", "--db", "db_1"], {
+      backend: pullBackend,
+    });
+    expect(pullDry.code, pullDry.stderr).toBe(0);
+    expect(JSON.parse(pullDry.stdout)).toMatchObject({ dryRun: true });
+    // Stale file still exists after dry-run
+    expect(await readFile(join(pullDir, "pages", "stale.html"), "utf8")).toBe("<p>stale</p>");
+
+    const pullForced = await runTestCli(["pull", pullDir, "--clean", "--force", "--no-link", "--db", "db_1"], {
+      backend: pullBackend,
+    });
+    expect(pullForced.code, pullForced.stderr).toBe(0);
+    await expect(readFile(join(pullDir, "pages", "stale.html"), "utf8")).rejects.toThrow();
+
+    // 5. pages pull --clean: blocked without --force, allowed on --dry-run without --force
+    const pagesPullDir = join(workDir, "pages-pulled");
+    await mkdir(pagesPullDir, { recursive: true });
+    await writeFile(join(pagesPullDir, "old.html"), "<p>old</p>");
+
+    const pagesPullBlocked = await runTestCli(["pages", "pull", pagesPullDir, "--clean", "--db", "db_1", "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(pagesPullBlocked.code).toBe(1);
+    expect(pagesPullBlocked.transport).not.toHaveBeenCalled();
+
+    const pagesPullDry = await runTestCli(["pages", "pull", pagesPullDir, "--clean", "--dry-run", "--db", "db_1"], {
+      backend: { recordsQuery: async () => emptyPage },
+    });
+    expect(pagesPullDry.code, pagesPullDry.stderr).toBe(0);
+    expect(JSON.parse(pagesPullDry.stdout)).toMatchObject({ dryRun: true, removed: 1 });
+  });
+
+  it("redacts plain-string headers, query, defaultHeaders, credential-like field names, and nested $secret on --dry-run", async () => {
+    expect(
+      redactSensitiveFields({
+        headers: {
+          Authorization: "Bearer super-secret",
+          "X-Api-Key": "ak_plain_123",
+          "X-Custom-Header": "plain-header-value",
+        },
+        defaultHeaders: {
+          "X-Tenant-Token": "tt_999",
+          "X-Env": "prod-secret",
+        },
+        query: {
+          api_key: "qk_123",
+          extra: "plain-query-value",
+        },
+        apiKey: "ak_top",
+        privateKey: "-----BEGIN PRIVATE KEY-----",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        sessionToken: "sess_tok_123",
+        idToken: "id_tok_456",
+        credential: "cred_789",
+        "X-Api-Key": "xak_1",
+        Authorization: "Basic dXNlcjpwYXNz",
+        nested: {
+          auth: { $secret: "nested-leaf-secret" },
+          safe: "visible",
+        },
+      }),
+    ).toEqual({
+      headers: {
+        Authorization: "<redacted>",
+        "X-Api-Key": "<redacted>",
+        "X-Custom-Header": "<redacted>",
+      },
+      defaultHeaders: {
+        "X-Tenant-Token": "<redacted>",
+        "X-Env": "<redacted>",
+      },
+      query: {
+        api_key: "<redacted>",
+        extra: "<redacted>",
+      },
+      apiKey: "<redacted>",
+      privateKey: "<redacted>",
+      secretAccessKey: "<redacted>",
+      sessionToken: "<redacted>",
+      idToken: "<redacted>",
+      credential: "<redacted>",
+      "X-Api-Key": "<redacted>",
+      Authorization: "<redacted>",
+      nested: {
+        auth: { $secret: "<redacted>" },
+        safe: "visible",
+      },
+    });
+
+    // End-to-end --dry-run on `apis fetch` redacts plain-string `headers` values.
+    const fetchDry = await runTestCli(
+      [
+        "apis",
+        "fetch",
+        "--db",
+        "db_1",
+        "--url",
+        "https://api.example.com/v1/items",
+        "--headers",
+        JSON.stringify({ Authorization: "Bearer live_123", "X-Custom": "raw-val" }),
+        "--dry-run",
+      ],
+      { failOnConnect: true },
+    );
+    expect(fetchDry.code, fetchDry.stderr).toBe(0);
+    expect(JSON.parse(fetchDry.stdout)).toMatchObject({
+      dryRun: true,
+      input: {
+        headers: {
+          Authorization: "<redacted>",
+          "X-Custom": "<redacted>",
+        },
+      },
+    });
+
+    // End-to-end --dry-run on `connections manage create` redacts `defaultHeaders`.
+    const connDry = await runTestCli(
+      [
+        "connections",
+        "manage",
+        "create",
+        "--name",
+        "acme",
+        "--registration",
+        JSON.stringify({
+          kind: "bearer",
+          host: "api.example.com",
+          defaultHeaders: { "X-Api-Key": "ak_123", "X-Tenant": "acme-secret" },
+        }),
+        "--dry-run",
+      ],
+      { failOnConnect: true },
+    );
+    expect(connDry.code, connDry.stderr).toBe(0);
+    expect(JSON.parse(connDry.stdout)).toMatchObject({
+      dryRun: true,
+      input: {
+        registration: {
+          defaultHeaders: {
+            "X-Api-Key": "<redacted>",
+            "X-Tenant": "<redacted>",
+          },
+        },
+      },
+    });
+
+    // Non-object string `query` (e.g. `assets read --query needle`) is preserved.
+    const assetsDry = await runTestCli(
+      ["assets", "read", "--db", "db_1", "--path", "flamingo:pages/home", "--query", "needle", "--dry-run"],
+      { failOnConnect: true },
+    );
+    expect(assetsDry.code, assetsDry.stderr).toBe(0);
+    expect(JSON.parse(assetsDry.stdout)).toMatchObject({
+      dryRun: true,
+      input: { query: "needle" },
+    });
   });
 });
 

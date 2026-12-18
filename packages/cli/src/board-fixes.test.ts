@@ -285,7 +285,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     const c1 = captureIo(tmp);
     expect(
       await runCli(
-        ["rules", "manage", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]'],
+        ["rules", "manage", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]', "--force"],
         { io: c1.io, transport },
       ),
     ).toBe(0);

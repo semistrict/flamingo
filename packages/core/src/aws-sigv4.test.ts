@@ -130,6 +130,66 @@ describe("AWS SigV4 pure Web Crypto signer", () => {
     );
   });
 
+  // Non-S3 raw reserved characters (such as `:` in Lambda function qualifiers and ARNs)
+  // are sent unencoded on the wire by URL/fetch and must encode ONCE (`%3A`), while
+  // explicitly percent-encoded `%3A` bytes encode once more (`%253A`).
+  it("single-encodes raw reserved ':' in Lambda qualifier and ARN paths while double-encoding '%3A'", async () => {
+    const creds = {
+      accessKeyId: "AKIDEXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    };
+    const date = new Date("2026-12-18T07:00:00Z");
+    const body = JSON.stringify({ hello: "world" });
+
+    // Raw ':' in qualified Lambda function path -> canonical URI uses %3A
+    const qualifiedFn = await signAwsRequest({
+      method: "POST",
+      url: "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/my-fn:prod/invocations",
+      body,
+      service: "lambda",
+      region: "us-east-1",
+      credentials: creds,
+      date,
+    });
+    expect(qualifiedFn.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/lambda/aws4_request, " +
+        "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+        "Signature=d035833bce239d0d75d3f5b3ed2d488d84a01a6af83b918b55d0b01b5b047439",
+    );
+
+    // Explicitly percent-encoded '%3A' on the wire -> canonical URI uses %253A
+    const preEncodedFn = await signAwsRequest({
+      method: "POST",
+      url: "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/my-fn%3Aprod/invocations",
+      body,
+      service: "lambda",
+      region: "us-east-1",
+      credentials: creds,
+      date,
+    });
+    expect(preEncodedFn.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/lambda/aws4_request, " +
+        "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+        "Signature=222127a559b97b3840ae52241a05edd2848ae9f0f8327eb361bc5606f1a5858f",
+    );
+
+    // Full Lambda function ARN path containing multiple raw ':' characters -> each encodes to %3A
+    const arnPath = await signAwsRequest({
+      method: "POST",
+      url: "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:my-fn:prod/invocations",
+      body,
+      service: "lambda",
+      region: "us-east-1",
+      credentials: creds,
+      date,
+    });
+    expect(arnPath.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/lambda/aws4_request, " +
+        "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+        "Signature=35e4bffeaea7948937cb092034c65fc49d75ef9acad8b59fada8e179f54ea3bf",
+    );
+  });
+
   // Duplicate query keys sorted by value & header whitespace trimming
   it("sorts duplicate query keys by value and collapses header whitespace", async () => {
     const a = await signAwsRequest({

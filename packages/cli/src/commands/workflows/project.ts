@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { SITE_AUTHORING_HINT, FlamingoError } from "@flamingo/protocol";
+import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
 import {
@@ -59,6 +60,7 @@ const syncCommand: CliCommand = {
   path: ["sync"],
   category: "Project Sync (flamingo.jsonc)",
   summary: "Sync a flamingo.jsonc project directory (rules, indexes, extensions, APIs, pages) to a live DB",
+  supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT + "\n\nReads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
   positionals: [{ name: "dir", optional: true }],
@@ -80,6 +82,14 @@ const syncCommand: CliCommand = {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const only = parseOnlySections(options.only);
     const isDryRun = options["dry-run"] === true;
+
+    if (options.prune === true && !isDryRun) {
+      const confirmed = await confirmDestructiveAction(ctx, "sync --prune", {
+        force: options.force === true,
+        supportsDryRun: true,
+      });
+      if (!confirmed) return 1;
+    }
 
     // Offline dry-run validation when no database is bound yet (or when combining --create --dry-run).
     if (isDryRun && (options.create === true || !ctx.defaultDatabaseId)) {
@@ -221,6 +231,7 @@ const pullCommand: CliCommand = {
   path: ["pull"],
   category: "Project Sync (flamingo.jsonc)",
   summary: "Pull a live database's rules, indexes, extensions, APIs, and pages into a project directory",
+  supportsDryRun: true,
   description:
     "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, apis/*.jsonc (with secrets redacted to null), and bindings/*.ts. Also writes .flamingo.json unless --no-link is passed.",
   positionals: [{ name: "dir", optional: true }],
@@ -231,15 +242,23 @@ const pullCommand: CliCommand = {
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
+    const isDryRun = options["dry-run"] === true;
+    if (options.clean === true && !isDryRun) {
+      const confirmed = await confirmDestructiveAction(ctx, "pull --clean", {
+        force: options.force === true,
+        supportsDryRun: true,
+      });
+      if (!confirmed) return 1;
+    }
     const databaseId = await requireDatabaseId(ctx);
     const connection = await ctx.connect();
     const res = await pullProject(connection, databaseId, targetDir, {
       clean: options.clean === true,
-      dryRun: options["dry-run"] === true,
+      dryRun: isDryRun,
       pagesDir: typeof options["pages-dir"] === "string" ? options["pages-dir"] : undefined,
       fetch: ctx.fetch,
     });
-    if (options["dry-run"] !== true && options["no-link"] !== true) {
+    if (!isDryRun && options["no-link"] !== true) {
       const orgId = await ctx.resolveOrgId().catch(() => undefined);
       await updateConfigFile(join(targetDir, PROJECT_CONFIG_FILENAME), {
         server: ctx.serverUrl,

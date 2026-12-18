@@ -7,6 +7,7 @@ const orgThemePushCommand: CliCommand = {
   path: ["org", "theme", "push"],
   category: "Orgs, Databases & Sessions",
   summary: "Validate and push an organization theme directory (theme.jsonc, theme.css, guidelines.md)",
+  supportsDryRun: true,
   description: [
     "Reads an organization theme from <dir> (default '.') containing theme.jsonc or theme.json,",
     "optional theme.css (mapped to customCss), and optional guidelines.md (mapped to guidelines),",

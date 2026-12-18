@@ -1,4 +1,5 @@
 import { SITE_AUTHORING_HINT, FlamingoError, type OrgOverview } from "@flamingo/protocol";
+import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import {
   listPages,
@@ -48,6 +49,7 @@ const pagesPushCommand: CliCommand = {
   path: ["pages", "push"],
   category: "Hosted Sites (flamingo:pages)",
   summary: "Publish a local directory as the database's live site (flamingo:pages)",
+  supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT + "\n\nWalks <dir>, skips unchanged files (unless --force), uploads binaries and >64 KiB text files as $assets concurrently, and applies atomic batches. Pass --watch to auto-republish on file edits.",
   positionals: [{ name: "dir" }],
@@ -62,6 +64,14 @@ const pagesPushCommand: CliCommand = {
     watch: { type: "boolean", description: "Watch <dir> and automatically re-push when files change" },
   },
   async run(ctx, { positionals: [dir], options }) {
+    const isDryRun = options["dry-run"] === true;
+    if (options.prune === true && !isDryRun) {
+      const confirmed = await confirmDestructiveAction(ctx, "pages push --prune", {
+        force: options.force === true,
+        supportsDryRun: true,
+      });
+      if (!confirmed) return 1;
+    }
     const databaseId = await requireDatabaseId(ctx);
     const ignore =
       typeof options.ignore === "string"
@@ -75,7 +85,7 @@ const pagesPushCommand: CliCommand = {
       prune: options.prune === true,
       alwaysAsset: options["always-asset"] === true,
       hideChrome: options["hide-chrome"] === true,
-      dryRun: options["dry-run"] === true,
+      dryRun: isDryRun,
       force: options.force === true,
       ignoreHtmlErrors: options["no-lint"] === true,
       ignore,
@@ -113,15 +123,24 @@ const pagesPullCommand: CliCommand = {
   path: ["pages", "pull"],
   category: "Hosted Sites (flamingo:pages)",
   summary: "Download the database's live site (flamingo:pages) to a local directory",
+  supportsDryRun: true,
   positionals: [{ name: "dir" }],
   options: {
     clean: { type: "boolean", description: "Remove local files in <dir> that do not exist in flamingo:pages" },
   },
   async run(ctx, { positionals: [dir], options }) {
+    const isDryRun = options["dry-run"] === true;
+    if (options.clean === true && !isDryRun) {
+      const confirmed = await confirmDestructiveAction(ctx, "pages pull --clean", {
+        force: options.force === true,
+        supportsDryRun: true,
+      });
+      if (!confirmed) return 1;
+    }
     const databaseId = await requireDatabaseId(ctx);
     const result = await pullPagesDirectory(await ctx.connect(), databaseId, dir!, {
       clean: options.clean === true,
-      dryRun: options["dry-run"] === true,
+      dryRun: isDryRun,
       fetch: ctx.fetch,
     });
     printJson(ctx.io, result);

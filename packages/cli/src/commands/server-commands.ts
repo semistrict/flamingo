@@ -3,13 +3,14 @@ import { text } from "node:stream/consumers";
 import { z } from "zod";
 import {
   FLAMINGO_COMMANDS,
+  findCommand,
   type CommandInput,
   type CommandOutput,
   type FlamingoCommandName,
   type FlamingoCommandSpec,
 } from "@flamingo/commands";
 import { FlamingoError } from "@flamingo/protocol";
-import { isNonInteractive, promptConfirm } from "../agent-context.ts";
+import { confirmDestructiveAction } from "../agent-context.ts";
 import type { DiscoveredCommand } from "./discovery.ts";
 import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec } from "../cli-command.ts";
 
@@ -178,29 +179,43 @@ async function coerce(value: string | boolean, { kind, option, fileInput }: Inpu
   }
 }
 
-const SENSITIVE_KEYS = new Set([
-  "$secret",
-  "secret",
-  "clientsecret",
-  "password",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-]);
+const SENSITIVE_KEY_RE = /secret|token|password|key|credential|authorization/i;
+const REDACTED_VALUE_MAP_KEYS = new Set(["headers", "query", "defaultheaders"]);
 
 function isSensitiveKey(key: string): boolean {
-  if (key === "$secret") return true;
-  const normalized = key.toLowerCase().replaceAll("_", "").replaceAll("-", "");
-  return SENSITIVE_KEYS.has(normalized);
+  return SENSITIVE_KEY_RE.test(key);
 }
 
-/** Recursively scrub sensitive fields (`secret`, `clientSecret`, `password`, `token`, `$secret` leaves) to `"<redacted>"`. */
+function isRedactedValueMapKey(key: string): boolean {
+  const normalized = key.toLowerCase().replaceAll("_", "").replaceAll("-", "");
+  return REDACTED_VALUE_MAP_KEYS.has(normalized);
+}
+
+function redactObjectValues(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(obj)) {
+    out[key] = "<redacted>";
+  }
+  return out;
+}
+
+/**
+ * Recursively scrub credential-like fields (`secret`, `token`, `password`, `key`, `credential`,
+ * `authorization`, `$secret` leaves) and every value inside `headers`, `query`, and
+ * `defaultHeaders` objects to `"<redacted>"`.
+ */
 export function redactSensitiveFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => redactSensitiveFields(item));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = isSensitiveKey(key) ? "<redacted>" : redactSensitiveFields(val);
+      if (isSensitiveKey(key)) {
+        out[key] = "<redacted>";
+      } else if (isRedactedValueMapKey(key) && val !== null && typeof val === "object" && !Array.isArray(val)) {
+        out[key] = redactObjectValues(val as Record<string, unknown>);
+      } else {
+        out[key] = redactSensitiveFields(val);
+      }
     }
     return out;
   }
@@ -209,11 +224,23 @@ export function redactSensitiveFields(value: unknown): unknown {
 
 const DESTRUCTIVE_ACTION_VERBS = new Set(["delete", "remove", "revoke", "rollback", "purge"]);
 
-function isDestructiveActionValue(value: unknown): boolean {
+const DESTRUCTIVE_COMMAND_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+  connections_manage: new Set(["rotate", "suspend", "disconnect", "disconnect_here"]),
+  rules_manage: new Set(["apply", "set_roles"]),
+  sessions_manage: new Set(["close", "cancel"]),
+};
+
+function isDestructiveActionValue(commandName: string, value: unknown): boolean {
   if (typeof value !== "string") return false;
   const normalized = value.trim().toLowerCase().replaceAll("-", "_");
   if (DESTRUCTIVE_ACTION_VERBS.has(normalized)) return true;
-  return normalized.split("_").some((part) => DESTRUCTIVE_ACTION_VERBS.has(part));
+  if (normalized.split("_").some((part) => DESTRUCTIVE_ACTION_VERBS.has(part))) return true;
+  return DESTRUCTIVE_COMMAND_ACTIONS[commandName]?.has(normalized) === true;
+}
+
+function hasDestructiveHint(command: Command): boolean {
+  if ("annotations" in command) return command.annotations.destructiveHint === true;
+  return findCommand(command.name)?.annotations.destructiveHint === true;
 }
 
 /**
@@ -226,7 +253,7 @@ export function isDestructiveInvocation(
   hasActionDispatch: boolean,
 ): boolean {
   if (hasActionDispatch) {
-    return isDestructiveActionValue(input.action);
+    return isDestructiveActionValue(command.name, input.action);
   }
   if (command.name === "records_mutate") {
     const ops = input.operations;
@@ -235,8 +262,8 @@ export function isDestructiveInvocation(
       ops.some((op) => op !== null && typeof op === "object" && (op as { op?: unknown }).op === "delete")
     );
   }
-  if (isDestructiveActionValue(input.action)) return true;
-  return "annotations" in command && command.annotations.destructiveHint === true;
+  if (isDestructiveActionValue(command.name, input.action)) return true;
+  return hasDestructiveHint(command);
 }
 
 function validateDryRunInput(
@@ -340,6 +367,7 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
     path,
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
+    supportsDryRun: true,
     description: [
       command.description,
       ...(command.name === "records_mutate"
@@ -429,26 +457,17 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
       }
 
       const hasActionDispatch = dispatchField?.field === "action";
-      if (isDestructiveInvocation(command, input, hasActionDispatch) && args.options.force !== true) {
+      if (isDestructiveInvocation(command, input, hasActionDispatch)) {
         const label =
           hasActionDispatch && typeof input.action === "string"
             ? `${path.join(" ")} ${input.action.replaceAll("_", "-")}`
             : path.join(" ");
-        if (isNonInteractive(ctx.io)) {
-          throw new FlamingoError(
-            "INVALID_QUERY",
-            `Refusing to run destructive command '${label}' without --force in non-interactive mode.`,
-            {
-              details: { command: label, toolName: command.name, destructive: true },
-              hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
-            },
-          );
-        }
-        const confirmed = await promptConfirm(ctx.io, `Confirm ${label}? [y/N]`);
-        if (!confirmed) {
-          ctx.io.stderr("Aborted.");
-          return 1;
-        }
+        const confirmed = await confirmDestructiveAction(ctx, label, {
+          force: args.options.force === true,
+          details: { toolName: command.name },
+          supportsDryRun: true,
+        });
+        if (!confirmed) return 1;
       }
 
       if (

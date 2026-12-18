@@ -418,6 +418,8 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
       env?: Record<string, string | undefined>;
       transport?: TransportFactory;
       fetch?: typeof globalThis.fetch;
+      isInteractive?: boolean;
+      confirm?: (prompt: string) => Promise<boolean>;
     } = {},
   ) {
     const out: string[] = [];
@@ -428,6 +430,8 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
         stderr: (m) => err.push(m),
         env: { FLAMINGO_CONFIG_DIR: join(tmpDir, ".cfg"), ...opts.env },
         cwd: opts.cwd ?? tmpDir,
+        isInteractive: opts.isInteractive,
+        confirm: opts.confirm,
       },
       transport: opts.transport,
       fetch: opts.fetch,
@@ -674,7 +678,7 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
 }
 `,
     );
-    const pruned = await run(["sync", "--prune"], {
+    const pruned = await run(["sync", "--prune", "--force"], {
       cwd: projectDir,
       transport: mock.transport,
       fetch: mock.mockFetch,
@@ -698,7 +702,11 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     await manifest({ TASK_LIST: tasks, NOTES: { description: "Notes.", source: "bindings/notes.js" } });
     const live = mock.dbs.get("db_live")!;
     const sync = async (...args: string[]) => {
-      const res = await run(["sync", projectDir, "--db", "db_live", ...args], { transport: mock.transport, fetch: mock.mockFetch });
+      const res = await run(["sync", projectDir, "--db", "db_live", ...args], {
+        transport: mock.transport,
+        fetch: mock.mockFetch,
+        ...(args.includes("--prune") ? { isInteractive: true, confirm: async () => true } : {}),
+      });
       expect(res.code, res.stderr).toBe(0);
       return JSON.parse(res.stdout) as { hasChanges: boolean; bindings: { installed: string[]; unchanged: string[]; removed: string[] } };
     };

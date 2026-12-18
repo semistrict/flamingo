@@ -23,6 +23,7 @@ const rulesPushCommand: CliCommand = {
   path: ["rules", "push"],
   category: "Security Rules & Indexes",
   summary: "Validate and apply local rules (and indexes)",
+  supportsDryRun: true,
   description:
     "<rules> is Security Rules source, or its JSON AST when the file ends in .json. Without --indexes the database keeps its current indexes.",
   positionals: [{ name: "rules" }],

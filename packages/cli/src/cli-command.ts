@@ -103,6 +103,8 @@ export interface CliCommand {
   category?: CliCommandCategory;
   summary: string;
   description?: string;
+  /** True when the command genuinely honors the global `--dry-run` flag without mutating state. */
+  supportsDryRun?: boolean;
   positionals?: readonly CliPositional[];
   options?: Readonly<Record<string, CliOptionSpec>>;
   /** Returns the exit code (default 0). */

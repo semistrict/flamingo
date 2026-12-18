@@ -670,6 +670,13 @@ export async function runCli(
       ...normalized.boolOverrides,
     };
     jsonErrors = values["json-errors"] === true;
+    if (values["dry-run"] === true && !command.supportsDryRun) {
+      const commandName = command.path.join(" ");
+      throw new FlamingoError("INVALID_QUERY", `'${commandName}' does not support --dry-run.`, {
+        details: { command: commandName, flag: "dry-run" },
+        hint: "Omit --dry-run to run this command, or use a command that supports dry-run previews (server commands, sync, pull, pages push, pages pull, rules push, records import, or org theme push).",
+      });
+    }
     const quiet = values.quiet === true;
     const ddIndex = argv.indexOf("--");
     const afterDoubleDash = ddIndex >= 0 ? argv.slice(ddIndex + 1) : undefined;
