@@ -266,6 +266,7 @@ export async function callInstalledApi(
         resources: credentials.resources,
         host: target.hostname,
         pathname: target.pathname,
+        ...(credentials.customResourceTypes?.length ? { customResourceTypes: credentials.customResourceTypes } : {}),
       });
       if (!resourceCheck.ok) {
         throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {

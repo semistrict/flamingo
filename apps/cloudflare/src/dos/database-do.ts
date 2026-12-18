@@ -60,6 +60,7 @@ import {
   type OperationCounts,
   matchApiPath,
   matchProviderByHosts,
+  mergeApiAvailableResourceTypes,
   type PageApi,
   type PageApiGrantState,
   type PageApiStatus,
@@ -4392,14 +4393,14 @@ export class DatabaseDO extends FlamingoDurableObject {
           ...(providerEntry ? { provider: providerEntry.id } : {}),
           connectionName: null,
           resources: [],
-          availableResourceTypes: providerEntry?.resourceTypes?.map((r) => r.kind) ?? [],
+          availableResourceTypes: mergeApiAvailableResourceTypes(providerEntry?.id, a.api.resourceTypes).map((r) => r.kind),
           grantState,
         };
       }
       const info = inspectedByAlias.get(a.id);
       const providerEntry =
         (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(a.api.hosts);
-      const availableResourceTypes = providerEntry?.resourceTypes?.map((r) => r.kind) ?? [];
+      const availableResourceTypes = mergeApiAvailableResourceTypes(providerEntry?.id, a.api.resourceTypes).map((r) => r.kind);
       const common = {
         ...baseStatus,
         ...(providerEntry ? { provider: providerEntry.id } : {}),

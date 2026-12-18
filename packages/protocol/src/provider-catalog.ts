@@ -3,7 +3,9 @@ import {
   GrantedResourceSchema,
   isAwsServiceEndpointHost,
   type AllowedOperationRule,
+  type ApiAccessResourceTypeInfo,
   type AwsOidcServiceId,
+  type CustomResourceType,
   type GrantedResource,
   type PageApiMethod,
   type ResolvedOAuthConfig,
@@ -1049,6 +1051,45 @@ export function findProviderResourceType(
   return provider?.resourceTypes?.find((rt) => rt.kind === kind) ?? null;
 }
 
+/**
+ * Merge built-in provider catalog resource types with custom `flamingo:apis.resourceTypes`.
+ *
+ * Catalog types always appear first and take precedence over custom types with the same `kind`
+ * (preventing a custom entry from disarming an enforced catalog kind). Custom types are marked
+ * `enforced: false` at the HTTP proxy layer.
+ */
+export function mergeApiAvailableResourceTypes(
+  providerId: string | null | undefined,
+  customResourceTypes?: readonly CustomResourceType[],
+): ApiAccessResourceTypeInfo[] {
+  const provider = providerId ? findProviderById(providerId) : undefined;
+  const merged: ApiAccessResourceTypeInfo[] = [];
+  const seen = new Set<string>();
+  for (const rt of provider?.resourceTypes ?? []) {
+    if (seen.has(rt.kind)) continue;
+    seen.add(rt.kind);
+    merged.push({
+      kind: rt.kind,
+      label: rt.label,
+      pluralLabel: rt.pluralLabel,
+      description: rt.description,
+      enforced: rt.enforced !== false,
+    });
+  }
+  for (const ct of customResourceTypes ?? []) {
+    if (seen.has(ct.kind)) continue;
+    seen.add(ct.kind);
+    merged.push({
+      kind: ct.kind,
+      label: ct.label,
+      pluralLabel: ct.pluralLabel ?? `${ct.label}s`,
+      description: ct.description ?? "",
+      enforced: false,
+    });
+  }
+  return merged;
+}
+
 function isSafeResourceId(id: string): boolean {
   if (!id || id.length > 256) return false;
   if (id.startsWith("/") || id.endsWith("/")) return false;
@@ -1401,7 +1442,10 @@ function resourceTypeAppliesTo(
  * Enforce granted sub-account resource constraints on an outgoing proxied API request.
  *
  * - Empty `resources` permits all requests already allowed by the connection grant.
- * - Non-empty `resources` with a missing or unrecognized `providerId` fails closed.
+ * - Catalog resource types on the resolved `providerId` always take precedence over `customResourceTypes`.
+ * - Declared `customResourceTypes` (not matching a catalog kind) are treated as advisory (`enforced: false`)
+ *   at the HTTP proxy layer while any coexisting enforced catalog kinds remain strictly enforced.
+ * - Undeclared resource kinds (neither catalog nor in `customResourceTypes`) fail closed.
  * - Within a resource `kind`, granted resources are unioned (any approved resource matches).
  * - Distinct enforced constraint axes are intersected once their `appliesTo` scope matches.
  * - Resource types declaring `appliesTo` govern only requests matching those hosts and paths.
@@ -1411,25 +1455,12 @@ export function checkGrantedResourceAccess(input: {
   resources: readonly GrantedResource[];
   host: string;
   pathname: string;
+  customResourceTypes?: readonly CustomResourceType[];
 }): ResourceAccessCheckResult {
   if (input.resources.length === 0) return { ok: true };
 
-  if (!input.providerId) {
-    return {
-      ok: false,
-      reason: "Resource-scoped grants require a recognized provider.",
-      hint: "Configure this API with a curated provider preset so resource boundaries can be enforced.",
-    };
-  }
-
-  const provider = findProviderById(input.providerId);
-  if (!provider) {
-    return {
-      ok: false,
-      reason: "Resource-scoped grants require a recognized provider.",
-      hint: `Provider '${input.providerId}' is not recognized; use a curated provider ID from PROVIDER_CATALOG.`,
-    };
-  }
+  const provider = input.providerId ? findProviderById(input.providerId) : undefined;
+  const customKinds = new Set((input.customResourceTypes ?? []).map((t) => t.kind));
 
   const byKind = new Map<string, GrantedResource[]>();
   for (const resource of input.resources) {
@@ -1440,28 +1471,42 @@ export function checkGrantedResourceAccess(input: {
 
   const enforcedGroups: Array<{ resourceType: ProviderResourceType; items: GrantedResource[] }> = [];
   for (const [kind, items] of byKind) {
-    const resourceType = findProviderResourceType(provider.id, kind);
-    if (!resourceType) {
+    const resourceType = provider ? findProviderResourceType(provider.id, kind) : null;
+    if (resourceType) {
+      if (resourceType.enforced === false) continue;
+      for (const item of items) {
+        if (!isValidResourceIdForType(resourceType, item.id)) {
+          return {
+            ok: false,
+            reason: `Granted ${resourceType.label} ID '${item.id}' is invalid.`,
+            hint: `Update the ${provider!.name} grant with a valid ${resourceType.label} identifier.`,
+          };
+        }
+      }
+      enforcedGroups.push({ resourceType, items });
+      continue;
+    }
+    if (customKinds.has(kind)) {
+      continue;
+    }
+    if (!provider) {
       return {
         ok: false,
-        reason: `Unsupported resource kind '${kind}' for ${provider.name}.`,
-        hint: "Re-grant access using a resource type supported by this provider.",
+        reason: "Resource-scoped grants require a recognized provider.",
+        hint: input.providerId
+          ? `Provider '${input.providerId}' is not recognized; use a curated provider ID from PROVIDER_CATALOG.`
+          : "Configure this API with a curated provider preset so resource boundaries can be enforced.",
       };
     }
-    if (resourceType.enforced === false) continue;
-    for (const item of items) {
-      if (!isValidResourceIdForType(resourceType, item.id)) {
-        return {
-          ok: false,
-          reason: `Granted ${resourceType.label} ID '${item.id}' is invalid.`,
-          hint: `Update the ${provider.name} grant with a valid ${resourceType.label} identifier.`,
-        };
-      }
-    }
-    enforcedGroups.push({ resourceType, items });
+    return {
+      ok: false,
+      reason: `Unsupported resource kind '${kind}' for ${provider.name}.`,
+      hint: "Re-grant access using a resource type supported by this provider.",
+    };
   }
 
   if (enforcedGroups.length === 0) return { ok: true };
+  const activeProvider = provider!;
 
   const hostLower = input.host.trim().toLowerCase();
   if (!RESOURCE_HOST_RE.test(hostLower)) {
@@ -1502,7 +1547,7 @@ export function checkGrantedResourceAccess(input: {
     if (!hasMatchRules && !hasHostTemplates && !hasPathTemplates) {
       return {
         ok: false,
-        reason: `Resource kind '${resourceType.kind}' for ${provider.name} cannot be enforced without host or path rules.`,
+        reason: `Resource kind '${resourceType.kind}' for ${activeProvider.name} cannot be enforced without host or path rules.`,
         hint: "Contact your administrator to update the provider catalog definition for this resource type.",
       };
     }
@@ -1542,7 +1587,7 @@ export function checkGrantedResourceAccess(input: {
     if (!matched) {
       return {
         ok: false,
-        reason: `Request to '${hostLower}${input.pathname}' is outside the granted ${provider.name} ${resourceType.pluralLabel}.`,
+        reason: `Request to '${hostLower}${input.pathname}' is outside the granted ${activeProvider.name} ${resourceType.pluralLabel}.`,
         hint: `Request access to another ${resourceType.label} or target one of the granted ${resourceType.pluralLabel}: ${items.map((i) => i.id).join(", ")}.`,
       };
     }
@@ -1561,7 +1606,7 @@ export function checkGrantedResourceAccess(input: {
       const grantedIds = unscopedPathGroups.flatMap((g) => g.items.map((i) => i.id)).join(", ");
       return {
         ok: false,
-        reason: `Request path '${input.pathname}' is outside the granted ${provider.name} ${kindLabels}.`,
+        reason: `Request path '${input.pathname}' is outside the granted ${activeProvider.name} ${kindLabels}.`,
         hint: `Target one of the granted resources (${grantedIds}) or request access to the target resource.`,
       };
     }

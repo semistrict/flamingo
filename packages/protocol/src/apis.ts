@@ -725,6 +725,113 @@ export const PageApiAuthSchema = z.discriminatedUnion("type", [
 export type PageApiAuth = z.infer<typeof PageApiAuthSchema>;
 export type PageApiOAuth = Extract<PageApiAuth, { type: "oauth2" }>;
 
+const MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH = 128;
+
+function parseRegexQuantifier(pattern: string, index: number): { end: number; repeating: boolean } | null {
+  const ch = pattern[index];
+  if (ch === "*" || ch === "+") {
+    const end = pattern[index + 1] === "?" ? index + 2 : index + 1;
+    return { end, repeating: true };
+  }
+  if (ch === "?") {
+    const end = pattern[index + 1] === "?" ? index + 2 : index + 1;
+    return { end, repeating: false };
+  }
+  if (ch === "{") {
+    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(index));
+    if (!match) return null;
+    const min = Number(match[1]);
+    const hasComma = match[0].includes(",");
+    const max = hasComma ? (match[2] ? Number(match[2]) : Infinity) : min;
+    const after = index + match[0].length;
+    const end = pattern[after] === "?" ? after + 1 : after;
+    return { end, repeating: max > 1 };
+  }
+  return null;
+}
+
+/**
+ * Reject invalid regexes, backreferences, and catastrophic-backtracking patterns (nested
+ * quantifiers, repeated quantified groups, and quantified alternations) on user-supplied
+ * custom resource `idPattern` values.
+ */
+export function isSafeCustomResourceIdPattern(pattern: string): boolean {
+  if (pattern.length > MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH) return false;
+  try {
+    new RegExp(pattern);
+  } catch {
+    return false;
+  }
+
+  let inCharClass = false;
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (!inCharClass && next !== undefined && ((next >= "1" && next <= "9") || next === "k")) {
+        return false;
+      }
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      if (pattern[i + 1] === "?") {
+        i++;
+        if (pattern[i + 1] === "<") {
+          i++;
+          if (pattern[i + 1] === "=" || pattern[i + 1] === "!") {
+            i++;
+          } else {
+            const close = pattern.indexOf(">", i + 1);
+            if (close !== -1) i = close;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === "|") {
+      const top = groupStack.at(-1);
+      if (top) top.hasAlternation = true;
+      continue;
+    }
+    if (ch === ")") {
+      const closed = groupStack.pop();
+      const quant = parseRegexQuantifier(pattern, i + 1);
+      if (closed && quant) {
+        if (quant.repeating && (closed.hasQuantifier || closed.hasAlternation)) {
+          return false;
+        }
+        i = quant.end - 1;
+        if (parseRegexQuantifier(pattern, i + 1)) return false;
+      }
+      const parent = groupStack.at(-1);
+      if (parent && (closed?.hasQuantifier || quant)) {
+        parent.hasQuantifier = true;
+      }
+      continue;
+    }
+    const quant = parseRegexQuantifier(pattern, i);
+    if (quant) {
+      const top = groupStack.at(-1);
+      if (top) top.hasQuantifier = true;
+      i = quant.end - 1;
+      if (parseRegexQuantifier(pattern, i + 1)) return false;
+    }
+  }
+  return true;
+}
+
 export const CustomResourceTypeSchema = z
   .object({
     kind: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/),
@@ -734,15 +841,11 @@ export const CustomResourceTypeSchema = z
     /** Optional regex to validate selected resource IDs before storing. */
     idPattern: z
       .string()
-      .max(256)
-      .refine((pattern) => {
-        try {
-          new RegExp(pattern);
-          return true;
-        } catch {
-          return false;
-        }
-      }, "Must be a valid regular expression.")
+      .max(MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH)
+      .refine(
+        isSafeCustomResourceIdPattern,
+        "Must be a valid regular expression without nested quantifiers, quantified alternations, or backreferences.",
+      )
       .optional(),
   })
   .strict();

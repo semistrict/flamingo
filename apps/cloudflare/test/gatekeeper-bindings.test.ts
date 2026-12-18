@@ -650,4 +650,212 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
       restore();
     }
   });
+
+  it("allows proxied calls with custom resource grants while continuing to enforce coexisting catalog kinds", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const admin = await signIn("gk-proxy-admin", "org_gk_proxy", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Proxy DB");
+
+      // 1. Custom non-catalog API + org connection
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "ops-svc",
+            kind: "bearer",
+            host: "api.ops-demo.example",
+            secret: "ops-bearer-secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Ops Custom API",
+          hosts: ["api.ops-demo.example"],
+          auth: { type: "connection", name: "ops-svc" },
+          gatekeeperBinding: "OPS_GK",
+          resourceTypes: [{ kind: "lambda_fn", label: "Function", idPattern: "^fn-[a-z0-9-]+$" }],
+        },
+        { id: "ops" },
+      );
+
+      // Also install a non-connection API with custom resourceTypes to verify GET /apis reports both branches
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Open Custom API",
+          hosts: ["api.open-demo.example"],
+          auth: { type: "none" },
+          resourceTypes: [{ kind: "region_alias", label: "Region Alias" }],
+        },
+        { id: "open-custom" },
+      );
+
+      // 2. GitHub catalog API + custom 'team' resource type
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-svc",
+            kind: "bearer",
+            preset: "github",
+            secret: "ghp_test_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-svc",
+        kind: "bearer",
+      });
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          ...ghSpec,
+          name: "GitHub Mixed",
+          gatekeeperBinding: "GH_GK",
+          resourceTypes: [{ kind: "team", label: "Team", idPattern: "^[a-z0-9-]+$" }],
+        },
+        { id: "gh-mixed" },
+      );
+
+      // Verify GET /apis (listPageApis) reports merged availableResourceTypes including custom kinds
+      const listRes = await SELF.fetch(api, { headers: admin.headers });
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json<{ apis: PageApiStatus[] }>();
+      expect(listBody.apis.find((a) => a.id === "ops")?.availableResourceTypes).toEqual(["lambda_fn"]);
+      expect(listBody.apis.find((a) => a.id === "open-custom")?.availableResourceTypes).toEqual(["region_alias"]);
+      expect(listBody.apis.find((a) => a.id === "gh-mixed")?.availableResourceTypes).toEqual(["repo", "team"]);
+
+      // Approve both connections with resources
+      expect(
+        (
+          await SELF.fetch(`${api}/ops/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              resources: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-mixed/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              resources: [
+                { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+                { kind: "team", id: "platform", label: "Platform" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const upstreamHits: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const parsed = new URL(req.url);
+        if (parsed.hostname === "api.ops-demo.example" || parsed.hostname === "api.github.com") {
+          upstreamHits.push(`${parsed.hostname}${parsed.pathname}`);
+          return Response.json({ ok: true, host: parsed.hostname, path: parsed.pathname });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // Proxied call on custom API with custom resource grant succeeds (does NOT throw FORBIDDEN_SCOPE)
+      const opsProxyRes = await SELF.fetch(`${api}/proxy/api.ops-demo.example/v1/functions/fn-billing`, {
+        headers: admin.headers,
+      });
+      expect(opsProxyRes.status).toBe(200);
+      expect(upstreamHits).toEqual(["api.ops-demo.example/v1/functions/fn-billing"]);
+      upstreamHits.length = 0;
+
+      // Proxied call on GitHub API to the granted repo succeeds
+      const ghAllowedRes = await SELF.fetch(`${api}/proxy/api.github.com/repos/semistrict/flamingo/pulls`, {
+        headers: admin.headers,
+      });
+      expect(ghAllowedRes.status).toBe(200);
+      expect(upstreamHits).toEqual(["api.github.com/repos/semistrict/flamingo/pulls"]);
+      upstreamHits.length = 0;
+
+      // Proxied call on GitHub API to another repo is still rejected with 403 FORBIDDEN_SCOPE
+      const ghDeniedRes = await SELF.fetch(`${api}/proxy/api.github.com/repos/semistrict/other-repo/pulls`, {
+        headers: admin.headers,
+      });
+      expect(ghDeniedRes.status).toBe(403);
+      expect(await ghDeniedRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
+  });
+
+  it("rejects undeclared kinds on GET /resources even with gatekeeperBinding and distinguishes DB NOT_FOUND from missing listResources", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-notfound-admin", "org_gk_notfound", ["admin"]);
+      const { db, api } = await admin.createDatabase("Gatekeeper Undeclared & NotFound DB");
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Binding whose listResources triggers a real DB NOT_FOUND error.",
+          source: `export default class NotFoundGk {
+            async listResources(_kind: string): Promise<Array<{ id: string; label: string }>> {
+              await this.env.DB.update("missing_collection/missing_doc", { touched: true });
+              return [];
+            }
+          }`,
+        },
+        { id: "NOT_FOUND_GK" },
+      );
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "NotFound Ops API",
+          hosts: ["api.notfound-demo.example"],
+          auth: { type: "none" },
+          gatekeeperBinding: "NOT_FOUND_GK",
+          resourceTypes: [{ kind: "service", label: "Service" }],
+        },
+        { id: "nf-ops" },
+      );
+
+      // 1. Undeclared kind returns 400 INVALID_QUERY even though gatekeeperBinding is configured
+      const undeclaredRes = await SELF.fetch(`${api}/nf-ops/resources?kind=undeclared`, {
+        headers: admin.headers,
+      });
+      expect(undeclaredRes.status).toBe(400);
+      expect(await undeclaredRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      // 2. Declared kind whose listResources hits a DB NOT_FOUND reports a Gatekeeper failure, NOT missing listResources
+      const notFoundRes = await SELF.fetch(`${api}/nf-ops/resources?kind=service`, {
+        headers: admin.headers,
+      });
+      expect(notFoundRes.status).toBe(200);
+      const notFoundBody = await notFoundRes.json<ApiResourcesDiscoveryResponse>();
+      expect(notFoundBody.items).toEqual([]);
+      expect(notFoundBody.error).toContain("Gatekeeper binding 'NOT_FOUND_GK' failed to list resources:");
+      expect(notFoundBody.error).not.toContain("does not expose listResources");
+    } finally {
+      restore();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import {
   checkGrantedResourceAccess, doNames, findProviderById, FlamingoError, matchProviderByHosts, resolveOAuthConfig,
-  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type GrantedResource,
+  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type CustomResourceType, type GrantedResource,
   type PageApiStatus, type ProviderId, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
@@ -30,6 +30,8 @@ export type SharedApiCallPlan = ApiCallPlan & {
   provider?: ProviderId;
   /** Effective sub-account resources narrowing this call. */
   resources?: GrantedResource[];
+  /** Custom resource types declared on the installed API (`flamingo:apis.resourceTypes`). */
+  customResourceTypes?: CustomResourceType[];
   /** True when `sharedApi.plan()` already enforced `resources` for the target host/pathname. */
   resourcesChecked?: boolean;
 };
@@ -151,6 +153,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       };
     },
     async plan(opts?: { forceRefresh?: boolean; host?: string; pathname?: string }): Promise<SharedApiCallPlan> {
+      const customResourceTypes = consumer.api.resourceTypes;
       let resourcesChecked = false;
       if (opts?.host && opts?.pathname && resources.length > 0) {
         const resourceCheck = checkGrantedResourceAccess({
@@ -158,6 +161,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           resources,
           host: opts.host,
           pathname: opts.pathname,
+          ...(customResourceTypes?.length ? { customResourceTypes } : {}),
         });
         if (!resourceCheck.ok) {
           throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
@@ -171,6 +175,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       const resourceMeta = {
         ...(provider ? { provider: provider.id } : {}),
         ...(resources.length ? { resources } : {}),
+        ...(customResourceTypes?.length ? { customResourceTypes } : {}),
         ...(resourcesChecked ? { resourcesChecked: true } : {}),
       };
       if (isAwsOidc(registration)) {
