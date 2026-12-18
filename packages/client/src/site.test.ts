@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
-import type { LiveQueryServerFrame, LiveQuerySubscribeFrame, RecordEnvelope, SiteBridgeApi } from "@flamingo/protocol";
-import { BridgeTransport, FlamingoClient } from "./index.ts";
+import type { LiveQueryServerFrame, LiveQuerySubscribeFrame, PageApiStatus, RecordEnvelope, SiteBridgeApi } from "@flamingo/protocol";
+import { BridgeTransport, createSiteClient, FlamingoClient } from "./index.ts";
 
 function record(collection: string, data: Record<string, unknown>): RecordEnvelope {
   return {
@@ -51,8 +51,10 @@ class FakeShellBridge extends RpcTarget {
     };
   }
 
+  discover = vi.fn(async (): Promise<PageApiStatus[]> => []);
+
   apis() {
-    return [];
+    return this.discover();
   }
 
   async open(url: string): Promise<void> {
@@ -173,30 +175,65 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     q2.close();
   });
 
-  it("routes site.open(url) over the MessagePort to the shell bridge (#16588)", async () => {
-    const { createSiteClient } = await import("./site.ts");
-    const shell = new FakeShellBridge();
-    const g = globalThis as Record<string, unknown>;
-    const origParent = g.parent;
-    const origLocation = g.location;
-    g.location = { href: "https://flamingo.test/sandbox/tok/index.html", pathname: "/sandbox/tok/index.html" };
-    g.parent = {
-      postMessage(_data: unknown, _origin: string, transfer?: Transferable[]) {
-        const port = transfer?.[0] as MessagePort;
-        newMessagePortRpcSession(port, shell);
+  async function withShell(shell: FakeShellBridge, run: (client: Awaited<ReturnType<typeof createSiteClient>>) => Promise<void>) {
+    vi.stubGlobal("location", new URL("https://flamingo.test/sandbox/tok/index.html"));
+    vi.stubGlobal("parent", {
+      postMessage(_data: unknown, _origin: string, transfer: Transferable[]) {
+        newMessagePortRpcSession(transfer[0] as MessagePort, shell);
       },
-    };
+    });
     try {
-      const { site } = await createSiteClient({ timeoutMs: 2000 });
+      await run(await createSiteClient({ timeoutMs: 2000 }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it("starts live queries while API discovery is pending and shares the pending list", async () => {
+    const shell = new FakeShellBridge();
+    const pending = Promise.withResolvers<PageApiStatus[]>();
+    const apis = shell.discover.mockReturnValueOnce(pending.promise);
+    await withShell(shell, async ({ db, site }) => {
+      const list = site.apis.list();
+      const notes = db.collection("notes").live();
+      try {
+        await expect.poll(() => notes.getSnapshot().status).toBe("live");
+        expect(apis).toHaveBeenCalledTimes(1);
+        expect(typeof site.apis.open("example").fetch).toBe("function");
+      } finally {
+        notes.close();
+        pending.resolve([]);
+      }
+      await expect(list).resolves.toEqual([]);
+      await site.apis.list();
+      expect(apis).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("keeps the database usable and allows a retry after discovery fails", async () => {
+    const shell = new FakeShellBridge();
+    const pending = Promise.withResolvers<PageApiStatus[]>();
+    shell.discover.mockReturnValueOnce(pending.promise);
+    await withShell(shell, async ({ site, db }) => {
+      const list = site.apis.list();
+      await expect.poll(() => shell.discover.mock.calls.length).toBe(1);
+      pending.reject(new Error("Discovery unavailable"));
+      await expect(list).rejects.toThrow("Discovery unavailable");
+      await expect(site.apis.list()).resolves.toEqual([]);
+      const created = await db.collection("notes").create({ text: "online" });
+      expect(created.data).toEqual({ text: "online" });
+    });
+  });
+
+  it("routes site.open(url) over the MessagePort to the shell bridge (#16588)", async () => {
+    const shell = new FakeShellBridge();
+    await withShell(shell, async ({ site }) => {
       await site.open("https://example.com/docs");
       await site.open(new URL("https://example.com/guide?ref=1"));
       expect(shell.openedUrls).toEqual([
         "https://example.com/docs",
         "https://example.com/guide?ref=1",
       ]);
-    } finally {
-      g.parent = origParent;
-      g.location = origLocation;
-    }
+    });
   });
 });

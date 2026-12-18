@@ -70,8 +70,11 @@ export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: str
 
 /** An organization's own templates plus this deployment's featured public templates. */
 export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
-  const own = (await env.ORG_DO.getByName(doNames.org(orgId)).listTemplates()) as DatabaseTemplateInfo[];
-  const featured = await Promise.all([...featuredTemplates(env).values()].map((ref) => templateInfo(env, ref)));
+  const refs = new Map([...featuredTemplates(env).values()].map((ref) => [`${ref.orgId}/${ref.databaseId}`, ref]));
+  const [own, featured] = await Promise.all([
+    env.ORG_DO.getByName(doNames.org(orgId)).listTemplates() as Promise<DatabaseTemplateInfo[]>,
+    Promise.all([...refs.values()].map((ref) => templateInfo(env, ref))),
+  ]);
   const seen = new Set(own.map((t) => `${t.orgId}/${t.databaseId}`));
   const publicFeatured = featured.filter(
     (t): t is DatabaseTemplateInfo => t !== null && t.visibility === "public" && !seen.has(`${t.orgId}/${t.databaseId}`),

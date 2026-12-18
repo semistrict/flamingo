@@ -170,8 +170,8 @@ export async function createSiteClient(options: { timeoutMs?: number } = {}): Pr
     );
   });
   try {
-    const [info, apis] = await Promise.race([Promise.all([bridge.info(), bridge.apis()]), timeout]);
-    return { db: new FlamingoClient(new BridgeTransport(bridge)), site: new SiteHandle(bridge, info, apis) };
+    const info = await Promise.race([bridge.info(), timeout]);
+    return { db: new FlamingoClient(new BridgeTransport(bridge)), site: new SiteHandle(bridge, info) };
   } catch (err) {
     throw normalizeRpcError(err);
   } finally {
@@ -204,17 +204,20 @@ function connectToShell(): MessagePort {
 class SiteHandle implements FlamingoSite {
   readonly viewer: SiteViewer;
   readonly apis: FlamingoSite["apis"];
-  #apis: PageApiStatus[];
+  #discovery?: Promise<PageApiStatus[]>;
 
   constructor(
     private readonly bridge: RpcStub<SiteBridgeApi>,
     readonly info: SiteInfo,
-    apis: PageApiStatus[],
   ) {
     this.viewer = info.viewer;
-    this.#apis = apis;
+    // Only list() needs discovery. Share the in-flight request, then read fresh on
+    // subsequent calls. A failed prefetch must never prevent database access.
+    this.#discovery = this.listApis();
+    const settled = () => { this.#discovery = undefined; };
+    void this.#discovery.then(settled, settled);
     this.apis = {
-      list: () => this.refreshApis(),
+      list: () => this.#discovery ?? this.listApis(),
       open: (name) => ({
         fetch: (input, init) => this.fetch(input, init, name),
         connect: () => this.connect(name),
@@ -227,25 +230,24 @@ class SiteHandle implements FlamingoSite {
         } catch (err) {
           throw normalizeRpcError(err);
         }
-        await this.refreshApis();
+        this.#discovery = undefined;
       },
     };
   }
 
-  private async refreshApis(): Promise<PageApiStatus[]> {
+  private async listApis(): Promise<PageApiStatus[]> {
     try {
-      this.#apis = await this.bridge.apis();
+      return await this.bridge.apis();
     } catch (err) {
       throw normalizeRpcError(err);
     }
-    return this.#apis;
   }
 
   private async connect(apiId: string): Promise<PageApiStatus> {
     try {
       // The shell opens the sign-in popup; the click that led here lets it do so.
       const status = await this.bridge.connectApi(apiId);
-      await this.refreshApis();
+      this.#discovery = undefined;
       return status;
     } catch (err) {
       throw normalizeRpcError(err);

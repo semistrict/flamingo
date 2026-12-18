@@ -579,21 +579,24 @@ async function provisionBouncerIdentity(
     appOrigin: appOrigin ? resolveAppOrigin(env, appOrigin) : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null,
   });
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
-  await userStub.upsertUser({
-    userId: identity.userId,
-    issuer: identity.issuer,
-    externalSub: identity.bouncerSub,
-    // During impersonation, preserve any displayName already stored on the target's UserDO.
-    ...(identity.impersonating && identity.name === null ? {} : { displayName: identity.name }),
-  });
-  await userStub.linkOrg(identity.orgId);
-  await env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
-    orgId: identity.orgId,
-    principalId: identity.userId,
-    principalType: "user",
-    roles: identity.roles,
-    dbGrants: ["*"],
-  });
+  // The org link is an independent insert. MemberDO defaults new members to
+  // all databases and preserves existing grants when dbGrants is omitted.
+  await Promise.all([
+    userStub.upsertUser({
+      userId: identity.userId,
+      issuer: identity.issuer,
+      externalSub: identity.bouncerSub,
+      // During impersonation, preserve any displayName already stored on the target's UserDO.
+      ...(identity.impersonating && identity.name === null ? {} : { displayName: identity.name }),
+    }),
+    userStub.linkOrg(identity.orgId),
+    env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
+      orgId: identity.orgId,
+      principalId: identity.userId,
+      principalType: "user",
+      roles: identity.roles,
+    }),
+  ]);
 
   if (provisioned.size >= MAX_PROVISIONED_ENTRIES) provisioned.clear();
   provisioned.set(key, fingerprint);

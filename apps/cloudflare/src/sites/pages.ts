@@ -26,7 +26,8 @@ import type { ResolvedSitePage } from "../dos/database-do.ts";
 import { htmlPage } from "../html-page.ts";
 import { jsonError } from "../http.ts";
 import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
-import { listEffectiveExtensions } from "../extensions.ts";
+import { ServerTiming } from "../lib/server-timing.ts";
+import { listEffectiveExtensions, parseFeaturedExtensions } from "../extensions.ts";
 import { mintExtSandboxToken } from "./extensions.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
@@ -58,26 +59,34 @@ const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
 export async function handleSitePageRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const site = SITE_RE.exec(url.pathname);
-  if (site) {
-    return serveShell(request, env, url, {
-      orgId: decodeURIComponent(site[1]!),
-      databaseId: decodeURIComponent(site[2]!),
-      route: site[3] ?? "",
-    });
-  }
   const sandbox = SANDBOX_RE.exec(url.pathname);
-  if (sandbox) {
-    return serveSandbox(request, env, sandbox[1]!, sandbox[2] ?? "");
-  }
-  return null;
+  if (!site && !sandbox) return null;
+
+  const timing = new ServerTiming();
+  const response = site
+    ? await serveShell(request, env, url, {
+        orgId: decodeURIComponent(site[1]!),
+        databaseId: decodeURIComponent(site[2]!),
+        route: site[3] ?? "",
+      }, timing)
+    : await serveSandbox(request, env, sandbox![1]!, sandbox![2] ?? "", timing);
+  timing.mark("total");
+  response.headers.set("Server-Timing", timing.header());
+  return response;
 }
 
 function databaseStub(env: Env, orgId: string, databaseId: string) {
   return env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
 }
 
-function orgStub(env: Env, orgId: string) {
-  return env.ORG_DO.getByName(doNames.org(orgId));
+function loadTheme(env: Env, orgId: string, timing: ServerTiming) {
+  return timing.measure("theme", () =>
+    env.ORG_DO.getByName(doNames.org(orgId)).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+  );
+}
+
+function loadExtensions(env: Env, orgId: string, databaseId: string, timing: ServerTiming) {
+  return timing.measure("extensions", () => listEffectiveExtensions(env, orgId, databaseId)).catch(() => []);
 }
 
 function isHtml(contentType: string): boolean {
@@ -89,10 +98,11 @@ async function serveShell(
   env: Env,
   url: URL,
   site: { orgId: string; databaseId: string; route: string },
+  timing: ServerTiming,
 ): Promise<Response> {
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
-    viewer = await resolveSiteViewer(env, request, site, { refresh: true });
+    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, request, site, { refresh: true }));
   } catch (err) {
     const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
     const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
@@ -120,12 +130,24 @@ async function serveShell(
     return jsonError(flg, errHeaders);
   }
   const { auth, session, setCookie, previewHideChrome } = viewer;
+  const db = databaseStub(env, site.orgId, site.databaseId);
+  // Default extension discovery can seed the org. Defer that work until page rules
+  // have passed, and likewise only record an open for an authorized HTML page.
+  const deferExtensions = parseFeaturedExtensions(env).some((entry) => entry.default);
   let page: ResolvedSitePage | null;
-  let themeState: { record: OrgThemeRecord | null; version: number };
+  let themeState: Awaited<ReturnType<typeof loadTheme>>;
+  let extensions: Awaited<ReturnType<typeof loadExtensions>> | null;
+  let viewerName: string | null;
+  let viewerDbRoles: string[];
   try {
-    [page, themeState] = await Promise.all([
-      databaseStub(env, site.orgId, site.databaseId).resolveSitePage(auth, site.route),
-      orgStub(env, site.orgId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+    [page, themeState, extensions, viewerName, viewerDbRoles] = await Promise.all([
+      timing.measure("page", () => db.resolveSitePage(auth, site.route)),
+      loadTheme(env, site.orgId, timing),
+      previewHideChrome ? [] : deferExtensions ? null : loadExtensions(env, site.orgId, site.databaseId, timing),
+      timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
+      auth.roleSimulation || !auth.uid
+        ? auth.dbRoles ?? []
+        : timing.measure("roles", () => db.getPrincipalRoles(auth.uid!)).catch(() => []),
     ]);
   } catch (err) {
     if (setCookie.length > 0) {
@@ -153,9 +175,6 @@ async function serveShell(
   const siteBase = `/sites/${encodeURIComponent(site.orgId)}/${encodeURIComponent(site.databaseId)}`;
   const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
-  const effectiveExtensions = previewHideChrome
-    ? []
-    : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
   const trackMemberOpen =
     request.method === "GET" &&
     !previewHideChrome &&
@@ -169,47 +188,39 @@ async function serveShell(
     auth.principalType === "user" &&
     Boolean(auth.uid) &&
     Boolean(session);
-  const [siteCtx, mountedExtensions, viewerName, viewerDbRoles, memberDbState] = await Promise.all([
-    effectiveExtensions.length > 0
-      ? databaseStub(env, site.orgId, site.databaseId)
-          .getSiteContext(auth)
-          .catch(() => ({ agents: [], currentUser: null }))
-      : Promise.resolve(null),
-    Promise.all(
-      effectiveExtensions.map(async (ext): Promise<ShellExtensionMount> => {
-        const extToken = await mintExtSandboxToken(env, {
-          sha256: ext.sha256,
-          extensionId: ext.id,
-          orgId: site.orgId,
-          databaseId: site.databaseId,
-          themeMode,
-          auth,
-        });
-        return {
-          id: ext.id,
-          namespace: ext.namespace,
-          sha256: ext.sha256,
-          sandboxBase: `/sandbox-ext/${extToken}`,
-          manifest: ext.manifest,
-        };
-      }),
-    ),
-    resolveViewerName(env, auth, session?.name ?? null),
-    auth.roleSimulation || !auth.uid
-      ? Promise.resolve(auth.dbRoles ?? [])
-      : databaseStub(env, site.orgId, site.databaseId)
-          .getPrincipalRoles(auth.uid)
-          .catch(() => []),
-    trackMemberOpen
-      ? env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
-          .recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
-          .catch(() => null)
-      : canStar
-        ? env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
-            .getDatabaseWorkspaceState(site.databaseId)
-            .catch(() => null)
-        : Promise.resolve(null),
+  const [effectiveExtensions, siteCtx, memberDbState] = await Promise.all([
+    extensions ?? loadExtensions(env, site.orgId, site.databaseId, timing),
+    extensions === null || extensions.length > 0
+      ? timing.measure("context", () => db.getSiteContext(auth)).catch(() => null)
+      : null,
+    trackMemberOpen || canStar
+      ? timing.measure("workspace", () => {
+          const member = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!));
+          return trackMemberOpen
+            ? member.recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
+            : member.getDatabaseWorkspaceState(site.databaseId);
+        }).catch(() => null)
+      : null,
   ]);
+  const mountedExtensions = await Promise.all(
+    effectiveExtensions.map(async (ext): Promise<ShellExtensionMount> => {
+      const extToken = await mintExtSandboxToken(env, {
+        sha256: ext.sha256,
+        extensionId: ext.id,
+        orgId: site.orgId,
+        databaseId: site.databaseId,
+        themeMode,
+        auth,
+      });
+      return {
+        id: ext.id,
+        namespace: ext.namespace,
+        sha256: ext.sha256,
+        sandboxBase: `/sandbox-ext/${extToken}`,
+        manifest: ext.manifest,
+      };
+    }),
+  );
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
   const viewerIsOwner = isDatabaseOwner({ ...auth, dbRoles: viewerDbRoles });
@@ -219,7 +230,7 @@ async function serveShell(
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, viewerName),
-    viewerHandle: siteCtx?.currentUser?.handle ?? null,
+    viewerHandle: mountedExtensions.length ? siteCtx?.currentUser?.handle ?? null : null,
     viewerIsOwner,
     chrome: !page.hideChrome && !previewHideChrome,
     ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
@@ -265,6 +276,7 @@ export function renderShell(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preload" as="script" href="${SHELL_SCRIPT_URL}" fetchpriority="high">
 <link rel="icon" href="/favicon-192x192.png?v=2" sizes="192x192" type="image/png">
 <link rel="icon" href="/favicon-32x32.png?v=2" sizes="32x32" type="image/png">
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
@@ -294,9 +306,9 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 `;
 }
 
-async function serveSandbox(request: Request, env: Env, token: string, route: string): Promise<Response> {
+async function serveSandbox(request: Request, env: Env, token: string, route: string, timing: ServerTiming): Promise<Response> {
   const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
-  const sandbox = await readSandboxToken(env, token);
+  const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
   if (!sandbox) {
     headers.set("Content-Type", "text/html; charset=utf-8");
     headers.set("Cache-Control", "no-store");
@@ -304,13 +316,11 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   }
 
   let page: ResolvedSitePage | null;
-  let themeState: { record: OrgThemeRecord | null; version: number };
   try {
-    const auth = await currentSiteAuth(env, sandbox.auth, sandbox.databaseId);
-    [page, themeState] = await Promise.all([
+    const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
+    page = await timing.measure("page", () =>
       databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
-      orgStub(env, sandbox.orgId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
-    ]);
+    );
   } catch (err) {
     headers.set("Cache-Control", "no-store");
     return jsonError(err, headers);
@@ -322,10 +332,22 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
 
   const inject = isHtml(page.contentType);
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  // Use the resolved content type, since even a .js URL can match an HTML SPA fallback.
+  // Start R2 alongside HTML metadata unless a conditional request could avoid the read.
+  const object = page.object;
+  const readAsset = () => timing.measure("asset", () => assetStore(env).get(object!));
+  const conditional = request.headers.get("If-None-Match");
+  const metadata = await Promise.all([
+    inject && themeMode === "inherit" ? loadTheme(env, sandbox.orgId, timing) : { record: null, version: 0 },
+    inject ? loadExtensions(env, sandbox.orgId, sandbox.databaseId, timing) : [],
+    object && !conditional ? readAsset() : undefined,
+  ]).catch((err) => {
+    headers.set("Cache-Control", "no-store");
+    return jsonError(err, headers);
+  });
+  if (metadata instanceof Response) return metadata;
+  const [themeState, effectiveExtensions, asset] = metadata;
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const effectiveExtensions = inject
-    ? await listEffectiveExtensions(env, sandbox.orgId, sandbox.databaseId).catch(() => [])
-    : [];
   const injectPageBridge =
     inject &&
     effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
@@ -334,14 +356,14 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
-  if (request.headers.get("If-None-Match") === etag) {
+  if (conditional === etag) {
     return new Response(null, { status: 304, headers });
   }
   headers.set("Content-Type", page.contentType);
 
   let body: ReadableStream | string;
-  if (page.object) {
-    const obj = await assetStore(env).get(page.object);
+  if (object) {
+    const obj = conditional ? await readAsset() : asset;
     if (!obj?.body) {
       headers.delete("ETag");
       headers.set("Cache-Control", "no-store");

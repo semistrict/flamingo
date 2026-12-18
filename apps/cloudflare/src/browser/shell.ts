@@ -35,7 +35,7 @@ import {
   type ShellConfig,
 } from "../sites/shell-config.ts";
 import { shareView, takeViewInvitation } from "./shared-view.ts";
-import { mountChrome, type ChromeHandle } from "./chrome.ts";
+import { mountChrome, ShellRealtime, type ChromeHandle } from "./chrome.ts";
 import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
 import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
@@ -52,8 +52,8 @@ const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElemen
 // Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
 // never reaches the server, so only the shell can pass it on.
 const invitation = takeViewInvitation();
-let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
+let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
 
 function loadPageBridge() {
@@ -97,7 +97,15 @@ function saveViewAsMember(enabled: boolean): void {
 
 const viewAsMember = readViewAsMember();
 
+// Never lend a normal presence connection to a rules-enforced or simulated viewer.
+// Each simulated shell owns its own transport and cache partition.
+const isolated = viewAsMember || config.cachePartition !== undefined;
+const realtime = config.chrome || !isolated ? new ShellRealtime(config.realtimeUrl, config.chrome) : null;
+window.addEventListener("pagehide", () => realtime?.hide());
+window.addEventListener("pageshow", () => realtime?.show());
+
 const http = new HttpTransport({
+  WebSocket: isolated ? WebSocket : realtime?.transportSocket(),
   url: location.origin,
   orgId: config.orgId,
   databaseId: config.databaseId,
@@ -430,11 +438,11 @@ function pushFrameAppearance(pref: ThemeAppearance): void {
 applyShellAppearance(appearancePref);
 frame.addEventListener("load", () => pushFrameAppearance(appearancePref));
 
-const chrome: ChromeHandle | null = config.chrome
+const chrome: ChromeHandle | null = config.chrome && realtime
   ? mountChrome({
       databaseName: config.databaseName,
       databaseId: config.databaseId,
-      realtimeUrl: config.realtimeUrl,
+      realtime,
       ...(typeof config.starred === "boolean"
         ? {
             starred: config.starred,

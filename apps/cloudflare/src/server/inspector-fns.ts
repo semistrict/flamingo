@@ -205,46 +205,46 @@ export const getInspectorState = createServerFn({ method: "GET" })
       }
 
       const memberStub = env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId));
-      const [rawOverview, memberDbState] = await Promise.all([
-        dbStub.inspectOverview(auth) as unknown as Promise<DatabaseInspectorOverview>,
+      const overview = Promise.resolve(dbStub.inspectOverview(auth) as unknown as Promise<DatabaseInspectorOverview>);
+      const collections = overview.then(({ collections }) =>
+        [...collections].sort((a, b) => {
+          const aIsSys = isReservedPath(a.path);
+          const bIsSys = isReservedPath(b.path);
+          if (aIsSys !== bIsSys) return aIsSys ? 1 : -1;
+          return a.path.localeCompare(b.path);
+        }),
+      );
+      // A valid URL path can be queried immediately. Only the default needs the collection index.
+      const loadRecords = async () => {
+        let selectedCollection = data.collection;
+        if (!selectedCollection || !isCollectionPath(selectedCollection)) {
+          const sorted = await collections;
+          selectedCollection = buildCollectionIndex(sorted).roots.find((c) => !isReservedPath(c.path))?.path ?? sorted[0]?.path;
+        }
+        if (!selectedCollection) return { selectedCollection: null, records: EMPTY_RECORDS_PAGE, recordsError: null };
+        try {
+          const records = await queryRecordsPage(auth, dbStub, selectedCollection);
+          return { selectedCollection, records, recordsError: null };
+        } catch (err) {
+          return { selectedCollection, records: EMPTY_RECORDS_PAGE, recordsError: formatErr(err) };
+        }
+      };
+      const loadTemplate = async () => {
+        if (!(await overview).isOwner) return undefined;
+        const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+        return (await org.getDatabaseTemplate(data.databaseId)) as DatabaseTemplateInfo | null;
+      };
+      const [rawOverview, sortedCollections, memberDbState, extensions, template, recordPage] = await Promise.all([
+        overview,
+        collections,
         session.impersonating
           ? memberStub.getDatabaseWorkspaceState(data.databaseId).catch(() => null)
-          : memberStub
-              .recordDatabaseOpen({ databaseId: data.databaseId, surface: "inspector" })
-              .catch(() => null),
+          : memberStub.recordDatabaseOpen({ databaseId: data.databaseId, surface: "inspector" }).catch(() => null),
+        listEffectiveExtensions(env, session.orgId, data.databaseId).catch(() => []),
+        loadTemplate(),
+        loadRecords(),
       ]);
-      const template = rawOverview.isOwner
-        ? ((await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseTemplate(
-            data.databaseId,
-          )) as DatabaseTemplateInfo | null)
-        : undefined;
-
-      const sortedCollections = [...rawOverview.collections].sort((a, b) => {
-        const aIsSys = isReservedPath(a.path);
-        const bIsSys = isReservedPath(b.path);
-        if (aIsSys !== bIsSys) return aIsSys ? 1 : -1;
-        return a.path.localeCompare(b.path);
-      });
-
-      // A nested or empty collection named in the URL is valid; otherwise open the first top-level one.
-      const selectedCollection =
-        data.collection && isCollectionPath(data.collection)
-          ? data.collection
-          : (buildCollectionIndex(sortedCollections).roots.find((c) => !isReservedPath(c.path))?.path ??
-            sortedCollections[0]?.path ??
-            null);
-
-      let records = EMPTY_RECORDS_PAGE;
-      let recordsError: string | null = null;
-      if (selectedCollection) {
-        try {
-          records = await queryRecordsPage(auth, dbStub, selectedCollection);
-        } catch (err) {
-          recordsError = formatErr(err);
-        }
-      }
-
-      const extensions = await listEffectiveExtensions(env, session.orgId, data.databaseId).catch(() => []);
+      const { selectedCollection, records, recordsError } = recordPage;
       const featuredExtensions = parseFeaturedExtensions(env);
 
       return {
