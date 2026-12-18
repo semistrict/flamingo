@@ -6,13 +6,11 @@ import {
   ChevronRight,
   Code2,
   FileCode2,
-  Plug,
   RefreshCw,
   ShieldAlert,
   Terminal,
 } from "lucide-react";
 import type {
-  ConsoleBindingApiStatus,
   ConsoleBindingInfo,
   ConsoleDatabaseBindingsResponse,
 } from "@/api/console-databases-api.ts";
@@ -29,23 +27,6 @@ interface BindingsPanelProps {
 }
 
 const AMBER_BADGE = "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-200";
-const GRANT_LABELS: Record<string, string> = {
-  ready: "Ready",
-  needs_grant: "Needs grant",
-  needs_connect: "Needs connect",
-  needs_setup: "Needs setup",
-};
-
-function GrantStateBadge({ state }: { state: ConsoleBindingApiStatus["grantState"] }) {
-  const label = (state && GRANT_LABELS[state]) || "Configured";
-  if (state === "ready") return <Badge variant="success">{label}</Badge>;
-  const isPending = state === "needs_grant" || state === "needs_connect" || state === "needs_setup";
-  return (
-    <Badge variant="outline" className={isPending ? AMBER_BADGE : undefined}>
-      {label}
-    </Badge>
-  );
-}
 
 function TypeHealthBadge({ binding }: { binding: ConsoleBindingInfo }) {
   if (binding.inspectError) {
@@ -220,54 +201,6 @@ function BindingDetailCard({ binding }: { binding: ConsoleBindingInfo }) {
   );
 }
 
-function InstalledApisCard({ apis }: { apis: ConsoleBindingApiStatus[] }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <Plug className="size-4 text-primary" />
-          Installed Outside APIs ({apis.length})
-        </CardTitle>
-        <CardDescription>
-          <code className="font-mono text-xs">flamingo:apis</code> entries available to pages and
-          stored bindings.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {apis.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No outside APIs installed in <code className="font-mono text-xs">flamingo:apis</code>{" "}
-            yet.
-          </p>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {apis.map((api) => (
-              <div
-                key={api.id}
-                className="flex min-w-0 items-start justify-between gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {api.name || api.id}
-                    </span>
-                    <code className="font-mono text-[11px] text-muted-foreground">{api.id}</code>
-                  </div>
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
-                    {api.hosts.join(", ")}
-                    {api.connectionName ? ` · connection:${api.connectionName}` : ""}
-                  </p>
-                </div>
-                <GrantStateBadge state={api.grantState} />
-              </div>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
 export function BindingsPanel({ databaseId }: BindingsPanelProps) {
   const [data, setData] = useState<ConsoleDatabaseBindingsResponse | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -303,7 +236,6 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
         }
         const next: ConsoleDatabaseBindingsResponse = {
           bindings: Array.isArray(body.bindings) ? body.bindings : [],
-          apis: Array.isArray(body.apis) ? body.apis : [],
         };
         setData(next);
         setSelectedName((prev) =>
@@ -337,7 +269,6 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
   }, [load]);
 
   const bindings = data?.bindings ?? [];
-  const apis = data?.apis ?? [];
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
 
   return (
@@ -474,8 +405,6 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
           ))}
         </Tabs>
       )}
-
-      {!loading && data && apis.length > 0 && <InstalledApisCard apis={apis} />}
     </div>
   );
 }
