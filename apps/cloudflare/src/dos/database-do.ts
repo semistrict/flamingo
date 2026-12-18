@@ -5,14 +5,12 @@ import {
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
-  DEFAULT_LIVE_QUERY_LIMIT,
   doNames,
   extensionIdFromPath,
   FlamingoError,
   hasScope,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
-  MAX_LIVE_QUERY_LIMIT,
   MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
   orderedRecords,
@@ -31,7 +29,6 @@ import {
   RESERVED_ENV_NAMES,
   slugifyMentionHandle,
   toFlamingoError,
-  validateLiveQueryLimit,
   validateQueryLimit,
   type ActorAgentContext,
   type AgentSessionRecord,
@@ -59,15 +56,7 @@ import {
   type InboxDetailValue,
   type InboxEventKind,
   type InstalledExtensionRecord,
-  FilterOperatorSchema,
-  LiveQueryClientFrameSchema,
-  QueryWhereSchema,
-  type LiveQueryClientFrame,
-  type LiveQueryEventType,
-  type LiveQueryServerFrame,
-  type MemberContext,
   type OperationCounts,
-  type OrderByClause,
   matchApiPath,
   matchProviderByHosts,
   type PageApiStatus,
@@ -86,16 +75,13 @@ import {
   type PageThemeMode,
   type QueryRequest,
   type BindingDefinition,
-  type QueryWhere,
   type QueryResponse,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
   ReadRecordAssetInputSchema,
   type RecordEnvelope,
-  type RecordsWatchEvent,
   type RecordsWatchRequest,
   type RecordsWatchResponse,
-  type RecordsWatchStopReason,
   type RulesApplyResult,
   type RulesPlanResult,
   type DatabaseCopyAsset,
@@ -126,9 +112,7 @@ import {
   setAtFieldPath,
   mapDbRefs,
   buildAssetFieldUpdatePatch,
-  classifyMembershipChange,
   compileExtensionRules,
-  computeQueryHash,
   DatabaseRules,
   type CompiledRules,
   defaultRulesBundle,
@@ -143,7 +127,6 @@ import {
   isEditableTextMime,
   isHtmlPage,
   lintPageHtml,
-  matchesSubtreePrefix,
   matchesWhere,
   MAX_EDITABLE_ASSET_BYTES,
   mintSealedIdentity,
@@ -165,7 +148,7 @@ import {
 } from "@flamingo/core";
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { assertDatabaseGrant, assertGuestGrant, currentMember, refreshedMember, resolveAuthContext } from "../auth.ts";
+import { assertGuestGrant } from "../auth.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
@@ -185,9 +168,15 @@ import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
-import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
-import { PageViews, VIEW_SQL, type ViewAttachment } from "./page-views.ts";
+import { PageViews, VIEW_SQL } from "./page-views.ts";
+import {
+  DatabaseLiveQuery,
+  LIVE_QUERY_COLUMN_MIGRATIONS,
+  LIVE_QUERY_TABLES_SQL,
+  type LiveQueryChange,
+} from "./database-live-query.ts";
+import { isAuthExpired } from "./live-socket-auth.ts";
 import { SessionThreads, SESSION_THREADS_SQL } from "./session-threads.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
@@ -280,16 +269,6 @@ interface DbMeta {
   rulesVersion: number;
 }
 
-interface WsPresence {
-  id: string;
-  uid: string | null;
-  name: string;
-  initials: string;
-  page: string;
-  joinedAt: number;
-}
-
-/** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */
 /** The `import_token` value of a database whose copy was cancelled (closed for good). */
 function cancelledImport(token: string): string {
   return `cancelled:${token}`;
@@ -297,7 +276,6 @@ function cancelledImport(token: string): string {
 
 /** Columns added after a table's first version: `[table, column, type]`. */
 const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
-  ["_live_subscriptions", "after_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["_checkpoints", "encryption_state", "TEXT"],
 ];
 
@@ -321,22 +299,6 @@ interface CheckpointSnapshot {
   /** Absent in checkpoints taken before `$secret` fields existed. */
   secrets?: Array<Record<string, SqlStorageValue>>;
   apiConnections?: Array<Record<string, SqlStorageValue>>;
-}
-
-interface WsAttachment extends ViewAttachment {
-  socketId: string;
-  orgId: string;
-  connectedAt: number;
-  origin?: string;
-  presence?: WsPresence;
-  authExpiredNotified?: boolean;
-  grantRevokedNotified?: boolean;
-}
-
-/** A subscription whose initial snapshot is still being sent: its live events wait here. */
-interface PendingSnapshot {
-  seq: number;
-  frames: LiveQueryServerFrame[];
 }
 
 export interface ResolvedSitePage {
@@ -467,27 +429,7 @@ const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 const USAGE_FLUSH_BATCH = 500;
-const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;
-const SUB_RATE_WINDOW_MS = 1_000;
 
-interface LiveQueryChange {
-  collectionPath: string;
-  collectionName: string;
-  seq: number;
-  before: RecordEnvelope | null;
-  after: RecordEnvelope | null;
-  clientMutationId?: string;
-}
-
-interface SubRateState {
-  windowStartMs: number;
-  sentInWindow: number;
-  skippedInWindow: number;
-  reportedSkipped: number;
-  lastSkippedSeq: number;
-}
-
-/** An in-flight long-poll `watchRecords` call waiting on matching live mutations. */
 /** The log's own methods: their failures are the caller's to see, not the database's. */
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
@@ -515,25 +457,6 @@ function isAuthContext(value: unknown): value is AuthContext {
   if (!value || typeof value !== "object") return false;
   const v = value as Partial<AuthContext>;
   return typeof v.orgId === "string" && typeof v.principalType === "string" && Array.isArray(v.scopes);
-}
-
-
-interface LongPollWaiter {
-  auth: AuthContext;
-  collection: string;
-  collectionGroup: boolean;
-  recursive: boolean;
-  where?: QueryWhere;
-  orderBy?: OrderByClause[];
-  limit: number;
-  afterSeq: number;
-  lastSeq: number;
-  eventsFilter: Set<LiveQueryEventType> | null;
-  returnOnFirst: boolean;
-  remainingMaxEvents: number;
-  events: RecordsWatchEvent[];
-  resolved: boolean;
-  resolve: (reason: RecordsWatchStopReason) => void;
 }
 
 /**
@@ -568,9 +491,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
     sessionMetadata: ColumnCodec;
-    subscriptionQueryHash: ColumnCodec;
-    subscriptionFilter: ColumnCodec;
-    socketAuth: ColumnCodec;
     assetFilename: ColumnCodec;
     checkpointLabel: ColumnCodec;
     checkpointSnapshot: ColumnCodec;
@@ -578,15 +498,11 @@ export class DatabaseDO extends FlamingoDurableObject {
   };
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
-  private readonly subRateState = new Map<string, SubRateState>();
   private readonly lastActivityReportAt = new Map<string, number>();
-  private readonly socketAuthCache = new Map<string, AuthContext>();
-  private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
-  private readonly longPollWaiters = new Set<LongPollWaiter>();
-  private dispatchChain: Promise<void> = Promise.resolve();
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly views: PageViews;
+  private readonly liveQuery: DatabaseLiveQuery;
   private readonly threads: SessionThreads;
   private readonly logs: DatabaseLogStore;
   private readonly audit: AuditLogStore;
@@ -661,9 +577,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       idempotencyRequest: column("_idempotency", "request_hash"),
       idempotencyResponse: column("_idempotency", "response_json"),
       sessionMetadata: column("_sessions", "metadata_json"),
-      subscriptionQueryHash: column("_live_subscriptions", "query_hash"),
-      subscriptionFilter: column("_live_subscriptions", "filter_json"),
-      socketAuth: column("_live_sockets", "auth_json"),
       assetFilename: column("_assets", "filename"),
       checkpointLabel: column("_checkpoints", "label"),
       checkpointSnapshot: column("_checkpoints", "snapshot_json"),
@@ -672,6 +585,36 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.views = new PageViews(ctx);
+    this.liveQuery = new DatabaseLiveQuery({
+      sql: ctx.storage.sql,
+      getWebSockets: () => ctx.getWebSockets(),
+      acceptWebSocket: (ws, tags) => ctx.acceptWebSocket(ws, tags),
+      env: this.env,
+      codec: this.codec,
+      changeLog: this.changeLog,
+      query: this.query,
+      views: this.views,
+      getMetaSync: () => this.getMetaSync(),
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      assertNotImportingSync: (auth) => this.assertNotImportingSync(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      rolesForAuth: (auth) => this.rolesForAuth(auth),
+      getPrincipalRolesSync: (principalId, teamIds) => this.getPrincipalRolesSync(principalId, teamIds),
+      ensureExtensionLoaded: (meta, path) => this.ensureExtensionLoaded(meta, path),
+      ensureQuota: (meta, neededOps) => this.ensureQuota(meta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      rules: () => this.rules(),
+      rulesForPath: (path) => this.rulesForPath(path),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
+      expandRecordAssets: (record, auth, origin) => this.expandRecordAssets(record, auth, origin),
+      queryPageSync: (hydrated, req, onRead) => this.queryPageSync(hydrated, req, onRead),
+      finishQueryPage: (hydrated, req, page, origin) => this.finishQueryPage(hydrated, req, page, origin),
+      findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
+        this.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
+    });
     this.threads = new SessionThreads(ctx.storage.sql);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
@@ -765,41 +708,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           updated_at TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _live_subscriptions (
-          socket_id TEXT NOT NULL,
-          sub_id TEXT NOT NULL,
-          collection_path TEXT NOT NULL,
-          collection_group INTEGER NOT NULL DEFAULT 0,
-          recursive INTEGER NOT NULL DEFAULT 0,
-          max_events_per_sec INTEGER NOT NULL DEFAULT 250,
-          query_hash TEXT NOT NULL,
-          filter_json TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          after_seq INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (socket_id, sub_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_live_subs_col ON _live_subscriptions (collection_path);
-
-        CREATE TABLE IF NOT EXISTS _live_sub_deps (
-          socket_id TEXT NOT NULL,
-          sub_id TEXT NOT NULL,
-          dep_path TEXT NOT NULL,
-          PRIMARY KEY (socket_id, sub_id, dep_path)
-        );
-        CREATE INDEX IF NOT EXISTS idx_live_sub_deps_dep ON _live_sub_deps (dep_path);
-
-        CREATE TABLE IF NOT EXISTS _live_sub_members (
-          socket_id TEXT NOT NULL,
-          sub_id TEXT NOT NULL,
-          record_path TEXT NOT NULL,
-          PRIMARY KEY (socket_id, sub_id, record_path)
-        );
-
-        CREATE TABLE IF NOT EXISTS _live_sockets (
-          socket_id TEXT PRIMARY KEY,
-          auth_json TEXT NOT NULL,
-          created_at INTEGER NOT NULL
-        );
+        ${LIVE_QUERY_TABLES_SQL}
 
         ${VECTOR_TABLES_SQL}
 
@@ -828,6 +737,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       `);
       this.ctx.storage.sql.exec(SCHEDULED_TASKS_SQL);
       addMissingColumns(this.ctx.storage.sql, SCHEDULED_TASK_COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, LIVE_QUERY_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
@@ -1136,10 +1046,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _view_invitations;
       DELETE FROM _session_threads;
       DELETE FROM _sessions;
-      DELETE FROM _live_subscriptions;
-      DELETE FROM _live_sub_deps;
-      DELETE FROM _live_sub_members;
-      DELETE FROM _live_sockets;
       DELETE FROM _change_log;
       DELETE FROM _idempotency;
       DELETE FROM _usage_outbox;
@@ -1154,14 +1060,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
+    this.liveQuery.purgeSync();
     this.keyring.purgeSync();
     if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     }
     // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).
     await this.tasks.clear();
-    this.subRateState.clear();
-    this.socketAuthCache.clear();
     this.cachedRules = null;
     return { purged: true, returnedOps, quotaResetsAt };
   }
@@ -1346,7 +1251,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.listAgentsSync();
   }
 
-  private async ensureExtensionLoaded(meta: DbMeta, path: string): Promise<void> {
+  private async ensureExtensionLoaded(meta: Pick<DbMeta, "orgId">, path: string): Promise<void> {
     const extId = extensionIdFromPath(path);
     if (!extId) return;
     const local = this.ctx.storage.sql
@@ -1711,7 +1616,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  private async ensureQuota(meta: DbMeta, neededOps: number): Promise<void> {
+  private async ensureQuota(meta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void> {
     // Other requests may have spent or renewed the lease since this caller read its metadata.
     if (this.remainingOpsSync() >= neededOps) return;
     await this.refreshQuotaLease(
@@ -2487,32 +2392,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }));
     const totalRecords = collections.reduce((acc, c) => acc + c.count, 0);
 
-    // Collect live presence viewers
-    const presenceById = new Map<string, PresenceViewer>();
-    for (const sock of this.ctx.getWebSockets()) {
-      const att = sock.deserializeAttachment() as WsAttachment | null;
-      if (!att?.presence) continue;
-      const existing = presenceById.get(att.presence.id);
-      if (existing) {
-        existing.tabs += 1;
-        if (att.presence.joinedAt < existing.joinedAt) {
-          existing.joinedAt = att.presence.joinedAt;
-        }
-      } else {
-        presenceById.set(att.presence.id, {
-          id: att.presence.id,
-          uid: att.presence.uid,
-          name: att.presence.name,
-          initials: att.presence.initials,
-          page: att.presence.page,
-          tabs: 1,
-          joinedAt: att.presence.joinedAt,
-        });
-      }
-    }
-    const activePresence = [...presenceById.values()].sort(
-      (a, b) => a.joinedAt - b.joinedAt || a.name.localeCompare(b.name),
-    );
+    const activePresence = this.liveQuery.listPresenceSync();
 
     const siteSummary = this.computeSiteSummarySync();
     const base: DatabaseInspectorOverview = {
@@ -2624,7 +2504,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   private threadAccess(auth: AuthContext): AuthContext {
     this.assertOrg(auth);
-    if (this.isAuthExpired(auth)) {
+    if (isAuthExpired(auth)) {
       throw new FlamingoError("TOKEN_EXPIRED", "Sign in again to access this session.");
     }
     if (!hasScope(auth, "sessions:write")) {
@@ -2736,247 +2616,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         updatedAt: now,
       };
     };
-  }
-
-  /** The signed-in org member a socket authenticated as (`null` if missing/invalid). */
-  private socketAuth(att: WsAttachment): AuthContext | null {
-    const cached = this.socketAuthCache.get(att.socketId);
-    if (cached) return cached;
-    const row = this.ctx.storage.sql
-      .exec<{ auth_json: SqlStorageValue }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
-      .toArray()[0];
-    if (!row) return null;
-    const auth = this.columns.socketAuth.decodeJson<AuthContext>(att.socketId, row.auth_json);
-    if (!auth || !isAuthenticatedOrgMember(auth) || auth.orgId !== att.orgId) return null;
-    this.socketAuthCache.set(att.socketId, auth);
-    return auth;
-  }
-
-  /** Whether a caller's verified token has passed its expiration timestamp. */
-  private isAuthExpired(auth: AuthContext, nowMs = Date.now()): boolean {
-    const expMs =
-      typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt)
-        ? auth.expiresAt
-        : typeof auth.claims?.exp === "number" && Number.isFinite(auth.claims.exp)
-          ? Math.floor(auth.claims.exp * 1000)
-          : null;
-    return expMs !== null && expMs <= nowMs;
-  }
-
-  /**
-   * Store a live socket's caller (sealed, like other content) and cache it: when the socket
-   * connects, and when its caller changes (a fresh token, new roles or grants).
-   */
-  private storeSocketAuthSync(socketId: string, auth: AuthContext): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)
-       ON CONFLICT(socket_id) DO UPDATE SET auth_json = excluded.auth_json`,
-      socketId,
-      this.columns.socketAuth.encodeJson(socketId, auth),
-      Date.now(),
-    );
-    this.socketAuthCache.set(socketId, auth);
-  }
-
-  /** Which principal's MemberDO must be checked when refreshing live membership/grants. */
-  private memberLookupUid(raw: AuthContext): string | null {
-    if (raw.roleSimulation) {
-      if (raw.roleSimulation.authorizedByPrincipalType === "service") return null;
-      return raw.roleSimulation.authorizedByUid || null;
-    }
-    if (raw.principalType === "service" || !raw.uid) return null;
-    return raw.uid;
-  }
-
-  /** Reconcile a socket's stored caller against its latest MemberDO roles and database grants. */
-  private applyFreshMember(
-    raw: AuthContext,
-    freshMember: MemberContext | null,
-    databaseId: string,
-  ):
-    | { ok: true; auth: AuthContext; changed: boolean }
-    | { ok: false; error: FlamingoError } {
-    if (raw.roleSimulation) {
-      const actorUid = raw.roleSimulation.authorizedByUid;
-      if (!actorUid) {
-        return {
-          ok: false,
-          error: new FlamingoError("FORBIDDEN_SCOPE", "Invalid role simulation token."),
-        };
-      }
-      const actorType = raw.roleSimulation.authorizedByPrincipalType ?? "user";
-      if (actorType !== "service") {
-        if (!freshMember) {
-          return {
-            ok: false,
-            error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
-          };
-        }
-        if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
-          return {
-            ok: false,
-            error: new FlamingoError(
-              "FORBIDDEN_SCOPE",
-              `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`,
-              { details: { databaseId } },
-            ),
-          };
-        }
-        const actorAuth: AuthContext = {
-          orgId: raw.orgId,
-          principalType: actorType,
-          uid: actorUid,
-          issuer: raw.issuer,
-          member: {
-            id: freshMember.id,
-            roles: [...freshMember.roles],
-            dbGrants: [...freshMember.dbGrants],
-          },
-          dbRoles: this.getPrincipalRolesSync(actorUid, freshMember.teams?.map((team) => team.id)),
-          agent: null,
-          session: null,
-          claims: {},
-          scopes: raw.scopes,
-        };
-        if (freshMember.isGuest) {
-          try {
-            assertGuestGrant(freshMember, actorAuth.dbRoles, databaseId);
-          } catch (error) {
-            return { ok: false, error: toFlamingoError(error) };
-          }
-        }
-        if (!isDatabaseOwner(actorAuth)) {
-          return {
-            ok: false,
-            error: new FlamingoError(
-              "FORBIDDEN_SCOPE",
-              "Role simulation requires the 'owner' role on this database.",
-              { details: { databaseId, requiredRole: "owner" } },
-            ),
-          };
-        }
-      }
-      return { ok: true, auth: raw, changed: false };
-    }
-    if (raw.principalType === "service" || !raw.uid) {
-      return { ok: true, auth: raw, changed: false };
-    }
-    if (!freshMember) {
-      return {
-        ok: false,
-        error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
-      };
-    }
-    if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
-      return {
-        ok: false,
-        error: new FlamingoError(
-          "FORBIDDEN_SCOPE",
-          `Principal '${raw.uid}' lacks access grant for database '${databaseId}'.`,
-          { details: { databaseId } },
-        ),
-      };
-    }
-    const fresh = refreshedMember(raw, freshMember);
-    const { teams, isGuest } = fresh;
-    if (isGuest) {
-      try {
-        assertGuestGrant(freshMember, this.getPrincipalRolesSync(raw.uid, teams.map((team) => team.id)), databaseId);
-      } catch (error) {
-        return { ok: false, error: toFlamingoError(error) };
-      }
-    }
-    const prevRoles = raw.member?.roles ?? [];
-    const prevGrants = raw.member?.dbGrants ?? [];
-    const changed =
-      !raw.member ||
-      raw.member.id !== freshMember.id ||
-      raw.isGuest !== isGuest ||
-      JSON.stringify(raw.teams) !== JSON.stringify(teams) ||
-      prevRoles.length !== freshMember.roles.length ||
-      prevGrants.length !== freshMember.dbGrants.length ||
-      prevRoles.some((r, i) => r !== freshMember.roles[i]) ||
-      prevGrants.some((g, i) => g !== freshMember.dbGrants[i]);
-    if (!changed) {
-      return { ok: true, auth: raw, changed: false };
-    }
-    return {
-      ok: true,
-      auth: {
-        ...raw,
-        ...fresh,
-      },
-      changed: true,
-    };
-  }
-
-  /** Re-verify a live socket's token expiry, org membership, roles, and database grant via MemberDO. */
-  private async refreshSocketMemberAuth(att: WsAttachment, databaseId: string): Promise<AuthContext> {
-    const raw = this.socketAuth(att);
-    if (!raw) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        "Realtime connection requires a signed-in member of this organization.",
-      );
-    }
-    if (this.isAuthExpired(raw)) {
-      throw new FlamingoError(
-        "TOKEN_EXPIRED",
-        "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
-      );
-    }
-    const lookupUid = this.memberLookupUid(raw);
-    if (lookupUid || raw.roleSimulation) {
-      const freshMember = lookupUid
-        ? await currentMember(this.env, raw.orgId, lookupUid)
-        : null;
-      const checked = this.applyFreshMember(raw, freshMember, databaseId);
-      if (!checked.ok) throw checked.error;
-      if (checked.changed) {
-        this.storeSocketAuthSync(att.socketId, checked.auth);
-      }
-    }
-    return this.liveAuth(att);
-  }
-
-  /**
-   * A socket's caller as of now: current database roles, token expiry, database grant, and
-   * AgentSession binding (a long-lived connection must not keep revoked roles or expired tokens).
-   */
-  private liveAuth(att: WsAttachment): AuthContext {
-    const auth = this.socketAuth(att);
-    if (!auth) {
-      throw new FlamingoError("UNAUTHENTICATED", "Realtime connection requires a signed-in member of this organization.");
-    }
-    if (this.isAuthExpired(auth)) {
-      throw new FlamingoError(
-        "TOKEN_EXPIRED",
-        "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
-      );
-    }
-    const meta = this.getMetaSync();
-    if (meta) {
-      assertDatabaseGrant(auth, meta.databaseId);
-      if (auth.isGuest) assertGuestGrant(auth.member, this.rolesForAuth(auth), meta.databaseId);
-    }
-    return this.hydrateAuth(auth);
-  }
-
-  /** Drop stored callers of sockets that went away without a close event. */
-  private pruneDeadSocketsSync(): void {
-    const live = new Set<string>();
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as WsAttachment | null;
-      if (att) live.add(att.socketId);
-    }
-    for (const { socket_id } of this.ctx.storage.sql
-      .exec<{ socket_id: string }>("SELECT socket_id FROM _live_sockets")
-      .toArray()) {
-      if (!live.has(socket_id)) {
-        this.ctx.storage.sql.exec("DELETE FROM _live_sockets WHERE socket_id = ?", socket_id);
-        this.socketAuthCache.delete(socket_id);
-      }
-    }
   }
 
   private getSessionSync(sessionId: string): AgentSessionRecord | null {
@@ -4257,7 +3896,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
-      await this.dispatchLiveQueryChanges([change]);
+      await this.liveQuery.dispatchChanges([change]);
       if (col.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
         await this.syncSiteSummaryToOrg(meta);
       }
@@ -4447,7 +4086,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
-      await this.dispatchLiveQueryChanges([change]);
+      await this.liveQuery.dispatchChanges([change]);
       if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
         await this.syncSiteSummaryToOrg(meta);
       }
@@ -4566,7 +4205,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       liveChanges[liveChanges.length - 1]!.clientMutationId = opts.clientMutationId;
     }
     if (liveChanges.length > 0) {
-      await this.dispatchLiveQueryChanges(liveChanges);
+      await this.liveQuery.dispatchChanges(liveChanges);
       if (
         !opts?._deferSiteSync &&
         liveChanges.some((item) => item.collectionPath === RESERVED_PAGES_COLLECTION)
@@ -5320,7 +4959,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
 
     if (txOut.changes.length > 0) {
-      await this.dispatchLiveQueryChanges(txOut.changes);
+      await this.liveQuery.dispatchChanges(txOut.changes);
     }
     if (touchedPages) {
       await this.syncSiteSummaryToOrg(meta);
@@ -6261,7 +5900,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
       this.restoreArmed = true;
-      this.closeSocketsForRollback();
+      this.liveQuery.closeAllSocketsForRollback();
       return { ...result, restart: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -6351,7 +5990,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
         details: { checkpointId: result.checkpointId, ...(result.label ? { label: result.label } : {}) },
       });
-      this.closeSocketsForRollback();
+      this.liveQuery.closeAllSocketsForRollback();
       return { ...result, restart: false };
     }
   }
@@ -6387,20 +6026,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner can rollback a database.");
     }
     return hydrated;
-  }
-
-  /**
-   * Close every LiveQuery socket (1012, service restart) once a rollback has replaced, or is about
-   * to replace, what their subscriptions were built from: clients reconnect and subscribe afresh.
-   */
-  private closeSocketsForRollback(): void {
-    for (const ws of this.ctx.getWebSockets()) {
-      try {
-        ws.close(1012, "Database rolled back to a checkpoint");
-      } catch {
-        // Already closed.
-      }
-    }
   }
 
   private recordRollbackSync(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): void {
@@ -6653,1435 +6278,26 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.audit.querySync({ orgId: meta.orgId, databaseId: meta.databaseId }, input);
   }
 
-  /* ----------------------------- Long-Poll Watch (MCP & RPC) ----------------------------- */
+  /* ----------------------------- LiveQuery & Long-Poll Watch ----------------------------- */
 
-  /**
-   * Long-poll a collection, collection-group, or recursive subtree inside `DatabaseDO` for up
-   * to `timeoutMs` (capped at 30s). Supports gapless `afterSeq` replay, `returnOnFirst`
-   * immediate return, and full per-record Security Rules enforcement.
-   */
   async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {
-    const isRecursive = Boolean(req.recursive);
-    const isGroup = Boolean(req.collectionGroup);
-    if (isRecursive && isGroup) {
-      throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in watch.");
-    }
-
-    const normalizedCol = isRecursive
-      ? req.collection.replace(/^\/+|\/+$/g, "") || "*"
-      : req.collection.replace(/^\/+|\/+$/g, "");
-    if (!normalizedCol) {
-      throw new FlamingoError("INVALID_QUERY", "Provide a collection path (or '*' with recursive: true).");
-    }
-
-    const limit = validateLiveQueryLimit(req.limit);
-    const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 15_000, 0), 30_000);
-    const returnOnFirst = req.returnOnFirst ?? true;
-    const maxEvents = Math.min(Math.max(req.maxEvents ?? 50, 1), 100);
-    const eventsFilter = req.events && req.events.length > 0 ? new Set<LiveQueryEventType>(req.events) : null;
-    const wantsSnapshot = req.afterSeq === undefined ? (req.includeInitial ?? true) : false;
-
-    const meta = this.assertOrg(auth);
-    this.assertNotImportingSync(auth);
-    const hydrated = this.hydrateAuth(auth);
-    await this.ensureExtensionLoaded(meta, normalizedCol);
-    if (wantsSnapshot) {
-      await this.ensureQuota(meta, 1);
-    }
-
-    // Synchronous authorization, snapshot, and replay capture (zero awaits before waiter registration).
-    const query = {
-      collection: normalizedCol,
-      collectionGroup: isGroup,
-      recursive: isRecursive,
-      where: req.where,
-      orderBy: req.orderBy,
-      limit,
-    };
-    const pageRequest: QueryRequest = { ...query, explain: false };
-    const page = wantsSnapshot ? this.queryPageSync(hydrated, pageRequest) : null;
-    if (!wantsSnapshot) {
-      this.findAuthorizedQueryMatchesSync(hydrated, query);
-    }
-    const snapshotSeq = this.getMetaOrThrow().seq;
-
-    interface RawWatchEvent {
-      seq: number;
-      event: LiveQueryEventType;
-      target: RecordEnvelope;
-      previous?: RecordEnvelope;
-    }
-
-    const replayedRaw: RawWatchEvent[] = [];
-    let lastSeq = snapshotSeq;
-
-    if (req.afterSeq !== undefined && snapshotSeq > req.afterSeq) {
-      const minSeq = this.changeLog.minSeqSync();
-      if (minSeq === null || req.afterSeq < minSeq - 1) {
-        const skipped = snapshotSeq - req.afterSeq;
-        return {
-          collection: normalizedCol,
-          recursive: isRecursive,
-          collectionGroup: isGroup,
-          lastSeq: snapshotSeq,
-          snapshot: null,
-          events: [],
-          overflow: {
-            seq: snapshotSeq,
-            skipped,
-            reason: "backlog_expired",
-            code: "SUBSCRIPTION_OVERFLOW",
-            message: `Skipped ${skipped} update(s) since seq ${req.afterSeq} because the change log compacted. Re-watch with includeInitial: true to resync.`,
-            resyncRequired: true,
-          },
-          timedOut: false,
-          reason: "overflow",
-        };
-      }
-
-      const changes = this.changeLog.rangeSync(req.afterSeq, snapshotSeq);
-
-      const rules = this.rules();
-      const ruleQuery = { limit, orderBy: req.orderBy };
-      const readable = (rec: RecordEnvelope) =>
-        rules.authorize({ method: "list", path: rec.path, auth: hydrated, resource: rec, query: ruleQuery }).allowed;
-
-      for (const lr of changes) {
-        const { before, after } = lr;
-        const docPath = after?.path ?? before?.path ?? "";
-        const matchesScope = isRecursive
-          ? matchesSubtreePrefix(normalizedCol, docPath)
-          : isGroup
-            ? lr.collectionName === normalizedCol
-            : lr.collectionPath === normalizedCol;
-        if (!matchesScope) continue;
-        const matchedBefore = before !== null && matchesWhere(before, req.where);
-        const matchedAfter = after !== null && matchesWhere(after, req.where);
-        if (!matchedBefore && !matchedAfter) continue;
-        const inBefore = matchedBefore && readable(before!);
-        const inAfter = matchedAfter && readable(after!);
-        const event = classifyMembershipChange(before, after, inBefore, inAfter);
-        if (!event) continue;
-        if (eventsFilter && !eventsFilter.has(event)) continue;
-        replayedRaw.push({
-          seq: lr.seq,
-          event,
-          target: inAfter ? after! : before!,
-          ...(event === "update" ? { previous: before! } : {}),
-        });
-        lastSeq = lr.seq;
-        if (returnOnFirst || replayedRaw.length >= maxEvents) break;
-      }
-    }
-
-    const expandRawEvents = async (rawEvents: readonly RawWatchEvent[]): Promise<RecordsWatchEvent[]> => {
-      const out: RecordsWatchEvent[] = [];
-      for (const item of rawEvents) {
-        const record = await this.expandRecordAssets(item.target, hydrated);
-        this.chargeUsageSync(hydrated, "rt.event", 1);
-        out.push({
-          seq: item.seq,
-          event: item.event,
-          record,
-          ...(item.previous ? { previous: item.previous } : {}),
-        });
-      }
-      return out;
-    };
-
-    // Fast path 1: replayed events already satisfy returnOnFirst or maxEvents.
-    if (replayedRaw.length > 0 && (returnOnFirst || replayedRaw.length >= maxEvents)) {
-      const events = await expandRawEvents(replayedRaw);
-      return {
-        collection: normalizedCol,
-        recursive: isRecursive,
-        collectionGroup: isGroup,
-        lastSeq,
-        snapshot: null,
-        events,
-        overflow: null,
-        timedOut: false,
-        reason: returnOnFirst ? "event" : "max_events",
-      };
-    }
-
-    // Fast path 2: initial snapshot has matching records and caller wants immediate return on data.
-    if (page !== null && page.pageSlice.length > 0 && returnOnFirst && !eventsFilter) {
-      const initial = await this.finishQueryPage(hydrated, pageRequest, page);
-      return {
-        collection: normalizedCol,
-        recursive: isRecursive,
-        collectionGroup: isGroup,
-        lastSeq: snapshotSeq,
-        snapshot: {
-          seq: snapshotSeq,
-          records: initial.records,
-          ...(initial.nextCursor ? { truncated: true } : {}),
-        },
-        events: [],
-        overflow: null,
-        timedOut: false,
-        reason: "snapshot",
-      };
-    }
-
-    // Fast path 3: timeoutMs === 0 (non-blocking check).
-    if (timeoutMs === 0) {
-      const snapshot = page
-        ? (() =>
-            this.finishQueryPage(hydrated, pageRequest, page).then((initial) => ({
-              seq: snapshotSeq,
-              records: initial.records,
-              ...(initial.nextCursor ? { truncated: true } : {}),
-            })))()
-        : Promise.resolve(null);
-      const [resolvedSnapshot, events] = await Promise.all([snapshot, expandRawEvents(replayedRaw)]);
-      return {
-        collection: normalizedCol,
-        recursive: isRecursive,
-        collectionGroup: isGroup,
-        lastSeq: Math.max(snapshotSeq, lastSeq),
-        snapshot: resolvedSnapshot,
-        events,
-        overflow: null,
-        timedOut: true,
-        reason: "timeout",
-      };
-    }
-
-    // Register long-poll waiter BEFORE awaiting snapshot/replay expansion so zero writes are missed.
-    let resolveWait!: (reason: RecordsWatchStopReason) => void;
-    const waitPromise = new Promise<RecordsWatchStopReason>((resolve) => {
-      resolveWait = resolve;
-    });
-
-    const waiter: LongPollWaiter = {
-      auth: hydrated,
-      collection: normalizedCol,
-      collectionGroup: isGroup,
-      recursive: isRecursive,
-      where: req.where,
-      orderBy: req.orderBy,
-      limit,
-      afterSeq: snapshotSeq,
-      lastSeq: Math.max(snapshotSeq, lastSeq),
-      eventsFilter,
-      returnOnFirst,
-      remainingMaxEvents: Math.max(1, maxEvents - replayedRaw.length),
-      events: [],
-      resolved: false,
-      resolve: (reason) => {
-        if (waiter.resolved) return;
-        waiter.resolved = true;
-        this.longPollWaiters.delete(waiter);
-        resolveWait(reason);
-      },
-    };
-    this.longPollWaiters.add(waiter);
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      timer = setTimeout(() => waiter.resolve("timeout"), timeoutMs);
-      const resolvedSnapshot = page
-        ? await this.finishQueryPage(hydrated, pageRequest, page).then((initial) => ({
-            seq: snapshotSeq,
-            records: initial.records,
-            ...(initial.nextCursor ? { truncated: true } : {}),
-          }))
-        : null;
-      const replayedEvents = replayedRaw.length > 0 ? await expandRawEvents(replayedRaw) : [];
-
-      const reason = await waitPromise;
-      const allEvents = [...replayedEvents, ...waiter.events];
-      return {
-        collection: normalizedCol,
-        recursive: isRecursive,
-        collectionGroup: isGroup,
-        lastSeq: waiter.lastSeq,
-        snapshot: resolvedSnapshot,
-        events: allEvents,
-        overflow: null,
-        timedOut: reason === "timeout",
-        reason,
-      };
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      waiter.resolved = true;
-      this.longPollWaiters.delete(waiter);
-    }
+    return this.liveQuery.watchRecords(auth, req);
   }
 
-  /* ----------------------------- Hibernating WebSocket LiveQuery ----------------------------- */
-
-  override async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("Expected WebSocket upgrade", { status: 426 });
-    }
-    const meta = this.getMetaOrThrow();
-    try {
-      this.assertNotImportingSync(null);
-    } catch (err) {
-      return jsonError(err);
-    }
-    const preAuthHeader = request.headers.get(PRE_AUTH_HEADER);
-    // Only the code runner names a binding (trusted server access): a socket is one only when the
-    // code runner opens it for a binding's watch (`this.env.DB.watch`); the public realtime route
-    // strips that header from what clients send.
-    const bindingSocket = request.headers.get(BINDING_SOCKET_HEADER) === "1";
-    const parsedPreAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
-    const preAuth = parsedPreAuth
-      ? ({ ...parsedPreAuth, bindingId: bindingSocket ? (parsedPreAuth.bindingId ?? null) : null } satisfies AuthContext)
-      : null;
-    if (!preAuth || preAuth.orgId !== meta.orgId || !isAuthenticatedOrgMember(preAuth)) {
-      return jsonError(
-        new FlamingoError(
-          "UNAUTHENTICATED",
-          "A signed-in member of this organization is required for realtime connections.",
-        ),
-      );
-    }
-    try {
-      this.assertOrg(preAuth);
-    } catch (err) {
-      return jsonError(err);
-    }
-    if (!preAuth.scopes.includes("*") && !preAuth.scopes.includes("data:read")) {
-      return jsonError(
-        new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
-          details: { requiredScope: "data:read" },
-        }),
-      );
-    }
-
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    const socketId = createId("key");
-
-    this.pruneDeadSocketsSync();
-    this.ctx.acceptWebSocket(server, [socketId]);
-    const attachment: WsAttachment = {
-      socketId,
-      orgId: meta.orgId,
-      connectedAt: Date.now(),
-      origin: new URL(request.url).origin,
-    };
-    server.serializeAttachment(attachment);
-    // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
-    this.storeSocketAuthSync(socketId, preAuth);
-    return new Response(null, { status: 101, webSocket: client });
+  override fetch(request: Request): Promise<Response> {
+    return this.liveQuery.handleFetch(request);
   }
 
-  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const attachment = ws.deserializeAttachment() as WsAttachment | null;
-    if (!attachment) return;
-
-    const text = typeof message === "string" ? message : new TextDecoder().decode(message);
-    let frame: LiveQueryClientFrame;
-    try {
-      frame = JSON.parse(text) as LiveQueryClientFrame;
-    } catch {
-      this.sendWsFrame(ws, { op: "error", code: "INVALID_QUERY", message: "Invalid JSON frame." });
-      return;
-    }
-
-    if (!frame || typeof frame !== "object") {
-      this.sendWsFrame(ws, { op: "error", code: "INVALID_QUERY", message: "Expected a JSON frame object." });
-      return;
-    }
-    if (frame.op === "ping") {
-      this.sendWsFrame(ws, { op: "pong" });
-      return;
-    }
-
-    if (attachment.view || String(frame?.op).startsWith("view_")) {
-      try {
-        const viewer = await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
-        // A parallel message may have completed while the grant was being checked.
-        this.views.receive(ws, ws.deserializeAttachment() as WsAttachment, frame, viewer);
-      } catch (err) {
-        const flg = toFlamingoError(err);
-        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message, hint: flg.hint });
-        ws.close(1008, "View unavailable");
-      }
-      return;
-    }
-
-    if (frame.op === "auth") {
-      const meta = this.getMetaOrThrow();
-      try {
-        const freshAuth = await resolveAuthContext(this.env, {
-          orgId: meta.orgId,
-          databaseId: meta.databaseId,
-          token: frame.token,
-          origin: attachment.origin,
-          sessionId: frame.sessionId,
-        });
-        if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
-          throw new FlamingoError(
-            "UNAUTHENTICATED",
-            "Realtime connection requires a signed-in member of this organization.",
-          );
-        }
-        assertDatabaseGrant(freshAuth, meta.databaseId);
-        if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
-          throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
-            details: { requiredScope: "data:read" },
-          });
-        }
-        const existingAuth = this.socketAuth(attachment);
-        if (existingAuth && existingAuth.uid !== freshAuth.uid) {
-          // Changing principal on a live socket must never inherit the prior caller's subscriptions.
-          this.ctx.storage.sql.exec(
-            "DELETE FROM _live_subscriptions WHERE socket_id = ?",
-            attachment.socketId,
-          );
-          this.clearLiveSubTrackingSync(attachment.socketId);
-          const keyPrefix = `${attachment.socketId}:`;
-          for (const k of this.subRateState.keys()) {
-            if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
-          }
-          for (const k of this.pendingSnapshots.keys()) {
-            if (k.startsWith(keyPrefix)) this.pendingSnapshots.delete(k);
-          }
-        }
-        this.storeSocketAuthSync(attachment.socketId, freshAuth);
-        attachment.authExpiredNotified = false;
-        attachment.grantRevokedNotified = false;
-        ws.serializeAttachment(attachment);
-        this.sendWsFrame(ws, {
-          op: "auth_ok",
-          principalId: freshAuth.uid,
-          expiresAt: freshAuth.expiresAt ?? null,
-        });
-      } catch (err) {
-        const flg = toFlamingoError(err);
-        this.sendWsFrame(ws, {
-          op: "error",
-          code: flg.code,
-          message: flg.message,
-          hint: flg.hint,
-        });
-      }
-      return;
-    }
-
-    if (frame.op === "presence") {
-      let auth: AuthContext;
-      try {
-        auth = await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
-      } catch (err) {
-        const flg = toFlamingoError(err);
-        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message, hint: flg.hint });
-        return;
-      }
-      const claimName =
-        typeof auth.claims.name === "string" && auth.claims.name.trim()
-          ? auth.claims.name.trim()
-          : typeof auth.claims.preferred_username === "string" &&
-              auth.claims.preferred_username.trim()
-            ? auth.claims.preferred_username.trim()
-            : null;
-      const clientName =
-        typeof frame.name === "string" && frame.name.trim()
-          ? frame.name.trim().slice(0, 80)
-          : null;
-      const fallbackId = auth.uid
-        ? auth.uid.length > 18
-          ? `${auth.uid.slice(0, 12)}…`
-          : auth.uid
-        : "Guest";
-      const displayName = (claimName ?? clientName ?? fallbackId).slice(0, 80);
-      const presenceId = auth.uid ?? attachment.socketId;
-      const page =
-        typeof frame.page === "string" && frame.page.trim()
-          ? frame.page.trim().slice(0, 512)
-          : "/";
-
-      attachment.presence = {
-        id: presenceId,
-        uid: auth.uid,
-        name: displayName,
-        initials: computeInitials(displayName),
-        page,
-        joinedAt: attachment.presence?.joinedAt ?? Date.now(),
-      };
-      ws.serializeAttachment(attachment);
-      this.broadcastPresence();
-      return;
-    }
-
-    if (frame.op === "unsubscribe") {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM _live_subscriptions WHERE socket_id = ? AND sub_id = ?",
-        attachment.socketId,
-        frame.subId,
-      );
-      this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
-      this.subRateState.delete(`${attachment.socketId}:${frame.subId}`);
-      this.pendingSnapshots.delete(`${attachment.socketId}:${frame.subId}`);
-      this.sendWsFrame(ws, { op: "unsubscribed", subId: frame.subId });
-      return;
-    }
-
-    if (frame.op === "subscribe") {
-      // Omitted includeInitial has historically meant events only on this socket.
-      const parsed = LiveQueryClientFrameSchema.safeParse({
-        ...frame,
-        includeInitial: frame.includeInitial === undefined ? false : frame.includeInitial,
-      });
-      const range = `1..${MAX_LIVE_QUERY_LIMIT}`;
-      const invalid = (message: string, hint: string) => {
-        const error = new FlamingoError("INVALID_QUERY", message, {
-          details: { limitRange: range }, hint,
-        });
-        this.sendWsFrame(ws, { op: "error", subId: frame.subId, ...error.toEnvelope().error });
-      };
-      if (!parsed.success || parsed.data.op !== "subscribe") {
-        const issue = parsed.error?.issues[0];
-        const field = issue?.path.join(".") || "subscription";
-        invalid(
-          field === "limit" ? `Subscription limit must be an integer in ${range}.` : `Invalid ${field}: ${issue?.message}`,
-          `Correct ${field} and subscribe again. Use an integer limit in ${range}, or omit it for ${DEFAULT_LIVE_QUERY_LIMIT}.`,
-        );
-        return;
-      }
-      const subscription = parsed.data;
-      if (!validLiveFilter(subscription.where)) {
-        invalid("Invalid subscription where filter.", "Use supported filter operators and valid nested $and or $or clauses.");
-        return;
-      }
-      const { recursive: isRecursive, collectionGroup: isGroup } = subscription;
-      if (isRecursive && isGroup) {
-        invalid("Cannot combine recursive and collectionGroup.", "Choose one subscription scope.");
-        return;
-      }
-
-      const normalizedCol = isRecursive
-        ? subscription.collection.replace(/^\/+|\/+$/g, "") || "*"
-        : subscription.collection.replace(/^\/+|\/+$/g, "");
-      if (!isRecursive) {
-        try {
-          const collection = parseCollectionPath(normalizedCol);
-          if (isGroup && collection.collectionName !== normalizedCol) {
-            invalid("Invalid collection group.", "Use a single collection name for a collection group.");
-            return;
-          }
-        } catch (err) {
-          const failure = toFlamingoError(err);
-          invalid(failure.message, failure.hint);
-          return;
-        }
-      }
-      const maxEventsPerSec = subscription.maxEventsPerSecond ?? DEFAULT_SUB_MAX_EVENTS_PER_SEC;
-
-      // A listener is a query: `allow list` must hold for every matching document before it registers.
-      const query = {
-        collection: normalizedCol,
-        collectionGroup: isGroup,
-        recursive: isRecursive,
-        where: subscription.where,
-        orderBy: subscription.orderBy,
-        limit: subscription.limit,
-      };
-      const sendError = (err: unknown) => {
-        const flamingoErr = toFlamingoError(err);
-        this.sendWsFrame(ws, {
-          op: "error",
-          subId: subscription.subId,
-          code: flamingoErr.code,
-          message: flamingoErr.message,
-          hint: flamingoErr.hint,
-        });
-      };
-      const wantsSnapshot = Boolean(subscription.includeInitial) && subscription.afterSeq === undefined;
-      try {
-        const meta = this.getMetaOrThrow();
-        await this.refreshSocketMemberAuth(attachment, meta.databaseId);
-        await this.ensureExtensionLoaded(meta, normalizedCol);
-        if (wantsSnapshot) {
-          await this.ensureQuota(meta, 1);
-        }
-      } catch (err) {
-        sendError(err);
-        return;
-      }
-
-      // From here to registration nothing awaits: the authorization, the snapshot and its `seq`
-      // describe one state of the database, and every later change reaches the subscription.
-      let auth: AuthContext;
-      try {
-        auth = this.liveAuth(attachment);
-      } catch (err) {
-        sendError(err);
-        return;
-      }
-      const pageRequest: QueryRequest = { ...query, explain: false };
-      let page: QueryPage | null = null;
-      let initialMatchedPaths: string[] = [];
-      const readDeps = new Set<string>();
-      const onRead = (depPath: string) => {
-        readDeps.add(depPath);
-      };
-      try {
-        if (wantsSnapshot) {
-          page = this.queryPageSync(auth, pageRequest, onRead);
-          initialMatchedPaths = page.pageSlice.map((r) => r.path);
-        } else {
-          const found = this.findAuthorizedQueryMatchesSync(auth, query, onRead);
-          initialMatchedPaths = found.matched.map((r) => r.path);
-        }
-      } catch (err) {
-        sendError(err);
-        return;
-      }
-      const snapshotSeq = this.getMetaOrThrow().seq;
-      const subKey = `${attachment.socketId}:${subscription.subId}`;
-
-      // Live delivery starts after `after_seq`, the state at registration: the snapshot covers
-      // everything up to it, and an `afterSeq` resume replays exactly (afterSeq, after_seq].
-      const queryHash = computeQueryHash(normalizedCol, isGroup, subscription.where, isRecursive);
-      this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO _live_subscriptions
-         (socket_id, sub_id, collection_path, collection_group, recursive, max_events_per_sec, query_hash, filter_json, created_at, after_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        attachment.socketId,
-        subscription.subId,
-        normalizedCol,
-        isGroup ? 1 : 0,
-        isRecursive ? 1 : 0,
-        maxEventsPerSec,
-        this.columns.subscriptionQueryHash.encodeText([attachment.socketId, subscription.subId], queryHash),
-        this.columns.subscriptionFilter.encodeJson([attachment.socketId, subscription.subId], {
-          where: subscription.where,
-          orderBy: subscription.orderBy,
-          limit: subscription.limit,
-        }),
-        Date.now(),
-        snapshotSeq,
-      );
-      this.clearLiveSubTrackingSync(attachment.socketId, subscription.subId);
-      this.recordLiveSubDepsSync(attachment.socketId, subscription.subId, readDeps);
-      if (wantsSnapshot) {
-        for (const recPath of initialMatchedPaths) {
-          this.setLiveSubMemberSync(attachment.socketId, subscription.subId, recPath, true);
-        }
-      }
-      this.subRateState.delete(subKey);
-      // A new registration under this subId supersedes any snapshot still being prepared for an older one.
-      const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
-      if (pending) this.pendingSnapshots.set(subKey, pending);
-      else this.pendingSnapshots.delete(subKey);
-      this.sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
-
-      if (subscription.afterSeq !== undefined) {
-        const meta = this.getMetaOrThrow();
-        if (meta.seq > subscription.afterSeq) {
-          const minSeq = this.changeLog.minSeqSync();
-          if (minSeq === null || subscription.afterSeq < minSeq - 1) {
-            const skipped = meta.seq - subscription.afterSeq;
-            this.sendWsFrame(ws, {
-              op: "overflow",
-              subId: subscription.subId,
-              seq: meta.seq,
-              skipped,
-              reason: "backlog_expired",
-              code: "SUBSCRIPTION_OVERFLOW",
-              message: `Skipped ${skipped} update(s) since seq ${subscription.afterSeq} because the change log compacted. Re-subscribe with includeInitial: true to resync.`,
-              resyncRequired: true,
-            });
-            return;
-          }
-
-          const replayChanges: LiveQueryChange[] = [];
-          for (const lr of this.changeLog.rangeSync(subscription.afterSeq, snapshotSeq)) {
-            const docPath = lr.after?.path ?? lr.before?.path ?? "";
-            const matchesScope = isRecursive
-              ? matchesSubtreePrefix(normalizedCol, docPath)
-              : isGroup
-                ? lr.collectionName === normalizedCol
-                : lr.collectionPath === normalizedCol;
-            if (!matchesScope) continue;
-            replayChanges.push(lr);
-          }
-          let overflowed = false;
-          if (replayChanges.length > 0) {
-            overflowed = await this.dispatchLiveQueryChanges(replayChanges, {
-              onlySocketId: attachment.socketId,
-              onlySubId: subscription.subId,
-              replay: true,
-            });
-          }
-          if (overflowed) return;
-        }
-        // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq
-        // and seed delivered-member tracking so future related-record changes emit leave/enter.
-        for (const recPath of initialMatchedPaths) {
-          this.setLiveSubMemberSync(attachment.socketId, subscription.subId, recPath, true);
-        }
-        this.sendWsFrame(ws, { op: "synced", subId: subscription.subId, seq: snapshotSeq });
-        return;
-      }
-
-      if (page && pending) {
-        try {
-          const initial = await this.finishQueryPage(auth, pageRequest, page, attachment.origin);
-          // Superseded (re-subscribed or unsubscribed) while expanding: this snapshot is obsolete.
-          if (this.pendingSnapshots.get(subKey) !== pending) return;
-          this.sendWsFrame(ws, {
-            op: "snapshot",
-            subId: subscription.subId,
-            seq: snapshotSeq,
-            records: initial.records,
-            ...(initial.nextCursor ? { truncated: true } : {}),
-          });
-          for (const queued of pending.frames) this.sendWsFrame(ws, queued);
-          this.pendingSnapshots.delete(subKey);
-        } catch (err) {
-          if (this.pendingSnapshots.get(subKey) !== pending) return;
-          this.pendingSnapshots.delete(subKey);
-          this.ctx.storage.sql.exec(
-            "DELETE FROM _live_subscriptions WHERE socket_id = ? AND sub_id = ?",
-            attachment.socketId,
-            subscription.subId,
-          );
-          this.clearLiveSubTrackingSync(attachment.socketId, subscription.subId);
-          sendError(err);
-        }
-      }
-    }
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    return this.liveQuery.handleMessage(ws, message);
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
-    this.cleanupSocket(ws);
+    this.liveQuery.cleanupSocket(ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    this.cleanupSocket(ws);
-  }
-
-  /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
-  private cleanupSocket(ws: WebSocket, chargeUsage = true): void {
-    this.views.disconnected(ws);
-    const attachment = ws.deserializeAttachment() as WsAttachment | null;
-    if (!attachment) return;
-    this.ctx.storage.sql.exec(
-      "DELETE FROM _live_subscriptions WHERE socket_id = ?",
-      attachment.socketId,
-    );
-    this.clearLiveSubTrackingSync(attachment.socketId);
-    const keyPrefix = `${attachment.socketId}:`;
-    for (const k of this.subRateState.keys()) {
-      if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
-    }
-    for (const k of this.pendingSnapshots.keys()) {
-      if (k.startsWith(keyPrefix)) this.pendingSnapshots.delete(k);
-    }
-    const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
-    const auth = chargeUsage ? this.socketAuth(attachment) : null;
-    if (auth) {
-      this.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
-    }
-    this.ctx.storage.sql.exec("DELETE FROM _live_sockets WHERE socket_id = ?", attachment.socketId);
-    this.socketAuthCache.delete(attachment.socketId);
-    if (attachment.presence) {
-      this.broadcastPresence(attachment.socketId);
-    }
-  }
-
-  private broadcastPresence(excludeSocketId?: string): void {
-    const sockets = this.ctx.getWebSockets();
-    const byId = new Map<string, PresenceViewer>();
-    const targets: Array<{ ws: WebSocket; selfId: string }> = [];
-
-    for (const sock of sockets) {
-      const att = sock.deserializeAttachment() as WsAttachment | null;
-      if (!att?.presence) continue;
-      if (excludeSocketId && att.socketId === excludeSocketId) continue;
-      targets.push({ ws: sock, selfId: att.presence.id });
-
-      const existing = byId.get(att.presence.id);
-      if (existing) {
-        existing.tabs += 1;
-        if (att.presence.joinedAt < existing.joinedAt) {
-          existing.joinedAt = att.presence.joinedAt;
-        }
-        existing.page = att.presence.page;
-      } else {
-        byId.set(att.presence.id, {
-          id: att.presence.id,
-          uid: att.presence.uid,
-          name: att.presence.name,
-          initials: att.presence.initials,
-          page: att.presence.page,
-          tabs: 1,
-          joinedAt: att.presence.joinedAt,
-        });
-      }
-    }
-
-    if (targets.length === 0) return;
-
-    const viewers = [...byId.values()].sort(
-      (a, b) => a.joinedAt - b.joinedAt || a.name.localeCompare(b.name),
-    );
-    for (const target of targets) {
-      this.sendWsFrame(target.ws, {
-        op: "presence",
-        viewers,
-        selfId: target.selfId,
-      });
-    }
-  }
-
-  private sendWsFrame(ws: WebSocket, frame: LiveQueryServerFrame): void {
-    try {
-      ws.send(JSON.stringify(frame));
-    } catch {
-      // socket already closed
-    }
-  }
-
-  /**
-   * Canonical queryHash-deduplicated 5-event LiveQuery dispatcher across hibernating WebSockets.
-   * Supports exact collections, collection groups, recursive subtree prefixes, and per-subscription
-   * rate-limit overflow protection (reporting exact skipped update counts via `op: "overflow"`).
-   */
-  private dispatchLiveQueryChanges(
-    changes: readonly LiveQueryChange[],
-    filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
-  ): Promise<boolean> {
-    // One dispatch at a time, in call order: events reach every listener in `seq` order even
-    // when asset expansion takes longer for some of them.
-    const run = this.dispatchChain.then(() => this.dispatchLiveQueryChangesNow(changes, filter));
-    this.dispatchChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }
-
-  private clearLiveSubTrackingSync(socketId: string, subId?: string): void {
-    if (subId !== undefined) {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM _live_sub_deps WHERE socket_id = ? AND sub_id = ?",
-        socketId,
-        subId,
-      );
-      this.ctx.storage.sql.exec(
-        "DELETE FROM _live_sub_members WHERE socket_id = ? AND sub_id = ?",
-        socketId,
-        subId,
-      );
-    } else {
-      this.ctx.storage.sql.exec("DELETE FROM _live_sub_deps WHERE socket_id = ?", socketId);
-      this.ctx.storage.sql.exec("DELETE FROM _live_sub_members WHERE socket_id = ?", socketId);
-    }
-  }
-
-  private recordLiveSubDepsSync(socketId: string, subId: string, deps: Iterable<string>): void {
-    for (const depPath of deps) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR IGNORE INTO _live_sub_deps (socket_id, sub_id, dep_path) VALUES (?, ?, ?)",
-        socketId,
-        subId,
-        depPath,
-      );
-    }
-  }
-
-  private setLiveSubMemberSync(socketId: string, subId: string, recordPath: string, present: boolean): void {
-    if (present) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR IGNORE INTO _live_sub_members (socket_id, sub_id, record_path) VALUES (?, ?, ?)",
-        socketId,
-        subId,
-        recordPath,
-      );
-    } else {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM _live_sub_members WHERE socket_id = ? AND sub_id = ? AND record_path = ?",
-        socketId,
-        subId,
-        recordPath,
-      );
-    }
-  }
-
-  private isLiveSubMemberSync(socketId: string, subId: string, recordPath: string): boolean {
-    const row = this.ctx.storage.sql
-      .exec<{ c: number }>(
-        "SELECT 1 AS c FROM _live_sub_members WHERE socket_id = ? AND sub_id = ? AND record_path = ? LIMIT 1",
-        socketId,
-        subId,
-        recordPath,
-      )
-      .toArray()[0];
-    return Boolean(row);
-  }
-
-  /** Use the same index, scan budgets and ordering as the initial snapshot. */
-  private listCandidateRecordsForSubSync(
-    sub: { collection_path: string; collection_group: number; recursive: number },
-    filter: Pick<QueryRequest, "where" | "orderBy">,
-  ): RecordEnvelope[] {
-    const scope = queryScopeOf({
-      collection: sub.collection_path,
-      collectionGroup: sub.collection_group === 1,
-      recursive: sub.recursive === 1,
-    });
-    const { candidates } = this.query.candidatesSync(scope, filter);
-    const matched = candidates
-      .map((rec) => this.hydrateLiveParticipants(rec))
-      .filter((rec) => matchesWhere(rec, filter.where));
-    return orderedRecords(matched, queryOrder(filter)).map(({ record }) => record);
-  }
-
-  private async dispatchLiveQueryChangesNow(
-    changes: readonly LiveQueryChange[],
-    filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
-  ): Promise<boolean> {
-    if (changes.length === 0) return false;
-    const liveSockets = this.ctx.getWebSockets();
-    const hasWaiters = !filter?.replay && this.longPollWaiters.size > 0;
-    if (liveSockets.length === 0 && !hasWaiters) return false;
-
-    if (hasWaiters) {
-      await this.notifyLongPollWaiters(changes);
-    }
-    if (liveSockets.length === 0) return false;
-
-    const socketById = new Map<string, { ws: WebSocket; att: WsAttachment }>();
-    const memberLookups = new Map<string, { orgId: string; uid: string }>();
-    for (const ws of liveSockets) {
-      const att = ws.deserializeAttachment() as WsAttachment | null;
-      if (!att) continue;
-      socketById.set(att.socketId, { ws, att });
-      const raw = this.socketAuth(att);
-      const lookupUid = raw ? this.memberLookupUid(raw) : null;
-      if (raw && lookupUid && !memberLookups.has(lookupUid)) {
-        memberLookups.set(lookupUid, { orgId: raw.orgId, uid: lookupUid });
-      }
-    }
-
-    const dbMeta = this.getMetaSync();
-    const databaseId = dbMeta?.databaseId ?? "";
-    const memberByUid = new Map<string, MemberContext | null>();
-    if (memberLookups.size > 0) {
-      await Promise.all(
-        [...memberLookups.values()].map(async ({ orgId, uid }) => {
-          const member = await currentMember(this.env, orgId, uid);
-          memberByUid.set(uid, member);
-        }),
-      );
-    }
-
-    const nowMs = Date.now();
-    // Track overflow notifications to emit once per subscription at the end of a batch
-    const batchOverflow = new Map<
-      string,
-      { ws: WebSocket; subId: string; maxPerSec: number; skippedInBatch: number; lastSeq: number }
-    >();
-
-    const resolveLiveSubAuth = (target: { ws: WebSocket; att: WsAttachment }): AuthContext | null => {
-      const rawSubAuth = this.socketAuth(target.att);
-      if (!rawSubAuth) return null;
-      if (this.isAuthExpired(rawSubAuth, nowMs)) {
-        if (!target.att.authExpiredNotified) {
-          target.att.authExpiredNotified = true;
-          target.ws.serializeAttachment(target.att);
-          this.sendWsFrame(target.ws, {
-            op: "error",
-            code: "TOKEN_EXPIRED",
-            message:
-              "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
-          });
-        }
-        return null;
-      }
-      const lookupUid = this.memberLookupUid(rawSubAuth);
-      const refreshed = this.applyFreshMember(
-        rawSubAuth,
-        lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,
-        databaseId,
-      );
-      if (!refreshed.ok) {
-        if (!target.att.grantRevokedNotified) {
-          target.att.grantRevokedNotified = true;
-          target.ws.serializeAttachment(target.att);
-          this.sendWsFrame(target.ws, {
-            op: "error",
-            code: refreshed.error.code,
-            message: refreshed.error.message,
-            hint: refreshed.error.hint,
-          });
-        }
-        return null;
-      }
-      if (refreshed.changed) {
-        this.storeSocketAuthSync(target.att.socketId, refreshed.auth);
-      }
-      if (target.att.grantRevokedNotified) {
-        target.att.grantRevokedNotified = false;
-        target.ws.serializeAttachment(target.att);
-      }
-      return this.hydrateAuth(refreshed.auth);
-    };
-
-    const deliverLiveEvent = async (opts: {
-      target: { ws: WebSocket; att: WsAttachment };
-      socketId: string;
-      subId: string;
-      maxEventsPerSec: number;
-      subAuth: AuthContext;
-      seq: number;
-      event: LiveQueryEventType;
-      payloadRecord: RecordEnvelope;
-      previousRecord?: RecordEnvelope;
-      clientMutationId?: string;
-    }): Promise<boolean> => {
-      const rateKey = `${opts.socketId}:${opts.subId}`;
-      const maxPerSec = Math.max(1, opts.maxEventsPerSec || DEFAULT_SUB_MAX_EVENTS_PER_SEC);
-      let rate = this.subRateState.get(rateKey);
-      if (!rate) {
-        rate = {
-          windowStartMs: nowMs,
-          sentInWindow: 0,
-          skippedInWindow: 0,
-          reportedSkipped: 0,
-          lastSkippedSeq: 0,
-        };
-        this.subRateState.set(rateKey, rate);
-      } else if (nowMs - rate.windowStartMs >= SUB_RATE_WINDOW_MS) {
-        const unreported = rate.skippedInWindow - rate.reportedSkipped;
-        if (unreported > 0) {
-          this.sendWsFrame(opts.target.ws, {
-            op: "overflow",
-            subId: opts.subId,
-            seq: rate.lastSkippedSeq,
-            skipped: unreported,
-            reason: "rate_limit",
-            code: "SUBSCRIPTION_OVERFLOW",
-            message: `Skipped ${unreported} update(s) because subscription exceeded ${maxPerSec} events/s. Resync required.`,
-            resyncRequired: true,
-          });
-        }
-        rate.windowStartMs = nowMs;
-        rate.sentInWindow = 0;
-        rate.skippedInWindow = 0;
-        rate.reportedSkipped = 0;
-        rate.lastSkippedSeq = 0;
-      }
-
-      if (rate.sentInWindow >= maxPerSec) {
-        rate.skippedInWindow += 1;
-        rate.lastSkippedSeq = opts.seq;
-        const existingOv = batchOverflow.get(rateKey);
-        if (existingOv) {
-          existingOv.skippedInBatch += 1;
-          existingOv.lastSeq = opts.seq;
-        } else {
-          batchOverflow.set(rateKey, {
-            ws: opts.target.ws,
-            subId: opts.subId,
-            maxPerSec,
-            skippedInBatch: 1,
-            lastSeq: opts.seq,
-          });
-        }
-        return false;
-      }
-
-      const record = await this.expandRecordAssets(opts.payloadRecord, opts.subAuth, opts.target.att.origin);
-      rate.sentInWindow += 1;
-      const eventFrame: LiveQueryServerFrame = {
-        op: "event",
-        subId: opts.subId,
-        seq: opts.seq,
-        event: opts.event,
-        record,
-        ...(opts.event === "update" && opts.previousRecord ? { previous: opts.previousRecord } : {}),
-        ...(opts.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
-      };
-      const pending = this.pendingSnapshots.get(rateKey);
-      if (!pending) {
-        this.sendWsFrame(opts.target.ws, eventFrame);
-      } else if (opts.seq > pending.seq) {
-        // Sent after the snapshot, in order; changes already in the snapshot are dropped.
-        pending.frames.push(eventFrame);
-      }
-      this.chargeUsageSync(opts.subAuth, "rt.event", 1);
-      return true;
-    };
-
-    for (const change of changes) {
-      const { collectionPath, collectionName, seq, before, after } = change;
-      const targetPath = after?.path ?? before?.path ?? "";
-
-      const subs = this.ctx.storage.sql
-        .exec<{
-          socket_id: string;
-          sub_id: string;
-          max_events_per_sec: number;
-          query_hash: SqlStorageValue;
-          filter_json: SqlStorageValue;
-          after_seq: number;
-        }>(
-          `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json, after_seq
-           FROM _live_subscriptions
-           WHERE (recursive = 0 AND collection_group = 0 AND collection_path = ?)
-              OR (recursive = 0 AND collection_group = 1 AND collection_path = ?)
-              OR (recursive = 1 AND (collection_path = '*' OR ? = collection_path
-                  OR substr(?, 1, length(collection_path) + 1) = collection_path || '/'))`,
-          collectionPath,
-          collectionName,
-          targetPath,
-          targetPath,
-        )
-        .toArray();
-
-      // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
-      const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
-
-      for (const sub of subs) {
-        if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) continue;
-        if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) continue;
-        if (!filter?.replay && seq <= sub.after_seq) continue;
-
-        const target = socketById.get(sub.socket_id);
-        if (!target) continue;
-
-        const subKey = [sub.socket_id, sub.sub_id];
-        const parsed =
-          this.columns.subscriptionFilter.decodeJson<{
-            where?: QueryWhere;
-            orderBy?: OrderByClause[];
-            limit?: number;
-          }>(subKey, sub.filter_json) ?? {};
-        const queryHash = this.columns.subscriptionQueryHash.decodeText(subKey, sub.query_hash)!;
-        let subFilter = filterByQueryHash.get(queryHash);
-        if (!subFilter) {
-          subFilter = {
-            matchedBefore: before !== null && matchesWhere(before, parsed.where),
-            matchedAfter: after !== null && matchesWhere(after, parsed.where),
-          };
-          filterByQueryHash.set(queryHash, subFilter);
-        }
-        const wasMember = !filter?.replay && this.isLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath);
-        if (!wasMember && !subFilter.matchedBefore && !subFilter.matchedAfter) continue;
-
-        const subAuth = resolveLiveSubAuth(target);
-        if (!subAuth) continue;
-
-        // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
-        // for that subscriber (with its own `request.query`); losing either makes it `leave`
-        // without revealing the new contents.
-        const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
-        const depPaths = new Set<string>();
-        const onRead = (depPath: string) => {
-          depPaths.add(depPath);
-        };
-        const readable = (rec: RecordEnvelope) =>
-          // The active rules as of this event (a rules change can land while earlier events expand).
-          this.rulesForPath(rec.path).authorize({
-            method: "list",
-            path: rec.path,
-            auth: subAuth,
-            resource: rec,
-            query,
-            onRead,
-          }).allowed;
-        const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
-        const inAfter = after !== null && subFilter.matchedAfter && readable(after);
-        if (depPaths.size > 0) {
-          this.recordLiveSubDepsSync(sub.socket_id, sub.sub_id, depPaths);
-        }
-        const event = classifyMembershipChange(before, after, inBefore, inAfter);
-        if (!event) continue;
-
-        const delivered = await deliverLiveEvent({
-          target,
-          socketId: sub.socket_id,
-          subId: sub.sub_id,
-          maxEventsPerSec: sub.max_events_per_sec,
-          subAuth,
-          seq,
-          event,
-          payloadRecord: inAfter ? after! : before!,
-          previousRecord: event === "update" ? before! : undefined,
-          clientMutationId: change.clientMutationId,
-        });
-        if (delivered && !filter?.replay) {
-          if (event === "create" || event === "enter") {
-            this.setLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath, true);
-          } else if (event === "delete" || event === "leave") {
-            this.setLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath, false);
-          }
-        }
-      }
-
-      // #16267: Re-evaluate any subscription whose Security Rules called get()/exists() on `targetPath`
-      // so related-record changes (e.g. removing or adding a room membership doc) emit `leave`/`enter`.
-      if (!filter?.replay && targetPath) {
-        const depSubs = this.ctx.storage.sql
-          .exec<{
-            socket_id: string;
-            sub_id: string;
-            collection_path: string;
-            collection_group: number;
-            recursive: number;
-            max_events_per_sec: number;
-            filter_json: SqlStorageValue;
-            after_seq: number;
-          }>(
-            `SELECT s.socket_id, s.sub_id, s.collection_path, s.collection_group, s.recursive,
-                    s.max_events_per_sec, s.filter_json, s.after_seq
-             FROM _live_sub_deps d
-             INNER JOIN _live_subscriptions s
-               ON s.socket_id = d.socket_id AND s.sub_id = d.sub_id
-             WHERE d.dep_path = ?`,
-            targetPath,
-          )
-          .toArray();
-
-        for (const depSub of depSubs) {
-          if (filter?.onlySocketId && depSub.socket_id !== filter.onlySocketId) continue;
-          if (filter?.onlySubId && depSub.sub_id !== filter.onlySubId) continue;
-          if (seq <= depSub.after_seq) continue;
-
-          const target = socketById.get(depSub.socket_id);
-          if (!target) continue;
-          const subAuth = resolveLiveSubAuth(target);
-          if (!subAuth) continue;
-
-          const parsed =
-            this.columns.subscriptionFilter.decodeJson<{
-              where?: QueryWhere;
-              orderBy?: OrderByClause[];
-              limit?: number;
-            }>([depSub.socket_id, depSub.sub_id], depSub.filter_json) ?? {};
-          const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
-          const newDeps = new Set<string>();
-          const onRead = (depPath: string) => {
-            newDeps.add(depPath);
-          };
-
-          const memberRows = this.ctx.storage.sql
-            .exec<{ record_path: string }>(
-              "SELECT record_path FROM _live_sub_members WHERE socket_id = ? AND sub_id = ?",
-              depSub.socket_id,
-              depSub.sub_id,
-            )
-            .toArray();
-          const memberPaths = new Set(memberRows.map((r) => r.record_path));
-
-          // 1) Check already-delivered records: emit `leave` for any that are no longer readable.
-          for (const recPath of memberPaths) {
-            if (recPath === targetPath) continue;
-            const rec = this.getRecordSync(recPath);
-            if (!rec) {
-              this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, recPath, false);
-              memberPaths.delete(recPath);
-              continue;
-            }
-            const allowed = this.rulesForPath(rec.path).authorize({
-              method: "list",
-              path: rec.path,
-              auth: subAuth,
-              resource: rec,
-              query,
-              onRead,
-            }).allowed;
-            if (!allowed) {
-              const delivered = await deliverLiveEvent({
-                target,
-                socketId: depSub.socket_id,
-                subId: depSub.sub_id,
-                maxEventsPerSec: depSub.max_events_per_sec,
-                subAuth,
-                seq,
-                event: "leave",
-                payloadRecord: rec,
-                clientMutationId: change.clientMutationId,
-              });
-              if (delivered) {
-                this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, recPath, false);
-                memberPaths.delete(recPath);
-              }
-            }
-          }
-
-          // 2) Check scope records not yet delivered: emit `enter` for any that just became readable.
-          let candidates: RecordEnvelope[];
-          try {
-            candidates = this.listCandidateRecordsForSubSync(depSub, parsed);
-          } catch (err) {
-            const failure = toFlamingoError(err);
-            if (failure.code !== "SCAN_LIMIT_EXCEEDED" && failure.code !== "INDEX_REBUILDING") throw err;
-            // This dependency change cannot be replayed from the change log alone.
-            const overflow: LiveQueryServerFrame = {
-              op: "overflow", subId: depSub.sub_id, seq, skipped: 1, reason: "backlog_expired",
-              code: "SUBSCRIPTION_OVERFLOW", resyncRequired: true,
-              message: `${failure.message} Re-subscribe with includeInitial: true to resync.`,
-            };
-            const pending = this.pendingSnapshots.get(`${depSub.socket_id}:${depSub.sub_id}`);
-            if (pending) pending.frames.push(overflow);
-            else this.sendWsFrame(target.ws, overflow);
-            continue;
-          }
-          for (const rec of candidates) {
-            if (memberPaths.size >= query.limit) break;
-            if (rec.path === targetPath || memberPaths.has(rec.path)) continue;
-            const allowed = this.rulesForPath(rec.path).authorize({
-              method: "list",
-              path: rec.path,
-              auth: subAuth,
-              resource: rec,
-              query,
-              onRead,
-            }).allowed;
-            if (!allowed) continue;
-            const delivered = await deliverLiveEvent({
-              target,
-              socketId: depSub.socket_id,
-              subId: depSub.sub_id,
-              maxEventsPerSec: depSub.max_events_per_sec,
-              subAuth,
-              seq,
-              event: "enter",
-              payloadRecord: rec,
-              clientMutationId: change.clientMutationId,
-            });
-            if (delivered) {
-              this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, rec.path, true);
-              memberPaths.add(rec.path);
-            }
-          }
-
-          if (newDeps.size > 0) {
-            this.recordLiveSubDepsSync(depSub.socket_id, depSub.sub_id, newDeps);
-          }
-        }
-      }
-    }
-
-    // Emit one consolidated overflow frame per overflowed subscription for this dispatch wave
-    for (const [rateKey, ov] of batchOverflow.entries()) {
-      const rate = this.subRateState.get(rateKey);
-      if (rate) {
-        rate.reportedSkipped += ov.skippedInBatch;
-      }
-      const overflowFrame: LiveQueryServerFrame = {
-        op: "overflow",
-        subId: ov.subId,
-        seq: ov.lastSeq,
-        skipped: ov.skippedInBatch,
-        reason: "rate_limit",
-        code: "SUBSCRIPTION_OVERFLOW",
-        message: `Skipped ${ov.skippedInBatch} update(s) because subscription exceeded ${ov.maxPerSec} events/s. Re-subscribe with includeInitial: true to resync.`,
-        resyncRequired: true,
-      };
-      const pending = this.pendingSnapshots.get(rateKey);
-      if (pending) pending.frames.push(overflowFrame);
-      else this.sendWsFrame(ov.ws, overflowFrame);
-    }
-    return batchOverflow.size > 0;
-  }
-
-  private async notifyLongPollWaiters(changes: readonly LiveQueryChange[]): Promise<void> {
-    if (this.longPollWaiters.size === 0) return;
-    const waiters = [...this.longPollWaiters];
-    const dbMeta = this.getMetaSync();
-    const databaseId = dbMeta?.databaseId ?? "";
-    const memberLookups = new Map<string, { orgId: string; uid: string }>();
-    for (const waiter of waiters) {
-      if (waiter.resolved) continue;
-      const lookupUid = this.memberLookupUid(waiter.auth);
-      if (lookupUid && !memberLookups.has(lookupUid)) {
-        memberLookups.set(lookupUid, { orgId: waiter.auth.orgId, uid: lookupUid });
-      }
-    }
-    const memberByUid = new Map<string, MemberContext | null>();
-    if (memberLookups.size > 0) {
-      await Promise.all(
-        [...memberLookups.values()].map(async ({ orgId, uid }) => {
-          const member = await currentMember(this.env, orgId, uid);
-          memberByUid.set(uid, member);
-        }),
-      );
-    }
-    const nowMs = Date.now();
-
-    for (const change of changes) {
-      const { collectionPath, collectionName, seq, before, after } = change;
-      const targetPath = after?.path ?? before?.path ?? "";
-
-      for (const waiter of waiters) {
-        if (waiter.resolved) continue;
-        if (seq <= waiter.afterSeq) continue;
-
-        if (this.isAuthExpired(waiter.auth, nowMs)) {
-          waiter.resolve("timeout");
-          continue;
-        }
-        const lookupUid = this.memberLookupUid(waiter.auth);
-        const refreshed = this.applyFreshMember(
-          waiter.auth,
-          lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,
-          databaseId,
-        );
-        if (!refreshed.ok) {
-          waiter.resolve("timeout");
-          continue;
-        }
-        const liveWaiterAuth = this.hydrateAuth(refreshed.auth);
-        waiter.auth = liveWaiterAuth;
-
-        const matchesScope = waiter.recursive
-          ? matchesSubtreePrefix(waiter.collection, targetPath)
-          : waiter.collectionGroup
-            ? collectionName === waiter.collection
-            : collectionPath === waiter.collection;
-        if (!matchesScope) continue;
-
-        const matchedBefore = before !== null && matchesWhere(before, waiter.where);
-        const matchedAfter = after !== null && matchesWhere(after, waiter.where);
-        if (!matchedBefore && !matchedAfter) continue;
-
-        const ruleQuery = { limit: waiter.limit, orderBy: waiter.orderBy };
-        const readable = (rec: RecordEnvelope) =>
-          this.rulesForPath(rec.path).authorize({
-            method: "list",
-            path: rec.path,
-            auth: waiter.auth,
-            resource: rec,
-            query: ruleQuery,
-          }).allowed;
-        const inBefore = matchedBefore && readable(before!);
-        const inAfter = matchedAfter && readable(after!);
-        const event = classifyMembershipChange(before, after, inBefore, inAfter);
-        if (!event) continue;
-
-        waiter.lastSeq = Math.max(waiter.lastSeq, seq);
-        if (waiter.eventsFilter && !waiter.eventsFilter.has(event)) continue;
-
-        const record = await this.expandRecordAssets(inAfter ? after! : before!, waiter.auth);
-        if (waiter.resolved) continue;
-
-        this.chargeUsageSync(waiter.auth, "rt.event", 1);
-        waiter.events.push({
-          seq,
-          event,
-          record,
-          ...(event === "update" ? { previous: before! } : {}),
-        });
-
-        if (waiter.returnOnFirst) {
-          waiter.resolve("event");
-        } else if (waiter.events.length >= waiter.remainingMaxEvents) {
-          waiter.resolve("max_events");
-        }
-      }
-    }
+    this.liveQuery.cleanupSocket(ws);
   }
 
   /* ----------------------------- Entry points ----------------------------- */
@@ -8099,21 +6315,12 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /** A LiveQuery frame that arrived while the data keys could not be made usable. */
   static refuseFrame(db: DatabaseDO, args: readonly unknown[], err: unknown): void {
-    const [ws, message] = args as [WebSocket, string | ArrayBuffer];
-    let subId: string | undefined;
-    try {
-      const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as { subId?: unknown };
-      if (typeof frame.subId === "string") subId = frame.subId;
-    } catch {
-      // Not JSON: the error has no subscription.
-    }
-    const error = toFlamingoError(err);
-    db.sendWsFrame(ws, { op: "error", ...(subId ? { subId } : {}), code: error.code, message: error.message, hint: error.hint });
+    db.liveQuery.refuseFrame(args[0] as WebSocket, args[1] as string | ArrayBuffer, err);
   }
 
   /** A socket closed while the data keys could not be made usable: forget it without reading its caller. */
   static forgetSocket(db: DatabaseDO, args: readonly unknown[]): void {
-    db.cleanupSocket(args[0] as WebSocket, false);
+    db.liveQuery.cleanupSocket(args[0] as WebSocket, false);
   }
 
   /** The alarm could not make the data keys usable: run the due tasks that need no key. */
@@ -8271,41 +6478,6 @@ function inferContentType(route: string): string {
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
   return "application/octet-stream";
-}
-
-function computeInitials(name: string): string {
-  const cleaned = name.trim();
-  if (!cleaned) return "?";
-  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase();
-}
-
-const liveOperators = FilterOperatorSchema.strict();
-
-/** The protocol checks the outer clause. Check nested filters even on an empty collection. */
-function validLiveFilter(where?: QueryWhere): boolean {
-  const pending = where ? [where] : [];
-  while (pending.length) {
-    for (const [field, value] of Object.entries(pending.pop()!)) {
-      if (field === "$and" || field === "$or") {
-        if (!Array.isArray(value)) return false;
-        for (const child of value) {
-          const clause = QueryWhereSchema.safeParse(child);
-          if (!clause.success) return false;
-          pending.push(clause.data);
-        }
-      } else if (!field || field.startsWith("$")) {
-        return false;
-      } else if (value && typeof value === "object" && !Array.isArray(value)) {
-        const keys = Object.keys(value);
-        if (keys.length && keys.every((key) => key.startsWith("$")) && !liveOperators.safeParse(value).success) return false;
-      }
-    }
-  }
-  return true;
 }
 
 function matchesFreeTextRecord(record: RecordEnvelope, needleLower: string): boolean {
