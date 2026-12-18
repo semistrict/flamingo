@@ -224,13 +224,88 @@ function bindingDatabase(host) {
   });
 }
 
+function flamingoError(code, message, details = {}, hint = "") {
+  const error = new Error(message);
+  error.name = "FlamingoError";
+  Object.assign(error, { code, details, hint, retryable: false });
+  return error;
+}
+
 /**
- * `env`: `CALLER`, `DB` and each stored binding's instance (started by the host on first use).
- * Failures arrive as errors named `FlamingoError` with `code`, `details` and `hint`.
+ * A binding's `this.env.APIS`: capability handle for installed APIs (`flamingo:apis`) and the
+ * caller's approved sub-account resource grants (never exposed to `code_execute` code).
+ */
+function bindingApis(host) {
+  return Object.freeze({
+    open(apiId) {
+      if (typeof apiId !== "string" || apiId.trim().length === 0) {
+        throw flamingoError("INVALID_QUERY", "env.APIS.open() takes a non-empty API id.");
+      }
+      const id = apiId.trim();
+      const grants = async (kind) => {
+        if (!run.open) throw flamingoError("INVALID_QUERY", "This run already finished: its env no longer works.");
+        const all = await host.apiGrants(id);
+        const list = Array.isArray(all) ? all : [];
+        const filterKind = typeof kind === "string" && kind.length > 0 ? kind : null;
+        const out = [];
+        for (const item of list) {
+          if (!item || typeof item !== "object") continue;
+          if (filterKind !== null && item.kind !== filterKind) continue;
+          out.push(structuredClone(item));
+        }
+        return out;
+      };
+      const require = async (kind, resourceId) => {
+        if (typeof kind !== "string" || kind.length === 0 || typeof resourceId !== "string" || resourceId.length === 0) {
+          throw flamingoError("INVALID_QUERY", "env.APIS.open().require() takes non-empty (kind, id) strings.");
+        }
+        const list = await grants(kind);
+        const match = list.find((r) => r.id === resourceId);
+        if (!match) {
+          throw flamingoError(
+            "FORBIDDEN_SCOPE",
+            `Access to ${kind} '${resourceId}' is not granted for API '${id}'.`,
+            { apiId: id, kind, resourceId },
+            `Approve '${resourceId}' (${kind}) on API '${id}' before retrying.`,
+          );
+        }
+        return match;
+      };
+      const assertAllowed = async (kind, resourceId) => {
+        if (typeof kind !== "string" || kind.length === 0 || typeof resourceId !== "string" || resourceId.length === 0) {
+          throw flamingoError("INVALID_QUERY", "env.APIS.open().assertAllowed() takes non-empty (kind, id) strings.");
+        }
+        const list = await grants(kind);
+        if (list.length > 0 && !list.some((r) => r.id === resourceId)) {
+          throw flamingoError(
+            "FORBIDDEN_SCOPE",
+            `Access to ${kind} '${resourceId}' is outside the approved ${kind} grants for API '${id}'.`,
+            { apiId: id, kind, resourceId, allowed: list.map((r) => r.id) },
+            `Approve '${resourceId}' (${kind}) on API '${id}' or choose one of the approved resources.`,
+          );
+        }
+      };
+      const apiFetch = (input, init) => {
+        if (!run.open) return Promise.reject(flamingoError("INVALID_QUERY", "This run already finished: its env no longer works."));
+        const req = new Request(input, init);
+        req.headers.set("X-Flamingo-Api", id);
+        return globalThis.fetch(req);
+      };
+      return Object.freeze({ grants, require, assertAllowed, fetch: apiFetch });
+    },
+  });
+}
+
+/**
+ * `env`: `CALLER`, `DB`, each stored binding's instance (started by the host on first use), and
+ * (for stored bindings only) `APIS`. Failures arrive as errors named `FlamingoError` with `code`,
+ * `details` and `hint`.
  */
 function envFor(bindings, caller, host, db) {
   const env = { CALLER: Object.freeze(caller), DB: db };
+  if (run.binding) env.APIS = bindingApis(host);
   for (const name of bindings) {
+    if (run.binding && name === "APIS") continue;
     let instance;
     Object.defineProperty(env, name, {
       enumerable: true,

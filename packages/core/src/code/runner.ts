@@ -19,6 +19,7 @@ import {
   type EnvEntryDescription,
   type EnvEntryInfo,
   type ErrorCode,
+  type GrantedResource,
   type LiveQuery,
   type QueryRequest,
   type QueryResponse,
@@ -107,6 +108,8 @@ export interface CodeEnvironment {
   callerDatabase(current: () => AuthContext): unknown;
   /** Call an installed outside API (`flamingo:apis`) for a binding. */
   fetch(auth: AuthContext, request: Request): Promise<Response>;
+  /** Approved sub-account resources for `auth` (the caller, never a binding bypass) on installed API `apiId`. */
+  apiGrants?: (auth: AuthContext, apiId: string) => Promise<GrantedResource[]>;
   /** Add a finished run to the database log (console output, failure). */
   record(auth: AuthContext, run: CodeRunRecord): Promise<void>;
 }
@@ -345,6 +348,17 @@ class Session {
     }
   }
 
+  /** Approved sub-account resources for the caller on installed API `apiId`. */
+  async apiGrants(apiId: unknown): Promise<GrantedResource[]> {
+    this.assertOpen();
+    if (typeof apiId !== "string" || apiId.trim().length === 0) {
+      throw new FlamingoError("INVALID_QUERY", "env.APIS.open() takes a non-empty API id.");
+    }
+    if (!this.#env.apiGrants) return [];
+    // Always evaluate invoke rules and org/viewer grant narrowing as the caller, never a binding bypass.
+    return this.#env.apiGrants({ ...this.#auth, bindingId: null }, apiId.trim());
+  }
+
   /**
    * A watch for the session (`start` opens it, delivering to the function it is given): its
    * changes reach `onChange` only while the session is open, and it closes with the session.
@@ -427,6 +441,10 @@ class BindingRunHost extends EnvRunHost implements BindingHost {
     this.session.assertOpen();
     this.session.countFetch();
     return this.#env.fetch(this.#auth, request);
+  }
+
+  apiGrants(apiId: string): Promise<GrantedResource[]> {
+    return this.session.apiGrants(apiId);
   }
 }
 

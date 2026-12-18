@@ -4,6 +4,7 @@ import {
   doNames,
   expandPresetBundles,
   parseJsonc,
+  toFlamingoError,
   type ApiAccessContext,
   type ApiResourcesDiscoveryResponse,
   type AuthContext,
@@ -13,6 +14,7 @@ import {
 } from "@flamingo/protocol";
 import AWS_OPS_SOURCE from "../../../examples/aws-ops/bindings/AWS_OPS.ts?raw";
 import AWS_OPS_SEED from "../../../examples/aws-ops/seed.jsonc?raw";
+import { databaseCodeRunner } from "../src/code/service.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
@@ -855,6 +857,355 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
       expect(notFoundBody.items).toEqual([]);
       expect(notFoundBody.error).toContain("Gatekeeper binding 'NOT_FOUND_GK' failed to list resources:");
       expect(notFoundBody.error).not.toContain("does not expose listResources");
+    } finally {
+      restore();
+    }
+  });
+
+  it("exposes this.env.APIS.open(apiId) in stored bindings (org + viewer narrowing, assertAllowed, require, fetch) and hides env.APIS from code_execute", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const admin = await signIn("gk-cap-admin", "org_gk_cap", ["admin"]);
+      const colleague = await signIn("gk-cap-member", "org_gk_cap", ["member"]);
+      const { id: databaseId, db, api } = await admin.createDatabase("Gatekeeper Capability DB");
+
+      // 1. Custom bearer API for org grants + fetch disambiguation
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "ops-svc",
+            kind: "bearer",
+            host: "api.ops-demo.example",
+            secret: "ops-bearer-secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Ops Scoped API",
+          hosts: ["api.ops-demo.example"],
+          paths: ["/v1/*"],
+          auth: { type: "connection", name: "ops-svc" },
+          gatekeeperBinding: "OPS_CAP",
+          resourceTypes: [
+            { kind: "lambda_fn", label: "Function", idPattern: "^fn-[a-z0-9-]+$" },
+            { kind: "env", label: "Environment" },
+          ],
+        },
+        { id: "ops" },
+      );
+
+      // Second API on the same host to verify X-Flamingo-Api routing via this.env.APIS.open("ops").fetch(...)
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Ops Secondary API",
+          hosts: ["api.ops-demo.example"],
+          paths: ["/v1/*"],
+          auth: { type: "none" },
+        },
+        { id: "ops-alt" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${api}/ops/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // 2. User-OAuth API to verify org ceiling + viewer-level narrowing
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-user-oauth",
+            kind: "oauth2",
+            preset: "github",
+            clientId: "Iv1.gk-cap",
+            secret: "gh-gk-cap-secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-user-oauth",
+        kind: "oauth2",
+      });
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          ...ghSpec,
+          name: "GitHub Viewer Narrowed",
+          gatekeeperBinding: "OPS_CAP",
+          resourceTypes: [{ kind: "lambda_fn", label: "Function", idPattern: "^fn-[a-z0-9-]+$" }],
+        },
+        { id: "gh-ops" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-ops/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              resources: [
+                { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
+                { kind: "lambda_fn", id: "fn-search", label: "Search Indexer" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Admin narrows their own viewer selection to only fn-billing; colleague keeps full org ceiling
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-ops/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "lambda_fn",
+              resources: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Exercises this.env.APIS.open(apiId) grants, enforcement, and fetch.",
+          source: `export default class OpsCap {
+            async allGrants(apiId: string): Promise<Array<{ kind: string; id: string; label?: string }>> {
+              return this.env.APIS.open(apiId).grants();
+            }
+            async kindGrants(apiId: string, kind: string): Promise<Array<{ kind: string; id: string; label?: string }>> {
+              return this.env.APIS.open(apiId).grants(kind);
+            }
+            async checkAllowed(apiId: string, kind: string, id: string): Promise<string> {
+              await this.env.APIS.open(apiId).assertAllowed(kind, id);
+              return "allowed";
+            }
+            async checkRequired(apiId: string, kind: string, id: string): Promise<{ kind: string; id: string; label?: string }> {
+              return this.env.APIS.open(apiId).require(kind, id);
+            }
+            async callApi(apiId: string, path: string): Promise<unknown> {
+              const res = await this.env.APIS.open(apiId).fetch("https://api.ops-demo.example" + path);
+              return res.json();
+            }
+          }`,
+        },
+        { id: "OPS_CAP" },
+      );
+
+      const upstreamHits: Array<{ url: string; auth: string | null; apiHeader: string | null }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const parsed = new URL(req.url);
+        if (parsed.hostname === "api.ops-demo.example") {
+          upstreamHits.push({
+            url: req.url,
+            auth: req.headers.get("Authorization"),
+            apiHeader: req.headers.get("X-Flamingo-Api"),
+          });
+          return Response.json({ ok: true, path: parsed.pathname });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      const runner = databaseCodeRunner(env, APP_ORIGIN, { orgId: admin.orgId, databaseId });
+
+      // Verify code_execute has NO env.APIS, while stored bindings see org + viewer-narrowed grants and API fetch
+      const execRes = await runner.execute(
+        admin.auth,
+        `export default async function (env) {
+          return {
+            hasApisInCode: "APIS" in env,
+            apisTypeInCode: typeof env.APIS,
+            opsAll: await env.OPS_CAP.allGrants("ops"),
+            opsLambdas: await env.OPS_CAP.kindGrants("ops", "lambda_fn"),
+            opsEnvs: await env.OPS_CAP.kindGrants("ops", "env"),
+            ghNarrowed: await env.OPS_CAP.kindGrants("gh-ops", "lambda_fn"),
+            allowedBilling: await env.OPS_CAP.checkAllowed("ops", "lambda_fn", "fn-billing"),
+            allowedUnscopedEnv: await env.OPS_CAP.checkAllowed("ops", "env", "prod"),
+            requiredBilling: await env.OPS_CAP.checkRequired("ops", "lambda_fn", "fn-billing"),
+            fetched: await env.OPS_CAP.callApi("ops", "/v1/ping"),
+          };
+        }`,
+      );
+      expect(execRes.result).toEqual({
+        hasApisInCode: false,
+        apisTypeInCode: "undefined",
+        opsAll: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        opsLambdas: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        opsEnvs: [],
+        ghNarrowed: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        allowedBilling: "allowed",
+        allowedUnscopedEnv: "allowed",
+        requiredBilling: { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
+        fetched: { ok: true, path: "/v1/ping" },
+      });
+      // X-Flamingo-Api disambiguated to "ops" (attaching ops-svc bearer token) and was stripped upstream
+      expect(upstreamHits).toEqual([
+        {
+          url: "https://api.ops-demo.example/v1/ping",
+          auth: "Bearer ops-bearer-secret",
+          apiHeader: null,
+        },
+      ]);
+
+      // Colleague without viewer narrowing observes the full org ceiling on gh-ops
+      const colleagueRes = await runner.execute(
+        colleague.auth,
+        `export default async (env) => env.OPS_CAP.kindGrants("gh-ops", "lambda_fn")`,
+      );
+      expect(colleagueRes.result).toEqual([
+        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
+        { kind: "lambda_fn", id: "fn-search", label: "Search Indexer" },
+      ]);
+
+      // assertAllowed rejects unapproved resource with FORBIDDEN_SCOPE
+      let assertErr: unknown;
+      try {
+        await runner.execute(
+          admin.auth,
+          `export default async (env) => env.OPS_CAP.checkAllowed("ops", "lambda_fn", "fn-other")`,
+        );
+      } catch (err) {
+        assertErr = err;
+      }
+      expect(toFlamingoError(assertErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+
+      // require is strictly fail-closed and rejects even when kind is un-scoped
+      let requireErr: unknown;
+      try {
+        await runner.execute(
+          admin.auth,
+          `export default async (env) => env.OPS_CAP.checkRequired("ops", "env", "prod")`,
+        );
+      } catch (err) {
+        requireErr = err;
+      }
+      expect(toFlamingoError(requireErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
+  });
+
+  it("enforces granted lambda_function and ec2_instance scope in AWS_OPS summary() and openLambda()", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-aws-cap-admin", "org_gk_aws_cap", ["admin"]);
+      const { id: databaseId, db, api } = await admin.createDatabase("AWS Ops Scoped Capability DB");
+
+      const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(AWS_OPS_SEED);
+      const seedOps: BatchOperation[] = documents.map((d) => ({
+        op: "create",
+        collection: d.collection,
+        id: d.id,
+        data: d.data,
+      }));
+      await db.batch(admin.auth, seedOps);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Reference AWS Ops Gatekeeper binding.",
+          source: AWS_OPS_SOURCE,
+        },
+        { id: "AWS_OPS" },
+      );
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "aws",
+            kind: "bearer",
+            host: "lambda.us-east-1.amazonaws.com",
+            secret: "aws-test-secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "AWS Read-Only Ops",
+          hosts: ["lambda.us-east-1.amazonaws.com"],
+          auth: { type: "connection", name: "aws" },
+          gatekeeperBinding: "AWS_OPS",
+          resourceTypes: [
+            { kind: "lambda_function", label: "Lambda Function", idPattern: "^[a-zA-Z0-9_-]{1,64}$" },
+            { kind: "ec2_instance", label: "EC2 Instance", idPattern: "^i-[a-f0-9]{8,17}$" },
+          ],
+        },
+        { id: "aws" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${api}/aws/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [
+                { kind: "lambda_function", id: "checkout-authorizer-prod", label: "checkout-authorizer-prod" },
+                { kind: "ec2_instance", id: "i-0a1b2c3d4e5f01", label: "api-worker-1a (i-0a1b2c3d4e5f01)" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const runner = databaseCodeRunner(env, APP_ORIGIN, { orgId: admin.orgId, databaseId });
+      const res = await runner.execute(
+        admin.auth,
+        `export default async function (env) {
+          const summary = await env.AWS_OPS.summary();
+          const fnSummary = await env.AWS_OPS.openLambda("checkout-authorizer-prod").summary();
+          return { summary, fnSummary };
+        }`,
+      );
+      expect(res.result).toMatchObject({
+        summary: { lambdaCount: 1, instanceCount: 1 },
+        fnSummary: {
+          functionName: "checkout-authorizer-prod",
+          runtime: "nodejs22.x",
+          memoryMb: 512,
+        },
+      });
+
+      let deniedErr: unknown;
+      try {
+        await runner.execute(
+          admin.auth,
+          `export default async (env) => env.AWS_OPS.openLambda("telemetry-event-enricher").summary()`,
+        );
+      } catch (err) {
+        deniedErr = err;
+      }
+      expect(toFlamingoError(deniedErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
     } finally {
       restore();
     }

@@ -1,7 +1,8 @@
-import { doNames, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
+import { doNames, FlamingoError, isValidApiId, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
 import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
+import type { ConnectionConsumerInspection, Consumer } from "../dos/connections.ts";
 import { SiteDatabaseCapability } from "../rpc-gateway.ts";
 import { callInstalledApi } from "../sites/apis.ts";
 import { watchDatabase } from "./watch.ts";
@@ -32,6 +33,18 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
     }),
     callerDatabase: (current) => new SiteDatabaseCapability(env, current(), scope.databaseId, origin, current),
     fetch: (auth, request) => callInstalledApi(env, auth, scope, request, request.headers.get("X-Flamingo-Api") ?? undefined),
+    apiGrants: async (auth, apiId) => {
+      if (!isValidApiId(apiId)) {
+        throw new FlamingoError("INVALID_QUERY", `Invalid API id '${apiId}'.`);
+      }
+      const inspected = await plainResult<{ consumer: Consumer | null }>(db.inspectPageApi(auth, apiId));
+      if (!inspected.consumer) return [];
+      const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+      const [info] = await plainResult<ConnectionConsumerInspection[]>(
+        org.inspectConnectionsForConsumers([inspected.consumer], auth),
+      );
+      return info?.canResolve ? info.resources : [];
+    },
     record: (auth, run) => db.recordCodeRun(auth, run),
   });
 }

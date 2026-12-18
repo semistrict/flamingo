@@ -3,6 +3,65 @@
 // Calls AWS APIs (Lambda, S3, EC2, CloudWatch Metrics, Cost Explorer) through the organization's
 // keyless `aws_oidc` connection. Flamingo mints a short-lived workload OIDC JWT, exchanges it with
 // AWS STS AssumeRoleWithWebIdentity, and signs every request with SigV4 — zero static AWS keys.
+import { RpcTarget } from "cloudflare:workers";
+
+export interface LambdaSummary {
+  functionName: string;
+  region: string;
+  runtime: string;
+  memoryMb: number;
+  invocations24h: number;
+  errors24h: number;
+  p95DurationMs: number;
+  lastModified: string | null;
+}
+
+/** Scoped capability for a single approved AWS Lambda function. */
+export class LambdaHandle extends RpcTarget {
+  #env: BindingEnv;
+  #functionName: string;
+
+  constructor(env: BindingEnv, functionName: string) {
+    super();
+    this.#env = env;
+    this.#functionName = functionName;
+  }
+
+  /** The approved Lambda function name this capability is bound to. */
+  get functionName(): string {
+    return this.#functionName;
+  }
+
+  /** Return the cached snapshot record for this Lambda function, or null if not yet synced. */
+  async get(): Promise<FlamingoRecord | null> {
+    const bySafeId = await this.#env.DB.get(`aws_lambdas/${safeDocId("fn", this.#functionName)}`);
+    if (bySafeId) return bySafeId;
+    const { records } = await this.#env.DB.query({ collection: "aws_lambdas", limit: 100 });
+    return (
+      records.find((r) => {
+        const name = (r.data as Record<string, unknown>).functionName;
+        return name === this.#functionName || r.id === this.#functionName;
+      }) ?? null
+    );
+  }
+
+  /** Return a concise summary for this Lambda function, or null if not yet synced. */
+  async summary(): Promise<LambdaSummary | null> {
+    const record = await this.get();
+    if (!record) return null;
+    const data = record.data as Record<string, unknown>;
+    return {
+      functionName: typeof data.functionName === "string" ? data.functionName : this.#functionName,
+      region: typeof data.region === "string" ? data.region : "us-east-1",
+      runtime: typeof data.runtime === "string" ? data.runtime : "unknown",
+      memoryMb: Number(data.memoryMb ?? 0),
+      invocations24h: Number(data.invocations24h ?? 0),
+      errors24h: Number(data.errors24h ?? 0),
+      p95DurationMs: Number(data.p95DurationMs ?? 0),
+      lastModified: typeof data.lastModified === "string" ? data.lastModified : null,
+    };
+  }
+}
 
 export interface AwsOpsStatus {
   connected: boolean;
@@ -136,22 +195,64 @@ export default class AwsOps {
 
   /** Return a concise summary of cached AWS health and spend for agents or quick checks. */
   async summary(): Promise<AwsOpsSummary> {
-    const [st, lambdas, buckets, instances] = await Promise.all([
+    const [st, lambdas, buckets, instances, allowedLambdas, allowedInstances] = await Promise.all([
       this.status(),
       this.env.DB.query({ collection: "aws_lambdas", limit: 100 }),
       this.env.DB.query({ collection: "aws_buckets", limit: 100 }),
       this.env.DB.query({ collection: "aws_instances", limit: 100 }),
+      this._allowedFor(["aws_lambda", "aws"], "lambda_function"),
+      this._allowedFor(["aws_ec2", "aws"], "ec2_instance"),
     ]);
+    const visibleLambdas = allowedLambdas
+      ? lambdas.records.filter((r) => {
+          const fnName = typeof r.data.functionName === "string" ? r.data.functionName : r.id;
+          return allowedLambdas.has(fnName) || allowedLambdas.has(r.id);
+        })
+      : lambdas.records;
+    const visibleInstances = allowedInstances
+      ? instances.records.filter((r) => {
+          const instId = typeof r.data.instanceId === "string" ? r.data.instanceId : r.id;
+          return allowedInstances.has(instId) || allowedInstances.has(r.id);
+        })
+      : instances.records;
     return {
       region: st.region,
       connected: st.connected,
       demoMode: st.demoMode,
       monthlySpendUsd: st.monthlySpendUsd,
-      lambdaCount: lambdas.records.length,
+      lambdaCount: visibleLambdas.length,
       bucketCount: buckets.records.length,
-      instanceCount: instances.records.length,
+      instanceCount: visibleInstances.length,
       lastSyncedAt: st.lastSyncedAt,
     };
+  }
+
+  /**
+   * Hand out a scoped capability for a single AWS Lambda function after enforcing the caller's
+   * approved `lambda_function` grants on `aws_lambda` (or `aws`).
+   */
+  async openLambda(functionName: string, apiId?: string): Promise<LambdaHandle> {
+    if (typeof functionName !== "string" || !functionName.trim()) {
+      throw new Error("openLambda() requires a non-empty Lambda function name.");
+    }
+    const target = functionName.trim();
+    if (apiId !== undefined) {
+      await this.env.APIS.open(apiId).assertAllowed("lambda_function", target);
+    } else {
+      try {
+        await this.env.APIS.open("aws_lambda").assertAllowed("lambda_function", target);
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code !== "NOT_FOUND") throw err;
+        try {
+          await this.env.APIS.open("aws").assertAllowed("lambda_function", target);
+        } catch (fallbackErr) {
+          const fallbackCode = (fallbackErr as { code?: unknown } | null)?.code;
+          if (fallbackCode !== "NOT_FOUND") throw fallbackErr;
+        }
+      }
+    }
+    return new LambdaHandle(this.env, target);
   }
 
   /**
@@ -212,7 +313,7 @@ export default class AwsOps {
     const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
     const tomorrow = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
 
-    const [lambdaRes, s3Res, ec2Res, cwRes, ceRes] = await Promise.all([
+    const [lambdaRes, s3Res, ec2Res, cwRes, ceRes, allowedLambdas, allowedInstances] = await Promise.all([
       awsFetch(`https://lambda.${activeRegion}.amazonaws.com/2015-03-31/functions/?MaxItems=50`, {
         method: "GET",
         headers: { Accept: "application/json" },
@@ -243,6 +344,8 @@ export default class AwsOps {
           GroupBy: [{ Type: "DIMENSION", Key: "SERVICE" }],
         }),
       }),
+      this._allowedFor(["aws_lambda", "aws"], "lambda_function"),
+      this._allowedFor(["aws_ec2", "aws"], "ec2_instance"),
     ]);
 
     const allFailedAuth =
@@ -277,6 +380,7 @@ export default class AwsOps {
       };
       for (const fn of parsed.Functions ?? []) {
         const name = fn.FunctionName ?? "unnamed";
+        if (allowedLambdas && !allowedLambdas.has(name)) continue;
         lambdaItems.push({
           id: safeDocId("fn", name),
           data: {
@@ -327,6 +431,7 @@ export default class AwsOps {
         for (const item of items) {
           const instanceId = firstTag(item, "instanceId");
           if (!instanceId) continue;
+          if (allowedInstances && !allowedInstances.has(instanceId)) continue;
           const instanceType = firstTag(item, "instanceType") || "unknown";
           const state = firstTag(firstTag(item, "instanceState"), "name") || "unknown";
           const az = firstTag(firstTag(item, "placement"), "availabilityZone") || activeRegion;
@@ -516,6 +621,24 @@ export default class AwsOps {
       },
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  async _allowedResourceIds(apiId: string, kind: string): Promise<Set<string> | null> {
+    try {
+      const grants = await this.env.APIS.open(apiId).grants(kind);
+      if (grants.length === 0) return null;
+      return new Set(grants.map((g) => g.id));
+    } catch {
+      return null;
+    }
+  }
+
+  async _allowedFor(apiIds: readonly string[], kind: string): Promise<Set<string> | null> {
+    const results = await Promise.all(apiIds.map((apiId) => this._allowedResourceIds(apiId, kind)));
+    for (const set of results) {
+      if (set !== null) return set;
+    }
+    return null;
   }
 
   async _replaceCollection(

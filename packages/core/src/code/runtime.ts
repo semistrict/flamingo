@@ -1,4 +1,4 @@
-import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, QueryResponse, RecordEnvelope, WatchEvent } from "@flamingo/protocol";
+import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, GrantedResource, QueryResponse, RecordEnvelope, WatchEvent } from "@flamingo/protocol";
 import { authDisplayName, getEffectiveRoles, teamClaims } from "../rules/flamingo.ts";
 
 /**
@@ -103,6 +103,8 @@ export interface BindingHost extends EnvHost {
   readonly db: DatabaseHost;
   /** `fetch()`: outside APIs installed in `flamingo:apis` only. */
   fetch(request: Request): Promise<Response>;
+  /** Approved sub-account resources for this caller on an installed API (`this.env.APIS.open(apiId)`). */
+  apiGrants?(apiId: string): Promise<GrantedResource[]>;
 }
 
 /** A binding's instance, started for one run. */

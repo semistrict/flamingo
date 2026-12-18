@@ -111,6 +111,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | :--- | :--- |
 | `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ name: "DB" })` gives its TypeScript declarations. |
 | `this.env.CALLER` | Who the run is for, as above. |
+| `this.env.APIS` | Capability factory for installed outside APIs (`flamingo:apis`, bindings only — never in `code_execute` code): `this.env.APIS.open(apiId)` returns a capability with `grants(kind?)`, `require(kind, id)`, `assertAllowed(kind, id)`, and `fetch(url, init?)` (pre-setting `X-Flamingo-Api`). |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to code, not to bindings). |
 
 Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) installed in `flamingo:apis`, with Flamingo adding the credential; anything else fails.
@@ -229,18 +230,27 @@ export default class AwsOps {
 
   /** Hand out a scoped capability only for an approved function. */
   async openFunction(name: string): Promise<ScopedFunction> {
-    if (!this.env.CALLER.roles.includes("owner") && !this.env.CALLER.roles.includes("admin")) {
-      throw new Error("Only operators can open function capabilities.");
-    }
+    await this.env.APIS.open("aws").assertAllowed("lambda_function", name);
     return new ScopedFunction(name);
   }
 }
 ```
 
-- **Resource picker & enforcement semantics:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/access` (and `GET /apis` `availableResourceTypes`) merges custom `resourceTypes` alongside any built-in provider catalog resource types (deduplicated by `kind`, with catalog types taking precedence). Built-in catalog `resourceTypes` with `enforced: true` are strictly enforced by the Flamingo HTTP proxy on every proxied request, whereas custom `resourceTypes` are currently advisory UI selections (`enforced: false` at the HTTP proxy layer—proxied requests remain allowed while any coexisting enforced catalog resources continue to be strictly enforced). If you need strict per-resource authorization for custom kinds, enforce it inside your Gatekeeper binding's methods.
+3. **Enforce custom `resourceTypes` inside your binding via `this.env.APIS.open(apiId)`:**
+
+Stored bindings (never `code_execute` code) receive `this.env.APIS`, which opens a capability handle for any installed API in `flamingo:apis` (evaluating `allow invoke` and org/viewer resource grant narrowing as `this.env.CALLER`, never as a service bypass):
+
+| Method | Behavior |
+| :--- | :--- |
+| `api.grants(kind?)` | Returns the caller's approved sub-account resources on this API (the org grant ceiling intersected with any viewer-level selection), optionally filtered by `kind`. |
+| `api.require(kind, id)` | **Strict fail-closed check:** returns the matching granted resource, or throws `FlamingoError("FORBIDDEN_SCOPE")` unless `(kind, id)` is explicitly present in `grants(kind)`. |
+| `api.assertAllowed(kind, id)` | **Ceiling-aware check:** if `grants(kind)` is non-empty, throws `FlamingoError("FORBIDDEN_SCOPE")` unless `id` is included; if `grants(kind)` is empty (un-scoped), allows. |
+| `api.fetch(url, init?)` | Calls the installed API with `X-Flamingo-Api` pre-set to its ID so Flamingo routes and attaches credentials cleanly. |
+
+- **Resource picker & enforcement semantics:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/access` (and `GET /apis` `availableResourceTypes`) merges custom `resourceTypes` alongside any built-in provider catalog resource types (deduplicated by `kind`, with catalog types taking precedence). Built-in catalog `resourceTypes` with `enforced: true` are strictly enforced by the Flamingo HTTP proxy on every proxied request, whereas custom `resourceTypes` have `enforced: false` at the HTTP proxy layer—enforce them inside your Gatekeeper binding with `this.env.APIS.open(apiId).assertAllowed(kind, id)` or `.require(kind, id)` before handing out scoped `RpcTarget` capabilities or calling `api.fetch(...)`.
 - **Sandboxed discovery:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/resources?kind=<kind>` requires non-catalog `kind`s to be declared in `resourceTypes` and invokes `binding.listResources(kind)` directly over a bounded binding connection (`15 s` timeout) as the signed-in caller (`allow invoke` applies; `X-Flamingo-Shared-View` is always blocked). Returned entries are sanitized (max 200 items, valid IDs without `..` or control characters, labels/subtitles capped at 256 characters).
 - **Validation & persistence:** `PUT /v1/orgs/:t/dbs/:d/apis/:apiId/resources` validates custom resource IDs against `idPattern` (max 128 characters, rejecting catastrophic-backtracking patterns and backreferences) and ID safety checks (rejecting `..`, control characters, and IDs over 256 characters), persists the selection on the connection grant, and surfaces it in `GET /apis` (`PageApiStatus.resources` and `PageApiStatus.availableResourceTypes`).
-- See `examples/aws-ops/bindings/AWS_OPS.ts` for a complete reference Gatekeeper binding supporting `"lambda_function"` and `"ec2_instance"`.
+- See `examples/aws-ops/bindings/AWS_OPS.ts` for a complete reference Gatekeeper binding supporting `"lambda_function"` and `"ec2_instance"` with `openLambda(functionName)` scoped capabilities.
 
 ## MCP Tools
 

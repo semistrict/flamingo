@@ -1,5 +1,5 @@
 import { RpcTarget } from "cloudflare:workers";
-import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type WatchEvent } from "@flamingo/protocol";
+import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type GrantedResource, type WatchEvent } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
   type BindingHost,
@@ -286,6 +286,10 @@ export class BindingHostTarget extends EnvHostTarget {
 
   fetch(request: Request) {
     return hostCall(() => this.#host.fetch(request));
+  }
+
+  apiGrants(apiId: string): Promise<GrantedResource[]> {
+    return hostCall(() => (this.#host.apiGrants ? this.#host.apiGrants(apiId) : Promise.resolve([])));
   }
 }
 
