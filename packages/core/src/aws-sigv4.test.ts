@@ -1,0 +1,689 @@
+import { describe, expect, it } from "vitest";
+import { FlamingoError } from "@flamingo/protocol";
+import {
+  AWS_SERVICE_IDS,
+  AWS_SERVICES,
+  assumeRoleWithWebIdentity,
+  awsUriEncode,
+  buildAwsOidcTrustPolicy,
+  getAwsCallerIdentity,
+  parseAwsIamRoleArn,
+  parseStsErrorXml,
+  signAwsRequest,
+  validateAwsServiceHost,
+} from "./aws-sigv4.ts";
+
+describe("AWS SigV4 pure Web Crypto signer", () => {
+  // Official AWS General Reference SigV4 example: GET IAM ListUsers
+  // https://docs.aws.amazon.com/general/latest/gr/sigv4-signed-request-examples.html
+  it("matches the official AWS IAM GET ListUsers SigV4 test vector", async () => {
+    const signed = await signAwsRequest({
+      method: "GET",
+      url: "https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+      },
+      service: "iam",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+
+    expect(signed.amzDate).toBe("20150830T123600Z");
+    expect(signed.credentialScope).toBe("20150830/us-east-1/iam/aws4_request");
+    expect(signed.signedHeaders).toBe("content-type;host;x-amz-date");
+    expect(signed.payloadHash).toBe(
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+    expect(signed.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, " +
+        "SignedHeaders=content-type;host;x-amz-date, " +
+        "Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7",
+    );
+    expect(signed.headers.get("authorization")).toBe(signed.authorization);
+    expect(signed.headers.get("x-amz-date")).toBe("20150830T123600Z");
+  });
+
+  // Official AWS SigV4 Test Suite: get-vanilla
+  it("matches the official AWS SigV4 test suite vector (get-vanilla)", async () => {
+    const signed = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/",
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+
+    expect(signed.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, " +
+        "SignedHeaders=host;x-amz-date, " +
+        "Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
+    );
+  });
+
+  // Non-S3 URI double-encoding: /%E1%88%B4 -> canonical URI /%25E1%2588%25B4
+  it("double-encodes non-S3 URI segments (UTF-8 and spaces) while S3 single-encodes", async () => {
+    const nonS3Utf8 = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/%E1%88%B4",
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+
+    expect(nonS3Utf8.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, " +
+        "SignedHeaders=host;x-amz-date, " +
+        "Signature=697b34846207a3f72246f99d74ae1ee4fe54f44bb06730c58a0d339eb079596d",
+    );
+
+    const nonS3Space = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/example%20space",
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+
+    expect(nonS3Space.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, " +
+        "SignedHeaders=host;x-amz-date, " +
+        "Signature=b8264fba9686b962db2903b8d11247a95d40becf65125028b7cf972abe46a397",
+    );
+
+    // Non-S3 normalizes repeated slashes (`//` -> `/`) and dot segments; S3 preserves them verbatim.
+    const collapsed = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com//",
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+    expect(collapsed.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, " +
+        "SignedHeaders=host;x-amz-date, " +
+        "Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
+    );
+  });
+
+  // Duplicate query keys sorted by value & header whitespace trimming
+  it("sorts duplicate query keys by value and collapses header whitespace", async () => {
+    const a = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/?Param1=value2&Param1=value1",
+      headers: { "X-Test": "   foo    bar\tbaz   " },
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+    const b = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/?Param1=value1&Param1=value2",
+      headers: { "x-test": "foo bar baz" },
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+    expect(a.authorization).toBe(b.authorization);
+  });
+
+  // Official AWS SigV4 Test Suite: get-vanilla-query-order-key-case & value sorting
+  it("sorts canonical query parameters by key then value (get-vanilla-query-order-key-case)", async () => {
+    const signed = await signAwsRequest({
+      method: "GET",
+      url: "https://example.amazonaws.com/?Param2=value2&Param1=value1",
+      service: "service",
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+      },
+      date: new Date("2015-08-30T12:36:00Z"),
+      includeContentSha256Header: false,
+    });
+
+    expect(signed.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, " +
+        "SignedHeaders=host;x-amz-date, " +
+        "Signature=b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500",
+    );
+  });
+
+  // Official AWS S3 SigV4 documentation vectors (single-encoded URI + x-amz-content-sha256)
+  // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+  describe("official Amazon S3 SigV4 test vectors", () => {
+    const s3Creds = {
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    };
+    const s3Date = new Date("2013-05-24T00:00:00Z");
+
+    it("matches S3 Example 1: GET /test.txt with Range header", async () => {
+      const signed = await signAwsRequest({
+        method: "GET",
+        url: "https://examplebucket.s3.amazonaws.com/test.txt",
+        headers: { Range: "bytes=0-9" },
+        service: "s3",
+        region: "us-east-1",
+        credentials: s3Creds,
+        date: s3Date,
+      });
+
+      expect(signed.signedHeaders).toBe("host;range;x-amz-content-sha256;x-amz-date");
+      expect(signed.authorization).toBe(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
+          "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, " +
+          "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
+      );
+    });
+
+    it("matches S3 Example 2: PUT /test$file.text with body and single-encoded URI", async () => {
+      const signed = await signAwsRequest({
+        method: "PUT",
+        url: "https://examplebucket.s3.amazonaws.com/test$file.text",
+        headers: {
+          Date: "Fri, 24 May 2013 00:00:00 GMT",
+          "x-amz-storage-class": "REDUCED_REDUNDANCY",
+        },
+        body: "Welcome to Amazon S3.",
+        service: "s3",
+        region: "us-east-1",
+        credentials: s3Creds,
+        date: s3Date,
+      });
+
+      expect(signed.payloadHash).toBe(
+        "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072",
+      );
+      expect(signed.signedHeaders).toBe("date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class");
+      expect(signed.authorization).toBe(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
+          "SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class, " +
+          "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd",
+      );
+    });
+
+    it("matches S3 Example 3: GET /?lifecycle (valueless query parameter)", async () => {
+      const signed = await signAwsRequest({
+        method: "GET",
+        url: "https://examplebucket.s3.amazonaws.com/?lifecycle",
+        service: "s3",
+        region: "us-east-1",
+        credentials: s3Creds,
+        date: s3Date,
+      });
+
+      expect(signed.authorization).toBe(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
+          "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+          "Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543",
+      );
+    });
+
+    it("matches S3 Example 4: GET /?max-keys=2&prefix=J", async () => {
+      const signed = await signAwsRequest({
+        method: "GET",
+        url: "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J",
+        service: "s3",
+        region: "us-east-1",
+        credentials: s3Creds,
+        date: s3Date,
+      });
+
+      expect(signed.authorization).toBe(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
+          "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+          "Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7",
+      );
+    });
+  });
+
+  it("includes x-amz-security-token, supports UNSIGNED-PAYLOAD, trims headers, and never mutates caller Headers", async () => {
+    const callerHeaders = new Headers({
+      "X-Custom-Header": "  hello   world  ",
+    });
+
+    const signed = await signAwsRequest({
+      method: "put",
+      url: "https://my-bucket.s3.eu-west-1.amazonaws.com/dir/file.bin",
+      headers: callerHeaders,
+      body: new Uint8Array([1, 2, 3, 4]),
+      service: "s3",
+      region: "eu-west-1",
+      credentials: {
+        accessKeyId: "ASIAEXAMPLE123456789",
+        secretAccessKey: "secret-key-example",
+        sessionToken: "IQoJb3JpZ2luX2VjEEXAMPLETOKEN==",
+      },
+      date: new Date("2026-12-18T07:00:00Z"),
+      unsignedPayload: true,
+    });
+
+    // Caller Headers remain untouched
+    expect(callerHeaders.has("authorization")).toBe(false);
+    expect(callerHeaders.has("x-amz-date")).toBe(false);
+    expect(callerHeaders.has("x-amz-security-token")).toBe(false);
+
+    // Output headers carry all SigV4 headers
+    expect(signed.payloadHash).toBe("UNSIGNED-PAYLOAD");
+    expect(signed.headers.get("x-amz-content-sha256")).toBe("UNSIGNED-PAYLOAD");
+    expect(signed.headers.get("x-amz-security-token")).toBe("IQoJb3JpZ2luX2VjEEXAMPLETOKEN==");
+    expect(signed.signedHeaders).toBe(
+      "host;x-amz-content-sha256;x-amz-date;x-amz-security-token;x-custom-header",
+    );
+    expect(signed.authorization).toContain(
+      "Credential=ASIAEXAMPLE123456789/20261218/eu-west-1/s3/aws4_request",
+    );
+  });
+
+  it("RFC 3986 encodes special characters (! ' ( ) * and UTF-8)", () => {
+    expect(awsUriEncode("a-z_A.Z~09")).toBe("a-z_A.Z~09");
+    expect(awsUriEncode("!'()* /")).toBe("%21%27%28%29%2A%20%2F");
+    expect(awsUriEncode("a/b", false)).toBe("a/b");
+  });
+});
+
+describe("STS AssumeRoleWithWebIdentity and GetCallerIdentity", () => {
+  const validRoleArn = "arn:aws:iam::123456789012:role/service-role/flamingo-reader";
+
+  it("parses valid IAM role ARNs across partitions and rejects malformed ones", () => {
+    expect(parseAwsIamRoleArn(validRoleArn)).toEqual({
+      partition: "aws",
+      accountId: "123456789012",
+      rolePathAndName: "service-role/flamingo-reader",
+      roleName: "flamingo-reader",
+    });
+    expect(parseAwsIamRoleArn("arn:aws-us-gov:iam::999888777666:role/gov-role")).toEqual({
+      partition: "aws-us-gov",
+      accountId: "999888777666",
+      rolePathAndName: "gov-role",
+      roleName: "gov-role",
+    });
+    expect(parseAwsIamRoleArn("arn:aws-cn:iam::111222333444:role/cn-role")?.partition).toBe("aws-cn");
+
+    expect(parseAwsIamRoleArn("arn:aws:iam::12345:role/short-account")).toBeNull();
+    expect(parseAwsIamRoleArn("arn:aws:iam::123456789012:user/not-a-role")).toBeNull();
+    expect(parseAwsIamRoleArn("arn:aws:iam::123456789012:role/trailing/")).toBeNull();
+    expect(parseAwsIamRoleArn("arn:aws:iam::123456789012:role/double//slash")).toBeNull();
+    expect(parseAwsIamRoleArn("not-an-arn")).toBeNull();
+  });
+
+  it("exchanges an OIDC JWT at the regional STS endpoint and parses XML Credentials", async () => {
+    let capturedUrl = "";
+    let capturedBody = "";
+    let capturedContentType = "";
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input);
+      capturedBody = String(init?.body ?? "");
+      capturedContentType = new Headers(init?.headers).get("content-type") ?? "";
+      return new Response(
+        `<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <AssumeRoleWithWebIdentityResult>
+            <AssumedRoleUser>
+              <Arn>arn:aws:sts::123456789012:assumed-role/flamingo-reader/flamingo-conn-1</Arn>
+              <AssumedRoleId>AROAEXAMPLE123:flamingo-conn-1</AssumedRoleId>
+            </AssumedRoleUser>
+            <Credentials>
+              <AccessKeyId>ASIAIOSFODNN7EXAMPLE</AccessKeyId>
+              <SecretAccessKey>wJalrXUtnFEMI/K7MDENG/bPxRfiCY&amp;EXAMPLEKEY</SecretAccessKey>
+              <SessionToken>FwoGZXIvYXdzEBYaDExampleToken==</SessionToken>
+              <Expiration>2026-12-18T07:15:00Z</Expiration>
+            </Credentials>
+          </AssumeRoleWithWebIdentityResult>
+        </AssumeRoleWithWebIdentityResponse>`,
+        { status: 200, headers: { "Content-Type": "text/xml" } },
+      );
+    };
+
+    const creds = await assumeRoleWithWebIdentity({
+      roleArn: validRoleArn,
+      region: "eu-central-1",
+      webIdentityToken: "eyJhbGciOiJSUzI1NiJ9.payload.sig",
+      roleSessionName: "flamingo-conn-1",
+      durationSeconds: 1800,
+      fetch: mockFetch,
+    });
+
+    expect(capturedUrl).toBe("https://sts.eu-central-1.amazonaws.com/");
+    expect(capturedContentType).toContain("application/x-www-form-urlencoded");
+    const params = new URLSearchParams(capturedBody);
+    expect(params.get("Action")).toBe("AssumeRoleWithWebIdentity");
+    expect(params.get("Version")).toBe("2011-06-15");
+    expect(params.get("RoleArn")).toBe(validRoleArn);
+    expect(params.get("RoleSessionName")).toBe("flamingo-conn-1");
+    expect(params.get("WebIdentityToken")).toBe("eyJhbGciOiJSUzI1NiJ9.payload.sig");
+    expect(params.get("DurationSeconds")).toBe("1800");
+
+    expect(creds).toEqual({
+      accessKeyId: "ASIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCY&EXAMPLEKEY",
+      sessionToken: "FwoGZXIvYXdzEBYaDExampleToken==",
+      expiration: "2026-12-18T07:15:00Z",
+      expiresAtMs: Date.parse("2026-12-18T07:15:00Z"),
+      assumedRoleArn: "arn:aws:sts::123456789012:assumed-role/flamingo-reader/flamingo-conn-1",
+      assumedRoleId: "AROAEXAMPLE123:flamingo-conn-1",
+    });
+  });
+
+  it("uses amazonaws.com.cn for aws-cn roles and rejects partition mismatches", async () => {
+    let capturedUrl = "";
+    const mockFetch: typeof fetch = async (input) => {
+      capturedUrl = String(input);
+      return new Response(
+        `<AssumeRoleWithWebIdentityResponse>
+          <AssumeRoleWithWebIdentityResult>
+            <Credentials>
+              <AccessKeyId>ASIA123</AccessKeyId>
+              <SecretAccessKey>sec</SecretAccessKey>
+              <SessionToken>tok</SessionToken>
+              <Expiration>2026-12-18T07:15:00Z</Expiration>
+            </Credentials>
+          </AssumeRoleWithWebIdentityResult>
+        </AssumeRoleWithWebIdentityResponse>`,
+        { status: 200 },
+      );
+    };
+
+    await assumeRoleWithWebIdentity({
+      roleArn: "arn:aws-cn:iam::123456789012:role/cn-reader",
+      region: "cn-north-1",
+      webIdentityToken: "header.payload.sig",
+      fetch: mockFetch,
+    });
+    expect(capturedUrl).toBe("https://sts.cn-north-1.amazonaws.com.cn/");
+
+    await expect(
+      assumeRoleWithWebIdentity({
+        roleArn: "arn:aws-cn:iam::123456789012:role/cn-reader",
+        region: "us-east-1",
+        webIdentityToken: "header.payload.sig",
+        fetch: mockFetch,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+  });
+
+  it("maps STS XML auth rejections to non-retryable UNAUTHENTICATED and transient errors to retryable UPSTREAM_UNAVAILABLE", async () => {
+    const authErrorXml = `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+      <Error>
+        <Type>Sender</Type>
+        <Code>InvalidIdentityToken</Code>
+        <Message>Incorrect token audience &amp; subject</Message>
+      </Error>
+      <RequestId>req-abc-123</RequestId>
+    </ErrorResponse>`;
+
+    expect(parseStsErrorXml(authErrorXml)).toEqual({
+      type: "Sender",
+      code: "InvalidIdentityToken",
+      message: "Incorrect token audience & subject",
+      requestId: "req-abc-123",
+    });
+
+    try {
+      await assumeRoleWithWebIdentity({
+        roleArn: validRoleArn,
+        region: "us-east-1",
+        webIdentityToken: "header.payload.sig",
+        fetch: async () => new Response(authErrorXml, { status: 400 }),
+      });
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(FlamingoError);
+      const fe = err as FlamingoError;
+      expect(fe.code).toBe("UNAUTHENTICATED");
+      expect(fe.retryable).toBe(false);
+      expect(fe.details).toMatchObject({
+        awsCode: "InvalidIdentityToken",
+        awsMessage: "Incorrect token audience & subject",
+        requestId: "req-abc-123",
+      });
+    }
+
+    const transientXml = `<ErrorResponse>
+      <Error>
+        <Type>Receiver</Type>
+        <Code>IDPCommunicationError</Code>
+        <Message>Could not reach JWKS</Message>
+      </Error>
+      <RequestId>req-503</RequestId>
+    </ErrorResponse>`;
+
+    try {
+      await assumeRoleWithWebIdentity({
+        roleArn: validRoleArn,
+        region: "us-east-1",
+        webIdentityToken: "header.payload.sig",
+        fetch: async () => new Response(transientXml, { status: 400 }),
+      });
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(FlamingoError);
+      const fe = err as FlamingoError;
+      expect(fe.code).toBe("UPSTREAM_UNAVAILABLE");
+      expect(fe.retryable).toBe(true);
+      expect(fe.details).toMatchObject({ awsCode: "IDPCommunicationError" });
+    }
+  });
+
+  it("signs and parses sts:GetCallerIdentity probe responses", async () => {
+    let capturedAuth = "";
+    let capturedSessionToken = "";
+    let capturedUrl = "";
+
+    const identity = await getAwsCallerIdentity({
+      region: "us-west-2",
+      credentials: {
+        accessKeyId: "ASIAEXAMPLE",
+        secretAccessKey: "secret",
+        sessionToken: "temp-token",
+      },
+      date: new Date("2026-12-18T07:00:00Z"),
+      fetch: async (input, init) => {
+        capturedUrl = String(input);
+        const h = new Headers(init?.headers);
+        capturedAuth = h.get("authorization") ?? "";
+        capturedSessionToken = h.get("x-amz-security-token") ?? "";
+        return new Response(
+          `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+            <GetCallerIdentityResult>
+              <Arn>arn:aws:sts::123456789012:assumed-role/flamingo-reader/flamingo</Arn>
+              <UserId>AROAEXAMPLE:flamingo</UserId>
+              <Account>123456789012</Account>
+            </GetCallerIdentityResult>
+          </GetCallerIdentityResponse>`,
+          { status: 200 },
+        );
+      },
+    });
+
+    expect(capturedUrl).toBe("https://sts.us-west-2.amazonaws.com/");
+    expect(capturedAuth).toContain("Credential=ASIAEXAMPLE/20261218/us-west-2/sts/aws4_request");
+    expect(capturedSessionToken).toBe("temp-token");
+    expect(identity).toEqual({
+      account: "123456789012",
+      arn: "arn:aws:sts::123456789012:assumed-role/flamingo-reader/flamingo",
+      userId: "AROAEXAMPLE:flamingo",
+    });
+  });
+});
+
+describe("Curated AWS service registry and host validation", () => {
+  it("exposes all 10 curated AWS services with signing names", () => {
+    expect(AWS_SERVICE_IDS).toEqual([
+      "sts",
+      "s3",
+      "monitoring",
+      "logs",
+      "ce",
+      "dynamodb",
+      "ec2",
+      "lambda",
+      "sqs",
+      "ecs",
+    ]);
+    expect(AWS_SERVICES.s3.doubleEncodePath).toBe(false);
+    expect(AWS_SERVICES.ce.scope).toBe("global");
+    expect(AWS_SERVICES.monitoring.signingName).toBe("monitoring");
+  });
+
+  it("validates regional, virtual-hosted S3, and global Cost Explorer hosts", () => {
+    expect(validateAwsServiceHost("s3.us-west-2.amazonaws.com", "us-west-2", ["s3"])).toMatchObject({
+      serviceId: "s3",
+      signingName: "s3",
+      signingRegion: "us-west-2",
+    });
+
+    expect(
+      validateAwsServiceHost("my-data-bucket.s3.us-west-2.amazonaws.com", "us-west-2", ["s3"]),
+    ).toMatchObject({
+      serviceId: "s3",
+      signingName: "s3",
+      signingRegion: "us-west-2",
+    });
+
+    expect(
+      validateAwsServiceHost("my-bucket.s3.dualstack.eu-west-1.amazonaws.com", "eu-west-1", ["s3"]),
+    ).toMatchObject({
+      serviceId: "s3",
+      signingRegion: "eu-west-1",
+    });
+
+    // Global Cost Explorer always resolves to us-east-1 signingRegion in commercial partition
+    expect(
+      validateAwsServiceHost("ce.us-east-1.amazonaws.com", "eu-west-1", ["ce"]),
+    ).toMatchObject({
+      serviceId: "ce",
+      signingName: "ce",
+      signingRegion: "us-east-1",
+    });
+
+    expect(
+      validateAwsServiceHost("logs.ap-southeast-1.amazonaws.com", "ap-southeast-1", ["logs", "monitoring"]),
+    ).toMatchObject({
+      serviceId: "logs",
+      signingName: "logs",
+      signingRegion: "ap-southeast-1",
+    });
+  });
+
+  it("blocks cross-service, cross-region, SSRF, and malformed hostnames", () => {
+    // Cross-service (ec2 requested when only s3 allowed)
+    expect(() =>
+      validateAwsServiceHost("ec2.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
+    ).toThrowError(FlamingoError);
+
+    // Cross-region
+    expect(() =>
+      validateAwsServiceHost("dynamodb.eu-west-1.amazonaws.com", "us-east-1", ["dynamodb"]),
+    ).toThrowError(FlamingoError);
+
+    // Non-AWS SSRF host and lookalike suffix
+    expect(() =>
+      validateAwsServiceHost("s3.us-east-1.amazonaws.com.evil.example", "us-east-1", ["s3"]),
+    ).toThrowError(FlamingoError);
+
+    // Metadata IP / localhost / port smuggling
+    expect(() =>
+      validateAwsServiceHost("169.254.169.254", "us-east-1", ["ec2"]),
+    ).toThrowError(FlamingoError);
+    expect(() =>
+      validateAwsServiceHost("s3.us-east-1.amazonaws.com:443", "us-east-1", ["s3"]),
+    ).toThrowError(FlamingoError);
+    expect(() =>
+      validateAwsServiceHost("user@s3.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
+    ).toThrowError(FlamingoError);
+
+    // IP-formatted S3 bucket name rejected
+    expect(() =>
+      validateAwsServiceHost("169.254.169.254.s3.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
+    ).toThrowError(FlamingoError);
+  });
+});
+
+describe("AWS IAM OIDC trust policy builder", () => {
+  it("strips https:// and trailing slash from issuer for provider ARN and StringEquals keys", () => {
+    const policy = buildAwsOidcTrustPolicy({
+      issuer: "https://flamingo.semistrict.com/",
+      subject: "org:org_abc:connection:conn_xyz",
+      audience: "sts.amazonaws.com",
+      accountId: "123456789012",
+    });
+
+    expect(policy).toEqual({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: {
+            Federated: "arn:aws:iam::123456789012:oidc-provider/flamingo.semistrict.com",
+          },
+          Action: "sts:AssumeRoleWithWebIdentity",
+          Condition: {
+            StringEquals: {
+              "flamingo.semistrict.com:aud": "sts.amazonaws.com",
+              "flamingo.semistrict.com:sub": "org:org_abc:connection:conn_xyz",
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  it("defaults audience and account placeholder, preserves issuer path, and rejects non-HTTPS issuers", () => {
+    const policy = buildAwsOidcTrustPolicy({
+      issuer: "https://auth.example.com/oidc/",
+      subject: "org:org_1",
+      partition: "aws-us-gov",
+    });
+
+    expect(policy.Statement[0].Principal.Federated).toBe(
+      "arn:aws-us-gov:iam::<AWS_ACCOUNT_ID>:oidc-provider/auth.example.com/oidc",
+    );
+    expect(policy.Statement[0].Condition.StringEquals).toEqual({
+      "auth.example.com/oidc:aud": "sts.amazonaws.com",
+      "auth.example.com/oidc:sub": "org:org_1",
+    });
+
+    expect(() =>
+      buildAwsOidcTrustPolicy({
+        issuer: "http://flamingo.example.com",
+        subject: "org:org_1",
+      }),
+    ).toThrowError(FlamingoError);
+  });
+});

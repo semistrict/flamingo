@@ -55,6 +55,12 @@ export interface Env {
    * keys (used for R2 asset SSE-C encryption and `$secret` / OAuth / identity key sealing).
    */
   SECRETS_KEY?: string;
+  /**
+   * Optional RS256 PKCS#8 PEM private key used to sign short-lived OIDC workload identity tokens
+   * and publish `/.well-known/openid-configuration` and `/.well-known/jwks.json` for keyless cloud
+   * federation (e.g. AWS STS `AssumeRoleWithWebIdentity`).
+   */
+  WORKLOAD_IDENTITY_KEY?: string;
 
   /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
   FEATURED_TEMPLATES?: string;

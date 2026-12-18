@@ -18,6 +18,7 @@ import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import { sitePreviewCookieFrom } from "./sites/preview-token.ts";
 
 import { apiSession } from "./api/shared.ts";
+import { handleWorkloadIdentityRequest } from "./api/workload-identity-api.ts";
 import { handleAuthRequest } from "./api/auth-api.ts";
 import { handleSuperadminRequest, handleBootstrapRequest } from "./api/superadmin-api.ts";
 import { handleConsoleDatabasesRequest, handleConsoleLogsAndFoldersRequest } from "./api/console-databases-api.ts";
@@ -46,6 +47,7 @@ export async function handleWorkerApiRequest(
 
     const accountResponse =
       (await handleBouncerRequest(request, env)) ??
+      (await handleWorkloadIdentityRequest(request, env, url)) ??
       (await handleAuthRequest(request, env, url)) ??
       (await handleTemplateUsePage(request, env, url)) ??
       (await handleSuperadminRequest(request, env, url));
