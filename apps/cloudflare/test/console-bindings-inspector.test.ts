@@ -1,7 +1,10 @@
-import { SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
-import type { ConsoleDatabaseBindingsResponse } from "../src/api/console-databases-api.ts";
+import {
+  inspectStoredBindings,
+  type ConsoleDatabaseBindingsResponse,
+} from "../src/api/console-databases-api.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
@@ -224,11 +227,94 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           connectionName: "aws",
           gatekeeperBinding: "AWS_OPS",
           grantState: "needs_setup",
-          availableResourceTypes: ["lambda_function", "ec2_instance"],
+          availableResourceTypes: ["region", "s3_bucket", "lambda_function", "ec2_instance"],
         });
       }
+
+      // 5. Broken binding resilience: a corrupted binding in storage yields inspectError without
+      //    failing the endpoint or disturbing sibling valid bindings.
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        {
+          description: "Binding that will later fail inspection.",
+          source: CLEAN_BINDING_SOURCE,
+        },
+        { id: "BROKEN_BINDING" },
+      );
+      const brokenSource = "export default class Broken { invalid(";
+      await runInDurableObject(db, (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE _records SET data_json = ? WHERE path = ?",
+          JSON.stringify({
+            description: "Binding that will later fail inspection.",
+            source: brokenSource,
+          }),
+          "flamingo:bindings/BROKEN_BINDING",
+        );
+      });
+
+      const resilientRes = await SELF.fetch(bindingsUrl, {
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(resilientRes.status).toBe(200);
+      const resilientPayload = (await resilientRes.json()) as ConsoleDatabaseBindingsResponse;
+      expect(resilientPayload.bindings.map((b) => b.name)).toEqual([
+        "AWS_OPS",
+        "BROKEN_BINDING",
+        "UNTYPED_HELPER",
+      ]);
+
+      const intactAws = resilientPayload.bindings.find((b) => b.name === "AWS_OPS")!;
+      expect(intactAws.inspectError).toBeUndefined();
+      expect(intactAws.methods).toEqual(expect.arrayContaining(["listResources", "openLambda"]));
+
+      const broken = resilientPayload.bindings.find((b) => b.name === "BROKEN_BINDING")!;
+      expect(broken.methods).toEqual([]);
+      expect(broken.types).toBe("");
+      expect(broken.typeWarnings).toEqual([]);
+      expect(broken.source).toBe(brokenSource);
+      expect(broken.inspectError).toBeTruthy();
     } finally {
       restore();
     }
+  });
+
+  it("isolates both thrown and rejected inspections per binding in inspectStoredBindings", async () => {
+    const results = await inspectStoredBindings(
+      [
+        { name: "Z_REJECTED", definition: { description: "Rejects", source: "export default class Z { a(): void {} }" } },
+        { name: "A_VALID", definition: { description: "Valid", source: "export default class A { ok(): boolean { return true; } }" } },
+        { name: "M_THROWN", definition: { description: "Throws", source: "export default class M { bad(" } },
+      ],
+      async (mod) => {
+        if (mod.source.includes("class Z")) throw new Error("Isolate crashed");
+        if (mod.source.includes("class M")) return { thrown: { name: "SyntaxError", message: "Unexpected EOF" } };
+        return { methods: ["ok"], types: "export default class A { ok(): boolean; }", typeWarnings: [] };
+      },
+    );
+
+    expect(results.map((r) => r.name)).toEqual(["A_VALID", "M_THROWN", "Z_REJECTED"]);
+    expect(results[0]).toMatchObject({
+      name: "A_VALID",
+      methods: ["ok"],
+      types: "export default class A { ok(): boolean; }",
+      typeWarnings: [],
+    });
+    expect(results[0]!.inspectError).toBeUndefined();
+    expect(results[1]).toMatchObject({
+      name: "M_THROWN",
+      methods: [],
+      types: "",
+      typeWarnings: [],
+      inspectError: "Unexpected EOF",
+    });
+    expect(results[2]).toMatchObject({
+      name: "Z_REJECTED",
+      methods: [],
+      types: "",
+      typeWarnings: [],
+      inspectError: "Isolate crashed",
+    });
   });
 });

@@ -2,21 +2,16 @@ import {
   DatabaseSurfaceSchema,
   doNames,
   FlamingoError,
-  MAX_QUERY_LIMIT,
-  RESERVED_APIS_COLLECTION,
-  type EnvEntryDescription,
-  type EnvEntryInfo,
   type LogLevel,
   type LogSource,
   type PageApiStatus,
-  type QueryResponse,
   type Team,
   type TeamDetails,
   type TeamInput,
   type TeamMember,
   type TeamRole,
 } from "@flamingo/protocol";
-import { bindingModule } from "@flamingo/core";
+import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { isSameOriginRequest } from "../http.ts";
 import {
@@ -27,7 +22,7 @@ import {
   resolveAuthFromBouncerSession,
 } from "../auth.ts";
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
-import { databaseCodeRunner, databaseCodeRuntime } from "../code/service.ts";
+import { databaseCodeRuntime } from "../code/service.ts";
 import { assertDatabaseOwner, authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
 import { validateSlugInput } from "../dos/org-slugs.ts";
@@ -82,13 +77,60 @@ export interface ConsoleBindingInfo {
   inspectError?: string;
 }
 
-export interface ConsoleBindingApiStatus extends PageApiStatus {
-  gatekeeperBinding?: string;
-}
+export type ConsoleBindingApiStatus = PageApiStatus;
 
 export interface ConsoleDatabaseBindingsResponse {
   bindings: ConsoleBindingInfo[];
   apis: ConsoleBindingApiStatus[];
+}
+
+/**
+ * Inspect each stored binding once in parallel, isolating compilation/load failures per binding
+ * so a single broken module never takes down the Bindings inspector endpoint.
+ */
+export async function inspectStoredBindings(
+  storedBindings: readonly StoredBinding[],
+  inspect: CodeRuntime["inspect"],
+): Promise<ConsoleBindingInfo[]> {
+  const sorted = [...storedBindings].sort((a, b) => a.name.localeCompare(b.name));
+  const settled = await Promise.allSettled(
+    sorted.map(async (stored) => inspect(await bindingModule(stored.definition.source))),
+  );
+  return settled.map((result, index) => {
+    const stored = sorted[index]!;
+    const base = {
+      name: stored.name,
+      description: stored.definition.description,
+      source: stored.definition.source,
+    };
+    if (result.status === "rejected") {
+      const reason = result.reason;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      return {
+        ...base,
+        methods: [],
+        types: "",
+        typeWarnings: [],
+        inspectError: message || "Binding inspection failed.",
+      };
+    }
+    const inspected = result.value;
+    if ("thrown" in inspected) {
+      return {
+        ...base,
+        methods: [],
+        types: "",
+        typeWarnings: [],
+        inspectError: inspected.thrown.message || "Binding inspection failed.",
+      };
+    }
+    return {
+      ...base,
+      methods: inspected.methods,
+      types: inspected.types,
+      typeWarnings: inspected.typeWarnings,
+    };
+  });
 }
 
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
@@ -423,59 +465,19 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
       "inspect database bindings",
     );
     const scope = { orgId: session.orgId, databaseId };
-    const runner = databaseCodeRunner(env, url.origin, scope);
     const runtime = databaseCodeRuntime(env, scope);
 
-    const [entries, apiStatuses, apiDocs] = await Promise.all([
-      runner.describe(auth) as Promise<EnvEntryInfo[]>,
+    const [storedBindings, apiStatuses] = await Promise.all([
+      db.listCodeBindings(auth),
       db.listPageApis(auth),
-      db.queryRecords(auth, {
-        collection: RESERVED_APIS_COLLECTION,
-        collectionGroup: false,
-        recursive: false,
-        limit: MAX_QUERY_LIMIT,
-        explain: false,
-      }) as Promise<QueryResponse>,
     ]);
 
-    const bindingEntries = entries
-      .filter((entry) => entry.kind === "binding")
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    const bindings: ConsoleBindingInfo[] = await Promise.all(
-      bindingEntries.map(async (entry) => {
-        const described = (await runner.describe(auth, entry.name)) as EnvEntryDescription;
-        const inspected = described.source
-          ? await runtime.inspect(await bindingModule(described.source))
-          : null;
-        const typeWarnings = inspected && "typeWarnings" in inspected ? inspected.typeWarnings : [];
-        const inspectError = inspected && "thrown" in inspected ? inspected.thrown.message : undefined;
-        return {
-          name: described.name,
-          description: described.description,
-          methods: described.methods ?? [],
-          types: described.types ?? "",
-          typeWarnings,
-          ...(described.source !== undefined ? { source: described.source } : {}),
-          ...(inspectError ? { inspectError } : {}),
-        };
-      }),
-    );
+    const bindings = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
 
     const apiBase = `${url.origin}/v1/orgs/${encodeURIComponent(session.orgId)}/dbs/${encodeURIComponent(databaseId)}/apis`;
-    const gatekeeperByApiId = new Map<string, string>();
-    for (const record of apiDocs.records) {
-      const gatekeeper = record.data?.gatekeeperBinding;
-      if (typeof gatekeeper === "string" && gatekeeper.trim()) {
-        gatekeeperByApiId.set(record.id, gatekeeper.trim());
-      }
-    }
     const apis: ConsoleBindingApiStatus[] = apiStatuses.map((status) => ({
       ...status,
       connectUrl: status.auth === "oauth2" ? `${apiBase}/${encodeURIComponent(status.id)}/connect` : null,
-      ...(gatekeeperByApiId.has(status.id)
-        ? { gatekeeperBinding: gatekeeperByApiId.get(status.id)! }
-        : {}),
     }));
 
     const payload: ConsoleDatabaseBindingsResponse = { bindings, apis };

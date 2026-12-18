@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Blocks, CheckCircle2, ChevronRight, Code2, FileCode2, Plug, RefreshCw, ShieldAlert, Terminal } from "lucide-react";
 import type { ConsoleBindingApiStatus, ConsoleBindingInfo, ConsoleDatabaseBindingsResponse } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
@@ -7,30 +7,36 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 interface BindingsPanelProps {
   databaseId: string;
 }
 
 const AMBER_BADGE = "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-200";
-const GRANT_LABELS: Record<string, string> = { ready: "Ready", needs_grant: "Needs grant", needs_connect: "Needs connect", needs_setup: "Needs setup" };
+const GRANT_LABELS: Record<string, string> = {
+  ready: "Ready", needs_grant: "Needs grant", needs_connect: "Needs connect", needs_setup: "Needs setup", needs_resource: "Needs resources",
+};
 
 function GrantStateBadge({ state }: { state: ConsoleBindingApiStatus["grantState"] }) {
   const label = (state && GRANT_LABELS[state]) || "Configured";
   if (state === "ready") return <Badge variant="success">{label}</Badge>;
-  const isPending = state === "needs_grant" || state === "needs_connect" || state === "needs_setup";
+  const isPending = state === "needs_grant" || state === "needs_connect" || state === "needs_setup" || state === "needs_resource";
   return <Badge variant="outline" className={isPending ? AMBER_BADGE : undefined}>{label}</Badge>;
 }
 
 function TypeHealthBadge({ binding }: { binding: ConsoleBindingInfo }) {
   if (binding.inspectError) return <Badge variant="destructive"><ShieldAlert className="size-3" /> Compile error</Badge>;
+  if (!binding.types.trim()) return <Badge variant="outline" className={AMBER_BADGE}><AlertTriangle className="size-3" /> Types unavailable</Badge>;
   if (binding.typeWarnings.length === 0) return <Badge variant="success"><CheckCircle2 className="size-3" /> Clean types</Badge>;
   const n = binding.typeWarnings.length;
-  return (
-    <Badge variant="outline" className={AMBER_BADGE}>
-      <AlertTriangle className="size-3" /> {n} type {n === 1 ? "warning" : "warnings"}
-    </Badge>
-  );
+  return <Badge variant="outline" className={AMBER_BADGE}><AlertTriangle className="size-3" /> {n} type {n === 1 ? "warning" : "warnings"}</Badge>;
+}
+
+function TypeHealthIcon({ binding }: { binding: ConsoleBindingInfo }) {
+  if (binding.inspectError) return <ShieldAlert className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />;
+  if (!binding.types.trim() || binding.typeWarnings.length > 0) return <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />;
+  return <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />;
 }
 
 function BindingDetailCard({
@@ -123,15 +129,16 @@ function BindingDetailCard({
                 <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-open:rotate-90" />
                 <Code2 className="size-3.5 text-muted-foreground" />
                 <span>TypeScript Source</span>
-                <span className="font-mono text-[11px] font-normal text-muted-foreground">
-                  {sourceLines} {sourceLines === 1 ? "line" : "lines"}
-                </span>
               </span>
-              <span onClick={(e) => e.stopPropagation()}>
-                <CopyButton value={binding.source} label="Copy source" copiedLabel="Copied" />
+              <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                {sourceLines} {sourceLines === 1 ? "line" : "lines"}
               </span>
             </summary>
             <div className="min-w-0 border-t border-border/70">
+              <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+                <span className="truncate font-mono">flamingo:bindings/{binding.name}</span>
+                <CopyButton value={binding.source} label="Copy source" copiedLabel="Copied" />
+              </div>
               <pre className="max-h-[28rem] overflow-auto p-3.5 font-mono text-xs leading-relaxed text-foreground">
                 <code>{binding.source}</code>
               </pre>
@@ -225,20 +232,27 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
-    async (opts?: { isRefresh?: boolean; signal?: AbortSignal }) => {
+    async (opts?: { isRefresh?: boolean }) => {
+      requestAbortRef.current?.abort();
+      const controller = new AbortController();
+      requestAbortRef.current = controller;
+      const { signal } = controller;
+
       if (opts?.isRefresh) setRefreshing(true);
       else setLoading(true);
       setError(null);
       try {
         const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/bindings`, {
-          signal: opts?.signal,
+          signal,
           headers: { Accept: "application/json" },
         });
         const body = (await res.json().catch(() => ({}))) as {
           error?: { message?: string };
         } & Partial<ConsoleDatabaseBindingsResponse>;
+        if (signal.aborted) return;
         if (!res.ok) throw new Error(body.error?.message ?? `Failed to load bindings (${res.status})`);
         const next: ConsoleDatabaseBindingsResponse = {
           bindings: Array.isArray(body.bindings) ? body.bindings : [],
@@ -249,9 +263,12 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
           prev && next.bindings.some((b) => b.name === prev) ? prev : (next.bindings[0]?.name ?? null),
         );
       } catch (err) {
-        if (!opts?.signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+        if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (!opts?.signal?.aborted) {
+        if (requestAbortRef.current === controller) {
+          requestAbortRef.current = null;
+        }
+        if (!signal.aborted) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -261,9 +278,13 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load({ signal: controller.signal });
-    return () => controller.abort();
+    setData(null);
+    setSelectedName(null);
+    void load();
+    return () => {
+      requestAbortRef.current?.abort();
+      requestAbortRef.current = null;
+    };
   }, [load]);
 
   const bindings = data?.bindings ?? [];
@@ -334,51 +355,49 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+        <Tabs
+          orientation="vertical"
+          value={selectedBinding?.name ?? ""}
+          onValueChange={(value) => {
+            if (typeof value === "string") setSelectedName(value);
+          }}
+          className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]"
+        >
           <Card className="h-fit p-3 sm:p-3">
-            <div className="space-y-1" role="listbox" aria-label="Stored bindings">
+            <TabsList
+              aria-label="Stored bindings"
+              className="flex h-auto w-full flex-col items-stretch gap-1 border-0 bg-transparent p-0"
+            >
               {bindings.map((binding) => {
-                const isSelected = selectedBinding?.name === binding.name;
                 const linkedCount = apis.filter((api) => api.gatekeeperBinding === binding.name).length;
                 return (
-                  <button
+                  <TabsTrigger
                     key={binding.name}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onClick={() => setSelectedName(binding.name)}
-                    className={`flex w-full min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${
-                      isSelected
-                        ? "border-primary/45 bg-primary/10 text-foreground"
-                        : "border-transparent bg-transparent text-foreground hover:border-border/80 hover:bg-muted/50"
-                    }`}
+                    value={binding.name}
+                    className="flex w-full min-w-0 flex-col items-stretch gap-1 rounded-lg border border-transparent bg-transparent px-3 py-2.5 text-left font-normal whitespace-normal text-foreground hover:border-border/80 hover:bg-muted/50 data-[active]:border-primary/45 data-[active]:bg-primary/10 data-[active]:text-foreground dark:data-[active]:text-foreground"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <code className="truncate font-mono text-xs font-semibold">env.{binding.name}</code>
-                      {binding.inspectError ? (
-                        <ShieldAlert className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                      ) : binding.typeWarnings.length === 0 ? (
-                        <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      ) : (
-                        <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
-                      )}
+                      <TypeHealthIcon binding={binding} />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span>{binding.methods.length} {binding.methods.length === 1 ? "method" : "methods"}</span>
                       {linkedCount > 0 && <span>· {linkedCount} {linkedCount === 1 ? "API" : "APIs"}</span>}
                     </div>
-                  </button>
+                  </TabsTrigger>
                 );
               })}
-            </div>
+            </TabsList>
           </Card>
-          {selectedBinding && (
-            <BindingDetailCard
-              binding={selectedBinding}
-              linkedApis={apis.filter((api) => api.gatekeeperBinding === selectedBinding.name)}
-            />
-          )}
-        </div>
+          {bindings.map((binding) => (
+            <TabsContent key={binding.name} value={binding.name} className="min-w-0">
+              <BindingDetailCard
+                binding={binding}
+                linkedApis={apis.filter((api) => api.gatekeeperBinding === binding.name)}
+              />
+            </TabsContent>
+          ))}
+        </Tabs>
       )}
 
       {!loading && data && (

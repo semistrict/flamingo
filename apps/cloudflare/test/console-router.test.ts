@@ -2,6 +2,7 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import {
+  INSPECTOR_ROUTE_TABS,
   SETTINGS_SECTIONS,
   WORKSPACE_VIEW_PATHS,
   canonicalizeConsoleHref,
@@ -17,6 +18,7 @@ import {
   validateInspectorSearch,
   validateWorkspaceSearch,
 } from "../src/components/console-ux-helpers.ts";
+import { INSPECTOR_TABS } from "../src/components/inspector/inspector-types.ts";
 
 describe("Console path routing — pure helpers", () => {
   it("resolves all legacy /?view=... and /?folder=... workspace redirects while preserving ?q=", () => {
@@ -218,6 +220,33 @@ describe("Console path routing — pure helpers", () => {
     });
   });
 
+  it("keeps INSPECTOR_ROUTE_TABS in lockstep with INSPECTOR_TABS for every inspector tab", () => {
+    expect(INSPECTOR_ROUTE_TABS).toBe(INSPECTOR_TABS);
+    for (const tab of INSPECTOR_TABS) {
+      expect(isInspectorRouteTab(tab), tab).toBe(true);
+      const redirect = resolveLegacyInspectorRedirect("db_demo", `?tab=${tab}`);
+      if (tab === "records") {
+        expect(redirect, tab).toEqual({
+          to: "/databases/$databaseId",
+          params: { databaseId: "db_demo" },
+          search: {},
+          hash: undefined,
+        });
+        expect(canonicalizeConsoleHref(`/databases/db_demo?tab=${tab}`), tab).toBe("/databases/db_demo");
+      } else {
+        expect(redirect, tab).toEqual({
+          to: "/databases/$databaseId/$tab",
+          params: { databaseId: "db_demo", tab },
+          search: {},
+          hash: undefined,
+        });
+        expect(canonicalizeConsoleHref(`/databases/db_demo?tab=${tab}`), tab).toBe(
+          `/databases/db_demo/${tab}`,
+        );
+      }
+    }
+  });
+
   it("canonicalizes both legacy and modern console hrefs for Inbox navigation without altering hosted site URLs", () => {
     expect(canonicalizeConsoleHref("/?view=all")).toBe("/databases");
     expect(canonicalizeConsoleHref("/?view=inbox&q=alert")).toBe("/inbox?q=alert");
@@ -290,6 +319,7 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
       // 3. Legacy inspector query redirects (preserving ?collection=...)
       const inspectorCases: Array<[string, string]> = [
         ["/databases/db_demo?tab=rules&collection=users", "/databases/db_demo/rules?collection=users"],
+        ["/databases/db_demo?tab=bindings", "/databases/db_demo/bindings"],
         ["/databases/db_demo?tab=checkpoints", "/databases/db_demo/checkpoints"],
         ["/databases/db_demo?tab=logs", "/databases/db_demo/logs"],
         ["/databases/db_demo?tab=internals", "/databases/db_demo/internals"],

@@ -3527,6 +3527,31 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.rulesStore.rules().assertAllowed({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record });
   }
 
+  /**
+   * Whether `hydrated` may inspect/discover an installed API (`inspectPageApi` / `listPageApis`):
+   * allowed when Security Rules permit `allow invoke` on `flamingo:apis/{apiId}`, or when the API
+   * links a `gatekeeperBinding` whose `flamingo:bindings/{name}` record permits `allow invoke`.
+   * Actual upstream proxy calls (`planApiCall`) still strictly require `allow invoke` on
+   * `flamingo:apis/{apiId}` directly.
+   */
+  private canInspectPageApi(hydrated: AuthContext, installed: InstalledApi): boolean {
+    const rules = this.rulesStore.rules();
+    if (rules.authorize({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record }).allowed) {
+      return true;
+    }
+    const gatekeeper = installed.api.gatekeeperBinding;
+    if (typeof gatekeeper !== "string" || gatekeeper.length === 0) return false;
+    if (!BINDING_NAME_RE.test(gatekeeper) || RESERVED_ENV_NAMES.has(gatekeeper)) return false;
+    const bindingRecord = this.getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${gatekeeper}`);
+    if (!bindingRecord || !this.storedBindingSync(bindingRecord)) return false;
+    return rules.authorize({
+      method: "invoke",
+      path: bindingRecord.path,
+      auth: hydrated,
+      resource: bindingRecord,
+    }).allowed;
+  }
+
   /** Whose OAuth connection `hydrated` uses for an API, enforcing who may manage the shared one. */
   private connectionPrincipalSync(hydrated: AuthContext, installed: InstalledApi, manage: boolean): string {
     const principal = this.pageApis.principalFor(installed, hydrated);
@@ -3571,7 +3596,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.consumer(installed);
   }
 
-  /** Inspect one installed API that this caller is authorized to invoke. */
+  /** Inspect one installed API that this caller is authorized to invoke (directly or via its Gatekeeper binding). */
   async inspectPageApi(
     auth: AuthContext,
     apiId: string,
@@ -3584,7 +3609,9 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
-    this.assertInvokeAllowedSync(hydrated, installed);
+    if (!this.canInspectPageApi(hydrated, installed)) {
+      this.assertInvokeAllowedSync(hydrated, installed);
+    }
     return {
       id: installed.id,
       api: installed.api,
@@ -3593,13 +3620,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }
 
-  /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
+  /** APIs this caller may invoke (directly or via a linked Gatekeeper binding), with OAuth connection status. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    const rules = this.rulesStore.rules();
     const allowed = this.pageApis.listSync()
-      .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed);
+      .filter((a) => this.canInspectPageApi(hydrated, a));
     const consumers = allowed
       .filter((a) => a.api.auth.type === "connection")
       .map((a) => this.consumer(a));
@@ -3610,6 +3636,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     return Promise.all(allowed.map(async (a) => {
       const baseStatus = this.pageApis.status(a, hydrated);
+      const gatekeeperField = a.api.gatekeeperBinding ? { gatekeeperBinding: a.api.gatekeeperBinding } : {};
       if (a.api.auth.type !== "connection") {
         const providerEntry = matchProviderByHosts(a.api.hosts);
         const grantState: PageApiGrantState =
@@ -3617,6 +3644,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         return {
           ...baseStatus,
           ...(providerEntry ? { provider: providerEntry.id } : {}),
+          ...gatekeeperField,
           connectionName: null,
           resources: [],
           availableResourceTypes: mergeApiAvailableResourceTypes(providerEntry?.id, a.api.resourceTypes).map((r) => r.kind),
@@ -3630,6 +3658,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const common = {
         ...baseStatus,
         ...(providerEntry ? { provider: providerEntry.id } : {}),
+        ...gatekeeperField,
         connectionName: a.api.auth.name,
         availableResourceTypes,
       };

@@ -1061,6 +1061,8 @@ export interface PageApiStatus {
   needsGrant?: boolean;
   /** Org connection name when backed by a connection. */
   connectionName?: string | null;
+  /** Optional stored binding (`flamingo:bindings`) linked as Gatekeeper for this API. */
+  gatekeeperBinding?: string;
   /** High-level readiness/action state for this API. */
   grantState?: PageApiGrantState;
   /** Sub-account resources approved for this database/viewer. */

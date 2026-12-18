@@ -5,6 +5,7 @@ import type {
   ThemeColorKey,
   ThemeColorOverrides,
 } from "@flamingo/protocol";
+import { INSPECTOR_TABS, type InspectorTab } from "./inspector/inspector-types.ts";
 
 export interface InboxListState {
   events: InboxEvent[];
@@ -362,16 +363,8 @@ export function resolveLegacySettingsRedirect(
   };
 }
 
-export const INSPECTOR_ROUTE_TABS = [
-  "records",
-  "rules",
-  "checkpoints",
-  "internals",
-  "template",
-  "logs",
-  "audit",
-] as const;
-export type InspectorRouteTab = (typeof INSPECTOR_ROUTE_TABS)[number];
+export const INSPECTOR_ROUTE_TABS = INSPECTOR_TABS;
+export type InspectorRouteTab = InspectorTab;
 
 const INSPECTOR_ROUTE_TAB_SET = new Set<string>(INSPECTOR_ROUTE_TABS);
 

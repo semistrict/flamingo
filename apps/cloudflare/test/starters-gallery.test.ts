@@ -780,17 +780,9 @@ describe("Built-in Day-1 Starter Gallery", () => {
         return fallback(input, init);
       }) as typeof fetch;
 
-      // Non-operator org member is blocked from direct flamingo:apis/github invoke (Gatekeeper-only),
-      // while operators retain direct access.
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(admin.orgId, created.id));
-      let directInspectErr: unknown;
-      try {
-        await dbStub.inspectPageApi(member.auth, "github");
-      } catch (caught) {
-        directInspectErr = caught;
-      }
-      expect(toFlamingoError(directInspectErr)).toMatchObject({ code: "RULE_DENIED" });
-
+      // Non-operator org member is still blocked from direct raw HTTP proxy calls (Gatekeeper-only),
+      // while gaining access/discovery on GET /apis/github/access and GET /apis because
+      // flamingo:apis/github links gatekeeperBinding: "GITHUB" (which members can invoke).
       const directProxyRes = await SELF.fetch(
         `${admin.base}/dbs/${created.id}/apis/proxy/api.github.com/repos/semistrict/flamingo`,
         { headers: member.headers },
@@ -799,6 +791,35 @@ describe("Built-in Day-1 Starter Gallery", () => {
       expect(await directProxyRes.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
       expect(upstreamHits).toEqual([]);
 
+      const memberAccessRes = await SELF.fetch(
+        `${admin.base}/dbs/${created.id}/apis/github/access`,
+        { headers: member.headers },
+      );
+      expect(memberAccessRes.status).toBe(200);
+      expect(await memberAccessRes.json()).toMatchObject({
+        apiId: "github",
+        grantState: "ready",
+      });
+
+      const memberListRes = await SELF.fetch(
+        `${admin.base}/dbs/${created.id}/apis`,
+        { headers: member.headers },
+      );
+      expect(memberListRes.status).toBe(200);
+      const memberListBody = (await memberListRes.json()) as {
+        apis: Array<{ id: string; gatekeeperBinding?: string; grantState?: string }>;
+      };
+      expect(memberListBody.apis).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "github",
+            gatekeeperBinding: "GITHUB",
+            grantState: "ready",
+          }),
+        ]),
+      );
+
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(admin.orgId, created.id));
       const adminInspected = await dbStub.inspectPageApi(admin.auth, "github");
       expect(adminInspected.id).toBe("github");
 
