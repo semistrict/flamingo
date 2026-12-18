@@ -1479,12 +1479,28 @@ const STARTER_INDEX_HTML = `<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Flamingo App</title>
+  <link rel="stylesheet" href="/__flamingo/ui.css" />
+  <script type="module" src="/__flamingo/ui.js"></script>
 </head>
 <body>
-  <main style="max-width: 44rem; margin: 2rem auto; padding: 0 1rem;">
-    <h1>Flamingo App</h1>
-    <p id="status">Connecting…</p>
-    <ul id="items"></ul>
+  <main class="fl-page fl-stack" style="--fl-page-max: 44rem;">
+    <header class="fl-row fl-row-between">
+      <div>
+        <h1 style="margin: 0; font-size: 1.5rem;">Flamingo App</h1>
+        <p id="status" style="margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px;">Connecting…</p>
+      </div>
+      <span id="count" class="fl-badge">0 items</span>
+    </header>
+
+    <section class="fl-card">
+      <div class="fl-card-body fl-stack fl-stack-sm">
+        <form id="create-form" class="fl-row fl-row-sm fl-row-nowrap">
+          <input id="title-input" class="fl-input" placeholder="Add a new item…" required />
+          <button type="submit" class="fl-btn fl-btn-primary">Add</button>
+        </form>
+        <div id="items" class="fl-stack fl-stack-xs"></div>
+      </div>
+    </section>
   </main>
   <script type="module" src="./app.js"></script>
 </body>
@@ -1492,23 +1508,55 @@ const STARTER_INDEX_HTML = `<!doctype html>
 `;
 
 const STARTER_APP_JS = `import { createSiteClient } from "/__flamingo/client.js";
+import { flToast } from "/__flamingo/ui.js";
 
 const { db, site } = await createSiteClient();
 const statusEl = document.getElementById("status");
+const countEl = document.getElementById("count");
 const itemsEl = document.getElementById("items");
+const formEl = document.getElementById("create-form");
+const titleInput = document.getElementById("title-input");
 
 statusEl.textContent = \`Signed in as \${site.viewer.name ?? site.viewer.principalType}\`;
 
 const byId = new Map();
 function render() {
+  const records = [...byId.values()];
+  countEl.textContent = \`\${records.length} \${records.length === 1 ? "item" : "items"}\`;
+  if (records.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "fl-empty";
+    empty.textContent = "No items yet. Add your first item above.";
+    itemsEl.replaceChildren(empty);
+    return;
+  }
   itemsEl.replaceChildren(
-    ...[...byId.values()].map((rec) => {
-      const li = document.createElement("li");
-      li.textContent = rec.data.title ?? rec.id;
-      return li;
+    ...records.map((rec) => {
+      const row = document.createElement("div");
+      row.className = "fl-row fl-row-between";
+      row.style.padding = "8px 10px";
+      row.style.borderRadius = "calc(var(--radius) - 2px)";
+      row.style.border = "1px solid var(--border)";
+      const title = document.createElement("span");
+      title.textContent = rec.data.title ?? rec.id;
+      row.appendChild(title);
+      return row;
     }),
   );
 }
+
+formEl.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const title = titleInput.value.trim();
+  if (!title) return;
+  try {
+    await db.collection("items").create({ title });
+    titleInput.value = "";
+    flToast({ title: "Item added", variant: "success" });
+  } catch (err) {
+    flToast({ title: err?.message ?? "Could not add item", variant: "error" });
+  }
+});
 
 db.collection("items").subscribe(
   { includeInitial: true },

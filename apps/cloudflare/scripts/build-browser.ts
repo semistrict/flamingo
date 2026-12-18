@@ -6,8 +6,11 @@
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
  * - `dist-browser/extension-sdk.js`: the Cap'n Web SDK for sandboxed extensions (ES module).
  * - `dist-browser/preview-runtime.js`: ARIA snapshot + ref runtime injected into headless preview frames (IIFE).
+ * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
+ * - `dist-browser/ui.css`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
  * Each is built separately so none needs shared chunks.
  */
+import { writeFile } from "node:fs/promises";
 import { build, type InlineConfig } from "vite";
 
 const entries: Array<{ entry: string; fileName: string; format: "iife" | "es"; name?: string }> = [
@@ -16,6 +19,7 @@ const entries: Array<{ entry: string; fileName: string; format: "iife" | "es"; n
   { entry: "src/browser/page-bridge.ts", fileName: "page-bridge.js", format: "iife" },
   { entry: "src/browser/extension-sdk.ts", fileName: "extension-sdk.js", format: "es" },
   { entry: "src/browser/preview-runtime.ts", fileName: "preview-runtime.js", format: "iife", name: "__FlamingoPreviewBundle" },
+  { entry: "src/browser/ui-kit.ts", fileName: "ui.js", format: "es" },
 ];
 
 for (const [i, { entry, fileName, format, name }] of entries.entries()) {
@@ -33,3 +37,32 @@ for (const [i, { entry, fileName, format, name }] of entries.entries()) {
   };
   await build(config);
 }
+
+// Build and minify `src/browser/ui-kit.css` -> `dist-browser/ui.css` without emitting an empty JS chunk.
+const cssResult = await build({
+  configFile: false,
+  logLevel: "warn",
+  publicDir: false,
+  build: {
+    write: false,
+    cssMinify: true,
+    rollupOptions: {
+      input: "src/browser/ui-kit.css",
+    },
+  },
+});
+
+const outputs = Array.isArray(cssResult) ? cssResult : [cssResult];
+let minifiedCss: string | null = null;
+for (const out of outputs) {
+  if (!("output" in out)) continue;
+  for (const item of out.output) {
+    if (item.type === "asset" && item.fileName.endsWith(".css")) {
+      minifiedCss = typeof item.source === "string" ? item.source : new TextDecoder().decode(item.source);
+    }
+  }
+}
+if (!minifiedCss) {
+  throw new Error("Failed to emit minified dist-browser/ui.css from src/browser/ui-kit.css");
+}
+await writeFile("dist-browser/ui.css", minifiedCss, "utf8");

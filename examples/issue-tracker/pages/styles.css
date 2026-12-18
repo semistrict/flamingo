@@ -1,7 +1,4 @@
-button, input, textarea, select {
-  font: inherit;
-  color: inherit;
-}
+/* Issue Tracker app-specific layout styles; base controls, dialogs, selects, tabs, badges, and toasts come from `/__flamingo/ui.css`. */
 
 .shell {
   display: grid;
@@ -24,7 +21,7 @@ button, input, textarea, select {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
-  background: color-mix(in srgb, var(--card) 75%, transparent);
+  background: color-mix(in oklch, var(--card) 75%, transparent);
   color: var(--card-foreground);
   padding: 16px 12px;
   gap: 14px;
@@ -57,43 +54,6 @@ button, input, textarea, select {
   font-weight: 700;
 }
 
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border-radius: calc(var(--radius) - 2px);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  font-size: 12.5px;
-}
-
-.icon-btn:hover {
-  background: var(--muted);
-  color: var(--foreground);
-}
-
-.icon-btn.bordered {
-  border-color: var(--border);
-  background: var(--card);
-  color: var(--foreground);
-}
-
-.icon-btn.primary {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-color: var(--primary);
-  font-weight: 500;
-}
-
-.icon-btn.danger:hover {
-  background: color-mix(in srgb, var(--destructive) 16%, transparent);
-  color: var(--destructive);
-}
-
 .nav-group {
   display: flex;
   flex-direction: column;
@@ -107,9 +67,6 @@ button, input, textarea, select {
   letter-spacing: 0.06em;
   color: var(--muted-foreground);
   padding: 4px 8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .nav-item {
@@ -125,6 +82,7 @@ button, input, textarea, select {
   text-align: left;
   font-size: 13px;
   width: 100%;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .nav-item:hover {
@@ -133,7 +91,7 @@ button, input, textarea, select {
 }
 
 .nav-item.active {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
   color: var(--foreground);
   font-weight: 500;
 }
@@ -195,7 +153,7 @@ button, input, textarea, select {
 .sync-status[data-status="reconnecting"] .sync-dot { background: var(--warning); }
 .sync-status[data-status="error"] .sync-dot { background: var(--destructive); }
 
-/* ---------------- Main Area ---------------- */
+/* ---------------- Main Area & Topbar ---------------- */
 
 .main {
   display: flex;
@@ -221,26 +179,23 @@ button, input, textarea, select {
   margin-right: 6px;
 }
 
-.pill-count {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-  background: var(--muted);
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-family: var(--font-mono);
-}
-
 .search-box {
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border: 1px solid var(--input);
+  background: color-mix(in oklch, var(--background) 82%, var(--card));
   border-radius: calc(var(--radius) - 2px);
-  padding: 4px 8px;
+  padding: 0 8px;
+  height: 28px;
   width: 210px;
   max-width: 100%;
   flex: 0 1 210px;
+}
+
+.search-box:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 22%, transparent);
 }
 
 .search-box input {
@@ -251,61 +206,12 @@ button, input, textarea, select {
   font-size: 12.5px;
 }
 
-.kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-family: var(--font-mono);
-  color: var(--muted-foreground);
-  background: var(--background);
-}
-
 .topbar-right {
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-}
-
-.filter-select {
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  border-radius: calc(var(--radius) - 2px);
-  padding: 4px 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.segmented {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--card);
-  padding: 2px;
-}
-
-.segmented button {
-  border: 0;
-  background: transparent;
-  color: var(--muted-foreground);
-  padding: 3px 9px;
-  border-radius: calc(var(--radius) - 4px);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.segmented button.active {
-  background: var(--muted);
-  color: var(--foreground);
-  font-weight: 500;
+  gap: 8px;
 }
 
 .content-wrap {
@@ -330,7 +236,7 @@ button, input, textarea, select {
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  background: color-mix(in srgb, var(--card) 85%, transparent);
+  background: color-mix(in oklch, var(--card) 85%, transparent);
   backdrop-filter: blur(8px);
   font-size: 12.5px;
   font-weight: 600;
@@ -355,18 +261,18 @@ button, input, textarea, select {
   align-items: center;
   gap: 10px;
   padding: 8px 16px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
   cursor: pointer;
   font-size: 13px;
-  transition: background 0.1s ease;
+  transition: background-color 100ms ease;
 }
 
 .issue-row:hover {
-  background: color-mix(in srgb, var(--muted) 50%, transparent);
+  background: color-mix(in oklch, var(--muted) 50%, transparent);
 }
 
 .issue-row.selected {
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
 }
 
 .issue-id {
@@ -404,34 +310,11 @@ button, input, textarea, select {
   }
 }
 
-.label-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--muted-foreground);
-  background: var(--card);
-}
-
-.project-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--muted);
-}
-
 .avatar {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--primary) 22%, var(--muted));
+  background: color-mix(in oklch, var(--primary) 22%, var(--muted));
   color: var(--foreground);
   font-size: 10px;
   font-weight: 600;
@@ -440,7 +323,8 @@ button, input, textarea, select {
   flex-shrink: 0;
 }
 
-.status-btn, .prio-btn {
+.status-btn,
+.prio-btn {
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -454,7 +338,8 @@ button, input, textarea, select {
   flex-shrink: 0;
 }
 
-.status-btn:hover, .prio-btn:hover {
+.status-btn:hover,
+.prio-btn:hover {
   background: var(--muted);
 }
 
@@ -473,26 +358,12 @@ button, input, textarea, select {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  color: var(--card-foreground);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .board-col.drag-over {
   border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 8%, var(--card));
-}
-
-.board-col-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
-  font-size: 12.5px;
-  font-weight: 600;
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklch, var(--primary) 8%, var(--card));
 }
 
 .board-col-body {
@@ -513,11 +384,11 @@ button, input, textarea, select {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 0.12s ease, opacity 0.12s ease;
+  transition: border-color 120ms ease, opacity 120ms ease;
 }
 
 .board-card:hover {
-  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  border-color: color-mix(in oklch, var(--primary) 50%, var(--border));
 }
 
 .board-card.selected {
@@ -570,7 +441,7 @@ button, input, textarea, select {
     bottom: 0;
     overflow-y: auto;
     z-index: 20;
-    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+    box-shadow: -12px 0 32px color-mix(in oklch, black 35%, transparent);
   }
 }
 
@@ -606,18 +477,6 @@ button, input, textarea, select {
   background: var(--background);
 }
 
-.drawer-desc {
-  width: 100%;
-  min-height: 96px;
-  resize: vertical;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--background);
-  padding: 9px 11px;
-  font-size: 13px;
-  line-height: 1.55;
-}
-
 .prop-grid {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
@@ -626,17 +485,12 @@ button, input, textarea, select {
   font-size: 12.5px;
 }
 
-.prop-label {
-  color: var(--muted-foreground);
+.prop-grid fl-select {
+  width: 100%;
 }
 
-.prop-select, .prop-input {
-  width: 100%;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--background);
-  font-size: 12.5px;
+.prop-label {
+  color: var(--muted-foreground);
 }
 
 .label-picker {
@@ -661,7 +515,7 @@ button, input, textarea, select {
 .label-toggle.active {
   border-color: var(--primary);
   color: var(--foreground);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
 }
 
 .comments-section {
@@ -695,37 +549,11 @@ button, input, textarea, select {
   gap: 6px;
 }
 
-.comment-form textarea {
-  width: 100%;
-  min-height: 62px;
-  resize: vertical;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--background);
-  padding: 8px 10px;
-  font-size: 12.5px;
-}
-
-/* ---------------- Modals & Command Palette ---------------- */
-
-.backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  display: grid;
-  place-items: start center;
-  padding: 64px 16px 24px;
-  z-index: 40;
-}
+/* ---------------- Modal & Command Palette Contents ---------------- */
 
 .modal {
-  width: min(560px, 100%);
-  background: var(--card);
-  color: var(--card-foreground);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-header {
@@ -783,38 +611,13 @@ button, input, textarea, select {
   font-size: 13px;
 }
 
-.cmd-item:hover, .cmd-item.active {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+.cmd-item:hover,
+.cmd-item.active {
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
 }
 
 .cmd-item .hint {
   margin-left: auto;
   font-size: 11px;
   color: var(--muted-foreground);
-}
-
-.empty-state {
-  padding: 48px 20px;
-  text-align: center;
-  color: var(--muted-foreground);
-  font-size: 13px;
-}
-
-.toast {
-  position: fixed;
-  bottom: 16px;
-  right: 16px;
-  background: var(--card);
-  color: var(--card-foreground);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--primary);
-  border-radius: var(--radius);
-  padding: 12px 16px;
-  font-size: 12.5px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-  z-index: 60;
-}
-
-.toast.error {
-  border-left-color: var(--destructive);
 }

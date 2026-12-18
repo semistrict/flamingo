@@ -155,12 +155,90 @@ export const FLAMINGO_DEFAULT_FONTS = {
 
 export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
+/** Built-in zero-dependency, theme-integrated hosted-page UI kit metadata. */
+export interface FlamingoUiKitInfo {
+  css: string;
+  js: string;
+  headSnippet: string;
+  elements: readonly string[];
+  helpers: readonly string[];
+  classes: {
+    layout: readonly string[];
+    controls: readonly string[];
+    display: readonly string[];
+  };
+}
+
+export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
+  css: "/__flamingo/ui.css",
+  js: "/__flamingo/ui.js",
+  headSnippet:
+    '<link rel="stylesheet" href="/__flamingo/ui.css" />\n<script type="module" src="/__flamingo/ui.js"></script>',
+  elements: [
+    "<fl-select>",
+    "<fl-option>",
+    "<fl-menu>",
+    "<fl-menu-item>",
+    "<fl-separator>",
+    "<fl-dialog>",
+    "<fl-popover>",
+    "<fl-tabs>",
+    "<fl-tab>",
+    "<fl-tab-panel>",
+    "<fl-switch>",
+    "<fl-checkbox>",
+    "<fl-tooltip>",
+  ],
+  helpers: ["flToast", "flConfirm"],
+  classes: {
+    layout: [
+      ".fl-page",
+      ".fl-stack",
+      ".fl-row",
+      ".fl-grid",
+      ".fl-card",
+      ".fl-card-header",
+      ".fl-card-body",
+      ".fl-card-footer",
+      ".fl-kpi",
+      ".fl-empty",
+    ],
+    controls: [
+      ".fl-btn",
+      ".fl-btn-primary",
+      ".fl-btn-secondary",
+      ".fl-btn-ghost",
+      ".fl-btn-destructive",
+      ".fl-btn-sm",
+      ".fl-btn-icon",
+      ".fl-input",
+      ".fl-textarea",
+      ".fl-label",
+      ".fl-field",
+    ],
+    display: [
+      ".fl-badge",
+      ".fl-badge-primary",
+      ".fl-badge-success",
+      ".fl-badge-warning",
+      ".fl-badge-info",
+      ".fl-badge-destructive",
+      ".fl-table",
+      ".fl-table-wrap",
+      ".fl-divider",
+      ".fl-kbd",
+      ".fl-skeleton",
+    ],
+  },
+};
+
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use the injected CSS variables such as var(--card), var(--foreground) and var(--primary).";
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary).";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
+  "Include the built-in zero-dependency UI kit in `<head>` (`<link rel=\"stylesheet\" href=\"/__flamingo/ui.css\" />` and `<script type=\"module\" src=\"/__flamingo/ui.js\"></script>`): use `<fl-select>` (with `<fl-option>`), `<fl-dialog>`, `<fl-menu>`, `<fl-popover>`, `<fl-tabs>`, `<fl-switch>`, `<fl-checkbox>`, `<fl-tooltip>`, `flToast`, `flConfirm`, and CSS classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-textarea`, `.fl-badge`, `.fl-table`, `.fl-kbd`, `.fl-skeleton`) instead of ugly native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS.",
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
   "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",
   "Give charts and diagrams fixed pixel heights and let content set the document height; avoid `vh` units or `height: 100%` on `html` or `body` (they clip scrolled content or distort full-page previews and mobile layouts).",
@@ -285,6 +363,7 @@ export interface ResolvedOrgTheme {
   stylesheets: string[];
   guidelines: string | null;
   guide: string;
+  uiKit: FlamingoUiKitInfo;
 }
 
 function buildVariables(
@@ -336,6 +415,7 @@ export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme
     stylesheets: config?.stylesheets ? [...config.stylesheets] : [],
     guidelines: config?.guidelines?.trim() ? config.guidelines.trim() : null,
     guide: SITE_THEME_GUIDE,
+    uiKit: FLAMINGO_UI_KIT,
   };
 }
 

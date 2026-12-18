@@ -156,7 +156,34 @@ Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed
 
 The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
 
-### 7. Consistent Styling & Organization Themes
+### 7. Built-in UI Kit (`/__flamingo/ui.css` + `/__flamingo/ui.js`)
+
+Flamingo serves a zero-dependency, theme-integrated UI kit right from its own origin so pages get polished controls, Top Layer overlays, and clean layouts with zero build step and zero hand-rolled component CSS:
+
+```html
+<link rel="stylesheet" href="/__flamingo/ui.css" />
+<script type="module" src="/__flamingo/ui.js"></script>
+```
+
+Every component and CSS primitive reads Flamingo's injected `:root` theme variables (with crisp dark and light fallbacks) and leaves outer page wrappers transparent so org themes shine through:
+
+- **CSS primitives (`/__flamingo/ui.css`):**
+  - **Layout & surfaces:** `.fl-page`, `.fl-stack` (`.fl-stack-xs`, `.fl-stack-sm`, `.fl-stack-lg`), `.fl-row` (`.fl-row-sm`, `.fl-row-between`, `.fl-row-nowrap`), `.fl-grid`, `.fl-card` (`.fl-card-header`, `.fl-card-body`, `.fl-card-footer`, `.fl-card-title`, `.fl-card-description`), `.fl-kpi` (`.fl-kpi-label`, `.fl-kpi-value`, `.fl-kpi-delta`), `.fl-empty`.
+  - **Controls:** `.fl-btn` (`.fl-btn-primary`, `.fl-btn-secondary`, `.fl-btn-ghost`, `.fl-btn-destructive`, `.fl-btn-sm`, `.fl-btn-lg`, `.fl-btn-icon`), `.fl-input` (`.fl-input-sm`), `.fl-textarea`, `.fl-label`, `.fl-field` (`.fl-field-hint`, `.fl-field-error`).
+  - **Display:** `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
+- **Interactive Top Layer Custom Elements (`/__flamingo/ui.js`):**
+  - `<fl-select value="..." placeholder="..." name="..." size="sm|md" disabled>` with `<fl-option value="...">Label</fl-option>` — native Top Layer `popover="auto"` dropdown (never clipped by `overflow: hidden`), viewport-aware collision flipping, full WAI-ARIA + keyboard navigation + typeahead, form-associated, dispatches standard `input` and `change` events. Works directly with `browser_select_option`.
+  - `<fl-menu>` (`slot="trigger"`, `<fl-menu-item variant="destructive" shortcut="⌘D">`, `<fl-separator>`) — Top Layer action menu with keyboard navigation.
+  - `<fl-dialog open>` (wraps native `<dialog>.showModal()`, slots `title`, `description`, body, `footer`) — Top Layer modal dialog.
+  - `<fl-popover side="bottom|top|left|right" align="start|center|end">` (`slot="trigger"` + content) — anchored floating panel.
+  - `<fl-tabs value="...">` / `<fl-tab value="...">` / `<fl-tab-panel value="...">` — roving tabindex, arrow-key navigation, dispatches `change`.
+  - `<fl-switch>` & `<fl-checkbox>` — form-associated toggles with crisp transitions.
+  - `<fl-tooltip content="..." side="top|bottom|left|right">` — hover/focus Top Layer tooltip.
+- **Imperative helpers (exported from `/__flamingo/ui.js` and on `window`):**
+  - `flToast({ title, description, variant: "default" | "success" | "warning" | "error", duration })` — Top Layer toast stack.
+  - `await flConfirm({ title, description, confirmText, cancelText, destructive })` — themed confirmation modal replacing `window.confirm()`.
+
+### 8. Consistent Styling & Organization Themes
 
 Every HTML page in `flamingo:pages` automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
 
@@ -169,7 +196,7 @@ Every HTML page in `flamingo:pages` automatically receives a `<style id="flaming
   - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `pages_preview` full-page captures and mobile scrolling.
 - **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
 
-### 8. Call Outside APIs
+### 9. Call Outside APIs
 
 Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
 
@@ -177,7 +204,7 @@ Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fe
 const res = await site.fetch("https://api.github.com/user/repos");
 ```
 
-### 9. Automatic HTML Linting & Validation
+### 10. Automatic HTML Linting & Validation
 
 Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_write(edit)`, or synced via `npx @semistrict/flamingo sync` / `npx @semistrict/flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
 

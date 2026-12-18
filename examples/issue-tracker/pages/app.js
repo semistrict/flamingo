@@ -8,6 +8,7 @@ import {
   useState,
 } from "/npm/htm@3.1.1/preact/standalone/+esm";
 import { createSiteClient, toFlamingoError } from "/__flamingo/client.js";
+import { flToast } from "/__flamingo/ui.js";
 import { useHotkeys, useLiveQuery } from "./hooks.js";
 
 /* ----------------------------- Domain Metadata ----------------------------- */
@@ -186,16 +187,21 @@ function IssueDetailDrawer({
     <aside class="drawer" aria-label="Issue details">
       <div class="drawer-header">
         <span class="issue-id">${issue.data.identifier}</span>
-        <div style=${{ display: "flex", gap: "4px" }}>
+        <div class="fl-row fl-row-sm fl-row-nowrap">
           <button
             type="button"
-            class="icon-btn danger"
+            class="fl-btn fl-btn-sm fl-btn-ghost fl-btn-destructive"
             title="Delete issue"
             onClick=${() => onDelete(issue)}
           >
             Delete
           </button>
-          <button type="button" class="icon-btn" title="Close (Esc)" onClick=${onClose}>
+          <button
+            type="button"
+            class="fl-btn fl-btn-sm fl-btn-ghost fl-btn-icon"
+            title="Close (Esc)"
+            onClick=${onClose}
+          >
             ✕
           </button>
         </div>
@@ -215,7 +221,7 @@ function IssueDetailDrawer({
         />
 
         <textarea
-          class="drawer-desc"
+          class="fl-textarea"
           placeholder="Add a description…"
           value=${description}
           onInput=${(e) => setDescription(e.currentTarget.value)}
@@ -225,7 +231,7 @@ function IssueDetailDrawer({
         <div class="prop-grid">
           <span class="prop-label">Status</span>
           <select
-            class="prop-select"
+            class="fl-select fl-select-sm prop-select"
             value=${issue.data.status ?? "todo"}
             onChange=${(e) => onPatch(issue.id, { status: e.currentTarget.value })}
           >
@@ -234,7 +240,7 @@ function IssueDetailDrawer({
 
           <span class="prop-label">Priority</span>
           <select
-            class="prop-select"
+            class="fl-select fl-select-sm prop-select"
             value=${String(issue.data.priority ?? 0)}
             onChange=${(e) => onPatch(issue.id, { priority: Number(e.currentTarget.value) })}
           >
@@ -243,44 +249,47 @@ function IssueDetailDrawer({
 
           <span class="prop-label">Assignee</span>
           <input
-            class="prop-input"
+            class="fl-input fl-input-sm"
             placeholder="Unassigned"
             value=${issue.data.assignee ?? ""}
             onChange=${(e) => onPatch(issue.id, { assignee: e.currentTarget.value.trim() })}
           />
 
           <span class="prop-label">Project</span>
-          <select
-            class="prop-select"
+          <fl-select
+            size="sm"
+            aria-label="Project"
             value=${issue.data.projectId ?? ""}
             onChange=${(e) => onPatch(issue.id, { projectId: e.currentTarget.value })}
           >
-            <option value="">No project</option>
-            ${projects.map((p) => html`<option value=${p.id}>${p.data.name}</option>`)}
-          </select>
+            <fl-option value="">No project</fl-option>
+            ${projects.map((p) => html`<fl-option value=${p.id}>${p.data.name}</fl-option>`)}
+          </fl-select>
 
           <span class="prop-label">Cycle</span>
-          <select
-            class="prop-select"
+          <fl-select
+            size="sm"
+            aria-label="Cycle"
             value=${issue.data.cycleId ?? ""}
             onChange=${(e) => onPatch(issue.id, { cycleId: e.currentTarget.value })}
           >
-            <option value="">No cycle</option>
-            ${cycles.map((c) => html`<option value=${c.id}>${c.data.name}</option>`)}
-          </select>
+            <fl-option value="">No cycle</fl-option>
+            ${cycles.map((c) => html`<fl-option value=${c.id}>${c.data.name}</fl-option>`)}
+          </fl-select>
 
           <span class="prop-label">Estimate</span>
-          <select
-            class="prop-select"
+          <fl-select
+            size="sm"
+            aria-label="Estimate"
             value=${String(issue.data.estimate ?? "")}
             onChange=${(e) =>
               onPatch(issue.id, {
                 estimate: e.currentTarget.value ? Number(e.currentTarget.value) : null,
               })}
           >
-            <option value="">None</option>
-            ${[1, 2, 3, 5, 8].map((pt) => html`<option value=${String(pt)}>${pt} pts</option>`)}
-          </select>
+            <fl-option value="">None</fl-option>
+            ${[1, 2, 3, 5, 8].map((pt) => html`<fl-option value=${String(pt)}>${pt} pts</fl-option>`)}
+          </fl-select>
 
           <span class="prop-label">Labels</span>
           <div class="label-picker">
@@ -327,6 +336,8 @@ function IssueDetailDrawer({
 
           <form class="comment-form" onSubmit=${submitComment}>
             <textarea
+              class="fl-textarea"
+              style=${{ minHeight: "64px" }}
               placeholder="Write a comment… (⌘/Ctrl+Enter to send)"
               value=${commentText}
               onInput=${(e) => setCommentText(e.currentTarget.value)}
@@ -337,7 +348,7 @@ function IssueDetailDrawer({
               }}
             />
             <div style=${{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="submit" class="icon-btn primary" disabled=${posting || !commentText.trim()}>
+              <button type="submit" class="fl-btn fl-btn-sm fl-btn-primary" disabled=${posting || !commentText.trim()}>
                 ${posting ? "Posting…" : "Comment"}
               </button>
             </div>
@@ -402,53 +413,70 @@ function CreateIssueModal({
   };
 
   return html`
-    <div class="backdrop" onClick=${onClose}>
-      <form class="modal" onClick=${(e) => e.stopPropagation()} onSubmit=${submit}>
+    <fl-dialog open flush hide-close style=${{ "--fl-dialog-width": "560px" }} onClose=${onClose}>
+      <form class="modal" onSubmit=${submit}>
         <div class="modal-header">
           <span>New Issue</span>
-          <button type="button" class="icon-btn" onClick=${onClose}>✕</button>
+          <button type="button" class="fl-btn fl-btn-sm fl-btn-ghost fl-btn-icon" onClick=${onClose}>✕</button>
         </div>
         <div class="modal-body">
           <input
             ref=${titleRef}
-            class="prop-input"
-            style=${{ fontSize: "15px", fontWeight: 600, padding: "8px 10px" }}
+            class="fl-input"
+            style=${{ fontSize: "15px", fontWeight: 600, height: "38px" }}
             placeholder="Issue title"
             required
             value=${title}
             onInput=${(e) => setTitle(e.currentTarget.value)}
           />
           <textarea
-            class="drawer-desc"
+            class="fl-textarea"
             placeholder="Add description…"
             value=${description}
             onInput=${(e) => setDescription(e.currentTarget.value)}
           />
-          <div style=${{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-            <select class="filter-select" value=${teamId} onChange=${(e) => setTeamId(e.currentTarget.value)}>
+          <div class="fl-row fl-row-sm">
+            <select
+              class="fl-select fl-select-sm"
+              style=${{ width: "auto" }}
+              aria-label="Team"
+              value=${teamId}
+              onChange=${(e) => setTeamId(e.currentTarget.value)}
+            >
               ${teams.map((t) => html`<option value=${t.id}>${t.data.icon} ${t.data.name}</option>`)}
             </select>
-            <select class="filter-select" value=${status} onChange=${(e) => setStatus(e.currentTarget.value)}>
-              ${STATUSES.map((s) => html`<option value=${s.id}>${s.symbol} ${s.label}</option>`)}
-            </select>
-            <select
-              class="filter-select"
+            <fl-select size="sm" aria-label="Status" value=${status} onChange=${(e) => setStatus(e.currentTarget.value)}>
+              ${STATUSES.map((s) => html`<fl-option value=${s.id}>${s.symbol} ${s.label}</fl-option>`)}
+            </fl-select>
+            <fl-select
+              size="sm"
+              aria-label="Priority"
               value=${String(priority)}
               onChange=${(e) => setPriority(Number(e.currentTarget.value))}
             >
-              ${PRIORITIES.map((p) => html`<option value=${String(p.id)}>${p.label}</option>`)}
-            </select>
-            <select class="filter-select" value=${projectId} onChange=${(e) => setProjectId(e.currentTarget.value)}>
-              <option value="">No project</option>
-              ${projects.map((p) => html`<option value=${p.id}>${p.data.name}</option>`)}
-            </select>
-            <select class="filter-select" value=${cycleId} onChange=${(e) => setCycleId(e.currentTarget.value)}>
-              <option value="">No cycle</option>
-              ${cycles.map((c) => html`<option value=${c.id}>${c.data.name}</option>`)}
-            </select>
+              ${PRIORITIES.map((p) => html`<fl-option value=${String(p.id)}>${p.label}</fl-option>`)}
+            </fl-select>
+            <fl-select
+              size="sm"
+              aria-label="Project"
+              value=${projectId}
+              onChange=${(e) => setProjectId(e.currentTarget.value)}
+            >
+              <fl-option value="">No project</fl-option>
+              ${projects.map((p) => html`<fl-option value=${p.id}>${p.data.name}</fl-option>`)}
+            </fl-select>
+            <fl-select
+              size="sm"
+              aria-label="Cycle"
+              value=${cycleId}
+              onChange=${(e) => setCycleId(e.currentTarget.value)}
+            >
+              <fl-option value="">No cycle</fl-option>
+              ${cycles.map((c) => html`<fl-option value=${c.id}>${c.data.name}</fl-option>`)}
+            </fl-select>
             <input
-              class="filter-select"
-              style=${{ width: "140px", cursor: "text" }}
+              class="fl-input fl-input-sm"
+              style=${{ width: "140px" }}
               placeholder="Assignee"
               value=${assignee}
               onInput=${(e) => setAssignee(e.currentTarget.value)}
@@ -473,15 +501,15 @@ function CreateIssueModal({
           <span style=${{ fontSize: "11.5px", color: "var(--muted-foreground)" }}>
             Synced live to Flamingo
           </span>
-          <div style=${{ display: "flex", gap: "6px" }}>
-            <button type="button" class="icon-btn bordered" onClick=${onClose}>Cancel</button>
-            <button type="submit" class="icon-btn primary" disabled=${saving || !title.trim()}>
+          <div class="fl-row fl-row-sm fl-row-nowrap">
+            <button type="button" class="fl-btn fl-btn-sm" onClick=${onClose}>Cancel</button>
+            <button type="submit" class="fl-btn fl-btn-sm fl-btn-primary" disabled=${saving || !title.trim()}>
               ${saving ? "Creating…" : "Create Issue"}
             </button>
           </div>
         </div>
       </form>
-    </div>
+    </fl-dialog>
   `;
 }
 
@@ -513,8 +541,8 @@ function CommandPalette({ actions, onClose }) {
   };
 
   return html`
-    <div class="backdrop" onClick=${onClose}>
-      <div class="modal" onClick=${(e) => e.stopPropagation()}>
+    <fl-dialog open flush hide-close style=${{ "--fl-dialog-width": "560px" }} onClose=${onClose}>
+      <div class="modal">
         <input
           ref=${inputRef}
           class="cmd-input"
@@ -536,7 +564,7 @@ function CommandPalette({ actions, onClose }) {
         />
         <div class="cmd-list">
           ${filtered.length === 0
-            ? html`<div class="empty-state" style=${{ padding: "24px" }}>No matching commands or issues.</div>`
+            ? html`<div class="fl-empty" style=${{ border: 0, padding: "24px" }}>No matching commands or issues.</div>`
             : filtered.map(
                 (item, idx) => html`
                   <button
@@ -556,7 +584,7 @@ function CommandPalette({ actions, onClose }) {
               )}
         </div>
       </div>
-    </div>
+    </fl-dialog>
   `;
 }
 
@@ -591,15 +619,16 @@ function IssueTrackerApp({ db, site, env }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [draggedId, setDraggedId] = useState(null);
   const [dragOverStatus, setDragOverStatus] = useState(null);
-  const [toast, setToast] = useState(null);
 
   const searchRef = useRef(null);
-  const toastTimerRef = useRef(null);
 
   const notify = useCallback((message, isError = false) => {
-    setToast({ message, isError });
-    clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+    flToast({
+      title: message,
+      variant: isError ? "error" : "default",
+      className: isError ? "toast error" : "toast",
+      duration: 2800,
+    });
   }, []);
 
   const allIssues = issuesQ.records;
@@ -833,7 +862,7 @@ function IssueTrackerApp({ db, site, env }) {
           </div>
           <button
             type="button"
-            class="icon-btn bordered"
+            class="fl-btn fl-btn-sm fl-btn-icon"
             title="New issue (C)"
             onClick=${() => setCreateModal({ status: "todo" })}
           >
@@ -963,8 +992,8 @@ function IssueTrackerApp({ db, site, env }) {
                     : syncStatus}
             </span>
           </span>
-          <button type="button" class="icon-btn" onClick=${() => setCmdOpen(true)} title="Command Palette">
-            <span class="kbd">⌘K</span>
+          <button type="button" class="fl-btn fl-btn-sm fl-btn-ghost" onClick=${() => setCmdOpen(true)} title="Command Palette">
+            <span class="fl-kbd">⌘K</span>
           </button>
         </div>
       </aside>
@@ -973,7 +1002,7 @@ function IssueTrackerApp({ db, site, env }) {
         <header class="topbar">
           <div class="topbar-title">
             <span>${viewTitle}</span>
-            <span class="pill-count">${visibleIssues.length}</span>
+            <span class="fl-badge">${visibleIssues.length}</span>
           </div>
 
           <div class="search-box">
@@ -983,60 +1012,52 @@ function IssueTrackerApp({ db, site, env }) {
               value=${search}
               onInput=${(e) => setSearch(e.currentTarget.value)}
             />
-            <span class="kbd">/</span>
+            <span class="fl-kbd">/</span>
           </div>
 
-          <select
-            class="filter-select"
+          <fl-select
+            size="sm"
             aria-label="Filter by priority"
             value=${priorityFilter}
             onChange=${(e) => setPriorityFilter(e.currentTarget.value)}
           >
-            <option value="all">All priorities</option>
-            ${PRIORITIES.map((p) => html`<option value=${String(p.id)}>${p.label}</option>`)}
-          </select>
+            <fl-option value="all">All priorities</fl-option>
+            ${PRIORITIES.map((p) => html`<fl-option value=${String(p.id)}>${p.label}</fl-option>`)}
+          </fl-select>
 
-          <select
-            class="filter-select"
+          <fl-select
+            size="sm"
             aria-label="Filter by label"
             value=${labelFilter}
             onChange=${(e) => setLabelFilter(e.currentTarget.value)}
           >
-            <option value="all">All labels</option>
-            ${labelsQ.records.map((l) => html`<option value=${l.id}>${l.data.name}</option>`)}
-          </select>
+            <fl-option value="all">All labels</fl-option>
+            ${labelsQ.records.map((l) => html`<fl-option value=${l.id}>${l.data.name}</fl-option>`)}
+          </fl-select>
 
-          <select
-            class="filter-select"
+          <fl-select
+            size="sm"
             aria-label="Sort issues"
             value=${sortBy}
             onChange=${(e) => setSortBy(e.currentTarget.value)}
           >
-            <option value="priority">Sort: Priority</option>
-            <option value="number">Sort: Newest</option>
-            <option value="updated">Sort: Updated</option>
-          </select>
+            <fl-option value="priority">Sort: Priority</fl-option>
+            <fl-option value="number">Sort: Newest</fl-option>
+            <fl-option value="updated">Sort: Updated</fl-option>
+          </fl-select>
 
           <div class="topbar-right">
-            <div class="segmented" role="group" aria-label="Display mode">
-              <button
-                type="button"
-                class=${displayMode === "list" ? "active" : ""}
-                onClick=${() => setDisplayMode("list")}
-              >
-                List
-              </button>
-              <button
-                type="button"
-                class=${displayMode === "board" ? "active" : ""}
-                onClick=${() => setDisplayMode("board")}
-              >
-                Board
-              </button>
-            </div>
+            <fl-tabs
+              aria-label="Display mode"
+              value=${displayMode}
+              onChange=${(e) => setDisplayMode(e.currentTarget.value)}
+            >
+              <fl-tab value="list">List</fl-tab>
+              <fl-tab value="board">Board</fl-tab>
+            </fl-tabs>
             <button
               type="button"
-              class="icon-btn primary"
+              class="fl-btn fl-btn-sm fl-btn-primary"
               onClick=${() => setCreateModal({ status: "todo" })}
             >
               + New Issue
@@ -1048,9 +1069,9 @@ function IssueTrackerApp({ db, site, env }) {
           <div class="content-scroll">
             ${issuesQ.status === "error"
               ? html`
-                  <div class="empty-state">
-                    <p>${issuesQ.error?.message ?? "Failed to load issues."}</p>
-                    <button type="button" class="icon-btn bordered" onClick=${issuesQ.resync}>Retry</button>
+                  <div class="fl-empty" style=${{ margin: "24px" }}>
+                    <p style=${{ margin: 0 }}>${issuesQ.error?.message ?? "Failed to load issues."}</p>
+                    <button type="button" class="fl-btn fl-btn-sm" onClick=${issuesQ.resync}>Retry</button>
                   </div>
                 `
               : displayMode === "list"
@@ -1069,10 +1090,10 @@ function IssueTrackerApp({ db, site, env }) {
                             >
                               <${StatusIcon} statusId=${status.id} />
                               <span>${status.label}</span>
-                              <span class="pill-count">${rows.length}</span>
+                              <span class="fl-badge">${rows.length}</span>
                               <button
                                 type="button"
-                                class="icon-btn add-inline"
+                                class="fl-btn fl-btn-sm fl-btn-ghost fl-btn-icon add-inline"
                                 title=${`Add to ${status.label}`}
                                 onClick=${(e) => {
                                   e.stopPropagation();
@@ -1112,7 +1133,7 @@ function IssueTrackerApp({ db, site, env }) {
                                   <div class="issue-meta">
                                     ${issueLabels.map(
                                       (l) => html`
-                                        <span class="label-pill" key=${l.id}>
+                                        <span class="fl-badge" key=${l.id}>
                                           <span class="dot" style=${{ background: l.data.color }}></span>
                                           ${l.data.name}
                                         </span>
@@ -1120,14 +1141,14 @@ function IssueTrackerApp({ db, site, env }) {
                                     )}
                                     ${project
                                       ? html`
-                                          <span class="project-pill">
+                                          <span class="fl-badge">
                                             <span class="dot" style=${{ background: project.data.color }}></span>
                                             ${project.data.name}
                                           </span>
                                         `
                                       : null}
                                     ${issue.data.estimate
-                                      ? html`<span class="pill-count">${issue.data.estimate}</span>`
+                                      ? html`<span class="fl-badge">${issue.data.estimate}</span>`
                                       : null}
                                     <span class="avatar" title=${issue.data.assignee || "Unassigned"}>
                                       ${initials(issue.data.assignee)}
@@ -1140,7 +1161,7 @@ function IssueTrackerApp({ db, site, env }) {
                         `;
                       })}
                       ${visibleIssues.length === 0 && issuesQ.status === "live"
-                        ? html`<div class="empty-state">No issues match the current filters. Press <span class="kbd">C</span> to create one.</div>`
+                        ? html`<div class="fl-empty" style=${{ margin: "24px" }}>No issues match the current filters. Press <span class="fl-kbd">C</span> to create one.</div>`
                         : null}
                     </div>
                   `
@@ -1152,7 +1173,7 @@ function IssueTrackerApp({ db, site, env }) {
                         return html`
                           <section
                             key=${statusId}
-                            class=${`board-col ${dragOverStatus === statusId ? "drag-over" : ""}`}
+                            class=${`fl-card board-col ${dragOverStatus === statusId ? "drag-over" : ""}`}
                             onDragOver=${(e) => {
                               e.preventDefault();
                               if (dragOverStatus !== statusId) setDragOverStatus(statusId);
@@ -1172,14 +1193,15 @@ function IssueTrackerApp({ db, site, env }) {
                               }
                             }}
                           >
-                            <div class="board-col-header">
-                              <${StatusIcon} statusId=${statusId} />
-                              <span>${status.label}</span>
-                              <span class="pill-count">${cards.length}</span>
+                            <div class="fl-card-header" style=${{ padding: "10px 14px" }}>
+                              <div class="fl-row fl-row-sm fl-row-nowrap">
+                                <${StatusIcon} statusId=${statusId} />
+                                <span style=${{ fontSize: "12.5px", fontWeight: 600 }}>${status.label}</span>
+                                <span class="fl-badge">${cards.length}</span>
+                              </div>
                               <button
                                 type="button"
-                                class="icon-btn"
-                                style=${{ marginLeft: "auto" }}
+                                class="fl-btn fl-btn-sm fl-btn-ghost fl-btn-icon"
                                 onClick=${() => setCreateModal({ status: statusId })}
                               >
                                 +
@@ -1223,7 +1245,7 @@ function IssueTrackerApp({ db, site, env }) {
                                       />
                                       ${issueLabels.map(
                                         (l) => html`
-                                          <span class="label-pill" key=${l.id}>
+                                          <span class="fl-badge" key=${l.id}>
                                             <span class="dot" style=${{ background: l.data.color }}></span>
                                             ${l.data.name}
                                           </span>
@@ -1277,7 +1299,6 @@ function IssueTrackerApp({ db, site, env }) {
         : null}
 
       ${cmdOpen ? html`<${CommandPalette} actions=${paletteActions} onClose=${() => setCmdOpen(false)} />` : null}
-      ${toast ? html`<div class=${`toast ${toast.isError ? "error" : ""}`}>${toast.message}</div>` : null}
     </div>
   `;
 }
@@ -1285,7 +1306,7 @@ function IssueTrackerApp({ db, site, env }) {
 /* ----------------------------- Bootstrap ----------------------------- */
 
 const rootEl = document.getElementById("app");
-render(html`<div class="empty-state">Connecting to Flamingo…</div>`, rootEl);
+render(html`<div class="fl-empty" style=${{ margin: "24px" }}>Connecting to Flamingo…</div>`, rootEl);
 
 try {
   const { db, site } = await createSiteClient();
@@ -1294,7 +1315,7 @@ try {
   render(html`<${IssueTrackerApp} db=${db} site=${site} env=${env} />`, rootEl);
 } catch (err) {
   render(
-    html`<div class="empty-state">Could not connect to database: ${err?.message ?? String(err)}</div>`,
+    html`<div class="fl-empty" style=${{ margin: "24px" }}>Could not connect to database: ${err?.message ?? String(err)}</div>`,
     rootEl,
   );
 }

@@ -83,10 +83,24 @@ const NON_FILLABLE_INPUT_TYPES = new Set([
 
 function isDisabledElement(el: Element): boolean {
   if (el.getAttribute("aria-disabled") === "true") return true;
+  if (el.hasAttribute("disabled")) return true;
   if ("disabled" in el && Boolean((el as HTMLButtonElement).disabled)) return true;
   const fieldset = el.closest("fieldset:disabled");
   if (fieldset && !el.closest("fieldset:disabled > legend")) return true;
   return false;
+}
+
+function findFlSelectHost(el: Element): HTMLElement | null {
+  if (el.tagName === "FL-SELECT") return el as HTMLElement;
+  const root = el.getRootNode();
+  if (root instanceof ShadowRoot && root.host.tagName === "FL-SELECT") {
+    return root.host as HTMLElement;
+  }
+  return el.closest<HTMLElement>("fl-select");
+}
+
+function collapseOptionText(el: Element): string {
+  return (el.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
 function createRuntime(): FlamingoPreviewRuntime {
@@ -196,11 +210,15 @@ function createRuntime(): FlamingoPreviewRuntime {
       if (!target) return notFound(ref);
       target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       const rect = target.getBoundingClientRect();
-      const isSelect = target instanceof HTMLSelectElement;
+      const flSelectHost = findFlSelectHost(target);
+      const isSelect =
+        target instanceof HTMLSelectElement || flSelectHost !== null || target.getAttribute("role") === "combobox";
       const isCheckboxOrRadio =
-        target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio");
+        (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) ||
+        target.tagName === "FL-SWITCH" ||
+        target.tagName === "FL-CHECKBOX";
       const isFileInput = target instanceof HTMLInputElement && target.type === "file";
-      const disabled = isDisabledElement(target);
+      const disabled = isDisabledElement(target) || (flSelectHost !== null && isDisabledElement(flSelectHost));
       const inputType = target instanceof HTMLInputElement ? (target.type || "text").toLowerCase() : "";
       const editable =
         !disabled &&
@@ -311,6 +329,11 @@ function createRuntime(): FlamingoPreviewRuntime {
         }
         return { ok: true };
       }
+      if (target instanceof HTMLElement && (target.tagName === "FL-SWITCH" || target.tagName === "FL-CHECKBOX")) {
+        const isCurrentlyChecked = Boolean((target as HTMLElement & { checked?: boolean }).checked);
+        if (isCurrentlyChecked !== checked) target.click();
+        return { ok: true };
+      }
       if (target instanceof HTMLElement && (target.getAttribute("role") === "checkbox" || target.getAttribute("role") === "switch" || target.getAttribute("role") === "radio")) {
         const isCurrentlyChecked = target.getAttribute("aria-checked") === "true";
         if (isCurrentlyChecked !== checked) target.click();
@@ -326,11 +349,123 @@ function createRuntime(): FlamingoPreviewRuntime {
     selectOption(ref, values) {
       const target = resolveRef(ref);
       if (!target) return notFound(ref);
+
+      // 1. First-party `<fl-select>` custom element (or its internal `[role="combobox"]` trigger)
+      const flSelect = findFlSelectHost(target);
+      if (flSelect) {
+        if (isDisabledElement(flSelect) || isDisabledElement(target)) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' is disabled.`,
+          };
+        }
+        if (values.length > 1) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' does not support multiple selection; pass a single value.`,
+          };
+        }
+        const wanted = values[0];
+        if (wanted === undefined) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' requires at least one value to select.`,
+          };
+        }
+        const flOptions = Array.from(flSelect.querySelectorAll(":scope > fl-option"));
+        const match = flOptions.find((opt) => {
+          if (opt.hasAttribute("disabled")) return false;
+          const label = collapseOptionText(opt);
+          const optVal = opt.getAttribute("value") ?? label;
+          return optVal === wanted || label === wanted;
+        });
+        if (!match) {
+          return {
+            ok: false,
+            code: "ELEMENT_NOT_FOUND",
+            message: `Option(s) not found or disabled in dropdown '${ref}': [${wanted}].`,
+          };
+        }
+        const nextVal = match.getAttribute("value") ?? collapseOptionText(match);
+        const selectApi = flSelect as HTMLElement & { value: string; hide?: (restoreFocus?: boolean) => void };
+        selectApi.value = nextVal;
+        selectApi.hide?.(false);
+        flSelect.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        flSelect.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        return { ok: true };
+      }
+
+      // 2. Generic ARIA `[role="combobox"]`
+      if (!(target instanceof HTMLSelectElement) && target.getAttribute("role") === "combobox") {
+        if (isDisabledElement(target)) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' is disabled.`,
+          };
+        }
+        if (values.length > 1) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' does not support multiple selection; pass a single value.`,
+          };
+        }
+        const wanted = values[0];
+        if (wanted === undefined) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Dropdown '${ref}' requires at least one value to select.`,
+          };
+        }
+        const findComboboxOptions = (): Element[] => {
+          const rootNode = target.getRootNode();
+          const lookup = rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document;
+          const controlledId = target.getAttribute("aria-controls") ?? target.getAttribute("aria-owns");
+          if (controlledId) {
+            for (const id of controlledId.trim().split(/\s+/)) {
+              const box = lookup.getElementById(id) ?? document.getElementById(id);
+              if (box) {
+                const opts = Array.from(box.querySelectorAll('[role="option"], fl-option'));
+                if (opts.length > 0) return opts;
+              }
+            }
+          }
+          return Array.from(lookup.querySelectorAll('[role="listbox"] [role="option"]'));
+        };
+
+        let comboOpts = findComboboxOptions();
+        if (comboOpts.length === 0 && target instanceof HTMLElement && target.getAttribute("aria-expanded") !== "true") {
+          target.click();
+          comboOpts = findComboboxOptions();
+        }
+        const matched = comboOpts.find((opt) => {
+          if (isDisabledElement(opt)) return false;
+          const label = collapseOptionText(opt);
+          const dataVal = opt.getAttribute("data-value") ?? opt.getAttribute("value");
+          return dataVal === wanted || label === wanted;
+        });
+        if (!matched || !(matched instanceof HTMLElement)) {
+          return {
+            ok: false,
+            code: "ELEMENT_NOT_FOUND",
+            message: `Option(s) not found or disabled in dropdown '${ref}': [${wanted}].`,
+          };
+        }
+        matched.click();
+        return { ok: true };
+      }
+
+      // 3. Native `<select>`
       if (!(target instanceof HTMLSelectElement)) {
         return {
           ok: false,
           code: "INVALID_QUERY",
-          message: `Element ref '${ref}' is <${target.tagName.toLowerCase()}>, not a <select> dropdown.`,
+          message: `Element ref '${ref}' is <${target.tagName.toLowerCase()}>, not a <select>, <fl-select>, or combobox dropdown.`,
         };
       }
       if (isDisabledElement(target)) {

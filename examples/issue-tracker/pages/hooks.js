@@ -60,6 +60,7 @@ export function useHotkeys(handler, deps) {
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
+          target.tagName === "FL-SELECT" ||
           target.isContentEditable);
       handler(event, { inInput });
     };
