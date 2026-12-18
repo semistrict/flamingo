@@ -20,6 +20,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
@@ -267,23 +268,26 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
 
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1.5 text-xs">
-              <span className="font-medium text-muted-foreground">Appearance</span>
-              <select
+            <div className="space-y-1.5 text-xs">
+              <span className="block font-medium text-muted-foreground">Appearance</span>
+              <SelectField
+                aria-label="Appearance"
                 value={appearance}
-                onChange={(e) => {
-                  const next = e.target.value as ThemeAppearance;
+                onValueChange={(next) => {
                   setAppearance(next);
                   if (next !== "system") setPreviewMode(next);
                 }}
                 disabled={!isOrgAdmin || saving || resetting}
-                className="h-9 w-full rounded-lg border border-input bg-background/80 px-2.5 text-sm text-foreground"
-              >
-                <option value="system">System (default — follows viewer preference + toggle)</option>
-                <option value="dark">Dark only</option>
-                <option value="light">Light only</option>
-              </select>
-            </label>
+                options={[
+                  {
+                    value: "system",
+                    label: "System (default — follows viewer preference + toggle)",
+                  },
+                  { value: "dark", label: "Dark only" },
+                  { value: "light", label: "Light only" },
+                ]}
+              />
+            </div>
             <label className="space-y-1.5 text-xs">
               <span className="font-medium text-muted-foreground">Border Radius (--radius)</span>
               <Input

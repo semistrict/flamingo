@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface LogsPanelProps {
@@ -23,9 +24,9 @@ const SOURCE_LABELS: Record<LogSource, string> = { page: "Page", request: "Reque
 
 const LEVEL_TONES: Record<LogLevel, string> = {
   debug: "border-border bg-secondary/50 text-muted-foreground",
-  info: "border-sky-500/40 bg-sky-500/10 text-sky-200",
-  warn: "border-amber-500/40 bg-amber-500/10 text-amber-200",
-  error: "border-rose-500/40 bg-rose-500/10 text-rose-200",
+  info: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-200",
+  warn: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-200",
+  error: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200",
 };
 
 interface LogFilter {
@@ -146,9 +147,6 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
     });
   }
 
-  const selectClass =
-    "h-8 rounded-md border border-border/75 bg-background/70 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
-
   return (
     <Card>
       <CardHeader className="gap-3">
@@ -182,30 +180,30 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
             setFilter((f) => ({ ...f, search: search.trim() }));
           }}
         >
-          <select
+          <SelectField
             aria-label="Minimum level"
-            className={selectClass}
+            size="sm"
+            className="w-40"
             value={filter.minLevel}
-            onChange={(e) => setFilter((f) => ({ ...f, minLevel: e.target.value as LogFilter["minLevel"] }))}
-          >
-            <option value="">All levels</option>
-            <option value="info">Info and above</option>
-            <option value="warn">Warnings and errors</option>
-            <option value="error">Errors only</option>
-          </select>
-          <select
+            onValueChange={(next) => setFilter((f) => ({ ...f, minLevel: next as LogFilter["minLevel"] }))}
+            options={[
+              { value: "", label: "All levels" },
+              { value: "info", label: "Info and above" },
+              { value: "warn", label: "Warnings and errors" },
+              { value: "error", label: "Errors only" },
+            ]}
+          />
+          <SelectField
             aria-label="Source"
-            className={selectClass}
+            size="sm"
+            className="w-36"
             value={filter.source}
-            onChange={(e) => setFilter((f) => ({ ...f, source: e.target.value as LogFilter["source"] }))}
-          >
-            <option value="">All sources</option>
-            {LOG_SOURCES.map((source) => (
-              <option key={source} value={source}>
-                {SOURCE_LABELS[source]}
-              </option>
-            ))}
-          </select>
+            onValueChange={(next) => setFilter((f) => ({ ...f, source: next as LogFilter["source"] }))}
+            options={[
+              { value: "", label: "All sources" },
+              ...LOG_SOURCES.map((source) => ({ value: source, label: SOURCE_LABELS[source] })),
+            ]}
+          />
           <Input
             aria-label="Search messages"
             placeholder="Search messages…"

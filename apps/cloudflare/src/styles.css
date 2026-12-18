@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-flamingo-appearance="dark"], [data-flamingo-appearance="dark"] *));
 
 @theme inline {
   --color-background: var(--background);
@@ -20,6 +20,24 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-accent-surface: var(--accent-surface);
+  --color-accent-surface-foreground: var(--accent-surface-foreground);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-surface-foreground: var(--warning-surface-foreground);
+  --color-destructive-surface: var(--destructive-surface);
+  --color-destructive-surface-foreground: var(--destructive-surface-foreground);
+  --color-info-surface: var(--info-surface);
+  --color-info-surface-foreground: var(--info-surface-foreground);
+  --color-success-surface: var(--success-surface);
+  --color-success-surface-foreground: var(--success-surface-foreground);
+  --color-code-background: var(--code-background);
+  --color-code-foreground: var(--code-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -31,7 +49,9 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-:root {
+/* Native Flamingo dark palette — aligned with FLAMINGO_DEFAULT_DARK_COLORS in @flamingo/protocol. */
+:root,
+:root[data-flamingo-appearance="dark"] {
   color-scheme: dark;
   --background: oklch(0.145 0.014 264);
   --foreground: oklch(0.955 0.008 264);
@@ -49,10 +69,114 @@
   --accent-foreground: oklch(0.96 0.008 264);
   --destructive: oklch(0.64 0.21 18);
   --destructive-foreground: oklch(0.99 0.005 18);
+  --warning: oklch(0.77 0.16 70);
+  --warning-foreground: oklch(0.18 0.02 70);
+  --success: oklch(0.72 0.17 155);
+  --success-foreground: oklch(0.16 0.02 155);
+  --info: oklch(0.68 0.16 250);
+  --info-foreground: oklch(0.99 0.005 250);
+  --accent-surface: var(--accent);
+  --accent-surface-foreground: var(--accent-foreground);
+  --warning-surface: color-mix(in oklch, var(--warning) 13%, var(--background));
+  --warning-surface-foreground: var(--foreground);
+  --destructive-surface: color-mix(in oklch, var(--destructive) 13%, var(--background));
+  --destructive-surface-foreground: var(--foreground);
+  --info-surface: color-mix(in oklch, var(--info) 13%, var(--background));
+  --info-surface-foreground: var(--foreground);
+  --success-surface: color-mix(in oklch, var(--success) 13%, var(--background));
+  --success-surface-foreground: var(--foreground);
   --border: oklch(0.29 0.024 264);
   --input: oklch(0.27 0.022 264);
   --ring: oklch(0.69 0.21 355);
+  --code-background: oklch(0.205 0.018 264);
+  --code-foreground: oklch(0.92 0.01 264);
+  --chart-1: oklch(0.69 0.21 355);
+  --chart-2: oklch(0.74 0.14 195);
+  --chart-3: oklch(0.8 0.16 80);
+  --chart-4: oklch(0.72 0.17 295);
+  --chart-5: oklch(0.74 0.16 155);
+  --chart-6: oklch(0.72 0.15 245);
   --radius: 0.625rem;
+  --console-glow: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+
+/* Native Flamingo light palette — aligned with FLAMINGO_DEFAULT_LIGHT_COLORS in @flamingo/protocol. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-flamingo-appearance="dark"]) {
+    color-scheme: light;
+    --background: oklch(0.985 0.004 264);
+    --foreground: oklch(0.18 0.02 264);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.18 0.02 264);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.18 0.02 264);
+    --primary: oklch(0.58 0.22 355);
+    --primary-foreground: oklch(0.99 0.005 355);
+    --secondary: oklch(0.945 0.008 264);
+    --secondary-foreground: oklch(0.24 0.02 264);
+    --muted: oklch(0.955 0.006 264);
+    --muted-foreground: oklch(0.47 0.022 264);
+    --accent: oklch(0.935 0.012 355);
+    --accent-foreground: oklch(0.24 0.02 264);
+    --destructive: oklch(0.56 0.22 22);
+    --destructive-foreground: oklch(0.99 0.005 22);
+    --warning: oklch(0.62 0.16 65);
+    --warning-foreground: oklch(0.99 0.005 65);
+    --success: oklch(0.54 0.16 155);
+    --success-foreground: oklch(0.99 0.005 155);
+    --info: oklch(0.54 0.18 250);
+    --info-foreground: oklch(0.99 0.005 250);
+    --border: oklch(0.895 0.01 264);
+    --input: oklch(0.88 0.012 264);
+    --ring: oklch(0.58 0.22 355);
+    --code-background: oklch(0.945 0.008 264);
+    --code-foreground: oklch(0.22 0.02 264);
+    --chart-1: oklch(0.58 0.22 355);
+    --chart-2: oklch(0.56 0.14 195);
+    --chart-3: oklch(0.64 0.16 70);
+    --chart-4: oklch(0.56 0.18 295);
+    --chart-5: oklch(0.54 0.16 155);
+    --chart-6: oklch(0.54 0.17 245);
+    --console-glow: color-mix(in oklch, var(--primary) 9%, transparent);
+  }
+}
+
+:root[data-flamingo-appearance="light"] {
+  color-scheme: light;
+  --background: oklch(0.985 0.004 264);
+  --foreground: oklch(0.18 0.02 264);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.02 264);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.02 264);
+  --primary: oklch(0.58 0.22 355);
+  --primary-foreground: oklch(0.99 0.005 355);
+  --secondary: oklch(0.945 0.008 264);
+  --secondary-foreground: oklch(0.24 0.02 264);
+  --muted: oklch(0.955 0.006 264);
+  --muted-foreground: oklch(0.47 0.022 264);
+  --accent: oklch(0.935 0.012 355);
+  --accent-foreground: oklch(0.24 0.02 264);
+  --destructive: oklch(0.56 0.22 22);
+  --destructive-foreground: oklch(0.99 0.005 22);
+  --warning: oklch(0.62 0.16 65);
+  --warning-foreground: oklch(0.99 0.005 65);
+  --success: oklch(0.54 0.16 155);
+  --success-foreground: oklch(0.99 0.005 155);
+  --info: oklch(0.54 0.18 250);
+  --info-foreground: oklch(0.99 0.005 250);
+  --border: oklch(0.895 0.01 264);
+  --input: oklch(0.88 0.012 264);
+  --ring: oklch(0.58 0.22 355);
+  --code-background: oklch(0.945 0.008 264);
+  --code-foreground: oklch(0.22 0.02 264);
+  --chart-1: oklch(0.58 0.22 355);
+  --chart-2: oklch(0.56 0.14 195);
+  --chart-3: oklch(0.64 0.16 70);
+  --chart-4: oklch(0.56 0.18 295);
+  --chart-5: oklch(0.54 0.16 155);
+  --chart-6: oklch(0.54 0.17 245);
+  --console-glow: color-mix(in oklch, var(--primary) 9%, transparent);
 }
 
 @layer base {
@@ -74,7 +198,7 @@
     overflow-x: clip;
     background-image: radial-gradient(
       1100px 540px at 50% -12%,
-      color-mix(in oklch, var(--primary) 16%, transparent),
+      var(--console-glow),
       transparent
     );
     background-repeat: no-repeat;

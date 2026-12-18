@@ -8,8 +8,8 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "border-border bg-muted/40 text-foreground",
-        success: "border-emerald-500/35 bg-emerald-500/10 text-emerald-100",
-        destructive: "border-rose-500/40 bg-rose-500/10 text-rose-100",
+        success: "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-100",
+        destructive: "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-100",
       },
     },
     defaultVariants: {

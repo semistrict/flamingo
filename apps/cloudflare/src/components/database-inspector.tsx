@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -9,12 +9,9 @@ import {
   Clock,
   Database,
   ExternalLink,
-  FileEdit,
   FolderOpen,
   Globe,
-  HardDrive,
   History,
-  KeyRound,
   LayoutTemplate,
   Layers,
   ListTree,
@@ -22,7 +19,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   ScrollText,
   Search,
@@ -31,7 +27,6 @@ import {
   Terminal,
   Trash2,
   Upload,
-  Users,
 } from "lucide-react";
 import {
   RESERVED_PAGES_COLLECTION,
@@ -40,7 +35,12 @@ import {
   type PresenceViewer,
 } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
+import { AppearanceToggle } from "@/components/appearance-toggle";
+import { CommandPalette } from "@/components/command-palette";
 import { ImpersonationBanner } from "@/components/console-header";
+import { CheckpointsPanel } from "@/components/inspector/checkpoints-panel";
+import { InternalsPanel } from "@/components/inspector/internals-panel";
+import { DocumentRow, FieldValueRenderer } from "@/components/inspector/record-views";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
 import {
@@ -63,15 +63,17 @@ import {
   SubcollectionList,
 } from "@/components/collection-navigation";
 import { Alert } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Dialog,
   DialogClose,
@@ -82,14 +84,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
@@ -125,12 +119,6 @@ interface DatabaseInspectorProps {
   initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
   search?: InspectorSearch;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function shortId(val: string, max = 18): string {
@@ -839,10 +827,12 @@ export function DatabaseInspector({
                 aria-label={starred ? `Unstar ${db.name}` : `Star ${db.name}`}
                 aria-pressed={starred}
                 className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
-                  starred ? "text-amber-400" : "text-muted-foreground hover:text-amber-300"
+                  starred
+                    ? "text-amber-500 dark:text-amber-400"
+                    : "text-muted-foreground hover:text-amber-500 dark:hover:text-amber-300"
                 }`}
               >
-                <Star className={`size-4 ${starred ? "fill-amber-400" : ""}`} />
+                <Star className={`size-4 ${starred ? "fill-amber-500 dark:fill-amber-400" : ""}`} />
               </button>
               <button
                 type="button"
@@ -860,7 +850,9 @@ export function DatabaseInspector({
                 }
                 aria-pressed={muted}
                 className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
-                  muted ? "text-amber-300" : "text-muted-foreground hover:text-foreground"
+                  muted
+                    ? "text-amber-600 dark:text-amber-300"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {muted ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
@@ -878,7 +870,9 @@ export function DatabaseInspector({
             <div className="hidden items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-xs text-muted-foreground lg:flex">
               <span
                 className={`inline-flex items-center gap-1 font-medium ${
-                  liveStatus === "live" ? "text-emerald-300" : "text-amber-300"
+                  liveStatus === "live"
+                    ? "text-emerald-700 dark:text-emerald-300"
+                    : "text-amber-700 dark:text-amber-300"
                 }`}
               >
                 <span
@@ -946,6 +940,8 @@ export function DatabaseInspector({
                 <ExternalLink className="size-3" />
               </Button>
             )}
+            <CommandPalette orgId={db.orgId} compactTrigger />
+            <AppearanceToggle />
           </div>
         </div>
       </header>
@@ -1212,7 +1208,7 @@ export function DatabaseInspector({
                             onClick={() => setDetailMode("fields")}
                             className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
                               detailMode === "fields"
-                                ? "bg-primary/15 text-pink-100"
+                                ? "bg-primary/15 text-primary dark:text-pink-100"
                                 : "text-muted-foreground hover:text-foreground"
                             }`}
                           >
@@ -1224,7 +1220,7 @@ export function DatabaseInspector({
                             onClick={() => setDetailMode("json")}
                             className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
                               detailMode === "json"
-                                ? "bg-primary/15 text-pink-100"
+                                ? "bg-primary/15 text-primary dark:text-pink-100"
                                 : "text-muted-foreground hover:text-foreground"
                             }`}
                           >
@@ -1260,7 +1256,7 @@ export function DatabaseInspector({
                               <tbody className="divide-y divide-border/60">
                                 {Object.entries(selectedParsedData).map(([field, value]) => (
                                   <tr key={field} className="align-top hover:bg-muted/25">
-                                    <td className="px-3 py-2.5 font-mono font-medium break-words text-pink-200">
+                                    <td className="px-3 py-2.5 font-mono font-medium break-words text-primary dark:text-pink-200">
                                       {field}
                                     </td>
                                     <td className="min-w-0 px-3 py-2.5">
@@ -1433,349 +1429,25 @@ export function DatabaseInspector({
           {/* TAB 3: PITR Checkpoints */}
           {overview.isOwner && (
             <TabsContent value="checkpoints">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <History className="size-4 text-primary" />
-                    Database Checkpoints
-                  </CardTitle>
-                  <CardDescription>
-                    Save a checkpoint so you can restore the database later.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <form
-                    onSubmit={handleCreateCheckpoint}
-                    className="flex flex-wrap items-center gap-2.5"
-                  >
-                    <Input
-                      value={checkpointLabel}
-                      onChange={(e) => setCheckpointLabel(e.target.value)}
-                      placeholder="Optional label (e.g. before-migration)"
-                      disabled={creatingCheckpoint}
-                      className="max-w-xs"
-                    />
-                    <Button type="submit" disabled={creatingCheckpoint}>
-                      {creatingCheckpoint ? (
-                        <>
-                          <Loader2 className="size-4 animate-spin" />
-                          <span>Capturing…</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="size-4" />
-                          <span>Create Checkpoint</span>
-                        </>
-                      )}
-                    </Button>
-                  </form>
-
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Checkpoint</TableHead>
-                        <TableHead>Created</TableHead>
-                        <TableHead>Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {checkpoints.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={3} className="text-muted-foreground">
-                            No checkpoints captured yet.
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        checkpoints.map((chk) => (
-                          <TableRow key={chk.checkpointId}>
-                            <TableCell>
-                              <div className="font-medium text-foreground">
-                                {chk.label || "Unnamed checkpoint"}
-                              </div>
-                              <code className="font-mono text-xs text-muted-foreground">
-                                {chk.checkpointId}
-                              </code>
-                            </TableCell>
-                            <TableCell>
-                              <code className="font-mono text-xs text-muted-foreground">
-                                {chk.createdAt.slice(0, 19).replace("T", " ")}
-                              </code>
-                            </TableCell>
-                            <TableCell>
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                onClick={() => setRollbackTarget(chk)}
-                              >
-                                <RotateCcw className="size-3" />
-                                <span>Rollback</span>
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
+              <CheckpointsPanel
+                checkpoints={checkpoints}
+                checkpointLabel={checkpointLabel}
+                creating={creatingCheckpoint}
+                onLabelChange={setCheckpointLabel}
+                onCreate={handleCreateCheckpoint}
+                onRequestRollback={setRollbackTarget}
+              />
             </TabsContent>
           )}
 
           {/* TAB 4: Assets, Roles, Sessions & Indexes */}
           {overview.isOwner && (
             <TabsContent value="internals">
-              <div className="space-y-4">
-                <div className="grid gap-4 lg:grid-cols-2">
-                  {/* Database Roles */}
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <KeyRound className="size-4 text-primary" />
-                        Database-Scoped Roles
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Principal</TableHead>
-                            <TableHead>Roles</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {(overview.roles ?? []).length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={2} className="text-muted-foreground">
-                                No database-scoped roles assigned.
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            (overview.roles ?? []).map((r) => (
-                              <TableRow key={r.principalId}>
-                                <TableCell>
-                                  <code className="font-mono text-xs">{r.principalId}</code>
-                                </TableCell>
-                                <TableCell>
-                                  <div className="flex flex-wrap gap-1">
-                                    {r.roles.map((role) => (
-                                      <Badge
-                                        key={role}
-                                        variant="secondary"
-                                        className="font-mono text-[10px]"
-                                      >
-                                        {role}
-                                      </Badge>
-                                    ))}
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            ))
-                          )}
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
-
-                  {/* Live Presence */}
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <Users className="size-4 text-emerald-400" />
-                        Active Presence ({livePresence.length})
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Viewer</TableHead>
-                            <TableHead>Route</TableHead>
-                            <TableHead className="text-right">Tabs</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {livePresence.length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={3} className="text-muted-foreground">
-                                No live viewers connected right now.
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            livePresence.map((v) => {
-                              const relRoute = v.page.startsWith(siteBaseUrl)
-                                ? v.page.slice(siteBaseUrl.length) || "/"
-                                : v.page;
-                              return (
-                                <TableRow key={v.id}>
-                                  <TableCell className="font-medium whitespace-nowrap">
-                                    {v.name}
-                                  </TableCell>
-                                  <TableCell className="max-w-52">
-                                    <code
-                                      title={v.page}
-                                      className="block truncate font-mono text-xs text-muted-foreground"
-                                    >
-                                      {relRoute}
-                                    </code>
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono text-xs">
-                                    {v.tabs}
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })
-                          )}
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
-                </div>
-
-                {/* Assets */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <HardDrive className="size-4 text-primary" />
-                      Assets ({(overview.assets ?? []).length})
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Asset</TableHead>
-                          <TableHead>MIME</TableHead>
-                          <TableHead>Size</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead>Refs</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {(overview.assets ?? []).length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={5} className="text-muted-foreground">
-                              No assets stored in this database.
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          (overview.assets ?? []).map((a) => (
-                            <TableRow key={a.id}>
-                              <TableCell>
-                                <div className="font-medium text-foreground">{a.filename}</div>
-                                <code className="font-mono text-xs text-muted-foreground">
-                                  {a.id}
-                                </code>
-                              </TableCell>
-                              <TableCell>
-                                <code className="font-mono text-xs">{a.mimeType}</code>
-                              </TableCell>
-                              <TableCell className="font-mono text-xs">
-                                {formatBytes(a.sizeBytes)}
-                              </TableCell>
-                              <TableCell>
-                                <Badge
-                                  variant={a.status === "committed" ? "success" : "secondary"}
-                                >
-                                  {a.status}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="font-mono text-xs">{a.refCount}</TableCell>
-                            </TableRow>
-                          ))
-                        )}
-                      </TableBody>
-                    </Table>
-                  </CardContent>
-                </Card>
-
-                {/* Indexed Fields & Sessions */}
-                <div className="grid gap-4 lg:grid-cols-2">
-                  <Card>
-                    <CardHeader>
-                      <CardTitle>Indexed Fields</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Collection</TableHead>
-                            <TableHead>Field</TableHead>
-                            <TableHead>Entries</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {(overview.indexes ?? []).length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={3} className="text-muted-foreground">
-                                No index entries. Declare indexedFields in the rules bundle to index fields.
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            (overview.indexes ?? []).map((idx) => (
-                              <TableRow key={`${idx.collectionPath}:${idx.field}`}>
-                                <TableCell>
-                                  <code className="font-mono text-xs">{idx.collectionPath}</code>
-                                </TableCell>
-                                <TableCell>
-                                  <code className="font-mono text-xs text-primary">
-                                    {idx.field}
-                                  </code>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs">{idx.entries}</TableCell>
-                              </TableRow>
-                            ))
-                          )}
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardHeader>
-                      <CardTitle>Agent Sessions ({(overview.sessions ?? []).length})</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Session</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead>Humans</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {(overview.sessions ?? []).length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={3} className="text-muted-foreground">
-                                No agent sessions recorded.
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            (overview.sessions ?? []).map((s) => (
-                              <TableRow key={s.id}>
-                                <TableCell>
-                                  <code className="font-mono text-xs">{s.id}</code>
-                                  <div className="font-mono text-[11px] text-muted-foreground">
-                                    {s.agentId}
-                                  </div>
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant={s.status === "active" ? "success" : "outline"}>
-                                    {s.status}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs">
-                                  {s.participants.length}
-                                </TableCell>
-                              </TableRow>
-                            ))
-                          )}
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
-                </div>
-              </div>
+              <InternalsPanel
+                overview={overview}
+                livePresence={livePresence}
+                siteBaseUrl={siteBaseUrl}
+              />
             </TabsContent>
           )}
           {overview.isOwner && (
@@ -1877,22 +1549,20 @@ export function DatabaseInspector({
       </Dialog>
 
       {/* Delete Record Confirmation Dialog */}
-      <Dialog
+      <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete record?</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete record?</AlertDialogTitle>
+            <AlertDialogDescription>
               Permanently delete <code className="font-mono text-xs">{deleteTarget?.path}</code>?
               LiveQuery subscribers will receive a delete event immediately.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" disabled={deleting} />}>
-              Cancel
-            </DialogClose>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
             <Button variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
               {deleting ? (
                 <>
@@ -1903,9 +1573,9 @@ export function DatabaseInspector({
                 <span>Delete Record</span>
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Asset Partial Edit (Find/Replace) Dialog */}
       {assetEditTarget && (
@@ -1927,24 +1597,22 @@ export function DatabaseInspector({
       )}
 
       {/* Rollback Checkpoint Confirmation Dialog */}
-      <Dialog
+      <AlertDialog
         open={rollbackTarget !== null}
         onOpenChange={(open) => !open && !rollingBack && setRollbackTarget(null)}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Restore this checkpoint?</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Restore this checkpoint?</AlertDialogTitle>
+            <AlertDialogDescription>
               Restore <strong className="text-foreground">{db.name}</strong> to checkpoint{" "}
               <code className="font-mono text-xs">{rollbackTarget?.checkpointId}</code> (
               {rollbackTarget?.label || "unnamed"})? Changes made after this checkpoint will be
               reverted.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" disabled={rollingBack} />}>
-              Cancel
-            </DialogClose>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={rollingBack}>Cancel</AlertDialogCancel>
             <Button variant="destructive" disabled={rollingBack} onClick={handleConfirmRollback}>
               {rollingBack ? (
                 <>
@@ -1955,9 +1623,9 @@ export function DatabaseInspector({
                 <span>Confirm Rollback</span>
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog open={extensionsDialogOpen} onOpenChange={(open) => !extensionBusy && setExtensionsDialogOpen(open)}>
         <DialogContent className="max-w-lg">
@@ -2136,159 +1804,5 @@ export function DatabaseInspector({
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-/** One document in the documents pane: a listed record, or a data-less document holding subcollections. */
-function DocumentRow({
-  id,
-  selected,
-  flash,
-  dataLess = false,
-  subcollections,
-  badge,
-  onSelect,
-  children,
-}: {
-  id: string;
-  selected: boolean;
-  flash?: "create" | "update";
-  dataLess?: boolean;
-  subcollections: number;
-  badge?: string;
-  onSelect: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-current={selected ? "true" : undefined}
-      className={`flex w-full flex-col gap-1 border-l-2 px-3.5 py-2.5 text-left transition-colors ${
-        flash === "create"
-          ? "border-l-emerald-400 bg-emerald-500/15"
-          : flash === "update"
-            ? "border-l-amber-400 bg-amber-500/12"
-            : selected
-              ? "border-l-primary bg-primary/10"
-              : "border-l-transparent hover:bg-muted/40"
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <code
-          className={`truncate font-mono text-xs font-semibold ${
-            dataLess ? "text-muted-foreground italic" : "text-foreground"
-          }`}
-        >
-          {id}
-        </code>
-        <span className="flex shrink-0 items-center gap-1">
-          {subcollections > 0 && (
-            <Badge
-              variant="outline"
-              className="gap-1 px-1.5 py-0 font-mono text-[10px]"
-              title={`${subcollections} ${subcollections === 1 ? "subcollection" : "subcollections"}`}
-            >
-              <FolderOpen className="size-2.5" />
-              {subcollections}
-            </Badge>
-          )}
-          {badge && (
-            <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
-              {badge}
-            </Badge>
-          )}
-        </span>
-      </div>
-      {children}
-    </button>
-  );
-}
-
-function FieldValueRenderer({
-  value,
-  fieldPath,
-  onEditAsset,
-}: {
-  value: unknown;
-  fieldPath: string;
-  onEditAsset?: (fieldPath: string, assetId: string) => void;
-}) {
-  if (value === null) {
-    return <span className="font-mono text-muted-foreground italic">null</span>;
-  }
-  if (typeof value === "boolean") {
-    return (
-      <Badge variant={value ? "success" : "outline"} className="font-mono text-[10px]">
-        {String(value)}
-      </Badge>
-    );
-  }
-  if (typeof value === "number") {
-    return <span className="font-mono text-sky-300">{String(value)}</span>;
-  }
-  if (typeof value === "string") {
-    if (value.length > 220 || value.includes("\n")) {
-      return (
-        <pre className="max-h-48 overflow-auto rounded-md border border-border/70 bg-background/80 p-2 font-mono text-[11px] leading-4.5 break-all whitespace-pre-wrap text-foreground/90">
-          {value}
-        </pre>
-      );
-    }
-    return <span className="break-words text-foreground">{value}</span>;
-  }
-  if (typeof value === "object" && !Array.isArray(value)) {
-    const obj = value as Record<string, unknown>;
-    if (typeof obj.$ts === "string") {
-      return (
-        <Badge variant="outline" className="font-mono text-[11px] text-amber-200">
-          $ts · {obj.$ts}
-        </Badge>
-      );
-    }
-    if (typeof obj.$asset === "string") {
-      const assetId = obj.$asset;
-      return (
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="default" className="font-mono text-[11px]">
-            $asset · {assetId}
-          </Badge>
-          {onEditAsset && (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => onEditAsset(fieldPath, assetId)}
-            >
-              <FileEdit className="size-3" />
-              <span>Find &amp; Replace</span>
-            </Button>
-          )}
-        </div>
-      );
-    }
-    if (typeof obj.$dbRef === "string") {
-      return (
-        <Link
-          to="/databases/$databaseId"
-          params={{ databaseId: obj.$dbRef }}
-          className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2.5 py-0.5 font-mono text-[11px] text-sky-200 hover:bg-sky-500/20"
-        >
-          $dbRef · {typeof obj.name === "string" ? obj.name : obj.$dbRef}
-        </Link>
-      );
-    }
-    if (typeof obj.$ref === "string") {
-      return (
-        <Badge variant="secondary" className="font-mono text-[11px]">
-          $ref · {obj.$ref}
-        </Badge>
-      );
-    }
-  }
-  return (
-    <pre className="max-h-48 overflow-auto rounded-md border border-border/70 bg-background/80 p-2 font-mono text-[11px] leading-4.5 text-foreground/90">
-      {JSON.stringify(value, null, 2)}
-    </pre>
   );
 }

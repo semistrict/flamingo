@@ -39,6 +39,7 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select";
 import { toastManager } from "@/components/ui/toast";
 
 interface InboxViewProps {
@@ -63,33 +64,33 @@ function eventAppearance(kind: InboxEventKind): {
     case "pages.delete":
       return {
         icon: Globe,
-        tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
+        tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
         label: "Site",
       };
     case "rules.apply":
       return {
         icon: ShieldCheck,
-        tone: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+        tone: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
         label: "Rules",
       };
     case "role.set":
       return {
         icon: KeyRound,
-        tone: "border-amber-500/35 bg-amber-500/12 text-amber-300",
+        tone: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
         label: "Access",
       };
     case "checkpoint.create":
     case "checkpoint.rollback":
       return {
         icon: History,
-        tone: "border-amber-500/35 bg-amber-500/12 text-amber-300",
+        tone: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
         label: "Checkpoint",
       };
     case "extension.install":
     case "extension.remove":
       return {
         icon: Puzzle,
-        tone: "border-violet-500/35 bg-violet-500/12 text-violet-300",
+        tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
         label: "Extension",
       };
     case "apis.install":
@@ -99,7 +100,7 @@ function eventAppearance(kind: InboxEventKind): {
     case "connection.manage":
       return {
         icon: Plug,
-        tone: "border-cyan-500/35 bg-cyan-500/12 text-cyan-300",
+        tone: "border-cyan-500/35 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
         label: "Integration",
       };
     case "notification":
@@ -146,6 +147,8 @@ export function InboxView({
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(referenceNowMs);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
 
   const { events, nextBeforeSeq } = listState;
 
@@ -571,18 +574,117 @@ export function InboxView({
     : unreadCount > 0;
 
   const groupedEvents = useMemo(() => {
-    const groups: Array<{ label: string; items: InboxEvent[] }> = [];
-    for (const ev of events) {
+    const groups: Array<{ label: string; items: Array<{ event: InboxEvent; index: number }> }> = [];
+    events.forEach((ev, index) => {
       const label = dayBucketLabel(ev.ts, nowMs);
       const last = groups.at(-1);
       if (last && last.label === label) {
-        last.items.push(ev);
+        last.items.push({ event: ev, index });
       } else {
-        groups.push({ label, items: [ev] });
+        groups.push({ label, items: [{ event: ev, index }] });
       }
-    }
+    });
     return groups;
   }, [events, nowMs]);
+
+  // Clamp keyboard triage index when items change or filter resets.
+  useEffect(() => {
+    setFocusedIndex(null);
+  }, [filter, databaseFilter]);
+
+  useEffect(() => {
+    setFocusedIndex((prev) => {
+      if (prev === null) return null;
+      if (events.length === 0) return null;
+      return Math.min(prev, events.length - 1);
+    });
+  }, [events.length]);
+
+  useEffect(() => {
+    if (focusedIndex === null) return;
+    const row = listContainerRef.current?.querySelector<HTMLElement>(
+      `[data-inbox-index="${focusedIndex}"]`,
+    );
+    row?.scrollIntoView({ block: "nearest" });
+  }, [focusedIndex]);
+
+  const triageStateRef = useRef({
+    events,
+    focusedIndex,
+    handleOpenEvent,
+    handleMarkRead,
+    handleArchive,
+  });
+  triageStateRef.current = {
+    events,
+    focusedIndex,
+    handleOpenEvent,
+    handleMarkRead,
+    handleArchive,
+  };
+
+  useEffect(() => {
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (target.closest('[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]')) {
+        return true;
+      }
+      return false;
+    };
+
+    const hasOpenOverlay = (): boolean =>
+      Boolean(
+        document.querySelector(
+          '[data-slot="command-palette"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="select-content"], [data-slot="menu-content"]',
+        ),
+      );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isInteractiveTarget(e.target) || hasOpenOverlay()) return;
+      const { events: items, focusedIndex: idx } = triageStateRef.current;
+      if (items.length === 0) return;
+
+      const key = e.key;
+      if (key === "j" || key === "ArrowDown") {
+        e.preventDefault();
+        setFocusedIndex((prev) => (prev === null ? 0 : Math.min(prev + 1, items.length - 1)));
+        return;
+      }
+      if (key === "k" || key === "ArrowUp") {
+        e.preventDefault();
+        setFocusedIndex((prev) => (prev === null ? items.length - 1 : Math.max(prev - 1, 0)));
+        return;
+      }
+      if (key === "Escape" && idx !== null) {
+        setFocusedIndex(null);
+        return;
+      }
+
+      const activeEvent = idx !== null ? items[idx] : null;
+      if (!activeEvent) return;
+
+      if (key === "Enter") {
+        // Avoid double-triggering if focus is already on an inner button.
+        if (e.target instanceof HTMLElement && e.target.tagName === "BUTTON") return;
+        e.preventDefault();
+        triageStateRef.current.handleOpenEvent(activeEvent);
+      } else if (key === "r") {
+        if (activeEvent.archivedAt !== null) return;
+        e.preventDefault();
+        void triageStateRef.current.handleMarkRead(activeEvent, activeEvent.readAt !== null);
+      } else if (key === "e") {
+        e.preventDefault();
+        void triageStateRef.current.handleArchive(activeEvent, activeEvent.archivedAt === null);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <div className="space-y-5">
@@ -619,19 +721,17 @@ export function InboxView({
           })}
 
           {databases.length > 0 && (
-            <select
+            <SelectField
               aria-label="Filter inbox by database"
+              size="sm"
+              className="w-44 max-w-[190px]"
               value={databaseFilter}
-              onChange={(e) => setDatabaseFilter(e.target.value)}
-              className="h-8 max-w-[190px] rounded-lg border border-border/75 bg-background/80 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            >
-              <option value="">All databases</option>
-              {databases.map((db) => (
-                <option key={db.id} value={db.id}>
-                  {db.name}
-                </option>
-              ))}
-            </select>
+              onValueChange={setDatabaseFilter}
+              options={[
+                { value: "", label: "All databases" },
+                ...databases.map((db) => ({ value: db.id, label: db.name })),
+              ]}
+            />
           )}
         </div>
 
@@ -731,17 +831,18 @@ export function InboxView({
           )}
         </div>
       ) : (
-        <div className="space-y-6">
+        <div ref={listContainerRef} className="space-y-6">
           {groupedEvents.map((group) => (
             <section key={group.label} className="space-y-2">
               <h2 className="px-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 {group.label}
               </h2>
               <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card/70">
-                {group.items.map((event) => {
+                {group.items.map(({ event, index }) => {
                   const appearance = eventAppearance(event.kind);
                   const Icon = appearance.icon;
                   const isUnread = event.readAt === null && event.archivedAt === null;
+                  const isFocused = focusedIndex === index;
                   const actor = formatActorLabel(event.actor, currentUserId);
                   const db = event.databaseId ? dbById.get(event.databaseId) : null;
                   const dbName = db?.name ?? event.databaseName;
@@ -751,10 +852,17 @@ export function InboxView({
                   return (
                     <div
                       key={event.id}
+                      data-inbox-index={index}
+                      data-focused={isFocused ? "true" : undefined}
+                      onMouseEnter={() => {
+                        if (focusedIndex !== null) setFocusedIndex(index);
+                      }}
                       className={`group flex items-start gap-3 px-4 py-3.5 transition-colors ${
-                        isUnread
-                          ? "bg-primary/[0.04] hover:bg-primary/[0.08]"
-                          : "hover:bg-card"
+                        isFocused
+                          ? "bg-accent/65 ring-2 ring-inset ring-primary/55"
+                          : isUnread
+                            ? "bg-primary/[0.04] hover:bg-primary/[0.08]"
+                            : "hover:bg-card"
                       }`}
                     >
                       {/* Unread indicator + semantic icon */}
@@ -829,7 +937,13 @@ export function InboxView({
                       </button>
 
                       {/* Row actions */}
-                      <div className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                      <div
+                        className={`flex shrink-0 items-center gap-1 transition-opacity ${
+                          isFocused
+                            ? "opacity-100"
+                            : "opacity-100 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                        }`}
+                      >
                         {event.archivedAt === null && (
                           <button
                             type="button"
@@ -869,7 +983,9 @@ export function InboxView({
                                 : `Mute notifications for ${db.name}`
                             }
                             className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
-                              isMuted ? "text-amber-300" : "text-muted-foreground hover:text-foreground"
+                              isMuted
+                                ? "text-amber-600 dark:text-amber-300"
+                                : "text-muted-foreground hover:text-foreground"
                             }`}
                           >
                             {isMuted ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
@@ -902,6 +1018,40 @@ export function InboxView({
               </Button>
             </div>
           )}
+
+          <div className="hidden items-center justify-end gap-3 px-1 text-[11px] text-muted-foreground/80 sm:flex">
+            <span>
+              <kbd className="rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+                j
+              </kbd>
+              /
+              <kbd className="rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+                k
+              </kbd>{" "}
+              navigate
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <kbd className="rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+                ↵
+              </kbd>{" "}
+              open
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <kbd className="rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+                r
+              </kbd>{" "}
+              read
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <kbd className="rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+                e
+              </kbd>{" "}
+              archive
+            </span>
+          </div>
         </div>
       )}
     </div>

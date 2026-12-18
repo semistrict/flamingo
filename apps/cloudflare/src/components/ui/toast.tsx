@@ -31,9 +31,9 @@ function ToastViewport() {
               )}
             >
               {isError ? (
-                <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
               ) : (
-                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               )}
               <div className="min-w-0 flex-1">
                 {toast.title && (

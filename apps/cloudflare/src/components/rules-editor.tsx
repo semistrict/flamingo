@@ -56,6 +56,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { CopyButton } from "@/components/copy-button";
@@ -302,18 +303,18 @@ function SegmentedToggle<T extends string>({ value, onChange, options }: Segment
 const TOKEN_CLASS: Record<RulesHighlightKind, string> = {
   plain: "text-foreground",
   comment: "text-muted-foreground/70",
-  keyword: "text-pink-400",
-  method: "text-cyan-300",
-  type: "text-yellow-300",
-  builtin: "text-violet-300",
-  function: "text-sky-300",
-  property: "text-indigo-200",
-  string: "text-emerald-300",
-  number: "text-amber-300",
-  boolean: "text-amber-300",
-  path: "text-teal-300",
-  wildcard: "text-orange-300",
-  operator: "text-pink-300/85",
+  keyword: "text-pink-600 dark:text-pink-400",
+  method: "text-cyan-700 dark:text-cyan-300",
+  type: "text-amber-700 dark:text-yellow-300",
+  builtin: "text-violet-700 dark:text-violet-300",
+  function: "text-sky-700 dark:text-sky-300",
+  property: "text-indigo-700 dark:text-indigo-200",
+  string: "text-emerald-700 dark:text-emerald-300",
+  number: "text-amber-700 dark:text-amber-300",
+  boolean: "text-amber-700 dark:text-amber-300",
+  path: "text-teal-700 dark:text-teal-300",
+  wildcard: "text-orange-700 dark:text-orange-300",
+  operator: "text-pink-600/85 dark:text-pink-300/85",
   punctuation: "text-muted-foreground",
 };
 
@@ -709,9 +710,6 @@ function buildTestInput(form: PlaygroundForm, source: string): Parsed<RulesTestI
   };
 }
 
-const SELECT_CLASS =
-  "h-9 rounded-lg border border-input bg-background/80 px-2 text-base text-foreground focus-visible:border-ring focus-visible:outline-none sm:h-8 sm:text-xs";
-
 function RulesPlayground({
   databaseId,
   source,
@@ -767,18 +765,14 @@ function RulesPlayground({
       <CardContent>
         <form onSubmit={handleRun} className="space-y-3 text-xs">
           <div className="flex gap-2">
-            <select
+            <SelectField
               aria-label="Method"
+              size="sm"
               value={form.method}
-              onChange={(e) => update({ method: e.target.value as RuleMethod })}
-              className={cn(SELECT_CLASS, "font-mono")}
-            >
-              {RULE_METHODS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+              onValueChange={(next) => update({ method: next as RuleMethod })}
+              className="w-28 font-mono"
+              options={RULE_METHODS.map((m) => ({ value: m, label: m }))}
+            />
             <Input
               aria-label="Document path"
               value={form.path}
@@ -857,30 +851,35 @@ function CallerFields({
 }) {
   return (
     <div className="space-y-2">
-      <label className="flex items-center gap-2">
+      <div className="flex items-center gap-2">
         <span className="w-14 shrink-0 text-muted-foreground">Caller</span>
-        <select
+        <SelectField
+          aria-label="Caller"
+          size="sm"
           value={form.caller}
-          onChange={(e) => update({ caller: e.target.value as CallerMode })}
-          className={cn(SELECT_CLASS, "flex-1")}
-        >
-          <option value="me">Me</option>
-          <option value="custom">Custom org member</option>
-        </select>
-      </label>
+          onValueChange={(next) => update({ caller: next as CallerMode })}
+          className="flex-1"
+          options={[
+            { value: "me", label: "Me" },
+            { value: "custom", label: "Custom org member" },
+          ]}
+        />
+      </div>
 
       {form.caller === "custom" && (
         <div className="space-y-2 rounded-lg border border-border/80 bg-background/45 p-2.5">
           <div className="flex gap-2">
-            <select
+            <SelectField
               aria-label="Caller type"
+              size="sm"
               value={form.callerType}
-              onChange={(e) => update({ callerType: e.target.value === "agent" ? "agent" : "user" })}
-              className={SELECT_CLASS}
-            >
-              <option value="user">User</option>
-              <option value="agent">Agent</option>
-            </select>
+              onValueChange={(next) => update({ callerType: next === "agent" ? "agent" : "user" })}
+              className="w-28"
+              options={[
+                { value: "user", label: "User" },
+                { value: "agent", label: "Agent" },
+              ]}
+            />
             <Input
               aria-label="uid"
               value={form.uid}

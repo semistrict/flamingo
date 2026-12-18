@@ -5,12 +5,8 @@ import {
   ArrowLeftRight,
   Bot,
   Building2,
-  ExternalLink,
-  FileText,
   KeyRound,
   Loader2,
-  LockKeyhole,
-  LogOut,
   Mail,
   Palette,
   Plug,
@@ -44,7 +40,17 @@ import { OrgExtensionsCard } from "@/components/org-extensions-card";
 import { OrgRenameButton } from "@/components/org-rename-button";
 import { SuperadminOrgsCard } from "@/components/superadmin-orgs-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
+import { AccountUsagePanel, ConnectMcpPanel } from "@/components/settings/settings-panels";
 import { Alert } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,16 +60,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -604,9 +602,11 @@ export function ConsoleSettings({
 
       <ConsoleHeader
         orgName={initialOverview.name}
+        orgId={initialOverview.orgId}
         active="settings"
         unreadInboxCount={initialOverview.unreadInboxCount}
         impersonating={session.impersonating}
+        databases={initialOverview.databases}
       />
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 sm:px-5 sm:pt-8">
@@ -638,7 +638,7 @@ export function ConsoleSettings({
                   onClick={() => selectTab(id)}
                   className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
                     isActive
-                      ? "bg-primary/15 text-pink-100 ring-1 ring-primary/35"
+                      ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                   }`}
                 >
@@ -656,75 +656,7 @@ export function ConsoleSettings({
             )}
             {/* CONNECT & MCP */}
             {activeTab === "connect" && (
-              <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Sparkles className="size-4 text-primary" />
-                      MCP Endpoint
-                    </CardTitle>
-                    <CardDescription>
-                      Connect any OAuth 2.1 MCP coding or chat agent directly to this organization.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-sm">
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/70 px-3 py-2">
-                      <code className="min-w-0 flex-1 font-mono text-xs break-all text-foreground">
-                        {origin}/mcp
-                      </code>
-                      <CopyButton value={`${origin}/mcp`} label="Copy URL" />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CopyButton
-                        value={`claude mcp add --transport http flamingo ${origin}/mcp`}
-                        label="Copy Claude Code command"
-                      />
-                    </div>
-                    <div className="space-y-1 pt-1 text-xs text-muted-foreground">
-                      <div className="break-all">
-                        RPC URL: <code className="font-mono text-foreground">{origin}/rpc</code>
-                      </div>
-                      <div className="break-words">
-                        OAuth 2.1 Issuer:{" "}
-                        <code className="font-mono break-all text-foreground">{bouncerIssuer}</code>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Terminal className="size-4 text-primary" />
-                      Flamingo CLI
-                    </CardTitle>
-                    <CardDescription>
-                      Run with npx and Node.js 22 or newer to push sites, watch live streams,
-                      and read the bundled guides.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <pre className="overflow-x-auto rounded-lg border border-border bg-background/85 p-3 font-mono text-xs leading-6 text-foreground/90">
-{`npx @semistrict/flamingo login --server ${origin}
-npx @semistrict/flamingo skill`}
-                    </pre>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CopyButton
-                        value={`npx @semistrict/flamingo login --server ${origin}`}
-                        label="Copy login command"
-                      />
-                      <Button variant="outline" size="sm" render={<a href="/llms.txt" />}>
-                        <FileText className="size-3.5" />
-                        <span>/llms.txt</span>
-                      </Button>
-                      <Button variant="outline" size="sm" render={<a href="/auth/me" />}>
-                        <ExternalLink className="size-3.5" />
-                        <span>Inspect /auth/me</span>
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
+              <ConnectMcpPanel origin={origin} bouncerIssuer={bouncerIssuer} />
             )}
 
             {/* ORGANIZATION */}
@@ -921,17 +853,19 @@ npx @semistrict/flamingo skill`}
                               disabled={sendingInvite}
                               className="min-w-0 flex-1 basis-44"
                             />
-                            <select
+                            <SelectField
+                              aria-label="Invitation role"
+                              className="w-32"
                               value={inviteRole}
-                              onChange={(e) =>
-                                setInviteRole(e.target.value === "admin" ? "admin" : "member")
+                              onValueChange={(next) =>
+                                setInviteRole(next === "admin" ? "admin" : "member")
                               }
                               disabled={sendingInvite}
-                              className="h-9 rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground sm:text-sm"
-                            >
-                              <option value="member">member</option>
-                              <option value="admin">admin</option>
-                            </select>
+                              options={[
+                                { value: "member", label: "member" },
+                                { value: "admin", label: "admin" },
+                              ]}
+                            />
                           </div>
                           <Button type="submit" disabled={sendingInvite}>
                             {sendingInvite ? (
@@ -956,7 +890,7 @@ npx @semistrict/flamingo skill`}
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
-                      <Users className="size-4 text-emerald-400" />
+                      <Users className="size-4 text-emerald-600 dark:text-emerald-400" />
                       Members ({initialOrgMembers.length})
                     </CardTitle>
                   </CardHeader>
@@ -1276,146 +1210,39 @@ npx @semistrict/flamingo skill`}
 
             {/* ACCOUNT & USAGE */}
             {activeTab === "account" && (
-              <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Sparkles className="size-4 text-primary" />
-                      Quota &amp; Usage
-                    </CardTitle>
-                    <CardDescription>
-                      Operation units used in{" "}
-                      <strong className="text-foreground">{initialOverview.name}</strong>.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-2">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        <strong className="text-foreground">
-                          {initialOverview.quota.opsUsed.toLocaleString()}
-                        </strong>{" "}
-                        / {initialOverview.quota.opsLimit.toLocaleString()} ops
-                      </span>
-                      <span className="font-mono">{quotaPct}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary transition-all"
-                        style={{ width: `${Math.max(quotaPct, 2)}%` }}
-                      />
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Shield className="size-4 text-primary" />
-                      Identity &amp; Session
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-2 text-sm text-muted-foreground">
-                    <div>
-                      Signed in as{" "}
-                      <strong className="text-foreground">
-                        {session.name ?? session.username ?? session.bouncerSub}
-                      </strong>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span>Org ID:</span>
-                      <CopyableId
-                        value={initialOverview.orgId}
-                        label="org ID"
-                        className="text-foreground"
-                      />
-                    </div>
-                    {session.bouncerOrgId && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span>Bouncer Org ID:</span>
-                        <CopyableId
-                          value={session.bouncerOrgId}
-                          label="Bouncer org ID"
-                          className="text-foreground"
-                        />
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span>User ID:</span>
-                      <CopyableId
-                        value={session.userId}
-                        label="user ID"
-                        className="text-foreground"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span>Bouncer Sub:</span>
-                      <CopyableId
-                        value={session.bouncerSub}
-                        label="Bouncer sub"
-                        className="text-foreground"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      <span>Roles:</span>
-                      {session.roles.map((r) => (
-                        <Badge key={r} variant="secondary" className="font-mono text-[11px]">
-                          {r}
-                        </Badge>
-                      ))}
-                    </div>
-                    <div className="pt-3">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={signingOut}
-                        render={<a href="/auth/logout" onClick={() => setSigningOut(true)} />}
-                      >
-                        {signingOut ? (
-                          <>
-                            <Loader2 className="size-3.5 animate-spin" />
-                            <span>Signing out…</span>
-                          </>
-                        ) : (
-                          <>
-                            <LogOut className="size-3.5" />
-                            <span>Sign out</span>
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
+              <AccountUsagePanel
+                overview={initialOverview}
+                session={session}
+                quotaPct={quotaPct}
+                signingOut={signingOut}
+                onSignOut={() => setSigningOut(true)}
+              />
             )}
           </div>
         </div>
       </main>
 
       {/* Confirmation Dialog for Agent Revocation */}
-      <Dialog
+      <AlertDialog
         open={revokeTarget !== null}
         onOpenChange={(open) => {
           if (!open && !revokingClientId) setRevokeTarget(null);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Revoke Bouncer OAuth client?</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke Bouncer OAuth client?</AlertDialogTitle>
+            <AlertDialogDescription>
               This permanently revokes{" "}
               <strong className="text-foreground">
                 {revokeTarget?.agent_name ?? revokeTarget?.client_name}
               </strong>{" "}
               (<code className="font-mono text-xs">{revokeTarget?.client_id}</code>) in Bouncer.
               Existing agents using this client will no longer be able to mint tokens.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose
-              render={<Button variant="outline" disabled={revokingClientId !== null} />}
-            >
-              Cancel
-            </DialogClose>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={revokingClientId !== null}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               disabled={revokingClientId !== null}
@@ -1430,9 +1257,9 @@ npx @semistrict/flamingo skill`}
                 <span>Revoke Client</span>
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

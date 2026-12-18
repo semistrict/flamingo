@@ -2,13 +2,19 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { BookOpen, Building2, Inbox, Loader2, LogOut, Settings, ShieldAlert } from "lucide-react";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
+import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
+import { AppearanceToggle } from "@/components/appearance-toggle";
+import { CommandPalette } from "@/components/command-palette";
 import { Button } from "@/components/ui/button";
 
 interface ConsoleHeaderProps {
   orgName: string;
+  orgId?: string;
   active: "databases" | "inbox" | "settings";
   unreadInboxCount?: number;
   impersonating?: FlamingoImpersonation | null;
+  databases?: ReadonlyArray<ConsoleDatabaseItem>;
+  onCreateDatabase?: () => void;
 }
 
 export function ImpersonationBanner({
@@ -22,28 +28,28 @@ export function ImpersonationBanner({
   if (!impersonating) return null;
 
   return (
-    <div className="border-b border-amber-500/40 bg-amber-500/15 text-amber-100">
+    <div className="border-b border-amber-500/40 bg-amber-500/15 text-amber-950 dark:text-amber-100">
       <div
         className={`mx-auto flex ${containerClassName} flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs sm:px-5`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <ShieldAlert className="size-3.5 shrink-0 text-amber-300" />
+          <ShieldAlert className="size-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
           <span className="truncate">
             {impersonating.selfOrgView ? (
               <>
                 Superadmin view of{" "}
-                <strong className="font-semibold text-white">
+                <strong className="font-semibold text-foreground">
                   {impersonating.orgName ?? impersonating.orgId}
                 </strong>
               </>
             ) : (
               <>
                 Impersonating{" "}
-                <strong className="font-semibold text-white">
+                <strong className="font-semibold text-foreground">
                   {impersonating.targetName ?? impersonating.targetUserId}
                 </strong>{" "}
                 ({impersonating.roles.join(", ")}) in{" "}
-                <strong className="font-semibold text-white">
+                <strong className="font-semibold text-foreground">
                   {impersonating.orgName ?? impersonating.orgId}
                 </strong>
               </>
@@ -61,7 +67,7 @@ export function ImpersonationBanner({
             size="xs"
             variant="outline"
             disabled={exiting}
-            className="border-amber-400/50 bg-amber-500/20 text-amber-50 hover:bg-amber-500/30"
+            className="border-amber-500/50 bg-amber-500/15 text-amber-950 hover:bg-amber-500/25 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-50 dark:hover:bg-amber-500/30"
           >
             {exiting ? (
               <Loader2 className="size-3 animate-spin" />
@@ -78,9 +84,12 @@ export function ImpersonationBanner({
 
 export function ConsoleHeader({
   orgName,
+  orgId,
   active,
   unreadInboxCount = 0,
   impersonating,
+  databases,
+  onCreateDatabase,
 }: ConsoleHeaderProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-border/80 bg-background/85 backdrop-blur-md">
@@ -111,6 +120,11 @@ export function ConsoleHeader({
         </div>
 
         <nav className="flex shrink-0 items-center gap-1.5" aria-label="Console navigation">
+          <CommandPalette
+            orgId={orgId}
+            databases={databases}
+            onCreateDatabase={onCreateDatabase}
+          />
           <Button
             variant={active === "inbox" ? "secondary" : "ghost"}
             size="sm"
@@ -137,6 +151,7 @@ export function ConsoleHeader({
             <Settings className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">Settings</span>
           </Button>
+          <AppearanceToggle />
         </nav>
       </div>
     </header>

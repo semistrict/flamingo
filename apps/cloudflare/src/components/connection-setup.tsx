@@ -4,6 +4,7 @@ import type { ConnectionChange, ConnectionRegistration as Registration } from "@
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { CopyButton } from "./copy-button";
 import { Input } from "./ui/input";
+import { SelectField } from "./ui/select";
 
 export type AccessRequest = ConnectionsDashboard["requests"][number];
 export const kinds = { oauth2: "OAuth 2.0", header: "Header", query: "Query parameter" };
@@ -82,11 +83,20 @@ export function ConnectionSetup({ request, draft, origin }: SetupProps) {
       </fieldset>}
     {oauth(kind) && (registration || (request && suggested) ?
       <input type="hidden" name="preset" value={preset} /> :
-      !request && <label className="grid gap-1.5 text-sm font-medium">OAuth provider
-        <select name="preset" className="h-9 rounded-lg border border-input bg-background px-3" value={preset} onChange={e => setPreset(e.target.value)}>
-          <option value="">Custom</option><option value="google">Google</option><option value="github">GitHub</option>
-        </select>
-      </label>)}
+      !request && <div className="grid gap-1.5 text-sm font-medium">
+        <span>OAuth provider</span>
+        <SelectField
+          name="preset"
+          aria-label="OAuth provider"
+          value={preset}
+          onValueChange={setPreset}
+          options={[
+            { value: "", label: "Custom" },
+            { value: "google", label: "Google" },
+            { value: "github", label: "GitHub" },
+          ]}
+        />
+      </div>)}
     {!request && !draft && <label className="grid gap-1.5 text-sm font-medium">API hostname
       <Input key={kind + preset} name="host" required defaultValue={oauth(kind) && preset === "github" ? "api.github.com" : ""}
         placeholder={oauth(kind) && preset === "google" ? calendarHost : "api.example.com"} readOnly={oauth(kind) && preset === "github"} />

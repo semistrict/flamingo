@@ -5,6 +5,7 @@ import type { AuditAction, AuditLogEntry, AuditLogQueryResponse } from "@flaming
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select";
 import {
   Card,
   CardContent,
@@ -99,7 +100,7 @@ const DB_FILTER_ACTIONS: AuditAction[] = [
 
 function actionTone(action: AuditAction): string {
   if (action.endsWith(".delete") || action.endsWith(".remove") || action.endsWith(".revoke")) {
-    return "border-rose-500/40 bg-rose-500/10 text-rose-200";
+    return "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200";
   }
   if (
     action.endsWith(".create") ||
@@ -109,10 +110,10 @@ function actionTone(action: AuditAction): string {
     action === "extension.install" ||
     action === "agent.register"
   ) {
-    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-200";
+    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200";
   }
   if (action.endsWith(".move") || action.endsWith(".rename") || action === "checkpoint.rollback") {
-    return "border-amber-500/40 bg-amber-500/10 text-amber-200";
+    return "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-200";
   }
   return "border-border bg-secondary/70 text-foreground";
 }
@@ -267,19 +268,17 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
         </div>
 
         <div className="flex items-center gap-2">
-          <select
+          <SelectField
             aria-label="Filter by action"
+            size="sm"
             value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
-            className="h-8 rounded-lg border border-input bg-background/80 px-2.5 text-xs text-foreground"
-          >
-            <option value="">All actions</option>
-            {filterActions.map((act) => (
-              <option key={act} value={act}>
-                {ACTION_LABELS[act]}
-              </option>
-            ))}
-          </select>
+            onValueChange={setActionFilter}
+            className="w-44"
+            options={[
+              { value: "", label: "All actions" },
+              ...filterActions.map((act) => ({ value: act, label: ACTION_LABELS[act] })),
+            ]}
+          />
           <Button
             size="sm"
             variant="outline"

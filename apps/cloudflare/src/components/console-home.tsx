@@ -2,10 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEve
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
-  Bot,
   Clock,
-  Copy,
-  CopyPlus,
   Database,
   ExternalLink,
   Folder,
@@ -15,7 +12,6 @@ import {
   History,
   Inbox,
   LayoutTemplate,
-  Loader2,
   Pencil,
   PenLine,
   Plus,
@@ -36,23 +32,18 @@ import {
 } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
-import { formatActorLabel, formatRelativeTime } from "@/lib/relative-time.ts";
 import { ConsoleHeader } from "@/components/console-header";
-import { CopyableId } from "@/components/copyable-id";
-import { InboxView } from "@/components/inbox-view";
-import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
-import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { PENDING_CONSOLE_ACTION_KEY } from "@/components/command-palette";
+import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  CloneDatabaseDialog,
+  CreateDatabaseDialog,
+  DeleteFolderDialog,
+  FolderDialog,
+  RenameDatabaseDialog,
+} from "@/components/home/home-dialogs";
+import { InboxView } from "@/components/inbox-view";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 
@@ -621,6 +612,21 @@ export function ConsoleHome({
     setCreateOpen(true);
   }
 
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem(PENDING_CONSOLE_ACTION_KEY) === "create-database") {
+        window.sessionStorage.removeItem(PENDING_CONSOLE_ACTION_KEY);
+        setDbName("");
+        setDbTemplate("");
+        setDbFolderId("");
+        setCreateError(null);
+        setCreateOpen(true);
+      }
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
+
   function openCreateFolderModal() {
     setEditingFolder(null);
     setFolderNameInput("");
@@ -1069,9 +1075,12 @@ export function ConsoleHome({
 
       <ConsoleHeader
         orgName={initialOverview.name}
+        orgId={initialOverview.orgId}
         active={isSelectedMagic("inbox") ? "inbox" : "databases"}
         unreadInboxCount={unreadInboxCount}
         impersonating={impersonating}
+        databases={databases}
+        onCreateDatabase={() => openCreateModal()}
       />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
@@ -1217,7 +1226,7 @@ export function ConsoleHome({
                             active
                               ? "text-primary"
                               : item.view === "starred" && item.count > 0
-                                ? "text-amber-400"
+                                ? "text-amber-500 dark:text-amber-400"
                                 : "text-muted-foreground"
                           }`}
                         />
@@ -1252,7 +1261,7 @@ export function ConsoleHome({
                             params={{ databaseId: db.id }}
                             className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
                           >
-                            <Star className="size-3.5 shrink-0 fill-amber-400 text-amber-400" />
+                            <Star className="size-3.5 shrink-0 fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400" />
                             <span className="truncate">{db.name}</span>
                           </Link>
                           {siteHref && (
@@ -1574,227 +1583,44 @@ export function ConsoleHome({
               <div className="space-y-8">
                 {filteredDatabases.length > 0 && (
                   <div className="grid items-start gap-4 lg:grid-cols-2">
-                    {filteredDatabases.map((db) => {
-                      const isNew = newDbIds.has(db.id);
-                      const isMoving = movingDbIds.has(db.id);
-                      const isStarring = starringDbIds.has(db.id);
-                      const dbFolder = db.folderId ? (folderById.get(db.folderId) ?? null) : null;
-                      const ownTemplate = ownTemplatesByDbId.get(db.id) ?? null;
-                      const inTemplatesView = isSelectedMagic("templates");
-                      const inOpenedView = isSelectedMagic("opened");
-                      const inEditedView = isSelectedMagic("edited");
-                      const siteHref = db.hasSite
-                        ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
-                        : null;
-                      const editActor = formatActorLabel(db.lastEditedBy, currentUserId);
-                      const editedTime = formatRelativeTime(
-                        inEditedView && editedScope === "mine"
-                          ? db.lastEditedByMeAt
-                          : (db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt),
-                        referenceNowMs,
-                      );
-                      const openedTime = formatRelativeTime(db.lastOpenedAt, referenceNowMs);
-                      return (
-                        <div
-                          key={db.id}
-                          draggable={folders.length > 0}
-                          onDragStart={(e) => handleCardDragStart(e, db.id)}
-                          onDragEnd={handleCardDragEnd}
-                          className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
-                            draggedDbId === db.id
-                              ? "border-primary/60 opacity-60"
-                              : isNew
-                                ? "border-emerald-500/45 bg-emerald-500/5"
-                                : "border-border/85 bg-card/80 hover:border-primary/40 hover:bg-card"
-                          }`}
-                        >
-                          {siteHref && (
-                            <SitePreviewThumbnail
-                              databaseId={db.id}
-                              databaseName={db.name}
-                              siteHref={siteHref}
-                              siteRoute={db.siteRoute}
-                              previewVersion={db.sitePreviewVersion}
-                              previewCached={db.sitePreviewCached}
-                              onOpen={() => handleRecordSiteOpen(db)}
-                            />
-                          )}
-
-                          <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
-                            <div className="min-w-0 space-y-1.5">
-                              <div className="flex min-w-0 items-start justify-between gap-2">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <Link
-                                    to="/databases/$databaseId"
-                                    params={{ databaseId: db.id }}
-                                    className="truncate text-base font-semibold text-foreground transition-colors hover:text-primary"
-                                  >
-                                    {db.name}
-                                  </Link>
-                                  <button
-                                    type="button"
-                                    onClick={() => openRenameDbModal(db)}
-                                    title={`Rename ${db.name}`}
-                                    aria-label={`Rename database ${db.name}`}
-                                    className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
-                                  >
-                                    <Pencil className="size-3" />
-                                  </button>
-                                  {ownTemplate && (
-                                    <Badge variant="secondary" className="text-[11px]">
-                                      <LayoutTemplate className="size-3" />
-                                      Template
-                                    </Badge>
-                                  )}
-                                  {selection.kind === "magic" && dbFolder && (
-                                    <Link
-                                      to="/"
-                                      search={buildSelectionSearch({
-                                        kind: "folder",
-                                        folderId: dbFolder.id,
-                                      })}
-                                      className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                                    >
-                                      <Folder className="size-3 shrink-0" />
-                                      <span className="truncate">{dbFolder.name}</span>
-                                    </Link>
-                                  )}
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={isStarring}
-                                  onClick={() => void handleToggleStar(db)}
-                                  title={db.starred ? `Unstar ${db.name}` : `Star ${db.name}`}
-                                  aria-label={db.starred ? `Unstar database ${db.name}` : `Star database ${db.name}`}
-                                  aria-pressed={db.starred}
-                                  className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-all hover:bg-accent ${
-                                    db.starred
-                                      ? "text-amber-400 opacity-100"
-                                      : "text-muted-foreground/70 opacity-100 hover:text-amber-300 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
-                                  }`}
-                                >
-                                  <Star className={`size-4 ${db.starred ? "fill-amber-400" : ""}`} />
-                                </button>
-                              </div>
-
-                              {inTemplatesView && ownTemplate?.description && (
-                                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                                  {ownTemplate.description}
-                                </p>
-                              )}
-
-                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                                <CopyableId value={db.id} label="database ID" />
-                                {inOpenedView && openedTime ? (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="inline-flex items-center gap-1">
-                                      <History className="size-3 shrink-0" />
-                                      <span>
-                                        Opened
-                                        {db.lastOpenedSurface === "site"
-                                          ? " in site"
-                                          : db.lastOpenedSurface === "inspector"
-                                            ? " in inspector"
-                                            : ""}{" "}
-                                        {openedTime}
-                                      </span>
-                                    </span>
-                                  </>
-                                ) : editedTime ? (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="inline-flex min-w-0 items-center gap-1">
-                                      {editActor?.isAgent ? (
-                                        <Bot className="size-3 shrink-0 text-primary/80" />
-                                      ) : (
-                                        <PenLine className="size-3 shrink-0" />
-                                      )}
-                                      <span className="truncate">
-                                        {db.lastEditSummary
-                                          ? `${db.lastEditSummary} · ${editedTime}`
-                                          : `Edited ${editedTime}`}
-                                        {inEditedView && editActor && editedScope === "all"
-                                          ? ` by ${editActor.label}`
-                                          : ""}
-                                      </span>
-                                    </span>
-                                  </>
-                                ) : null}
-                              </div>
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                              <div className="flex flex-wrap items-center gap-2">
-                                {ownTemplate && (
-                                  <Button
-                                    size="sm"
-                                    variant={inTemplatesView ? "default" : "outline"}
-                                    onClick={() => openCreateModal(templateId(ownTemplate))}
-                                  >
-                                    <CopyPlus className="size-3.5" />
-                                    <span>Use template</span>
-                                  </Button>
-                                )}
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  render={
-                                    <Link
-                                      to="/databases/$databaseId"
-                                      params={{ databaseId: db.id }}
-                                    />
-                                  }
-                                >
-                                  <span>Open</span>
-                                  <ArrowRight className="size-3.5" />
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => openCloneDbModal(db)}
-                                  title={`Clone ${db.name}`}
-                                  aria-label={`Clone database ${db.name}`}
-                                >
-                                  <Copy className="size-3.5" />
-                                  <span>Clone</span>
-                                </Button>
-                                {folders.length > 0 && (
-                                  <select
-                                    aria-label={`Folder for ${db.name}`}
-                                    value={dbFolder?.id ?? ""}
-                                    disabled={isMoving}
-                                    onChange={(e) =>
-                                      void handleMoveDatabase(db, e.target.value || null)
-                                    }
-                                    className="h-7 max-w-[140px] rounded-md border border-border/75 bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-                                  >
-                                    <option value="">Unfiled</option>
-                                    {folders.map((f) => (
-                                      <option key={f.id} value={f.id}>
-                                        {f.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
-                              </div>
-                              {siteHref && (
-                                <a
-                                  href={siteHref}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={() => handleRecordSiteOpen(db)}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-                                >
-                                  <span>Live site</span>
-                                  <ExternalLink className="size-3" />
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {filteredDatabases.map((db) => (
+                      <DatabaseCard
+                        key={db.id}
+                        db={db}
+                        currentUserId={currentUserId}
+                        referenceNowMs={referenceNowMs}
+                        folders={folders}
+                        dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
+                        ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
+                        siteHref={
+                          db.hasSite
+                            ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
+                            : null
+                        }
+                        showFolderBadge={selection.kind === "magic"}
+                        inTemplatesView={isSelectedMagic("templates")}
+                        inOpenedView={isSelectedMagic("opened")}
+                        inEditedView={isSelectedMagic("edited")}
+                        editedScope={editedScope}
+                        isNew={newDbIds.has(db.id)}
+                        isMoving={movingDbIds.has(db.id)}
+                        isStarring={starringDbIds.has(db.id)}
+                        isDragged={draggedDbId === db.id}
+                        folderSearch={(folderId) =>
+                          buildSelectionSearch({ kind: "folder", folderId })
+                        }
+                        onDragStart={handleCardDragStart}
+                        onDragEnd={handleCardDragEnd}
+                        onOpenSite={handleRecordSiteOpen}
+                        onRename={openRenameDbModal}
+                        onToggleStar={(target) => void handleToggleStar(target)}
+                        onUseTemplate={(ref) => openCreateModal(ref)}
+                        onClone={openCloneDbModal}
+                        onMoveFolder={(target, folderId) =>
+                          void handleMoveDatabase(target, folderId)
+                        }
+                      />
+                    ))}
                   </div>
                 )}
 
@@ -1809,40 +1635,12 @@ export function ConsoleHome({
                       {filteredFeaturedTemplates.map((tmpl) => {
                         const ref = templateId(tmpl);
                         return (
-                          <div
+                          <FeaturedTemplateCard
                             key={ref}
-                            className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border/85 bg-card/80 p-4 transition-colors hover:border-primary/40 hover:bg-card sm:p-5"
-                          >
-                            <div className="min-w-0 space-y-1.5">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span className="truncate text-base font-semibold text-foreground">
-                                  {tmpl.title}
-                                </span>
-                                <Badge variant="secondary" className="text-[11px]">
-                                  <Sparkles className="size-3" />
-                                  Featured
-                                </Badge>
-                              </div>
-                              {tmpl.description && (
-                                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                                  {tmpl.description}
-                                </p>
-                              )}
-                              <div className="flex min-w-0 items-center">
-                                <CopyableId value={ref} label="template ID" />
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
-                              <Button
-                                size="sm"
-                                onClick={() => openCreateModal(ref)}
-                              >
-                                <CopyPlus className="size-3.5" />
-                                <span>Use template</span>
-                              </Button>
-                            </div>
-                          </div>
+                            template={tmpl}
+                            templateRef={ref}
+                            onUseTemplate={(templateRef) => openCreateModal(templateRef)}
+                          />
                         );
                       })}
                     </div>
@@ -1870,312 +1668,68 @@ export function ConsoleHome({
         </div>
       </main>
 
-      {/* Create Database Dialog */}
-      <Dialog
+      <CreateDatabaseDialog
         open={createOpen}
+        orgName={initialOverview.name}
+        dbName={dbName}
+        dbFolderId={dbFolderId}
+        dbTemplate={dbTemplate}
+        folders={folders}
+        templates={templates}
+        selectedTemplate={selectedTemplate}
+        creating={creatingDb}
+        error={createError}
         onOpenChange={(open) => {
           if (!open && !creatingDb) setCreateOpen(false);
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>New database</DialogTitle>
-            <DialogDescription>
-              Provision an isolated database in{" "}
-              <strong className="text-foreground">{initialOverview.name}</strong>.
-            </DialogDescription>
-          </DialogHeader>
+        onDbNameChange={setDbName}
+        onDbFolderIdChange={setDbFolderId}
+        onDbTemplateChange={setDbTemplate}
+        onSubmit={handleCreateDatabase}
+      />
 
-          <form onSubmit={handleCreateDatabase} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Name</span>
-              <Input
-                value={dbName}
-                onChange={(e) => setDbName(e.target.value)}
-                placeholder={selectedTemplate?.title ?? "my-app"}
-                required={!selectedTemplate}
-                disabled={creatingDb}
-                autoFocus
-              />
-            </label>
-
-            {folders.length > 0 && (
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-muted-foreground">Folder</span>
-                <select
-                  value={dbFolderId}
-                  onChange={(e) => setDbFolderId(e.target.value)}
-                  disabled={creatingDb}
-                  className="h-9 w-full rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground sm:text-sm"
-                >
-                  <option value="">Unfiled</option>
-                  {folders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            {templates.length > 0 && (
-              <div className="space-y-1.5">
-                <label className="block space-y-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">Start from</span>
-                  <select
-                    value={dbTemplate}
-                    onChange={(e) => setDbTemplate(e.target.value)}
-                    disabled={creatingDb}
-                    className="h-9 w-full rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground sm:text-sm"
-                  >
-                    <option value="">Empty database</option>
-                    {templates.map((t) => (
-                      <option key={templateId(t)} value={templateId(t)}>
-                        Template: {t.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {selectedTemplate?.description && (
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {selectedTemplate.description}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {createError && <Alert variant="destructive">{createError}</Alert>}
-
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" disabled={creatingDb} />}>
-                Cancel
-              </DialogClose>
-              <Button type="submit" disabled={creatingDb}>
-                {creatingDb ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Creating…</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus className="size-4" />
-                    <span>Create database</span>
-                  </>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Create / Rename Folder Dialog */}
-      <Dialog
-        open={folderDialogMode !== null}
-        onOpenChange={(open) => {
-          if (!open && !savingFolder) {
-            setFolderDialogMode(null);
-            setEditingFolder(null);
-          }
+      <FolderDialog
+        mode={folderDialogMode}
+        orgName={initialOverview.name}
+        editingFolder={editingFolder}
+        folderNameInput={folderNameInput}
+        saving={savingFolder}
+        error={folderError}
+        onClose={() => {
+          setFolderDialogMode(null);
+          setEditingFolder(null);
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {folderDialogMode === "rename" ? "Rename folder" : "New folder"}
-            </DialogTitle>
-            <DialogDescription>
-              {folderDialogMode === "rename"
-                ? `Rename "${editingFolder?.name ?? ""}" across ${initialOverview.name}.`
-                : `Shared folders are visible to everyone in ${initialOverview.name}.`}
-            </DialogDescription>
-          </DialogHeader>
+        onFolderNameChange={setFolderNameInput}
+        onSubmit={handleSaveFolder}
+      />
 
-          <form onSubmit={handleSaveFolder} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Folder name</span>
-              <Input
-                value={folderNameInput}
-                onChange={(e) => setFolderNameInput(e.target.value)}
-                placeholder="Production"
-                maxLength={64}
-                required
-                disabled={savingFolder}
-                autoFocus
-              />
-            </label>
+      <RenameDatabaseDialog
+        renamingDb={renamingDb}
+        renameInput={renameDbInput}
+        saving={savingDbRename}
+        error={renameDbError}
+        onClose={() => setRenamingDb(null)}
+        onRenameInputChange={setRenameDbInput}
+        onSubmit={handleSaveDbRename}
+      />
 
-            {folderError && <Alert variant="destructive">{folderError}</Alert>}
+      <CloneDatabaseDialog
+        cloningDb={cloningDb}
+        cloneInput={cloneDbInput}
+        saving={savingDbClone}
+        error={cloneDbError}
+        onClose={() => setCloningDb(null)}
+        onCloneInputChange={setCloneDbInput}
+        onSubmit={handleCloneDatabase}
+      />
 
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" disabled={savingFolder} />}>
-                Cancel
-              </DialogClose>
-              <Button type="submit" disabled={savingFolder || !folderNameInput.trim()}>
-                {savingFolder ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Saving…</span>
-                  </>
-                ) : folderDialogMode === "rename" ? (
-                  <span>Rename folder</span>
-                ) : (
-                  <>
-                    <FolderPlus className="size-4" />
-                    <span>Create folder</span>
-                  </>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Rename Database Dialog */}
-      <Dialog
-        open={renamingDb !== null}
-        onOpenChange={(open) => {
-          if (!open && !savingDbRename) setRenamingDb(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Rename database</DialogTitle>
-            <DialogDescription>
-              Update the display name for{" "}
-              <strong className="text-foreground">{renamingDb?.name}</strong>. Its ID (
-              <code className="font-mono text-xs">{renamingDb?.id}</code>) stays the same.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleSaveDbRename} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Database name</span>
-              <Input
-                value={renameDbInput}
-                onChange={(e) => setRenameDbInput(e.target.value)}
-                maxLength={64}
-                required
-                disabled={savingDbRename}
-                autoFocus
-              />
-            </label>
-
-            {renameDbError && <Alert variant="destructive">{renameDbError}</Alert>}
-
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" disabled={savingDbRename} />}>
-                Cancel
-              </DialogClose>
-              <Button type="submit" disabled={savingDbRename || !renameDbInput.trim()}>
-                {savingDbRename ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Saving…</span>
-                  </>
-                ) : (
-                  <span>Rename database</span>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Clone Database Dialog */}
-      <Dialog
-        open={cloningDb !== null}
-        onOpenChange={(open) => {
-          if (!open && !savingDbClone) setCloningDb(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Clone database</DialogTitle>
-            <DialogDescription>
-              Copy <strong className="text-foreground">{cloningDb?.name}</strong>&rsquo;s rules, documents, files and
-              extensions into a new database you own. Secrets and signed <code className="font-mono text-xs">$identity</code>{" "}
-              values stay with the original.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleCloneDatabase} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">New database name</span>
-              <Input
-                value={cloneDbInput}
-                onChange={(e) => setCloneDbInput(e.target.value)}
-                maxLength={64}
-                required
-                disabled={savingDbClone}
-                autoFocus
-              />
-            </label>
-
-            {cloneDbError && <Alert variant="destructive">{cloneDbError}</Alert>}
-
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" disabled={savingDbClone} />}>
-                Cancel
-              </DialogClose>
-              <Button type="submit" disabled={savingDbClone || !cloneDbInput.trim()}>
-                {savingDbClone ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Cloning…</span>
-                  </>
-                ) : (
-                  <span>Clone database</span>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete Folder Confirmation Dialog */}
-      <Dialog
-        open={deletingFolder !== null}
-        onOpenChange={(open) => {
-          if (!open && !confirmingDeleteFolder) setDeletingFolder(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete folder &ldquo;{deletingFolder?.name}&rdquo;?</DialogTitle>
-            <DialogDescription>
-              {(() => {
-                const count = deletingFolder ? (counts.byFolder.get(deletingFolder.id) ?? 0) : 0;
-                return count === 0
-                  ? "This folder is empty and will be permanently removed."
-                  : `The ${count} ${count === 1 ? "database" : "databases"} inside will not be deleted—they will be moved back to Unfiled.`;
-              })()}
-            </DialogDescription>
-          </DialogHeader>
-
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" disabled={confirmingDeleteFolder} />}>
-              Cancel
-            </DialogClose>
-            <Button
-              variant="destructive"
-              disabled={confirmingDeleteFolder}
-              onClick={() => void handleConfirmDeleteFolder()}
-            >
-              {confirmingDeleteFolder ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Deleting…</span>
-                </>
-              ) : (
-                <>
-                  <Trash2 className="size-4" />
-                  <span>Delete folder</span>
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DeleteFolderDialog
+        deletingFolder={deletingFolder}
+        databaseCount={deletingFolder ? (counts.byFolder.get(deletingFolder.id) ?? 0) : 0}
+        confirming={confirmingDeleteFolder}
+        onClose={() => setDeletingFolder(null)}
+        onConfirm={() => void handleConfirmDeleteFolder()}
+      />
     </div>
   );
 }
