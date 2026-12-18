@@ -4,6 +4,9 @@
  */
 export function htmlPage(input: { title: string; status?: number; body: string }): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>${input.title}</title>
 <style>
 *{box-sizing:border-box}
@@ -18,7 +21,7 @@ button{padding:.55rem 1rem;font:inherit;border:0;border-radius:8px;background:#e
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
       // Not `no-referrer`: that makes the browser send `Origin: null` with the page's own form posts.
       "Referrer-Policy": "same-origin",
     },
