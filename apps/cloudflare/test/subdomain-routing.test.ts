@@ -960,6 +960,25 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       expect(dupRes.status).toBe(409);
       expect(((await dupRes.json()) as { error: { code: string } }).error.code).toBe("VERSION_CONFLICT");
 
+      // M2 regression: combined { name, slug } update is atomic — a conflicting slug returns 409 and leaves name untouched
+      const atomicConflictRes = await fetch(
+        `https://flamingo.test/api/console/databases/${encodeURIComponent(db.id)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: ownerCookie,
+            Origin: "https://flamingo.test",
+          },
+          body: JSON.stringify({ name: "Should Not Stick", slug: "taken-app" }),
+        },
+      );
+      expect(atomicConflictRes.status).toBe(409);
+      expect(((await atomicConflictRes.json()) as { error: { code: string } }).error.code).toBe("VERSION_CONFLICT");
+      const unchangedMeta = await orgStub.getDatabaseMeta(db.id);
+      expect(unchangedMeta?.name).toBe("Initial Portal");
+      expect(unchangedMeta?.slug).toBe("initial-portal");
+
       // Owner updates slug -> 200 + computed short siteUrl
       const okRes = await patchSlug(ownerCookie, "ops-hub");
       expect(okRes.status).toBe(200);
@@ -967,6 +986,34 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       expect(updated.id).toBe(db.id);
       expect(updated.slug).toBe("ops-hub");
       expect(updated.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
+
+      // L7: Slug change is recorded with dedicated "database.slug" audit action in both org & DB audit logs
+      const [orgAuditRes, dbAuditRes] = await Promise.all([
+        fetch(
+          `https://flamingo.test/api/console/audit-log?action=database.slug&resourceId=${encodeURIComponent(db.id)}`,
+          { headers: { Cookie: ownerCookie } },
+        ),
+        fetch(
+          `https://flamingo.test/api/console/databases/${encodeURIComponent(db.id)}/audit-log?action=database.slug`,
+          { headers: { Cookie: ownerCookie } },
+        ),
+      ]);
+      expect(orgAuditRes.status).toBe(200);
+      expect(dbAuditRes.status).toBe(200);
+      for (const auditRes of [orgAuditRes, dbAuditRes]) {
+        const audit = (await auditRes.json()) as {
+          entries: Array<{ action: string; resourceId: string; details: Record<string, unknown> }>;
+        };
+        expect(audit.entries).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              action: "database.slug",
+              resourceId: db.id,
+              details: expect.objectContaining({ previousSlug: "initial-portal", slug: "ops-hub" }),
+            }),
+          ]),
+        );
+      }
 
       // Site is immediately served at the new short subdomain URL and /s/ URL, while old slug 404s
       const newSubSite = await fetch("https://acme.flamingo.test/ops-hub/", {
@@ -1053,6 +1100,23 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(siteEntry?.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
     expect(plainEntry?.slug).toBe("plain-db");
     expect(plainEntry?.siteUrl).toBeNull();
+
+    // Combined { name, slug } update via database_manage is atomic when slug conflicts
+    expect(
+      (
+        await failure(
+          runCommand(dbManage, subBackend, site.owner, {
+            action: "update",
+            databaseId: site.databaseId,
+            name: "Should Not Stick",
+            slug: "plain-db",
+          }),
+        )
+      ).code,
+    ).toBe("VERSION_CONFLICT");
+    const afterConflict = await site.orgStub.getDatabaseMeta(site.databaseId);
+    expect(afterConflict?.name).toBe("Ops Tracker");
+    expect(afterConflict?.slug).toBe("ops-hub");
 
     // Without SITE_SUBDOMAIN_BASE, falls back cleanly to /s/<orgSlug>/<dbSlug>/
     const shortEnv: Env = {

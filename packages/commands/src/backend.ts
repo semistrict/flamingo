@@ -151,6 +151,10 @@ export interface FlamingoBackend {
   databaseClone(auth: AuthContext, input: CloneDatabaseInput): Promise<ClonedDatabase>;
   databaseRename(auth: AuthContext, input: { databaseId: string; name: string }): Promise<DatabaseMeta>;
   databaseSetSlug(auth: AuthContext, input: { databaseId: string; slug: string }): Promise<DatabaseMeta>;
+  databaseUpdate?(
+    auth: AuthContext,
+    input: { databaseId: string; name?: string; slug?: string },
+  ): Promise<DatabaseMeta>;
   databaseSummary(auth: AuthContext, input: { databaseId: string }): Promise<DatabaseSummary>;
   databaseAuditLog(
     auth: AuthContext,

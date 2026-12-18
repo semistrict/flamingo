@@ -948,6 +948,7 @@ export const DatabaseNameSchema = z.string().trim().min(1).max(64);
 export const AUDIT_ACTIONS = [
   "database.create",
   "database.rename",
+  "database.slug",
   "database.move",
   "database.delete",
   "database.clone",

@@ -332,25 +332,15 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
     const actor = auditActorFromSession(session);
 
-    let updated;
-    let orgSlug: string | null = null;
-    if (hasName && normalizedSlug !== null) {
-      await org.renameDatabase({ databaseId, name: body.name as string, actor });
-      const slugRes = await org.setDatabaseSlug(databaseId, normalizedSlug, { actor });
-      updated = { ...slugRes.database, slug: slugRes.slug };
-      orgSlug = slugRes.orgSlug;
-    } else if (normalizedSlug !== null) {
-      const slugRes = await org.setDatabaseSlug(databaseId, normalizedSlug, { actor });
-      updated = { ...slugRes.database, slug: slugRes.slug };
-      orgSlug = slugRes.orgSlug;
-    } else {
-      const [renamed, resolvedOrgSlug] = await Promise.all([
-        org.renameDatabase({ databaseId, name: body!.name as string, actor }),
-        org.getOrgSlug().catch(() => null),
-      ]);
-      updated = renamed;
-      orgSlug = resolvedOrgSlug;
-    }
+    const [updated, orgSlug] = await Promise.all([
+      org.updateDatabase({
+        databaseId,
+        ...(hasName ? { name: body!.name as string } : {}),
+        ...(normalizedSlug !== null ? { slug: normalizedSlug } : {}),
+        actor,
+      }),
+      org.getOrgSlug().catch(() => null),
+    ]);
 
     const siteUrl =
       updated.hasSite || normalizedSlug !== null

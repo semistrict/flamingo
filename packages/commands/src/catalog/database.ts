@@ -245,16 +245,26 @@ export const DATABASE_COMMANDS = [
           let templateResult: unknown;
           let updatedMeta = false;
           let updatedTemplate = false;
-          if (input.name !== undefined) {
-            meta = await backend.databaseRename(auth, { databaseId: dbId, name: input.name });
+          const normalizedSlug = input.slug !== undefined ? input.slug.trim().toLowerCase() : undefined;
+          if (input.name !== undefined || normalizedSlug !== undefined) {
+            if ("databaseUpdate" in backend && typeof backend.databaseUpdate === "function") {
+              meta = await backend.databaseUpdate(auth, {
+                databaseId: dbId,
+                ...(input.name !== undefined ? { name: input.name } : {}),
+                ...(normalizedSlug !== undefined ? { slug: normalizedSlug } : {}),
+              });
+            } else {
+              if (input.name !== undefined) {
+                meta = await backend.databaseRename(auth, { databaseId: dbId, name: input.name });
+              }
+              if (normalizedSlug !== undefined) {
+                meta = await backend.databaseSetSlug(auth, { databaseId: dbId, slug: normalizedSlug });
+              }
+            }
             updatedMeta = true;
           }
           if (normalizedFolder !== undefined) {
             meta = await backend.databaseMove(auth, { databaseId: dbId, folderId: normalizedFolder });
-            updatedMeta = true;
-          }
-          if (input.slug !== undefined) {
-            meta = await backend.databaseSetSlug(auth, { databaseId: dbId, slug: input.slug.trim().toLowerCase() });
             updatedMeta = true;
           }
           if (input.template !== undefined && typeof input.template !== "string") {

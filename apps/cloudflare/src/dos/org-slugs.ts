@@ -50,12 +50,7 @@ export function validateSlugInput(rawSlug: string, kind: "database" | "organizat
  * lazy/constructor backfill for pre-existing databases, and raw `db_...` ID resolution.
  */
 export class OrgSlugStore {
-  constructor(
-    private readonly sql: SqlStorage,
-    private readonly callbacks: {
-      transaction<T>(fn: () => T): T;
-    },
-  ) {}
+  constructor(private readonly sql: SqlStorage) {}
 
   /** Backfill slugs for any pre-existing databases lacking a row in `_database_slugs`. */
   backfillMissingSync(): void {
@@ -166,20 +161,6 @@ export class OrgSlugStore {
         .exec<{ slug: string }>("SELECT slug FROM _database_slugs WHERE database_id = ?", databaseId)
         .toArray()[0]?.slug ?? null
     );
-  }
-
-  /** Update a database's URL slug, validating format, reservation rules, and per-org uniqueness. */
-  setSlug(databaseId: string, rawSlug: string): ResolvedDatabaseSlug {
-    return this.callbacks.transaction(() => {
-      const exists = this.sql.exec("SELECT 1 FROM _databases WHERE id = ?", databaseId).toArray().length > 0;
-      if (!exists) {
-        throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
-      }
-      const slug = validateSlugInput(rawSlug, "database");
-      this.assertAvailableSync(slug, databaseId);
-      this.upsertSync(databaseId, slug, new Date().toISOString());
-      return { databaseId, slug };
-    });
   }
 
   deleteDatabaseSync(databaseId: string): void {

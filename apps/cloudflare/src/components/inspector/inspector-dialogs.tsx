@@ -512,8 +512,10 @@ export function EditSlugDialog({
           </DialogTitle>
           <DialogDescription>
             Customize the short site URL for{" "}
-            <strong className="text-foreground">{databaseName}</strong>. Existing{" "}
-            <code className="font-mono text-xs">/sites/…</code> links continue working permanently.
+            <strong className="text-foreground">{databaseName}</strong>. Changing the slug stops
+            existing short links under the old slug from working and frees that slug for other
+            databases in this organization; canonical{" "}
+            <code className="font-mono text-xs">/sites/…</code> links always keep working.
           </DialogDescription>
         </DialogHeader>
 

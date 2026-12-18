@@ -3000,6 +3000,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.assetsStore.editRecordAsset(auth, rawInput);
   }
 
+  private verifyStagingAssetsInR2(ids: string[]): Promise<void> {
+    return this.assetsStore.verifyStagingAssetsInR2(ids);
+  }
+
   /**
    * Lint and validate HTML pages written to `flamingo:pages` (inline `body` or `$asset`-backed HTML).
    * Rejects with structured diagnostics unless `ignoreHtmlErrors` is explicitly set.
@@ -3313,7 +3317,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
 
     const assetIds = extractAssetIds(resolvedData);
-    await this.assetsStore.verifyStagingAssetsInR2(assetIds);
+    await this.verifyStagingAssetsInR2(assetIds);
     await this.validatePageHtmlIfNeeded(col.collectionPath, resolvedData, {
       ignoreHtmlErrors: opts?.ignoreHtmlErrors || opts?._copy,
     });
@@ -3472,7 +3476,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       false,
     );
     const previewAssets = extractAssetIds(resolvedNextData);
-    await this.assetsStore.verifyStagingAssetsInR2(previewAssets);
+    await this.verifyStagingAssetsInR2(previewAssets);
     await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, resolvedNextData, {
       ignoreHtmlErrors: opts?.ignoreHtmlErrors,
     });
@@ -4030,7 +4034,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           throw new FlamingoError("DOCUMENT_TOO_LARGE", "Document JSON exceeds 1 MiB limit.");
         }
         const assetIds = extractAssetIds(prepared.data);
-        await this.assetsStore.verifyStagingAssetsInR2(assetIds);
+        await this.verifyStagingAssetsInR2(assetIds);
         await this.validatePageHtmlIfNeeded(col.collectionPath, prepared.data, {
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         });
@@ -4105,7 +4109,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
         }
         const previewAssets = extractAssetIds(prepared.data);
-        await this.assetsStore.verifyStagingAssetsInR2(previewAssets);
+        await this.verifyStagingAssetsInR2(previewAssets);
         await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, prepared.data, {
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         });

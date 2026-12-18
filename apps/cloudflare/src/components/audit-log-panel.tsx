@@ -32,6 +32,7 @@ interface AuditLogPanelProps {
 const ACTION_LABELS: Record<AuditAction, string> = {
   "database.create": "Created database",
   "database.rename": "Renamed database",
+  "database.slug": "Updated URL slug",
   "database.move": "Moved database",
   "database.delete": "Deleted database",
   "database.clone": "Cloned database",
@@ -63,6 +64,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
 const ORG_FILTER_ACTIONS: AuditAction[] = [
   "database.create",
   "database.rename",
+  "database.slug",
   "database.move",
   "database.delete",
   "database.template.set",
@@ -79,6 +81,7 @@ const ORG_FILTER_ACTIONS: AuditAction[] = [
 const DB_FILTER_ACTIONS: AuditAction[] = [
   "database.create",
   "database.rename",
+  "database.slug",
   "database.move",
   "database.clone",
   "database.template.set",
@@ -112,7 +115,12 @@ function actionTone(action: AuditAction): string {
   ) {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200";
   }
-  if (action.endsWith(".move") || action.endsWith(".rename") || action === "checkpoint.rollback") {
+  if (
+    action.endsWith(".move") ||
+    action.endsWith(".rename") ||
+    action === "database.slug" ||
+    action === "checkpoint.rollback"
+  ) {
     return "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-200";
   }
   return "border-border bg-secondary/70 text-foreground";
@@ -131,6 +139,11 @@ function formatDetails(entry: AuditLogEntry): string {
     case "folder.rename": {
       const prev = typeof d.previousName === "string" ? d.previousName : "?";
       const next = typeof d.name === "string" ? d.name : entry.resourceName ?? "?";
+      return `"${prev}" → "${next}"`;
+    }
+    case "database.slug": {
+      const prev = typeof d.previousSlug === "string" ? d.previousSlug : "?";
+      const next = typeof d.slug === "string" ? d.slug : "?";
       return `"${prev}" → "${next}"`;
     }
     case "database.create": {

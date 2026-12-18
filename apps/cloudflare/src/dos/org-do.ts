@@ -209,9 +209,7 @@ export class OrgDO extends FlamingoDurableObject {
       revoke: (db, team) => this.env.DATABASE_DO
         .getByName(doNames.database(this.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
     });
-    this.slugs = new OrgSlugStore(ctx.storage.sql, {
-      transaction: (fn) => ctx.storage.transactionSync(fn),
-    });
+    this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
@@ -1108,122 +1106,17 @@ export class OrgDO extends FlamingoDurableObject {
     rawSlug: string,
     opts?: {
       actor?: AuditActor | null;
-      auth?: AuthContext | null;
     },
   ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
-    const meta = this.getMetaOrThrow();
-    if (opts?.auth) {
-      const caller = opts.auth;
-      if (caller.orgId !== meta.org_id) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Caller does not belong to this organization.");
-      }
-      if (caller.isGuest || caller.member?.isGuest || caller.member?.roles.includes("guest")) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot change a database's URL slug.");
-      }
-      const isAdmin = Boolean(caller.member?.roles.includes("admin"));
-      if (!isAdmin) {
-        const dbRoles: string[] = caller.uid
-          ? await this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, databaseId)).getPrincipalRoles(
-              caller.uid,
-              caller.teams?.map((t) => t.id),
-            )
-          : [];
-        if (!dbRoles.includes("owner")) {
-          throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner can change this database's URL slug.", {
-            details: { databaseId, requiredRole: "owner" },
-            hint: "Ask a database owner to grant you the 'owner' role with roles_set.",
-          });
-        }
-      }
-    }
-
-    const resolvedActor = opts?.actor ?? this.fallbackActor(opts?.auth?.uid ?? null);
-    const nowIso = new Date().toISOString();
-
-    const { database, slug, previousSlug, changed, ownerId } = this.ctx.storage.transactionSync(() => {
-      const db = this.ctx.storage.sql
-        .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-          databaseId,
-        )
-        .toArray()[0];
-      if (!db) {
-        throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
-      }
-      const previous = db.slug ?? null;
-      const nextSlug = this.slugs.assignForDatabaseSync(databaseId, db.name, rawSlug, nowIso);
-      const didChange = previous !== nextSlug;
-      const summary = `Updated URL slug to "${nextSlug}"`;
-      if (didChange) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _databases SET updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
-          nowIso,
-          JSON.stringify(resolvedActor),
-          summary,
-          db.id,
-        );
-        this.audit.recordSync({
-          action: "database.rename",
-          resourceType: "database",
-          resourceId: db.id,
-          resourceName: db.name,
-          actor: resolvedActor,
-          details: { field: "slug", previousSlug: previous, slug: nextSlug },
-          nowIso,
-        });
-      }
-      return {
-        database: rowToDatabaseMeta(
-          meta.org_id,
-          didChange
-            ? {
-                ...db,
-                slug: nextSlug,
-                updated_at: nowIso,
-                last_edited_by: JSON.stringify(resolvedActor),
-                last_edit_summary: summary,
-              }
-            : { ...db, slug: nextSlug },
-          this.getOrgThemeVersionSync(),
-        ),
-        slug: nextSlug,
-        previousSlug: previous,
-        changed: didChange,
-        ownerId: db.owner_id,
-      };
+    const database = await this.updateDatabase({
+      databaseId,
+      slug: rawSlug,
+      actor: opts?.actor,
     });
-
-    if (changed) {
-      await Promise.all([
-        this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, database.id))
-          .recordExternalAudit({
-            action: "database.rename",
-            resourceType: "database",
-            resourceId: database.id,
-            resourceName: database.name,
-            actor: resolvedActor,
-            details: { field: "slug", previousSlug, slug },
-            nowIso,
-          })
-          .catch(() => {}),
-        reportDatabaseActivity(this.env, {
-          orgId: meta.org_id,
-          databaseId: database.id,
-          databaseName: database.name,
-          kind: "database.rename",
-          title: `Updated URL slug for "${database.name}" to "${slug}"`,
-          href: `/databases/${encodeURIComponent(database.id)}`,
-          actor: resolvedActor,
-          recipientUserIds: [ownerId],
-          touchOrg: false,
-          nowIso,
-        }),
-      ]);
-    }
-
+    const meta = this.getMetaOrThrow();
     return {
       databaseId: database.id,
-      slug,
+      slug: database.slug!,
       orgSlug: meta.org_slug ?? null,
       database,
     };
@@ -1878,92 +1771,176 @@ export class OrgDO extends FlamingoDurableObject {
     return { deleted: true, databaseId: input.databaseId };
   }
 
+  async updateDatabase(input: {
+    databaseId: string;
+    name?: string;
+    slug?: string;
+    actor?: AuditActor | null;
+  }): Promise<DatabaseMeta> {
+    const meta = this.getMetaOrThrow();
+    const hasName = input.name !== undefined;
+    const hasSlug = input.slug !== undefined;
+    if (!hasName && !hasSlug) {
+      throw new FlamingoError("INVALID_QUERY", "Provide database 'name' and/or 'slug'.");
+    }
+
+    let nextName: string | undefined;
+    if (hasName) {
+      const parsed = DatabaseNameSchema.safeParse(input.name);
+      if (!parsed.success) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          "Database 'name' must be between 1 and 64 non-whitespace characters.",
+        );
+      }
+      nextName = parsed.data;
+    }
+
+    const resolvedActor = input.actor ?? this.fallbackActor(null);
+    const nowIso = new Date().toISOString();
+
+    const { updated, previousName, previousSlug, nameChanged, slugChanged, ownerId } =
+      this.ctx.storage.transactionSync(() => {
+        const db = this.ctx.storage.sql
+          .exec<DatabaseCatalogRow>(
+            `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
+            input.databaseId,
+          )
+          .toArray()[0];
+        if (!db) {
+          throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+        }
+
+        const effectiveName = nextName ?? db.name;
+        const didRename = nextName !== undefined && db.name !== nextName;
+        const prevSlug = db.slug ?? null;
+        const effectiveSlug = hasSlug
+          ? this.slugs.assignForDatabaseSync(db.id, effectiveName, input.slug, nowIso)
+          : prevSlug;
+        const didChangeSlug = hasSlug && prevSlug !== effectiveSlug;
+
+        const summary =
+          didRename && didChangeSlug
+            ? `Renamed to "${effectiveName}" and updated URL slug to "${effectiveSlug}"`
+            : didRename
+              ? `Renamed to "${effectiveName}"`
+              : didChangeSlug
+                ? `Updated URL slug to "${effectiveSlug}"`
+                : db.last_edit_summary;
+
+        if (didRename || didChangeSlug) {
+          this.ctx.storage.sql.exec(
+            "UPDATE _databases SET name = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
+            effectiveName,
+            nowIso,
+            JSON.stringify(resolvedActor),
+            summary,
+            db.id,
+          );
+        }
+
+        if (didRename) {
+          this.audit.recordSync({
+            action: "database.rename",
+            resourceType: "database",
+            resourceId: db.id,
+            resourceName: effectiveName,
+            actor: resolvedActor,
+            details: { previousName: db.name, name: effectiveName },
+            nowIso,
+          });
+        }
+
+        if (didChangeSlug) {
+          this.audit.recordSync({
+            action: "database.slug",
+            resourceType: "database",
+            resourceId: db.id,
+            resourceName: effectiveName,
+            actor: resolvedActor,
+            details: { previousSlug: prevSlug, slug: effectiveSlug },
+            nowIso,
+          });
+        }
+
+        return {
+          updated: rowToDatabaseMeta(
+            meta.org_id,
+            didRename || didChangeSlug
+              ? {
+                  ...db,
+                  name: effectiveName,
+                  slug: effectiveSlug,
+                  updated_at: nowIso,
+                  last_edited_by: JSON.stringify(resolvedActor),
+                  last_edit_summary: summary,
+                }
+              : { ...db, slug: effectiveSlug },
+            this.getOrgThemeVersionSync(),
+          ),
+          previousName: db.name,
+          previousSlug: prevSlug,
+          nameChanged: didRename,
+          slugChanged: didChangeSlug,
+          ownerId: db.owner_id,
+        };
+      });
+
+    const sideEffects: Promise<unknown>[] = [];
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, updated.id));
+    if (hasName) {
+      // Keep DatabaseDO's internal display name and per-DB rename audit log in sync (outside transactionSync).
+      sideEffects.push(dbStub.setName(updated.name, resolvedActor));
+    }
+    if (slugChanged) {
+      sideEffects.push(
+        dbStub
+          .recordExternalAudit({
+            action: "database.slug",
+            resourceType: "database",
+            resourceId: updated.id,
+            resourceName: updated.name,
+            actor: resolvedActor,
+            details: { previousSlug, slug: updated.slug },
+            nowIso,
+          })
+          .catch(() => {}),
+      );
+    }
+    if (nameChanged || slugChanged) {
+      const activityTitle =
+        nameChanged && slugChanged
+          ? `Renamed "${previousName}" to "${updated.name}" and updated URL slug to "${updated.slug}"`
+          : nameChanged
+            ? `Renamed "${previousName}" to "${updated.name}"`
+            : `Updated URL slug for "${updated.name}" to "${updated.slug}"`;
+      sideEffects.push(
+        reportDatabaseActivity(this.env, {
+          orgId: meta.org_id,
+          databaseId: updated.id,
+          databaseName: updated.name,
+          kind: "database.rename",
+          title: activityTitle,
+          href: `/databases/${encodeURIComponent(updated.id)}`,
+          actor: resolvedActor,
+          recipientUserIds: [ownerId],
+          touchOrg: false,
+          nowIso,
+        }),
+      );
+    }
+    if (sideEffects.length > 0) {
+      await Promise.all(sideEffects);
+    }
+    return updated;
+  }
+
   async renameDatabase(input: {
     databaseId: string;
     name: string;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    const meta = this.getMetaOrThrow();
-    const parsed = DatabaseNameSchema.safeParse(input.name);
-    if (!parsed.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        "Database 'name' must be between 1 and 64 non-whitespace characters.",
-      );
-    }
-    const nextName = parsed.data;
-    const resolvedActor = input.actor ?? this.fallbackActor(null);
-    const nowIso = new Date().toISOString();
-
-    const { updated, previousName, ownerId, changed } = this.ctx.storage.transactionSync(() => {
-      const db = this.ctx.storage.sql
-        .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-          input.databaseId,
-        )
-        .toArray()[0];
-      if (!db) {
-        throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
-      }
-      const didChange = db.name !== nextName;
-      const summary = `Renamed to "${nextName}"`;
-      if (didChange) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _databases SET name = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
-          nextName,
-          nowIso,
-          JSON.stringify(resolvedActor),
-          summary,
-          db.id,
-        );
-        this.audit.recordSync({
-          action: "database.rename",
-          resourceType: "database",
-          resourceId: db.id,
-          resourceName: nextName,
-          actor: resolvedActor,
-          details: { previousName: db.name, name: nextName },
-          nowIso,
-        });
-      }
-      return {
-        updated: rowToDatabaseMeta(
-          meta.org_id,
-          didChange
-            ? {
-                ...db,
-                name: nextName,
-                updated_at: nowIso,
-                last_edited_by: JSON.stringify(resolvedActor),
-                last_edit_summary: summary,
-              }
-            : db,
-          this.getOrgThemeVersionSync(),
-        ),
-        previousName: db.name,
-        ownerId: db.owner_id,
-        changed: didChange,
-      };
-    });
-
-    // Keep DatabaseDO's internal display name and per-DB audit log in sync (outside transactionSync).
-    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, updated.id));
-    await dbStub.setName(nextName, resolvedActor);
-    if (changed) {
-      await reportDatabaseActivity(this.env, {
-        orgId: meta.org_id,
-        databaseId: updated.id,
-        databaseName: nextName,
-        kind: "database.rename",
-        title: `Renamed "${previousName}" to "${nextName}"`,
-        href: `/databases/${encodeURIComponent(updated.id)}`,
-        actor: resolvedActor,
-        recipientUserIds: [ownerId],
-        touchOrg: false,
-        nowIso,
-      });
-    }
-    return updated;
+    return this.updateDatabase(input);
   }
 
   /* ----------------------------- Folders ----------------------------- */

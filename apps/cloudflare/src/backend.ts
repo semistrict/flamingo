@@ -291,6 +291,14 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       });
       return withSiteUrl({ ...result.database, slug: result.slug }, result.orgSlug, true);
     },
+    databaseUpdate: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+      const [updated, orgSlug] = await Promise.all([
+        org.updateDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      return withSiteUrl(updated, orgSlug, input.slug !== undefined);
+    },
     databaseSummary: async (auth, input) => {
       const [summary, slugCtx] = await Promise.all([
         summarizeDatabase(env, auth, input.databaseId),

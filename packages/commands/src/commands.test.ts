@@ -294,6 +294,54 @@ describe("@flamingo/commands", () => {
     ]);
   });
 
+  it("dispatches combined name + slug updates atomically through backend.databaseUpdate when supported", async () => {
+    const calls: Array<{ databaseId: string; name?: string; slug?: string }> = [];
+    const backend = stubBackend({
+      databaseUpdate: async (_auth, input) => {
+        calls.push(input);
+        return {
+          id: input.databaseId,
+          name: input.name ?? "Existing",
+          slug: input.slug ?? "existing",
+        } as never;
+      },
+    });
+    const dbManage = commandNamed("database_manage");
+    const auth = testAuth(["db:manage"]);
+
+    expect(
+      await runCommand(dbManage, backend, auth, {
+        action: "update",
+        databaseId: "db_1",
+        name: "Ops Hub",
+        slug: "  OPS-Hub  ",
+      }),
+    ).toEqual({
+      id: "db_1",
+      name: "Ops Hub",
+      slug: "ops-hub",
+    });
+    expect(
+      await runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", name: "Only Name" }),
+    ).toEqual({
+      id: "db_1",
+      name: "Only Name",
+      slug: "existing",
+    });
+    expect(
+      await runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", slug: "only-slug" }),
+    ).toEqual({
+      id: "db_1",
+      name: "Existing",
+      slug: "only-slug",
+    });
+    expect(calls).toEqual([
+      { databaseId: "db_1", name: "Ops Hub", slug: "ops-hub" },
+      { databaseId: "db_1", name: "Only Name" },
+      { databaseId: "db_1", slug: "only-slug" },
+    ]);
+  });
+
   it("requires every scope requirement, any one scope of each alternative, and nothing for docs", () => {
     const can = (name: string, scopes: string[]) => isCommandPermitted({ scopes }, findCommand(name)!);
 
