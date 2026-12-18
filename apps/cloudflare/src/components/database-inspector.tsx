@@ -1,127 +1,46 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useRouter } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import {
-  ArrowLeft,
-  Bell,
-  BellOff,
-  Braces,
-  Clock,
-  Database,
-  ExternalLink,
-  FolderOpen,
-  Globe,
-  History,
-  LayoutTemplate,
-  Layers,
-  ListTree,
-  Loader2,
-  MessageSquare,
-  MoreHorizontal,
-  Plus,
-  RefreshCw,
-  Save,
-  ScrollText,
-  Search,
-  ShieldCheck,
-  Star,
-  Terminal,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
-import {
-  RESERVED_PAGES_COLLECTION,
-  isReservedPath,
-  type LiveQueryServerFrame,
-  type PresenceViewer,
-} from "@flamingo/protocol";
+import { isReservedPath } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
-import { AppearanceToggle } from "@/components/appearance-toggle";
-import { CommandPalette } from "@/components/command-palette";
-import { ImpersonationBanner } from "@/components/console-header";
-import { DeleteDatabaseDialog } from "@/components/home/home-dialogs";
-import { ShareDatabasePopover } from "@/components/home/share-database-popover";
-import { CheckpointsPanel } from "@/components/inspector/checkpoints-panel";
-import { InternalsPanel } from "@/components/inspector/internals-panel";
-import { DocumentRow, FieldValueRenderer } from "@/components/inspector/record-views";
-import { RulesEditor } from "@/components/rules-editor";
-import { TemplateSettings } from "@/components/template-settings";
-import {
-  createInspectorCheckpoint,
-  createInspectorRecord,
-  deleteInspectorRecord,
-  listCollectionRecords,
-  rollbackInspectorCheckpoint,
-  installInspectorExtension,
-  removeInspectorExtension,
-  updateInspectorRecord,
-  type InspectorOverviewDto,
-  type InspectorQueryExplain,
-  type InspectorRecordsPage,
-} from "@/server/inspector-fns.ts";
-import { formatApiError } from "@/lib/api-error.ts";
-import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
-import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
-import {
-  CollectionBreadcrumbs,
-  CollectionSidebar,
-  SubcollectionList,
-} from "@/components/collection-navigation";
-import { Alert } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import {
-  Menu,
-  MenuContent,
-  MenuItem,
-  MenuTrigger,
-} from "@/components/ui/menu";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import { toastManager } from "@/components/ui/toast";
-import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
+import { CheckpointsPanel, type InspectorCheckpoint } from "@/components/inspector/checkpoints-panel";
+import { ExtensionsDialog } from "@/components/inspector/extensions-dialog";
+import {
+  CreateRecordDialog,
+  DeleteRecordDialog,
+  InspectorDeleteDbDialog,
+  RollbackCheckpointDialog,
+} from "@/components/inspector/inspector-dialogs";
+import { InspectorHeader, InspectorTabBar } from "@/components/inspector/inspector-header";
+import {
+  INSPECTOR_TABS,
+  OWNER_ONLY_TABS,
+  type InspectorSearch,
+  type InspectorTab,
+} from "@/components/inspector/inspector-types";
+import { InternalsPanel } from "@/components/inspector/internals-panel";
+import { RecordDetailPane } from "@/components/inspector/record-detail-pane";
+import { CollectionsPane, RecordsListPane } from "@/components/inspector/records-list-pane";
+import { useInspectorRealtime } from "@/components/inspector/use-inspector-realtime";
+import { useInspectorRecords } from "@/components/inspector/use-inspector-records";
 import { LogsPanel } from "@/components/logs-panel";
+import { RulesEditor } from "@/components/rules-editor";
+import { TemplateSettings } from "@/components/template-settings";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { toastManager } from "@/components/ui/toast";
+import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
+import {
+  createInspectorCheckpoint,
+  updateInspectorRecord,
+  type InspectorOverviewDto,
+  type InspectorRecordsPage,
+} from "@/server/inspector-fns.ts";
+
+export { INSPECTOR_TABS, type InspectorSearch, type InspectorTab };
 
 const ImportCsvDialog = lazy(() => import("./import-csv-dialog"));
-
-export const INSPECTOR_TABS = [
-  "records",
-  "rules",
-  "checkpoints",
-  "internals",
-  "template",
-  "logs",
-  "audit",
-] as const;
-export type InspectorTab = (typeof INSPECTOR_TABS)[number];
-
-export interface InspectorSearch {
-  collection?: string;
-}
-
-const OWNER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template", "logs"]);
 
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
@@ -132,21 +51,6 @@ interface DatabaseInspectorProps {
   activeTab?: InspectorTab;
   isExplicitTabRoute?: boolean;
   collection?: string;
-}
-
-function shortId(val: string, max = 18): string {
-  return val.length > max ? `${val.slice(0, max)}…` : val;
-}
-
-function parseJsonSafe(raw: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 export function DatabaseInspector({
@@ -161,190 +65,49 @@ export function DatabaseInspector({
 }: DatabaseInspectorProps) {
   const router = useRouter();
   const navigate = useNavigate();
-  const listRecordsFn = useServerFn(listCollectionRecords);
-  const createRecordFn = useServerFn(createInspectorRecord);
   const updateRecordFn = useServerFn(updateInspectorRecord);
-  const deleteRecordFn = useServerFn(deleteInspectorRecord);
   const createCheckpointFn = useServerFn(createInspectorCheckpoint);
-  const rollbackCheckpointFn = useServerFn(rollbackInspectorCheckpoint);
-  const installExtensionFn = useServerFn(installInspectorExtension);
-  const removeExtensionFn = useServerFn(removeInspectorExtension);
 
   const db = overview.database;
   const activeTab: InspectorTab =
     overview.isOwner || !OWNER_ONLY_TABS.has(requestedTab) ? requestedTab : "records";
   const siteBaseUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}`;
+
   const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
   const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
-  const [extensionSourceUrl, setExtensionSourceUrl] = useState("");
-  const [extensionBusy, setExtensionBusy] = useState(false);
-  const [extensionError, setExtensionError] = useState<string | null>(null);
-
   const [importOpen, setImportOpen] = useState(false);
-  const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
-  const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords.records);
-  // Whether the selected collection has more records than currently loaded.
-  const [recordsTruncated, setRecordsTruncated] = useState(initialRecords.truncated);
-  const [nextCursor, setNextCursor] = useState<string | null>(initialRecords.nextCursor);
-  const [queryExplain, setQueryExplain] = useState<InspectorQueryExplain | null>(initialRecords.explain);
-  const [loadingMore, setLoadingMore] = useState(false);
-  // Why the selected collection could not be listed (e.g. SCAN_LIMIT_EXCEEDED: message and hint).
-  const [recordsError, setRecordsError] = useState<string | null>(initialRecordsError);
-  // The selected document: a listed record, or a document that only holds subcollections.
-  const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords.records[0]?.path ?? null);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
-  const [loadingRecords, setLoadingRecords] = useState(false);
-  const [searchingServer, setSearchingServer] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [activeServerSearch, setActiveServerSearch] = useState("");
-  const recordsReqSeqRef = useRef(0);
-  const [starred, setStarred] = useState(overview.workspace.starred);
-  const [togglingStar, setTogglingStar] = useState(false);
-  const [muted, setMuted] = useState(overview.workspace.muted);
-  const [togglingMute, setTogglingMute] = useState(false);
 
-  // Delete Database confirmation dialog state
+  // Dialog open/target state and busy flags
   const [deleteDbOpen, setDeleteDbOpen] = useState(false);
-  const [deleteDbConfirmInput, setDeleteDbConfirmInput] = useState("");
   const [deletingDb, setDeletingDb] = useState(false);
-  const [deleteDbError, setDeleteDbError] = useState<string | null>(null);
-
-  const sessionHeaders: Record<string, string> = overview.sessionId
-    ? { "X-Flamingo-Session-Id": overview.sessionId }
-    : {};
-
-  async function handleConfirmDeleteDatabase() {
-    if (deletingDb || deleteDbConfirmInput !== db.name) return;
-    setDeletingDb(true);
-    setDeleteDbError(null);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmDatabaseId: db.id }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
-        setDeleteDbError(msg);
-        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
-        return;
-      }
-      setDeleteDbOpen(false);
-      toastManager.add({ title: `Deleted database "${db.name}"`, type: "success" });
-      void navigate({ to: "/" });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setDeleteDbError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setDeletingDb(false);
-    }
-  }
-
-  async function handleToggleStar() {
-    if (togglingStar) return;
-    const next = !starred;
-    setTogglingStar(true);
-    setStarred(next);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starred: next }),
-      });
-      if (!res.ok) {
-        setStarred(!next);
-        toastManager.add({ title: "Could not update star", type: "error" });
-      }
-    } catch {
-      setStarred(!next);
-      toastManager.add({ title: "Network error", type: "error" });
-    } finally {
-      setTogglingStar(false);
-    }
-  }
-
-  async function handleToggleMute() {
-    if (togglingMute) return;
-    const next = !muted;
-    setTogglingMute(true);
-    setMuted(next);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/mute`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ muted: next }),
-      });
-      if (!res.ok) {
-        setMuted(!next);
-        toastManager.add({ title: "Could not update inbox alert preference", type: "error" });
-        return;
-      }
-      toastManager.add({
-        title: next
-          ? `Muted inbox alerts for "${db.name}"`
-          : `Unmuted inbox alerts for "${db.name}"`,
-        type: "success",
-      });
-    } catch {
-      setMuted(!next);
-      toastManager.add({ title: "Network error", type: "error" });
-    } finally {
-      setTogglingMute(false);
-    }
-  }
-
-  // Unsaved JSON edit, tied to the record it edits so it never carries over to another record.
-  const [editDraft, setEditDraft] = useState<{ path: string; json: string } | null>(null);
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-
-  // Create Record Dialog
   const [createOpen, setCreateOpen] = useState(false);
-  const [newCollection, setNewCollection] = useState(initialCollection ?? "items");
-  const [newId, setNewId] = useState("");
-  const [newDataJson, setNewDataJson] = useState('{\n  "title": "Hello Flamingo"\n}');
+  const [createInitialCollection, setCreateInitialCollection] = useState(
+    initialCollection ?? "items",
+  );
   const [savingNew, setSavingNew] = useState(false);
-  const [newError, setNewError] = useState<string | null>(null);
-
-  // Delete Record Dialog
   const [deleteTarget, setDeleteTarget] = useState<InspectorRecordItem | null>(null);
   const [deleting, setDeleting] = useState(false);
-
-  // Asset Partial Edit (Find/Replace) Dialog
   const [assetEditTarget, setAssetEditTarget] = useState<{
     record: InspectorRecordItem;
     field: string;
     assetId: string;
   } | null>(null);
 
+  // Unsaved JSON edit, tied to the record it edits so it never carries over to another record.
+  const [editDraft, setEditDraft] = useState<{ path: string; json: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [externalConflictVersion, setExternalConflictVersion] = useState<number | null>(null);
+
   // Checkpoints (PITR)
-  const [checkpoints, setCheckpoints] = useState(overview.checkpoints ?? []);
+  const [checkpoints, setCheckpoints] = useState<InspectorCheckpoint[]>(overview.checkpoints ?? []);
   const [checkpointLabel, setCheckpointLabel] = useState("");
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
-  const [rollbackTarget, setRollbackTarget] = useState<
-    NonNullable<InspectorOverviewDto["checkpoints"]>[number] | null
-  >(null);
-  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<InspectorCheckpoint | null>(null);
 
-  // Live Realtime WebSocket Streaming state
-  const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "reconnecting">("connecting");
-  const [liveSeq, setLiveSeq] = useState(db.seq);
-  const [livePresence, setLivePresence] = useState<PresenceViewer[]>(overview.activePresence);
-  const [flashedPaths, setFlashedPaths] = useState<Map<string, "create" | "update">>(() => new Map());
-  const [externalConflictVersion, setExternalConflictVersion] = useState<number | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const selectedCollectionRef = useRef<string | null>(selectedCollection);
-  const selectedPathRef = useRef<string | null>(selectedPath);
-  const isDirtyRef = useRef(false);
-
-  useEffect(() => {
-    setLiveSeq((prev) => Math.max(prev, db.seq));
-  }, [db.seq]);
-
-  // Keep checkpoints and installed extensions synced when loader data refreshes (e.g. after Refresh or Rollback).
+  // Keep checkpoints and installed extensions synced when loader data refreshes.
   useEffect(() => {
     setCheckpoints(overview.checkpoints ?? []);
   }, [overview.checkpoints]);
@@ -353,81 +116,18 @@ export function DatabaseInspector({
     setInstalledExtensions(overview.extensions ?? []);
   }, [overview.extensions]);
 
-  const collectionIndex = useMemo(
-    () => buildCollectionIndex(overview.collections),
-    [overview.collections],
-  );
+  const recordsState = useInspectorRecords({
+    databaseId: db.id,
+    collections: overview.collections,
+    initialCollection,
+    initialRecords,
+    initialRecordsError,
+    activeTab,
+    isExplicitTabRoute,
+    urlCollection: collection,
+  });
 
-  // Documents in the selected collection that hold subcollections but are not among the listed
-  // records: they have no data of their own (or lie beyond the listed page when truncated).
-  const dataLessDocumentIds = useMemo(() => {
-    if (!selectedCollection) return [];
-    const listed = new Set(records.map((r) => r.id));
-    return collectionIndex
-      .documentsWithSubcollections(selectedCollection)
-      .filter((id) => !listed.has(id));
-  }, [collectionIndex, selectedCollection, records]);
-
-  const subcollectionCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    if (!selectedCollection) return counts;
-    for (const id of collectionIndex.documentsWithSubcollections(selectedCollection)) {
-      counts.set(id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length);
-    }
-    return counts;
-  }, [collectionIndex, selectedCollection]);
-
-  const trimmedSearch = searchQuery.trim();
-  const normalizedSearch = trimmedSearch.toLowerCase();
-  // Once the debounced server search matches `trimmedSearch`, `records` already reflects that query.
-  // While mid-keystroke (before debounce settles), apply instant local filtering on plain text.
-  const filteredRecords = useMemo(() => {
-    if (!normalizedSearch || trimmedSearch === activeServerSearch || trimmedSearch.includes("==")) {
-      return records;
-    }
-    return records.filter(
-      (r) =>
-        r.id.toLowerCase().includes(normalizedSearch) ||
-        r.path.toLowerCase().includes(normalizedSearch) ||
-        r.preview.toLowerCase().includes(normalizedSearch) ||
-        r.dataJson.toLowerCase().includes(normalizedSearch),
-    );
-  }, [records, normalizedSearch, trimmedSearch, activeServerSearch]);
-  const filteredDataLessIds = useMemo(
-    () =>
-      normalizedSearch
-        ? dataLessDocumentIds.filter((id) => id.toLowerCase().includes(normalizedSearch))
-        : dataLessDocumentIds,
-    [dataLessDocumentIds, normalizedSearch],
-  );
-
-  // Keep an explicit selection while it still names a document here; otherwise select the first.
-  const selectedDocumentPath = useMemo(() => {
-    const isDataLess = (path: string) =>
-      selectedCollection !== null &&
-      dataLessDocumentIds.some((id) => `${selectedCollection}/${id}` === path);
-    if (selectedPath && (records.some((r) => r.path === selectedPath) || isDataLess(selectedPath))) {
-      return selectedPath;
-    }
-    if (filteredRecords[0]) return filteredRecords[0].path;
-    return selectedCollection && filteredDataLessIds[0]
-      ? `${selectedCollection}/${filteredDataLessIds[0]}`
-      : null;
-  }, [selectedPath, selectedCollection, records, dataLessDocumentIds, filteredRecords, filteredDataLessIds]);
-
-  const selectedRecord = useMemo(
-    () => records.find((r) => r.path === selectedDocumentPath) ?? null,
-    [records, selectedDocumentPath],
-  );
-  const selectedSubcollections = useMemo(
-    () => (selectedDocumentPath ? collectionIndex.subcollections(selectedDocumentPath) : []),
-    [collectionIndex, selectedDocumentPath],
-  );
-
-  const selectedParsedData = useMemo(
-    () => (selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null),
-    [selectedRecord],
-  );
+  const { selectedCollection, selectedRecord } = recordsState;
 
   const editJson =
     selectedRecord && editDraft?.path === selectedRecord.path
@@ -438,10 +138,6 @@ export function DatabaseInspector({
   };
   const isDirty = selectedRecord !== null && editJson !== selectedRecord.dataJson;
 
-  selectedCollectionRef.current = selectedCollection;
-  selectedPathRef.current = selectedRecord?.path ?? null;
-  isDirtyRef.current = isDirty;
-
   // Selecting another record discards the previous record's draft and its editor messages.
   useEffect(() => {
     setEditDraft(null);
@@ -449,399 +145,35 @@ export function DatabaseInspector({
     setExternalConflictVersion(null);
   }, [selectedRecord?.path]);
 
-  // Connect to DatabaseDO hibernating WebSocket for live record updates & live presence
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    let closed = false;
-    let pingTimer: ReturnType<typeof setInterval> | null = null;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let backoffMs = 1000;
-
-    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.orgId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
-
-    const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-    const flashPath = (path: string, kind: "create" | "update") => {
-      if (closed) return;
-      setFlashedPaths((prev) => {
-        const next = new Map(prev);
-        next.set(path, kind);
-        return next;
-      });
-      const prevTimer = flashTimers.get(path);
-      if (prevTimer) clearTimeout(prevTimer);
-      const timer = setTimeout(() => {
-        flashTimers.delete(path);
-        if (closed) return;
-        setFlashedPaths((prev) => {
-          if (!prev.has(path)) return prev;
-          const next = new Map(prev);
-          next.delete(path);
-          return next;
-        });
-      }, 2400);
-      flashTimers.set(path, timer);
-    };
-
-    const sendSubscribe = (ws: WebSocket, collection: string | null) => {
-      if (!collection || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(
-        JSON.stringify({
-          op: "subscribe",
-          subId: "insp_col",
-          collection,
-          collectionGroup: false,
-          limit: 100,
-          includeInitial: false,
-        }),
-      );
-    };
-
-    const connect = () => {
-      if (closed) return;
-      setLiveStatus((prev) => (prev === "live" ? "reconnecting" : "connecting"));
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(wsUrl);
-      } catch {
-        scheduleReconnect();
-        return;
+  const { liveStatus, liveSeq, livePresence, flashedPaths } = useInspectorRealtime({
+    orgId: db.orgId,
+    databaseId: db.id,
+    initialSeq: db.seq,
+    initialPresence: overview.activePresence,
+    selectedCollection,
+    onRecordUpsert: (item) => {
+      recordsState.upsertRecord(item);
+      if (item.path === selectedRecord?.path && isDirty) {
+        setExternalConflictVersion(item.version);
       }
-      wsRef.current = ws;
-
-      ws.addEventListener("open", () => {
-        if (closed) {
-          try {
-            ws.close(1000, "unmount");
-          } catch {
-            // ignore
-          }
-          return;
-        }
-        backoffMs = 1000;
-        ws.send(JSON.stringify({ op: "presence", page: "/inspector" }));
-        sendSubscribe(ws, selectedCollectionRef.current);
-        if (pingTimer) clearInterval(pingTimer);
-        pingTimer = setInterval(() => {
-          if (closed) {
-            if (pingTimer) {
-              clearInterval(pingTimer);
-              pingTimer = null;
-            }
-            return;
-          }
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ op: "ping" }));
-          }
-        }, 25000);
-      });
-
-      ws.addEventListener("message", (ev) => {
-        if (closed) return;
-        let msg: LiveQueryServerFrame;
-        try {
-          msg = JSON.parse(String(ev.data)) as LiveQueryServerFrame;
-        } catch {
-          return;
-        }
-        if (msg.op === "subscribed") {
-          setLiveStatus("live");
-        } else if (msg.op === "presence") {
-          setLiveStatus("live");
-          setLivePresence(msg.viewers);
-        } else if (msg.op === "event") {
-          setLiveStatus("live");
-          setLiveSeq((prev) => Math.max(prev, msg.seq));
-          const item = toInspectorRecordItem(msg.record);
-          if (item.collection !== selectedCollectionRef.current) return;
-
-          if (msg.event === "delete" || msg.event === "leave") {
-            setRecords((prev) => prev.filter((r) => r.path !== item.path));
-          } else {
-            setRecords((prev) => {
-              const exists = prev.some((r) => r.path === item.path);
-              return exists
-                ? prev.map((r) => (r.path === item.path ? item : r))
-                : [item, ...prev];
-            });
-            flashPath(item.path, msg.event === "create" || msg.event === "enter" ? "create" : "update");
-            if (item.path === selectedPathRef.current && isDirtyRef.current) {
-              setExternalConflictVersion(item.version);
-            }
-          }
-        }
-      });
-
-      ws.addEventListener("close", () => {
-        if (pingTimer) {
-          clearInterval(pingTimer);
-          pingTimer = null;
-        }
-        if (wsRef.current === ws) wsRef.current = null;
-        if (!closed) {
-          setLiveStatus("reconnecting");
-          scheduleReconnect();
-        }
-      });
-    };
-
-    const scheduleReconnect = () => {
-      if (closed || retryTimer) return;
-      const delay = backoffMs;
-      backoffMs = Math.min(backoffMs * 2, 10000);
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        connect();
-      }, delay);
-    };
-
-    connect();
-
-    return () => {
-      closed = true;
-      if (pingTimer) {
-        clearInterval(pingTimer);
-        pingTimer = null;
-      }
-      if (retryTimer) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      for (const timer of flashTimers.values()) {
-        clearTimeout(timer);
-      }
-      flashTimers.clear();
-      if (
-        wsRef.current &&
-        (wsRef.current.readyState === WebSocket.CONNECTING ||
-          wsRef.current.readyState === WebSocket.OPEN)
-      ) {
-        try {
-          wsRef.current.close(1000, "unmount");
-        } catch {
-          // ignore
-        }
-      }
-      wsRef.current = null;
-    };
-  }, [db.orgId, db.id]);
-
-  // Re-subscribe live WebSocket whenever the user switches collections
-  useEffect(() => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ op: "unsubscribe", subId: "insp_col" }));
-    if (selectedCollection) {
-      ws.send(
-        JSON.stringify({
-          op: "subscribe",
-          subId: "insp_col",
-          collection: selectedCollection,
-          collectionGroup: false,
-          limit: 100,
-          includeInitial: false,
-        }),
-      );
-    }
-  }, [selectedCollection]);
-
-  async function loadCollection(colPath: string, preferPath?: string) {
-    const seq = ++recordsReqSeqRef.current;
-    setSelectedCollection(colPath);
-    setSearchQuery("");
-    setActiveServerSearch("");
-    setSearchingServer(false);
-    setLoadingRecords(true);
-    try {
-      const res = await listRecordsFn({ data: { databaseId: db.id, collection: colPath } });
-      if (seq !== recordsReqSeqRef.current) return;
-      if (!res.ok) {
-        setRecordsError(res.error);
-        setRecords([]);
-        setRecordsTruncated(false);
-        setNextCursor(null);
-        setQueryExplain(null);
-        setSelectedPath(null);
-        return;
-      }
-      setRecordsError(null);
-      setRecords(res.records);
-      setRecordsTruncated(res.truncated);
-      setNextCursor(res.nextCursor);
-      setQueryExplain(res.explain);
-      // An unknown preferred path falls back to the first document (see selectedDocumentPath).
-      setSelectedPath(preferPath ?? null);
-    } finally {
-      if (seq === recordsReqSeqRef.current) setLoadingRecords(false);
-    }
-  }
-
-  // Debounced server-side search so records past the first page and unindexed fields stay searchable.
-  useEffect(() => {
-    if (!selectedCollection) return;
-    if (trimmedSearch === activeServerSearch) return;
-    const colPath = selectedCollection;
-    const query = trimmedSearch;
-    const timer = setTimeout(() => {
-      const seq = ++recordsReqSeqRef.current;
-      setSearchingServer(true);
-      void (async () => {
-        try {
-          const res = await listRecordsFn({
-            data: {
-              databaseId: db.id,
-              collection: colPath,
-              search: query || undefined,
-            },
-          });
-          if (seq !== recordsReqSeqRef.current) return;
-          setActiveServerSearch(query);
-          if (!res.ok) {
-            setRecordsError(res.error);
-            setRecords([]);
-            setRecordsTruncated(false);
-            setNextCursor(null);
-            setQueryExplain(null);
-            return;
-          }
-          setRecordsError(null);
-          setRecords(res.records);
-          setRecordsTruncated(res.truncated);
-          setNextCursor(res.nextCursor);
-          setQueryExplain(res.explain);
-        } finally {
-          if (seq === recordsReqSeqRef.current) setSearchingServer(false);
-        }
-      })();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [trimmedSearch, activeServerSearch, selectedCollection, db.id, listRecordsFn]);
-
-  async function handleLoadMore() {
-    if (!selectedCollection || !nextCursor || loadingMore) return;
-    const seq = recordsReqSeqRef.current;
-    setLoadingMore(true);
-    try {
-      const res = await listRecordsFn({
-        data: {
-          databaseId: db.id,
-          collection: selectedCollection,
-          cursor: nextCursor,
-          search: activeServerSearch || undefined,
-        },
-      });
-      if (seq !== recordsReqSeqRef.current) return;
-      if (!res.ok) {
-        toastManager.add({ title: "Could not load more records", description: res.error, type: "error" });
-        return;
-      }
-      setRecords((prev) => {
-        const seen = new Set(prev.map((r) => r.path));
-        const appended = res.records.filter((r) => !seen.has(r.path));
-        return appended.length > 0 ? [...prev, ...appended] : prev;
-      });
-      setNextCursor(res.nextCursor);
-      setRecordsTruncated(res.truncated);
-      if (res.explain) setQueryExplain(res.explain);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
-  async function selectCollection(colPath: string, preferPath?: string) {
-    if (collection !== colPath) {
-      if (isExplicitTabRoute || activeTab !== "records") {
-        void navigate({
-          to: "/databases/$databaseId/$tab",
-          params: { databaseId: db.id, tab: activeTab },
-          search: { collection: colPath },
-          replace: false,
-        });
-      } else {
-        void navigate({
-          to: "/databases/$databaseId",
-          params: { databaseId: db.id },
-          search: { collection: colPath },
-          replace: false,
-        });
-      }
-    }
-    await loadCollection(colPath, preferPath);
-  }
-
-  // Keep selected collection in sync with browser Back/Forward navigation. Going back up from a
-  // subcollection reselects the document it belongs to.
-  useEffect(() => {
-    const urlCol = collection;
-    if (urlCol && urlCol !== selectedCollection) {
-      void loadCollection(
-        urlCol,
-        (selectedCollection && documentLeadingTo(urlCol, selectedCollection)) ?? undefined,
-      );
-    }
-  }, [collection]);
+    },
+    onRecordDelete: (path) => {
+      recordsState.removeRecord(path);
+    },
+  });
 
   async function refreshAll() {
-    const seq = ++recordsReqSeqRef.current;
     setRefreshing(true);
     try {
-      await router.invalidate();
-      if (selectedCollection) {
-        const res = await listRecordsFn({
-          data: {
-            databaseId: db.id,
-            collection: selectedCollection,
-            search: activeServerSearch || undefined,
-          },
-        });
-        if (seq !== recordsReqSeqRef.current) return;
-        setRecordsError(res.ok ? null : res.error);
-        if (res.ok) {
-          setRecords(res.records);
-          setRecordsTruncated(res.truncated);
-          setNextCursor(res.nextCursor);
-          setQueryExplain(res.explain);
-        }
-      }
+      await recordsState.reloadActiveCollection(() => router.invalidate());
     } finally {
       setRefreshing(false);
     }
   }
 
-  function openCreateDialog(collection = selectedCollection ?? "items") {
-    setNewCollection(collection);
-    setNewId("");
-    setNewDataJson('{\n  "title": "New item"\n}');
-    setNewError(null);
+  function openCreateDialog(targetCollection = selectedCollection ?? "items") {
+    setCreateInitialCollection(targetCollection);
     setCreateOpen(true);
-  }
-
-  async function handleCreateRecord(e: FormEvent) {
-    e.preventDefault();
-    if (!newCollection.trim() || savingNew) return;
-    setSavingNew(true);
-    setNewError(null);
-    try {
-      const res = await createRecordFn({
-        data: {
-          databaseId: db.id,
-          collection: newCollection.trim(),
-          id: newId.trim() || undefined,
-          dataJson: newDataJson,
-        },
-      });
-      if (!res.ok) {
-        setNewError(res.error);
-        return;
-      }
-      setCreateOpen(false);
-      toastManager.add({ title: `Created ${res.record.path}`, type: "success" });
-      await router.invalidate();
-      await selectCollection(res.record.collection, res.record.path);
-    } finally {
-      setSavingNew(false);
-    }
   }
 
   async function handleSaveInlineEdit(e: FormEvent) {
@@ -862,7 +194,7 @@ export function DatabaseInspector({
         setEditError(res.error);
         return;
       }
-      setRecords((prev) => prev.map((r) => (r.path === res.record.path ? res.record : r)));
+      recordsState.replaceRecord(res.record);
       setEditDraft(null);
       toastManager.add({
         title: `Saved ${res.record.path} (v${res.record.version})`,
@@ -871,40 +203,6 @@ export function DatabaseInspector({
       await router.invalidate();
     } finally {
       setSavingEdit(false);
-    }
-  }
-
-  async function handleConfirmDelete() {
-    if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    try {
-      const res = await deleteRecordFn({
-        data: { databaseId: db.id, path: deleteTarget.path },
-      });
-      if (!res.ok) {
-        toastManager.add({ title: "Delete failed", description: res.error, type: "error" });
-        return;
-      }
-      setRecords((prev) => prev.filter((r) => r.path !== deleteTarget.path));
-      toastManager.add({ title: `Deleted ${deleteTarget.path}`, type: "success" });
-      setDeleteTarget(null);
-      await router.invalidate();
-    } finally {
-      setDeleting(false);
-    }
-  }
-
-  function formatJsonEditor(
-    current: string,
-    setter: (v: string) => void,
-    onError: (m: string) => void,
-  ) {
-    try {
-      const parsed = JSON.parse(current);
-      setter(JSON.stringify(parsed, null, 2));
-      onError("");
-    } catch (err) {
-      onError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -932,30 +230,15 @@ export function DatabaseInspector({
     }
   }
 
-  async function handleConfirmRollback() {
-    if (!rollbackTarget || rollingBack) return;
-    setRollingBack(true);
-    try {
-      const res = await rollbackCheckpointFn({
-        data: { databaseId: db.id, checkpointId: rollbackTarget.checkpointId },
-      });
-      if (!res.ok) {
-        toastManager.add({ title: "Rollback failed", description: res.error, type: "error" });
-        return;
-      }
-      toastManager.add({
-        title: `Restored checkpoint ${rollbackTarget.checkpointId}`,
-        type: "success",
-      });
-      setRollbackTarget(null);
-      await refreshAll();
-    } finally {
-      setRollingBack(false);
-    }
-  }
-
   const busyBar =
-    refreshing || loadingRecords || searchingServer || loadingMore || savingNew || savingEdit || deleting || deletingDb;
+    refreshing ||
+    recordsState.loadingRecords ||
+    recordsState.searchingServer ||
+    recordsState.loadingMore ||
+    savingNew ||
+    savingEdit ||
+    deleting ||
+    deletingDb;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -963,191 +246,20 @@ export function DatabaseInspector({
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      {/* Full-width Studio Top Header */}
-      <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
-        <ImpersonationBanner impersonating={impersonating} containerClassName="max-w-[1600px]" />
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-3 sm:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
-            <Button variant="outline" size="sm" render={<Link to="/" />}>
-              <ArrowLeft className="size-3.5" />
-              <span>Console</span>
-            </Button>
-            <span className="text-muted-foreground/40">/</span>
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="text-lg" aria-hidden="true">
-                🦩
-              </span>
-              <h1 className="truncate text-base font-bold tracking-tight">{db.name}</h1>
-              <button
-                type="button"
-                disabled={togglingStar}
-                onClick={() => void handleToggleStar()}
-                title={starred ? `Unstar ${db.name}` : `Star ${db.name}`}
-                aria-label={starred ? `Unstar ${db.name}` : `Star ${db.name}`}
-                aria-pressed={starred}
-                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
-                  starred
-                    ? "text-amber-500 dark:text-amber-400"
-                    : "text-muted-foreground hover:text-amber-500 dark:hover:text-amber-300"
-                }`}
-              >
-                <Star className={`size-4 ${starred ? "fill-amber-500 dark:fill-amber-400" : ""}`} />
-              </button>
-              <button
-                type="button"
-                disabled={togglingMute}
-                onClick={() => void handleToggleMute()}
-                title={
-                  muted
-                    ? `Unmute inbox alerts for ${db.name}`
-                    : `Mute inbox alerts for ${db.name}`
-                }
-                aria-label={
-                  muted
-                    ? `Unmute inbox alerts for ${db.name}`
-                    : `Mute inbox alerts for ${db.name}`
-                }
-                aria-pressed={muted}
-                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
-                  muted
-                    ? "text-amber-600 dark:text-amber-300"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {muted ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
-              </button>
-              <CopyableId
-                value={db.id}
-                label="database ID"
-                variant="pill"
-                className="max-w-[190px] sm:max-w-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="hidden items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-xs text-muted-foreground lg:flex">
-              <span
-                className={`inline-flex items-center gap-1 font-medium ${
-                  liveStatus === "live"
-                    ? "text-emerald-700 dark:text-emerald-300"
-                    : "text-amber-700 dark:text-amber-300"
-                }`}
-              >
-                <span
-                  className={`size-1.5 rounded-full ${
-                    liveStatus === "live" ? "bg-emerald-400" : "animate-pulse bg-amber-400"
-                  }`}
-                />
-                {liveStatus === "live"
-                  ? "Live"
-                  : liveStatus === "connecting"
-                    ? "Connecting…"
-                    : "Reconnecting…"}
-              </span>
-              <span className="text-border">·</span>
-              <span>
-                <strong className="text-foreground">{overview.totalRecords}</strong> records
-              </span>
-              <span className="text-border">·</span>
-              <span>
-                <strong className="text-foreground">{overview.collections.length}</strong>{" "}
-                collections
-              </span>
-              <span className="text-border">·</span>
-              <span className="font-mono">seq #{liveSeq}</span>
-              <span className="text-border">·</span>
-              <span>
-                <strong className="text-foreground">{livePresence.length}</strong> online
-              </span>
-            </div>
-
-            {overview.isOwner && (
-              <ShareDatabasePopover
-                databaseId={db.id}
-                databaseName={db.name}
-                currentUserId={overview.currentUserId}
-                isOrgAdmin={overview.isOrgAdmin}
-                sessionId={overview.sessionId}
-                triggerVariant="outline"
-                triggerSize="sm"
-                onRolesChanged={() => void router.invalidate()}
-              />
-            )}
-
-            {overview.isOwner && (
-              <Button
-                variant={installedExtensions.length > 0 ? "secondary" : "outline"}
-                size="sm"
-                onClick={() => {
-                  setExtensionError(null);
-                  setExtensionsDialogOpen(true);
-                }}
-                title="Manage capability-isolated site extensions installed on this database"
-              >
-                <MessageSquare className="size-3.5" />
-                <span>
-                  Extensions{installedExtensions.length > 0 ? ` (${installedExtensions.length})` : ""}
-                </span>
-              </Button>
-            )}
-
-            <Button variant="outline" size="sm" disabled={refreshing} onClick={refreshAll}>
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </Button>
-            {db.hasSite && (
-              <Button
-                size="sm"
-                render={
-                  <a
-                    href={`${siteBaseUrl}${!db.siteRoute || db.siteRoute === "/" ? "/" : db.siteRoute.startsWith("/") ? db.siteRoute : `/${db.siteRoute}`}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  />
-                }
-              >
-                <Globe className="size-3.5" />
-                <span>Open Site</span>
-                <ExternalLink className="size-3" />
-              </Button>
-            )}
-            {overview.isOwner && (
-              <Menu>
-                <MenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      aria-label={`More actions for ${db.name}`}
-                      title={`More actions for ${db.name}`}
-                      className="px-2"
-                    />
-                  }
-                >
-                  <MoreHorizontal className="size-4" />
-                </MenuTrigger>
-                <MenuContent align="end">
-                  <MenuItem
-                    variant="destructive"
-                    onClick={() => {
-                      setDeleteDbConfirmInput("");
-                      setDeleteDbError(null);
-                      setDeleteDbOpen(true);
-                    }}
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>Delete database…</span>
-                  </MenuItem>
-                </MenuContent>
-              </Menu>
-            )}
-            <CommandPalette orgId={db.orgId} compactTrigger />
-            <AppearanceToggle />
-          </div>
-        </div>
-      </header>
+      <InspectorHeader
+        overview={overview}
+        impersonating={impersonating}
+        siteBaseUrl={siteBaseUrl}
+        liveStatus={liveStatus}
+        liveSeq={liveSeq}
+        livePresence={livePresence}
+        installedExtensionsCount={installedExtensions.length}
+        refreshing={refreshing}
+        onRolesChanged={() => void router.invalidate()}
+        onOpenExtensions={() => setExtensionsDialogOpen(true)}
+        onRefresh={() => void refreshAll()}
+        onRequestDeleteDb={() => setDeleteDbOpen(true)}
+      />
 
       {/* Main Content */}
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-4 sm:px-5">
@@ -1164,513 +276,79 @@ export function DatabaseInspector({
           }}
           className="flex flex-1 flex-col gap-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <TabsList className="flex-wrap">
-              <TabsTrigger value="records">
-                <Database className="size-3.5" />
-                Records
-              </TabsTrigger>
-              {overview.isOwner && (
-                <>
-                  <TabsTrigger value="rules">
-                    <ShieldCheck className="size-3.5" />
-                    Security Rules
-                  </TabsTrigger>
-                  <TabsTrigger value="checkpoints">
-                    <History className="size-3.5" />
-                    Checkpoints ({checkpoints.length})
-                  </TabsTrigger>
-                  <TabsTrigger value="internals">
-                    <Layers className="size-3.5" />
-                    Assets, Roles &amp; Indexes
-                  </TabsTrigger>
-                  <TabsTrigger value="template">
-                    <LayoutTemplate className="size-3.5" />
-                    Template
-                  </TabsTrigger>
-                  <TabsTrigger value="logs">
-                    <Terminal className="size-3.5" />
-                    Logs
-                  </TabsTrigger>
-                </>
-              )}
-              <TabsTrigger value="audit">
-                <ScrollText className="size-3.5" />
-                Audit Log
-              </TabsTrigger>
-            </TabsList>
-
-            <div className="flex items-center gap-2">
-              {activeTab === "records" && (
-                <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-                  <Upload /> Import CSV
-                </Button>
-              )}
-              <Button size="sm" onClick={() => openCreateDialog()}>
-                <Plus className="size-3.5" />
-                <span>New Record</span>
-              </Button>
-            </div>
-          </div>
+          <InspectorTabBar
+            isOwner={overview.isOwner}
+            activeTab={activeTab}
+            checkpointsCount={checkpoints.length}
+            onOpenImport={() => setImportOpen(true)}
+            onCreateRecord={() => openCreateDialog()}
+          />
 
           {/* TAB 1: Full-Height 3-Pane Studio Records Inspector */}
           <TabsContent value="records" className="flex flex-1 flex-col">
             <div className="grid flex-1 overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm lg:min-h-[calc(100vh-170px)] lg:grid-cols-[220px_320px_1fr]">
-              {/* Pane 1: Collections */}
-              <aside className="flex max-h-56 flex-col border-b border-border bg-background/40 lg:max-h-none lg:border-r lg:border-b-0">
-                <div className="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5">
-                  <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Collections
-                  </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {collectionIndex.roots.length}
-                  </span>
-                </div>
+              <CollectionsPane
+                roots={recordsState.collectionIndex.roots}
+                selectedCollection={selectedCollection}
+                onSelectCollection={(col) => void recordsState.selectCollection(col)}
+                onCreateRecord={() => openCreateDialog()}
+              />
 
-                <div className="flex-1 space-y-4 overflow-y-auto p-2.5">
-                  {collectionIndex.roots.length === 0 ? (
-                    <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-                      No collections yet.
-                      <div className="mt-2">
-                        <Button size="xs" onClick={() => openCreateDialog()}>
-                          <Plus className="size-3" />
-                          Create Record
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <CollectionSidebar
-                      roots={collectionIndex.roots}
-                      selectedCollection={selectedCollection}
-                      onOpen={(collection) => void selectCollection(collection)}
-                    />
-                  )}
-                </div>
-              </aside>
+              <RecordsListPane
+                selectedCollection={selectedCollection}
+                records={recordsState.records}
+                filteredRecords={recordsState.filteredRecords}
+                dataLessDocumentIds={recordsState.dataLessDocumentIds}
+                filteredDataLessIds={recordsState.filteredDataLessIds}
+                subcollectionCounts={recordsState.subcollectionCounts}
+                recordsTruncated={recordsState.recordsTruncated}
+                nextCursor={recordsState.nextCursor}
+                queryExplain={recordsState.queryExplain}
+                loadingRecords={recordsState.loadingRecords}
+                loadingMore={recordsState.loadingMore}
+                recordsError={recordsState.recordsError}
+                searchQuery={recordsState.searchQuery}
+                searchingServer={recordsState.searchingServer}
+                activeServerSearch={recordsState.activeServerSearch}
+                selectedDocumentPath={recordsState.selectedDocumentPath}
+                flashedPaths={flashedPaths}
+                onSelectCollection={(col, doc) => void recordsState.selectCollection(col, doc)}
+                onSearchQueryChange={recordsState.setSearchQuery}
+                onSelectPath={recordsState.setSelectedPath}
+                onLoadMore={() => void recordsState.handleLoadMore()}
+              />
 
-              {/* Pane 2: Documents List */}
-              <section className="flex max-h-72 flex-col border-b border-border bg-background/20 lg:max-h-none lg:border-r lg:border-b-0">
-                <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    {selectedCollection ? (
-                      <CollectionBreadcrumbs
-                        collection={selectedCollection}
-                        onOpen={(collection, document) => void selectCollection(collection, document)}
-                      />
-                    ) : (
-                      <span className="font-mono text-xs font-semibold text-foreground">Documents</span>
-                    )}
-                    <span
-                      className="shrink-0 font-mono text-[11px] text-muted-foreground"
-                      title={recordsTruncated ? `Showing the first ${records.length} records` : undefined}
-                    >
-                      {filteredRecords.length}/{records.length}
-                      {recordsTruncated ? "+" : ""}
-                    </span>
-                  </div>
-                  <div className="relative">
-                    {searchingServer ? (
-                      <Loader2 className="pointer-events-none absolute top-2 left-2.5 size-3.5 animate-spin text-primary" />
-                    ) : (
-                      <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
-                    )}
-                    <Input
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search records or field==value…"
-                      aria-label="Search collection records"
-                      className="h-9 pr-7 pl-8 sm:h-7.5 sm:text-xs"
-                    />
-                    {searchQuery.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery("")}
-                        aria-label="Clear search"
-                        title="Clear search"
-                        className="absolute top-1.5 right-1.5 inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <X className="size-3" />
-                      </button>
-                    )}
-                  </div>
-                  {queryExplain && !recordsError && (
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                      <Badge
-                        variant={queryExplain.mode === "indexed" ? "success" : "outline"}
-                        className="px-1.5 py-0 text-[10px] font-medium"
-                        title={`Query plan: ${queryExplain.indexUsed}`}
-                      >
-                        {queryExplain.mode === "indexed" ? "Indexed" : "Scan"}
-                      </Badge>
-                      <span className="truncate font-mono" title={queryExplain.indexUsed}>
-                        {queryExplain.rowsScanned} scanned
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex-1 divide-y divide-border/60 overflow-y-auto">
-                  {loadingRecords ? (
-                    <div className="flex items-center gap-2 px-4 py-8 text-xs text-muted-foreground">
-                      <Loader2 className="size-3.5 animate-spin" />
-                      <span>Loading {selectedCollection}…</span>
-                    </div>
-                  ) : recordsError ? (
-                    <div role="alert" className="m-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-xs">
-                      <p className="font-medium text-destructive">Could not list {selectedCollection}</p>
-                      <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{recordsError}</p>
-                    </div>
-                  ) : filteredRecords.length === 0 && filteredDataLessIds.length === 0 ? (
-                    <div className="space-y-2 px-4 py-10 text-center text-xs text-muted-foreground">
-                      <div>
-                        {activeServerSearch
-                          ? `No documents match "${activeServerSearch}".`
-                          : records.length === 0 && dataLessDocumentIds.length === 0
-                            ? "No documents in this collection."
-                            : "No documents match your filter."}
-                      </div>
-                      {nextCursor !== null && (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={loadingMore}
-                          onClick={() => void handleLoadMore()}
-                        >
-                          {loadingMore ? (
-                            <>
-                              <Loader2 className="size-3 animate-spin" />
-                              <span>Searching more…</span>
-                            </>
-                          ) : (
-                            <span>Load more</span>
-                          )}
-                        </Button>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      {filteredRecords.map((rec) => (
-                        <DocumentRow
-                          key={rec.path}
-                          id={rec.id}
-                          selected={selectedDocumentPath === rec.path}
-                          flash={flashedPaths.get(rec.path)}
-                          subcollections={subcollectionCounts.get(rec.id) ?? 0}
-                          onSelect={() => setSelectedPath(rec.path)}
-                          badge={`v${rec.version}`}
-                        >
-                          <div className="truncate text-xs text-muted-foreground">{rec.preview}</div>
-                          <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/75">
-                            <Clock className="size-2.5" />
-                            <span>{rec.updatedAt.slice(0, 19).replace("T", " ")}</span>
-                          </div>
-                        </DocumentRow>
-                      ))}
-                      {filteredDataLessIds.map((id) => {
-                        const path = `${selectedCollection}/${id}`;
-                        return (
-                          <DocumentRow
-                            key={path}
-                            id={id}
-                            dataLess
-                            selected={selectedDocumentPath === path}
-                            subcollections={subcollectionCounts.get(id) ?? 0}
-                            onSelect={() => setSelectedPath(path)}
-                          >
-                            <div className="truncate text-xs text-muted-foreground italic">
-                              {recordsTruncated ? "Not in the listed records" : "No data"} · holds subcollections
-                            </div>
-                          </DocumentRow>
-                        );
-                      })}
-                      {nextCursor !== null && (
-                        <div className="p-2.5 text-center">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            className="w-full"
-                            disabled={loadingMore}
-                            onClick={() => void handleLoadMore()}
-                          >
-                            {loadingMore ? (
-                              <>
-                                <Loader2 className="size-3 animate-spin" />
-                                <span>Loading more…</span>
-                              </>
-                            ) : (
-                              <span>Load more</span>
-                            )}
-                          </Button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              </section>
-
-              {/* Pane 3: Document Inspector & Live Editor */}
-              <section className="flex min-w-0 flex-col bg-card/60">
-                {!selectedRecord && selectedDocumentPath ? (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2 border-b border-border/80 px-4 py-2.5">
-                      <CopyableId
-                        value={selectedDocumentPath}
-                        label="document path"
-                        className="font-semibold text-foreground"
-                      />
-                      <Badge variant="outline" className="text-[10px] italic">
-                        {recordsTruncated ? "not listed" : "no data"}
-                      </Badge>
-                    </div>
-                    <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
-                      <p className="text-xs text-muted-foreground">
-                        {recordsTruncated
-                          ? `This document holds subcollections but is not among the first ${records.length} records listed, so its data is not shown here.`
-                          : "No record exists at this path. It only holds subcollections, the way a folder holds files."}
-                      </p>
-                      <SubcollectionList
-                        documentPath={selectedDocumentPath}
-                        subcollections={selectedSubcollections}
-                        onOpen={(collection) => void selectCollection(collection)}
-                        onAdd={openCreateDialog}
-                      />
-                    </div>
-                  </>
-                ) : !selectedRecord ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-                    <Database className="size-7 opacity-40" />
-                    <div>Select a document to inspect its fields and JSON</div>
-                  </div>
-                ) : (
-                  <>
-                    {/* Document Header Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <CopyableId
-                          value={selectedRecord.path}
-                          label="record path"
-                          className="font-semibold text-foreground"
-                        />
-                        <Badge variant="secondary" className="font-mono text-[10px]">
-                          v{selectedRecord.version}
-                        </Badge>
-                        {selectedRecord.collection === RESERVED_PAGES_COLLECTION && selectedRecord.route && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            render={
-                              <a
-                                href={`${siteBaseUrl}${selectedRecord.route.startsWith("/") ? selectedRecord.route : `/${selectedRecord.route}`}`}
-                                target="_blank"
-                                rel="noreferrer"
-                              />
-                            }
-                          >
-                            <ExternalLink className="size-3" />
-                            <span>Preview {selectedRecord.route}</span>
-                          </Button>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <div className="inline-flex rounded-md border border-border bg-background/70 p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setDetailMode("fields")}
-                            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
-                              detailMode === "fields"
-                                ? "bg-primary/15 text-primary dark:text-pink-100"
-                                : "text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            <ListTree className="size-3" />
-                            Fields
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDetailMode("json")}
-                            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
-                              detailMode === "json"
-                                ? "bg-primary/15 text-primary dark:text-pink-100"
-                                : "text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            <Braces className="size-3" />
-                            Edit JSON
-                            {isDirty && <span className="size-1.5 rounded-full bg-amber-400" />}
-                          </button>
-                        </div>
-
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          onClick={() => setDeleteTarget(selectedRecord)}
-                        >
-                          <Trash2 className="size-3" />
-                          <span>Delete</span>
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* Document Body */}
-                    {detailMode === "fields" ? (
-                      <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
-                        {selectedParsedData ? (
-                          <div className="overflow-x-auto rounded-lg border border-border/80 bg-background/50">
-                            <table className="w-full text-xs">
-                              <thead>
-                                <tr className="border-b border-border/80 bg-background/80 text-left text-[11px] text-muted-foreground uppercase">
-                                  <th className="w-28 px-3 py-2 font-medium sm:w-44">Field</th>
-                                  <th className="px-3 py-2 font-medium">Value</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-border/60">
-                                {Object.entries(selectedParsedData).map(([field, value]) => (
-                                  <tr key={field} className="align-top hover:bg-muted/25">
-                                    <td className="px-3 py-2.5 font-mono font-medium break-words text-primary dark:text-pink-200">
-                                      {field}
-                                    </td>
-                                    <td className="min-w-0 px-3 py-2.5">
-                                      <FieldValueRenderer
-                                        value={value}
-                                        fieldPath={field}
-                                        onEditAsset={(fieldPath, assetId) =>
-                                          setAssetEditTarget({
-                                            record: selectedRecord,
-                                            field: fieldPath,
-                                            assetId,
-                                          })
-                                        }
-                                      />
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ) : (
-                          <pre className="overflow-x-auto rounded-lg border border-border bg-background/70 p-3 font-mono text-xs">
-                            {selectedRecord.dataJson}
-                          </pre>
-                        )}
-
-                        <SubcollectionList
-                          documentPath={selectedRecord.path}
-                          subcollections={selectedSubcollections}
-                          onOpen={(collection) => void selectCollection(collection)}
-                          onAdd={openCreateDialog}
-                        />
-
-                        {/* Compact Document Metadata Footer */}
-                        <div className="grid gap-2 rounded-lg border border-border/70 bg-background/40 p-3 text-xs text-muted-foreground sm:grid-cols-2">
-                          <div>
-                            Created:{" "}
-                            <code className="font-mono text-foreground">
-                              {selectedRecord.createdAt.slice(0, 19).replace("T", " ")} UTC
-                            </code>
-                          </div>
-                          <div>
-                            Updated:{" "}
-                            <code className="font-mono text-foreground">
-                              {selectedRecord.updatedAt.slice(0, 19).replace("T", " ")} UTC
-                            </code>
-                          </div>
-                          {selectedRecord.createdByLabel && (
-                            <div className="truncate" title={selectedRecord.createdByLabel}>
-                              Created by:{" "}
-                              <code className="font-mono text-foreground">
-                                {shortId(selectedRecord.createdByLabel, 26)}
-                              </code>
-                            </div>
-                          )}
-                          {selectedRecord.updatedByLabel && (
-                            <div className="truncate" title={selectedRecord.updatedByLabel}>
-                              Updated by:{" "}
-                              <code className="font-mono text-foreground">
-                                {shortId(selectedRecord.updatedByLabel, 26)}
-                              </code>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <form
-                        onSubmit={handleSaveInlineEdit}
-                        className="flex flex-1 flex-col gap-3 p-4"
-                      >
-                        {externalConflictVersion !== null && (
-                          <Alert>
-                            <div className="text-xs">
-                              Updated externally to <strong>v{externalConflictVersion}</strong>{" "}
-                              while you were editing.
-                            </div>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => {
-                                setEditDraft(null);
-                                setExternalConflictVersion(null);
-                                setEditError(null);
-                              }}
-                            >
-                              Reload v{externalConflictVersion}
-                            </Button>
-                          </Alert>
-                        )}
-                        <Textarea
-                          value={editJson}
-                          onChange={(e) => setEditJson(e.target.value)}
-                          className="min-h-[380px] flex-1 resize-y"
-                        />
-                        {editError && <Alert variant="destructive">{editError}</Alert>}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                formatJsonEditor(editJson, setEditJson, (m) =>
-                                  setEditError(m || null),
-                                )
-                              }
-                            >
-                              Format JSON
-                            </Button>
-                            {isDirty && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => {
-                                  setEditDraft(null);
-                                  setEditError(null);
-                                }}
-                              >
-                                Reset
-                              </Button>
-                            )}
-                          </div>
-                          <Button type="submit" size="sm" disabled={savingEdit || !isDirty}>
-                            {savingEdit ? (
-                              <>
-                                <Loader2 className="size-3.5 animate-spin" />
-                                <span>Saving…</span>
-                              </>
-                            ) : (
-                              <>
-                                <Save className="size-3.5" />
-                                <span>Save Changes</span>
-                              </>
-                            )}
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-                  </>
-                )}
-              </section>
+              <RecordDetailPane
+                selectedRecord={selectedRecord}
+                selectedDocumentPath={recordsState.selectedDocumentPath}
+                selectedSubcollections={recordsState.selectedSubcollections}
+                recordsCount={recordsState.records.length}
+                recordsTruncated={recordsState.recordsTruncated}
+                siteBaseUrl={siteBaseUrl}
+                detailMode={detailMode}
+                editJson={editJson}
+                isDirty={isDirty}
+                savingEdit={savingEdit}
+                editError={editError}
+                externalConflictVersion={externalConflictVersion}
+                onDetailModeChange={setDetailMode}
+                onEditJsonChange={setEditJson}
+                onEditErrorChange={setEditError}
+                onResetEdit={() => {
+                  setEditDraft(null);
+                  setEditError(null);
+                }}
+                onReloadConflict={() => {
+                  setEditDraft(null);
+                  setExternalConflictVersion(null);
+                  setEditError(null);
+                }}
+                onSaveEdit={handleSaveInlineEdit}
+                onRequestDelete={setDeleteTarget}
+                onSelectCollection={(col) => void recordsState.selectCollection(col)}
+                onAddSubcollection={openCreateDialog}
+                onEditAsset={setAssetEditTarget}
+              />
             </div>
           </TabsContent>
 
@@ -1737,119 +415,46 @@ export function DatabaseInspector({
         <Suspense fallback={null}>
           <ImportCsvDialog
             databaseId={db.id}
-            initialCollection={selectedCollection && !isReservedPath(selectedCollection) ? selectedCollection : ""}
+            initialCollection={
+              selectedCollection && !isReservedPath(selectedCollection) ? selectedCollection : ""
+            }
             close={() => setImportOpen(false)}
-            onImported={async (collection, count) => {
+            onImported={async (importedCollection, count) => {
               setImportOpen(false);
-              toastManager.add({ title: `Imported ${count} records into ${collection}`, type: "success" });
+              toastManager.add({
+                title: `Imported ${count} records into ${importedCollection}`,
+                type: "success",
+              });
               await router.invalidate();
-              await selectCollection(collection);
+              await recordsState.selectCollection(importedCollection);
             }}
           />
         </Suspense>
       )}
 
-      {/* Create Record Dialog */}
-      <Dialog open={createOpen} onOpenChange={(open) => !savingNew && setCreateOpen(open)}>
-        <DialogContent className="w-[min(94vw,620px)]">
-          <DialogHeader>
-            <DialogTitle>Create Record</DialogTitle>
-            <DialogDescription>
-              Insert a JSON document into any collection (or nested collection path).
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleCreateRecord} className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Collection</label>
-                <Input
-                  value={newCollection}
-                  onChange={(e) => setNewCollection(e.target.value)}
-                  placeholder="tasks"
-                  required
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
-                  Record ID (optional)
-                </label>
-                <Input
-                  value={newId}
-                  onChange={(e) => setNewId(e.target.value)}
-                  placeholder="Auto-generated ID"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-muted-foreground">JSON Data</label>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    formatJsonEditor(newDataJson, setNewDataJson, (m) => setNewError(m || null))
-                  }
-                >
-                  Format JSON
-                </Button>
-              </div>
-              <Textarea
-                value={newDataJson}
-                onChange={(e) => setNewDataJson(e.target.value)}
-                rows={10}
-              />
-            </div>
-            {newError && <Alert variant="destructive">{newError}</Alert>}
-            <DialogFooter>
-              <DialogClose render={<Button type="button" variant="outline" disabled={savingNew} />}>
-                Cancel
-              </DialogClose>
-              <Button type="submit" disabled={savingNew}>
-                {savingNew ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Creating…</span>
-                  </>
-                ) : (
-                  <span>Create Record</span>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <CreateRecordDialog
+        open={createOpen}
+        databaseId={db.id}
+        initialCollection={createInitialCollection}
+        onOpenChange={setCreateOpen}
+        onBusyChange={setSavingNew}
+        onCreated={async (record) => {
+          await router.invalidate();
+          await recordsState.selectCollection(record.collection, record.path);
+        }}
+      />
 
-      {/* Delete Record Confirmation Dialog */}
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete record?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Permanently delete <code className="font-mono text-xs">{deleteTarget?.path}</code>?
-              LiveQuery subscribers will receive a delete event immediately.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-            <Button variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
-              {deleting ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Deleting…</span>
-                </>
-              ) : (
-                <span>Delete Record</span>
-              )}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteRecordDialog
+        databaseId={db.id}
+        target={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onBusyChange={setDeleting}
+        onDeleted={async (path) => {
+          recordsState.removeRecord(path);
+          await router.invalidate();
+        }}
+      />
 
-      {/* Asset Partial Edit (Find/Replace) Dialog */}
       {assetEditTarget && (
         <AssetPartialEditDialog
           open={true}
@@ -1861,232 +466,39 @@ export function DatabaseInspector({
           field={assetEditTarget.field}
           assetId={assetEditTarget.assetId}
           onApplied={(updated) => {
-            setRecords((prev) => prev.map((r) => (r.path === updated.path ? updated : r)));
+            recordsState.replaceRecord(updated);
             setEditDraft(null);
             void router.invalidate();
           }}
         />
       )}
 
-      {/* Rollback Checkpoint Confirmation Dialog */}
-      <AlertDialog
-        open={rollbackTarget !== null}
-        onOpenChange={(open) => !open && !rollingBack && setRollbackTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Restore this checkpoint?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Restore <strong className="text-foreground">{db.name}</strong> to checkpoint{" "}
-              <code className="font-mono text-xs">{rollbackTarget?.checkpointId}</code> (
-              {rollbackTarget?.label || "unnamed"})? Changes made after this checkpoint will be
-              reverted.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={rollingBack}>Cancel</AlertDialogCancel>
-            <Button variant="destructive" disabled={rollingBack} onClick={handleConfirmRollback}>
-              {rollingBack ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Restoring…</span>
-                </>
-              ) : (
-                <span>Confirm Rollback</span>
-              )}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <RollbackCheckpointDialog
+        databaseId={db.id}
+        databaseName={db.name}
+        target={rollbackTarget}
+        onClose={() => setRollbackTarget(null)}
+        onRolledBack={refreshAll}
+      />
 
-      <Dialog open={extensionsDialogOpen} onOpenChange={(open) => !extensionBusy && setExtensionsDialogOpen(open)}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Site Extensions</DialogTitle>
-            <DialogDescription>
-              Isolated extensions mounted on hosted sites in this database. Each runs in its own sandbox
-              with data scoped to <code className="font-mono">ext:&lt;id&gt;</code>.
-            </DialogDescription>
-          </DialogHeader>
+      <ExtensionsDialog
+        open={extensionsDialogOpen}
+        databaseId={db.id}
+        installedExtensions={installedExtensions}
+        featuredExtensions={overview.featuredExtensions}
+        onOpenChange={setExtensionsDialogOpen}
+        onExtensionsChange={setInstalledExtensions}
+        onInvalidate={() => router.invalidate()}
+      />
 
-          <div className="flex flex-col gap-4 py-2">
-            {extensionError && (
-              <Alert variant="destructive" className="text-xs">
-                {extensionError}
-              </Alert>
-            )}
-
-            <div className="flex flex-col gap-2">
-              <div className="text-xs font-medium text-muted-foreground">Installed</div>
-              {installedExtensions.length === 0 ? (
-                <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-3 text-xs text-muted-foreground">
-                  No extensions installed yet.
-                </div>
-              ) : (
-                installedExtensions.map((ext) => (
-                  <div
-                    key={`${ext.scope}:${ext.id}`}
-                    className="flex items-center justify-between gap-3 rounded-md border border-border bg-card px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-sm font-medium">
-                        <span>{ext.name}</span>
-                        <Badge variant="secondary" className="font-mono text-[10px]">
-                          v{ext.version}
-                        </Badge>
-                        {ext.scope === "org" && (
-                          <Badge variant="outline" className="text-[10px]">
-                            Org-wide
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="truncate font-mono text-[11px] text-muted-foreground">
-                        {ext.namespace} · {ext.sha256.slice(0, 12)}
-                      </div>
-                    </div>
-                    {ext.scope === "database" && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={extensionBusy}
-                        onClick={async () => {
-                          setExtensionBusy(true);
-                          setExtensionError(null);
-                          try {
-                            const res = await removeExtensionFn({
-                              data: { databaseId: db.id, extensionId: ext.id },
-                            });
-                            if (res.ok) {
-                              setInstalledExtensions((prev) =>
-                                prev.filter((item) => !(item.scope === "database" && item.id === ext.id)),
-                              );
-                              await router.invalidate();
-                            } else {
-                              setExtensionError(res.error);
-                            }
-                          } finally {
-                            setExtensionBusy(false);
-                          }
-                        }}
-                      >
-                        Remove
-                      </Button>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-
-            {overview.featuredExtensions.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <div className="text-xs font-medium text-muted-foreground">Featured Extensions</div>
-                {overview.featuredExtensions.map((feat) => {
-                  const already = installedExtensions.some((e) => e.id === feat.id);
-                  return (
-                    <div
-                      key={feat.slug}
-                      className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium">{feat.name}</div>
-                        <div className="text-xs text-muted-foreground">{feat.description}</div>
-                      </div>
-                      <Button
-                        size="xs"
-                        variant={already ? "secondary" : "default"}
-                        disabled={extensionBusy || already}
-                        onClick={async () => {
-                          setExtensionBusy(true);
-                          setExtensionError(null);
-                          try {
-                            const res = await installExtensionFn({
-                              data: { databaseId: db.id, source: feat.slug },
-                            });
-                            if (res.ok) {
-                              setInstalledExtensions((prev) => [
-                                ...prev.filter((e) => e.id !== res.extension.id),
-                                res.extension,
-                              ]);
-                              await router.invalidate();
-                            } else {
-                              setExtensionError(res.error);
-                            }
-                          } finally {
-                            setExtensionBusy(false);
-                          }
-                        }}
-                      >
-                        {already ? "Installed" : "Install"}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2">
-              <div className="text-xs font-medium text-muted-foreground">
-                Install from Release Tarball URL (<code className="font-mono">.tar.gz</code>)
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  placeholder="https://github.com/org/repo/releases/download/.../ext.tar.gz"
-                  value={extensionSourceUrl}
-                  onChange={(e) => setExtensionSourceUrl(e.target.value)}
-                  disabled={extensionBusy}
-                />
-                <Button
-                  size="sm"
-                  disabled={extensionBusy || !extensionSourceUrl.trim()}
-                  onClick={async () => {
-                    setExtensionBusy(true);
-                    setExtensionError(null);
-                    try {
-                      const res = await installExtensionFn({
-                        data: { databaseId: db.id, source: extensionSourceUrl.trim() },
-                      });
-                      if (res.ok) {
-                        setInstalledExtensions((prev) => [
-                          ...prev.filter((e) => e.id !== res.extension.id),
-                          res.extension,
-                        ]);
-                        setExtensionSourceUrl("");
-                        await router.invalidate();
-                      } else {
-                        setExtensionError(res.error);
-                      }
-                    } finally {
-                      setExtensionBusy(false);
-                    }
-                  }}
-                >
-                  Install
-                </Button>
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                Or push a local extension directly from the CLI:{" "}
-                <code className="font-mono">npx @semistrict/flamingo extensions push ./extensions/comments --db {db.id}</code>
-              </div>
-            </div>
-          </div>
-
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline">Close</Button>} />
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <DeleteDatabaseDialog
-        deletingDb={deleteDbOpen ? { id: db.id, name: db.name } : null}
-        confirmInput={deleteDbConfirmInput}
-        deleting={deletingDb}
-        error={deleteDbError}
-        onClose={() => {
-          setDeleteDbOpen(false);
-          setDeleteDbConfirmInput("");
-          setDeleteDbError(null);
-        }}
-        onConfirmInputChange={setDeleteDbConfirmInput}
-        onConfirm={() => void handleConfirmDeleteDatabase()}
+      <InspectorDeleteDbDialog
+        open={deleteDbOpen}
+        databaseId={db.id}
+        databaseName={db.name}
+        sessionId={overview.sessionId}
+        onClose={() => setDeleteDbOpen(false)}
+        onBusyChange={setDeletingDb}
+        onDeleted={() => void navigate({ to: "/" })}
       />
     </div>
   );
