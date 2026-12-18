@@ -1499,6 +1499,7 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         {
           name: "AWS Read-Only Ops",
           hosts: ["lambda.us-east-1.amazonaws.com"],
+          paths: ["/2015-03-31/*"],
           auth: { type: "connection", name: "aws" },
           gatekeeperBinding: "AWS_OPS",
           resourceTypes: [
