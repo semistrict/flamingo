@@ -1,15 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
+  API_ID_RE,
   ApiAccessRequestOptionsSchema,
+  ApiApproveBodySchema,
+  ApiRequestAdminBodySchema,
   ApiResourceRequestSchema,
+  ApiResourcesPutBodySchema,
   checkGrantedResourceAccess,
   findProviderById,
   findProviderResourceType,
   FlamingoError,
   GrantedResourceSchema,
+  isValidApiId,
+  isWithinOrgResources,
+  narrowGrantedResources,
   PAGE_API_GRANT_STATES,
   PageApiGrantStateSchema,
   validateGrantedResource,
+  type ApiAccessContext,
+  type ApiAccessResourceTypeInfo,
+  type ApiApproveBody,
+  type ApiRequestAdminBody,
+  type ApiResourcesDiscoveryResponse,
   type GrantedResource,
   type PageApiStatus,
 } from "./index.ts";
@@ -97,6 +109,135 @@ describe("sub-account resource grants", () => {
       expect(extendedStatus.grantState).toBe("needs_resource");
       expect(extendedStatus.availableResourceTypes).toEqual(["repo"]);
     });
+
+    it("validates shared shell/server request schemas, response types, and API IDs", () => {
+      const repo: GrantedResource = {
+        kind: "repo",
+        id: "semistrict/flamingo",
+        label: "semistrict/flamingo",
+      };
+
+      // ApiApproveBodySchema
+      const approveBody: ApiApproveBody = ApiApproveBodySchema.parse({
+        automation: true,
+        resources: [repo],
+      });
+      expect(approveBody).toEqual({ automation: true, resources: [repo] });
+      expect(ApiApproveBodySchema.parse({})).toEqual({});
+      expect(ApiApproveBodySchema.safeParse({ extra: true }).success).toBe(false);
+      expect(
+        ApiApproveBodySchema.safeParse({
+          resources: Array.from({ length: 51 }, (_, i) => ({
+            kind: "repo",
+            id: `org/repo-${i}`,
+            label: `org/repo-${i}`,
+          })),
+        }).success,
+      ).toBe(false);
+
+      // ApiResourcesPutBodySchema — must reject empty [] without explicit clear: true
+      expect(ApiResourcesPutBodySchema.parse({ resources: [repo] })).toEqual({ resources: [repo] });
+      expect(ApiResourcesPutBodySchema.parse({ kind: "repo", resources: [repo] })).toEqual({
+        kind: "repo",
+        resources: [repo],
+      });
+      expect(ApiResourcesPutBodySchema.parse({ kind: "repo", clear: true })).toEqual({
+        kind: "repo",
+        clear: true,
+      });
+      for (const badPut of [
+        { resources: [] },
+        { kind: "repo", resources: [] },
+        { clear: true },
+        { kind: "repo", clear: false },
+        { kind: "repo", clear: true, resources: [repo] },
+        { kind: "", clear: true },
+        { kind: "repo", resources: [repo], extra: 1 },
+        {
+          kind: "repo",
+          resources: Array.from({ length: 51 }, (_, i) => ({
+            kind: "repo",
+            id: `org/repo-${i}`,
+            label: `org/repo-${i}`,
+          })),
+        },
+      ]) {
+        expect(ApiResourcesPutBodySchema.safeParse(badPut).success, JSON.stringify(badPut)).toBe(false);
+      }
+
+      // ApiRequestAdminBodySchema
+      const reqAdmin: ApiRequestAdminBody = ApiRequestAdminBodySchema.parse({
+        reason: "Need repository access for PR dashboard",
+      });
+      expect(reqAdmin.reason).toBe("Need repository access for PR dashboard");
+      expect(ApiRequestAdminBodySchema.parse({})).toEqual({});
+      expect(ApiRequestAdminBodySchema.safeParse({ reason: "x".repeat(241) }).success).toBe(false);
+      expect(ApiRequestAdminBodySchema.safeParse({ reason: "ok", extra: 1 }).success).toBe(false);
+
+      // Shared response interfaces include enforced metadata (M1 / L3)
+      const typeInfo: ApiAccessResourceTypeInfo = {
+        kind: "channel",
+        label: "Channel",
+        pluralLabel: "Channels",
+        description: "Select specific Slack channels for this workspace.",
+        enforced: false,
+      };
+      const accessCtx: ApiAccessContext = {
+        apiId: "slack",
+        apiName: "Slack",
+        provider: "slack",
+        providerName: "Slack",
+        hosts: ["slack.com"],
+        auth: "connection",
+        tokens: "viewer",
+        connectionName: "slack",
+        grantState: "ready",
+        connected: true,
+        connectUrl: null,
+        canSetup: false,
+        canApprove: false,
+        canEditResources: true,
+        setupUrl: "/settings/connections",
+        databaseTitle: "Team Ops",
+        requestedScopes: ["channels:read"],
+        requestedAutomation: false,
+        availableResourceTypes: [typeInfo],
+        resources: [],
+      };
+      const discovery: ApiResourcesDiscoveryResponse = {
+        kind: "channel",
+        label: "Channel",
+        pluralLabel: "Channels",
+        enforced: false,
+        items: [{ id: "C0123456789", label: "general" }],
+        selected: [],
+      };
+      expect(accessCtx.availableResourceTypes[0]?.enforced).toBe(false);
+      expect(discovery.enforced).toBe(false);
+
+      // API_ID_RE & isValidApiId (L4)
+      for (const goodId of ["github", "gh-1_v2", "api.v2", "A123"]) {
+        expect(API_ID_RE.test(goodId)).toBe(true);
+        expect(isValidApiId(goodId)).toBe(true);
+      }
+      for (const badId of [
+        "",
+        ".",
+        "..",
+        "../x",
+        "a/b",
+        "a\\b",
+        "a..b",
+        "api name",
+        "api\nname",
+        "api?x=1",
+        "x".repeat(129),
+      ]) {
+        expect(isValidApiId(badId), `expected '${badId}' to be rejected`).toBe(false);
+      }
+      expect(API_ID_RE.test(".")).toBe(false);
+      expect(API_ID_RE.test("..")).toBe(false);
+    });
   });
 
   describe("provider resource catalog", () => {
@@ -112,6 +253,7 @@ describe("sub-account resource grants", () => {
       expect(findProviderResourceType("cloudflare", "account")).toMatchObject({
         kind: "account",
         enforced: true,
+        pathTemplates: ["/client/v4/accounts/{id}", "/client/v4/accounts/{id}/*"],
         discovery: { itemsPath: "result", idField: "id", labelField: "name" },
       });
       expect(findProviderResourceType("cloudflare", "zone")).toMatchObject({
@@ -133,18 +275,24 @@ describe("sub-account resource grants", () => {
         "ap-northeast-1",
       ]);
 
-      expect(findProviderResourceType("aws", "s3_bucket")).toMatchObject({
+      const awsBucket = findProviderResourceType("aws", "s3_bucket");
+      expect(awsBucket).toMatchObject({
         kind: "s3_bucket",
         enforced: true,
         discovery: { format: "aws_s3_buckets_xml", idField: "Name", labelField: "Name" },
       });
+      expect(awsBucket?.hostTemplates).toBeUndefined();
+      expect(awsBucket?.pathTemplates).toBeUndefined();
 
       const googleCal = findProviderResourceType("google-workspace", "calendar");
       expect(googleCal).toMatchObject({
         kind: "calendar",
         enforced: true,
+        appliesTo: { hosts: ["www.googleapis.com"], pathPrefixes: ["/calendar/v3/calendars/"] },
+        pathTemplates: ["/calendar/v3/calendars/{encodedId}", "/calendar/v3/calendars/{encodedId}/*"],
         discovery: { itemsPath: "items", idField: "id", labelField: "summary", subtitleField: "timeZone" },
       });
+      expect(googleCal?.pathTemplates).not.toContain("/mcp");
       expect(findProviderResourceType("google", "calendar")).toBe(googleCal);
 
       expect(findProviderResourceType("slack", "channel")).toMatchObject({
@@ -359,7 +507,7 @@ describe("sub-account resource grants", () => {
       ).toBe(false);
     });
 
-    it("enforces Cloudflare account and zone grants including GraphQL and combined grants", () => {
+    it("enforces Cloudflare account and zone grants, blocks GraphQL under account grants, and supports combined grants", () => {
       const accA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
       const accB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
       const zone1 = "11111111111111111111111111111111";
@@ -370,7 +518,6 @@ describe("sub-account resource grants", () => {
         `/client/v4/accounts/${accA}`,
         `/client/v4/accounts/${accA}/workers/scripts`,
         `/client/v4/accounts/${accA}/d1/database/db1/query`,
-        "/client/v4/graphql",
       ]) {
         expect(
           checkGrantedResourceAccess({
@@ -386,6 +533,7 @@ describe("sub-account resource grants", () => {
         `/client/v4/accounts/${accA}extra/workers`,
         "/client/v4/accounts",
         `/client/v4/zones/${zone1}/dns_records`,
+        "/client/v4/graphql",
         "/client/v4/graphql/extra",
       ]) {
         expect(
@@ -395,6 +543,7 @@ describe("sub-account resource grants", () => {
             host: "api.cloudflare.com",
             pathname: path,
           }).ok,
+          `expected '${path}' to be blocked`,
         ).toBe(false);
       }
 
@@ -572,27 +721,32 @@ describe("sub-account resource grants", () => {
       }
     });
 
-    it("enforces Google calendar grants with URL-encoded and unencoded email IDs", () => {
+    it("enforces Google calendar grants without breaking Gmail, Drive/Docs/Sheets, or calendarList", () => {
       const calendars: GrantedResource[] = [
         { kind: "calendar", id: "team+ops@example.com", label: "Team Ops" },
       ];
 
       for (const providerId of ["google", "google-workspace"] as const) {
-        for (const allowed of [
-          "/calendar/v3/calendars/team%2Bops%40example.com",
-          "/calendar/v3/calendars/team%2bops%40example.com/events",
-          "/calendar/v3/calendars/team+ops@example.com/events",
-          "/calendar/v3/calendars/team+ops@example.com/events/evt_123",
-          "/mcp",
-        ]) {
+        for (const [host, allowed] of [
+          ["www.googleapis.com", "/calendar/v3/calendars/team%2Bops%40example.com"],
+          ["www.googleapis.com", "/calendar/v3/calendars/team%2bops%40example.com/events"],
+          ["www.googleapis.com", "/calendar/v3/calendars/team+ops@example.com/events"],
+          ["www.googleapis.com", "/calendar/v3/calendars/team+ops@example.com/events/evt_123"],
+          // Unrelated Google Workspace APIs and calendarList must not be broken by calendar scoping
+          ["www.googleapis.com", "/calendar/v3/users/me/calendarList"],
+          ["www.googleapis.com", "/drive/v3/files"],
+          ["gmail.googleapis.com", "/gmail/v1/users/me/messages"],
+          ["docs.googleapis.com", "/v1/documents/doc_123"],
+          ["sheets.googleapis.com", "/v4/spreadsheets/sheet_123"],
+        ] as const) {
           expect(
             checkGrantedResourceAccess({
               providerId,
               resources: calendars,
-              host: "www.googleapis.com",
+              host,
               pathname: allowed,
             }),
-            `expected ${providerId} '${allowed}' to be allowed`,
+            `expected ${providerId} ${host}${allowed} to be allowed`,
           ).toEqual({ ok: true });
         }
 
@@ -602,8 +756,7 @@ describe("sub-account resource grants", () => {
           "/calendar/v3/calendars/team%2Bops%40example.com.evil/events",
           "/calendar/v3/calendars/team%2Bops%40example.com%2F..%2Fother/events",
           "/calendar/v3/calendars/team+ops@example.com/../other/events",
-          "/calendar/v3/users/me/calendarList",
-          "/mcp/other",
+          "/%63alendar/v3/calendars/other@example.com/events",
         ]) {
           expect(
             checkGrantedResourceAccess({
@@ -618,7 +771,41 @@ describe("sub-account resource grants", () => {
       }
     });
 
-    it("fails closed on unknown resource kinds or malformed granted resource IDs", () => {
+    it("fails closed on missing/unrecognized provider, unknown resource kinds, or malformed granted resource IDs", () => {
+      const repo: GrantedResource[] = [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }];
+
+      // Empty resources still allowed even when providerId is null/undefined
+      expect(
+        checkGrantedResourceAccess({
+          providerId: null,
+          resources: [],
+          host: "api.example.com",
+          pathname: "/v1/data",
+        }),
+      ).toEqual({ ok: true });
+      expect(
+        checkGrantedResourceAccess({
+          providerId: undefined,
+          resources: [],
+          host: "api.example.com",
+          pathname: "/v1/data",
+        }),
+      ).toEqual({ ok: true });
+
+      // Non-empty resources with null/undefined/unknown provider MUST fail closed (L1)
+      for (const providerId of [null, undefined, "not-a-provider" as unknown as null]) {
+        const res = checkGrantedResourceAccess({
+          providerId,
+          resources: repo,
+          host: "api.github.com",
+          pathname: "/repos/semistrict/flamingo",
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.reason).toBe("Resource-scoped grants require a recognized provider.");
+        }
+      }
+
       expect(
         checkGrantedResourceAccess({
           providerId: "github",
@@ -636,6 +823,56 @@ describe("sub-account resource grants", () => {
           pathname: "/repos/semistrict/flamingo",
         }).ok,
       ).toBe(false);
+    });
+  });
+
+  describe("org ceiling intersection (narrowGrantedResources & isWithinOrgResources)", () => {
+    const repoA: GrantedResource = { kind: "repo", id: "semistrict/flamingo", label: "flamingo" };
+    const repoB: GrantedResource = { kind: "repo", id: "semistrict/bouncer", label: "bouncer" };
+    const repoC: GrantedResource = { kind: "repo", id: "semistrict/secret", label: "secret" };
+    const regionUs: GrantedResource = { kind: "region", id: "us-east-1", label: "US East" };
+    const bucketA: GrantedResource = { kind: "s3_bucket", id: "logs-prod", label: "logs-prod" };
+    const bucketB: GrantedResource = { kind: "s3_bucket", id: "logs-staging", label: "logs-staging" };
+
+    it("intersects viewer selections within org ceilings and never widens", () => {
+      // Valid narrowing within org ceiling
+      expect(narrowGrantedResources([repoA, repoB], [repoB])).toEqual([repoB]);
+
+      // Viewer tries to widen with repoC alongside repoB -> repoC is stripped
+      expect(narrowGrantedResources([repoA, repoB], [repoB, repoC])).toEqual([repoB]);
+
+      // Viewer supplies a completely disjoint list -> falls back to org ceiling, never empty
+      expect(narrowGrantedResources([repoA, repoB], [repoC])).toEqual([repoA, repoB]);
+
+      // Viewer has no selections for org-constrained kind -> keeps org ceiling
+      expect(narrowGrantedResources([repoA, repoB], [])).toEqual([repoA, repoB]);
+
+      // No org ceiling -> keeps viewer selections
+      expect(narrowGrantedResources([], [repoA, repoB])).toEqual([repoA, repoB]);
+
+      // Multi-kind: org constrains region, viewer constrains s3_bucket -> keeps both
+      expect(narrowGrantedResources([regionUs], [bucketA])).toEqual([regionUs, bucketA]);
+
+      // Multi-kind: org constrains region + s3_bucket, viewer sends disjoint bucket -> falls back to org bucket
+      expect(narrowGrantedResources([regionUs, bucketA], [bucketB])).toEqual([regionUs, bucketA]);
+
+      // Deduplicates duplicate IDs within the same kind
+      expect(narrowGrantedResources([repoA, repoA, repoB], [repoB, repoB])).toEqual([repoB]);
+    });
+
+    it("checks candidate resources against org-level ceilings via isWithinOrgResources", () => {
+      // No org ceiling -> anything allowed
+      expect(isWithinOrgResources([], repoC)).toBe(true);
+
+      // Org constrains repo to [repoA, repoB]
+      expect(isWithinOrgResources([repoA, repoB], repoA)).toBe(true);
+      expect(isWithinOrgResources([repoA, repoB], repoB)).toBe(true);
+      expect(isWithinOrgResources([repoA, repoB], repoC)).toBe(false);
+
+      // Org places no ceiling on s3_bucket -> bucketA is allowed even when regionUs is constrained
+      expect(isWithinOrgResources([regionUs], bucketA)).toBe(true);
+      expect(isWithinOrgResources([regionUs, bucketA], bucketA)).toBe(true);
+      expect(isWithinOrgResources([regionUs, bucketA], bucketB)).toBe(false);
     });
   });
 });

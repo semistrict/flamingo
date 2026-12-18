@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { findProviderById, PROVIDER_CATALOG, type OAuthProviderId, type ProviderId, type ProviderOAuth } from "./provider-catalog.ts";
+import {
+  findProviderById,
+  PROVIDER_CATALOG,
+  type OAuthProviderId,
+  type ProviderId,
+  type ProviderOAuth,
+  type ProviderResourceOption,
+} from "./provider-catalog.ts";
 import { SecretValueSchema } from "./secrets.ts";
 
 /**
@@ -285,6 +292,11 @@ export const ProviderPresetSchema = z.enum([...PROVIDER_CATALOG.map(provider => 
 
 /** Portable request for a maintainer-approved org connection. No credentials or grant IDs on disk. */
 export const ConnectionNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+export const API_ID_RE = /^(?!\.{1,2}$)[a-zA-Z0-9._-]{1,128}$/;
+
+export function isValidApiId(id: string): boolean {
+  return API_ID_RE.test(id) && !id.includes("..");
+}
 const hostname = z.string().regex(HOST_RE);
 const headerValue = z.string().max(8192).regex(/^[^\r\n\0]*$/);
 const destination = {
@@ -818,6 +830,78 @@ export const PAGE_API_GRANT_STATES = [
 ] as const;
 export type PageApiGrantState = (typeof PAGE_API_GRANT_STATES)[number];
 export const PageApiGrantStateSchema = z.enum(PAGE_API_GRANT_STATES);
+
+export const ApiApproveBodySchema = z
+  .object({
+    automation: z.boolean().optional(),
+    resources: z.array(GrantedResourceSchema).max(50).optional(),
+  })
+  .strict();
+export type ApiApproveBody = z.infer<typeof ApiApproveBodySchema>;
+
+export const ApiResourcesPutBodySchema = z.union([
+  z
+    .object({
+      kind: z.string().min(1).max(64).optional(),
+      resources: z.array(GrantedResourceSchema).min(1).max(50),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.string().min(1).max(64),
+      clear: z.literal(true),
+    })
+    .strict(),
+]);
+export type ApiResourcesPutBody = z.infer<typeof ApiResourcesPutBodySchema>;
+
+export const ApiRequestAdminBodySchema = z
+  .object({
+    reason: z.string().max(240).optional(),
+  })
+  .strict();
+export type ApiRequestAdminBody = z.infer<typeof ApiRequestAdminBodySchema>;
+
+export interface ApiAccessResourceTypeInfo {
+  kind: string;
+  label: string;
+  pluralLabel: string;
+  description: string;
+  enforced: boolean;
+}
+
+export interface ApiAccessContext {
+  apiId: string;
+  apiName: string | null;
+  provider: ProviderId | null;
+  providerName: string | null;
+  hosts: string[];
+  auth: PageApi["auth"]["type"];
+  tokens: "viewer" | "installer" | null;
+  connectionName: string | null;
+  grantState: PageApiGrantState;
+  connected: boolean | null;
+  connectUrl: string | null;
+  canSetup: boolean;
+  canApprove: boolean;
+  canEditResources: boolean;
+  setupUrl: string;
+  databaseTitle: string;
+  requestedScopes: string[];
+  requestedAutomation: boolean;
+  availableResourceTypes: ApiAccessResourceTypeInfo[];
+  resources: GrantedResource[];
+}
+
+export interface ApiResourcesDiscoveryResponse {
+  kind: string;
+  label: string;
+  pluralLabel: string;
+  enforced: boolean;
+  items: ProviderResourceOption[];
+  selected: GrantedResource[];
+  error?: string;
+}
 
 /** What a page sees about an installed API. */
 export interface PageApiStatus {

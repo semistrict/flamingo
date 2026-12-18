@@ -76,12 +76,20 @@ export interface ProviderResourceType {
   /** How Flamingo discovers selectable items for the trusted Shell picker. */
   discovery: ProviderResourceDiscovery;
   /**
+   * Optional scope filter restricting when this resource type's constraints apply.
+   * Requests outside `appliesTo` are not governed by this resource type.
+   */
+  appliesTo?: {
+    hosts?: readonly string[];
+    pathPrefixes?: readonly string[];
+  };
+  /**
    * Path-prefix templates compiled when a resource is selected (`{id}` = raw ID validated against
    * `idPattern`, `{encodedId}` = `encodeURIComponent(id)`). Supports `*` suffix wildcard.
    * Example for GitHub repo `owner/repo`: `["/repos/{id}", "/repos/{id}/*"]`.
    */
   pathTemplates?: readonly string[];
-  /** Optional host templates (e.g. AWS region `*.{id}.amazonaws.com` or S3 `{id}.s3.*.amazonaws.com`). */
+  /** Optional host templates (e.g. AWS region `*.{id}.amazonaws.com`). */
   hostTemplates?: readonly string[];
   /** Optional regex validating resource IDs before compiling constraints (prevents path injection). */
   idPattern?: string;
@@ -343,7 +351,11 @@ const providers = [
           subtitleField: "timeZone",
         },
         idPattern: "^[^/\\s?#]{1,256}$",
-        pathTemplates: ["/calendar/v3/calendars/{encodedId}", "/calendar/v3/calendars/{encodedId}/*", "/mcp"],
+        appliesTo: {
+          hosts: ["www.googleapis.com"],
+          pathPrefixes: ["/calendar/v3/calendars/"],
+        },
+        pathTemplates: ["/calendar/v3/calendars/{encodedId}", "/calendar/v3/calendars/{encodedId}/*"],
         enforced: true,
       },
     ],
@@ -536,7 +548,7 @@ const providers = [
           labelField: "name",
         },
         idPattern: "^[a-fA-F0-9]{32}$",
-        pathTemplates: ["/client/v4/accounts/{id}", "/client/v4/accounts/{id}/*", "/client/v4/graphql"],
+        pathTemplates: ["/client/v4/accounts/{id}", "/client/v4/accounts/{id}/*"],
         enforced: true,
       },
       {
@@ -687,13 +699,6 @@ const providers = [
           labelField: "Name",
         },
         idPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
-        hostTemplates: [
-          "{id}.s3.*.amazonaws.com",
-          "{id}.s3.amazonaws.com",
-          "s3.*.amazonaws.com",
-          "s3.amazonaws.com",
-        ],
-        pathTemplates: ["/{id}", "/{id}/*", "/*"],
         enforced: true,
       },
     ],
@@ -1035,28 +1040,136 @@ function parseAwsS3Host(hostLower: string): ParsedAwsS3Host {
   return { isS3: false };
 }
 
+function groupResourcesByKind(
+  resources: readonly GrantedResource[],
+): Map<string, GrantedResource[]> {
+  const byKind = new Map<string, GrantedResource[]>();
+  const seenByKind = new Map<string, Set<string>>();
+  for (const resource of resources) {
+    let seen = seenByKind.get(resource.kind);
+    if (!seen) {
+      seen = new Set<string>();
+      seenByKind.set(resource.kind, seen);
+    }
+    if (seen.has(resource.id)) continue;
+    seen.add(resource.id);
+    const list = byKind.get(resource.kind);
+    if (list) list.push(resource);
+    else byKind.set(resource.kind, [resource]);
+  }
+  return byKind;
+}
+
+/**
+ * Compute the effective resource set when combining an org-level grant ceiling with viewer-level
+ * resource selections.
+ *
+ * - Every `kind` present in `orgResources` is a strict ceiling: viewer selections of that `kind`
+ *   are intersected with `orgResources`, and an empty intersection falls back to `orgResources`
+ *   (never widening to unrestricted access).
+ * - Kinds present only in `orgResources` are kept verbatim.
+ * - Kinds present only in `viewerResources` (no org ceiling for that kind) are included verbatim.
+ */
+export function narrowGrantedResources(
+  orgResources: readonly GrantedResource[],
+  viewerResources: readonly GrantedResource[],
+): GrantedResource[] {
+  const orgByKind = groupResourcesByKind(orgResources);
+  const viewerByKind = groupResourcesByKind(viewerResources);
+  const result: GrantedResource[] = [];
+
+  for (const [kind, orgItems] of orgByKind) {
+    const viewerItems = viewerByKind.get(kind);
+    if (viewerItems && viewerItems.length > 0) {
+      const orgIds = new Set(orgItems.map((item) => item.id));
+      const intersected = viewerItems.filter((item) => orgIds.has(item.id));
+      result.push(...(intersected.length > 0 ? intersected : orgItems));
+    } else {
+      result.push(...orgItems);
+    }
+  }
+
+  for (const [kind, viewerItems] of viewerByKind) {
+    if (!orgByKind.has(kind)) {
+      result.push(...viewerItems);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Return true iff `candidate` is permitted under `orgResources`:
+ * - If `orgResources` places no ceiling on `candidate.kind`, any candidate of that kind is allowed.
+ * - If `orgResources` contains entries of `candidate.kind`, `candidate.id` must be one of them.
+ */
+export function isWithinOrgResources(
+  orgResources: readonly GrantedResource[],
+  candidate: GrantedResource,
+): boolean {
+  let hasCeilingForKind = false;
+  for (const item of orgResources) {
+    if (item.kind !== candidate.kind) continue;
+    hasCeilingForKind = true;
+    if (item.id === candidate.id) return true;
+  }
+  return !hasCeilingForKind;
+}
+
+function matchesPathPrefix(prefix: string, decodedPath: string): boolean {
+  if (prefix === "/") return decodedPath.startsWith("/");
+  if (prefix.endsWith("/")) return decodedPath.startsWith(prefix);
+  return decodedPath === prefix || decodedPath.startsWith(`${prefix}/`);
+}
+
+function resourceTypeAppliesTo(
+  resourceType: ProviderResourceType,
+  hostLower: string,
+  decodedPath: string,
+): boolean {
+  const scope = resourceType.appliesTo;
+  if (!scope) return true;
+  if (scope.hosts?.length && !scope.hosts.some((h) => h.toLowerCase() === hostLower)) {
+    return false;
+  }
+  if (scope.pathPrefixes?.length && !scope.pathPrefixes.some((p) => matchesPathPrefix(p, decodedPath))) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Enforce granted sub-account resource constraints on an outgoing proxied API request.
  *
  * - Empty `resources` permits all requests already allowed by the connection grant.
+ * - Non-empty `resources` with a missing or unrecognized `providerId` fails closed.
  * - Within a resource `kind`, granted resources are unioned (any approved resource matches).
  * - Distinct enforced constraint axes (e.g. `aws:region` and `aws:s3_bucket`) are intersected.
  * - Non-S3 AWS hosts pass `aws:s3_bucket` checks while still being governed by `aws:region`.
+ * - Resource types declaring `appliesTo` govern only requests matching those hosts and path prefixes.
  */
 export function checkGrantedResourceAccess(input: {
-  providerId: ProviderId | "google";
+  providerId: ProviderId | "google" | null | undefined;
   resources: readonly GrantedResource[];
   host: string;
   pathname: string;
 }): ResourceAccessCheckResult {
   if (input.resources.length === 0) return { ok: true };
 
+  if (!input.providerId) {
+    return {
+      ok: false,
+      reason: "Resource-scoped grants require a recognized provider.",
+      hint: "Configure this API with a curated provider preset so resource boundaries can be enforced.",
+    };
+  }
+
   const provider = findProviderById(input.providerId);
   if (!provider) {
     return {
       ok: false,
-      reason: `Unknown provider '${input.providerId}'.`,
-      hint: "Use a curated provider ID when enforcing granted resource constraints.",
+      reason: "Resource-scoped grants require a recognized provider.",
+      hint: `Provider '${input.providerId}' is not recognized; use a curated provider ID from PROVIDER_CATALOG.`,
     };
   }
 
@@ -1110,10 +1223,19 @@ export function checkGrantedResourceAccess(input: {
     };
   }
 
+  const decodedPath =
+    parsedPath.segments.length === 0
+      ? "/"
+      : `/${parsedPath.segments.join("/")}${parsedPath.hasTrailingSlash ? "/" : ""}`;
+
   const pathOnlyGroups: Array<{ resourceType: ProviderResourceType; items: GrantedResource[] }> = [];
 
   for (const group of enforcedGroups) {
     const { resourceType, items } = group;
+
+    if (!resourceTypeAppliesTo(resourceType, hostLower, decodedPath)) {
+      continue;
+    }
 
     // AWS S3 bucket constraints apply only to S3 hosts and enforce exact bucket boundaries
     // across both virtual-hosted and path-style URLs (blocking root `/` listing and other buckets).
@@ -1146,6 +1268,14 @@ export function checkGrantedResourceAccess(input: {
 
     const hasHostTemplates = Boolean(resourceType.hostTemplates?.length);
     const hasPathTemplates = Boolean(resourceType.pathTemplates?.length);
+
+    if (!hasHostTemplates && !hasPathTemplates) {
+      return {
+        ok: false,
+        reason: `Resource kind '${resourceType.kind}' for ${provider.name} cannot be enforced without host or path rules.`,
+        hint: "Contact your administrator to update the provider catalog definition for this resource type.",
+      };
+    }
 
     if (!hasHostTemplates && hasPathTemplates) {
       pathOnlyGroups.push(group);
