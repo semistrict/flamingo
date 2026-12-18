@@ -1524,14 +1524,21 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         ).status,
       ).toBe(200);
 
-      // Confirm direct member invoke on flamingo:apis/aws is indeed denied by Security Rules
-      let directErr: unknown;
-      try {
-        await db.inspectPageApi(member.auth, "aws");
-      } catch (err) {
-        directErr = err;
-      }
-      expect(toFlamingoError(directErr)).toMatchObject({ code: "RULE_DENIED" });
+      // H2: inspectPageApi succeeds for non-operator member because flamingo:apis/aws links
+      // gatekeeperBinding: "AWS_OPS" (which members can invoke), while direct raw HTTP proxy
+      // invocation on flamingo:apis/aws remains strictly denied by Security Rules.
+      const inspected = await db.inspectPageApi(member.auth, "aws");
+      expect(inspected).toMatchObject({
+        id: "aws",
+        api: { gatekeeperBinding: "AWS_OPS" },
+      });
+
+      const directProxyRes = await SELF.fetch(
+        `${api}/proxy/lambda.us-east-1.amazonaws.com/2015-03-31/functions`,
+        { headers: member.headers },
+      );
+      expect(directProxyRes.status).toBe(403);
+      expect(await directProxyRes.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
 
       // H2: Non-operator member invoking AWS_OPS.openLambda() and AWS_OPS.summary() succeeds for granted functions
       const memberRes = await runner.execute(
