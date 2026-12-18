@@ -1,15 +1,8 @@
-import { sha256Hex } from "@flamingo/core";
 import {
   createId,
   doNames,
-  MAX_BATCH_OPS,
-  parseBindingDefinition,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuditSource,
   type AuthContext,
-  type BatchOperation,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
 } from "@flamingo/protocol";
@@ -24,6 +17,7 @@ import {
 } from "virtual:flamingo-starters";
 import { auditActorFromAuth } from "./auth.ts";
 import { assertCanOwnCopy, resolveCopyFolder } from "./copies.ts";
+import type { StarterImportPayload } from "./dos/database-do.ts";
 import type { Env } from "./env.ts";
 import { installExtensionFromSource } from "./extensions.ts";
 
@@ -80,11 +74,14 @@ export function isBuiltinStarterRef(ref: string): boolean {
 
 /**
  * Materialize a built-in starter directly into a new database owned by `caller`:
- * applies Security Rules & indexes, seeds initial documents, installs outside APIs and stored
- * bindings, and writes all `flamingo:pages` files so the live site is immediately ready.
+ * provisions the database closed under an `importToken`, fills it in a single
+ * `DatabaseDO.importStarter()` call (Security Rules & indexes, initial seed documents, outside
+ * APIs, stored bindings, and `flamingo:pages` with one site-summary sync), and opens it via
+ * `finishImport` once complete.
  *
  * Retrying with an existing `id` returns that database untouched. If materialization fails
- * mid-way, the newly created database is removed so no partial database is left behind.
+ * mid-way, `abortImport` cancels and removes only this unfinished import so no partial database is
+ * left behind.
  */
 export async function materializeBuiltinStarter(
   env: Env,
@@ -96,15 +93,16 @@ export async function materializeBuiltinStarter(
   const ownerId = assertCanOwnCopy(caller, "create a database from a starter");
   const folderId = await resolveCopyFolder(env, caller, input.folderId);
   const org = env.ORG_DO.getByName(doNames.org(caller.orgId));
-  const actor = auditActorFromAuth(caller, source);
+  const importToken = createId("key");
 
   const { database, created } = await org.provisionDatabase({
     name: input.name?.trim() || starter.title,
     id: input.id ?? createId("database"),
     ownerId,
     folderId,
+    importToken,
     actorAgent: caller.actorAgent ?? null,
-    actor,
+    actor: auditActorFromAuth(caller, source),
     copiedFrom: { kind: "template", template: `${BUILTIN_STARTER_ORG_ID}/${starter.slug}` },
   });
   if (!created) return database;
@@ -115,76 +113,36 @@ export async function materializeBuiltinStarter(
     enforceRules: false,
   };
   const db = env.DATABASE_DO.getByName(doNames.database(caller.orgId, database.id));
-
-  try {
-    // 1. Apply Security Rules & index specs first so seeded documents are indexed on insert.
-    await db.rulesApply(ownerAuth, {
+  const payload: StarterImportPayload = {
+    rules: {
       rules: starter.rules,
       indexes: starter.indexes,
       indexedFields: starter.indexedFields,
       fullTextFields: starter.fullTextFields,
       vectorFields: starter.vectorFields,
-    });
+    },
+    seed: starter.seed,
+    apis: starter.apis,
+    bindings: starter.bindings,
+    pages: starter.pages,
+  };
 
-    // 2. Seed initial documents in MAX_BATCH_OPS chunks.
-    if (starter.seed.length > 0) {
-      const operations: BatchOperation[] = starter.seed.map((doc) => ({
-        op: "create",
-        collection: doc.collection,
-        ...(doc.id ? { id: doc.id } : {}),
-        data: doc.data,
-      }));
-      for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-        await db.batch(ownerAuth, operations.slice(i, i + MAX_BATCH_OPS));
-      }
-    }
-
-    // 3. Install outside API declarations (`flamingo:apis`).
-    for (const { id, api } of starter.apis) {
-      await db.createRecord(ownerAuth, RESERVED_APIS_COLLECTION, api as unknown as Record<string, unknown>, { id });
-    }
-
-    // 4. Install stored bindings (`flamingo:bindings`).
-    for (const binding of starter.bindings) {
-      const data: Record<string, unknown> = parseBindingDefinition(binding.name, {
-        description: binding.description,
-        source: binding.source,
-      });
-      await db.createRecord(ownerAuth, RESERVED_BINDINGS_COLLECTION, data, { id: binding.name });
-    }
-
-    // 5. Write hosted site files (`flamingo:pages`); updates `hasSite` & `siteRoute` in OrgDO.
-    for (const page of starter.pages) {
-      const pageId = `pg_${(await sha256Hex(page.route)).slice(0, 20)}`;
-      const data: Record<string, unknown> = {
-        route: page.route,
-        contentType: page.contentType,
-        body: page.body,
-        ...(page.spaFallback ? { spaFallback: true } : {}),
-        ...(page.hideChrome !== undefined ? { hideChrome: page.hideChrome } : {}),
-        ...(page.theme !== undefined ? { theme: page.theme } : {}),
-        ...(page.cacheControl !== undefined ? { cacheControl: page.cacheControl } : {}),
-      };
-      await db.createRecord(ownerAuth, RESERVED_PAGES_COLLECTION, data, { id: pageId });
-    }
-
-    // 6. Install optional manifest extensions.
-    for (const extSource of starter.extensions) {
-      await installExtensionFromSource(env, ownerAuth, {
-        scope: "database",
-        databaseId: database.id,
-        source: extSource,
-      });
-    }
+  try {
+    await db.importStarter(ownerAuth, payload, importToken);
   } catch (err) {
-    await org
-      .deleteDatabase({
-        databaseId: database.id,
-        confirmDatabaseId: database.id,
-        actor,
-      })
-      .catch(() => {});
+    // Only this unfinished starter import is removed, never a database that replaced it.
+    await org.abortImport(database.id, importToken);
     throw err;
+  }
+  await org.finishImport(database.id, importToken);
+
+  // Install optional manifest extensions once the database has opened.
+  for (const extSource of starter.extensions) {
+    await installExtensionFromSource(env, ownerAuth, {
+      scope: "database",
+      databaseId: database.id,
+      source: extSource,
+    });
   }
 
   return (await org.getDatabaseMeta(database.id)) ?? database;

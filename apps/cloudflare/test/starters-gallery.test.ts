@@ -127,6 +127,7 @@ describe("Built-in Day-1 Starter Gallery", () => {
       expect(created.name).toBe(starter.title);
       expect(created.ownerId).toBe(owner.uid);
       expect(created.hasSite).toBe(true);
+      expect(created.siteRoute).toBe("/");
 
       // Idempotent retry with the same explicit ID returns the existing database untouched.
       const retried = await createDatabase(envWithoutFeatured, owner, {
@@ -141,6 +142,10 @@ describe("Built-in Day-1 Starter Gallery", () => {
       const activeRules = await dbStub.rulesGet(owner);
       expect(activeRules.version).toBeGreaterThanOrEqual(1);
       expect(activeRules.rules.trim().length).toBeGreaterThan(0);
+      expect(activeRules.indexes).toEqual(starter.indexes);
+      expect(activeRules.indexedFields).toEqual(starter.indexedFields);
+      expect(activeRules.fullTextFields).toEqual(starter.fullTextFields);
+      expect(activeRules.vectorFields).toEqual(starter.vectorFields);
 
       // 4. Every seeded document with an explicit ID exists in the fresh DatabaseDO.
       for (const doc of starter.seed) {
@@ -228,7 +233,7 @@ describe("Built-in Day-1 Starter Gallery", () => {
   });
 
   it("cleans up the partially populated database when starter materialization fails mid-way", async () => {
-    const { owner, orgStub } = await createTestOrg("rollback");
+    const { orgId, owner, orgStub } = await createTestOrg("rollback");
     const baseStarter = findBuiltinStarter("polls");
     expect(baseStarter).not.toBeNull();
 
@@ -249,6 +254,31 @@ describe("Built-in Day-1 Starter Gallery", () => {
     ).rejects.toThrow();
 
     expect(await orgStub.getDatabaseMeta(failedId)).toBeNull();
+    const failedDb = env.DATABASE_DO.getByName(doNames.database(orgId, failedId));
+    await expect(failedDb.rulesGet(owner)).rejects.toThrow("Database has not been initialized.");
+
+    // Direct importStarter calls without a matching pending importToken are rejected.
+    const openDb = await createDatabase(env, owner, { name: "Already Open" });
+    const openStub = env.DATABASE_DO.getByName(doNames.database(orgId, openDb.id));
+    await expect(
+      openStub.importStarter(
+        owner,
+        {
+          rules: {
+            rules: baseStarter!.rules,
+            indexes: baseStarter!.indexes,
+            indexedFields: baseStarter!.indexedFields,
+            fullTextFields: baseStarter!.fullTextFields,
+            vectorFields: baseStarter!.vectorFields,
+          },
+          seed: [],
+          apis: [],
+          bindings: [],
+          pages: [],
+        },
+        "tok_invalid",
+      ),
+    ).rejects.toThrow("not waiting for this starter");
   });
 
   it("gives FEATURED_TEMPLATES precedence over built-in starters with the same slug and avoids duplicates", async () => {

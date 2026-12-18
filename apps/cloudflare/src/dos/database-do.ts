@@ -42,6 +42,7 @@ import {
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
+  type CompositeIndexSpec,
   type CreateSessionInput,
   type ActiveRulesBundle,
   type DatabaseAgentInfo,
@@ -52,13 +53,16 @@ import {
   type EditRecordAssetResult,
   EditRecordAssetInputSchema,
   type ExpandedAsset,
+  type FullTextFieldsSpec,
   type IdentityValue,
   type InboxDetailValue,
   type InboxEventKind,
+  type IndexedFieldsSpec,
   type InstalledExtensionRecord,
   type OperationCounts,
   matchApiPath,
   matchProviderByHosts,
+  type PageApi,
   type PageApiStatus,
   type PageLogInput,
   type LogsQueryInput,
@@ -73,6 +77,7 @@ import {
   type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
+  type ProjectSeedDocument,
   type QueryRequest,
   type BindingDefinition,
   type QueryResponse,
@@ -97,6 +102,7 @@ import {
   stripSandboxUrls,
   type UsageEvent,
   type UsageMetric,
+  type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import {
   applyAssetTextEdits,
@@ -441,6 +447,29 @@ export interface RollbackResult {
   bookmark: string;
   label: string | null;
   restart: boolean;
+}
+
+/** Everything a built-in starter materializes into a fresh DatabaseDO under an `importToken`. */
+export interface StarterImportPayload {
+  rules: {
+    rules: string;
+    indexes: CompositeIndexSpec[];
+    indexedFields: IndexedFieldsSpec[];
+    fullTextFields: FullTextFieldsSpec[];
+    vectorFields: VectorFieldsSpec[];
+  };
+  seed: ProjectSeedDocument[];
+  apis: Array<{ id: string; api: PageApi }>;
+  bindings: Array<{ name: string; description: string; source: string }>;
+  pages: Array<{
+    route: string;
+    contentType: string;
+    body: string;
+    spaFallback?: boolean;
+    hideChrome?: boolean;
+    theme?: PageThemeMode;
+    cacheControl?: string;
+  }>;
 }
 
 /** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
@@ -1983,6 +2012,101 @@ export class DatabaseDO extends FlamingoDurableObject {
     result.assets = copiedAssets.size;
     await this.syncSiteSummaryToOrg(meta);
     return result;
+  }
+
+  /**
+   * Fill this (new, empty) database with a built-in starter: apply its rules & indexes (so seed
+   * documents are indexed on insert), seed its initial documents in chunks, install its outside
+   * APIs, stored bindings, and hosted site pages, and sync the site summary to OrgDO once at the
+   * end. The caller must be this database's owner, and the database opens only once the import
+   * holding `importToken` completes.
+   */
+  async importStarter(
+    auth: AuthContext,
+    payload: StarterImportPayload,
+    importToken: string,
+  ): Promise<void> {
+    if (this.getMetaValue("import_token") !== importToken) {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this starter.");
+    }
+    // This caller (this exact object) is the import the database is waiting for.
+    this.importers.set(auth, importToken);
+    try {
+      await this.fillStarter(auth, payload);
+      // Open the database, recording the completion, unless the import was cancelled meanwhile.
+      this.ctx.storage.transactionSync(() => {
+        if (this.getMetaValue("import_token") !== importToken) {
+          throw new FlamingoError("VERSION_CONFLICT", "This starter import was cancelled.");
+        }
+        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
+        this.setMetaValue("import_completed", importToken);
+      });
+    } finally {
+      this.importers.delete(auth);
+    }
+  }
+
+  private async fillStarter(auth: AuthContext, payload: StarterImportPayload): Promise<void> {
+    const meta = this.assertOrg(auth);
+    this.assertOwner(auth, "fill this database with a starter");
+    if (this.records.countSync() > 0) {
+      throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a starter.");
+    }
+
+    // 1. Apply Security Rules & index specs first so seeded documents are indexed on insert.
+    await this.rulesApply(auth, payload.rules);
+
+    // 2. Seed initial documents in MAX_BATCH_OPS chunks.
+    if (payload.seed.length > 0) {
+      const operations: BatchOperation[] = payload.seed.map((doc) => ({
+        op: "create",
+        collection: doc.collection,
+        ...(doc.id ? { id: doc.id } : {}),
+        data: doc.data,
+      }));
+      for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
+        await this.batch(auth, operations.slice(i, i + MAX_BATCH_OPS));
+      }
+    }
+
+    // 3. Install outside API declarations (`flamingo:apis`).
+    for (const { id, api } of payload.apis) {
+      await this.createRecord(auth, RESERVED_APIS_COLLECTION, api as unknown as Record<string, unknown>, {
+        id,
+        _deferSiteSync: true,
+      });
+    }
+
+    // 4. Install stored bindings (`flamingo:bindings`).
+    for (const binding of payload.bindings) {
+      const data: Record<string, unknown> = parseBindingDefinition(binding.name, {
+        description: binding.description,
+        source: binding.source,
+      });
+      await this.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
+        id: binding.name,
+        _deferSiteSync: true,
+      });
+    }
+
+    // 5. Write hosted site files (`flamingo:pages`); sync `hasSite` & `siteRoute` to OrgDO once.
+    for (const page of payload.pages) {
+      const pageId = `pg_${(await sha256Hex(page.route)).slice(0, 20)}`;
+      const data: Record<string, unknown> = {
+        route: page.route,
+        contentType: page.contentType,
+        body: page.body,
+        ...(page.spaFallback ? { spaFallback: true } : {}),
+        ...(page.hideChrome !== undefined ? { hideChrome: page.hideChrome } : {}),
+        ...(page.theme !== undefined ? { theme: page.theme } : {}),
+        ...(page.cacheControl !== undefined ? { cacheControl: page.cacheControl } : {}),
+      };
+      await this.createRecord(auth, RESERVED_PAGES_COLLECTION, data, {
+        id: pageId,
+        _deferSiteSync: true,
+      });
+    }
+    await this.syncSiteSummaryToOrg(meta);
   }
 
   /**
