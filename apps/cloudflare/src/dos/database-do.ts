@@ -70,8 +70,6 @@ import {
   type LogsWatchResponse,
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
-  RESTORE_WINDOW_DAYS,
-  RESTORE_WINDOW_MS,
   type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
@@ -119,7 +117,6 @@ import {
   extractAssetIds,
   extractRefs,
   formatHtmlLintSummary,
-  generateEd25519Keypair,
   isAuthenticatedOrgMember,
   isDatabaseOwner,
   isHtmlPage,
@@ -150,7 +147,7 @@ import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
-import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
+import { DatabaseKeyring, KEY_TABLES_SQL } from "./database-keyring.ts";
 import { IndexRebuild } from "./index-rebuild.ts";
 import {
   DatabaseIndexes,
@@ -171,8 +168,13 @@ import {
   LIVE_QUERY_TABLES_SQL,
   type LiveQueryChange,
 } from "./database-live-query.ts";
-import { isAuthExpired } from "./live-socket-auth.ts";
-import { SessionThreads, SESSION_THREADS_SQL } from "./session-threads.ts";
+import { DatabaseSessionsStore, SESSIONS_TABLES_SQL } from "./database-sessions.ts";
+import {
+  CHECKPOINT_COLUMN_MIGRATIONS,
+  CHECKPOINTS_TABLES_SQL,
+  DatabaseCheckpointsStore,
+  type RollbackResult,
+} from "./database-checkpoints.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
@@ -186,9 +188,8 @@ import { ASSET_TABLES_SQL, DatabaseAssetsStore } from "./database-assets.ts";
 import { contentCacheControl } from "../content-cache.ts";
 import type { AssetTarget } from "../asset-urls.ts";
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
-import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
+import { RECORD_TABLES_SQL, RecordStore } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
-import { CHECKPOINT_PARTS_TABLE_SQL, CheckpointParts } from "./checkpoint-parts.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
 import {
   apiBinding,
@@ -257,11 +258,6 @@ function cancelledImport(token: string): string {
   return `cancelled:${token}`;
 }
 
-/** Columns added after a table's first version: `[table, column, type]`. */
-const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
-  ["_checkpoints", "encryption_state", "TEXT"],
-];
-
 /** A query's authorized page, before asset expansion. */
 interface QueryPage {
   pageSlice: RecordEnvelope[];
@@ -270,18 +266,6 @@ interface QueryPage {
   rowsScanned: number;
   bytesScanned: number;
   indexUsed: string;
-}
-
-/** What a checkpoint stores (one value, sealed like all content). */
-interface CheckpointSnapshot {
-  /** Plaintext bodies, whatever form they were stored in. */
-  records: PlainRecordRow[];
-  refs: Array<Record<string, SqlStorageValue>>;
-  rules: Array<Record<string, SqlStorageValue>>;
-  dbRoles: Array<Record<string, SqlStorageValue>>;
-  /** Absent in checkpoints taken before `$secret` fields existed. */
-  secrets?: Array<Record<string, SqlStorageValue>>;
-  apiConnections?: Array<Record<string, SqlStorageValue>>;
 }
 
 export interface ResolvedSitePage {
@@ -406,14 +390,7 @@ const USAGE_FLUSH_BATCH = 500;
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
-/** What a rollback did; `restart`: a restore is armed, and happens when the object restarts. */
-export interface RollbackResult {
-  restored: true;
-  checkpointId: string;
-  bookmark: string;
-  label: string | null;
-  restart: boolean;
-}
+export type { RollbackResult };
 
 /** Everything a built-in starter materializes into a fresh DatabaseDO under an `importToken`. */
 export interface StarterImportPayload {
@@ -483,13 +460,9 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly changeLog: ChangeLog;
   /** Background work (usage flushes, garbage collection, index rebuilds) run from the alarm. */
   private readonly tasks: ScheduledTasks;
-  private readonly checkpointParts: CheckpointParts;
   private readonly columns: {
     idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
-    sessionMetadata: ColumnCodec;
-    checkpointLabel: ColumnCodec;
-    checkpointSnapshot: ColumnCodec;
     secretRequestLabel: ColumnCodec;
   };
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
@@ -499,15 +472,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly views: PageViews;
   private readonly liveQuery: DatabaseLiveQuery;
-  private readonly threads: SessionThreads;
+  private readonly sessions: DatabaseSessionsStore;
+  private readonly checkpoints: DatabaseCheckpointsStore;
   private readonly logs: DatabaseLogStore;
   private readonly audit: AuditLogStore;
-  /**
-   * A point-in-time restore is armed for this object's next session: this session's storage is
-   * about to be replaced, so its next entry restarts the object (`ctx.abort()`) instead of serving
-   * anything (a write would be discarded by the restore).
-   */
-  private restoreArmed = false;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
@@ -594,12 +562,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.columns = {
       idempotencyRequest: column("_idempotency", "request_hash"),
       idempotencyResponse: column("_idempotency", "response_json"),
-      sessionMetadata: column("_sessions", "metadata_json"),
-      checkpointLabel: column("_checkpoints", "label"),
-      checkpointSnapshot: column("_checkpoints", "snapshot_json"),
       secretRequestLabel: column("_secret_requests", "label"),
     };
-    this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.views = new PageViews(ctx);
     this.liveQuery = new DatabaseLiveQuery({
@@ -632,9 +596,51 @@ export class DatabaseDO extends FlamingoDurableObject {
       findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
         this.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
     });
-    this.threads = new SessionThreads(ctx.storage.sql);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
+    this.sessions = new DatabaseSessionsStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      codec: this.codec,
+      keyMaterial: this.keyMaterial,
+      views: this.views,
+      assertOrg: (auth) => this.assertOrg(auth),
+      assertOwner: (auth, action) => this.assertOwner(auth, action),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    });
+    this.checkpoints = new DatabaseCheckpointsStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      getCurrentBookmark: () => ctx.storage.getCurrentBookmark(),
+      onNextSessionRestoreBookmark: (bookmark) => ctx.storage.onNextSessionRestoreBookmark(bookmark),
+      codec: this.codec,
+      records: this.records,
+      indexes: this.indexes,
+      indexRebuild: this.indexRebuild,
+      assetsStore: this.assetsStore,
+      liveQuery: this.liveQuery,
+      audit: this.audit,
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      actorFromAuth: (auth) => this.actorFromAuth(auth),
+      invalidateRulesCache: () => {
+        this.cachedRules = null;
+      },
+      retireDeveloperRoleSync: () => this.retireDeveloperRoleSync(),
+      startIndexRebuildSync: () => this.startIndexRebuildSync(),
+      scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
+      clearConnectionGrants: (dbMeta) =>
+        this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId)).clearConnectionGrants(dbMeta.databaseId),
+      syncSiteSummaryToOrg: (dbMeta) => this.syncSiteSummaryToOrg(dbMeta),
+      resetDatabaseSiteInfo: (dbMeta) =>
+        this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId))
+          .resetDatabaseSiteInfo(dbMeta.databaseId)
+          .catch(() => {}),
+      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
+    });
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
         .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
@@ -644,13 +650,11 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
-      this.ctx.storage.sql.exec(SESSION_THREADS_SQL);
       this.ctx.storage.sql.exec(VIEW_SQL);
       addMissingColumns(this.ctx.storage.sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
       this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
-      this.ctx.storage.sql.exec(CHECKPOINT_PARTS_TABLE_SQL);
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
@@ -663,14 +667,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           principal_id TEXT PRIMARY KEY,
           roles_json TEXT NOT NULL,
           updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS _db_agents (
-          agent_id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          handle TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          last_seen_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS _db_extensions (
@@ -697,18 +693,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           expires_at INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _sessions (
-          id TEXT PRIMARY KEY,
-          agent_id TEXT NOT NULL,
-          participants_json TEXT NOT NULL,
-          status TEXT NOT NULL,
-          metadata_json TEXT NOT NULL,
-          public_key_jwk TEXT NOT NULL,
-          private_key_jwk TEXT NOT NULL,
-          private_key_sealed TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
+        ${SESSIONS_TABLES_SQL}
 
         ${LIVE_QUERY_TABLES_SQL}
 
@@ -723,16 +708,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           ts INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _checkpoints (
-          checkpoint_id TEXT PRIMARY KEY,
-          bookmark TEXT NOT NULL,
-          label TEXT,
-          -- The snapshot, in checkpoints taken before snapshots were stored in parts (_checkpoint_parts).
-          snapshot_json TEXT,
-          created_at TEXT NOT NULL,
-          -- The database's encryption at the checkpoint's bookmark (CheckpointEncryption; NULL: not recorded).
-          encryption_state TEXT
-        );
+        ${CHECKPOINTS_TABLES_SQL}
 
         ${DATABASE_AUDIT_SQL}
 
@@ -740,7 +716,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(SCHEDULED_TASKS_SQL);
       addMissingColumns(this.ctx.storage.sql, SCHEDULED_TASK_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, LIVE_QUERY_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, CHECKPOINT_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
       this.assetsStore.forgetDeclaredHashesSync();
@@ -897,24 +873,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   private hydrateAuth(auth: AuthContext): AuthContext {
     if (auth.roleSimulation) {
       const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
-      return { ...simulated, session: this.currentSessionSync(simulated) };
+      return { ...simulated, session: this.sessions.currentSessionSync(simulated) };
     }
     const withRoles = { ...auth, dbRoles: this.rolesForAuth(auth) };
-    return { ...withRoles, session: this.currentSessionSync(withRoles) };
-  }
-
-  /**
-   * Re-resolve an AgentSession binding against `_sessions`: owners and org admins keep any
-   * existing session; everyone else only an active one they are still the agent or a participant
-   * of, so rules reading `request.auth.token.flamingo.session` stop admitting removed participants.
-   */
-  private currentSessionSync(auth: AuthContext): AuthContext["session"] {
-    if (!auth.session) return null;
-    const live = this.getSessionSync(auth.session.id);
-    if (!live || (live.status !== "active" && this.threads.registered(live.id))) return null;
-    const member = auth.uid !== null && (auth.uid === live.agentId || live.participants.includes(auth.uid));
-    if (!isDatabaseOwner(auth) && !(member && live.status === "active")) return null;
-    return { id: live.id, agentId: live.agentId, participants: live.participants, status: live.status };
+    return { ...withRoles, session: this.sessions.currentSessionSync(withRoles) };
   }
 
   async initialize(input: {
@@ -963,7 +925,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
 
       if (input.actorAgent) {
-        this.upsertAgentSync(input.actorAgent, now);
+        this.sessions.upsertAgentSync(input.actorAgent, now);
       }
 
       this.ctx.storage.sql.exec(
@@ -1019,22 +981,19 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _vector_entries;
       DELETE FROM _refs;
       DELETE FROM _view_invitations;
-      DELETE FROM _session_threads;
-      DELETE FROM _sessions;
       DELETE FROM _change_log;
       DELETE FROM _idempotency;
       DELETE FROM _usage_outbox;
       DELETE FROM _db_roles;
-      DELETE FROM _db_agents;
       DELETE FROM _rules;
       DELETE FROM _secrets;
       DELETE FROM _api_connections;
       DELETE FROM _secret_requests;
-      DELETE FROM _checkpoints;
-      DELETE FROM _checkpoint_parts;
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
+    this.sessions.purgeSync();
+    this.checkpoints.purgeSync();
     this.liveQuery.purgeSync();
     this.keyring.purgeSync();
     if (this.ftsAvailable) {
@@ -1048,73 +1007,8 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Database Add-ons & Active Agents ----------------------------- */
 
-  private upsertAgentSync(agent: ActorAgentContext, nowIso = new Date().toISOString()): void {
-    const cleanName = agent.name.trim().slice(0, 80);
-    if (isGenericAgentDisplayName(cleanName)) return;
-    const handle = slugifyMentionHandle(agent.handle || cleanName);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _db_agents (agent_id, name, handle, kind, last_seen_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(agent_id) DO UPDATE SET
-         name = excluded.name,
-         handle = excluded.handle,
-         kind = excluded.kind,
-         last_seen_at = excluded.last_seen_at`,
-      agent.id,
-      cleanName,
-      handle,
-      agent.kind,
-      nowIso,
-    );
-  }
-
-  private touchAgentFromAuthSync(auth: AuthContext, nowIso = new Date().toISOString()): void {
-    if (auth.actorAgent) {
-      this.upsertAgentSync(auth.actorAgent, nowIso);
-      return;
-    }
-    if (auth.agent) {
-      const name =
-        (typeof auth.agent.name === "string" && auth.agent.name.trim()) ||
-        (typeof auth.claims.agent_name === "string" && auth.claims.agent_name.trim()) ||
-        auth.agent.id;
-      this.upsertAgentSync(
-        {
-          id: auth.agent.id,
-          name,
-          handle: auth.agent.handle || slugifyMentionHandle(name),
-          kind: auth.agent.kind,
-        },
-        nowIso,
-      );
-    }
-  }
-
-  private listAgentsSync(): DatabaseAgentInfo[] {
-    return this.ctx.storage.sql
-      .exec<{
-        agent_id: string;
-        name: string;
-        handle: string;
-        kind: string;
-        last_seen_at: string;
-      }>("SELECT agent_id, name, handle, kind, last_seen_at FROM _db_agents ORDER BY last_seen_at DESC LIMIT 25")
-      .toArray()
-      .filter((r) => !isGenericAgentDisplayName(r.name))
-      .map((r) => ({
-        id: r.agent_id,
-        name: r.name,
-        handle: r.handle,
-        kind: r.kind === "coding" ? "coding" : "runtime",
-        lastSeenAt: r.last_seen_at,
-      }));
-  }
-
   async touchAgent(auth: AuthContext): Promise<{ recorded: boolean }> {
-    this.assertOrg(auth);
-    if (!auth.actorAgent && !auth.agent) return { recorded: false };
-    this.touchAgentFromAuthSync(auth);
-    return { recorded: true };
+    return this.sessions.touchAgent(auth);
   }
 
   /* ----------------------------- Installed Extensions ----------------------------- */
@@ -1217,13 +1111,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.assertOrg(auth);
     return {
       extensions: this.listInstalledExtensionsInternal(),
-      agents: this.listAgentsSync(),
+      agents: this.sessions.listAgentsSync(),
     };
   }
 
   async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
-    this.assertOrg(auth);
-    return this.listAgentsSync();
+    return this.sessions.listActors(auth);
   }
 
   private async ensureExtensionLoaded(meta: Pick<DbMeta, "orgId">, path: string): Promise<void> {
@@ -1291,7 +1184,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }> {
     this.assertOrg(auth);
-    const agents = this.listAgentsSync();
+    const agents = this.sessions.listAgentsSync();
     const hydrated = this.hydrateAuth(auth);
     const displayName = resolveCallerDisplayName(hydrated);
     const isOwner = isDatabaseOwner(hydrated);
@@ -2125,23 +2018,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
 
       if (!moreRows) {
-        const blobCheckpoints = this.ctx.storage.sql
-          .exec<{ checkpoint_id: string }>(
-            "SELECT DISTINCT checkpoint_id FROM _checkpoint_parts WHERE typeof(data) = 'blob' LIMIT 11",
-          )
-          .toArray();
-        if (blobCheckpoints.length > 10) {
-          moreRows = true;
-          blobCheckpoints.pop();
-        }
-        for (const { checkpoint_id } of blobCheckpoints) {
-          const snapshot = this.checkpointParts.readSync<CheckpointSnapshot>(checkpoint_id);
-          if (snapshot !== null) {
-            this.ctx.storage.sql.exec("DELETE FROM _checkpoint_parts WHERE checkpoint_id = ?", checkpoint_id);
-            this.checkpointParts.writeSync(checkpoint_id, snapshot);
-            rewrittenCheckpoints++;
-          }
-        }
+        const rewritten = this.checkpoints.rewritePlaintextPartsSync(10);
+        rewrittenCheckpoints += rewritten.rewrittenCheckpoints;
+        if (rewritten.hasMore) moreRows = true;
       }
     });
 
@@ -2447,7 +2326,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         siteRoute: siteSummary.siteRoute,
       },
       isOwner,
-      agents: this.listAgentsSync(),
+      agents: this.sessions.listAgentsSync(),
       totalRecords,
       collections,
       activePresence,
@@ -2468,44 +2347,9 @@ export class DatabaseDO extends FlamingoDurableObject {
         updatedAt: r.updated_at,
       }));
 
-    const checkpoints = this.ctx.storage.sql
-      .exec<{
-        checkpoint_id: string;
-        bookmark: string;
-        label: SqlStorageValue;
-        created_at: string;
-      }>(
-        "SELECT checkpoint_id, bookmark, label, created_at FROM _checkpoints ORDER BY created_at DESC LIMIT 25",
-      )
-      .toArray()
-      .map((c) => ({
-        checkpointId: c.checkpoint_id,
-        bookmark: c.bookmark,
-        label: this.columns.checkpointLabel.decodeText(c.checkpoint_id, c.label),
-        createdAt: c.created_at,
-      }));
-
+    const checkpoints = this.checkpoints.listRecentCheckpointsSync(25);
     const assets = this.assetsStore.listRecentAssetsSync(50);
-
-    const sessions = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        agent_id: string;
-        status: string;
-        participants_json: string;
-        created_at: string;
-      }>(
-        "SELECT id, agent_id, status, participants_json, created_at FROM _sessions ORDER BY created_at DESC LIMIT 30",
-      )
-      .toArray()
-      .map((s) => ({
-        id: s.id,
-        agentId: s.agent_id,
-        status: s.status,
-        participants: JSON.parse(s.participants_json) as string[],
-        createdAt: s.created_at,
-      }));
-
+    const sessions = this.sessions.listRecentSessionsSync(30);
     const indexes = this.indexes.summarySync();
 
     return {
@@ -2521,146 +2365,37 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */
 
-  private threadAccess(auth: AuthContext): AuthContext {
-    this.assertOrg(auth);
-    if (isAuthExpired(auth)) {
-      throw new FlamingoError("TOKEN_EXPIRED", "Sign in again to access this session.");
-    }
-    if (!hasScope(auth, "sessions:write")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "Session access requires sessions:write.");
-    }
-    return this.hydrateAuth({ ...auth, session: null });
-  }
-
   /** Called after a command has resolved its database, including for ordinary record operations. */
   async threadSession(auth: AuthContext, thread: string): Promise<AuthContext["session"]> {
-    this.assertOrg(auth);
-    return this.threads.current(auth, thread)?.session ?? null;
+    return this.sessions.threadSession(auth, thread);
   }
 
   async threadStatus(auth: AuthContext, thread: string): Promise<AgentSessionInfo | null> {
-    this.threadAccess(auth);
-    return this.threads.current(auth, thread)?.info ?? null;
+    return this.sessions.threadStatus(auth, thread);
   }
 
   async startThread(auth: AuthContext, thread: string, name?: string): Promise<AgentSessionInfo> {
-    this.threadAccess(auth);
-    const existing = this.threads.current(auth, thread);
-    if (existing) return existing.info;
-    const display = auth.actorAgent?.name || auth.agent?.name;
-    const agent = display && !isGenericAgentDisplayName(display) ? display.slice(0, 160) : "Agent";
-    const insert = await this.prepareSession({ agentId: auth.uid!, participants: [], metadata: {} });
-    await this.ensureQuota(this.assertOrg(auth), 1);
-    return this.ctx.storage.transactionSync(() => {
-      // Key generation yields. A concurrent start may have won in the meantime.
-      const winner = this.threads.current(auth, thread);
-      if (winner) return winner.info;
-      const session = insert();
-      const { id, createdAt, updatedAt } = session;
-      const info: AgentSessionInfo = { id, name: name ?? agent, agent, createdAt, updatedAt, status: "active" };
-      this.threads.register(auth, thread, info);
-      this.chargeUsageSync({ ...auth, session }, "op.write", 1);
-      return info;
-    });
-  }
-
-  private viewingSession(auth: AuthContext, control = false) {
-    const caller = this.threadAccess(auth);
-    if (control) {
-      if (!hasScope(caller, "data:write")) throw new FlamingoError("FORBIDDEN_SCOPE", "Page control requires data:write.");
-      this.assertOwner(caller, "control a hosted page");
-    }
-    if (!hasScope(auth, "data:read")) throw new FlamingoError("FORBIDDEN_SCOPE", "Viewing requires data:read.");
-    const session = this.currentSessionSync(auth);
-    if (!session || session.agentId !== auth.uid || !this.threads.registered(session.id)) {
-      throw new FlamingoError("SESSION_FORBIDDEN", "Start an agent session in this database first.");
-    }
-    return session;
+    return this.sessions.startThread(auth, thread, name);
   }
 
   async inviteView(auth: AuthContext, route: string, name?: string, control = false) {
-    const session = this.viewingSession(auth, control);
-    return this.ctx.storage.transactionSync(() => this.views.invite(session.id, route, name, control));
+    return this.sessions.inviteView(auth, route, name, control);
   }
 
   async listViews(auth: AuthContext) {
-    return this.views.list(this.viewingSession(auth).id);
+    return this.sessions.listViews(auth);
   }
 
   async directView(auth: AuthContext, name: string | undefined, request: ViewAction) {
-    const control = request.action === "click" || request.action === "eval";
-    return this.views.request(this.viewingSession(auth, control).id, name, request);
+    return this.sessions.directView(auth, name, request);
   }
 
   async listAgentSessions(auth: AuthContext) {
-    return this.threads.list(this.threadAccess(auth));
+    return this.sessions.listAgentSessions(auth);
   }
 
   async createSession(auth: AuthContext, input: CreateSessionInput): Promise<AgentSessionRecord> {
-    this.assertOrg(auth);
-    const insert = await this.prepareSession(input);
-    return insert();
-  }
-
-  private async prepareSession(input: CreateSessionInput): Promise<() => AgentSessionRecord> {
-    const id = input.id ?? createId("session");
-    const now = new Date().toISOString();
-    const participants = [...new Set(input.participants ?? [])];
-    const metadata = input.metadata ?? {};
-    const keypair = await generateEd25519Keypair();
-    const privateKeySealed = await this.keyMaterial.sealSessionKey(id, keypair.privateKeyJwk);
-
-    return () => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _sessions (id, agent_id, participants_json, status, metadata_json, public_key_jwk, private_key_jwk, private_key_sealed, created_at, updated_at)
-         VALUES (?, ?, ?, 'active', ?, ?, '', ?, ?, ?)`,
-        id,
-        input.agentId,
-        JSON.stringify(participants),
-        this.columns.sessionMetadata.encodeJson(id, metadata),
-        JSON.stringify(keypair.publicKeyJwk),
-        privateKeySealed,
-        now,
-        now,
-      );
-
-      return {
-        id,
-        agentId: input.agentId,
-        participants,
-        status: "active",
-        metadata,
-        publicKeyJwk: keypair.publicKeyJwk as Record<string, unknown>,
-        createdAt: now,
-        updatedAt: now,
-      };
-    };
-  }
-
-  private getSessionSync(sessionId: string): AgentSessionRecord | null {
-    const row = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        agent_id: string;
-        participants_json: string;
-        status: string;
-        metadata_json: SqlStorageValue;
-        public_key_jwk: string;
-        created_at: string;
-        updated_at: string;
-      }>("SELECT id, agent_id, participants_json, status, metadata_json, public_key_jwk, created_at, updated_at FROM _sessions WHERE id = ?", sessionId)
-      .toArray()[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      agentId: row.agent_id,
-      participants: JSON.parse(row.participants_json) as string[],
-      status: row.status as AgentSessionRecord["status"],
-      metadata: this.columns.sessionMetadata.decodeJson<Record<string, unknown>>(row.id, row.metadata_json) ?? {},
-      publicKeyJwk: JSON.parse(row.public_key_jwk) as Record<string, unknown>,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+    return this.sessions.createSession(auth, input);
   }
 
   /* ----------------------------- Cryptographic `$identity` Sealing & Verification ----------------------------- */
@@ -2670,10 +2405,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (keyId === meta.databaseId) {
       return this.keyMaterial.signingPublicKeySync();
     }
-    const ses = this.ctx.storage.sql
-      .exec<{ public_key_jwk: string }>("SELECT public_key_jwk FROM _sessions WHERE id = ?", keyId)
-      .toArray()[0];
-    return ses ? (JSON.parse(ses.public_key_jwk) as JsonWebKey) : null;
+    return this.sessions.getSessionPublicKeySync(keyId);
   }
 
   private async mintIdentityForCaller(
@@ -2686,19 +2418,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const { sealKeyJwk, dbPrivJwk } = await this.keyMaterial.identityKeys();
 
     if (auth.session) {
-      const sesRow = this.ctx.storage.sql
-        .exec<{
-          id: string;
-          agent_id: string;
-          participants_json: string;
-          status: string;
-          private_key_jwk: string;
-          private_key_sealed: string | null;
-        }>(
-          "SELECT id, agent_id, participants_json, status, private_key_jwk, private_key_sealed FROM _sessions WHERE id = ?",
-          auth.session.id,
-        )
-        .toArray()[0];
+      const sesRow = this.sessions.getSessionSigningRowSync(auth.session.id);
       if (!sesRow || sesRow.status === "closed") {
         throw new FlamingoError(
           "SESSION_FORBIDDEN",
@@ -2711,11 +2431,11 @@ export class DatabaseDO extends FlamingoDurableObject {
         recordPath,
         fieldPath,
         sessionId: sesRow.id,
-        agentId: sesRow.agent_id,
+        agentId: sesRow.agentId,
         actorId: auth.uid,
         actorType: auth.principalType,
         ...(auth.roleSimulation ? { simulatedBy: auth.roleSimulation.authorizedByUid } : {}),
-        participants: JSON.parse(sesRow.participants_json) as string[],
+        participants: sesRow.participants,
         keyId: sesRow.id,
         signingPrivateKeyJwk: await this.keyMaterial.sessionPrivateKey(sesRow.id, sesRow),
         sealKeyJwk,
@@ -2796,7 +2516,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   private hydrateLiveParticipants(record: RecordEnvelope): RecordEnvelope {
     const resolveParticipants = (sessionId: string): string[] | null => {
-      const ses = this.getSessionSync(sessionId);
+      const ses = this.sessions.getSessionSync(sessionId);
       return ses ? ses.participants : null;
     };
     const hydrateId = (idVal: IdentityValue | null): IdentityValue | null => {
@@ -2813,10 +2533,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async getSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    this.assertOrg(auth);
-    const ses = this.getSessionSync(sessionId);
-    if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
-    return ses;
+    return this.sessions.getSession(auth, sessionId);
   }
 
   async resolveSessionForCaller(
@@ -2824,38 +2541,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     callerUid: string | null,
     isAdmin: boolean,
   ): Promise<Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status">> {
-    const ses = this.getSessionSync(sessionId);
-    if (!ses) {
-      throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
-    }
-    const allowed =
-      isAdmin ||
-      (callerUid !== null &&
-        (callerUid === ses.agentId || ses.participants.includes(callerUid)));
-    if (!allowed) {
-      throw new FlamingoError(
-        "SESSION_FORBIDDEN",
-        `Caller '${callerUid ?? "anonymous"}' is not a participant of session '${sessionId}'.`,
-      );
-    }
-    return {
-      id: ses.id,
-      agentId: ses.agentId,
-      participants: ses.participants,
-      status: ses.status,
-    };
-  }
-
-  private managedSession(auth: AuthContext, sessionId: string) {
-    const ses = this.getSessionSync(sessionId);
-    if (ses && this.threads.registered(ses.id)) {
-      const caller = this.threadAccess(auth);
-      if (ses.agentId !== caller.uid && !isDatabaseOwner(caller)) {
-        throw new FlamingoError("SESSION_FORBIDDEN", "Only the agent or a database owner can manage this session.");
-      }
-    }
-    if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
-    return ses;
+    return this.sessions.resolveSessionForCaller(sessionId, callerUid, isAdmin);
   }
 
   async addSessionParticipant(
@@ -2863,19 +2549,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    this.assertOrg(auth);
-    const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const ses = this.managedSession(auth, sessionId);
-      const next = [...new Set([...ses.participants, participantId])];
-      this.ctx.storage.sql.exec(
-        "UPDATE _sessions SET participants_json = ?, updated_at = ? WHERE id = ?",
-        JSON.stringify(next),
-        now,
-        sessionId,
-      );
-      return { ...ses, participants: next, updatedAt: now };
-    });
+    return this.sessions.addSessionParticipant(auth, sessionId, participantId);
   }
 
   async removeSessionParticipant(
@@ -2883,50 +2557,15 @@ export class DatabaseDO extends FlamingoDurableObject {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    this.assertOrg(auth);
-    const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const ses = this.managedSession(auth, sessionId);
-      const next = ses.participants.filter((p) => p !== participantId);
-      this.ctx.storage.sql.exec(
-        "UPDATE _sessions SET participants_json = ?, updated_at = ? WHERE id = ?",
-        JSON.stringify(next),
-        now,
-        sessionId,
-      );
-      return { ...ses, participants: next, updatedAt: now };
-    });
-  }
-
-  private closeSessionSync(session: AgentSessionRecord): AgentSessionRecord {
-    const now = new Date().toISOString();
-    this.ctx.storage.sql.exec(
-      "UPDATE _sessions SET status = 'closed', updated_at = ? WHERE id = ?",
-      now,
-      session.id,
-    );
-    this.threads.close(session.id);
-    this.views.end(session.id);
-    return { ...session, status: "closed", updatedAt: now };
+    return this.sessions.removeSessionParticipant(auth, sessionId, participantId);
   }
 
   async endThread(auth: AuthContext, thread: string): Promise<{ ended: boolean }> {
-    this.threadAccess(auth);
-    return this.ctx.storage.transactionSync(() => {
-      const current = this.threads.current(auth, thread);
-      if (!current || current.session.id !== auth.session?.id) {
-        throw new FlamingoError("NOT_FOUND", "No active session for this thread.", {
-          hint: "Run 'flamingo session start' in this database.",
-        });
-      }
-      this.closeSessionSync(this.managedSession(auth, current.session.id));
-      return { ended: true };
-    });
+    return this.sessions.endThread(auth, thread);
   }
 
   async closeSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    this.assertOrg(auth);
-    return this.ctx.storage.transactionSync(() => this.closeSessionSync(this.managedSession(auth, sessionId)));
+    return this.sessions.closeSession(auth, sessionId);
   }
 
   /* ----------------------------- Assets (objects in asset storage) ----------------------------- */
@@ -3379,7 +3018,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       );
       this.assetsStore.adjustAssetRefCountsSync(hydrated, assetIds, []);
       this.chargeUsageSync(hydrated, "op.write", 1);
-      this.touchAgentFromAuthSync(hydrated, nowIso);
+      this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
 
       const nextSeq = this.recordChangeLogSync(col.collectionPath, col.collectionName, null, created);
       this.recordReservedWriteAuditSync(hydrated, col.collectionPath, id, resolvedData, "create", nowIso);
@@ -3550,7 +3189,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const removed = [...oldAssets].filter((a) => !newAssets.has(a));
       this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
       this.chargeUsageSync(hydrated, "op.write", 1);
-      this.touchAgentFromAuthSync(hydrated, nowIso);
+      this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
 
       const updated: RecordEnvelope = {
         ...current,
@@ -4385,7 +4024,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           );
           this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
           this.chargeUsageSync(hydrated, "op.write", 1);
-          this.touchAgentFromAuthSync(hydrated, nowIso);
+          this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
           const nextSeq = this.recordChangeLogSync(item.col.collectionPath, item.col.collectionName, null, created);
           this.recordReservedWriteAuditSync(hydrated, item.col.collectionPath, item.id, created.data, "create", nowIso);
           commitSeq = Math.max(commitSeq, nextSeq);
@@ -4417,7 +4056,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           const removed = [...oldAssets].filter((a) => !newAssets.has(a));
           this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
           this.chargeUsageSync(hydrated, "op.write", 1);
-          this.touchAgentFromAuthSync(hydrated, nowIso);
+          this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
           const nextSeq = this.recordChangeLogSync(
             item.parsedDoc.collectionPath,
             item.parsedDoc.collectionName,
@@ -5183,7 +4822,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private async emitActivity(
-    meta: DbMeta,
+    meta: Pick<DbMeta, "orgId" | "databaseId" | "name">,
     auth: AuthContext,
     input: {
       kind: InboxEventKind;
@@ -5293,7 +4932,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  private async syncSiteSummaryToOrg(meta: DbMeta): Promise<void> {
+  private async syncSiteSummaryToOrg(meta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void> {
     const summary = this.siteSummaryForOrgSync();
     try {
       await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).setDatabaseSiteInfo({
@@ -5391,237 +5030,15 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseOwner(hydrated)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Only a database owner can create checkpoints.",
-      );
-    }
-    let bookmark: string;
-    try {
-      bookmark = await this.ctx.storage.getCurrentBookmark();
-    } catch {
-      bookmark = `local_${Date.now()}`;
-    }
-    const checkpointId = createId("checkpoint");
-    const createdAt = new Date().toISOString();
-    const snapshot: CheckpointSnapshot = {
-      records: this.records.plainRowsSync(),
-      refs: this.indexes.snapshotRefsSync(),
-      rules: this.ctx.storage.sql.exec("SELECT * FROM _rules").toArray(),
-      dbRoles: this.ctx.storage.sql.exec("SELECT * FROM _db_roles").toArray(),
-      secrets: this.ctx.storage.sql.exec("SELECT * FROM _secrets").toArray(),
-      apiConnections: this.ctx.storage.sql.exec("SELECT * FROM _api_connections").toArray(),
-    };
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, created_at) VALUES (?, ?, ?, ?)",
-        checkpointId,
-        bookmark,
-        this.columns.checkpointLabel.encodeText(checkpointId, label ?? null),
-        createdAt,
-      );
-      this.checkpointParts.writeSync(checkpointId, snapshot);
-      this.audit.recordSync({
-        action: "checkpoint.create",
-        resourceType: "checkpoint",
-        resourceId: checkpointId,
-        resourceName: label ?? checkpointId,
-        actor: this.actorFromAuth(hydrated),
-        details: { bookmark, ...(label ? { label } : {}) },
-        nowIso: createdAt,
-      });
-    });
-    await this.emitActivity(meta, hydrated, {
-      kind: "checkpoint.create",
-      title: label ? `Saved checkpoint "${label}"` : "Saved database checkpoint",
-      href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
-      details: { checkpointId, ...(label ? { label } : {}) },
-      nowIso: createdAt,
-    });
-    return { checkpointId, bookmark, label, createdAt };
+    return this.checkpoints.createCheckpoint(auth, label);
   }
 
-  /**
-   * Roll the database back to a checkpoint. Where the platform keeps point-in-time history, this
-   * arms the restore and returns `restart: true`: the restore happens when the object restarts,
-   * which the next entry into this session does (see {@link prepareEntry}); the caller then
-   * records the rollback in the restored session ({@link recordRestoredRollback}: an entry written
-   * here would be restored away). Use `rollbackDatabase` (`rollback.ts`), which does both.
-   * Otherwise (a runtime without point-in-time history: local development, self-hosted workerd
-   * in production) the checkpoint's snapshot is restored here, and recorded. Either way every
-   * LiveQuery socket is closed, so clients subscribe again to the restored state.
-   */
   async rollbackToCheckpoint(auth: AuthContext, checkpointId: string): Promise<RollbackResult> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.rollbackCallerSync(auth);
-    const stored = this.ctx.storage.sql
-      .exec<{
-        bookmark: string;
-        label: SqlStorageValue;
-        snapshot_json: SqlStorageValue;
-        created_at: string;
-      }>(
-        "SELECT bookmark, label, snapshot_json, created_at FROM _checkpoints WHERE checkpoint_id = ?",
-        checkpointId,
-      )
-      .toArray()[0];
-    if (!stored) {
-      throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
-    }
-    assertWithinRestoreWindow(checkpointId, stored.created_at, Date.now());
-    const row = {
-      bookmark: stored.bookmark,
-      label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
-      snapshot:
-        this.checkpointParts.readSync<CheckpointSnapshot>(checkpointId) ??
-        this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
-    };
-    const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
-    // Restored declarations must never revive a detached grant, even on a bookmark restore.
-    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).clearConnectionGrants(meta.databaseId);
-    try {
-      await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
-      this.restoreArmed = true;
-      this.liveQuery.closeAllSocketsForRollback();
-      return { ...result, restart: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("point-in-time recovery") || !row.snapshot) {
-        throw err;
-      }
-      // Runtimes without SQLite point-in-time bookmarks (local development, self-hosted workerd):
-      // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
-      // Restored documents are encoded as the database encodes data now, whatever form they were
-      // in when the checkpoint was taken, and indexes are rebuilt to match.
-      const snap = row.snapshot;
-      this.ctx.storage.transactionSync(() => {
-        this.records.deleteAllSync();
-        this.indexes.clearRefsSync();
-        this.ctx.storage.sql.exec("DELETE FROM _rules");
-        this.ctx.storage.sql.exec("DELETE FROM _db_roles");
-
-        this.records.restoreSync(snap.records);
-        // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
-        this.assetsStore.recountAssetReferencesSync(snap.records);
-        this.indexes.restoreRefsSync(snap.refs);
-        for (const ru of snap.rules) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _rules (id, bundle_json, version, updated_at) VALUES (?, ?, ?, ?)`,
-            ru.id,
-            ru.bundle_json,
-            ru.version,
-            ru.updated_at,
-          );
-        }
-        // Indexes are rebuilt for the restored documents under the restored field settings.
-        this.cachedRules = null;
-        this.indexRebuild.resetSync();
-        for (const rl of snap.dbRoles) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,
-            rl.principal_id,
-            rl.roles_json,
-            rl.updated_at,
-          );
-        }
-        this.retireDeveloperRoleSync();
-        // Checkpoints from before `$secret` fields have no credentials: restore none.
-        this.ctx.storage.sql.exec("DELETE FROM _secrets");
-        this.ctx.storage.sql.exec("DELETE FROM _api_connections");
-        {
-          for (const sec of snap.secrets ?? []) {
-            this.ctx.storage.sql.exec(
-              `INSERT INTO _secrets (record_path, field_path, key_id, iv, ct, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-              sec.record_path,
-              sec.field_path,
-              sec.key_id ?? LEGACY_KEY_ID,
-              sec.iv,
-              sec.ct,
-              sec.updated_at,
-            );
-          }
-        }
-        {
-          for (const c of snap.apiConnections ?? []) {
-            this.ctx.storage.sql.exec(
-              `INSERT INTO _api_connections (api_id, principal, key_id, iv, ct, expires_at, scopes_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              c.api_id,
-              c.principal,
-              c.key_id ?? LEGACY_KEY_ID,
-              c.iv,
-              c.ct,
-              c.expires_at ?? null,
-              c.scopes_json,
-              c.created_at,
-              c.updated_at,
-            );
-          }
-        }
-      });
-      this.cachedRules = null;
-      this.startIndexRebuildSync();
-      this.recordRollbackSync(hydrated, result);
-      this.scheduleTaskSync("role_sync", Date.now());
-      await this.syncSiteSummaryToOrg(meta);
-      await this.emitActivity(meta, hydrated, {
-        kind: "checkpoint.rollback",
-        title: result.label
-          ? `Rolled back to "${result.label}"`
-          : `Rolled back to checkpoint ${result.checkpointId}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
-        details: { checkpointId: result.checkpointId, ...(result.label ? { label: result.label } : {}) },
-      });
-      this.liveQuery.closeAllSocketsForRollback();
-      return { ...result, restart: false };
-    }
+    return this.checkpoints.rollbackToCheckpoint(auth, checkpointId);
   }
 
-  /**
-   * In the session a restore started (after {@link rollbackToCheckpoint} returned `restart: true`):
-   * record the rollback, and have the organization refresh the database's site information.
-   */
   async recordRestoredRollback(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): Promise<void> {
-    const meta = this.assertOrg(auth);
-    // Only someone who may roll the database back may record a rollback in its audit log.
-    const hydrated = this.rollbackCallerSync(auth);
-    this.recordRollbackSync(hydrated, rollback);
-    this.scheduleTaskSync("role_sync", Date.now());
-    // Clear cached site metadata so OrgDO lazily refreshes it from the restored database.
-    await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
-      .resetDatabaseSiteInfo(meta.databaseId)
-      .catch(() => {});
-    await this.emitActivity(meta, hydrated, {
-      kind: "checkpoint.rollback",
-      title: rollback.label
-        ? `Rolled back to "${rollback.label}"`
-        : `Rolled back to checkpoint ${rollback.checkpointId}`,
-      href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
-      details: { checkpointId: rollback.checkpointId, ...(rollback.label ? { label: rollback.label } : {}) },
-    });
-  }
-
-  /** `auth` as this database sees it, if it may roll the database back (an owner). */
-  private rollbackCallerSync(auth: AuthContext): AuthContext {
-    const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseOwner(hydrated)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner can rollback a database.");
-    }
-    return hydrated;
-  }
-
-  private recordRollbackSync(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): void {
-    this.audit.recordSync({
-      action: "checkpoint.rollback",
-      resourceType: "checkpoint",
-      resourceId: rollback.checkpointId,
-      resourceName: rollback.label ?? rollback.checkpointId,
-      actor: this.actorFromAuth(auth),
-      details: { bookmark: rollback.bookmark, ...(rollback.label ? { label: rollback.label } : {}) },
-    });
+    return this.checkpoints.recordRestoredRollback(auth, rollback);
   }
 
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
@@ -5884,7 +5301,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * none need loading).
    */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
-    if (db.restoreArmed) db.ctx.abort("Restarting to restore a checkpoint.");
+    if (db.checkpoints.isRestoreArmed()) db.ctx.abort("Restarting to restore a checkpoint.");
     if (!db.getMetaValue("org_id")) return null;
     return db.keyring.prepareAll();
   }
@@ -5968,23 +5385,6 @@ defineEntryPoints(DatabaseDO, {
     alarm: (db, _args, err) => DatabaseDO.alarmWithoutKeys(db, err),
   },
 });
-
-/**
- * Refuse a checkpoint older than the restore window: the platform no longer holds its bookmark, and
- * what must outlive a restorable checkpoint (an orphaned file's object, for one) is kept only that
- * long, so restoring it (as the local snapshot fallback could) would name objects deleted since.
- */
-function assertWithinRestoreWindow(checkpointId: string, createdAt: string, now: number): void {
-  if (now - Date.parse(createdAt) <= RESTORE_WINDOW_MS) return;
-  throw new FlamingoError(
-    "INVALID_QUERY",
-    `Checkpoint '${checkpointId}' was taken on ${createdAt}, more than ${RESTORE_WINDOW_DAYS} days ago; databases can be rolled back ${RESTORE_WINDOW_DAYS} days at most.`,
-    {
-      details: { checkpointId, createdAt, restoreWindowDays: RESTORE_WINDOW_DAYS, reason: "checkpoint_expired" },
-      hint: `Roll back to a checkpoint taken within the last ${RESTORE_WINDOW_DAYS} days, or write the documents you need back by hand.`,
-    },
-  );
-}
 
 function inferContentType(route: string): string {
   const lower = route.toLowerCase();
