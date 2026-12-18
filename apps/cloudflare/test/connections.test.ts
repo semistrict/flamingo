@@ -5,9 +5,9 @@ import { doNames, expandPresetBundles, findProviderById, type AuthContext } from
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
-async function signIn(sub: string, bouncerOrgId = "org_connections") {
+async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
-    sub, name: sub, org_id: bouncerOrgId, org_name: "Connections", roles: ["member"], permissions: ["db:manage"],
+    sub, name: sub, org_id: bouncerOrgId, org_name: "Connections", roles, permissions: ["db:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -15,7 +15,7 @@ async function signIn(sub: string, bouncerOrgId = "org_connections") {
   const uid = me.user.id;
   const orgId = me.org.orgId;
   const auth: AuthContext = {
-    uid, orgId, member: { id: "mem_" + orgId + ":" + uid, roles: ["member"], dbGrants: ["*"] },
+    uid, orgId, member: { id: "mem_" + orgId + ":" + uid, roles, dbGrants: ["*"] },
     dbRoles: [], principalType: "user", claims: {}, session: null, agent: null, scopes: ["*"], issuer: null,
   };
   const org = env.ORG_DO.getByName(doNames.org(orgId));
@@ -49,6 +49,38 @@ async function signIn(sub: string, bouncerOrgId = "org_connections") {
   return { headers, org, uid, auth, base, manage, dashboard, createDatabase };
 }
 
+it("keeps guest sessions out of the shared catalog and connection manager", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const { org, uid, headers, auth, manage } = await signIn("guest", "org_guest_management", ["guest"]);
+    const { orgId } = auth;
+    const folder = await org.createFolder({ name: "Unrelated folder" });
+    const db = await org.createDatabase({ name: "Unrelated database", ownerId: "usr_other", folderId: folder.id });
+    await org.registerAgent({ name: "Unrelated agent", kind: "coding", scopes: ["data:read"] });
+    const { apiKey } = await org.issueApiKey({ principalId: uid, principalType: "user", scopes: ["*"] });
+    for (const credentials of [headers, { Authorization: "Bearer " + apiKey }]) {
+      const me = await SELF.fetch(APP_ORIGIN + "/auth/me", { headers: credentials });
+      expect(await me.json()).toMatchObject({ org: { databases: [], folders: [], agents: [], oidcProviders: [] } });
+    }
+    const consoleRequest = (path: string, method: string, body?: object) =>
+      SELF.fetch(APP_ORIGIN + "/api/console/" + path, {
+        headers: { ...headers, "Content-Type": "application/json" }, method, body: JSON.stringify(body),
+      });
+    expect((await consoleRequest("databases", "POST", { name: "New" })).status).toBe(403);
+    expect((await consoleRequest("databases/" + db.id, "PATCH", { name: "Renamed" })).status).toBe(403);
+    expect((await consoleRequest("databases/" + db.id + "/folder", "PATCH", { folderId: null })).status).toBe(403);
+    expect((await consoleRequest("folders", "POST", { name: "New" })).status).toBe(403);
+    expect((await consoleRequest("folders/" + folder.id, "DELETE")).status).toBe(403);
+    expect((await consoleRequest("audit-log", "GET")).status).toBe(403);
+    expect((await manage({
+      action: "create", name: "finance", host: "reports.example.com", kind: "header", field: "Authorization", secret: "test",
+    })).status).toBe(403);
+    expect((await manage({ action: "disconnect", name: "finance" })).status).toBe(303);
+    expect(await org.getDatabaseMeta(db.id)).toMatchObject({ name: db.name, folderId: folder.id });
+  } finally { restore(); }
+});
+
 it("keeps service keys under named maintainers and pins grants to a single installation", async () => {
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
@@ -60,7 +92,7 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     const spec = { hosts: [host], paths: ["/reports"], methods: ["GET"], auth: { type: "connection", name: "finance" } };
     await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "reports" });
     const legacy = await SELF.fetch(alice.base + "/connections", { headers: alice.headers, redirect: "manual" });
-    expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/settings?tab=connections");
+    expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/settings/connections");
     expect((await alice.dashboard()).requests).toMatchObject([{ name: "finance", title: "dashboard", registered: false }]);
     expect((await owner.dashboard()).requests).toEqual([]);
     const created = await owner.manage({ action: "create", name: "finance", host, kind: "header", field: "Authorization", secret: "Bearer first" });
@@ -273,7 +305,7 @@ it("manages connections through scoped user MCP calls without delegating persona
     expect(pending.status).toBe("awaiting_secret");
     const url = new URL(pending.url);
     const browser = await SELF.fetch(url.href, { headers: owner.headers, redirect: "manual" });
-    expect(browser.headers.get("Location")).toContain("/settings?tab=connections#draft=");
+    expect(browser.headers.get("Location")).toContain("/settings/connections#draft=");
     const readDraft = (headers: typeof owner.headers) => SELF.fetch(url.href, { headers: { ...headers, Accept: "application/json" } });
     expect((await readDraft(other.headers)).status).toBe(403);
     expect(await (await readDraft(owner.headers)).json()).toEqual({ name: "billing", action: "create", registration });
@@ -333,7 +365,7 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
       connectionName: "repos", bundles: ["repos-read"],
     });
     expect(installed).toMatchObject({
-      settingsUrl: APP_ORIGIN + "/settings?tab=connections", next: expect.stringContaining("/settings?tab=connections"),
+      settingsUrl: APP_ORIGIN + "/settings/connections", next: expect.stringContaining("/settings/connections"),
       api: { hosts: ["api.github.com"], paths: expect.arrayContaining(["/repos/*/*"]), auth: { name: "repos", scopes: [] } },
     });
     await grant("repos", "projects");

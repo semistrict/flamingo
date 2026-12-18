@@ -127,7 +127,7 @@ export class OrgTeamStore {
       this.sql.exec("DELETE FROM _team_members WHERE team_id = ?", teamId);
       this.sql.exec("DELETE FROM _teams WHERE id = ?", teamId);
     });
-    await this.flush();
+    await this.flush(true);
     return { deleted: true as const, teamId };
   }
 
@@ -154,7 +154,7 @@ export class OrgTeamStore {
       this.sql.exec("INSERT OR REPLACE INTO _team_sync_outbox (user_id) VALUES (?)", userId);
       return member;
     });
-    await this.flush();
+    await this.flush(action === "add" ? undefined : userId);
     return result;
   }
 
@@ -219,7 +219,7 @@ export class OrgTeamStore {
       SELECT user_id FROM _team_members WHERE team_id = ?`, teamId);
   }
 
-  private summaries(userId: string): MemberTeamSummary[] {
+  summaries(userId: string): MemberTeamSummary[] {
     return this.sql.exec<MemberTeamSummary>(`
       SELECT t.id, t.slug, m.role FROM _team_members m JOIN _teams t ON t.id = m.team_id
       WHERE m.user_id = ? ORDER BY t.slug`, userId).toArray();
@@ -230,7 +230,7 @@ export class OrgTeamStore {
   }
 
   /** Coalesce by user. A slow RPC cannot acknowledge or overwrite a newer membership snapshot. */
-  async flush() {
+  async flush(requireDelivery?: string | true) {
     const pending = this.sql.exec<Delivery>("SELECT * FROM _team_sync_outbox ORDER BY revision").toArray();
     if (!pending.length) return;
     await this.callbacks.scheduleRetry();
@@ -247,5 +247,14 @@ export class OrgTeamStore {
       }
       this.sql.exec("DELETE FROM _team_sync_outbox WHERE revision = ?", row.revision);
     }));
+    const pendingRevocation = requireDelivery === true
+      ? this.hasPendingSync()
+      : requireDelivery && this.sql.exec("SELECT 1 FROM _team_sync_outbox WHERE user_id = ?", requireDelivery).toArray().length;
+    if (pendingRevocation) {
+      throw new FlamingoError("INTERNAL_ERROR", "Team changes were saved but revocation delivery is pending.", {
+        retryable: true,
+        hint: "Delivery retries automatically. Check current membership before repeating the change.",
+      });
+    }
   }
 }

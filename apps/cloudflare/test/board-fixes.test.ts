@@ -10,6 +10,7 @@ import {
   type LiveQueryServerFrame,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+import { PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { rollbackDatabase } from "../src/rollback.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
 import { resolveViewerName } from "../src/sites/viewer.ts";
@@ -251,6 +252,36 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
         ),
       /RULE_DENIED/,
     );
+  });
+
+  it("preserves a verified guest restriction when refreshing an ordinary member on a socket", async () => {
+    const { dbStub, ownerAuth, memberAuth, memberId } = await bootstrapOrg("live-guest");
+    await dbStub.setPrincipalRoles(ownerAuth, memberId, ["reader"]);
+    await dbStub.rulesApply(ownerAuth, { rules: `
+      match /shared/{id} { allow read: if true; }
+      match /internal/{id} { allow read: if !request.auth.token.flamingo.is_guest; }
+    ` });
+    const upgraded = await dbStub.fetch("https://flamingo.test/realtime", {
+      headers: { Upgrade: "websocket", [PRE_AUTH_HEADER]: JSON.stringify({ ...memberAuth, isGuest: true }) },
+    });
+    expect(upgraded.status).toBe(101);
+    const ws = upgraded.webSocket!;
+    ws.accept();
+    const reader = createWsReader(ws);
+    try {
+      const subscribe = (collection: string) => ws.send(JSON.stringify({
+        op: "subscribe", subId: collection, collection, includeInitial: false,
+      }));
+      subscribe("internal");
+      expect(await reader.next()).toMatchObject({ op: "error", code: "RULE_DENIED" });
+      subscribe("shared");
+      expect(await reader.next()).toMatchObject({ op: "subscribed" });
+      await dbStub.setPrincipalRoles(ownerAuth, memberId, []);
+      await dbStub.createRecord(ownerAuth, "shared", { text: "restricted" });
+      expect(await reader.next()).toMatchObject({ op: "error", code: "FORBIDDEN_SCOPE" });
+    } finally {
+      ws.close();
+    }
   });
 
   it("#16270: revoking org admin role or database grant takes effect immediately on open LiveQuery sockets", async () => {

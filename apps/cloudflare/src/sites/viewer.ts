@@ -7,9 +7,9 @@ import {
   type BrowserRoleInfo,
   type PreviewRoleUserInput,
 } from "@flamingo/protocol";
-import { getEffectiveRoles, holdsOwnerRole, isDatabaseOwner } from "@flamingo/core";
+import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { assertDatabaseGrant, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
+import { assertDatabaseGrant, currentMembership, databaseRoles, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { readBouncerSession, type FlamingoSession } from "../bouncer.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { assertDatabaseOwner } from "../templates.ts";
@@ -154,35 +154,10 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
     }
     const actorType = snapshot.roleSimulation.authorizedByPrincipalType ?? "user";
     if (actorType !== "service") {
-      const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.orgId, actorUid)).getMemberContext();
-      if (!member) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
-      }
-      if (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId)) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`, {
-          details: { databaseId },
-        });
-      }
-      const dbRoles = await env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId)).getPrincipalRoles(actorUid);
-      const realAuth: AuthContext = {
-        orgId: snapshot.orgId,
-        principalType: actorType,
-        uid: actorUid,
-        issuer: snapshot.issuer,
-        member: { id: member.id, roles: [...member.roles], dbGrants: [...member.dbGrants] },
-        dbRoles,
-        agent: null,
-        session: null,
-        claims: {},
-        scopes: snapshot.scopes,
-      };
-      if (!isDatabaseOwner(realAuth)) {
-        throw new FlamingoError(
-          "FORBIDDEN_SCOPE",
-          "Role simulation requires the 'owner' role on this database.",
-          { details: { databaseId, requiredRole: "owner" } },
-        );
-      }
+      const actor = await currentMembership(env, {
+        ...snapshot, principalType: actorType, uid: actorUid, roleSimulation: undefined, enforceRules: false,
+      });
+      await assertDatabaseOwner(env, actor, databaseId, "simulate database roles");
     }
     return {
       ...snapshot,
@@ -194,21 +169,11 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
   if (snapshot.principalType === "service") {
     return { ...snapshot, dbRoles: [], session: null };
   }
-  const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.orgId, snapshot.uid)).getMemberContext();
-  if (!member) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
-  }
-  if (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId)) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${snapshot.uid}' lacks access grant for database '${databaseId}'.`, {
-      details: { databaseId },
-    });
-  }
-  return {
-    ...snapshot,
-    member: { id: member.id, roles: [...member.roles], dbGrants: [...member.dbGrants] },
-    dbRoles: [],
-    session: snapshot.session ? await currentSession(env, snapshot, member.roles, databaseId) : null,
-  };
+  const auth = await currentMembership(env, snapshot);
+  assertDatabaseGrant(auth, databaseId);
+  if (auth.isGuest || auth.session) auth.dbRoles = await databaseRoles(env, auth, databaseId);
+  if (auth.session) auth.session = await currentSession(env, auth, databaseId);
+  return auth;
 }
 
 /**
@@ -231,10 +196,7 @@ export async function resolvePreviewAuth(
   if (!wantsSimulation) {
     let hydrated = callerAuth;
     if (databaseId) {
-      assertDatabaseGrant(callerAuth, databaseId);
-      const dbRoles = callerAuth.uid
-        ? await env.DATABASE_DO.getByName(doNames.database(callerAuth.orgId, databaseId)).getPrincipalRoles(callerAuth.uid)
-        : [];
+      const dbRoles = await databaseRoles(env, callerAuth, databaseId);
       hydrated = { ...callerAuth, dbRoles };
     }
     const displayName = await resolveViewerName(env, hydrated);
@@ -339,12 +301,10 @@ export function shellCachePartition(auth: AuthContext): string | undefined {
 async function currentSession(
   env: Env,
   snapshot: AuthContext,
-  memberRoles: string[],
   databaseId: string,
 ): Promise<AuthContext["session"]> {
   const db = env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId));
-  const dbRoles = await db.getPrincipalRoles(snapshot.uid!);
-  const isAdmin = snapshot.principalType === "service" || holdsOwnerRole([...memberRoles, ...dbRoles]);
+  const isAdmin = isDatabaseOwner(snapshot);
   try {
     return await db.resolveSessionForCaller(snapshot.session!.id, snapshot.uid, isAdmin);
   } catch (err) {

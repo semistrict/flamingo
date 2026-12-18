@@ -120,7 +120,7 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
       const settled = await Promise.all(
         chunk.map(async (target) => {
           try {
-            const overview = (await env.ORG_DO.getByName(doNames.org(target.orgId)).getOverview()) as OrgOverview;
+            const overview = (await env.ORG_DO.getByName(doNames.org(target.orgId)).getInternalOverview()) as OrgOverview;
             return { ...target, name: target.name ?? overview.name, databases: overview.databases };
           } catch (err) {
             const fe = toFlamingoError(err);
@@ -143,7 +143,7 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
   if (superadminDbsMatch && request.method === "GET") {
     await requireSuperadmin(request, env, url.origin);
     const orgId = decodeURIComponent(superadminDbsMatch[1]!);
-    const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getOverview()) as OrgOverview;
+    const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getInternalOverview()) as OrgOverview;
     return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
   }
   if (superadminRewriteMatch && request.method === "POST") {

@@ -1,7 +1,7 @@
 import { doNames, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
-import { resolveAuthContext } from "../auth.ts";
+import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { provisionBouncerTemporaryAccount, readBouncerSession } from "../bouncer.ts";
 
 export async function handleAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -63,7 +63,7 @@ export async function handleAuthRequest(request: Request, env: Env, url: URL): P
         origin: url.origin,
       });
       const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
-      const overview = await orgStub.getOverview();
+      const overview = await orgStub.getOverview(auth);
       return Response.json(
         {
           authenticated: true,
@@ -95,7 +95,8 @@ export async function handleAuthRequest(request: Request, env: Env, url: URL): P
     if (!session) {
       return Response.json({ authenticated: false, loginUrl: `${url.origin}/auth/login` }, { headers });
     }
-    const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview();
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(auth);
     return Response.json(
       {
         authenticated: true,

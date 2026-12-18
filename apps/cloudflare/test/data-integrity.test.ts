@@ -185,7 +185,7 @@ it("rolls billing forward on reads, ingestion, alarms and leases, preserving sto
   const now = new Date();
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
   await expire();
-  expect(await orgStub.getOverview()).toMatchObject({ quota: { opsUsed: 0, resetsAt: end } });
+  expect(await orgStub.getInternalOverview()).toMatchObject({ quota: { opsUsed: 0, resetsAt: end } });
   await expire();
   expect((await orgStub.getUsageReport()).quota).toMatchObject({ opsUsed: 0, resetsAt: end });
   await expire();

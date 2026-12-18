@@ -2,6 +2,7 @@ import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
 import { BouncerError, decodeBase64UrlJson, isOpaqueAccessToken, verifyIdToken } from "@bouncer/client";
 import {
   doNames,
+  hasScope,
   FlamingoError,
   isGenericAgentDisplayName,
   OidcAudienceSchema,
@@ -316,6 +317,15 @@ async function verifyWithOidcProviders(
   throw new FlamingoError("UNAUTHENTICATED", `OIDC JWT verification failed: ${msg}`);
 }
 
+/** Read team authority at its source, even while a MemberDO update is pending retry. */
+export async function currentMember(env: Env, orgId: string, uid: string): Promise<MemberContext | null> {
+  const [member, teams] = await Promise.all([
+    env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMemberContext(),
+    env.ORG_DO.getByName(doNames.org(orgId)).memberTeams(uid),
+  ]);
+  return member && { ...member, teams };
+}
+
 async function buildAuthFromVerified(
   env: Env,
   input: {
@@ -336,7 +346,7 @@ async function buildAuthFromVerified(
   },
 ): Promise<AuthContext> {
   const memberStub = env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId));
-  const existingMember = await memberStub.getMemberContext();
+  const existingMember = await currentMember(env, input.orgId, input.principalId);
   let member: MemberContext;
   if (!existingMember) {
     const created = await memberStub.upsertMember({
@@ -363,11 +373,9 @@ async function buildAuthFromVerified(
   let dbRoles: string[] = [];
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
-    assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
-    dbRoles = await dbStub.getPrincipalRoles(input.principalId, teams.map((team) => team.id));
-    if (isGuest) assertGuestGrant(member, dbRoles, input.databaseId);
+    dbRoles = await databaseRoles(env, { orgId: input.orgId, uid: input.principalId, member, teams, isGuest }, input.databaseId);
     if (input.sessionId) {
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
       const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...dbRoles]);
       session = await dbStub.resolveSessionForCaller(input.sessionId, input.principalId, isAdmin);
     }
@@ -423,14 +431,15 @@ async function buildAuthFromVerified(
       : null;
   const expiresAt = input.expiresAt !== undefined ? input.expiresAt : claimExpMs;
 
-  return {
+  const auth: AuthContext & { credentialGuest: boolean } = {
     orgId: input.orgId,
     principalType: input.principalType,
     uid: input.principalId,
     issuer: input.issuer,
-    member,
+    member: { ...member, teams, isGuest },
     teams,
     isGuest,
+    credentialGuest: input.extraRoles?.includes("guest") ?? false,
     dbRoles,
     agent:
       input.principalType === "agent"
@@ -449,6 +458,7 @@ async function buildAuthFromVerified(
     ...(expiresAt !== null ? { expiresAt } : {}),
     ...(input.temporary ? { temporary: true, temporaryExpiresAt: input.temporaryExpiresAt ?? null } : {}),
   };
+  return auth;
 }
 
 /** A thread only correlates calls within this authenticated principal and database. */
@@ -465,9 +475,58 @@ export function threadAuth(env: Env, auth: AuthContext, thread: string | null) {
   };
 }
 
+export function requireScope(auth: AuthContext, scope: string): void {
+  if (auth.expiresAt != null && auth.expiresAt <= Date.now()) {
+    throw new FlamingoError("TOKEN_EXPIRED", "Authentication token has expired.");
+  }
+  if (!hasScope(auth, scope)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `This token lacks the '${scope}' scope.`, {
+      details: { requiredScope: scope },
+    });
+  }
+}
+
+/** Keep a verified credential restriction separate from membership changes between refreshes.
+ * Older sealed viewers only have the effective flag, so preserve their restriction until reauthentication.
+ */
+export function refreshedMember(snapshot: AuthContext & { credentialGuest?: boolean }, member: MemberContext) {
+  const credentialGuest = snapshot.credentialGuest ?? Boolean(snapshot.isGuest || snapshot.member?.isGuest);
+  const teams = member.teams ?? [];
+  const isGuest = credentialGuest || Boolean(member.isGuest) || member.roles.includes("guest");
+  return { member: { ...member, teams, isGuest }, teams, isGuest, credentialGuest };
+}
+
+/** Refresh retained credentials without manufacturing membership or losing token restrictions. */
+export async function currentMembership(env: Env, snapshot: AuthContext): Promise<AuthContext> {
+  if (snapshot.expiresAt != null && snapshot.expiresAt <= Date.now()) {
+    throw new FlamingoError("TOKEN_EXPIRED", "Authentication token has expired.");
+  }
+  if (snapshot.principalType === "service") return snapshot;
+  const member = snapshot.uid && await currentMember(env, snapshot.orgId, snapshot.uid);
+  if (!member) throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
+  return { ...snapshot, ...refreshedMember(snapshot, member), dbRoles: [] };
+}
+
+export async function databaseRoles(
+  env: Env,
+  auth: Pick<AuthContext, "orgId" | "uid" | "member" | "teams" | "isGuest">,
+  databaseId: string,
+): Promise<string[]> {
+  assertDatabaseGrant(auth, databaseId);
+  const teams = auth.teams ?? auth.member?.teams ?? [];
+  const roles = auth.uid
+    ? await env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
+        .getPrincipalRoles(auth.uid, teams.map((team) => team.id))
+    : [];
+  if (auth.isGuest || auth.member?.isGuest) assertGuestGrant(auth.member, roles, databaseId);
+  return roles;
+}
+
 /** Guests have database access only. They cannot manage the shared catalog or inspect org-wide logs. */
 export function orgMemberOnly(auth: AuthContext): AuthContext {
-  if (auth.isGuest) throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot manage or inspect organization-wide resources.");
+  if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot manage or inspect organization-wide resources.");
+  }
   return auth;
 }
 

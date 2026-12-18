@@ -1,5 +1,6 @@
 import { ConnectionNameSchema, ConnectionRegistrationSchema, type ConnectionRegistration, FlamingoError, type AuthContext, type PageApi } from "@flamingo/protocol";
 import { DatabaseKeyring, KEY_TABLES_SQL, type SealedValue } from "./database-keyring.ts";
+import { orgMemberOnly } from "../auth.ts";
 import type { Env } from "../env.ts";
 
 export const CONNECTION_TABLES = KEY_TABLES_SQL + `
@@ -61,6 +62,11 @@ export function denied(message = "This connection needs a current grant from its
 }
 
 export function managementUser(auth: AuthContext): string {
+  return accountUser(orgMemberOnly(auth));
+}
+
+/** Personal account cleanup also permits explicitly authorized delegated logins. */
+export function accountUser(auth: AuthContext): string {
   if (!auth.uid || !auth.member || auth.principalType !== "user" || auth.agent || auth.bindingId ||
       auth.roleSimulation || auth.claims?.act || auth.extensionId || auth.session ||
       (auth.actorAgent && !auth.scopes.includes("connections:manage"))) {

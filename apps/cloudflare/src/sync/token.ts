@@ -1,5 +1,7 @@
 import { deriveSshHostKey } from "@flamingo/core/ssh/host-key";
-import { FlamingoError, normalizeScopes, type AuthContext, type PrincipalType } from "@flamingo/protocol";
+import { isDatabaseOwner } from "@flamingo/core";
+import { currentMembership, databaseRoles, requireScope } from "../auth.ts";
+import { doNames, FlamingoError, normalizeScopes, type AuthContext, type PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 
@@ -14,15 +16,13 @@ export type SyncMode = "readwrite" | "readonly";
 const TOKEN_PREFIX = "fls1_";
 
 interface SyncTokenPayload {
-  v: 1;
+  v: 2;
   org: string;
   db: string;
   uid: string | null;
   pt: PrincipalType;
   iss: string | null;
-  mid?: string;
-  r: string[];
-  dr: string[];
+  guest: boolean;
   sc: string[];
   s: SyncScope;
   m: SyncMode;
@@ -98,6 +98,21 @@ export async function resolveSyncEndpoint(env: Env, origin: string): Promise<Syn
   };
 }
 
+/** The token selects a database. Only current membership and database roles grant access. */
+async function syncCaller(env: Env, snapshot: AuthContext, databaseId: string, mode: SyncMode) {
+  requireScope(snapshot, mode === "readonly" ? "data:read" : "db:manage");
+  const [auth, meta] = await Promise.all([
+    currentMembership(env, snapshot),
+    env.ORG_DO.getByName(doNames.org(snapshot.orgId)).getDatabaseMeta(databaseId),
+  ]);
+  if (!meta) throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+  const caller = { ...auth, dbRoles: await databaseRoles(env, auth, databaseId) };
+  if (mode === "readwrite" && !isDatabaseOwner(caller)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Write sync requires database ownership.");
+  }
+  return caller;
+}
+
 /** Mint a short-lived AES-256-GCM sealed sync token bound to the caller's identity and database. */
 export async function mintSyncToken(
   env: Env,
@@ -109,21 +124,20 @@ export async function mintSyncToken(
     ttlSeconds?: number;
   },
 ): Promise<{ token: string; expiresAt: number }> {
+  auth = await syncCaller(env, auth, options.databaseId, options.mode);
   const ttl = Math.max(
     MIN_SYNC_TOKEN_TTL_SECONDS,
     Math.min(MAX_SYNC_TOKEN_TTL_SECONDS, options.ttlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS),
   );
-  const expiresAt = Date.now() + ttl * 1000;
+  const expiresAt = Math.min(auth.expiresAt ?? Infinity, Date.now() + ttl * 1000);
   const payload: SyncTokenPayload = {
-    v: 1,
+    v: 2,
     org: auth.orgId,
     db: options.databaseId,
     uid: auth.uid,
     pt: auth.principalType,
     iss: auth.issuer,
-    ...(auth.member?.id ? { mid: auth.member.id } : {}),
-    r: [...(auth.member?.roles ?? [])],
-    dr: [...(auth.dbRoles ?? [])],
+    guest: Boolean(auth.isGuest),
     sc: normalizeScopes(auth.scopes),
     s: options.scope,
     m: options.mode,
@@ -149,7 +163,7 @@ export async function mintSyncToken(
 export async function readSyncToken(env: Env, username: string): Promise<VerifiedSyncToken | null> {
   if (!username.startsWith(TOKEN_PREFIX)) return null;
   const payload = await unsealJson<SyncTokenPayload>(env, "sync-token", username.slice(TOKEN_PREFIX.length));
-  if (!payload || payload.v !== 1) return null;
+  if (!payload || payload.v !== 2) return null;
   if (typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
   if (!payload.org || !payload.db) return null;
 
@@ -159,33 +173,26 @@ export async function readSyncToken(env: Env, username: string): Promise<Verifie
     principalType: payload.pt,
     issuer: payload.iss,
     scopes: normalizeScopes(payload.sc),
-    dbRoles: [...(payload.dr ?? [])],
+    dbRoles: [],
+    isGuest: payload.guest,
     agent: null,
     session: payload.session ?? null,
     claims: {
       ...(payload.dn ? { name: payload.dn } : {}),
-      flamingo: {
-        org_id: payload.org,
-        org_member: true,
-        principal_type: payload.pt,
-        roles: payload.r,
-      },
     },
-    member: {
-      id: payload.mid ?? `mem_${payload.org}:${payload.uid ?? "sync"}`,
-      roles: payload.r,
-      dbGrants: [payload.db],
-    },
+    member: null,
     ...(payload.aa ? { actorAgent: payload.aa } : {}),
     expiresAt: payload.exp,
   };
 
+  const caller = await syncCaller(env, auth, payload.db, payload.m).catch(() => null);
+  if (!caller) return null;
   return {
     databaseId: payload.db,
     scope: payload.s,
     mode: payload.m,
     expiresAt: payload.exp,
-    auth,
+    auth: caller,
   };
 }
 

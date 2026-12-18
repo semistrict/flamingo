@@ -462,7 +462,7 @@ export async function preparePreview(
   if (input.html !== undefined) {
     const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
     const [overview, themeRecord] = (await Promise.all([
-      orgStub.getOverview(),
+      orgStub.getOverview(auth),
       orgStub.getOrgTheme(),
     ])) as [OrgOverview, OrgThemeRecord | null];
     const dbMeta = overview.databases.find((d) => d.id === databaseId);

@@ -543,7 +543,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
 
     // 7. Lazy backfill: resetting site metadata to NULL re-syncs from DatabaseDO on getOverview()
     await orgStub.resetDatabaseSiteInfo(databaseId);
-    const overviewAfterReset = (await orgStub.getOverview()) as unknown as OrgOverview;
+    const overviewAfterReset = (await orgStub.getOverview(auth)) as unknown as OrgOverview;
     expect(overviewAfterReset.databases.find((d) => d.id === databaseId)).toMatchObject({
       hasSite: true,
       siteRoute: "/",
@@ -640,6 +640,12 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     const r2Key = ((await orgStub.getDatabaseSitePreviewState(databaseId)) as { sitePreviewKey: string }).sitePreviewKey;
     expect(r2Key).toMatch(new RegExp(`^site-previews/${orgId}/${databaseId}\\.dk_.*\\.png$`));
     expect(await env.ASSETS_BUCKET.head(r2Key)).not.toBeNull();
+
+    // A guest with access to the HTML cannot reuse a member's rendering, even conditionally.
+    await expect(renderOrServeSitePreview({
+      env, origin: "https://flamingo.test", auth: { ...auth, isGuest: true }, databaseId,
+      ifNoneMatch: etag1, launcher: launchSpy,
+    })).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
 
     // Second request: HIT from R2 without launching Chromium
     const res2 = await renderOrServeSitePreview({

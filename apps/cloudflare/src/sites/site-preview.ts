@@ -5,6 +5,7 @@ import {
   toFlamingoError,
   type AuthContext,
 } from "@flamingo/protocol";
+import { orgMemberOnly } from "../auth.ts";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { contentCacheControl } from "../content-cache.ts";
@@ -62,6 +63,8 @@ export async function renderOrServeSitePreview(input: {
   launcher?: PreviewBrowserLauncher;
 }): Promise<Response> {
   const { env, origin, auth, databaseId, ifNoneMatch, forceRefresh = false, launcher } = input;
+  // Shared thumbnails are rendered with non-guest member permissions.
+  orgMemberOnly(auth);
   const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const state = (await orgStub.getDatabaseSitePreviewState(databaseId)) as DatabaseSitePreviewState | null;
 

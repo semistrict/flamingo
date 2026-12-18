@@ -49,7 +49,7 @@ describe("tenant-era storage", () => {
       );
     });
 
-    expect(await orgStub.getOverview()).toMatchObject({ orgId, name: "Legacy Org" });
+    expect(await orgStub.getInternalOverview()).toMatchObject({ orgId, name: "Legacy Org" });
     expect(await query(orgStub, "SELECT name FROM sqlite_master WHERE name = '_tenant_meta'")).toEqual([]);
     expect(await query(orgStub, "SELECT scopes_json FROM _api_keys")).toEqual([
       { scopes_json: '["org:read","data:read"]' },

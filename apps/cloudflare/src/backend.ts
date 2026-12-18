@@ -23,6 +23,7 @@ import {
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import {
+  authorizedCatalog,
   assertDatabaseOwner,
   createDatabase,
   listVisibleTemplates,
@@ -100,7 +101,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     connectionsInspect: (auth, section) => inspectConnections(env, origin, auth, section),
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
     connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
-    orgOverview: (auth) => orgStub(auth).getOverview(auth.isGuest ? auth : undefined),
+    orgOverview: (auth) => orgStub(auth).getOverview(auth),
     teamsList: async (auth) => {
       const teams = await orgStub(auth).listTeams();
       if (!auth.isGuest) return teams;
@@ -123,7 +124,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     },
     orgWorkspace: async (auth) => {
       const [rawOverview, ws] = await Promise.all([
-        orgStub(auth).getOverview(auth.isGuest ? auth : undefined),
+        orgStub(auth).getOverview(auth),
         memberStub(auth).getWorkspaceState(),
       ]);
       const overview = rawOverview as unknown as OrgOverview;
@@ -213,7 +214,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       memberStub(auth).setDatabaseStarred(input.databaseId, input.starred),
     workspaceSetMuted: (auth, input) =>
       memberStub(auth).setDatabaseMuted(input.databaseId, input.muted),
-    orgAuditLog: (auth, input) => orgStub(orgMemberOnly(auth)).queryAuditLog(input),
+    orgAuditLog: async (auth, input) => (await authorizedCatalog(env, auth, "org:read")).queryAuditLog(input),
     orgThemeGet: async (auth) => {
       const record = (await orgStub(auth).getOrgTheme()) as OrgThemeRecord | null;
       return resolveOrgTheme(record);
@@ -232,23 +233,23 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     },
     databaseCreate: (auth, input) => createDatabase(env, orgMemberOnly(auth), input, source),
     databaseClone: (auth, input) => cloneDatabase(env, orgMemberOnly(auth), input, source),
-    databaseRename: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+    databaseRename: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
     logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
     logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
-    databaseMove: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
-    databaseMoveMany: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
-    folderCreate: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
-    folderRename: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
-    folderDelete: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+    databaseMove: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+    databaseMoveMany: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage", input.databaseIds)).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
+    folderCreate: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage")).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+    folderRename: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage")).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+    folderDelete: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage")).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     extensionsList: async (auth, input) => {
       const extensions = input.databaseId
         ? await listEffectiveExtensions(env, auth.orgId, input.databaseId)
@@ -282,7 +283,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     },
     templatesList: (auth) => listVisibleTemplates(env, orgMemberOnly(auth).orgId),
     databaseTemplateSet: async (auth, input) => {
-      await assertDatabaseOwner(env, auth, input.databaseId);
+      await assertDatabaseOwner(env, orgMemberOnly(auth), input.databaseId);
       return setDatabaseTemplate(
         env,
         auth.orgId,
@@ -292,8 +293,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         auditActorFromAuth(auth, source),
       );
     },
-    databaseDelete: (auth, input) =>
-      orgStub(orgMemberOnly(auth)).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+    databaseDelete: async (auth, input) =>
+      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) => {
@@ -458,7 +459,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         ifVersion: input.ifVersion,
         ignoreHtmlErrors: input.ignoreHtmlErrors,
       }),
-    usageReport: (auth, input) => orgStub(orgMemberOnly(auth)).getUsageReport({ databaseId: input.databaseId }),
+    usageReport: async (auth, { databaseId }) => {
+      const org = await authorizedCatalog(env, auth, "billing:read", databaseId ? [databaseId] : undefined);
+      return org.getUsageReport({ databaseId });
+    },
     apisList: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
       // Workers RPC stub types cannot express `Record<string, unknown>` document data.
@@ -514,8 +518,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           ? { next: `Call apis_manage({ action: 'request_secret', ... }) for each unset secret field (path '${record.path}').` }
           : {}),
         ...(auth2.type === "connection" ? {
-          settingsUrl: `${origin}/settings?tab=connections`,
-          next: `Ask a maintainer to review and grant '${auth2.name}' at ${origin}/settings?tab=connections.`,
+          settingsUrl: `${origin}/settings/connections`,
+          next: `Ask a maintainer to review and grant '${auth2.name}' at ${origin}/settings/connections.`,
         } : {}),
         ...(auth2.type === "oauth2" ? { callbackUrl: `${origin}${API_OAUTH_CALLBACK_PATH}` } : {}),
       };
@@ -630,25 +634,12 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       };
     },
     projectSyncCommand: async (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
       const mode = input.mode ?? "readwrite";
       const scope = input.scope ?? "project";
-      if (mode === "readwrite") {
-        await assertDatabaseOwner(env, auth, input.databaseId);
-      } else {
-        // Verify database exists and is accessible to this org
-        const meta = await orgStub(auth).getDatabaseMeta(input.databaseId);
-        if (!meta) {
-          throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
-        }
-      }
-      const endpoint = await resolveSyncEndpoint(env, origin);
-      const { token, expiresAt } = await mintSyncToken(env, auth, {
-        databaseId: input.databaseId,
-        scope,
-        mode,
-        ttlSeconds: input.ttlSeconds,
-      });
+      const [endpoint, { token, expiresAt }] = await Promise.all([
+        resolveSyncEndpoint(env, origin),
+        mintSyncToken(env, auth, { databaseId: input.databaseId, scope, mode, ttlSeconds: input.ttlSeconds }),
+      ]);
       return buildSyncCommands({
         endpoint,
         token,

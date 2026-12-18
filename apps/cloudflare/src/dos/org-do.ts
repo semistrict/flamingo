@@ -1,4 +1,4 @@
-import { managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import { accountUser, managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
 import {
@@ -458,7 +458,7 @@ export class OrgDO extends FlamingoDurableObject {
   async listConnections(auth: AuthContext) { return this.directory(auth).list(auth); }
 
   async accountGrant(auth: AuthContext, name: string, databaseId: string, alias: string) {
-    managementUser(auth);
+    accountUser(auth);
     if (auth.orgId !== this.getMetaOrThrow().org_id) denied();
     const grant = this.ctx.storage.sql.exec<{ grant_key: string }>(
       "SELECT grant_key FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?", name, databaseId, alias,
@@ -473,12 +473,15 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async changeConnection(auth: AuthContext, name: string, revision: string, change: Change, actor?: AuditActor) {
+    managementUser(auth);
     if (change.action === "maintainers") {
       if (change.members.length > 32) denied();
-      for (const uid of change.members) {
+      await Promise.all(change.members.map(async (uid) => {
         const member = await this.env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid)).getMember();
-        if (member?.principalType !== "user") denied("Choose existing human organization members.");
-      }
+        if (member?.principalType !== "user" || member.roles.includes("guest")) {
+          denied("Choose existing non-guest human organization members.");
+        }
+      }));
     }
     await this.directory(auth).change(auth, name, revision, change, () => {
       this.audit.recordSync({
@@ -662,6 +665,7 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async listTeams() { return this.teams.list(); }
+  async memberTeams(userId: string) { return this.teams.summaries(userId); }
   async getTeam(teamId: string) { return this.teams.get(teamId); }
   async resolveTeamSlug(slug: string) { return this.teams.resolve(slug); }
 
@@ -701,7 +705,17 @@ export class OrgDO extends FlamingoDurableObject {
     this.teams.syncUserGrant(databaseId, userId, granted);
   }
 
-  async getOverview(caller?: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
+  async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
+    if (!caller) throw new FlamingoError("UNAUTHENTICATED", "A caller is required for organization discovery.");
+    return this.readOverview(caller);
+  }
+
+  /** Only for platform administration after its independent superadmin check. */
+  async getInternalOverview(): Promise<OrgOverview> {
+    return this.readOverview(null);
+  }
+
+  private async readOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest"> | null): Promise<OrgOverview> {
     const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
@@ -719,7 +733,8 @@ export class OrgDO extends FlamingoDurableObject {
         .toArray();
     }
 
-    if (caller?.isGuest) {
+    const guest = caller?.isGuest || caller?.member?.isGuest || caller?.member?.roles.includes("guest");
+    if (guest && caller) {
       const visible = this.teams.guestDatabases(caller.uid ?? "", caller.member?.dbGrants ?? []);
       dbRows = dbRows.filter((row) => visible.has(row.id));
     }
@@ -777,9 +792,9 @@ export class OrgDO extends FlamingoDurableObject {
           }
         : {}),
       databases,
-      folders: caller?.isGuest ? folders.filter((f) => databases.some((db) => db.folderId === f.id)) : folders,
-      agents: caller?.isGuest ? [] : agents,
-      oidcProviders: caller?.isGuest ? [] : oidcProviders,
+      folders: guest ? folders.filter((f) => databases.some((db) => db.folderId === f.id)) : folders,
+      agents: guest ? [] : agents,
+      oidcProviders: guest ? [] : oidcProviders,
       quota: {
         opsLimit: meta.ops_limit,
         opsUsed: meta.ops_used,
@@ -1308,7 +1323,7 @@ export class OrgDO extends FlamingoDurableObject {
       databaseName: existing.name,
       kind: "database.delete",
       title: `Deleted database "${existing.name}"`,
-      href: "/?view=all",
+      href: "/databases",
       actor: resolvedDeleteActor,
       recipientUserIds: [existing.owner_id],
       touchOrg: false,

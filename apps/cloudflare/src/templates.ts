@@ -15,7 +15,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "./env.ts";
-import { assertDatabaseGrant, auditActorFromAuth } from "./auth.ts";
+import { assertDatabaseGrant, assertOrgAdmin, currentMembership, databaseRoles, requireScope, orgMemberOnly, auditActorFromAuth } from "./auth.ts";
 import { installExtensionFromSource } from "./extensions.ts";
 import { assertCanOwnCopy, createDatabaseCopy, resolveCopyFolder } from "./copies.ts";
 
@@ -59,6 +59,7 @@ async function templateInfo(env: Env, ref: TemplateRef): Promise<DatabaseTemplat
 
 /** The template behind `ref`, if the caller may instantiate it. */
 export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: string): Promise<DatabaseTemplateInfo> {
+  orgMemberOnly(caller);
   const info = await templateInfo(env, resolveTemplateRef(env, ref));
   if (!info || (info.visibility !== "public" && info.orgId !== caller.orgId)) {
     throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`, {
@@ -89,6 +90,7 @@ export async function createDatabase(
   input: CreateDatabaseInput,
   source: AuditSource = "api",
 ): Promise<DatabaseMeta> {
+  requireScope(orgMemberOnly(caller), "db:manage");
   const created = input.template
     ? await createDatabaseFromTemplate(
         env,
@@ -214,6 +216,27 @@ export async function setDatabaseTemplate(
 }
 
 
+/** Shared catalog mutations target owned databases. Organization-wide actions require an admin. */
+export async function authorizedCatalog(
+  env: Env,
+  auth: AuthContext,
+  scope: "db:manage" | "org:read" | "billing:read",
+  databaseIds?: readonly string[],
+) {
+  requireScope(orgMemberOnly(auth), scope);
+  if (databaseIds) {
+    if (!Array.isArray(databaseIds) || !databaseIds.length || databaseIds.length > 100 ||
+        databaseIds.some((id) => typeof id !== "string" || !id || id !== id.trim())) {
+      throw new FlamingoError("INVALID_QUERY", "Provide between 1 and 100 valid database IDs.");
+    }
+    const caller = orgMemberOnly(await currentMembership(env, auth));
+    await Promise.all([...new Set(databaseIds)].map((id) => assertDatabaseOwner(env, caller, id)));
+  } else {
+    await assertOrgAdmin(env, auth, "manage shared folders or inspect organization-wide logs and usage");
+  }
+  return env.ORG_DO.getByName(doNames.org(auth.orgId));
+}
+
 /**
  * Require the caller to hold a grant for `databaseId` and, right now, its owner role
  * (roles live in the DatabaseDO; ones captured when the caller authenticated may be stale).
@@ -224,10 +247,7 @@ export async function assertDatabaseOwner(
   databaseId: string,
   action = "manage this database's settings",
 ): Promise<void> {
-  assertDatabaseGrant(caller, databaseId);
-  const dbRoles = caller.uid
-    ? await env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).getPrincipalRoles(caller.uid)
-    : [];
+  const dbRoles = await databaseRoles(env, caller, databaseId);
   if (!isDatabaseOwner({ ...caller, dbRoles })) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",

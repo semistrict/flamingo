@@ -165,7 +165,7 @@ import {
 } from "@flamingo/core";
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { assertDatabaseGrant, assertGuestGrant, resolveAuthContext } from "../auth.ts";
+import { assertDatabaseGrant, assertGuestGrant, currentMember, refreshedMember, resolveAuthContext } from "../auth.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
@@ -1608,6 +1608,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     const now = new Date().toISOString();
     this.ctx.storage.transactionSync(() => {
+      if (!cleanRoles.includes("owner") && this.getPrincipalRolesSync(principalId).includes("owner") &&
+          hydrated.principalType !== "service" && !hydrated.member?.roles.includes("admin") &&
+          !this.listRolesSync().some((entry) => entry.principalId !== principalId && entry.roles.includes("owner"))) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Grant another principal the owner role before removing the last owner.");
+      }
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
         principalId,
@@ -1643,7 +1648,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       kind: "role.set",
       title: cleanRoles.length > 0 ? `Granted ${cleanRoles.join(", ")} role` : "Removed database roles",
       body: `Principal: ${principalId}`,
-      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=internals`,
+      href: `/databases/${encodeURIComponent(meta.databaseId)}/internals`,
       details: { principalId, roles: cleanRoles },
       forceUnreadForUserIds: isTeam ? [] : [principalId],
       nowIso: now,
@@ -2289,7 +2294,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       await this.emitActivity(meta, hydrated, {
         kind: "rules.apply",
         title: `Applied Security Rules v${result.version}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=rules`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}/rules`,
         details: { version: result.version },
         nowIso: now,
       });
@@ -2872,8 +2877,8 @@ export class DatabaseDO extends FlamingoDurableObject {
         ),
       };
     }
-    const teams = freshMember.teams ?? [];
-    const isGuest = freshMember.isGuest ?? false;
+    const fresh = refreshedMember(raw, freshMember);
+    const { teams, isGuest } = fresh;
     if (isGuest) {
       try {
         assertGuestGrant(freshMember, this.getPrincipalRolesSync(raw.uid, teams.map((team) => team.id)), databaseId);
@@ -2899,9 +2904,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       ok: true,
       auth: {
         ...raw,
-        member: freshMember,
-        teams,
-        isGuest,
+        ...fresh,
       },
       changed: true,
     };
@@ -2925,7 +2928,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const lookupUid = this.memberLookupUid(raw);
     if (lookupUid || raw.roleSimulation) {
       const freshMember = lookupUid
-        ? await this.env.MEMBER_DO.getByName(doNames.member(raw.orgId, lookupUid)).getMemberContext()
+        ? await currentMember(this.env, raw.orgId, lookupUid)
         : null;
       const checked = this.applyFreshMember(raw, freshMember, databaseId);
       if (!checked.ok) throw checked.error;
@@ -5879,15 +5882,16 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private listStakeholderUserIdsSync(auth?: AuthContext): string[] {
-    const ids = new Set<string>();
+    const ids = new Set(auth?.session?.participants ?? []);
     const roleRows = this.ctx.storage.sql
-      .exec<{ principal_id: string }>("SELECT principal_id FROM _db_roles")
+      .exec<{ principal_id: string; role_count: number }>(
+        "SELECT principal_id, json_array_length(roles_json) AS role_count FROM _db_roles",
+      )
       .toArray();
     for (const row of roleRows) {
-      ids.add(row.principal_id);
-    }
-    for (const p of auth?.session?.participants ?? []) {
-      ids.add(p);
+      // An explicit revocation also overrides an old session participant list.
+      if (row.role_count > 0) ids.add(row.principal_id);
+      else ids.delete(row.principal_id);
     }
     return [...ids].filter((id) => !id.startsWith("tm_"));
   }
@@ -6152,7 +6156,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     await this.emitActivity(meta, hydrated, {
       kind: "checkpoint.create",
       title: label ? `Saved checkpoint "${label}"` : "Saved database checkpoint",
-      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+      href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
       details: { checkpointId, ...(label ? { label } : {}) },
       nowIso: createdAt,
     });
@@ -6287,7 +6291,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         title: result.label
           ? `Rolled back to "${result.label}"`
           : `Rolled back to checkpoint ${result.checkpointId}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
         details: { checkpointId: result.checkpointId, ...(result.label ? { label: result.label } : {}) },
       });
       this.closeSocketsForRollback();
@@ -6314,7 +6318,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       title: rollback.label
         ? `Rolled back to "${rollback.label}"`
         : `Rolled back to checkpoint ${rollback.checkpointId}`,
-      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+      href: `/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
       details: { checkpointId: rollback.checkpointId, ...(rollback.label ? { label: rollback.label } : {}) },
     });
   }
@@ -7508,9 +7512,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (memberLookups.size > 0) {
       await Promise.all(
         [...memberLookups.values()].map(async ({ orgId, uid }) => {
-          const member = await this.env.MEMBER_DO.getByName(
-            doNames.member(orgId, uid),
-          ).getMemberContext();
+          const member = await currentMember(this.env, orgId, uid);
           memberByUid.set(uid, member);
         }),
       );
@@ -7945,9 +7947,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (memberLookups.size > 0) {
       await Promise.all(
         [...memberLookups.values()].map(async ({ orgId, uid }) => {
-          const member = await this.env.MEMBER_DO.getByName(
-            doNames.member(orgId, uid),
-          ).getMemberContext();
+          const member = await currentMember(this.env, orgId, uid);
           memberByUid.set(uid, member);
         }),
       );

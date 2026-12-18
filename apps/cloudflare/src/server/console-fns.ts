@@ -13,6 +13,7 @@ import {
   type OrgThemeRecord,
   type ResolvedOrgTheme,
 } from "@flamingo/protocol";
+import { resolveAuthFromBouncerSession } from "@/auth.ts";
 import { listVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerIssuerUrl,
@@ -197,9 +198,10 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       };
     }
 
+    const auth = resolveAuthFromBouncerSession(env, session);
     const [rawOverviewResult, templates, workspace] = await Promise.all([
-      env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(),
-      listVisibleTemplates(env, session.orgId),
+      auth.then((caller) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(caller)),
+      auth.then((caller) => caller.isGuest ? [] : listVisibleTemplates(env, session.orgId)),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
@@ -245,8 +247,9 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
       };
     }
 
+    const auth = resolveAuthFromBouncerSession(env, session);
     const [rawOverviewResult, workspace] = await Promise.all([
-      env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(),
+      auth.then((caller) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(caller)),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
@@ -317,6 +320,8 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
       return emptySettingsSectionState(section);
     }
 
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    if (auth.isGuest) return emptySettingsSectionState(section);
     const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
 
     const [rawOrgTheme, bouncerClientsRes, bouncerOrgsRes, orgMembersRes, orgInvitesRes] =

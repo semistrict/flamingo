@@ -27,7 +27,8 @@ import { htmlPage } from "../html-page.ts";
 import { jsonError } from "../http.ts";
 import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
-import { listEffectiveExtensions, parseFeaturedExtensions } from "../extensions.ts";
+import { databaseRoles } from "../auth.ts";
+import { listEffectiveExtensions } from "../extensions.ts";
 import { mintExtSandboxToken } from "./extensions.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
@@ -131,24 +132,9 @@ async function serveShell(
   }
   const { auth, session, setCookie, previewHideChrome } = viewer;
   const db = databaseStub(env, site.orgId, site.databaseId);
-  // Default extension discovery can seed the org. Defer that work until page rules
-  // have passed, and likewise only record an open for an authorized HTML page.
-  const deferExtensions = parseFeaturedExtensions(env).some((entry) => entry.default);
   let page: ResolvedSitePage | null;
-  let themeState: Awaited<ReturnType<typeof loadTheme>>;
-  let extensions: Awaited<ReturnType<typeof loadExtensions>> | null;
-  let viewerName: string | null;
-  let viewerDbRoles: string[];
   try {
-    [page, themeState, extensions, viewerName, viewerDbRoles] = await Promise.all([
-      timing.measure("page", () => db.resolveSitePage(auth, site.route)),
-      loadTheme(env, site.orgId, timing),
-      previewHideChrome ? [] : deferExtensions ? null : loadExtensions(env, site.orgId, site.databaseId, timing),
-      timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
-      auth.roleSimulation || !auth.uid
-        ? auth.dbRoles ?? []
-        : timing.measure("roles", () => db.getPrincipalRoles(auth.uid!)).catch(() => []),
-    ]);
+    page = await timing.measure("page", () => db.resolveSitePage(auth, site.route));
   } catch (err) {
     if (setCookie.length > 0) {
       const errHeaders = new Headers({ "Cache-Control": "no-store" });
@@ -188,9 +174,13 @@ async function serveShell(
     auth.principalType === "user" &&
     Boolean(auth.uid) &&
     Boolean(session);
-  const [effectiveExtensions, siteCtx, memberDbState] = await Promise.all([
-    extensions ?? loadExtensions(env, site.orgId, site.databaseId, timing),
-    extensions === null || extensions.length > 0
+  // Only authorized HTML requests need shell metadata or may seed default extensions.
+  const [themeState, viewerName, viewerDbRoles, effectiveExtensions, siteCtx, memberDbState] = await Promise.all([
+    loadTheme(env, site.orgId, timing),
+    timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
+    auth.roleSimulation ? auth.dbRoles : timing.measure("roles", () => databaseRoles(env, auth, site.databaseId)),
+    previewHideChrome ? [] : loadExtensions(env, site.orgId, site.databaseId, timing),
+    !previewHideChrome
       ? timing.measure("context", () => db.getSiteContext(auth)).catch(() => null)
       : null,
     trackMemberOpen || canStar

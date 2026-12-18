@@ -4,8 +4,8 @@ import {
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
 import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
-import { assertDatabaseGrant, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
-import { denied, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
+import { assertDatabaseGrant, databaseRoles, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
+import { accountUser, denied, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
@@ -33,7 +33,7 @@ async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSes
 async function dashboard(env: Env, auth: AuthContext) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const [connections, accounts, { databases }] = await Promise.all([
-    org.listConnections(auth), env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(), org.getOverview() as Promise<OrgOverview>,
+    org.listConnections(auth), env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(), org.getOverview(auth) as Promise<OrgOverview>,
   ]);
   const maintained = connections.filter(c => c.manages).map(c => c.name);
   const allowed = auth.member!.dbGrants;
@@ -107,13 +107,13 @@ async function openDraft(env: Env, auth: AuthContext, token: string) {
   return draft.input;
 }
 
-function commandUser(env: Env, auth: AuthContext) {
+function commandUser(env: Env, auth: AuthContext, personal = false) {
   if (auth.issuer !== getBouncerIssuerUrl(env) || auth.temporary || !auth.scopes.includes("connections:manage")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Connection management requires explicit user authorization.", {
       hint: "Sign in with flamingo login --connections or request connections:manage through OAuth.",
     });
   }
-  return managementUser(auth);
+  return personal ? accountUser(auth) : managementUser(auth);
 }
 
 export async function inspectConnections(env: Env, origin: string, auth: AuthContext, section: "overview" | "members") {
@@ -156,7 +156,7 @@ export async function connectLink(env: Env, origin: string, auth: AuthContext, i
 }
 
 export async function manageConnection(env: Env, origin: string, auth: AuthContext, input: ConnectionChange, source: AuditSource) {
-  const uid = commandUser(env, auth);
+  const uid = commandUser(env, auth, input.action === "disconnect" || input.action === "disconnect_here");
   return applyChange(env, origin, auth, uid, input, source);
 }
 
@@ -202,6 +202,7 @@ async function testConnection(env: Env, auth: AuthContext, uid: string, name: st
 
 async function applyChange(env: Env, origin: string, auth: AuthContext, uid: string, input: ConnectionChange, source: AuditSource) {
   const { name, action, revision, secret } = input;
+  if (action !== "disconnect" && action !== "disconnect_here") managementUser(auth);
   if (action === "test") return testConnection(env, auth, uid, name, revision);
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
@@ -219,7 +220,7 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
   if (action === "disconnect" || action === "disconnect_here") {
     let grant: string | undefined;
     if (action === "disconnect_here") {
-      assertDatabaseGrant(auth, input.databaseId!);
+      await databaseRoles(env, auth, input.databaseId!);
       grant = await org.accountGrant(auth, name, input.databaseId!, input.api!);
     }
     await member.disconnectAccount(name, grant);
@@ -284,7 +285,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
   const match = /^\/v1\/orgs\/([^/]+)\/connections$/.exec(url.pathname);
   if (!match) return null;
   const json = request.headers.get("Accept")?.includes("application/json");
-  const settings = new URL("/settings?tab=connections", url);
+  const settings = new URL("/settings/connections", url);
   try {
     const orgId = decodeURIComponent(match[1]!);
     const { session, sessionMismatch } = await readBouncerSession(request, env, {
@@ -298,7 +299,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
       return Response.redirect(login.href, 302);
     }
     if (!json && request.method === "GET") {
-      if (session.orgId !== orgId) settings.searchParams.set("tab", "organization");
+      if (session.orgId !== orgId) settings.pathname = "/settings/general";
       else if (url.searchParams.has("draft")) {
         settings.hash = "draft=" + encodeURIComponent(url.searchParams.get("draft")!);
       } else if (url.searchParams.has("connect")) {
@@ -322,6 +323,11 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
       return json ? Response.json({ ok: true }, { headers }) : Response.redirect(settings.href, 303);
     }
     if (request.method !== "GET") denied();
+    if (auth.isGuest && !url.searchParams.has("draft") && !url.searchParams.has("members")) {
+      const accounts = await env.MEMBER_DO.getByName(doNames.member(orgId, uid)).listAccounts();
+      return Response.json({ accounts, connections: [], requests: [], members: [], incomplete: false }, { headers });
+    }
+    managementUser(auth);
     if (url.searchParams.has("draft")) {
       return Response.json(await openDraft(env, auth, url.searchParams.get("draft")!), { headers });
     }

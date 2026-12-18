@@ -1,8 +1,8 @@
 import { DatabaseSurfaceSchema, doNames, FlamingoError, type LogLevel, type LogSource } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { isSameOriginRequest } from "../http.ts";
-import { auditActorFromSession, resolveAuthFromBouncerSession } from "../auth.ts";
-import { createDatabase } from "../templates.ts";
+import { orgMemberOnly, auditActorFromSession, resolveAuthFromBouncerSession } from "../auth.ts";
+import { authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
 import { renderOrServeSitePreview } from "../sites/site-preview.ts";
 import { requireApiSession } from "./shared.ts";
@@ -70,7 +70,9 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     if (!body || typeof body.name !== "string") {
       throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
     }
-    const updated = await env.ORG_DO.getByName(doNames.org(session.orgId)).renameDatabase({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const updated = await org.renameDatabase({
       databaseId,
       name: body.name,
       actor: auditActorFromSession(session),
@@ -85,7 +87,7 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     const body = ((await request.json().catch(() => null)) ?? {}) as { name?: string; id?: string; folderId?: string | null };
     const cloned = await cloneDatabase(
       env,
-      await resolveAuthFromBouncerSession(env, session, { databaseId }),
+      orgMemberOnly(await resolveAuthFromBouncerSession(env, session, { databaseId })),
       { databaseId, name: body.name, id: body.id, folderId: body.folderId },
       "console",
     );
@@ -103,7 +105,9 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     if (body.folderId !== null && typeof body.folderId !== "string") {
       throw new FlamingoError("INVALID_QUERY", "'folderId' must be a string or null.");
     }
-    const updated = await env.ORG_DO.getByName(doNames.org(session.orgId)).moveDatabase({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const updated = await org.moveDatabase({
       databaseId,
       folderId: body.folderId,
       actor: auditActorFromSession(session),
@@ -204,7 +208,9 @@ export async function handleConsoleLogsAndFoldersRequest(request: Request, env: 
   if (url.pathname === "/api/console/audit-log" && request.method === "GET") {
     const session = await requireApiSession(request, env, "view organization audit log");
     const limitParam = url.searchParams.get("limit");
-    const result = await env.ORG_DO.getByName(doNames.org(session.orgId)).queryAuditLog({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "org:read");
+    const result = await org.queryAuditLog({
       ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
       ...(url.searchParams.get("resourceType")
         ? { resourceType: url.searchParams.get("resourceType") as never }
@@ -223,7 +229,9 @@ export async function handleConsoleLogsAndFoldersRequest(request: Request, env: 
     if (!body || typeof body.name !== "string") {
       throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
     }
-    const folder = await env.ORG_DO.getByName(doNames.org(session.orgId)).createFolder({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage");
+    const folder = await org.createFolder({
       name: body.name,
       actor: auditActorFromSession(session),
     });
@@ -238,7 +246,9 @@ export async function handleConsoleLogsAndFoldersRequest(request: Request, env: 
     if (!body || typeof body.name !== "string") {
       throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
     }
-    const folder = await env.ORG_DO.getByName(doNames.org(session.orgId)).renameFolder({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage");
+    const folder = await org.renameFolder({
       folderId,
       name: body.name,
       actor: auditActorFromSession(session),
@@ -249,7 +259,9 @@ export async function handleConsoleLogsAndFoldersRequest(request: Request, env: 
   if (folderMatch && request.method === "DELETE") {
     const session = await requireApiSession(request, env, "delete a folder");
     const folderId = decodeURIComponent(folderMatch[1]!);
-    const deleted = await env.ORG_DO.getByName(doNames.org(session.orgId)).deleteFolder({
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage");
+    const deleted = await org.deleteFolder({
       folderId,
       actor: auditActorFromSession(session),
     });

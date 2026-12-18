@@ -40,7 +40,7 @@ match /sessions/{sessionId}/tasks/{taskId} {
 `;
 
 describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
-  async function bootstrapOrgAndDb(label: string, opts?: { opsLimit?: number }) {
+  async function bootstrapOrgAndDb(label: string, opts?: { opsLimit?: number; admin?: boolean; userScopes?: string[] }) {
     const orgId = createId("org");
     const ownerUserId = createId("user");
     const endUserId = createId("user");
@@ -58,7 +58,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       orgId,
       principalId: ownerUserId,
       principalType: "user",
-      roles: ["member"],
+      roles: opts?.admin ? ["admin"] : ["member"],
       dbGrants: ["*"],
     });
 
@@ -79,7 +79,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const endUserKey = await orgStub.issueApiKey({
       principalId: endUserId,
       principalType: "user",
-      scopes: ["data:read", "data:write", "assets:write", "sessions:write"],
+      scopes: opts?.userScopes ?? ["data:read", "data:write", "assets:write", "sessions:write"],
     });
 
     // Register a first-class runtime Agent (gets its own MemberDO + OAuth 2.1 client credentials)
@@ -105,6 +105,47 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       agentCreds,
     };
   }
+
+  it("requires database ownership and operation-specific scopes across /rpc", async () => {
+    const ctx = await bootstrapOrgAndDb("rpc-authority", { userScopes: ["db:manage", "org:read", "billing:read"] });
+    const { orgId, databaseId } = ctx;
+    const org = env.ORG_DO.getByName(doNames.org(orgId));
+    const ownerKey = async (scopes: string[]) =>
+      (await org.issueApiKey({ principalId: ctx.ownerUserId, principalType: "user", scopes })).apiKey;
+    const readOnly = await ownerKey(["data:read"]);
+    const rulesReader = await ownerKey(["rules:read"]);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    try {
+      const rpc = (token: string) =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>(APP_ORIGIN + "/rpc").authenticate({ orgId, token });
+      const member = () => rpc(ctx.endUserKey);
+      const reader = () => rpc(readOnly).database(databaseId);
+      const denied = (request: PromiseLike<unknown>) => expect(Promise.resolve(request)).rejects.toThrow("FORBIDDEN_SCOPE");
+      await denied(member().renameDatabase({ databaseId, name: "unauthorized" }));
+      await denied(member().moveDatabases({ databaseIds: [databaseId], folderId: null }));
+      await denied(member().deleteDatabase({ databaseId, confirmDatabaseId: databaseId }));
+      await denied(member().createFolder({ name: "unauthorized" }));
+      await denied(member().auditLog());
+      await denied(member().usageReport());
+      await denied(rpc(readOnly).renameDatabase({ databaseId, name: "unauthorized" }));
+      await denied(reader().create("notes", {}, { id: "blocked" }));
+      await denied(reader().batch([{ op: "create", collection: "notes", data: {} }]));
+      await denied(reader().admin().rulesApply({ rules: SESSION_TASK_RULES }));
+      await denied(reader().admin().setRole(ctx.endUserId, ["owner"]));
+      await denied(reader().admin().rollback("blocked"));
+      expect(await reader().get("notes/blocked")).toBeNull();
+      const rules = () => rpc(rulesReader).database(databaseId).admin();
+      expect((await rules().rulesGet()).version).toBe(1);
+      await denied(rules().rulesApply({ rules: SESSION_TASK_RULES }));
+      await denied(rules().setRole(ctx.endUserId, ["owner"]));
+      await denied(rules().checkpoint());
+      expect((await org.getDatabaseMeta(databaseId))?.name).toBe("app-rpc-authority");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 
   it("binds a harness thread to one session per principal and database and attributes ordinary writes", async () => {
     const ctx = await bootstrapOrgAndDb("thread");
@@ -793,9 +834,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
   });
 
   it("copies template databases (rules, settings, documents, R2 assets) into new databases owned by the caller", async () => {
-    const source = await bootstrapOrgAndDb("template-source");
+    const source = await bootstrapOrgAndDb("template-source", { userScopes: ["org:read", "db:manage"] });
     // Each database leases its org's ops; leave room for a second database in this org.
-    const other = await bootstrapOrgAndDb("template-other", { opsLimit: 20_000 });
+    const other = await bootstrapOrgAndDb("template-other", {
+      opsLimit: 20_000, userScopes: ["org:read", "db:manage", "data:read", "data:write", "rules:read"],
+    });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
@@ -955,7 +998,7 @@ match /channels/{channelId}/threads/{threadId} {
   });
 
   it("clones a database within its organization: rules, documents, files and extensions, but not secrets, identities or roles", async () => {
-    const ctx = await bootstrapOrgAndDb("clone-source", { opsLimit: 50_000 });
+    const ctx = await bootstrapOrgAndDb("clone-source", { opsLimit: 50_000, admin: true, userScopes: ["db:manage"] });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
@@ -3304,9 +3347,6 @@ match /approvals/{approvalId} {
           "POST /api/v1/clients",
           "PATCH /api/v1/clients/cli_pi_console_1",
           "GET /api/v1/orgs/org_semistrict/clients",
-          "GET /api/v1/orgs",
-          "GET /api/v1/orgs/org_semistrict/members",
-          "GET /api/v1/orgs/org_semistrict/invitations",
           "POST /api/v1/orgs/org_semistrict/invitations",
           "DELETE /api/v1/clients/cli_pi_console_1",
         ]
@@ -6058,7 +6098,7 @@ match /approvals/{approvalId} {
   });
 
   it("organizes databases with shared 1-level folders across RPC, MCP, and Console HTTP APIs", async () => {
-    const ctx = await bootstrapOrgAndDb("folders");
+    const ctx = await bootstrapOrgAndDb("folders", { admin: true });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
@@ -6133,6 +6173,7 @@ match /approvals/{approvalId} {
       const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
       const mcpAgent = await orgStub.registerAgent({
         name: "organizer-bot",
+        roles: ["admin"],
         kind: "coding",
         scopes: ["org:read", "db:manage"],
       });
@@ -6211,7 +6252,7 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("supports Console HTTP folder endpoints for signed-in users", async () => {
+  it("supports Console HTTP folder endpoints for organization admins", async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
 
@@ -6222,7 +6263,7 @@ match /approvals/{approvalId} {
         preferred_username: "foldertester",
         org_id: "org_folders_console",
         org_name: "Folders Org",
-        roles: ["member"],
+        roles: ["admin"],
         permissions: ["db:manage"],
       });
       const sessionCookie = await fakeBouncer.signIn({ id_token: idToken });
@@ -6319,7 +6360,7 @@ match /approvals/{approvalId} {
   });
 
   it("supports database_rename, database_summary, batch database_move, and dual-tier control-plane audit logs", async () => {
-    const ctx = await bootstrapOrgAndDb("audit-org-tools");
+    const ctx = await bootstrapOrgAndDb("audit-org-tools", { admin: true });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
@@ -6427,6 +6468,7 @@ match /approvals/{approvalId} {
       const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
       const mcpAgent = await orgStub.registerAgent({
         name: "audit-organizer",
+        roles: ["admin"],
         kind: "coding",
         scopes: ["org:read", "db:manage"],
       });
@@ -6624,7 +6666,7 @@ match /approvals/{approvalId} {
       });
       await claimedStub.createDatabase({ name: "kept-db", ownerId: "usr_1" });
       await runInDurableObject(claimedStub, (instance) => instance.alarm());
-      const savedOverview = (await claimedStub.getOverview()) as unknown as {
+      const savedOverview = (await claimedStub.getInternalOverview()) as unknown as {
         plan: string;
         temporary?: boolean;
         name: string;
@@ -6672,7 +6714,7 @@ match /approvals/{approvalId} {
       });
       await errStub.createDatabase({ name: "safe-db", ownerId: "usr_1" });
       await runInDurableObject(errStub, (instance) => instance.alarm());
-      const errOverview = (await errStub.getOverview()) as unknown as {
+      const errOverview = (await errStub.getInternalOverview()) as unknown as {
         temporary?: boolean;
         databases: unknown[];
       };
