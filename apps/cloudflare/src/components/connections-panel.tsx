@@ -664,7 +664,7 @@ export function ConnectionsPanel({
 
             return (
               <Card key={c.name}>
-                <CardHeader className="space-y-2.5">
+                <CardHeader className="min-w-0 space-y-2.5">
                   <div className={row}>
                     <div className="flex min-w-0 items-center gap-2.5">
                       <ProviderIcon provider={matchedProvider} size="md" />
@@ -695,7 +695,7 @@ export function ConnectionsPanel({
                   <HostChips hosts={hosts} />
 
                   {c.registration.kind === "aws_oidc" && (
-                    <div className="space-y-2.5 pt-1">
+                    <div className="min-w-0 space-y-2.5 pt-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {c.registration.region}
@@ -705,21 +705,25 @@ export function ConnectionsPanel({
                             {svc}
                           </Badge>
                         ))}
-                        <code className="rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[11px] text-foreground [overflow-wrap:anywhere]">
+                        <code className="break-all rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                           {c.registration.roleArn}
                         </code>
                       </div>
                       {c.awsOidc && (
-                        <details className="text-sm">
+                        <details className="min-w-0 text-sm">
                           <summary className="cursor-pointer text-xs font-medium text-primary hover:underline">
-                            View &amp; copy IAM Role Trust Policy JSON
+                            View IAM Role Trust Policy &amp; AWS CLI instructions
                           </summary>
-                          <div className="pt-2">
+                          <div className="min-w-0 pt-2">
                             <AwsTrustPolicyPanel
                               issuer={c.awsOidc.issuer}
                               subject={c.awsOidc.subject}
                               audience={c.awsOidc.audience}
                               trustPolicyJson={c.awsOidc.trustPolicyJson}
+                              roleArn={c.registration.roleArn}
+                              connectionName={c.name}
+                              region={c.registration.region}
+                              services={c.registration.services}
                             />
                           </div>
                         </details>
@@ -905,15 +909,18 @@ export function ConnectionsPanel({
             className={
               isPickerStep
                 ? "w-[min(94vw,760px)] overflow-hidden p-0 sm:p-0"
-                : "w-[min(94vw,600px)] overflow-hidden p-0 sm:p-0"
+                : edit.action === "create"
+                  ? "w-[min(94vw,42rem)] overflow-hidden p-0 sm:max-w-2xl sm:p-0"
+                  : "w-[min(94vw,600px)] overflow-hidden p-0 sm:p-0"
             }
           >
             <form
-              className="flex min-h-0 min-w-0 flex-col [overflow-wrap:anywhere]"
+              className="flex min-h-0 min-w-0 flex-1 flex-col [overflow-wrap:anywhere]"
               onSubmit={submit}
             >
-              <div className="grid min-h-0 gap-4 overflow-y-auto p-5 sm:p-6">
-                <DialogHeader className="pr-6">
+              <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-5 sm:p-6">
+                <div className="flex min-w-0 flex-col gap-4 [&>*]:min-w-0">
+                  <DialogHeader className="min-w-0 pr-6">
                   <DialogTitle>{dialogTitle}</DialogTitle>
                   <DialogDescription>
                     {edit.action === "create" &&
@@ -1015,6 +1022,7 @@ export function ConnectionsPanel({
                     {error}
                   </p>
                 )}
+                </div>
               </div>
 
               <DialogFooter className="shrink-0 flex-wrap border-t border-border/80 p-4 sm:px-6">

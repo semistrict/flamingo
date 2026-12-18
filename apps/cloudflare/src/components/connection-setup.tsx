@@ -97,6 +97,15 @@ const AWS_PICKER_SERVICES: readonly AwsOidcServiceId[] = [
   "sts",
 ];
 
+const DEFAULT_AWS_OIDC_SERVICES: readonly AwsOidcServiceId[] = [
+  "s3",
+  "monitoring",
+  "logs",
+  "ce",
+  "lambda",
+  "ec2",
+];
+
 function inferAwsRegionFromHosts(hosts?: readonly string[]): string {
   for (const host of hosts ?? []) {
     const match = /\.([a-z]{2}(?:-[a-z]+)+-\d+)\.amazonaws\.com(?:\.cn)?$/i.exec(host);
@@ -118,7 +127,214 @@ function inferAwsServicesFromHosts(hosts?: readonly string[]): AwsOidcServiceId[
       found.add(prefix as AwsOidcServiceId);
     }
   }
-  return found.size > 0 ? [...found] : ["s3", "monitoring", "logs", "ce"];
+  return found.size > 0 ? [...found] : [...DEFAULT_AWS_OIDC_SERVICES];
+}
+
+export interface AwsCliAgentInstructionsInput {
+  issuer: string;
+  audience: string;
+  subject: string;
+  roleArn?: string;
+  connectionName?: string;
+  region?: string;
+  services?: readonly AwsOidcServiceId[];
+  isPreview?: boolean;
+}
+
+function shSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildAwsCliAgentInstructions(input: AwsCliAgentInstructionsInput): string {
+  const issuer = input.issuer.trim().replace(/\/+$/, "");
+  if (!issuer.startsWith("https://")) return "";
+
+  let parsedIssuer: URL;
+  try {
+    parsedIssuer = new URL(issuer);
+  } catch {
+    return "";
+  }
+  if (parsedIssuer.protocol !== "https:") return "";
+
+  const issuerHost = parsedIssuer.hostname;
+  const issuerPort = parsedIssuer.port || "443";
+  const trimmedPath = parsedIssuer.pathname.replace(/\/+$/, "");
+  const issuerProvider = `${parsedIssuer.host}${trimmedPath}`;
+
+  const audience = input.audience.trim() || AWS_OIDC_DEFAULT_AUDIENCE;
+  const subject = input.subject.trim();
+  const trimmedRoleArn = input.roleArn?.trim() ?? "";
+  const parsedRole = trimmedRoleArn ? parseAwsIamRoleArn(trimmedRoleArn) : null;
+  const roleName = parsedRole?.roleName || "flamingo-ops-readonly";
+  const rolePath =
+    parsedRole && parsedRole.rolePathAndName.includes("/")
+      ? `/${parsedRole.rolePathAndName.slice(0, parsedRole.rolePathAndName.lastIndexOf("/") + 1)}`
+      : "";
+  const connectionName = input.connectionName?.trim() || "aws";
+  const region = input.region?.trim() || "us-east-1";
+  const services = input.services?.length ? input.services : DEFAULT_AWS_OIDC_SERVICES;
+  const isPreview = Boolean(input.isPreview);
+
+  const createRolePathFlag = rolePath ? ` \\\n    --path ${shSingleQuote(rolePath)}` : "";
+
+  const baseLines = [
+    `set -euo pipefail`,
+    ``,
+    `ISSUER=${shSingleQuote(issuer)}`,
+    `ISSUER_HOST=${shSingleQuote(issuerHost)}`,
+    `ISSUER_PORT=${shSingleQuote(issuerPort)}`,
+    `ISSUER_PROVIDER=${shSingleQuote(issuerProvider)}`,
+    `AUDIENCE=${shSingleQuote(audience)}`,
+    `ROLE_NAME=${shSingleQuote(roleName)}`,
+  ];
+
+  if (!isPreview) {
+    baseLines.push(`SUBJECT=${shSingleQuote(subject)}`);
+  }
+
+  baseLines.push(
+    ``,
+    `# 1. Verify active AWS CLI identity and resolve account ID + partition`,
+    `CALLER_ARN=$(aws sts get-caller-identity --query Arn --output text)`,
+    `ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)`,
+    `PARTITION=$(printf '%s' "$CALLER_ARN" | cut -d: -f2)`,
+    `OIDC_ARN="arn:\${PARTITION}:iam::\${ACCOUNT_ID}:oidc-provider/\${ISSUER_PROVIDER}"`,
+    ``,
+    `# 2. Ensure the Flamingo OIDC Identity Provider exists (idempotent)`,
+    `if aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null 2>&1; then`,
+    `  aws iam add-client-id-to-open-id-connect-provider \\`,
+    `    --open-id-connect-provider-arn "$OIDC_ARN" \\`,
+    `    --client-id "$AUDIENCE" 2>/dev/null || true`,
+    `else`,
+    `  THUMBPRINT=$(openssl s_client -servername "$ISSUER_HOST" -connect "\${ISSUER_HOST}:\${ISSUER_PORT}" -showcerts </dev/null 2>/dev/null \\`,
+    `    | awk '/BEGIN CERTIFICATE/{c=""} {c=c $0 "\\n"} /END CERTIFICATE/{last=c} END{printf "%s", last}' \\`,
+    `    | openssl x509 -fingerprint -noout -sha1 \\`,
+    `    | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')`,
+    `  aws iam create-open-id-connect-provider \\`,
+    `    --url "$ISSUER" \\`,
+    `    --client-id-list "$AUDIENCE" \\`,
+    `    --thumbprint-list "$THUMBPRINT"`,
+    `fi`,
+  );
+
+  if (isPreview) {
+    const script = [
+      ...baseLines,
+      ``,
+      `# 3. Create IAM role with a temporary self-locked trust policy (pinned right after saving in Flamingo)`,
+      `TEMP_TRUST_POLICY=$(cat <<EOF`,
+      `{`,
+      `  "Version": "2012-10-17",`,
+      `  "Statement": [`,
+      `    {`,
+      `      "Effect": "Allow",`,
+      `      "Principal": { "Federated": "\${OIDC_ARN}" },`,
+      `      "Action": "sts:AssumeRoleWithWebIdentity",`,
+      `      "Condition": {`,
+      `        "StringEquals": {`,
+      `          "\${ISSUER_PROVIDER}:aud": "\${AUDIENCE}",`,
+      `          "\${ISSUER_PROVIDER}:sub": "pending-flamingo-connection-pin"`,
+      `        }`,
+      `      }`,
+      `    }`,
+      `  ]`,
+      `}`,
+      `EOF`,
+      `)`,
+      ``,
+      `if ! aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then`,
+      `  aws iam create-role \\`,
+      `    --role-name "$ROLE_NAME"${createRolePathFlag} \\`,
+      `    --assume-role-policy-document "$TEMP_TRUST_POLICY" \\`,
+      `    --description ${shSingleQuote(`Keyless OIDC read-only role for Flamingo (${connectionName})`)}`,
+      `  aws iam attach-role-policy \\`,
+      `    --role-name "$ROLE_NAME" \\`,
+      `    --policy-arn "arn:\${PARTITION}:iam::aws:policy/ReadOnlyAccess"`,
+      `fi`,
+      ``,
+      `ROLE_ARN=$(aws iam get-role --role-name "$ROLE_NAME" --query Role.Arn --output text)`,
+      `printf '\\nPaste this IAM Role ARN into Flamingo:\\n%s\\n' "$ROLE_ARN"`,
+    ].join("\n");
+
+    return [
+      `# Flamingo AWS Keyless OIDC Setup (Step 1 of 2 — Bootstrap Role)`,
+      ``,
+      `Run these AWS CLI commands to register Flamingo's OIDC Identity Provider and create the IAM role \`${roleName}\` for connection \`${connectionName}\` (region \`${region}\`, services: \`${services.join(", ")}\`).`,
+      ``,
+      `> Note: This attaches AWS managed \`ReadOnlyAccess\` so you can get started quickly. Operators can narrow permissions to only \`${services.join(", ")}\`.`,
+      ``,
+      "```bash",
+      script,
+      "```",
+      ``,
+      `## Next steps`,
+      `1. Paste the printed **IAM Role ARN** into Flamingo and click **Create connection**.`,
+      `2. Right after saving, open the \`${connectionName}\` connection card in Flamingo, click **Copy agent instructions** to run the finalized subject-pinning command (\`aws iam update-assume-role-policy\`), and click **Test**.`,
+    ].join("\n");
+  }
+
+  const script = [
+    ...baseLines,
+    ``,
+    `# 3. Create or update the IAM role with Flamingo's exact pinned trust policy`,
+    `TRUST_POLICY=$(cat <<EOF`,
+    `{`,
+    `  "Version": "2012-10-17",`,
+    `  "Statement": [`,
+    `    {`,
+    `      "Effect": "Allow",`,
+    `      "Principal": { "Federated": "\${OIDC_ARN}" },`,
+    `      "Action": "sts:AssumeRoleWithWebIdentity",`,
+    `      "Condition": {`,
+    `        "StringEquals": {`,
+    `          "\${ISSUER_PROVIDER}:aud": "\${AUDIENCE}",`,
+    `          "\${ISSUER_PROVIDER}:sub": "\${SUBJECT}"`,
+    `        }`,
+    `      }`,
+    `    }`,
+    `  ]`,
+    `}`,
+    `EOF`,
+    `)`,
+    ``,
+    `if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then`,
+    `  aws iam update-assume-role-policy \\`,
+    `    --role-name "$ROLE_NAME" \\`,
+    `    --policy-document "$TRUST_POLICY"`,
+    `else`,
+    `  aws iam create-role \\`,
+    `    --role-name "$ROLE_NAME"${createRolePathFlag} \\`,
+    `    --assume-role-policy-document "$TRUST_POLICY" \\`,
+    `    --description ${shSingleQuote(`Keyless OIDC role for Flamingo (${connectionName})`)}`,
+    `  aws iam attach-role-policy \\`,
+    `    --role-name "$ROLE_NAME" \\`,
+    `    --policy-arn "arn:\${PARTITION}:iam::aws:policy/ReadOnlyAccess"`,
+    `fi`,
+    ``,
+    `aws iam get-role --role-name "$ROLE_NAME" --query Role.Arn --output text`,
+  ].join("\n");
+
+  const accountHint = parsedRole
+    ? ` (expected AWS account \`${parsedRole.accountId}\`, role \`${trimmedRoleArn}\`)`
+    : trimmedRoleArn
+      ? ` (role \`${trimmedRoleArn}\`)`
+      : "";
+
+  return [
+    `# Flamingo AWS Keyless OIDC Setup — Pin Trust Policy (\`${connectionName}\`)`,
+    ``,
+    `Run this idempotent AWS CLI script${accountHint} to ensure Flamingo's OIDC provider exists and pin \`${roleName}\` to this connection's finalized immutable subject \`${subject}\` (region \`${region}\`, services: \`${services.join(", ")}\`).`,
+    ``,
+    `> Note: If the role does not exist yet, it is created with AWS managed \`ReadOnlyAccess\` (operators can narrow permissions to only \`${services.join(", ")}\`). If it already exists, only its trust policy is updated.`,
+    ``,
+    "```bash",
+    script,
+    "```",
+    ``,
+    `## Verify`,
+    `Return to Flamingo (**Settings → Connections**) and click **Test** on \`${connectionName}\` to confirm STS \`AssumeRoleWithWebIdentity\` succeeds.`,
+  ].join("\n");
 }
 
 export function AwsTrustPolicyPanel({
@@ -126,56 +342,94 @@ export function AwsTrustPolicyPanel({
   subject,
   audience,
   trustPolicyJson,
+  roleArn,
+  connectionName,
+  region,
+  services,
   isPreview = false,
 }: {
   issuer: string;
   subject: string;
   audience: string;
   trustPolicyJson: string;
+  roleArn?: string;
+  connectionName?: string;
+  region?: string;
+  services?: readonly AwsOidcServiceId[];
   isPreview?: boolean;
 }) {
+  const agentInstructions = useMemo(
+    () =>
+      buildAwsCliAgentInstructions({
+        issuer,
+        audience,
+        subject,
+        roleArn,
+        connectionName,
+        region,
+        services,
+        isPreview,
+      }),
+    [audience, connectionName, isPreview, issuer, region, roleArn, services, subject],
+  );
+
   return (
-    <div className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3.5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-foreground">
-          <ShieldCheck className="size-3.5 text-amber-700 dark:text-amber-300" />
-          <span>{isPreview ? "IAM Role Trust Policy (Preview)" : "IAM Role Trust Policy (Pinned Subject)"}</span>
+    <div className="min-w-0 space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3.5 text-xs">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
+          <ShieldCheck className="size-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+          <span className="min-w-0">
+            {isPreview ? "IAM Role Trust Policy (Preview)" : "IAM Role Trust Policy (Pinned Subject)"}
+          </span>
         </div>
-        {trustPolicyJson && (
-          <CopyButton
-            value={trustPolicyJson}
-            label="Copy IAM Trust Policy JSON"
-            copiedLabel="Copied JSON"
-          />
+        {(agentInstructions || trustPolicyJson) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {agentInstructions && (
+              <CopyButton
+                value={agentInstructions}
+                label="Copy agent instructions"
+                copiedLabel="Copied instructions"
+              />
+            )}
+            {trustPolicyJson && (
+              <CopyButton
+                value={trustPolicyJson}
+                label="Copy IAM Trust Policy JSON"
+                copiedLabel="Copied JSON"
+              />
+            )}
+          </div>
         )}
       </div>
 
-      <div className="grid gap-1.5 rounded-lg border border-border/80 bg-background/85 p-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
+      <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/80 bg-background/85 p-2.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 text-[11px] text-muted-foreground">
             Issuer:{" "}
-            <code className="font-mono text-foreground [overflow-wrap:anywhere]">{issuer}</code>
+            <code className="break-all font-mono text-foreground">{issuer}</code>
           </span>
-          <CopyButton value={issuer} label="Copy" copiedLabel="Copied" />
+          <CopyButton value={issuer} label="Copy" copiedLabel="Copied" className="shrink-0" />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 text-[11px] text-muted-foreground">
             Audience:{" "}
-            <code className="font-mono text-foreground">{audience}</code>
+            <code className="break-all font-mono text-foreground">{audience}</code>
           </span>
-          <CopyButton value={audience} label="Copy" copiedLabel="Copied" />
+          <CopyButton value={audience} label="Copy" copiedLabel="Copied" className="shrink-0" />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 text-[11px] text-muted-foreground">
             Subject:{" "}
-            <code className="font-mono text-foreground [overflow-wrap:anywhere]">{subject}</code>
+            <code className="break-all font-mono text-foreground">{subject}</code>
           </span>
-          {!isPreview && <CopyButton value={subject} label="Copy" copiedLabel="Copied" />}
+          {!isPreview && (
+            <CopyButton value={subject} label="Copy" copiedLabel="Copied" className="shrink-0" />
+          )}
         </div>
       </div>
 
       {trustPolicyJson ? (
-        <pre className="max-h-60 overflow-auto rounded-lg border border-border/80 bg-background/95 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+        <pre className="max-h-60 max-w-full overflow-auto rounded-lg border border-border/80 bg-background/95 p-3 font-mono text-[11px] leading-relaxed text-foreground">
           {trustPolicyJson}
         </pre>
       ) : (
@@ -186,7 +440,7 @@ export function AwsTrustPolicyPanel({
 
       {isPreview && (
         <p className="text-[11px] text-muted-foreground">
-          Flamingo assigns a fresh immutable connection instance ID when you save. Copy the finalized pinned policy from the connection card right after creating it.
+          Flamingo assigns a fresh immutable connection instance ID when you save. Copy the finalized pinned policy or agent instructions from the connection card right after creating it.
         </p>
       )}
     </div>
@@ -724,6 +978,12 @@ export function ConnectionSetup({
   const [kind, setKind] = useState<Registration["kind"]>(() =>
     registration?.kind ?? defaultKindForProvider(matchedProvider, requiresOAuth),
   );
+  const [connectionName, setConnectionName] = useState(
+    () =>
+      draft?.name ??
+      request?.name ??
+      (matchedProvider ? suggestConnectionName(matchedProvider, existingNames) : ""),
+  );
   const [awsRoleArn, setAwsRoleArn] = useState(() => awsDraft?.roleArn ?? "");
   const [awsRegion, setAwsRegion] = useState(
     () => awsDraft?.region ?? inferAwsRegionFromHosts(request?.api.hosts),
@@ -757,6 +1017,11 @@ export function ConnectionSetup({
 
   // Sync auth mode when switching selected provider in the 2-step flow.
   useEffect(() => {
+    setConnectionName(
+      draft?.name ??
+        request?.name ??
+        (matchedProvider ? suggestConnectionName(matchedProvider, existingNames) : ""),
+    );
     if (registration) {
       setKind(registration.kind);
       if (registration.kind === "oauth2") {
@@ -798,7 +1063,7 @@ export function ConnectionSetup({
     setTokenBodyFormat("form");
     setDiscoverSummary("");
     setDiscoverError("");
-  }, [matchedProvider?.id, registration, request?.api.hosts, requiresOAuth]);
+  }, [draft?.name, matchedProvider?.id, registration, request?.api.hosts, request?.name, requiresOAuth]);
 
   const effectiveWorkloadIssuer = (workloadIssuer || origin).replace(/\/+$/, "");
   const awsPartition = partitionForAwsRegion(awsRegion);
@@ -976,7 +1241,7 @@ export function ConnectionSetup({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {/* Step 2 Back Navigation & Selected Provider Header */}
       {isGuidedNewFlow && matchedProvider && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/25 px-3.5 py-2.5">
@@ -1141,17 +1406,16 @@ export function ConnectionSetup({
           )}
         </div>
       ) : (
-        <div className="space-y-3">
-          <label className="grid gap-1.5 text-sm font-medium">
+        <div className="min-w-0 space-y-3">
+          <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium">
             <span>Connection name</span>
             <Input
               key={matchedProvider?.id ?? "custom"}
               name="name"
               required
               pattern="[a-zA-Z0-9_\-]{1,64}"
-              defaultValue={
-                matchedProvider ? suggestConnectionName(matchedProvider, existingNames) : ""
-              }
+              value={connectionName}
+              onChange={(e) => setConnectionName(e.target.value)}
               placeholder={
                 matchedProvider && !isCustomProvider
                   ? matchedProvider.id
@@ -1643,7 +1907,7 @@ export function ConnectionSetup({
 
       {/* Keyless AWS OIDC Configuration */}
       {isAwsOidcKind && (
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
             <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
             <span>
@@ -1651,7 +1915,7 @@ export function ConnectionSetup({
             </span>
           </div>
 
-          <label className="grid gap-1.5 text-sm font-medium">
+          <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium">
             <span>IAM Role ARN</span>
             <Input
               name="roleArn"
@@ -1668,7 +1932,7 @@ export function ConnectionSetup({
             </span>
           </label>
 
-          <div className="grid gap-1.5 text-sm font-medium">
+          <div className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium">
             <span>AWS Region</span>
             <SelectField
               value={awsRegion}
@@ -1684,14 +1948,14 @@ export function ConnectionSetup({
             />
           </div>
 
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium">Allowed AWS services</span>
               <span className="text-xs text-muted-foreground">
                 {awsServices.length} selected
               </span>
             </div>
-            <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-border/80 bg-muted/20 p-2.5 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-1.5 rounded-xl border border-border/80 bg-muted/20 p-2.5 sm:grid-cols-2">
               {AWS_PICKER_SERVICES.map((serviceId) => {
                 const descriptor = AWS_SERVICES[serviceId];
                 const unsupportedInPartition = serviceId === "ce" && awsPartition === "aws-us-gov";
@@ -1701,8 +1965,8 @@ export function ConnectionSetup({
                     key={serviceId}
                     className={
                       unsupportedInPartition
-                        ? "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground/60"
-                        : "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent/70"
+                        ? "flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground/60"
+                        : "flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent/70"
                     }
                   >
                     <Checkbox
@@ -1721,7 +1985,7 @@ export function ConnectionSetup({
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                       {descriptor.name}
                     </span>
-                    <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+                    <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-mono text-[10px]">
                       {serviceId}
                     </Badge>
                   </label>
@@ -1736,7 +2000,7 @@ export function ConnectionSetup({
           </div>
 
           {derivedAwsHosts.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
                 Derived AWS endpoints ({derivedAwsHosts.length})
               </p>
@@ -1744,12 +2008,12 @@ export function ConnectionSetup({
             </div>
           )}
 
-          <details className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3 text-sm">
+          <details className="min-w-0 space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3 text-sm">
             <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
               Advanced STS options (optional)
             </summary>
-            <div className="grid gap-3 pt-2 sm:grid-cols-2">
-              <label className="grid gap-1.5 text-xs font-medium">
+            <div className="grid min-w-0 grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
+              <label className="grid min-w-0 grid-cols-1 gap-1.5 text-xs font-medium">
                 <span>STS session duration (seconds)</span>
                 <Input
                   type="number"
@@ -1766,7 +2030,7 @@ export function ConnectionSetup({
                   900–3600s (default 900s; auto-refreshes 120s before expiry).
                 </span>
               </label>
-              <label className="grid gap-1.5 text-xs font-medium">
+              <label className="grid min-w-0 grid-cols-1 gap-1.5 text-xs font-medium">
                 <span>OIDC Audience (aud)</span>
                 <Input
                   name="audience"
@@ -1788,6 +2052,10 @@ export function ConnectionSetup({
             subject={awsPreviewSubject}
             audience={awsAudience.trim() || AWS_OIDC_DEFAULT_AUDIENCE}
             trustPolicyJson={awsPreviewTrustPolicyJson}
+            roleArn={awsRoleArn}
+            connectionName={draft?.name ?? request?.name ?? connectionName}
+            region={awsRegion}
+            services={awsServices}
             isPreview
           />
         </div>
