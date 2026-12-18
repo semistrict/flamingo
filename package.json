@@ -10,9 +10,11 @@
     "test:e2e": "pnpm --filter @flamingo/e2e run test",
     "test:all": "pnpm run test && pnpm run test:e2e",
     "dev:cf": "pnpm --filter @flamingo/cloudflare dev",
-    "cluster:up": "docker compose -f deploy/workerd/compose.yaml up -d --build",
-    "cluster:down": "docker compose -f deploy/workerd/compose.yaml down",
-    "cluster:test": "node deploy/workerd/smoke-test.mjs",
+    "selfhost:up": "docker compose -f deploy/workerd/compose.yaml up -d --build",
+    "selfhost:down": "docker compose -f deploy/workerd/compose.yaml down",
+    "cluster:up": "docker compose -f deploy/workerd/compose.yaml -f deploy/workerd/compose.cluster.yaml up -d --build",
+    "cluster:down": "docker compose -f deploy/workerd/compose.yaml -f deploy/workerd/compose.cluster.yaml down",
+    "cluster:test": "docker compose -f deploy/workerd/compose.yaml -f deploy/workerd/compose.cluster.yaml -f deploy/workerd/compose.smoke.yaml up -d --build && node deploy/workerd/smoke-test.mjs",
     "build:cli": "pnpm --filter @flamingo/cli build"
   },
   "devDependencies": {

@@ -13,10 +13,11 @@ coverage
 playwright-report
 test-results
 *.tsbuildinfo
-.dev.vars
-.env
-.env.*
-!.env.example
+**/.dev.vars
+**/.dev.vars.*
+**/.env
+**/.env.*
+!**/.env.example
 .DS_Store
 # The code compiler's Rust build and its wasm: the image builds its own.
 packages/code-compiler/target
