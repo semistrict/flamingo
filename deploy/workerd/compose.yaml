@@ -71,6 +71,8 @@ services:
         condition: service_completed_successfully
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8787}
+      SITE_SUBDOMAIN_BASE: "${SITE_SUBDOMAIN_BASE:-}"
+      SESSION_COOKIE_DOMAIN: "${SESSION_COOKIE_DOMAIN:-}"
       SESSION_SECRET: ${SESSION_SECRET:?Run ./init.sh to generate .env}
       SECRETS_KEY: ${SECRETS_KEY:?Run ./init.sh to generate .env}
       BOUNCER_ORIGIN_SEED: ${BOUNCER_ORIGIN_SEED:?Run ./init.sh to generate .env}

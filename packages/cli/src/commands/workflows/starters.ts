@@ -71,7 +71,7 @@ export const BUILTIN_STARTER_CATALOG: readonly BuiltinStarterCatalogEntry[] = [
       "Day-1 sample snapshot + live GitHub sync",
     ],
     requiresConnections: ["github"],
-    hasBindings: false,
+    hasBindings: true,
     hasSite: true,
   },
   {
@@ -353,7 +353,7 @@ const startersLaunchCommand: CliCommand = {
     } = {
       action: "create",
       name: dbName,
-      template: starter.slug,
+      template: `${BUILTIN_STARTER_ORG_ID}/${starter.slug}`,
       ...(folderId ? { folderId } : {}),
       ...(customId ? { id: customId } : {}),
     };

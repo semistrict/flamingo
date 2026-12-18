@@ -119,6 +119,8 @@ done < <(cd /app/bundle && find . -type f -name '*.js' ! -path './index.js' | se
 # Bind only non-empty environment variables via `fromEnvironment` (zero secrets on disk).
 ENV_VARS=(
   PUBLIC_ORIGIN
+  SITE_SUBDOMAIN_BASE
+  SESSION_COOKIE_DOMAIN
   SYNC_SSH_HOST
   SYNC_SSH_PORT
   SESSION_SECRET

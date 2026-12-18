@@ -228,7 +228,7 @@ describe("flamingo starters CLI workflow", () => {
       input: {
         action: "create",
         name: "Keyless AWS Ops Dashboard",
-        template: "aws-ops",
+        template: "flamingo/aws-ops",
       },
     });
 
@@ -252,7 +252,7 @@ describe("flamingo starters CLI workflow", () => {
     expect(JSON.parse(custom.stdout).input).toEqual({
       action: "create",
       name: "Prod AWS Ops",
-      template: "aws-ops",
+      template: "flamingo/aws-ops",
       folderId: "fld_ops",
       id: "db_aws_prod",
     });
@@ -299,7 +299,7 @@ describe("flamingo starters CLI workflow", () => {
     expect(databaseCreate).toHaveBeenCalledTimes(1);
     expect(databaseCreate.mock.calls[0]![1]).toEqual({
       name: "Prod AWS Ops",
-      template: "aws-ops",
+      template: "flamingo/aws-ops",
       folderId: "fld_ops",
     });
 
