@@ -83,6 +83,34 @@
         color: var(--primary);
         text-decoration: underline;
       }
+      .pulse-error-box {
+        padding: 12px 14px;
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--destructive-surface, var(--muted));
+        color: var(--destructive-surface-foreground, var(--foreground));
+        font-size: 0.85rem;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pulse-error-box p {
+        margin: 0;
+        line-height: 1.45;
+      }
+      .fl-card,
+      .fl-card-body,
+      fl-tabs,
+      fl-tab-panel {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .fl-table-wrap {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
       .pulse-hidden {
         display: none !important;
       }
@@ -138,6 +166,8 @@
           </p>
         </div>
       </section>
+
+      <div id="error-banner" class="pulse-error-box pulse-hidden" role="alert"></div>
 
       <!-- KPI Summary Strip -->
       <section class="pulse-kpis" aria-label="Repository summary">

@@ -2,7 +2,13 @@ import { createSiteClient } from "/__flamingo/client.js";
 import { flToast } from "/__flamingo/ui.js";
 
 const state = {
-  meta: null,
+  sample: {
+    meta: null,
+    pulls: [],
+    issues: [],
+    releases: [],
+  },
+  liveMeta: null,
   repoInfo: null,
   pulls: [],
   issues: [],
@@ -10,6 +16,8 @@ const state = {
   approvedRepos: [],
   grantedRepo: null,
   liveLoaded: false,
+  liveError: null,
+  bootError: null,
   loading: false,
   filter: "",
 };
@@ -22,6 +30,7 @@ const els = {
   pickRepoBtn: document.getElementById("pick-repo-btn"),
   refreshLiveBtn: document.getElementById("refresh-live-btn"),
   scopeBanner: document.getElementById("scope-banner"),
+  errorBanner: document.getElementById("error-banner"),
   kpiPrs: document.getElementById("kpi-prs"),
   kpiPrsSub: document.getElementById("kpi-prs-sub"),
   kpiIssues: document.getElementById("kpi-issues"),
@@ -112,9 +121,11 @@ function buildEmptyNode(title, desc) {
 
 function renderTableInto(container, headers, rows, emptyTitle, emptyDesc) {
   if (rows.length === 0) {
+    container.classList.remove("fl-table-wrap");
     container.replaceChildren(buildEmptyNode(emptyTitle, emptyDesc));
     return;
   }
+  container.classList.add("fl-table-wrap");
   const table = el("table", "fl-table");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
@@ -162,22 +173,59 @@ function renderRepoSelector() {
   }
 }
 
+function renderErrorBanner(heading, detail) {
+  if (!els.errorBanner) return;
+  if (!heading) {
+    els.errorBanner.replaceChildren();
+    els.errorBanner.classList.add("pulse-hidden");
+    return;
+  }
+  const nodes = [el("strong", "", heading)];
+  if (detail) nodes.push(el("p", "", detail));
+  els.errorBanner.replaceChildren(...nodes);
+  els.errorBanner.classList.remove("pulse-hidden");
+}
+
 function render() {
   renderRepoSelector();
 
-  const pulls = filterItems(state.pulls);
-  const issues = filterItems(state.issues);
-  const releases = filterItems(state.releases);
-
   const repo = state.grantedRepo;
-  const repoLabel = repo ? repo.label || repo.id : state.meta?.repo || "acme/edge-runtime";
+  const activePulls = repo ? state.pulls : state.sample.pulls;
+  const activeIssues = repo ? state.issues : state.sample.issues;
+  const activeReleases = repo ? state.releases : state.sample.releases;
+  const activeMeta = repo ? state.liveMeta : state.sample.meta;
+
+  const pulls = filterItems(activePulls);
+  const issues = filterItems(activeIssues);
+  const releases = filterItems(activeReleases);
+
+  const repoLabel = repo ? repo.label || repo.id : activeMeta?.repo || "acme/edge-runtime";
+
+  if (state.bootError) {
+    renderErrorBanner("Failed to initialize GitHub Repo Pulse", state.bootError);
+  } else if (repo && state.liveError) {
+    renderErrorBanner(`Live GitHub fetch failed for ${repo.id}`, state.liveError);
+  } else {
+    renderErrorBanner(null, null);
+  }
 
   if (repo) {
     els.repoLockBadge.textContent = `Scoped to ${repo.id}`;
     els.repoLockBadge.classList.remove("pulse-hidden");
     els.scopeBanner.classList.add("pulse-hidden");
-    els.statusBadge.className = `fl-badge ${state.liveLoaded ? "fl-badge-success" : "fl-badge-info"}`;
-    els.statusBadge.textContent = state.liveLoaded ? "Live via GITHUB" : "Ready to Sync";
+    if (state.liveLoaded) {
+      els.statusBadge.className = "fl-badge fl-badge-success";
+      els.statusBadge.textContent = "Live via GITHUB";
+    } else if (state.loading) {
+      els.statusBadge.className = "fl-badge fl-badge-info";
+      els.statusBadge.textContent = "Syncing…";
+    } else if (state.liveError) {
+      els.statusBadge.className = "fl-badge fl-badge-destructive";
+      els.statusBadge.textContent = "Live Fetch Failed";
+    } else {
+      els.statusBadge.className = "fl-badge fl-badge-info";
+      els.statusBadge.textContent = "Ready to Sync";
+    }
   } else {
     els.repoLockBadge.classList.add("pulse-hidden");
     els.scopeBanner.classList.remove("pulse-hidden");
@@ -193,31 +241,46 @@ function render() {
     if (state.repoInfo?.defaultBranch) infoParts.push(`branch ${state.repoInfo.defaultBranch}`);
     if (typeof state.repoInfo?.stars === "number") infoParts.push(`${state.repoInfo.stars.toLocaleString()} stars`);
     if (state.repoInfo?.private === true) infoParts.push("private");
-    infoParts.push(`Synced via env.GITHUB ${fmtDateTime(state.meta?.lastSyncedAt)}`);
+    infoParts.push(`Synced via env.GITHUB ${fmtDateTime(activeMeta?.lastSyncedAt)}`);
     els.syncMeta.textContent = infoParts.join(" · ");
+  } else if (repo && state.loading) {
+    els.syncMeta.textContent = `Scoped to ${repo.id} · Fetching live PRs, issues, and releases through env.GITHUB…`;
+  } else if (repo && state.liveError) {
+    els.syncMeta.textContent = `Scoped to ${repo.id} · Live GitHub fetch failed. Click Refresh live from GitHub to retry.`;
   } else if (repo) {
     els.syncMeta.textContent = `Scoped to ${repo.id} · Click Refresh live from GitHub to load live PRs, issues, and releases through env.GITHUB.`;
-  } else if (state.meta?.lastSyncedAt) {
-    els.syncMeta.textContent = `${repoLabel} · Sample snapshot (${fmtDateTime(state.meta.lastSyncedAt)})`;
+  } else if (activeMeta?.lastSyncedAt) {
+    els.syncMeta.textContent = `${repoLabel} · Sample snapshot (${fmtDateTime(activeMeta.lastSyncedAt)})`;
   }
 
-  // KPI strip
-  const draftCount = state.pulls.filter((p) => p.draft).length;
-  const readyCount = state.pulls.length - draftCount;
-  els.kpiPrs.textContent = String(state.pulls.length);
-  els.kpiPrsSub.textContent = `${readyCount} ready · ${draftCount} draft`;
+  // KPI strip (never display sample counts when scoped to a live granted repo that has not loaded)
+  const hasKpiData = !repo || state.liveLoaded;
+  if (hasKpiData) {
+    const draftCount = activePulls.filter((p) => p.draft).length;
+    const readyCount = activePulls.length - draftCount;
+    els.kpiPrs.textContent = String(activePulls.length);
+    els.kpiPrsSub.textContent = `${readyCount} ready · ${draftCount} draft`;
 
-  const bugCount = state.issues.filter((i) =>
-    Array.isArray(i.labels) && i.labels.some((l) => /bug/i.test(typeof l === "string" ? l : l?.name ?? "")),
-  ).length;
-  els.kpiIssues.textContent = String(state.issues.length);
-  els.kpiIssuesSub.textContent = `${bugCount} tagged bug`;
+    const bugCount = activeIssues.filter((i) =>
+      Array.isArray(i.labels) && i.labels.some((l) => /bug/i.test(typeof l === "string" ? l : l?.name ?? "")),
+    ).length;
+    els.kpiIssues.textContent = String(activeIssues.length);
+    els.kpiIssuesSub.textContent = `${bugCount} tagged bug`;
 
-  const latest = state.releases[0];
-  els.kpiRelease.textContent = latest?.tagName ?? state.meta?.latestReleaseTag ?? "None";
-  els.kpiReleaseSub.textContent = latest?.publishedAt
-    ? `Published ${fmtDate(latest.publishedAt)}`
-    : "No published releases";
+    const latest = activeReleases[0];
+    els.kpiRelease.textContent = latest?.tagName ?? activeMeta?.latestReleaseTag ?? "None";
+    els.kpiReleaseSub.textContent = latest?.publishedAt
+      ? `Published ${fmtDate(latest.publishedAt)}`
+      : "No published releases";
+  } else {
+    const pendingSub = state.loading ? "Loading live data…" : state.liveError ? "Live fetch failed" : "Not synced yet";
+    els.kpiPrs.textContent = "—";
+    els.kpiPrsSub.textContent = pendingSub;
+    els.kpiIssues.textContent = "—";
+    els.kpiIssuesSub.textContent = pendingSub;
+    els.kpiRelease.textContent = "—";
+    els.kpiReleaseSub.textContent = pendingSub;
+  }
 
   els.kpiScope.textContent = repo
     ? state.approvedRepos.length > 1
@@ -225,6 +288,45 @@ function render() {
       : "1 Repo"
     : "Sample";
   els.kpiScopeSub.textContent = repo ? `env.GITHUB.openRepo("${repo.id}")` : "Pick a repo to enforce";
+
+  function emptyStateFor(kindLabel, defaultTitle, defaultLiveDesc, defaultSampleDesc) {
+    if (!repo) return [defaultTitle, defaultSampleDesc];
+    if (!state.liveLoaded) {
+      if (state.loading) {
+        return [`Loading ${kindLabel}…`, `Fetching live ${kindLabel} for ${repo.id} through env.GITHUB.`];
+      }
+      if (state.liveError) {
+        return [
+          "Live GitHub fetch failed",
+          `Could not load ${kindLabel} for ${repo.id}. Click Refresh live from GitHub to retry.`,
+        ];
+      }
+      return [
+        "Live repository not synced yet",
+        `Click Refresh live from GitHub to load ${kindLabel} for ${repo.id}.`,
+      ];
+    }
+    return [defaultTitle, defaultLiveDesc];
+  }
+
+  const [pullsEmptyTitle, pullsEmptyDesc] = emptyStateFor(
+    "pull requests",
+    "No open pull requests",
+    `No open PRs found in ${repo?.id ?? ""}.`,
+    "Sample pull requests will appear here.",
+  );
+  const [issuesEmptyTitle, issuesEmptyDesc] = emptyStateFor(
+    "issues",
+    "No open issues",
+    `No open triage issues found in ${repo?.id ?? ""}.`,
+    "Sample issues will appear here.",
+  );
+  const [releasesEmptyTitle, releasesEmptyDesc] = emptyStateFor(
+    "releases",
+    "No releases published",
+    `No GitHub releases published yet for ${repo?.id ?? ""}.`,
+    "Sample releases will appear here.",
+  );
 
   // Open PRs table
   renderTableInto(
@@ -238,8 +340,8 @@ function render() {
       pr.draft ? el("span", "fl-badge", "Draft") : el("span", "fl-badge fl-badge-success", "Open"),
       el("span", "pulse-mono", fmtDate(pr.updatedAt)),
     ]),
-    "No open pull requests",
-    repo ? `No open PRs found in ${repo.id}.` : "Sample pull requests will appear here.",
+    pullsEmptyTitle,
+    pullsEmptyDesc,
   );
 
   // Triage Issues table
@@ -254,8 +356,8 @@ function render() {
       el("span", "pulse-mono", String(issue.comments ?? 0)),
       el("span", "pulse-mono", fmtDate(issue.updatedAt)),
     ]),
-    "No open issues",
-    repo ? `No open triage issues found in ${repo.id}.` : "Sample issues will appear here.",
+    issuesEmptyTitle,
+    issuesEmptyDesc,
   );
 
   // Releases table
@@ -271,8 +373,8 @@ function render() {
         : el("span", "fl-badge fl-badge-success", "Stable"),
       el("span", "pulse-mono", fmtDate(rel.publishedAt)),
     ]),
-    "No releases published",
-    repo ? `No GitHub releases published yet for ${repo.id}.` : "Sample releases will appear here.",
+    releasesEmptyTitle,
+    releasesEmptyDesc,
   );
 }
 
@@ -280,6 +382,7 @@ async function boot() {
   const { db, site } = await createSiteClient();
   const env = await db.env();
   const githubApi = site.apis.open("github");
+  let fetchSeq = 0;
 
   els.viewerPill.textContent = `Signed in as ${site.viewer?.name ?? site.viewer?.uid ?? "Member"}`;
 
@@ -297,6 +400,18 @@ async function boot() {
     return out;
   }
 
+  function clearLiveRepoData() {
+    fetchSeq++;
+    state.pulls = [];
+    state.issues = [];
+    state.releases = [];
+    state.repoInfo = null;
+    state.liveMeta = null;
+    state.liveLoaded = false;
+    state.liveError = null;
+    state.loading = false;
+  }
+
   function syncApprovedRepos(repos) {
     const normalized = normalizeRepos(repos);
     state.approvedRepos = normalized;
@@ -305,8 +420,7 @@ async function boot() {
     const changed = next?.id !== prevId;
     state.grantedRepo = next;
     if (changed) {
-      state.liveLoaded = false;
-      state.repoInfo = null;
+      clearLiveRepoData();
     }
   }
 
@@ -336,55 +450,73 @@ async function boot() {
 
   async function fetchLiveFromGitHub() {
     const repo = state.grantedRepo;
-    if (!repo || state.loading) return;
+    if (!repo) return;
+    const targetRepoId = repo.id;
+    const seq = ++fetchSeq;
+
     if (!env.GITHUB) {
+      const msg = "The GITHUB binding is not available to your account in this database.";
+      state.liveError = msg;
+      state.loading = false;
+      render();
       flToast({
         title: "GITHUB Gatekeeper binding unavailable",
-        description: "The GITHUB binding is not available to your account in this database.",
+        description: msg,
         variant: "error",
       });
       return;
     }
+
     state.loading = true;
+    state.liveError = null;
     render();
+
     let repoHandle = null;
     try {
-      repoHandle = await env.GITHUB.openRepo(repo.id);
+      repoHandle = await env.GITHUB.openRepo(targetRepoId);
+      if (seq !== fetchSeq || state.grantedRepo?.id !== targetRepoId) return;
+
       const [info, pulls, issues, releases] = await Promise.all([
         repoHandle.info(),
         repoHandle.pullRequests("open"),
         repoHandle.issues("open"),
         repoHandle.releases(10),
       ]);
+      if (seq !== fetchSeq || state.grantedRepo?.id !== targetRepoId) return;
 
       state.repoInfo = info ?? null;
       state.pulls = Array.isArray(pulls) ? pulls : [];
       state.issues = Array.isArray(issues) ? issues : [];
       state.releases = Array.isArray(releases) ? releases : [];
       state.liveLoaded = true;
-      state.meta = {
-        ...(state.meta ?? {}),
-        repo: info?.fullName || repo.id,
+      state.liveError = null;
+      state.liveMeta = {
+        repo: info?.fullName || targetRepoId,
         demoMode: false,
         lastSyncedAt: new Date().toISOString(),
         lastSyncedBy: site.viewer?.name ?? site.viewer?.uid ?? "Member",
       };
 
       flToast({
-        title: `Synced ${info?.fullName || repo.id}`,
+        title: `Synced ${info?.fullName || targetRepoId}`,
         description: `${state.pulls.length} open PRs, ${state.issues.length} issues, ${state.releases.length} releases via env.GITHUB.`,
         variant: "success",
       });
     } catch (err) {
+      if (seq !== fetchSeq || state.grantedRepo?.id !== targetRepoId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      state.liveError = msg;
       flToast({
         title: "GitHub refresh failed",
-        description: err instanceof Error ? err.message : String(err),
+        description: msg,
         variant: "error",
       });
     } finally {
       repoHandle?.[Symbol.dispose]?.();
-      state.loading = false;
-      render();
+      if (seq === fetchSeq) {
+        state.loading = false;
+        render();
+      }
     }
   }
 
@@ -418,33 +550,29 @@ async function boot() {
     }
   }
 
-  // Subscribe to Day-1 seeded collections (replaced automatically once live GitHub data is fetched).
+  // Subscribe to Day-1 seeded collections (shown only when no live repository grant is active).
   db.collection("pulse_meta").live({ limit: 5 }).subscribe(({ records }) => {
-    if (state.liveLoaded) return;
     const latest = records.find((r) => r.id === "latest");
-    if (latest) state.meta = latest.data;
-    render();
+    if (latest) state.sample.meta = latest.data;
+    if (!state.grantedRepo) render();
   });
   db.collection("pulse_pulls").live({ limit: 50 }).subscribe(({ records }) => {
-    if (state.liveLoaded) return;
-    state.pulls = records
+    state.sample.pulls = records
       .map((r) => r.data)
       .sort((a, b) => Number(b.number ?? 0) - Number(a.number ?? 0));
-    render();
+    if (!state.grantedRepo) render();
   });
   db.collection("pulse_issues").live({ limit: 50 }).subscribe(({ records }) => {
-    if (state.liveLoaded) return;
-    state.issues = records
+    state.sample.issues = records
       .map((r) => r.data)
       .sort((a, b) => Number(b.number ?? 0) - Number(a.number ?? 0));
-    render();
+    if (!state.grantedRepo) render();
   });
   db.collection("pulse_releases").live({ limit: 25 }).subscribe(({ records }) => {
-    if (state.liveLoaded) return;
-    state.releases = records
+    state.sample.releases = records
       .map((r) => r.data)
       .sort((a, b) => String(b.publishedAt ?? "").localeCompare(String(a.publishedAt ?? "")));
-    render();
+    if (!state.grantedRepo) render();
   });
 
   els.repoSelect.addEventListener("change", (event) => {
@@ -452,8 +580,7 @@ async function boot() {
     const match = state.approvedRepos.find((r) => r.id === selectedId);
     if (match && match.id !== state.grantedRepo?.id) {
       state.grantedRepo = match;
-      state.liveLoaded = false;
-      state.repoInfo = null;
+      clearLiveRepoData();
       render();
       void fetchLiveFromGitHub();
     }
@@ -477,4 +604,20 @@ async function boot() {
   }
 }
 
-void boot();
+boot().catch((err) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  state.bootError = msg;
+  if (els.statusBadge) {
+    els.statusBadge.className = "fl-badge fl-badge-destructive";
+    els.statusBadge.textContent = "Startup Error";
+  }
+  if (els.syncMeta) {
+    els.syncMeta.textContent = "Could not initialize GitHub Repo Pulse.";
+  }
+  renderErrorBanner("Failed to initialize GitHub Repo Pulse", msg);
+  flToast({
+    title: "Failed to initialize GitHub Repo Pulse",
+    description: msg,
+    variant: "error",
+  });
+});

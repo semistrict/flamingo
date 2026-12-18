@@ -46,6 +46,7 @@
         "name": "cloudflare",
         "kind": "header",
       },
+      "gatekeeperBinding": "CLOUDFLARE",
     },
   },
   // Stored binding: calls api.cloudflare.com server-side, caches snapshots, and enforces grant-scoped Worker/Zone capabilities.

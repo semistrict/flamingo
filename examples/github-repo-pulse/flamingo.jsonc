@@ -24,7 +24,20 @@
     "spa": true,
     "theme": "inherit",
   },
-  "apis": "apis",
+  "apis": {
+    "github": {
+      "name": "GitHub",
+      "description": "Read-only GitHub pull requests, issues, and releases scoped to a single approved repository.",
+      "hosts": ["api.github.com"],
+      "paths": ["/repos/*/*"],
+      "methods": ["GET"],
+      "auth": {
+        "type": "connection",
+        "name": "github",
+      },
+      "gatekeeperBinding": "GITHUB",
+    },
+  },
   // Stored Gatekeeper binding: lists approved repositories and hands out scoped RepoHandle capabilities.
   "bindings": {
     "GITHUB": {

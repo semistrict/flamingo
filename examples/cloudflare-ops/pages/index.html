@@ -72,7 +72,7 @@
         border-radius: var(--radius);
         border: 1px solid var(--border);
         background: var(--warning-surface, var(--muted));
-        color: var(--warning-foreground, var(--foreground));
+        color: var(--warning-surface-foreground, var(--foreground));
         font-size: 0.82rem;
       }
       .ops-error-box {
@@ -80,7 +80,7 @@
         border-radius: var(--radius);
         border: 1px solid var(--border);
         background: var(--destructive-surface, var(--muted));
-        color: var(--destructive-foreground, var(--foreground));
+        color: var(--destructive-surface-foreground, var(--foreground));
         font-size: 0.85rem;
         display: flex;
         flex-direction: column;
@@ -114,6 +114,19 @@
       .ops-actions-cell {
         text-align: right;
         white-space: nowrap;
+      }
+      .fl-card,
+      .fl-card-body,
+      fl-tabs,
+      fl-tab-panel {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .fl-table-wrap {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
       }
       .ops-hidden {
         display: none !important;
@@ -189,6 +202,7 @@
         </div>
       </section>
 
+      <div id="boot-error-banner" class="ops-error-box ops-hidden" role="alert"></div>
       <div id="warning-banner" class="ops-warning ops-hidden" role="status"></div>
 
       <!-- KPI Summary Strip -->
@@ -223,31 +237,29 @@
       <!-- Main Inventory Tabs -->
       <section class="fl-card">
         <div class="fl-card-body fl-stack">
-          <div class="ops-toolbar">
-            <fl-tabs id="ops-tabs" value="zones">
-              <fl-tab value="zones">Zones</fl-tab>
-              <fl-tab value="workers">Workers</fl-tab>
-              <fl-tab value="d1">D1 Databases</fl-tab>
-              <fl-tab value="r2">R2 Buckets</fl-tab>
-              <fl-tab value="observability">Observability</fl-tab>
+          <fl-tabs id="ops-tabs" value="zones">
+            <fl-tab value="zones">Zones</fl-tab>
+            <fl-tab value="workers">Workers</fl-tab>
+            <fl-tab value="d1">D1 Databases</fl-tab>
+            <fl-tab value="r2">R2 Buckets</fl-tab>
+            <fl-tab value="observability">Observability</fl-tab>
 
-              <fl-tab-panel value="zones">
-                <div id="panel-zones" class="fl-table-wrap"></div>
-              </fl-tab-panel>
-              <fl-tab-panel value="workers">
-                <div id="panel-workers" class="fl-table-wrap"></div>
-              </fl-tab-panel>
-              <fl-tab-panel value="d1">
-                <div id="panel-d1" class="fl-table-wrap"></div>
-              </fl-tab-panel>
-              <fl-tab-panel value="r2">
-                <div id="panel-r2" class="fl-table-wrap"></div>
-              </fl-tab-panel>
-              <fl-tab-panel value="observability">
-                <div id="panel-observability" class="fl-table-wrap"></div>
-              </fl-tab-panel>
-            </fl-tabs>
-          </div>
+            <fl-tab-panel value="zones">
+              <div id="panel-zones" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="workers">
+              <div id="panel-workers" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="d1">
+              <div id="panel-d1" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="r2">
+              <div id="panel-r2" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="observability">
+              <div id="panel-observability" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+          </fl-tabs>
           <div class="ops-toolbar">
             <input
               id="filter-input"
@@ -268,6 +280,9 @@
       <div id="inspector-body" class="fl-stack fl-stack-sm" aria-live="polite"></div>
       <button id="inspector-request-btn" type="button" slot="footer" class="fl-btn fl-btn-primary fl-btn-sm ops-hidden">
         Request access
+      </button>
+      <button id="inspector-retry-btn" type="button" slot="footer" class="fl-btn fl-btn-primary fl-btn-sm ops-hidden">
+        Retry
       </button>
       <button id="inspector-close-btn" type="button" slot="footer" class="fl-btn fl-btn-secondary fl-btn-sm">
         Close
