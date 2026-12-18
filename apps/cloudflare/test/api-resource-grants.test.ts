@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   doNames,
   expandPresetBundles,
+  type ApiAccessContext,
+  type ApiResourcesDiscoveryResponse,
+  type AuditLogQueryResponse,
   type AuthContext,
   type PageApiStatus,
 } from "@flamingo/protocol";
-import type { ApiAccessContext } from "../src/sites/api-resources.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
@@ -123,6 +125,7 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
         resources: [],
       });
       expect(s1.availableResourceTypes.map((r) => r.kind)).toEqual(["repo"]);
+      expect(s1.availableResourceTypes[0]?.enforced).toBe(true);
 
       // List endpoint reflects needs_setup too
       const list1 = await (await SELF.fetch(api, { headers: admin.headers })).json<{ apis: PageApiStatus[] }>();
@@ -284,6 +287,15 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
     try {
       const admin = await signIn("inbox-admin", "org_req_admin", ["admin"]);
       const member = await signIn("inbox-member", "org_req_admin", ["member"]);
+      fakeBouncer.onApi("GET", "/api/v1/orgs/org_req_admin/members", () =>
+        Response.json({
+          object: "list",
+          data: [
+            { id: "mem_1", user_sub: "inbox-admin", status: "active", role: { slug: "admin" }, roles: [{ slug: "admin" }], created_at: 1 },
+            { id: "mem_2", user_sub: "inbox-member", status: "active", role: { slug: "member" }, roles: [{ slug: "member" }], created_at: 2 },
+          ],
+        }),
+      );
       const { db, api, id: dbId } = await admin.createDatabase("Ops Portal");
 
       const spec = expandPresetBundles("cloudflare", ["workers-read"], {
@@ -334,14 +346,9 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
         headers: admin.headers,
       });
       expect(regionsRes.status).toBe(200);
-      const regionsBody = await regionsRes.json<{
-        kind: string;
-        label: string;
-        pluralLabel: string;
-        items: Array<{ id: string; label: string; subtitle?: string }>;
-        selected: unknown[];
-      }>();
+      const regionsBody = await regionsRes.json<ApiResourcesDiscoveryResponse>();
       expect(regionsBody.kind).toBe("region");
+      expect(regionsBody.enforced).toBe(true);
       expect(regionsBody.items.some((r) => r.id === "us-east-1")).toBe(true);
       expect(regionsBody.items.some((r) => r.id === "eu-west-1")).toBe(true);
       expect(regionsBody.selected).toEqual([]);
@@ -599,14 +606,19 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       expect(upstreamHits).toEqual([]);
 
       // Server-side binding path (planApiCall) enforces the exact same resource check
-      await expect(
-        db.planApiCall({ ...admin.auth, bindingId: "SYNC" }, {
+      let planErr: unknown = null;
+      try {
+        await db.planApiCall({ ...admin.auth, bindingId: "SYNC" }, {
           host: "api.github.com",
           path: "/repos/semistrict/other-repo/pulls",
           method: "GET",
           api: "github",
-        }),
-      ).rejects.toThrow("FORBIDDEN_SCOPE");
+        });
+      } catch (err) {
+        planErr = err;
+      }
+      expect(planErr).toBeInstanceOf(Error);
+      expect(String(planErr)).toContain("FORBIDDEN_SCOPE");
 
       const bindingPlan = await db.planApiCall({ ...admin.auth, bindingId: "SYNC" }, {
         host: "api.github.com",
@@ -798,6 +810,513 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       });
       expect(bobAllowed.status).toBe(200);
       expect(proxyCalls).toEqual(["Bearer gho_user_2:/repos/semistrict/other-repo/pulls"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("enforces org ceiling intersection and rejects widening viewer PUT /resources (H1)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("ceiling-admin", "org_ceiling_h1", ["admin"]);
+      const alice = await signIn("ceiling-alice", "org_ceiling_h1", ["member"]);
+      const { db, api } = await admin.createDatabase("Ceiling App");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-ceiling",
+            kind: "oauth2",
+            preset: "github",
+            clientId: "gh-cid",
+            secret: "gh-csec",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/*/*/*"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "gh-ceiling", scopes: ["repo"], tools: [] },
+        },
+        { id: "gh-ceiling" },
+      );
+
+      // Admin approves with org-level ceiling of two repos
+      const approveRes = await SELF.fetch(`${api}/gh-ceiling/approve`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resources: [
+            { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+            { kind: "repo", id: "semistrict/bouncer", label: "semistrict/bouncer" },
+          ],
+        }),
+      });
+      expect(approveRes.status).toBe(200);
+
+      const fallback = globalThis.fetch;
+      const upstreamPaths: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (req.url === "https://github.com/login/oauth/access_token") {
+          return Response.json({ access_token: "gho_alice_ceiling", token_type: "bearer", scope: "repo" });
+        }
+        if (req.url === "https://api.github.com/user") {
+          return Response.json({ id: 701, login: "alice-ceiling" });
+        }
+        if (new URL(req.url).hostname === "api.github.com") {
+          upstreamPaths.push(new URL(req.url).pathname);
+          return Response.json({ ok: true });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      await authorizeOAuthAccount(`${api}/gh-ceiling/connect`, alice.headers);
+
+      // Viewer cannot widen past org ceiling -> 403 FORBIDDEN_SCOPE
+      const widenRes = await SELF.fetch(`${api}/gh-ceiling/resources`, {
+        method: "PUT",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "repo",
+          resources: [{ kind: "repo", id: "evil/outside-repo", label: "evil/outside-repo" }],
+        }),
+      });
+      expect(widenRes.status).toBe(403);
+      expect(await widenRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+      // Empty array without clear: true is rejected by ApiResourcesPutBodySchema
+      const emptyRes = await SELF.fetch(`${api}/gh-ceiling/resources`, {
+        method: "PUT",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", resources: [] }),
+      });
+      expect(emptyRes.status).toBe(400);
+
+      // Viewer can narrow within org ceiling to a subset
+      const narrowRes = await SELF.fetch(`${api}/gh-ceiling/resources`, {
+        method: "PUT",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "repo",
+          resources: [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+        }),
+      });
+      expect(narrowRes.status).toBe(200);
+      expect(await narrowRes.json()).toMatchObject({
+        ok: true,
+        resources: [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+      });
+
+      // Narrowed viewer can access semistrict/flamingo, blocked from semistrict/bouncer & outside-repo
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.github.com/repos/semistrict/flamingo/pulls`, { headers: alice.headers })).status,
+      ).toBe(200);
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.github.com/repos/semistrict/bouncer/pulls`, { headers: alice.headers })).status,
+      ).toBe(403);
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.github.com/repos/evil/outside-repo/pulls`, { headers: alice.headers })).status,
+      ).toBe(403);
+      expect(upstreamPaths).toEqual(["/repos/semistrict/flamingo/pulls"]);
+
+      // Viewer clearing their narrowing with { kind, clear: true } falls back to the org ceiling (never unrestricted!)
+      const clearRes = await SELF.fetch(`${api}/gh-ceiling/resources`, {
+        method: "PUT",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", clear: true }),
+      });
+      expect(clearRes.status).toBe(200);
+      expect(await clearRes.json()).toMatchObject({
+        ok: true,
+        resources: [
+          { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+          { kind: "repo", id: "semistrict/bouncer", label: "semistrict/bouncer" },
+        ],
+      });
+
+      // After clearing viewer narrowing, org ceiling still permits bouncer and blocks outside-repo
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.github.com/repos/semistrict/bouncer/pulls`, { headers: alice.headers })).status,
+      ).toBe(200);
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.github.com/repos/evil/outside-repo/pulls`, { headers: alice.headers })).status,
+      ).toBe(403);
+    } finally {
+      restore();
+    }
+  });
+
+  it("blocks /client/v4/graphql under a Cloudflare account-scoped grant (H2)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("cf-gql-admin", "org_cf_gql_h2", ["admin"]);
+      const { db, api } = await admin.createDatabase("CF Analytics");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "cf-gql",
+            kind: "bearer",
+            preset: "cloudflare",
+            host: "api.cloudflare.com",
+            secret: "cfat_gql_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const cfAccountId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.cloudflare.com"],
+          paths: ["/client/v4/accounts/*/workers/scripts/*", "/client/v4/graphql"],
+          methods: ["GET", "POST"],
+          auth: { type: "connection", name: "cf-gql", scopes: [], tools: [] },
+        },
+        { id: "cf-gql" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${api}/cf-gql/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [{ kind: "account", id: cfAccountId, label: "Prod Account" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const fallback = globalThis.fetch;
+      const upstreamHits: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (new URL(req.url).hostname === "api.cloudflare.com") {
+          upstreamHits.push(new URL(req.url).pathname);
+          return Response.json({ success: true, result: {} });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // Granted account endpoint succeeds
+      const okRes = await SELF.fetch(
+        `${api}/proxy/api.cloudflare.com/client/v4/accounts/${cfAccountId}/workers/scripts/my-worker`,
+        { headers: admin.headers },
+      );
+      expect(okRes.status).toBe(200);
+      expect(upstreamHits).toEqual([`/client/v4/accounts/${cfAccountId}/workers/scripts/my-worker`]);
+      upstreamHits.length = 0;
+
+      // GraphQL endpoint is blocked with 403 FORBIDDEN_SCOPE under account-scoped grant
+      const gqlRes = await SELF.fetch(`${api}/proxy/api.cloudflare.com/client/v4/graphql`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "{ viewer { accounts { accountTag } } }" }),
+      });
+      expect(gqlRes.status).toBe(403);
+      expect(await gqlRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("scopes Google Calendar grants to Calendar paths while allowing Gmail (M3)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gws-admin", "org_gws_m3", ["admin"]);
+      const { db, api } = await admin.createDatabase("Workspace App");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gws-oauth",
+            kind: "oauth2",
+            preset: "google-workspace",
+            clientId: "gws-cid",
+            secret: "gws-csec",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          hosts: ["www.googleapis.com", "gmail.googleapis.com"],
+          paths: ["/calendar/v3/calendars/*/events", "/gmail/v1/users/me/messages"],
+          methods: ["GET"],
+          auth: {
+            type: "connection",
+            name: "gws-oauth",
+            scopes: [
+              "https://www.googleapis.com/auth/calendar.readonly",
+              "https://www.googleapis.com/auth/gmail.readonly",
+            ],
+            tools: [],
+          },
+        },
+        { id: "gws" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gws/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              resources: [{ kind: "calendar", id: "team@group.calendar.google.com", label: "Team Calendar" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const fallback = globalThis.fetch;
+      const upstreamUrls: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (req.url === "https://oauth2.googleapis.com/token") {
+          return Response.json({
+            access_token: "ya29_gws_token",
+            token_type: "Bearer",
+            expires_in: 3600,
+            scope:
+              "openid email https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly",
+          });
+        }
+        if (req.url === "https://www.googleapis.com/oauth2/v3/userinfo") {
+          return Response.json({ sub: "gws-sub-1", email: "admin@example.com" });
+        }
+        const host = new URL(req.url).hostname;
+        if (host === "www.googleapis.com" || host === "gmail.googleapis.com") {
+          upstreamUrls.push(req.url);
+          return Response.json({ ok: true });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      await authorizeOAuthAccount(`${api}/gws/connect`, admin.headers);
+
+      // Granted calendar succeeds
+      const okCal = await SELF.fetch(
+        `${api}/proxy/www.googleapis.com/calendar/v3/calendars/team@group.calendar.google.com/events`,
+        { headers: admin.headers },
+      );
+      expect(okCal.status).toBe(200);
+
+      // Different calendar is blocked with 403 FORBIDDEN_SCOPE
+      const otherCal = await SELF.fetch(
+        `${api}/proxy/www.googleapis.com/calendar/v3/calendars/private@group.calendar.google.com/events`,
+        { headers: admin.headers },
+      );
+      expect(otherCal.status).toBe(403);
+      expect(await otherCal.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+      // Gmail host is NOT blocked by the calendar grant
+      const okGmail = await SELF.fetch(`${api}/proxy/gmail.googleapis.com/gmail/v1/users/me/messages`, {
+        headers: admin.headers,
+      });
+      expect(okGmail.status).toBe(200);
+      expect(upstreamUrls).toEqual([
+        "https://www.googleapis.com/calendar/v3/calendars/team@group.calendar.google.com/events",
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("preserves grant_key and automated flag when re-approving with unchanged policy (M5)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("preserve-admin", "org_preserve_m5", ["admin"]);
+      const { db, api } = await admin.createDatabase("Preserve Grant DB");
+
+      // 1. Service connection: automated: true is preserved when omitted on re-approve, and grant_key is preserved
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-preserve-svc",
+            kind: "bearer",
+            preset: "github",
+            host: "api.github.com",
+            secret: "ghp_preserve_svc",
+          })
+        ).status,
+      ).toBe(303);
+      const svcSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-preserve-svc",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", svcSpec, { id: "gh-svc" });
+
+      const firstApprove = await SELF.fetch(`${api}/gh-svc/approve`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ automation: true }),
+      });
+      expect(firstApprove.status).toBe(200);
+      const beforeList = await admin.org.listConnections(admin.auth);
+      const beforeSvcGrant = beforeList.find((c) => c.name === "gh-preserve-svc")!.grants[0]!;
+      expect(beforeSvcGrant.automated).toBe(1);
+
+      // Re-approve with updated resources and NO automation field -> preserves grant_key & automated: true
+      const secondApprove = await SELF.fetch(`${api}/gh-svc/approve`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resources: [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+        }),
+      });
+      expect(secondApprove.status).toBe(200);
+      const secondBody = await secondApprove.json<{ ok: boolean; access: ApiAccessContext }>();
+      expect(secondBody.access.requestedAutomation).toBe(true);
+
+      const afterList = await admin.org.listConnections(admin.auth);
+      const afterSvcGrant = afterList.find((c) => c.name === "gh-preserve-svc")!.grants[0]!;
+      expect(afterSvcGrant.grant_key).toBe(beforeSvcGrant.grant_key);
+      expect(afterSvcGrant.automated).toBe(1);
+
+      // 2. OAuth connection: re-approving with unchanged policy keeps connected viewers connected
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-preserve-oauth",
+            kind: "oauth2",
+            preset: "github",
+            clientId: "gh-cid",
+            secret: "gh-csec",
+          })
+        ).status,
+      ).toBe(303);
+      const oauthSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-preserve-oauth",
+        kind: "oauth2",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", oauthSpec, { id: "gh-oauth" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-oauth/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+
+      const fallback = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (req.url === "https://github.com/login/oauth/access_token") {
+          return Response.json({ access_token: "gho_preserve_oauth", token_type: "bearer", scope: "repo" });
+        }
+        if (req.url === "https://api.github.com/user") {
+          return Response.json({ id: 505, login: "preserve-user" });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      await authorizeOAuthAccount(`${api}/gh-oauth/connect`, admin.headers);
+      const oauthBefore = (await admin.org.listConnections(admin.auth)).find((c) => c.name === "gh-preserve-oauth")!.grants[0]!;
+
+      const reapproveOauth = await SELF.fetch(`${api}/gh-oauth/approve`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resources: [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+        }),
+      });
+      expect(reapproveOauth.status).toBe(200);
+      const reapproveOauthBody = await reapproveOauth.json<{ ok: boolean; access: ApiAccessContext }>();
+      expect(reapproveOauthBody.access.connected).toBe(true);
+      expect(reapproveOauthBody.access.grantState).toBe("ready");
+
+      const oauthAfter = (await admin.org.listConnections(admin.auth)).find((c) => c.name === "gh-preserve-oauth")!.grants[0]!;
+      expect(oauthAfter.grant_key).toBe(oauthBefore.grant_key);
+    } finally {
+      restore();
+    }
+  });
+
+  it("throttles repeated POST /request-admin within cooldown without duplicating audit rows (M7)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("throttle-admin", "org_throttle_m7", ["admin"]);
+      const member = await signIn("throttle-member", "org_throttle_m7", ["member"]);
+      let bouncerMemberCalls = 0;
+      fakeBouncer.onApi("GET", "/api/v1/orgs/org_throttle_m7/members", () => {
+        bouncerMemberCalls += 1;
+        return Response.json({
+          object: "list",
+          data: [
+            { id: "mem_1", user_sub: "throttle-admin", status: "active", role: { slug: "admin" }, roles: [{ slug: "admin" }], created_at: 1 },
+            { id: "mem_2", user_sub: "throttle-member", status: "active", role: { slug: "member" }, roles: [{ slug: "member" }], created_at: 2 },
+          ],
+        });
+      });
+
+      const { db, api } = await admin.createDatabase("Throttle Portal");
+      const spec = expandPresetBundles("cloudflare", ["workers-read"], {
+        connectionName: "cf-throttle",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", spec, { id: "cf-throttle" });
+
+      // First request succeeds, calls Bouncer once, notifies admin, writes 1 audit row
+      const firstRes = await SELF.fetch(`${api}/cf-throttle/request-admin`, {
+        method: "POST",
+        headers: { ...member.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Initial request" }),
+      });
+      expect(firstRes.status).toBe(200);
+      expect(await firstRes.json()).toEqual({ ok: true, notifiedCount: 1 });
+      expect(bouncerMemberCalls).toBe(1);
+
+      const auditAfterFirst = (await admin.org.queryAuditLog({
+        action: "connection.manage",
+      })) as unknown as AuditLogQueryResponse;
+      const firstRequestEntries = auditAfterFirst.entries.filter(
+        (e) => (e.details as Record<string, unknown> | null)?.action === "request_access",
+      );
+      expect(firstRequestEntries).toHaveLength(1);
+
+      // Immediate second request is throttled without calling Bouncer or adding audit entries
+      const secondRes = await SELF.fetch(`${api}/cf-throttle/request-admin`, {
+        method: "POST",
+        headers: { ...member.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Spam retry" }),
+      });
+      expect(secondRes.status).toBe(200);
+      expect(await secondRes.json()).toEqual({ ok: true, notifiedCount: 0, rateLimited: true });
+      expect(bouncerMemberCalls).toBe(1);
+
+      const auditAfterSecond = (await admin.org.queryAuditLog({
+        action: "connection.manage",
+      })) as unknown as AuditLogQueryResponse;
+      const secondRequestEntries = auditAfterSecond.entries.filter(
+        (e) => (e.details as Record<string, unknown> | null)?.action === "request_access",
+      );
+      expect(secondRequestEntries).toHaveLength(1);
     } finally {
       restore();
     }

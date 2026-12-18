@@ -1705,7 +1705,19 @@ match /channels/{channelId}/threads/{threadId} {
       const listRes = await SELF.fetch(`${base}/apis`, { headers: { Authorization: `Bearer ${ctx.ownerKey}` } });
       expect(await listRes.json()).toEqual({
         apis: [
-          { id: "example", name: "Example", hosts: ["api.example.com"], auth: "headers", tokens: null, connected: null, connectUrl: null },
+          {
+            id: "example",
+            name: "Example",
+            hosts: ["api.example.com"],
+            auth: "headers",
+            tokens: null,
+            connected: null,
+            connectUrl: null,
+            connectionName: null,
+            grantState: "ready",
+            resources: [],
+            availableResourceTypes: [],
+          },
           {
             id: "github",
             provider: "github",
@@ -1715,6 +1727,10 @@ match /channels/{channelId}/threads/{threadId} {
             tokens: "viewer",
             connected: false,
             connectUrl: `${base}/apis/github/connect`,
+            connectionName: null,
+            grantState: "needs_connect",
+            resources: [],
+            availableResourceTypes: ["repo"],
           },
         ],
       });
@@ -2262,7 +2278,18 @@ match /channels/{channelId}/threads/{threadId} {
             paths: ["/data/"],
             methods: ["GET"],
             auth: { type: "headers", headers: {}, query: { appid: { $secret: true, hint: "…5150", setAt: expect.any(String) } } },
-            status: { id: "weather", name: null, hosts: ["api.openweathermap.org"], auth: "headers", tokens: null, connected: null },
+            status: {
+              id: "weather",
+              name: null,
+              hosts: ["api.openweathermap.org"],
+              auth: "headers",
+              tokens: null,
+              connected: null,
+              connectionName: null,
+              grantState: "ready",
+              resources: [],
+              availableResourceTypes: [],
+            },
           },
         ],
       });

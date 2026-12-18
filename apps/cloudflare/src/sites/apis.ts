@@ -259,8 +259,8 @@ export async function callInstalledApi(
       ...(forceRefresh ? { forceRefresh: true } : {}),
     })) as SharedApiCallPlan;
 
-    const effectiveProviderId = credentials.provider ?? provider?.id;
-    if (effectiveProviderId && credentials.resources?.length) {
+    if (credentials.resources?.length && !credentials.resourcesChecked) {
+      const effectiveProviderId = credentials.provider ?? provider?.id ?? null;
       const resourceCheck = checkGrantedResourceAccess({
         providerId: effectiveProviderId,
         resources: credentials.resources,

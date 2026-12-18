@@ -30,6 +30,8 @@ export type SharedApiCallPlan = ApiCallPlan & {
   provider?: ProviderId;
   /** Effective sub-account resources narrowing this call. */
   resources?: GrantedResource[];
+  /** True when `sharedApi.plan()` already enforced `resources` for the target host/pathname. */
+  resourcesChecked?: boolean;
 };
 
 export function accountOwner(env: Env, auth: AuthContext) {
@@ -149,9 +151,10 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       };
     },
     async plan(opts?: { forceRefresh?: boolean; host?: string; pathname?: string }): Promise<SharedApiCallPlan> {
-      if (opts?.host && opts?.pathname && provider && resources.length > 0) {
+      let resourcesChecked = false;
+      if (opts?.host && opts?.pathname && resources.length > 0) {
         const resourceCheck = checkGrantedResourceAccess({
-          providerId: provider.id,
+          providerId: provider?.id ?? null,
           resources,
           host: opts.host,
           pathname: opts.pathname,
@@ -159,14 +162,16 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         if (!resourceCheck.ok) {
           throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
             hint: resourceCheck.hint,
-            details: { provider: provider.id, host: opts.host, pathname: opts.pathname },
+            details: { provider: provider?.id ?? null, host: opts.host, pathname: opts.pathname },
           });
         }
+        resourcesChecked = true;
       }
       const allowedOperations = requested.allowedOperations;
       const resourceMeta = {
         ...(provider ? { provider: provider.id } : {}),
         ...(resources.length ? { resources } : {}),
+        ...(resourcesChecked ? { resourcesChecked: true } : {}),
       };
       if (isAwsOidc(registration)) {
         const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);

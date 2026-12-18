@@ -4,6 +4,8 @@ import {
   type ConnectionRegistration,
   FlamingoError,
   GrantedResourceSchema,
+  isWithinOrgResources,
+  narrowGrantedResources,
   resolveOAuthConfig,
   type AuthContext,
   type GrantedResource,
@@ -111,12 +113,6 @@ export type Change =
   | { action: "revoke"; grant: string }
   | { action: "suspend" | "resume" | "delete" };
 
-export interface EffectiveResourcesResult {
-  orgResources: GrantedResource[];
-  viewerResources: GrantedResource[];
-  combined: GrantedResource[];
-}
-
 export interface ConnectionConsumerInspection {
   alias: string;
   connectionName: string;
@@ -168,13 +164,6 @@ export function dedupeGrantedResources(items: readonly GrantedResource[]): Grant
   return out;
 }
 
-export function mergeGrantedResources(
-  orgResources: readonly GrantedResource[],
-  viewerResources: readonly GrantedResource[],
-): GrantedResource[] {
-  return dedupeGrantedResources([...orgResources, ...viewerResources]);
-}
-
 function replaceResourcesByKind(
   existing: readonly GrantedResource[],
   kind: string | undefined,
@@ -182,6 +171,25 @@ function replaceResourcesByKind(
 ): GrantedResource[] {
   if (kind === undefined) return dedupeGrantedResources(next);
   return dedupeGrantedResources([...existing.filter((item) => item.kind !== kind), ...next]);
+}
+
+function effectiveGrantPolicyKey(api: PageApi): string {
+  const auth = api.auth;
+  return JSON.stringify({
+    hosts: api.hosts,
+    methods: api.methods,
+    paths: api.paths,
+    auth:
+      auth.type === "connection"
+        ? {
+            type: auth.type,
+            name: auth.name,
+            scopes: auth.scopes,
+            tools: auth.tools,
+            ...(auth.allowedOperations?.length ? { allowedOperations: auth.allowedOperations } : {}),
+          }
+        : auth,
+  });
 }
 
 export function denied(message = "This connection needs a current grant from its maintainer."): never {
@@ -499,33 +507,103 @@ export class ConnectionStore {
             sql.exec("UPDATE _connections SET suspended = ? WHERE name = ?", Number(change.action === "suspend"), name);
             break;
           case "grant": {
-            const c = change.consumer;
-            if (current.suspended) denied("Resume this connection before granting access.");
-            checkConsumer(name, current.registration, c);
-            if (change.automated && isUserOAuth(current.registration)) denied("OAuth accounts require personal consent.");
-            const existingRow = sql.exec<{ resources_json: string }>(
-              "SELECT resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND name = ?",
-              c.db, c.alias, name,
+            this.writeGrantSync({
+              name,
+              current,
+              consumer: change.consumer,
+              automated: change.automated,
+              resources: change.resources,
+            });
+            break;
+          }
+          case "revoke": {
+            const revoked = sql.exec<{ db: string }>(
+              "SELECT db FROM _connection_grants WHERE name = ? AND grant_key = ?",
+              name, change.grant,
             ).toArray()[0];
-            const resourcesJson = change.resources !== undefined
-              ? JSON.stringify(dedupeGrantedResources(change.resources))
-              : existingRow?.resources_json ?? "[]";
+            if (!revoked) {
+              denied("Grant no longer exists. Refresh Connections.");
+            }
+            sql.exec("DELETE FROM _connection_grants WHERE name = ? AND grant_key = ?", name, change.grant);
             sql.exec(
-              "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-              c.db, c.alias, name, c.generation, crypto.randomUUID(), Number(change.automated), JSON.stringify(c.api), resourcesJson,
+              "DELETE FROM _conn_viewer_resources WHERE connection_name = ? AND database_id = ?",
+              name, revoked.db,
             );
             break;
           }
-          case "revoke":
-            if (!sql.exec("DELETE FROM _connection_grants WHERE name = ? AND grant_key = ?", name, change.grant).rowsWritten) {
-              denied("Grant no longer exists. Refresh Connections.");
-            }
-            break;
         }
         sql.exec("UPDATE _connections SET revision = ? WHERE name = ?", next, name);
       }
       audit();
     });
+  }
+
+  private writeGrantSync(params: {
+    name: string;
+    current: Connection;
+    consumer: Consumer;
+    automated?: boolean;
+    resources?: readonly GrantedResource[];
+  }): { grantKey: string; automated: boolean; resources: GrantedResource[] } {
+    const { name, current, consumer, automated, resources } = params;
+    const sql = this.storage.sql;
+    if (current.suspended) denied("Resume this connection before granting access.");
+    checkConsumer(name, current.registration, consumer);
+
+    const existingRow = sql.exec<{
+      generation: string;
+      grant_key: string;
+      automated: number;
+      policy: string;
+      resources_json: string;
+    }>(
+      "SELECT generation, grant_key, automated, policy, resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND name = ?",
+      consumer.db, consumer.alias, name,
+    ).toArray()[0];
+
+    const finalAutomated =
+      automated !== undefined
+        ? automated
+        : existingRow
+          ? Boolean(existingRow.automated)
+          : false;
+    if (finalAutomated && isUserOAuth(current.registration)) {
+      denied("OAuth accounts require personal consent.");
+    }
+
+    const finalResources =
+      resources !== undefined
+        ? dedupeGrantedResources(resources)
+        : parseGrantedResources(existingRow?.resources_json);
+
+    const nextPolicyJson = JSON.stringify(consumer.api);
+    let policyUnchanged = false;
+    if (existingRow && existingRow.generation === consumer.generation) {
+      if (existingRow.policy === nextPolicyJson) {
+        policyUnchanged = true;
+      } else {
+        try {
+          const prevApi = JSON.parse(existingRow.policy) as PageApi;
+          policyUnchanged = effectiveGrantPolicyKey(prevApi) === effectiveGrantPolicyKey(consumer.api);
+        } catch {
+          policyUnchanged = false;
+        }
+      }
+    }
+    const grantKey = policyUnchanged && existingRow ? existingRow.grant_key : crypto.randomUUID();
+
+    sql.exec(
+      "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      consumer.db,
+      consumer.alias,
+      name,
+      consumer.generation,
+      grantKey,
+      Number(finalAutomated),
+      nextPolicyJson,
+      JSON.stringify(finalResources),
+    );
+    return { grantKey, automated: finalAutomated, resources: finalResources };
   }
 
   private installedGrant(consumer: Consumer) {
@@ -547,33 +625,8 @@ export class ConnectionStore {
     return parseGrantedResources(row?.resources_json);
   }
 
-  getEffectiveResources(
-    connectionName: string,
-    databaseId: string,
-    principalId?: string | null,
-    alias?: string,
-  ): EffectiveResourcesResult {
-    const rows = alias
-      ? this.storage.sql.exec<{ resources_json: string }>(
-          "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?",
-          connectionName, databaseId, alias,
-        ).toArray()
-      : this.storage.sql.exec<{ resources_json: string }>(
-          "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ?",
-          connectionName, databaseId,
-        ).toArray();
-    const orgResources = dedupeGrantedResources(rows.flatMap((row) => parseGrantedResources(row.resources_json)));
-    const viewerResources = principalId
-      ? this.readViewerResourcesSync(connectionName, databaseId, principalId)
-      : [];
-    return {
-      orgResources,
-      viewerResources,
-      combined: mergeGrantedResources(orgResources, viewerResources),
-    };
-  }
-
   setGrantResources(
+    auth: AuthContext,
     connectionName: string,
     databaseId: string,
     kind: string | undefined,
@@ -581,8 +634,16 @@ export class ConnectionStore {
     audit?: () => void,
     alias?: string,
   ): GrantedResource[] {
+    const uid = managementUser(auth);
     return this.storage.transactionSync(() => {
       const sql = this.storage.sql;
+      const current = this.read(connectionName)?.connection;
+      if (!current) denied("Set up this organization connection in Settings before selecting resources.");
+      if (current.suspended) denied("Resume this connection before selecting resources.");
+      const isAdmin = Boolean(auth.member?.roles.includes("admin"));
+      if (!isAdmin && !current.maintainers.includes(uid)) {
+        denied("Only an organization admin or connection maintainer can update granted resources.");
+      }
       const rows = alias
         ? sql.exec<{ db: string; alias: string; resources_json: string }>(
             "SELECT db, alias, resources_json FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?",
@@ -610,32 +671,89 @@ export class ConnectionStore {
   }
 
   setViewerResources(
+    auth: AuthContext,
     connectionName: string,
     databaseId: string,
     principalId: string,
     kind: string | undefined,
     resources: readonly GrantedResource[],
-  ): GrantedResource[] {
+    alias?: string,
+  ): { viewerResources: GrantedResource[]; resources: GrantedResource[] } {
+    const actingForSelf = Boolean(auth.uid && auth.uid === principalId);
+    const callerUid = actingForSelf ? personalUser(auth) : managementUser(auth);
     return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const current = this.read(connectionName)?.connection;
+      if (!current) denied("Set up this organization connection in Settings before selecting resources.");
+      if (current.suspended) denied("Resume this connection before selecting resources.");
+      if (!actingForSelf) {
+        const isAdmin = Boolean(auth.member?.roles.includes("admin"));
+        if (!isAdmin && !current.maintainers.includes(callerUid)) {
+          denied("You can only update your own resource selections unless you are an organization admin or connection maintainer.");
+        }
+      }
+      const grantRows = alias
+        ? sql.exec<{ resources_json: string }>(
+            "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?",
+            connectionName, databaseId, alias,
+          ).toArray()
+        : sql.exec<{ resources_json: string }>(
+            "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ?",
+            connectionName, databaseId,
+          ).toArray();
+      if (!grantRows.length) {
+        denied("Approve this connection for the database before selecting resources.");
+      }
+      const orgResources = dedupeGrantedResources(
+        grantRows.flatMap((row) => parseGrantedResources(row.resources_json)),
+      );
+      for (const item of resources) {
+        if (!isWithinOrgResources(orgResources, item)) {
+          denied(
+            `Resource '${item.id}' (${item.kind}) is outside the organization grant ceiling for this database.`,
+          );
+        }
+      }
       const existing = this.readViewerResourcesSync(connectionName, databaseId, principalId);
       const merged = replaceResourcesByKind(existing, kind, resources);
-      const now = new Date().toISOString();
-      this.storage.sql.exec(
-        `INSERT INTO _conn_viewer_resources (connection_name, database_id, principal_id, resources_json, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(connection_name, database_id, principal_id)
-         DO UPDATE SET resources_json = excluded.resources_json, updated_at = excluded.updated_at`,
-        connectionName, databaseId, principalId, JSON.stringify(merged), now,
-      );
-      return merged;
+      if (merged.length === 0) {
+        sql.exec(
+          "DELETE FROM _conn_viewer_resources WHERE connection_name = ? AND database_id = ? AND principal_id = ?",
+          connectionName, databaseId, principalId,
+        );
+      } else {
+        const now = new Date().toISOString();
+        sql.exec(
+          `INSERT INTO _conn_viewer_resources (connection_name, database_id, principal_id, resources_json, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(connection_name, database_id, principal_id)
+           DO UPDATE SET resources_json = excluded.resources_json, updated_at = excluded.updated_at`,
+          connectionName, databaseId, principalId, JSON.stringify(merged), now,
+        );
+      }
+      return {
+        viewerResources: merged,
+        resources: narrowGrantedResources(orgResources, merged),
+      };
     });
   }
 
+  /**
+   * Team-scale Console/Shell approval policy: allows either an organization admin or a
+   * named connection maintainer to approve a database's use of a shared connection.
+   * Shares grant-writing semantics with `change({ action: "grant" })` via `writeGrantSync`.
+   */
   approveGrant(
     auth: AuthContext,
-    input: { consumer: Consumer; automated: boolean; resources?: readonly GrantedResource[] },
-    audit: () => void,
-  ): { connectionName: string; grantKey: string; automated: boolean; resources: GrantedResource[] } {
+    input: { consumer: Consumer; automated?: boolean; resources?: readonly GrantedResource[] },
+    audit: (result: { grantKey: string; automated: boolean; resources: GrantedResource[] }) => void,
+  ): {
+    connectionName: string;
+    grantKey: string;
+    automated: boolean;
+    resources: GrantedResource[];
+    inspection: ConnectionConsumerInspection;
+  } {
     const uid = managementUser(auth);
     const { consumer, automated, resources } = input;
     if (consumer.api.auth.type !== "connection") {
@@ -651,26 +769,23 @@ export class ConnectionStore {
       if (!isAdmin && !current.maintainers.includes(uid)) {
         denied("Only an organization admin or connection maintainer can approve this connection.");
       }
-      checkConsumer(name, current.registration, consumer);
-      if (automated && isUserOAuth(current.registration)) {
-        denied("OAuth accounts require personal consent.");
-      }
-      const existingRow = sql.exec<{ resources_json: string }>(
-        "SELECT resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND name = ?",
-        consumer.db, consumer.alias, name,
-      ).toArray()[0];
-      const finalResources = resources !== undefined
-        ? dedupeGrantedResources(resources)
-        : parseGrantedResources(existingRow?.resources_json);
-      const grantKey = crypto.randomUUID();
+      const written = this.writeGrantSync({
+        name,
+        current,
+        consumer,
+        automated,
+        resources,
+      });
       const nextRevision = crypto.randomUUID();
-      sql.exec(
-        "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        consumer.db, consumer.alias, name, consumer.generation, grantKey, Number(automated), JSON.stringify(consumer.api), JSON.stringify(finalResources),
-      );
       sql.exec("UPDATE _connections SET revision = ? WHERE name = ?", nextRevision, name);
-      audit();
-      return { connectionName: name, grantKey, automated, resources: finalResources };
+      audit(written);
+      return {
+        connectionName: name,
+        grantKey: written.grantKey,
+        automated: written.automated,
+        resources: written.resources,
+        inspection: this.inspectConsumer(consumer, auth),
+      };
     });
   }
 
@@ -761,7 +876,7 @@ export class ConnectionStore {
       instance: match.instance ?? null,
       orgResources,
       viewerResources,
-      resources: mergeGrantedResources(orgResources, viewerResources),
+      resources: narrowGrantedResources(orgResources, viewerResources),
     };
   }
 
@@ -771,24 +886,6 @@ export class ConnectionStore {
 
   maintainersOf(name: string): string[] {
     return this.read(name)?.connection.maintainers ?? [];
-  }
-
-  allMaintainers(): string[] {
-    const out = new Set<string>();
-    const rows = this.storage.sql.exec<{ maintainers: string }>("SELECT maintainers FROM _connections").toArray();
-    for (const row of rows) {
-      try {
-        const list = JSON.parse(row.maintainers);
-        if (Array.isArray(list)) {
-          for (const id of list) {
-            if (typeof id === "string" && id) out.add(id);
-          }
-        }
-      } catch {
-        // Ignore malformed maintainer rows.
-      }
-    }
-    return [...out];
   }
 
   canConnect(consumer: Consumer) {
@@ -818,7 +915,7 @@ export class ConnectionStore {
       instance: match.instance,
       key: grant.grant_key,
       maintainers: connection.maintainers,
-      resources: mergeGrantedResources(orgResources, viewerResources),
+      resources: narrowGrantedResources(orgResources, viewerResources),
     };
   }
 

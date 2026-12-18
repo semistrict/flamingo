@@ -9,7 +9,6 @@ import {
   type ConnectionConsumerInspection,
   type Consumer,
   type DiscoveryCredentialResult,
-  type EffectiveResourcesResult,
 } from "./connections.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
@@ -183,6 +182,7 @@ const TEMPORARY_STORAGE_LIMIT_BYTES = 50 * 1024 * 1024; // 50 MiB
 const TEMPORARY_MAX_DATABASES = 5;
 const TEMPORARY_CLEANUP_GRACE_MS = 5 * 60 * 1000;
 const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
+const CONNECTION_ACCESS_REQUEST_COOLDOWN_MS = 5 * 60 * 1000;
 
 /**
  * Per-Org SQLite Durable Object (`tnt:<orgId>`).
@@ -373,6 +373,14 @@ export class OrgDO extends FlamingoDurableObject {
           CREATE TABLE IF NOT EXISTS _org_default_extensions (
             extension_id TEXT PRIMARY KEY,
             seeded_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS _conn_access_requests (
+            requester_uid TEXT NOT NULL,
+            database_id TEXT NOT NULL,
+            api_id TEXT NOT NULL,
+            last_requested_at INTEGER NOT NULL,
+            PRIMARY KEY (requester_uid, database_id, api_id)
           );
         `);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
@@ -599,6 +607,7 @@ export class OrgDO extends FlamingoDurableObject {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _conn_viewer_resources WHERE database_id = ?", databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _conn_access_requests WHERE database_id = ?", databaseId);
     });
   }
 
@@ -609,16 +618,8 @@ export class OrgDO extends FlamingoDurableObject {
     return this.directory(auth).inspectConsumers(consumers, auth);
   }
 
-  async getEffectiveResources(
-    connectionName: string,
-    databaseId: string,
-    principalId?: string | null,
-    alias?: string,
-  ): Promise<EffectiveResourcesResult> {
-    return this.connectionStore().getEffectiveResources(connectionName, databaseId, principalId, alias);
-  }
-
   async setGrantResources(
+    auth: AuthContext,
     connectionName: string,
     databaseId: string,
     kind: string | undefined,
@@ -626,7 +627,8 @@ export class OrgDO extends FlamingoDurableObject {
     actor?: AuditActor,
     alias?: string,
   ): Promise<GrantedResource[]> {
-    return this.connectionStore().setGrantResources(
+    return this.directory(auth).setGrantResources(
+      auth,
       connectionName,
       databaseId,
       kind,
@@ -636,7 +638,7 @@ export class OrgDO extends FlamingoDurableObject {
           action: "connection.manage",
           resourceType: "api",
           resourceId: connectionName,
-          actor: actor ?? { id: null, type: "system", source: "api" },
+          actor: actor ?? { id: auth.uid, type: "user", source: "api" },
           details: {
             action: "set_resources",
             db: databaseId,
@@ -651,21 +653,37 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async setViewerResources(
+    auth: AuthContext,
     connectionName: string,
     databaseId: string,
     principalId: string,
     kind: string | undefined,
     resources: GrantedResource[],
-  ): Promise<GrantedResource[]> {
-    return this.connectionStore().setViewerResources(connectionName, databaseId, principalId, kind, resources);
+    alias?: string,
+  ): Promise<{ viewerResources: GrantedResource[]; resources: GrantedResource[] }> {
+    return this.directory(auth).setViewerResources(
+      auth,
+      connectionName,
+      databaseId,
+      principalId,
+      kind,
+      resources,
+      alias,
+    );
   }
 
   async approveConnectionGrant(
     auth: AuthContext,
-    input: { consumer: Consumer; automated: boolean; resources?: GrantedResource[] },
+    input: { consumer: Consumer; automated?: boolean; resources?: GrantedResource[] },
     actor?: AuditActor,
-  ): Promise<{ connectionName: string; grantKey: string; automated: boolean; resources: GrantedResource[] }> {
-    return this.directory(auth).approveGrant(auth, input, () => {
+  ): Promise<{
+    connectionName: string;
+    grantKey: string;
+    automated: boolean;
+    resources: GrantedResource[];
+    inspection: ConnectionConsumerInspection;
+  }> {
+    return this.directory(auth).approveGrant(auth, input, (result) => {
       this.audit.recordSync({
         action: "connection.manage",
         resourceType: "api",
@@ -675,7 +693,7 @@ export class OrgDO extends FlamingoDurableObject {
           action: "grant",
           db: input.consumer.db,
           alias: input.consumer.alias,
-          automated: input.automated,
+          automated: result.automated,
           ...(input.resources ? { resourceCount: input.resources.length } : {}),
         },
       });
@@ -694,32 +712,77 @@ export class OrgDO extends FlamingoDurableObject {
     );
   }
 
-  async requestConnectionAccess(input: {
-    databaseId: string;
-    databaseTitle: string;
-    apiId: string;
-    connectionName: string;
-    providerId?: string | null;
-    requesterUid: string;
-    requesterLabel: string;
-    reason?: string | null;
-    extraAdminUserIds?: string[];
-    origin?: string;
-  }): Promise<{ notifiedCount: number }> {
+  async requestConnectionAccess(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      databaseTitle: string;
+      apiId: string;
+      connectionName: string;
+      providerId?: string | null;
+      requesterLabel: string;
+      reason?: string | null;
+      extraAdminUserIds?: string[];
+      origin?: string;
+    },
+  ): Promise<{ notifiedCount: number; rateLimited?: boolean }> {
     const meta = this.getMetaOrThrow();
     const orgId = meta.org_id;
+    if (auth.orgId !== orgId) denied();
+    if (
+      auth.isGuest ||
+      auth.member?.isGuest ||
+      auth.member?.roles.includes("guest") ||
+      !auth.uid ||
+      auth.principalType !== "user" ||
+      auth.agent ||
+      auth.bindingId ||
+      auth.roleSimulation ||
+      auth.claims?.act
+    ) {
+      denied("Sign in as an organization member to request connection access.");
+    }
+    const requesterUid = auth.uid;
+    const nowMs = Date.now();
+    const throttled = this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{ last_requested_at: number }>(
+          "SELECT last_requested_at FROM _conn_access_requests WHERE requester_uid = ? AND database_id = ? AND api_id = ?",
+          requesterUid,
+          input.databaseId,
+          input.apiId,
+        )
+        .toArray()[0];
+      if (existing && nowMs - existing.last_requested_at < CONNECTION_ACCESS_REQUEST_COOLDOWN_MS) {
+        return true;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _conn_access_requests (requester_uid, database_id, api_id, last_requested_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(requester_uid, database_id, api_id)
+         DO UPDATE SET last_requested_at = excluded.last_requested_at`,
+        requesterUid,
+        input.databaseId,
+        input.apiId,
+        nowMs,
+      );
+      return false;
+    });
+    if (throttled) {
+      return { notifiedCount: 0, rateLimited: true };
+    }
+
     const store = this.connectionStore();
     const recipients = new Set<string>();
 
     for (const uid of store.maintainersOf(input.connectionName)) {
       if (isHumanPrincipalId(uid)) recipients.add(uid);
     }
-    for (const uid of input.extraAdminUserIds ?? []) {
-      if (isHumanPrincipalId(uid)) recipients.add(uid);
-    }
-
-    // Best-effort Bouncer lookup for org admins when not already supplied by caller.
-    if ((!input.extraAdminUserIds || input.extraAdminUserIds.length === 0) && meta.bouncer_org_id) {
+    if (input.extraAdminUserIds !== undefined) {
+      for (const uid of input.extraAdminUserIds) {
+        if (isHumanPrincipalId(uid)) recipients.add(uid);
+      }
+    } else if (meta.bouncer_org_id) {
       const origin = (input.origin ?? meta.app_origin ?? this.env.PUBLIC_ORIGIN ?? "").trim().replace(/\/+$/, "");
       if (origin) {
         try {
@@ -730,41 +793,13 @@ export class OrgDO extends FlamingoDurableObject {
             }
           }
         } catch {
-          // Fall back to local org admin candidates below.
+          // Best-effort: connection maintainers are still notified when Bouncer is unavailable.
         }
       }
     }
 
-    // Also inspect local human principals known to this OrgDO so org admins are notified
-    // even when Bouncer's member-listing endpoint is unavailable.
-    const candidates = new Set<string>();
-    for (const uid of store.allMaintainers()) {
-      if (isHumanPrincipalId(uid) && !recipients.has(uid)) candidates.add(uid);
-    }
-    for (const row of this.ctx.storage.sql.exec<{ id: string | null }>(
-      `SELECT DISTINCT owner_id AS id FROM _databases WHERE owner_id IS NOT NULL
-       UNION SELECT DISTINCT user_id AS id FROM _team_members
-       UNION SELECT DISTINCT actor_id AS id FROM _audit_log WHERE actor_type = 'user' AND actor_id IS NOT NULL
-       UNION SELECT DISTINCT principal_id AS id FROM _api_keys WHERE principal_type = 'user'
-       LIMIT 50`,
-    ).toArray()) {
-      if (isHumanPrincipalId(row.id) && !recipients.has(row.id)) candidates.add(row.id);
-    }
-
-    if (candidates.size > 0) {
-      const checked = await Promise.allSettled(
-        [...candidates].map(async (uid) => {
-          const member = await this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMember();
-          return member?.principalType === "user" && member.roles.includes("admin") ? uid : null;
-        }),
-      );
-      for (const result of checked) {
-        if (result.status === "fulfilled" && result.value) recipients.add(result.value);
-      }
-    }
-
-    if (recipients.size > 1 && recipients.has(input.requesterUid)) {
-      recipients.delete(input.requesterUid);
+    if (recipients.size > 1 && recipients.has(requesterUid)) {
+      recipients.delete(requesterUid);
     }
 
     const dbTitle = input.databaseTitle.trim() || "this database";
@@ -774,7 +809,7 @@ export class OrgDO extends FlamingoDurableObject {
     const title = `${requesterLabel} requested ${targetLabel} access for ${dbTitle}`.slice(0, 160);
     const body = (reasonText || `Review and approve ${targetLabel} for ${dbTitle} in Connections settings.`).slice(0, 1000);
     const actor: AuditActor = {
-      id: input.requesterUid,
+      id: requesterUid,
       type: "user",
       name: requesterLabel,
       source: "api",
@@ -796,7 +831,7 @@ export class OrgDO extends FlamingoDurableObject {
             connectionName: input.connectionName,
             ...(input.providerId ? { providerId: input.providerId } : {}),
           },
-          dedupeKey: `conn-request:${input.databaseId}:${input.apiId}:${input.requesterUid}`,
+          dedupeKey: `conn-request:${input.databaseId}:${input.apiId}:${requesterUid}`,
           markRead: false,
         }),
       ),
@@ -1658,6 +1693,9 @@ export class OrgDO extends FlamingoDurableObject {
             .toArray()[0]
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", input.databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _conn_viewer_resources WHERE database_id = ?", input.databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _conn_access_requests WHERE database_id = ?", input.databaseId);
       this.teams.clearDatabase(input.databaseId);
       this.slugs.deleteDatabaseSync(input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);

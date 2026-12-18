@@ -1,25 +1,30 @@
-import { z } from "zod";
 import {
+  ApiApproveBodySchema,
+  ApiRequestAdminBodySchema,
+  ApiResourcesPutBodySchema,
   doNames,
   findProviderResourceType,
   FlamingoError,
-  GrantedResourceSchema,
   hasScope,
+  isValidApiId,
   isValidAwsRegion,
+  isWithinOrgResources,
   matchProviderByHosts,
   toFlamingoError,
   validateGrantedResource,
+  type ApiAccessContext,
+  type ApiAccessResourceTypeInfo,
+  type ApiResourcesDiscoveryResponse,
   type AuthContext,
+  type DatabaseMeta,
   type GrantedResource,
   type PageApi,
   type PageApiGrantState,
   type PageApiStatus,
-  type ProviderId,
   type ProviderResourceOption,
 } from "@flamingo/protocol";
 import { getAtFieldPath, signAwsRequest, validateAwsServiceHost } from "@flamingo/core";
 import { auditActorFromAuth } from "../auth.ts";
-import { deriveUserId, listBouncerOrgMembers } from "../bouncer.ts";
 import {
   denied,
   isAwsOidc,
@@ -37,49 +42,12 @@ import { resolveSiteViewer, resolveViewerName } from "./viewer.ts";
 const SHARED_VIEW_HEADER = "X-Flamingo-Shared-View";
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
-export interface ApiAccessResourceTypeSummary {
-  kind: string;
-  label: string;
-  pluralLabel: string;
-  description: string;
+interface InspectedPageApi {
+  id: string;
+  api: PageApi;
+  status: Omit<PageApiStatus, "connectUrl">;
+  consumer: Consumer | null;
 }
-
-export interface ApiAccessContext {
-  apiId: string;
-  apiName: string | null;
-  provider: ProviderId | null;
-  providerName: string | null;
-  hosts: string[];
-  auth: PageApi["auth"]["type"];
-  tokens: "viewer" | "installer" | null;
-  connectionName: string | null;
-  grantState: PageApiGrantState;
-  connected: boolean | null;
-  connectUrl: string | null;
-  canSetup: boolean;
-  canApprove: boolean;
-  canEditResources: boolean;
-  setupUrl: string;
-  databaseTitle: string;
-  requestedScopes: string[];
-  requestedAutomation: boolean;
-  availableResourceTypes: ApiAccessResourceTypeSummary[];
-  resources: GrantedResource[];
-}
-
-const ApproveBodySchema = z.object({
-  automation: z.boolean().optional(),
-  resources: z.array(GrantedResourceSchema).max(64).optional(),
-}).strict();
-
-const RequestAdminBodySchema = z.object({
-  reason: z.string().max(500).optional(),
-}).strict();
-
-const PutResourcesBodySchema = z.object({
-  kind: z.string().min(1).max(64).optional(),
-  resources: z.array(GrantedResourceSchema).max(64),
-}).strict();
 
 function rejectSharedView(request: Request, action: string): void {
   if (request.headers.has(SHARED_VIEW_HEADER)) {
@@ -179,38 +147,27 @@ function extractJsonResources(
   return items;
 }
 
-async function loadAccessState(
-  env: Env,
-  url: URL,
-  scope: { orgId: string; databaseId: string },
+function oauthAccountDescriptor(
+  info: ConnectionConsumerInspection,
+  connectionAuth: Extract<PageApi["auth"], { type: "connection" }>,
+) {
+  if (!info.isUserOAuth || !info.registration || !info.grantKey) return null;
+  const settings = oauthSettings(info.registration);
+  return {
+    app: info.connectionName,
+    grant: info.grantKey,
+    ...(info.instance ? { instance: info.instance } : {}),
+    scopes: connectionAuth.scopes,
+    scopesHandledByProvider: settings.scopesHandledByProvider,
+    scopeImplications: settings.scopeImplications,
+  };
+}
+
+function computePermissions(
   auth: AuthContext,
-  apiId: string,
+  info: ConnectionConsumerInspection | null,
   opts: { isSharedView: boolean; hasBearer: boolean },
 ) {
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
-  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
-
-  const [inspected, dbMeta] = await Promise.all([
-    db.inspectPageApi(auth, apiId),
-    org.getDatabaseMeta(scope.databaseId),
-  ]);
-
-  let info: ConnectionConsumerInspection | null = null;
-  if (inspected.consumer) {
-    const [single] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
-    info = single ?? null;
-  }
-
-  const providerEntry =
-    (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
-  const availableResourceTypes: ApiAccessResourceTypeSummary[] =
-    providerEntry?.resourceTypes?.map(({ kind, label, pluralLabel, description }) => ({
-      kind,
-      label,
-      pluralLabel,
-      description,
-    })) ?? [];
-
   const canManage = !opts.isSharedView && isManagementUserAuth(auth);
   const isOrgAdmin = canManage && Boolean(auth.member?.roles.includes("admin"));
   const isMaintainer = Boolean(canManage && auth.uid && info?.maintainers.includes(auth.uid));
@@ -218,6 +175,31 @@ async function loadAccessState(
   const canApprove = Boolean(info && info.exists && !info.suspended && (isOrgAdmin || isMaintainer));
   const isEligiblePersonalUser =
     !opts.isSharedView && isPersonalUserAuth(auth) && (Boolean(auth.personalSession) || opts.hasBearer);
+  return { canSetup, canApprove, isEligiblePersonalUser };
+}
+
+async function buildAccessState(
+  env: Env,
+  url: URL,
+  scope: { orgId: string; databaseId: string },
+  auth: AuthContext,
+  inspected: InspectedPageApi,
+  dbMeta: DatabaseMeta | null,
+  info: ConnectionConsumerInspection | null,
+  opts: { isSharedView: boolean; hasBearer: boolean; oauthConnected?: boolean },
+) {
+  const providerEntry =
+    (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
+  const availableResourceTypes: ApiAccessResourceTypeInfo[] =
+    providerEntry?.resourceTypes?.map((rt) => ({
+      kind: rt.kind,
+      label: rt.label,
+      pluralLabel: rt.pluralLabel,
+      description: rt.description,
+      enforced: rt.enforced !== false,
+    })) ?? [];
+
+  const { canSetup, canApprove, isEligiblePersonalUser } = computePermissions(auth, info, opts);
 
   const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
   const connectionAuth = inspected.api.auth.type === "connection" ? inspected.api.auth : null;
@@ -241,16 +223,10 @@ async function loadAccessState(
     } else if (info.isUserOAuth && info.registration && info.grantKey) {
       authType = "oauth2";
       tokens = "viewer";
-      if (isEligiblePersonalUser && auth.uid) {
-        const settings = oauthSettings(info.registration);
-        const account = {
-          app: info.connectionName,
-          grant: info.grantKey,
-          ...(info.instance ? { instance: info.instance } : {}),
-          scopes: connectionAuth.scopes,
-          scopesHandledByProvider: settings.scopesHandledByProvider,
-          scopeImplications: settings.scopeImplications,
-        };
+      if (opts.oauthConnected !== undefined) {
+        connected = opts.oauthConnected;
+      } else if (isEligiblePersonalUser && auth.uid) {
+        const account = oauthAccountDescriptor(info, connectionAuth)!;
         const accountState = await env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid)).accountStatus(account);
         connected = accountState.connected;
       } else {
@@ -271,7 +247,7 @@ async function loadAccessState(
     grantState = authType === "oauth2" && connected === false ? "needs_connect" : "ready";
   }
 
-  const connectUrl = authType === "oauth2" ? `${base}/${encodeURIComponent(apiId)}/connect` : null;
+  const connectUrl = authType === "oauth2" ? `${base}/${encodeURIComponent(inspected.id)}/connect` : null;
   const setupUrl = providerEntry
     ? `/settings/connections?setup=${encodeURIComponent(providerEntry.id)}`
     : "/settings/connections";
@@ -322,6 +298,31 @@ async function loadAccessState(
   return { access, status, inspected, info, providerEntry };
 }
 
+async function loadAccessState(
+  env: Env,
+  url: URL,
+  scope: { orgId: string; databaseId: string },
+  auth: AuthContext,
+  apiId: string,
+  opts: { isSharedView: boolean; hasBearer: boolean },
+) {
+  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+
+  const [inspected, dbMeta] = await Promise.all([
+    db.inspectPageApi(auth, apiId),
+    org.getDatabaseMeta(scope.databaseId),
+  ]);
+
+  let info: ConnectionConsumerInspection | null = null;
+  if (inspected.consumer) {
+    const [single] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
+    info = single ?? null;
+  }
+
+  return buildAccessState(env, url, scope, auth, inspected, dbMeta, info, opts);
+}
+
 async function handleGetAccess(
   request: Request,
   env: Env,
@@ -343,44 +344,50 @@ async function handleApprove(
 ): Promise<Response> {
   rejectSharedView(request, "approve API connections");
   const { auth, isSharedView, hasBearer } = await resolveCaller(request, env, scope, "data:write");
-  const parsed = ApproveBodySchema.safeParse(await readOptionalJsonBody(request));
+  const parsed = ApiApproveBodySchema.safeParse(await readOptionalJsonBody(request));
   if (!parsed.success) {
     throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]?.message ?? "Invalid approve payload.", {
       details: { issues: parsed.error.issues },
     });
   }
 
-  const { inspected, info, providerEntry } = await loadAccessState(env, url, scope, auth, apiId, {
-    isSharedView,
-    hasBearer,
-  });
+  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+  const [inspected, dbMeta] = await Promise.all([
+    db.inspectPageApi(auth, apiId),
+    org.getDatabaseMeta(scope.databaseId),
+  ]);
   if (!inspected.consumer) {
     throw new FlamingoError("INVALID_QUERY", `Outside API '${apiId}' does not use an organization connection.`);
-  }
-  if (!info || !info.exists || info.suspended) {
-    denied("Set up and resume this organization connection in Settings before approving access.");
   }
 
   let validatedResources: GrantedResource[] | undefined;
   if (parsed.data.resources !== undefined) {
+    let providerEntry = matchProviderByHosts(inspected.api.hosts);
+    if (parsed.data.resources.length > 0 && !providerEntry) {
+      const [info] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
+      providerEntry = info?.registration ? providerFor(info.registration) : undefined;
+    }
     if (parsed.data.resources.length > 0 && !providerEntry) {
       throw new FlamingoError("INVALID_QUERY", "This connection's provider does not support sub-account resource grants.");
     }
     validatedResources = parsed.data.resources.map((item) => validateGrantedResource(providerEntry!.id, item));
   }
 
-  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
-  await org.approveConnectionGrant(
+  const approved = await org.approveConnectionGrant(
     auth,
     {
       consumer: inspected.consumer,
-      automated: Boolean(parsed.data.automation),
+      ...(parsed.data.automation !== undefined ? { automated: parsed.data.automation } : {}),
       ...(validatedResources !== undefined ? { resources: validatedResources } : {}),
     },
     auditActorFromAuth(auth, "api"),
   );
 
-  const updated = await loadAccessState(env, url, scope, auth, apiId, { isSharedView, hasBearer });
+  const updated = await buildAccessState(env, url, scope, auth, inspected, dbMeta, approved.inspection, {
+    isSharedView,
+    hasBearer,
+  });
   return Response.json({ ok: true, access: updated.access, status: updated.status }, { headers: NO_STORE_HEADERS });
 }
 
@@ -392,11 +399,11 @@ async function handleRequestAdmin(
   apiId: string,
 ): Promise<Response> {
   rejectSharedView(request, "request organization admin access");
-  const { auth, session } = await resolveCaller(request, env, scope, "data:read");
+  const { auth } = await resolveCaller(request, env, scope, "data:read");
   if (auth.isGuest || !auth.uid || auth.principalType !== "user") {
     denied("Sign in as an organization member to request connection access.");
   }
-  const parsed = RequestAdminBodySchema.safeParse(await readOptionalJsonBody(request));
+  const parsed = ApiRequestAdminBodySchema.safeParse(await readOptionalJsonBody(request));
   if (!parsed.success) {
     throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]?.message ?? "Invalid request payload.", {
       details: { issues: parsed.error.issues },
@@ -406,36 +413,33 @@ async function handleRequestAdmin(
   const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
 
-  const [inspected, dbMeta, viewerName, bouncerAdminIds] = await Promise.all([
+  const [inspected, dbMeta, viewerName] = await Promise.all([
     db.inspectPageApi(auth, apiId),
     org.getDatabaseMeta(scope.databaseId),
     resolveViewerName(env, auth),
-    session?.bouncerOrgId
-      ? listBouncerOrgMembers(env, url.origin, session)
-          .then(async ({ members }) => {
-            const admins = members.filter((m) => m.status === "active" && m.roles.includes("admin") && m.user_sub);
-            return Promise.all(admins.map((m) => deriveUserId(session.issuer, m.user_sub!)));
-          })
-          .catch(() => [] as string[])
-      : Promise.resolve([] as string[]),
   ]);
 
   const connectionName = inspected.api.auth.type === "connection" ? inspected.api.auth.name : apiId;
   const provider = matchProviderByHosts(inspected.api.hosts);
-  const result = await org.requestConnectionAccess({
+  const result = await org.requestConnectionAccess(auth, {
     databaseId: scope.databaseId,
     databaseTitle: dbMeta?.name ?? "Database",
     apiId,
     connectionName,
     providerId: provider?.id ?? null,
-    requesterUid: auth.uid,
     requesterLabel: viewerName ?? "Team member",
     reason: parsed.data.reason?.trim() || null,
-    ...(bouncerAdminIds.length ? { extraAdminUserIds: bouncerAdminIds } : {}),
     origin: url.origin,
   });
 
-  return Response.json({ ok: true, notifiedCount: result.notifiedCount }, { headers: NO_STORE_HEADERS });
+  return Response.json(
+    {
+      ok: true,
+      notifiedCount: result.notifiedCount,
+      ...(result.rateLimited ? { rateLimited: true } : {}),
+    },
+    { headers: NO_STORE_HEADERS },
+  );
 }
 
 async function resolveViewerOAuthDiscoveryToken(
@@ -468,10 +472,15 @@ async function handleDiscoverResources(
     throw new FlamingoError("INVALID_QUERY", "Specify a 'kind' query parameter.");
   }
 
-  const { access, inspected, info, providerEntry } = await loadAccessState(env, url, scope, auth, apiId, {
-    isSharedView,
-    hasBearer,
-  });
+  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+  const inspected = await db.inspectPageApi(auth, apiId);
+  const info: ConnectionConsumerInspection | null = inspected.consumer
+    ? (await org.inspectConnectionsForConsumers([inspected.consumer], auth))[0] ?? null
+    : null;
+
+  const providerEntry =
+    (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
   if (!providerEntry) {
     throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
   }
@@ -483,52 +492,45 @@ async function handleDiscoverResources(
     );
   }
 
-  const selected = access.resources.filter((r) => r.kind === kind);
-  const { discovery } = resourceType;
+  const effectiveResources = info?.hasGrant ? info.resources : [];
+  const selected = effectiveResources.filter((r) => r.kind === kind);
+  const enforced = resourceType.enforced !== false;
+  const discoveryResponse = (items: ProviderResourceOption[], error?: string): Response => {
+    const body: ApiResourcesDiscoveryResponse = {
+      kind: resourceType.kind,
+      label: resourceType.label,
+      pluralLabel: resourceType.pluralLabel,
+      enforced,
+      items,
+      selected,
+      ...(error !== undefined ? { error } : {}),
+    };
+    return Response.json(body, { headers: NO_STORE_HEADERS });
+  };
 
+  const { discovery } = resourceType;
   if (discovery.staticOptions) {
     const items: ProviderResourceOption[] = discovery.staticOptions.map((o) => ({
       id: o.id,
       label: o.label,
       ...(o.subtitle ? { subtitle: o.subtitle } : {}),
     }));
-    return Response.json(
-      {
-        kind: resourceType.kind,
-        label: resourceType.label,
-        pluralLabel: resourceType.pluralLabel,
-        items,
-        selected,
-      },
-      { headers: NO_STORE_HEADERS },
-    );
+    return discoveryResponse(items);
   }
-
-  const errorResult = (message: string) =>
-    Response.json(
-      {
-        kind: resourceType.kind,
-        label: resourceType.label,
-        pluralLabel: resourceType.pluralLabel,
-        items: [],
-        selected,
-        error: message,
-      },
-      { headers: NO_STORE_HEADERS },
-    );
 
   if (!inspected.consumer || !info || !info.exists || info.suspended || !info.registration) {
-    return errorResult("Set up this organization connection first to browse available resources.");
+    return discoveryResponse([], "Set up this organization connection first to browse available resources.");
   }
 
+  const { canApprove } = computePermissions(auth, info, { isSharedView, hasBearer });
   const registration = info.registration;
   let resolvedUrl = discovery.url;
   let awsRegion = isAwsOidc(registration) ? registration.region : "us-east-1";
   if (resolvedUrl.includes("{region}")) {
-    const grantedRegion = access.resources.find((r) => r.kind === "region")?.id;
+    const grantedRegion = effectiveResources.find((r) => r.kind === "region")?.id;
     const candidate = grantedRegion ?? awsRegion;
     if (!isValidAwsRegion(candidate)) {
-      return errorResult("Select a valid AWS region before browsing S3 buckets.");
+      return discoveryResponse([], "Select a valid AWS region before browsing S3 buckets.");
     }
     awsRegion = candidate;
     resolvedUrl = resolvedUrl.replaceAll("{region}", awsRegion);
@@ -539,7 +541,7 @@ async function handleDiscoverResources(
 
   if (info.isUserOAuth) {
     if (!info.hasGrant) {
-      return errorResult("Approve this connection for this database before browsing resources.");
+      return discoveryResponse([], "Approve this connection for this database before browsing resources.");
     }
     let token: string;
     try {
@@ -547,25 +549,27 @@ async function handleDiscoverResources(
     } catch (err) {
       const code = toFlamingoError(err).code;
       if (code === "API_NOT_CONNECTED" || code === "UNAUTHENTICATED") {
-        return errorResult("Connect your account first to browse available resources.");
+        return discoveryResponse([], "Connect your account first to browse available resources.");
       }
-      return errorResult("Could not obtain your account credentials to browse resources.");
+      return discoveryResponse([], "Could not obtain your account credentials to browse resources.");
     }
     const { headers, query } = credentialFields(registration, token);
     for (const [k, v] of Object.entries(headers)) outgoingHeaders.set(k, v);
     for (const [k, v] of Object.entries(query)) targetUrl.searchParams.set(k, v);
   } else {
-    if (!access.canApprove) {
+    if (!canApprove) {
       denied("Only an organization admin or connection maintainer can browse resources for a shared connection.");
     }
-    const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
     let cred;
     try {
       cred = await org.connectionDiscoveryCredential(auth, info.connectionName, url.origin);
     } catch (err) {
       const flg = toFlamingoError(err);
       if (flg.code === "FORBIDDEN_SCOPE") throw flg;
-      return errorResult(`Could not obtain ${providerEntry.name} credentials to browse ${resourceType.pluralLabel.toLowerCase()}.`);
+      return discoveryResponse(
+        [],
+        `Could not obtain ${providerEntry.name} credentials to browse ${resourceType.pluralLabel.toLowerCase()}.`,
+      );
     }
     if (cred.kind === "aws_oidc") {
       const { headers } = credentialFields(cred.registration, "");
@@ -583,7 +587,7 @@ async function handleDiscoverResources(
         });
         outgoingHeaders = signed.headers;
       } catch (err) {
-        return errorResult(toFlamingoError(err).message);
+        return discoveryResponse([], toFlamingoError(err).message);
       }
     } else {
       const secret = cred.kind === "bearer" ? cred.token : cred.secret;
@@ -608,62 +612,48 @@ async function handleDiscoverResources(
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    return errorResult(`Could not reach ${providerEntry.name} to list ${resourceType.pluralLabel.toLowerCase()}.`);
+    return discoveryResponse([], `Could not reach ${providerEntry.name} to list ${resourceType.pluralLabel.toLowerCase()}.`);
   }
 
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
-      return errorResult(
+      return discoveryResponse(
+        [],
         `${providerEntry.name} denied permission to list ${resourceType.pluralLabel.toLowerCase()} (HTTP ${response.status}). Check that the connection has read permissions.`,
       );
     }
-    return errorResult(
+    return discoveryResponse(
+      [],
       `Could not load ${resourceType.pluralLabel.toLowerCase()} from ${providerEntry.name} (HTTP ${response.status}).`,
     );
   }
 
   if (discovery.format === "aws_s3_buckets_xml") {
     const xml = await response.text();
-    const items = parseAwsS3BucketsXml(xml);
-    return Response.json(
-      {
-        kind: resourceType.kind,
-        label: resourceType.label,
-        pluralLabel: resourceType.pluralLabel,
-        items,
-        selected,
-      },
-      { headers: NO_STORE_HEADERS },
-    );
+    return discoveryResponse(parseAwsS3BucketsXml(xml));
   }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return errorResult(`${providerEntry.name} returned an unexpected response while listing ${resourceType.pluralLabel.toLowerCase()}.`);
+    return discoveryResponse(
+      [],
+      `${providerEntry.name} returned an unexpected response while listing ${resourceType.pluralLabel.toLowerCase()}.`,
+    );
   }
 
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
     const record = payload as Record<string, unknown>;
     if (record.ok === false || record.success === false) {
-      return errorResult(
+      return discoveryResponse(
+        [],
         `${providerEntry.name} could not list ${resourceType.pluralLabel.toLowerCase()}. Check that the connection has the required read scopes.`,
       );
     }
   }
 
-  const items = extractJsonResources(payload, discovery);
-  return Response.json(
-    {
-      kind: resourceType.kind,
-      label: resourceType.label,
-      pluralLabel: resourceType.pluralLabel,
-      items,
-      selected,
-    },
-    { headers: NO_STORE_HEADERS },
-  );
+  return discoveryResponse(extractJsonResources(payload, discovery));
 }
 
 async function handlePutResources(
@@ -675,25 +665,44 @@ async function handlePutResources(
 ): Promise<Response> {
   rejectSharedView(request, "update resource grants");
   const { auth, isSharedView, hasBearer } = await resolveCaller(request, env, scope, "data:write");
-  const parsed = PutResourcesBodySchema.safeParse(await readOptionalJsonBody(request));
+  const parsed = ApiResourcesPutBodySchema.safeParse(await readOptionalJsonBody(request));
   if (!parsed.success) {
     throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]?.message ?? "Invalid resources payload.", {
       details: { issues: parsed.error.issues },
     });
   }
 
-  const { access, info, providerEntry } = await loadAccessState(env, url, scope, auth, apiId, {
-    isSharedView,
-    hasBearer,
-  });
-  if (!access.canEditResources || !info) {
+  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+  const [inspected, dbMeta] = await Promise.all([
+    db.inspectPageApi(auth, apiId),
+    org.getDatabaseMeta(scope.databaseId),
+  ]);
+  const connectionAuth = inspected.api.auth.type === "connection" ? inspected.api.auth : null;
+  if (!inspected.consumer || !connectionAuth) {
     denied("You do not have permission to update granted resources for this API.");
   }
+
+  const [info] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
+  if (!info || !info.exists || info.suspended || !info.hasGrant) {
+    denied("You do not have permission to update granted resources for this API.");
+  }
+
+  const { canApprove, isEligiblePersonalUser } = computePermissions(auth, info, { isSharedView, hasBearer });
+  const canEditResources = info.isUserOAuth ? isEligiblePersonalUser : canApprove;
+  if (!canEditResources) {
+    denied("You do not have permission to update granted resources for this API.");
+  }
+
+  const providerEntry =
+    (info.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
   if (!providerEntry) {
     throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
   }
 
-  const { kind, resources } = parsed.data;
+  const kind = parsed.data.kind;
+  const rawResources: GrantedResource[] = "clear" in parsed.data ? [] : parsed.data.resources;
+
   if (kind !== undefined) {
     if (!findProviderResourceType(providerEntry.id, kind)) {
       throw new FlamingoError(
@@ -701,7 +710,7 @@ async function handlePutResources(
         `Provider '${providerEntry.id}' does not support resource kind '${kind}'.`,
       );
     }
-    for (const item of resources) {
+    for (const item of rawResources) {
       if (item.kind !== kind) {
         throw new FlamingoError(
           "INVALID_QUERY",
@@ -711,14 +720,34 @@ async function handlePutResources(
     }
   }
 
-  const validated = resources.map((item) => validateGrantedResource(providerEntry.id, item));
-  const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
+  const validated = rawResources.map((item) => validateGrantedResource(providerEntry.id, item));
+
+  let updatedInfo: ConnectionConsumerInspection;
+  let oauthConnected: boolean | undefined;
 
   if (info.isUserOAuth) {
     if (!auth.uid) denied("Sign in to save personal resource selections.");
-    await org.setViewerResources(info.connectionName, scope.databaseId, auth.uid, kind, validated);
+    for (const item of validated) {
+      if (!isWithinOrgResources(info.orgResources, item)) {
+        denied(`Resource '${item.id}' (${item.kind}) is outside the organization grant ceiling for this database.`);
+      }
+    }
+    const account = oauthAccountDescriptor(info, connectionAuth);
+    const [res, accountState] = await Promise.all([
+      org.setViewerResources(auth, info.connectionName, scope.databaseId, auth.uid, kind, validated, apiId),
+      account && isEligiblePersonalUser
+        ? env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid)).accountStatus(account)
+        : Promise.resolve({ connected: false }),
+    ]);
+    updatedInfo = {
+      ...info,
+      viewerResources: res.viewerResources,
+      resources: res.resources,
+    };
+    oauthConnected = accountState.connected;
   } else {
-    await org.setGrantResources(
+    const updatedOrgResources = await org.setGrantResources(
+      auth,
       info.connectionName,
       scope.databaseId,
       kind,
@@ -726,9 +755,18 @@ async function handlePutResources(
       auditActorFromAuth(auth, "api"),
       apiId,
     );
+    updatedInfo = {
+      ...info,
+      orgResources: updatedOrgResources,
+      resources: updatedOrgResources,
+    };
   }
 
-  const updated = await loadAccessState(env, url, scope, auth, apiId, { isSharedView, hasBearer });
+  const updated = await buildAccessState(env, url, scope, auth, inspected, dbMeta, updatedInfo, {
+    isSharedView,
+    hasBearer,
+    ...(oauthConnected !== undefined ? { oauthConnected } : {}),
+  });
   return Response.json(
     { ok: true, resources: updated.access.resources, status: updated.status },
     { headers: NO_STORE_HEADERS },
@@ -744,6 +782,15 @@ export async function handleApiResourceRoute(
   apiId: string,
   action: string | undefined,
 ): Promise<Response | null> {
+  const isKnownRoute =
+    (action === "access" && request.method === "GET") ||
+    (action === "approve" && request.method === "POST") ||
+    (action === "request-admin" && request.method === "POST") ||
+    (action === "resources" && (request.method === "GET" || request.method === "PUT"));
+  if (!isKnownRoute) return null;
+  if (!isValidApiId(apiId)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid API ID '${apiId}'.`);
+  }
   if (action === "access" && request.method === "GET") {
     return handleGetAccess(request, env, url, scope, apiId);
   }
@@ -756,8 +803,5 @@ export async function handleApiResourceRoute(
   if (action === "resources" && request.method === "GET") {
     return handleDiscoverResources(request, env, url, scope, apiId);
   }
-  if (action === "resources" && request.method === "PUT") {
-    return handlePutResources(request, env, url, scope, apiId);
-  }
-  return null;
+  return handlePutResources(request, env, url, scope, apiId);
 }
