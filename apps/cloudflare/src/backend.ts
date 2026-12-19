@@ -57,6 +57,7 @@ import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
 import { bindingModule } from "@flamingo/core";
 import { databaseCodeRunner, databaseCodeRuntime } from "./code/service.ts";
+import { normalizePageRoute, validateSafePageRoute } from "./dos/database-page-slugs.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
@@ -66,13 +67,6 @@ const providerCategories: Record<ProviderId, string> = {
   discord: "Communication", jira: "Project management", figma: "Design",
   openai: "AI", anthropic: "AI", cloudflare: "Developer", aws: "Developer", custom: "Custom",
 };
-
-function normalizePageRoute(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "/";
-  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withSlash === "/" ? "/" : withSlash.replace(/\/+$/, "");
-}
 
 function normalizePageSlug(raw: string): string {
   return raw.trim().toLowerCase().replace(/^\/+|\/+$/g, "");
@@ -98,11 +92,7 @@ function toPageManageItem(
   const route = resolvePageRoute(data);
   const title = typeof data.title === "string" && data.title.trim() ? data.title : undefined;
   const slug = typeof data.slug === "string" && data.slug.trim() ? data.slug : undefined;
-  const aliases = explicitAliases
-    ? [...explicitAliases]
-    : Array.isArray(data.aliases)
-      ? data.aliases.filter((a): a is string => typeof a === "string" && a.length > 0)
-      : [];
+  const aliases = explicitAliases ? [...explicitAliases] : [];
   const assetObj =
     data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)
       ? (data.asset as { $asset?: unknown; sizeBytes?: unknown; mimeType?: unknown })
@@ -949,11 +939,22 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           return { action: "list", databaseId: input.databaseId, siteUrl, pages };
         }
         case "get": {
-          const [record, aliasesByPage, slugCtx] = await Promise.all([
-            findPageRecord(db, auth, { id: input.id, route: input.route, slug: input.slug }),
-            db.listPageSlugAliases(auth, input.id).catch(() => ({} as Record<string, string[]>)),
-            fetchSlugContext(),
-          ]);
+          let record: RecordEnvelope;
+          let aliasesByPage: Record<string, string[]>;
+          let slugCtx: { orgSlug: string | null; databaseSlug: string | null };
+          if (input.id) {
+            [record, aliasesByPage, slugCtx] = await Promise.all([
+              findPageRecord(db, auth, { id: input.id }),
+              db.listPageSlugAliases(auth, input.id).catch(() => ({} as Record<string, string[]>)),
+              fetchSlugContext(),
+            ]);
+          } else {
+            [record, slugCtx] = await Promise.all([
+              findPageRecord(db, auth, { route: input.route, slug: input.slug }),
+              fetchSlugContext(),
+            ]);
+            aliasesByPage = await db.listPageSlugAliases(auth, record.id).catch(() => ({} as Record<string, string[]>));
+          }
           const url = pageUrlFor(slugCtx, resolvePageRoute(record.data));
           return {
             action: "get",
@@ -966,7 +967,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           const data: Record<string, unknown> = {};
           if (input.title !== undefined) data.title = input.title;
           if (input.slug !== undefined) data.slug = input.slug.trim();
-          if (input.route !== undefined) data.route = normalizePageRoute(input.route);
+          if (input.route !== undefined) data.route = validateSafePageRoute(input.route);
           if (input.body !== undefined) {
             data.body = input.body;
           } else if (input.assetId !== undefined) {
@@ -998,7 +999,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           const patch: Record<string, unknown> = {};
           if (input.title !== undefined) patch.title = input.title === null ? { $unset: true } : input.title;
           if (input.slug !== undefined) patch.slug = input.slug === null ? { $unset: true } : input.slug.trim();
-          if (input.route !== undefined) patch.route = normalizePageRoute(input.route);
+          if (input.route !== undefined) patch.route = validateSafePageRoute(input.route);
           if (input.body !== undefined) {
             patch.body = input.body;
             patch.asset = { $unset: true };

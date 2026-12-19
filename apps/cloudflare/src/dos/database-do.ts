@@ -151,6 +151,7 @@ import {
   normalizePageRoute,
   PAGE_SLUG_TABLES_SQL,
   type PageAliasChange,
+  type PageSlugBatchState,
 } from "./database-page-slugs.ts";
 import {
   DatabaseLiveQuery,
@@ -2790,8 +2791,11 @@ export class DatabaseDO extends FlamingoDurableObject {
         dataJson?: string;
         pageAliasChange?: PageAliasChange;
       }> = [];
-      const pendingPageAliases = new Map<string, string>();
-      const pendingPageReclaimed = new Set<string>();
+      let pageSlugBatch: PageSlugBatchState | null = null;
+      const ensurePageSlugBatch = (): PageSlugBatchState => {
+        pageSlugBatch ??= this.pageSlugs.beginBatchSync();
+        return pageSlugBatch;
+      };
 
       const normalizePageStage = (
         docId: string,
@@ -2804,9 +2808,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           data,
           before,
           ...(rawPatch ? { rawPatch } : {}),
-          stagedPages: batchAfter,
-          pendingAliases: pendingPageAliases,
-          pendingReclaimed: pendingPageReclaimed,
+          batchState: ensurePageSlugBatch(),
         });
         const dataJson = JSON.stringify(normalized.data);
         if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
@@ -2814,14 +2816,6 @@ export class DatabaseDO extends FlamingoDurableObject {
             "DOCUMENT_TOO_LARGE",
             before ? "Updated document JSON exceeds 1 MiB limit." : "Document JSON exceeds 1 MiB limit.",
           );
-        }
-        if (normalized.reclaimedRoute) {
-          pendingPageReclaimed.add(normalized.reclaimedRoute);
-          pendingPageAliases.delete(normalized.reclaimedRoute);
-        }
-        if (normalized.oldRouteToAlias) {
-          pendingPageReclaimed.delete(normalized.oldRouteToAlias);
-          pendingPageAliases.set(normalized.oldRouteToAlias, docId);
         }
         const pageAliasChange =
           normalized.oldRouteToAlias || normalized.reclaimedRoute
@@ -2915,9 +2909,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             });
           }
           if (item.parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) {
-            for (const [aliasRoute, ownerPageId] of pendingPageAliases) {
-              if (ownerPageId === item.parsedDoc.id) pendingPageAliases.delete(aliasRoute);
-            }
+            ensurePageSlugBatch().stageDelete(item.parsedDoc.id);
           }
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
@@ -3933,7 +3925,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     // Check permanent prior-link aliases before SPA fallback; enforce Security Rules on the target
     // page before disclosing its current canonical route so private pages are never leaked.
     if (!matched && !isRootRoute(cleanRoute)) {
-      const aliasPageId = this.pageSlugs.resolveAliasSync(cleanRoute);
+      let aliasPageId: string | null = null;
+      for (const candidate of candidates) {
+        aliasPageId = this.pageSlugs.resolveAliasSync(candidate);
+        if (aliasPageId) break;
+      }
       if (aliasPageId) {
         const aliasTarget = pages.find((page) => page.id === aliasPageId) ?? null;
         if (aliasTarget) {
@@ -3943,7 +3939,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             typeof targetData.route === "string" && targetData.route.trim()
               ? normalizePageRoute(targetData.route)
               : "/";
-          if (targetRoute === cleanRoute) {
+          if (candidates.includes(targetRoute)) {
             matched = aliasTarget;
           } else {
             this.chargeUsageSync(hydrated, "op.read", 1);

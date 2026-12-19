@@ -40,12 +40,18 @@ export interface PageAliasChange {
   reclaimedRoute?: string;
 }
 
+export interface RouteConflict {
+  kind: "active" | "alias";
+  pageId: string;
+}
+
 export interface NormalizePageWriteInput {
   pageId: string;
   data: Record<string, unknown>;
   before: RecordEnvelope | null;
   rawPatch?: Record<string, unknown>;
-  stagedPages: ReadonlyMap<string, RecordEnvelope | null>;
+  batchState?: PageSlugBatchState;
+  stagedPages?: ReadonlyMap<string, RecordEnvelope | null>;
   pendingAliases?: ReadonlyMap<string, string>;
   pendingReclaimed?: ReadonlySet<string>;
 }
@@ -54,6 +60,150 @@ export interface NormalizePageWriteResult {
   data: Record<string, unknown>;
   oldRouteToAlias?: string;
   reclaimedRoute?: string;
+}
+
+const UNSAFE_ROUTE_ENCODED_RE = /%(?:2e|2f|5c|00)/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function routeKeysFor(route: string): string[] {
+  if (route === "/") return ["/", "/index.html"];
+  if (route === "/index.html") return ["/index.html", "/"];
+  return [route];
+}
+
+function isUnsetPatchValue(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>).$unset === true
+  );
+}
+
+/**
+ * In-memory snapshot of active page routes and prior-link aliases for a single atomic write batch.
+ * Loaded once at the start of a batch transaction and updated incrementally as each page op stages,
+ * avoiding O(N×M) full page-body re-reads across batched page writes.
+ */
+export class PageSlugBatchState {
+  private readonly pageRoute = new Map<string, string>();
+  private readonly activeOwners = new Map<string, Set<string>>();
+  private readonly aliasOwner = new Map<string, string>();
+  private readonly aliasesByPage = new Map<string, Set<string>>();
+
+  constructor(
+    initialPages: ReadonlyArray<{ id: string; route: string }>,
+    initialAliases: ReadonlyArray<{ route: string; pageId: string }>,
+  ) {
+    for (const { id, route } of initialPages) {
+      this.setActiveRoute(id, route);
+    }
+    for (const { route, pageId } of initialAliases) {
+      this.addAlias(route, pageId);
+    }
+  }
+
+  /** Return the conflicting active page or alias owned by another page, or `null` if available. */
+  findConflictFor(route: string, pageId: string): RouteConflict | null {
+    const owners = this.activeOwners.get(route);
+    if (owners) {
+      for (const ownerId of owners) {
+        if (ownerId !== pageId) {
+          return { kind: "active", pageId: ownerId };
+        }
+      }
+    }
+    const aliasPageId = this.aliasOwner.get(route);
+    if (aliasPageId && aliasPageId !== pageId) {
+      return { kind: "alias", pageId: aliasPageId };
+    }
+    return null;
+  }
+
+  /** Record a staged create/update of `pageId` to `newRoute` plus any alias change. */
+  stageWrite(pageId: string, newRoute: string | null, change?: PageAliasChange): void {
+    this.clearActiveRoute(pageId);
+    if (newRoute !== null) {
+      this.setActiveRoute(pageId, newRoute);
+    }
+    if (change?.reclaimedRoute && this.aliasOwner.get(change.reclaimedRoute) === pageId) {
+      this.removeAlias(change.reclaimedRoute);
+    }
+    if (change?.oldRouteToAlias && !isRootRoute(change.oldRouteToAlias)) {
+      this.addAlias(change.oldRouteToAlias, pageId);
+    }
+  }
+
+  /** Record a staged deletion of `pageId`, freeing its active route and all of its aliases. */
+  stageDelete(pageId: string): void {
+    this.clearActiveRoute(pageId);
+    const owned = this.aliasesByPage.get(pageId);
+    if (owned) {
+      for (const route of owned) {
+        if (this.aliasOwner.get(route) === pageId) {
+          this.aliasOwner.delete(route);
+        }
+      }
+      this.aliasesByPage.delete(pageId);
+    }
+  }
+
+  private setActiveRoute(pageId: string, route: string): void {
+    this.pageRoute.set(pageId, route);
+    for (const key of routeKeysFor(route)) {
+      let owners = this.activeOwners.get(key);
+      if (!owners) {
+        owners = new Set();
+        this.activeOwners.set(key, owners);
+      }
+      owners.add(pageId);
+    }
+  }
+
+  private clearActiveRoute(pageId: string): void {
+    const prev = this.pageRoute.get(pageId);
+    if (prev === undefined) return;
+    this.pageRoute.delete(pageId);
+    for (const key of routeKeysFor(prev)) {
+      const owners = this.activeOwners.get(key);
+      if (!owners) continue;
+      owners.delete(pageId);
+      if (owners.size === 0) {
+        this.activeOwners.delete(key);
+      }
+    }
+  }
+
+  private addAlias(route: string, pageId: string): void {
+    const prevOwner = this.aliasOwner.get(route);
+    if (prevOwner && prevOwner !== pageId) {
+      const prevSet = this.aliasesByPage.get(prevOwner);
+      prevSet?.delete(route);
+      if (prevSet && prevSet.size === 0) {
+        this.aliasesByPage.delete(prevOwner);
+      }
+    }
+    this.aliasOwner.set(route, pageId);
+    let set = this.aliasesByPage.get(pageId);
+    if (!set) {
+      set = new Set();
+      this.aliasesByPage.set(pageId, set);
+    }
+    set.add(route);
+  }
+
+  private removeAlias(route: string): void {
+    const owner = this.aliasOwner.get(route);
+    if (!owner) return;
+    this.aliasOwner.delete(route);
+    const set = this.aliasesByPage.get(owner);
+    if (set) {
+      set.delete(route);
+      if (set.size === 0) {
+        this.aliasesByPage.delete(owner);
+      }
+    }
+  }
 }
 
 /** True when `slug` collides with an internal Flamingo site/sandbox prefix. */
@@ -128,6 +278,73 @@ export function normalizePageRoute(rawRoute: string): string {
   return stripped || "/";
 }
 
+/**
+ * Validate and normalize a user-supplied page route.
+ * Rejects empty routes, path traversal segments (`.` / `..`), backslashes, encoded traversal/separators
+ * (`%2e`, `%2f`, `%5c`, `%00`), query strings, hash fragments, control characters, and internal Flamingo
+ * system prefixes (`/__flamingo`, `/sandbox`, `/sandbox-ext`).
+ */
+export function validateSafePageRoute(rawRoute: string): string {
+  if (CONTROL_CHAR_RE.test(rawRoute)) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid page route '${rawRoute}': control characters are not allowed.`,
+      {
+        details: { route: rawRoute },
+        hint: "Provide a clean URL path such as '/' or '/docs/getting-started'.",
+      },
+    );
+  }
+  const trimmed = rawRoute.trim();
+  if (!trimmed) {
+    throw new FlamingoError("INVALID_QUERY", "Page 'route' must not be empty.", {
+      hint: "Provide a route such as '/' or '/about'.",
+    });
+  }
+  if (
+    trimmed.includes("\\") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    UNSAFE_ROUTE_ENCODED_RE.test(trimmed)
+  ) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid page route '${rawRoute}': backslashes, query strings, fragments, and encoded path separators are not allowed.`,
+      {
+        details: { route: rawRoute },
+        hint: "Provide a clean URL path such as '/' or '/docs/getting-started'.",
+      },
+    );
+  }
+
+  const normalized = normalizePageRoute(trimmed);
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid page route '${rawRoute}': relative path segments ('.' or '..') are not allowed.`,
+      {
+        details: { route: rawRoute },
+        hint: "Provide an absolute page path without '.' or '..' segments.",
+      },
+    );
+  }
+
+  const firstSegment = segments[0]?.toLowerCase();
+  if (firstSegment && (isReservedPageSlug(firstSegment) || firstSegment.startsWith("__flamingo"))) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid page route '${rawRoute}': '/${firstSegment}' is reserved by Flamingo.`,
+      {
+        details: { route: rawRoute, prefix: `/${firstSegment}` },
+        hint: "Choose a route outside Flamingo's reserved '/__flamingo', '/sandbox', and '/sandbox-ext' prefixes.",
+      },
+    );
+  }
+
+  return normalized;
+}
+
 /** True for site root routes (`"/"` or `"/index.html"`). */
 export function isRootRoute(route: string): boolean {
   const normalized = normalizePageRoute(route);
@@ -157,7 +374,7 @@ export function normalizePageTitle(rawTitle: unknown): string | undefined {
 }
 
 function assertRouteConsistentWithSlug(slug: string, rawRoute: string): string {
-  const normalizedRoute = normalizePageRoute(rawRoute);
+  const normalizedRoute = validateSafePageRoute(rawRoute);
   if (isRootRoute(normalizedRoute)) {
     throw new FlamingoError(
       "INVALID_QUERY",
@@ -198,12 +415,30 @@ export class DatabasePageSlugsStore {
   constructor(private readonly deps: DatabasePageSlugsDependencies) {}
 
   /**
+   * Snapshot active page routes and `_page_slug_aliases` once for a single write transaction so
+   * batched page creates/updates/deletes check uniqueness in O(1) without re-reading page bodies.
+   */
+  beginBatchSync(): PageSlugBatchState {
+    const initialPages: Array<{ id: string; route: string }> = [];
+    for (const rec of this.deps.listPagesSync()) {
+      if (typeof rec.data.route === "string" && rec.data.route.trim()) {
+        initialPages.push({ id: rec.id, route: normalizePageRoute(rec.data.route) });
+      }
+    }
+    const initialAliases = this.deps.sql
+      .exec<{ route: string; page_id: string }>("SELECT route, page_id FROM _page_slug_aliases")
+      .toArray()
+      .map((row) => ({ route: row.route, pageId: row.page_id }));
+    return new PageSlugBatchState(initialPages, initialAliases);
+  }
+
+  /**
    * Normalize optional `title`, `slug`, and `route` on a `flamingo:pages` create or update inside
    * `DatabaseDO`'s write transaction (before Security Rules authorization so rules observe the final
    * `slug` and `route`, and concurrent/batched writes cannot race).
    */
   normalizePageWriteSync(input: NormalizePageWriteInput): NormalizePageWriteResult {
-    const { pageId, before, rawPatch, stagedPages, pendingAliases, pendingReclaimed } = input;
+    const { pageId, before, rawPatch, batchState, stagedPages, pendingAliases, pendingReclaimed } = input;
     const nextData: Record<string, unknown> = { ...input.data };
 
     // 1. Validate and normalize optional `title`.
@@ -217,12 +452,17 @@ export class DatabasePageSlugsStore {
     }
     const title = typeof nextData.title === "string" ? nextData.title : undefined;
 
-    const occupiedByOthers = this.computeOccupiedByOthersSync(
-      pageId,
-      stagedPages,
-      pendingAliases,
-      pendingReclaimed,
-    );
+    const findConflict: (route: string) => RouteConflict | null = batchState
+      ? (route) => batchState.findConflictFor(route, pageId)
+      : (() => {
+          const occupiedByOthers = this.computeOccupiedByOthersSync(
+            pageId,
+            stagedPages ?? new Map(),
+            pendingAliases,
+            pendingReclaimed,
+          );
+          return (route: string) => occupiedByOthers.get(route) ?? null;
+        })();
 
     // 2. CREATE (`before === null`)
     if (before === null) {
@@ -236,29 +476,40 @@ export class DatabasePageSlugsStore {
         delete nextData.slug;
       }
 
+      if (
+        nextData.route !== undefined &&
+        (typeof nextData.route !== "string" || nextData.route.trim().length === 0)
+      ) {
+        throw new FlamingoError("INVALID_QUERY", "Page 'route' must be a non-empty string.", {
+          hint: "Provide a route such as '/' or '/about', or omit 'route' and provide 'slug' or 'title'.",
+        });
+      }
       const hasRoute = typeof nextData.route === "string" && nextData.route.trim().length > 0;
 
+      let finalRoute: string | null = null;
       if (hasSlug) {
         const slug = validatePageSlugInput(nextData.slug as string);
         const route = hasRoute
           ? assertRouteConsistentWithSlug(slug, nextData.route as string)
           : `/${slug}`;
-        this.assertRouteAvailable(route, occupiedByOthers, slug);
+        this.assertRouteAvailable(route, findConflict, slug);
         nextData.slug = slug;
         nextData.route = route;
+        finalRoute = route;
       } else if (!hasRoute && title) {
         const base = slugifyPageTitle(title);
-        const candidate = this.findAvailableSlug(base, pageId, occupiedByOthers);
+        const candidate = this.findAvailableSlug(base, pageId, findConflict);
         nextData.slug = candidate;
         nextData.route = `/${candidate}`;
+        finalRoute = `/${candidate}`;
       } else if (hasRoute) {
-        // Keep `data.route` untouched (preserves `/`, `/index.html`, `/app.js`, `/posters/wave-1.png`, etc.).
-        const normalizedRoute = normalizePageRoute(nextData.route as string);
-        if (!isRootRoute(normalizedRoute)) {
-          this.assertRouteAvailable(normalizedRoute, occupiedByOthers);
-        }
+        const normalizedRoute = validateSafePageRoute(nextData.route as string);
+        this.assertRouteAvailable(normalizedRoute, findConflict);
+        nextData.route = normalizedRoute;
+        finalRoute = normalizedRoute;
       }
 
+      batchState?.stageWrite(pageId, finalRoute);
       return { data: nextData };
     }
 
@@ -268,6 +519,17 @@ export class DatabasePageSlugsStore {
         ? normalizePageRoute(before.data.route)
         : null;
     const oldSlug = typeof before.data.slug === "string" ? before.data.slug : null;
+
+    // Forbid explicitly unsetting `route` on a page update.
+    if (rawPatch && "route" in rawPatch && isUnsetPatchValue(rawPatch.route)) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "A page must keep a route; update `slug` or `route` instead of removing it, or delete the page.",
+        {
+          hint: "Pass a new 'slug' or 'route' to move the page, or delete the page record instead.",
+        },
+      );
+    }
 
     // If an earlier op in the same atomic batch auto-generated `slug`/`route` on this page
     // (after Phase 1 prepared the patch), carry them forward unless this patch overwrites them.
@@ -294,6 +556,16 @@ export class DatabasePageSlugsStore {
           hint: "Provide a lowercase slug (for example, 'q4-roadmap') or unset it with { $unset: true }.",
         });
       } else {
+        if (oldRoute !== null && isRootRoute(oldRoute) && nextData.slug.trim().length > 0) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            "A root page ('/' or '/index.html') cannot set a custom slug; keep it at '/' or create a separate page with that slug.",
+            {
+              details: { route: oldRoute, slug: nextData.slug },
+              hint: "Keep the root page at '/' without a custom slug, or create a separate page with that slug.",
+            },
+          );
+        }
         const newSlug = validatePageSlugInput(nextData.slug);
         nextData.slug = newSlug;
         nextData.route = `/${newSlug}`;
@@ -304,13 +576,23 @@ export class DatabasePageSlugsStore {
           if (typeof nextData.route !== "string" || nextData.route.trim().length === 0) {
             throw new FlamingoError("INVALID_QUERY", "Page 'route' must be a non-empty string.");
           }
-          nextData.route = normalizePageRoute(nextData.route);
+          nextData.route = validateSafePageRoute(nextData.route);
         }
       } else if (typeof nextData.slug !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Page 'slug' must be a string.");
       } else {
         const newSlug = validatePageSlugInput(nextData.slug);
         if (nextData.route === undefined) {
+          if (oldRoute !== null && isRootRoute(oldRoute)) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              "A root page ('/' or '/index.html') cannot set a custom slug; keep it at '/' or create a separate page with that slug.",
+              {
+                details: { route: oldRoute, slug: newSlug },
+                hint: "Keep the root page at '/' without a custom slug, or create a separate page with that slug.",
+              },
+            );
+          }
           nextData.slug = newSlug;
           nextData.route = `/${newSlug}`;
         } else if (typeof nextData.route !== "string" || nextData.route.trim().length === 0) {
@@ -323,12 +605,20 @@ export class DatabasePageSlugsStore {
       }
     } else if (routeExplicit && !slugExplicit) {
       if (nextData.route === undefined) {
-        // Route was unset; clear stale slug so it never lies about the route.
+        if (oldRoute !== null) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            "A page must keep a route; update `slug` or `route` instead of removing it, or delete the page.",
+            {
+              hint: "Pass a new 'slug' or 'route' to move the page, or delete the page record instead.",
+            },
+          );
+        }
         delete nextData.slug;
       } else if (typeof nextData.route !== "string" || nextData.route.trim().length === 0) {
         throw new FlamingoError("INVALID_QUERY", "Page 'route' must be a non-empty string.");
       } else {
-        const normalizedRoute = normalizePageRoute(nextData.route);
+        const normalizedRoute = validateSafePageRoute(nextData.route);
         nextData.route = normalizedRoute;
         if (oldSlug !== null && nextData.slug === oldSlug && normalizedRoute !== `/${oldSlug}`) {
           const syncedSlug = singleSegmentSlugOf(normalizedRoute);
@@ -346,19 +636,38 @@ export class DatabasePageSlugsStore {
         ? normalizePageRoute(nextData.route)
         : null;
 
+    if (oldRoute !== null && newRoute === null) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "A page must keep a route; update `slug` or `route` instead of removing it, or delete the page.",
+        {
+          hint: "Pass a new 'slug' or 'route' to move the page, or delete the page record instead.",
+        },
+      );
+    }
+
     let oldRouteToAlias: string | undefined;
     let reclaimedRoute: string | undefined;
 
     if (newRoute !== oldRoute) {
       if (newRoute !== null) {
         const suggestedSlug = typeof nextData.slug === "string" ? nextData.slug : undefined;
-        this.assertRouteAvailable(newRoute, occupiedByOthers, suggestedSlug);
+        this.assertRouteAvailable(newRoute, findConflict, suggestedSlug);
         reclaimedRoute = newRoute;
         if (oldRoute !== null && !isRootRoute(oldRoute)) {
           oldRouteToAlias = oldRoute;
         }
       }
     }
+
+    const aliasChange: PageAliasChange | undefined =
+      oldRouteToAlias || reclaimedRoute
+        ? {
+            ...(oldRouteToAlias ? { oldRouteToAlias } : {}),
+            ...(reclaimedRoute ? { reclaimedRoute } : {}),
+          }
+        : undefined;
+    batchState?.stageWrite(pageId, newRoute, aliasChange);
 
     return {
       data: nextData,
@@ -521,10 +830,10 @@ export class DatabasePageSlugsStore {
 
   private assertRouteAvailable(
     route: string,
-    occupiedByOthers: ReadonlyMap<string, { kind: "active" | "alias"; pageId: string }>,
+    findConflict: (route: string) => RouteConflict | null,
     slug?: string,
   ): void {
-    const conflict = occupiedByOthers.get(route);
+    const conflict = findConflict(route);
     if (!conflict) return;
     const candidateSlug = slug ?? singleSegmentSlugOf(route);
     const suggestion = candidateSlug ? appendSlugSuffix(candidateSlug, 2) : null;
@@ -543,14 +852,14 @@ export class DatabasePageSlugsStore {
   private findAvailableSlug(
     base: string,
     pageId: string,
-    occupiedByOthers: ReadonlyMap<string, { kind: "active" | "alias"; pageId: string }>,
+    findConflict: (route: string) => RouteConflict | null,
   ): string {
-    if (!occupiedByOthers.has(`/${base}`)) {
+    if (!findConflict(`/${base}`)) {
       return base;
     }
     for (let i = 2; i <= MAX_COLLISION_ATTEMPTS + 1; i++) {
       const next = appendSlugSuffix(base, i);
-      if (!occupiedByOthers.has(`/${next}`)) {
+      if (!findConflict(`/${next}`)) {
         return next;
       }
     }

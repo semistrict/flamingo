@@ -94,6 +94,66 @@ export interface ConsoleCodeExecuteResponse {
 }
 
 const MAX_CONSOLE_CODE_BYTES = 64 * 1024;
+const MAX_CONSOLE_CODE_REQUEST_BYTES = 128 * 1024;
+
+async function readBoundedJsonObject(
+  request: Request,
+  maxBytes: number,
+): Promise<Record<string, unknown> | null> {
+  const rawContentLength = request.headers.get("Content-Length");
+  if (rawContentLength !== null) {
+    const contentLength = Number(rawContentLength);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Request body exceeds the ${Math.floor(maxBytes / 1024)} KiB limit.`,
+        {
+          details: { maxBytes, contentLength },
+          hint: "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
+        },
+      );
+    }
+  }
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Request body exceeds the ${Math.floor(maxBytes / 1024)} KiB limit.`,
+          {
+            details: { maxBytes },
+            hint: "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
+          },
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Inspect each stored binding once in parallel, isolating compilation/load failures per binding
@@ -485,7 +545,9 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
         databaseId,
         "execute code",
       );
-      const body = (await request.json().catch(() => null)) as { code?: unknown } | null;
+      const body = (await readBoundedJsonObject(request, MAX_CONSOLE_CODE_REQUEST_BYTES)) as {
+        code?: unknown;
+      } | null;
       if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.code !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Request body must include string 'code'.", {
           hint: "Pass TypeScript or JavaScript module source: export default async function (env) { ... }",

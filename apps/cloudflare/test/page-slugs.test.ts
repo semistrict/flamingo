@@ -9,6 +9,7 @@ import {
   normalizePageRoute,
   normalizePageTitle,
   slugifyPageTitle,
+  validateSafePageRoute,
 } from "../src/dos/database-page-slugs.ts";
 import type { ResolvedSitePage } from "../src/dos/database-do.ts";
 import { handleWorkerApiRequest } from "../src/worker-api.ts";
@@ -62,6 +63,29 @@ describe("page slug helpers (database-page-slugs.ts)", () => {
     expect(normalizePageTitle(undefined)).toBeUndefined();
     expect(normalizePageTitle("   ")).toBeUndefined();
     expect(normalizePageTitle("  Launch Plan  ")).toBe("Launch Plan");
+
+    expect(validateSafePageRoute("/")).toBe("/");
+    expect(validateSafePageRoute("/docs/getting-started/")).toBe("/docs/getting-started");
+    for (const badRoute of [
+      "",
+      "   ",
+      "/__flamingo",
+      "/__flamingo/ui.js",
+      "/sandbox",
+      "/sandbox/foo",
+      "/sandbox-ext/bar",
+      "/../etc/passwd",
+      "/./here",
+      "/foo\\bar",
+      "/%2e%2e/secret",
+      "/a%2fb",
+      "/a%5cb",
+      "/about?x=1",
+      "/about#frag",
+      "/about\nbar",
+    ]) {
+      expect(() => validateSafePageRoute(badRoute)).toThrow();
+    }
   });
 });
 
@@ -721,5 +745,112 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     expect(afterDelete.action).toBe("list");
     if (afterDelete.action !== "list") throw new Error("expected list result");
     expect(afterDelete.pages).toEqual([]);
+  });
+
+  it("rejects unsafe routes, route unset, root-page slug updates & duplicate roots, resolves /dir/index.html aliases via /dir, and ignores spoofed data.aliases", { timeout: 15_000 }, async () => {
+    const t = await setup("page-slug-review-invariants");
+    const backend = buildFlamingoBackend(env, ORIGIN);
+
+    // 1. Unsafe routes rejected on create (M4)
+    for (const unsafeRoute of [
+      "/__flamingo/ui.js",
+      "/../etc/passwd",
+      "/sandbox/foo",
+      "/sandbox-ext/widget",
+      "/%2e%2e/etc/passwd",
+      "/docs\\secret",
+      "/about?foo=1",
+      "/about#top",
+    ]) {
+      const err = await failure(
+        t.dbStub.createRecord(t.owner, "flamingo:pages", {
+          route: unsafeRoute,
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><h1>Unsafe</h1>",
+        }),
+      );
+      expect(err.code).toBe("INVALID_QUERY");
+    }
+
+    // 2. Root-page invariants (L1): duplicate root create fails with VERSION_CONFLICT; setting slug on root update fails with INVALID_QUERY
+    const rootPage = (await t.dbStub.createRecord(t.owner, "flamingo:pages", {
+      route: "/",
+      title: "Home",
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><h1>Home</h1>",
+    })) as unknown as RecordEnvelope;
+
+    const dupRootErr = await failure(
+      t.dbStub.createRecord(t.owner, "flamingo:pages", {
+        route: "/index.html",
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><h1>Dup Home</h1>",
+      }),
+    );
+    expect(dupRootErr.code).toBe("VERSION_CONFLICT");
+
+    const rootSlugErr = await failure(
+      t.dbStub.updateRecord(t.owner, rootPage.path, { slug: "home" }),
+    );
+    expect(rootSlugErr.code).toBe("INVALID_QUERY");
+
+    // 3. Unsetting route on update is rejected with INVALID_QUERY and preserves existing route (M5)
+    const docsIndex = (await t.dbStub.createRecord(t.owner, "flamingo:pages", {
+      route: "/docs/index.html",
+      title: "Docs Home",
+      aliases: ["/fake-spoofed"],
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><h1>Docs</h1>",
+    })) as unknown as RecordEnvelope;
+
+    const unsetRouteErr = await failure(
+      t.dbStub.updateRecord(t.owner, docsIndex.path, { route: { $unset: true } }),
+    );
+    expect(unsetRouteErr.code).toBe("INVALID_QUERY");
+
+    const unsafeUpdateErr = await failure(
+      t.dbStub.updateRecord(t.owner, docsIndex.path, { route: "/__flamingo/ui.js" }),
+    );
+    expect(unsafeUpdateErr.code).toBe("INVALID_QUERY");
+
+    // Route is still intact after rejected updates
+    const stillAtDocs = (await t.dbStub.resolveSitePage(t.owner, "/docs")) as ResolvedSitePage | null;
+    expect(stillAtDocs?.pageId).toBe(docsIndex.id);
+    expect(stillAtDocs?.redirectTo).toBeUndefined();
+
+    // 4. Spoofed `data.aliases` is ignored by pagesManage list and get (L5), and get by route/slug fetches real aliases (L4)
+    const listedBefore = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "list",
+    });
+    if (listedBefore.action !== "list") throw new Error("expected list result");
+    const docsListed = listedBefore.pages.find((p) => p.id === docsIndex.id);
+    expect(docsListed?.aliases).toBeUndefined();
+
+    const gotByRouteBefore = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "get",
+      route: "/docs/index.html",
+    });
+    if (gotByRouteBefore.action !== "get") throw new Error("expected get result");
+    expect(gotByRouteBefore.page.aliases).toBeUndefined();
+
+    // 5. Rename /docs/index.html -> /guides, then requesting /docs hits the /docs/index.html alias redirect (L3)
+    await t.dbStub.updateRecord(t.owner, docsIndex.path, { slug: "guides" });
+    const docsRedirect = (await t.dbStub.resolveSitePage(t.owner, "/docs")) as ResolvedSitePage | null;
+    expect(docsRedirect).toMatchObject({
+      pageId: docsIndex.id,
+      route: "/guides",
+      redirectTo: "/guides",
+    });
+
+    // pagesManage get by slug (without id) returns the real alias and never the spoofed alias
+    const gotBySlug = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "get",
+      slug: "guides",
+    });
+    if (gotBySlug.action !== "get") throw new Error("expected get result");
+    expect(gotBySlug.page.aliases).toEqual(["/docs/index.html"]);
   });
 });

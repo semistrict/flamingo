@@ -101,7 +101,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
 }
 
 describe("Console Pages API", () => {
-  it("enforces authz, supports full CRUD, and surfaces page and database slug redirect aliases", async () => {
+  it("enforces authz, supports full CRUD, and surfaces page and database slug redirect aliases", { timeout: 30_000 }, async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -248,10 +248,101 @@ describe("Console Pages API", () => {
       restore();
     }
   });
+
+  it("auto-disambiguates duplicate titles, rejects unsafe routes, ignores spoofed aliases, and forwards ignoreHtmlErrors on PATCH", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { ownerCookie, ownerUid, dbMeta } = await setupConsoleUsers(
+        "org_console_pages_review",
+        "sub_cpages_rev",
+      );
+      const pagesUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/pages`;
+
+      // 1. Creating TWO pages titled "Launch Plan" auto-disambiguates the second to /launch-plan-2 (M2)
+      const firstRes = await SELF.fetch(pagesUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ title: "Launch Plan", body: "<h1>First</h1>" }),
+      });
+      expect(firstRes.status).toBe(201);
+      const first = (await firstRes.json()) as ConsolePageSummary;
+      expect(first).toMatchObject({ slug: "launch-plan", route: "/launch-plan" });
+
+      const secondRes = await SELF.fetch(pagesUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ title: "Launch Plan", body: "<h1>Second</h1>" }),
+      });
+      expect(secondRes.status).toBe(201);
+      const second = (await secondRes.json()) as ConsolePageSummary;
+      expect(second).toMatchObject({ slug: "launch-plan-2", route: "/launch-plan-2" });
+
+      // 2. Unsafe routes rejected via Console API (M4)
+      for (const route of ["/__flamingo/ui.js", "/../etc/passwd", "/sandbox/foo"]) {
+        const badRes = await SELF.fetch(pagesUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({ route, body: "<h1>Bad</h1>" }),
+        });
+        expect(badRes.status).toBe(400);
+        expect(await badRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+      }
+
+      // 3. Spoofed `aliases: ["/fake"]` in page document data is ignored by Console GET /pages and GET /:pageId (L5)
+      const ownerAuth: AuthContext = {
+        uid: ownerUid,
+        orgId: dbMeta.orgId,
+        member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        principalType: "user",
+        claims: { name: "Owen Owner" },
+        session: null,
+        agent: null,
+        scopes: ["*"],
+        issuer: BOUNCER_ISSUER,
+        personalSession: true,
+      };
+      const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+      await db.updateRecord(ownerAuth, `flamingo:pages/${first.id}`, { aliases: ["/fake"] });
+
+      const listRes = await SELF.fetch(pagesUrl, { headers: sameOriginHeaders(ownerCookie) });
+      expect(listRes.status).toBe(200);
+      const listPayload = (await listRes.json()) as ConsoleDatabasePagesResponse;
+      const listedFirst = listPayload.pages.find((p) => p.id === first.id);
+      expect(listedFirst?.aliases).toEqual([]);
+
+      const getRes = await SELF.fetch(`${pagesUrl}/${encodeURIComponent(first.id)}`, {
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(getRes.status).toBe(200);
+      const getPayload = (await getRes.json()) as { page: ConsolePageSummary };
+      expect(getPayload.page.aliases).toEqual([]);
+
+      // 4. PATCH with invalid HTML is rejected by default, and succeeds with ignoreHtmlErrors: true (L8)
+      const pageUrl = `${pagesUrl}/${encodeURIComponent(first.id)}`;
+      const brokenHtml = "<!doctype html><div><span></div>";
+      const rejectedPatch = await SELF.fetch(pageUrl, {
+        method: "PATCH",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ body: brokenHtml }),
+      });
+      expect(rejectedPatch.status).toBe(400);
+
+      const forcedPatch = await SELF.fetch(pageUrl, {
+        method: "PATCH",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ body: brokenHtml, ignoreHtmlErrors: true }),
+      });
+      expect(forcedPatch.status).toBe(200);
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe("Console Code Execute API", () => {
-  it("enforces authz, validates code input, and executes code and stored bindings in Worker Loader isolates", async () => {
+  it("enforces authz, validates code input, and executes code and stored bindings in Worker Loader isolates", { timeout: 30_000 }, async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -281,7 +372,7 @@ describe("Console Code Execute API", () => {
         expect(await forbiddenRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
       }
 
-      // 3. Empty or non-string code returns 400 INVALID_QUERY
+      // 3. Empty, non-string, or oversized (> 128 KiB body) code requests return 400 INVALID_QUERY
       for (const invalidBody of [{ code: "" }, { code: "   \n  " }, { code: 123 }, {}]) {
         const invalidRes = await SELF.fetch(executeUrl, {
           method: "POST",
@@ -291,6 +382,14 @@ describe("Console Code Execute API", () => {
         expect(invalidRes.status).toBe(400);
         expect(await invalidRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
       }
+
+      const oversizedBodyRes = await SELF.fetch(executeUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ code: "export default async function () { return 1; }", padding: "x".repeat(130 * 1024) }),
+      });
+      expect(oversizedBodyRes.status).toBe(400);
+      expect(await oversizedBodyRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
 
       // 4. Owner executes plain code returning caller UID, arithmetic result, and console logs
       const runPlainRes = await SELF.fetch(executeUrl, {

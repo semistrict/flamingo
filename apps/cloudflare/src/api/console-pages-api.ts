@@ -1,11 +1,8 @@
 import {
   FlamingoError,
   MAX_QUERY_LIMIT,
-  MAX_SLUG_LENGTH,
   PageThemeModeSchema,
   RESERVED_PAGES_COLLECTION,
-  SLUG_PATTERN,
-  slugifyName,
   type AuthContext,
   type PageThemeMode,
   type QueryResponse,
@@ -14,6 +11,11 @@ import {
 import type { Env } from "../env.ts";
 import { jsonError } from "../http.ts";
 import type { FlamingoSession } from "../bouncer.ts";
+import {
+  normalizePageRoute,
+  validatePageSlugInput,
+  validateSafePageRoute,
+} from "../dos/database-page-slugs.ts";
 import {
   normalizeSubdomainBase,
   resolveDatabaseSiteBaseUrl,
@@ -94,41 +96,12 @@ function isHtmlPageSummary(page: Pick<ConsolePageSummary, "contentType">): boole
 
 function formatConsolePageUrl(baseUrl: string, route: string): string | null {
   if (!route) return null;
-  const clean = route.replace(/^\/+/, "");
+  const clean = normalizePageRoute(route).replace(/^\/+/, "");
   return clean ? `${baseUrl}${clean}` : baseUrl;
 }
 
-function normalizePageRouteInput(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "Page 'route' must not be empty.", {
-      hint: "Provide a route such as '/' or '/about'.",
-    });
-  }
-  const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  const normalized = withLeadingSlash === "/" ? "/" : `/${withLeadingSlash.replace(/^\/+|\/+$/g, "")}`;
-  const segments = normalized.split("/").filter(Boolean);
-  if (segments.some((seg) => seg === "." || seg === ".." || seg.startsWith("__flamingo"))) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid page route '${raw}'.`, {
-      hint: "Avoid relative path segments ('.', '..') and reserved '__flamingo' prefixes.",
-    });
-  }
-  return normalized;
-}
-
 function normalizePageSlugInput(raw: string): string {
-  const clean = raw.trim().toLowerCase().replace(/^\/+|\/+$/g, "");
-  if (!clean || !SLUG_PATTERN.test(clean) || clean.startsWith("__flamingo")) {
-    throw new FlamingoError(
-      "INVALID_QUERY",
-      `Invalid page slug '${raw}'. Use 1–${MAX_SLUG_LENGTH} lowercase letters, digits, or hyphens, starting and ending with a letter or digit.`,
-      {
-        details: { field: "slug", maxLength: MAX_SLUG_LENGTH },
-        hint: "Examples: 'getting-started', 'q4-roadmap', 'changelog'.",
-      },
-    );
-  }
-  return clean;
+  return validatePageSlugInput(raw.trim().replace(/^\/+|\/+$/g, ""));
 }
 
 function assertSafePageId(raw: string): string {
@@ -151,11 +124,7 @@ function toConsolePageSummary(
   const route = typeof data.route === "string" ? data.route : "";
   const title = typeof data.title === "string" && data.title.trim() ? data.title.trim() : null;
   const slug = typeof data.slug === "string" && data.slug.trim() ? data.slug.trim() : null;
-  const aliases = explicitAliases
-    ? [...explicitAliases]
-    : Array.isArray(data.aliases)
-      ? data.aliases.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-      : [];
+  const aliases = explicitAliases ? [...explicitAliases] : [];
   const assetObj =
     data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)
       ? (data.asset as Record<string, unknown>)
@@ -367,7 +336,7 @@ export async function handleConsoleDatabasePagesRequest(
         if (typeof body.route !== "string") {
           throw new FlamingoError("INVALID_QUERY", "Page 'route' must be a string.");
         }
-        const normalizedRoute = normalizePageRouteInput(body.route);
+        const normalizedRoute = validateSafePageRoute(body.route);
         data.route = normalizedRoute;
         if (cleanSlug && normalizedRoute !== "/") {
           data.slug = cleanSlug;
@@ -376,11 +345,9 @@ export async function handleConsoleDatabasePagesRequest(
         data.route = "/";
       } else if (cleanSlug) {
         data.slug = cleanSlug;
-        data.route = `/${cleanSlug}`;
       } else if (cleanTitle) {
-        const derivedSlug = slugifyName(cleanTitle, "page");
-        data.slug = derivedSlug;
-        data.route = `/${derivedSlug}`;
+        // Leave `slug` and `route` unset so DatabaseDO derives the slug via `slugifyPageTitle`
+        // and atomically disambiguates duplicate titles (`roadmap` -> `roadmap-2`).
       } else {
         throw new FlamingoError(
           "INVALID_QUERY",
@@ -510,11 +477,7 @@ export async function handleConsoleDatabasePagesRequest(
         if (body.slug === null) {
           patch.slug = { $unset: true };
         } else if (typeof body.slug === "string") {
-          const cleanSlug = normalizePageSlugInput(body.slug);
-          patch.slug = cleanSlug;
-          if (!("route" in body)) {
-            patch.route = `/${cleanSlug}`;
-          }
+          patch.slug = normalizePageSlugInput(body.slug);
         } else {
           throw new FlamingoError("INVALID_QUERY", "Page 'slug' must be a string or null.");
         }
@@ -524,7 +487,7 @@ export async function handleConsoleDatabasePagesRequest(
         if (typeof body.route !== "string") {
           throw new FlamingoError("INVALID_QUERY", "Page 'route' must be a string.");
         }
-        patch.route = normalizePageRouteInput(body.route);
+        patch.route = validateSafePageRoute(body.route);
       }
 
       if ("body" in body) {
@@ -582,6 +545,14 @@ export async function handleConsoleDatabasePagesRequest(
         ifVersion = body.ifVersion;
       }
 
+      let ignoreHtmlErrors = false;
+      if (body.ignoreHtmlErrors !== undefined) {
+        if (typeof body.ignoreHtmlErrors !== "boolean") {
+          throw new FlamingoError("INVALID_QUERY", "'ignoreHtmlErrors' must be a boolean.");
+        }
+        ignoreHtmlErrors = body.ignoreHtmlErrors;
+      }
+
       if (Object.keys(patch).length === 0) {
         throw new FlamingoError("INVALID_QUERY", "Provide at least one page field to update.");
       }
@@ -589,6 +560,7 @@ export async function handleConsoleDatabasePagesRequest(
       const [updatedRaw, meta, orgSlug] = await Promise.all([
         db.updateRecord(auth, `${RESERVED_PAGES_COLLECTION}/${pageId}`, patch, {
           ...(ifVersion !== undefined ? { ifVersion } : {}),
+          ...(ignoreHtmlErrors ? { ignoreHtmlErrors: true } : {}),
         }),
         org.getDatabaseMeta(databaseId),
         org.getOrgSlug().catch(() => null),
