@@ -2,156 +2,30 @@ import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { Clock, FileEdit, FolderOpen, Link2, Lock } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
-import { parseJsonSafe } from "@/components/inspector/inspector-types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
+import {
+  extractRefCollection,
+  formatFieldFilter,
+  inferQuickFilterFacets,
+  isFilterableFieldName,
+  isFlamingoMarkerObject,
+  type InspectorRecordItem,
+  type QuickFilterChip,
+  type QuickFilterFacet,
+} from "@/lib/inspector-records.ts";
 
-const FILTERABLE_FIELD_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
-const NUMERIC_LITERAL_RE = /^-?\d+(?:\.\d+)?$/;
+export {
+  extractRefCollection,
+  formatFieldFilter,
+  inferQuickFilterFacets,
+  isFilterableFieldName,
+  isFlamingoMarkerObject,
+  type QuickFilterChip,
+  type QuickFilterFacet,
+};
+
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const URL_PREFIX_RE = /^https?:\/\//i;
-const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
-
-const SKIP_FACET_FIELDS = new Set([
-  "id", "path", "slug", "route", "url", "href", "email", "title", "name", "summary",
-  "text", "message", "description", "body", "content", "html", "source",
-  "createdAt", "updatedAt", "timestamp",
-]);
-
-const PREFERRED_FACET_FIELDS = new Set([
-  "status", "state", "type", "kind", "category", "priority", "role", "stage", "tier",
-  "env", "environment", "team", "teamId", "enabled", "active", "published", "archived", "visibility",
-]);
-
-export interface QuickFilterChip {
-  label: string;
-  expr: string;
-  count: number;
-}
-
-export interface QuickFilterFacet {
-  field: string;
-  chips: QuickFilterChip[];
-}
-
-/** Whether `field` can be queried via the inspector's `field==value` equality syntax. */
-export function isFilterableFieldName(field: string): boolean {
-  return FILTERABLE_FIELD_RE.test(field);
-}
-
-/**
- * Format a `field==value` equality search expression compatible with `parseFieldEqualitySearch`.
- * Returns `null` when the field name or value cannot be expressed cleanly as a scalar filter.
- */
-export function formatFieldFilter(field: string, value: unknown): string | null {
-  if (!isFilterableFieldName(field)) return null;
-  if (typeof value === "boolean") return `${field}==${value ? "true" : "false"}`;
-  if (typeof value === "number") return Number.isFinite(value) ? `${field}==${String(value)}` : null;
-  if (typeof value === "string") {
-    if (value.length > 160 || value.includes("\n") || value.includes("\r")) return null;
-    const needsQuotes =
-      value.length === 0 ||
-      value !== value.trim() ||
-      /\s/.test(value) ||
-      value === "true" ||
-      value === "false" ||
-      value === "null" ||
-      NUMERIC_LITERAL_RE.test(value) ||
-      value.startsWith('"') ||
-      value.startsWith("'") ||
-      value.endsWith('"') ||
-      value.endsWith("'");
-    if (!needsQuotes) return `${field}==${value}`;
-    if (!value.includes('"')) return `${field}=="${value}"`;
-    if (!value.includes("'")) return `${field}=='${value}'`;
-    return null;
-  }
-  return null;
-}
-
-function isCompactFacetScalar(value: unknown): value is string | number | boolean {
-  if (typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (trimmed.length === 0 || trimmed.length > 28) return false;
-    if (value.includes("\n") || value.includes("\r")) return false;
-    if (URL_PREFIX_RE.test(trimmed) || ISO_DATE_PREFIX_RE.test(trimmed)) return false;
-    return true;
-  }
-  return false;
-}
-
-/** Infer up to 3 low-cardinality scalar fields from loaded records for 1-click filtering. */
-export function inferQuickFilterFacets(records: readonly InspectorRecordItem[]): QuickFilterFacet[] {
-  if (records.length < 2) return [];
-  const fieldCounts = new Map<string, { total: number; values: Map<string, QuickFilterChip> }>();
-  let parsedCount = 0;
-
-  for (const rec of records) {
-    const parsed = parseJsonSafe(rec.dataJson);
-    if (!parsed) continue;
-    parsedCount += 1;
-    for (const [field, value] of Object.entries(parsed)) {
-      if (SKIP_FACET_FIELDS.has(field) || !isFilterableFieldName(field)) continue;
-      if (!isCompactFacetScalar(value)) continue;
-      const expr = formatFieldFilter(field, value);
-      if (!expr) continue;
-      let entry = fieldCounts.get(field);
-      if (!entry) {
-        entry = { total: 0, values: new Map() };
-        fieldCounts.set(field, entry);
-      }
-      entry.total += 1;
-      const existing = entry.values.get(expr);
-      if (existing) existing.count += 1;
-      else entry.values.set(expr, { label: String(value), expr, count: 1 });
-    }
-  }
-
-  if (parsedCount < 2) return [];
-  const minCoverage = Math.max(2, Math.ceil(parsedCount * 0.4));
-  const candidates: Array<{ field: string; total: number; preferred: boolean; chips: QuickFilterChip[] }> = [];
-
-  for (const [field, stats] of fieldCounts.entries()) {
-    const distinct = stats.values.size;
-    if (stats.total < minCoverage || distinct < 2 || distinct > 5 || distinct >= stats.total) continue;
-    const chips = [...stats.values.values()]
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-      .slice(0, 4);
-    candidates.push({ field, total: stats.total, preferred: PREFERRED_FACET_FIELDS.has(field), chips });
-  }
-
-  candidates.sort((a, b) => {
-    if (a.preferred !== b.preferred) return a.preferred ? -1 : 1;
-    if (a.total !== b.total) return b.total - a.total;
-    if (a.chips.length !== b.chips.length) return a.chips.length - b.chips.length;
-    return a.field.localeCompare(b.field);
-  });
-
-  return candidates.slice(0, 3).map(({ field, chips }) => ({ field, chips }));
-}
-
-/** Whether `value` is a Flamingo marker object (`$ts`, `$asset`, `$dbRef`, `$ref`, `$secret`). */
-export function isFlamingoMarkerObject(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.$ts === "string" ||
-    typeof obj.$asset === "string" ||
-    typeof obj.$dbRef === "string" ||
-    typeof obj.$ref === "string" ||
-    obj.$secret === true
-  );
-}
-
-/** Extract the parent collection path from a document `$ref` path (e.g. `users/u1/posts/p1` -> `users/u1/posts`). */
-export function extractRefCollection(refPath: string): string | null {
-  const parts = refPath.split("/").filter(Boolean);
-  if (parts.length < 2 || parts.length % 2 !== 0) return null;
-  return parts.slice(0, -1).join("/");
-}
 
 /** One document in the documents pane: a listed record, or a data-less document holding subcollections. */
 export function DocumentRow({

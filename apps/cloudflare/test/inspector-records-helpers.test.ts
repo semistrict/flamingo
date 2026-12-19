@@ -5,9 +5,9 @@ import {
   formatFieldFilter,
   inferQuickFilterFacets,
   isFlamingoMarkerObject,
-} from "../src/components/inspector/record-views.tsx";
+  type InspectorRecordItem,
+} from "../src/lib/inspector-records.ts";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
-import type { InspectorRecordItem } from "../src/lib/inspector-records.ts";
 import { queryInspectorRecordsPage } from "../src/server/inspector-query.ts";
 
 const TEST_AUTH: AuthContext = {
