@@ -3,9 +3,14 @@ import { describe, expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
 import type {
   ConsoleCodeExecuteResponse,
+  ConsoleDatabaseBindingsResponse,
   ConsoleDatabasePagesResponse,
   ConsolePageSummary,
 } from "../src/api/console-databases-api.ts";
+import type {
+  ConsoleBindingDeleteResponse,
+  ConsoleBindingMutationResponse,
+} from "../src/api/console-databases/bindings-code.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
@@ -456,6 +461,248 @@ describe("Console Code Execute API", () => {
       });
       expect(typeof bindingPayload.durationMs).toBe("number");
       expect(bindingPayload.durationMs).toBeGreaterThanOrEqual(0);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("Console Bindings Studio CRUD API", () => {
+  it("enforces authz, method checks, validation/compile errors, and full PUT/GET/DELETE lifecycle", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { ownerCookie, memberCookie, guestCookie, dbMeta } = await setupConsoleUsers(
+        "org_console_bindings_studio",
+        "sub_cbindings",
+      );
+      const dbBase = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`;
+      const bindingsUrl = `${dbBase}/bindings`;
+      const greeterUrl = `${bindingsUrl}/GREETER`;
+      const executeUrl = `${dbBase}/code/execute`;
+
+      const greeterV1 = `export default class Greeter {
+  async hello(name: string): Promise<string> {
+    return \`Hello, \${name}!\`;
+  }
+}`;
+
+      const greeterV2 = `export default class Greeter {
+  async hello(name: string): Promise<string> {
+    return \`Hi, \${name}!\`;
+  }
+  async farewell(name: string): Promise<{ message: string }> {
+    return { message: \`Goodbye, \${name}\` };
+  }
+}`;
+
+      // 1. 401 unauthenticated rejections on PUT and DELETE
+      const unauthPut = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: { Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ description: "Greeter", source: greeterV1 }),
+      });
+      expect(unauthPut.status).toBe(401);
+      expect(unauthPut.headers.get("Cache-Control")).toBe("no-store");
+      expect(await unauthPut.json()).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
+
+      const unauthDelete = await SELF.fetch(greeterUrl, {
+        method: "DELETE",
+        headers: { Origin: APP_ORIGIN },
+      });
+      expect(unauthDelete.status).toBe(401);
+      expect(unauthDelete.headers.get("Cache-Control")).toBe("no-store");
+      expect(await unauthDelete.json()).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
+
+      // 2. 403 non-owner rejections (member and guest) on PUT and DELETE
+      for (const cookie of [memberCookie, guestCookie]) {
+        const forbiddenPut = await SELF.fetch(greeterUrl, {
+          method: "PUT",
+          headers: sameOriginHeaders(cookie, true),
+          body: JSON.stringify({ description: "Greeter", source: greeterV1 }),
+        });
+        expect(forbiddenPut.status).toBe(403);
+        expect(forbiddenPut.headers.get("Cache-Control")).toBe("no-store");
+        expect(await forbiddenPut.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+        const forbiddenDelete = await SELF.fetch(greeterUrl, {
+          method: "DELETE",
+          headers: sameOriginHeaders(cookie),
+        });
+        expect(forbiddenDelete.status).toBe(403);
+        expect(forbiddenDelete.headers.get("Cache-Control")).toBe("no-store");
+        expect(await forbiddenDelete.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      }
+
+      // 3. 405 METHOD_NOT_ALLOWED on unsupported methods with Allow header
+      const postBindings = await SELF.fetch(bindingsUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({}),
+      });
+      expect(postBindings.status).toBe(405);
+      expect(postBindings.headers.get("Allow")).toBe("GET");
+      expect(postBindings.headers.get("Cache-Control")).toBe("no-store");
+      expect(await postBindings.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+      const getBindingItem = await SELF.fetch(`${bindingsUrl}/FOO`, {
+        method: "GET",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(getBindingItem.status).toBe(405);
+      expect(getBindingItem.headers.get("Allow")).toBe("PUT, DELETE");
+      expect(getBindingItem.headers.get("Cache-Control")).toBe("no-store");
+      expect(await getBindingItem.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+      const getCodeExecute = await SELF.fetch(executeUrl, {
+        method: "GET",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(getCodeExecute.status).toBe(405);
+      expect(getCodeExecute.headers.get("Allow")).toBe("POST");
+      expect(getCodeExecute.headers.get("Cache-Control")).toBe("no-store");
+      expect(await getCodeExecute.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+      // 4. 400 INVALID_QUERY on invalid binding names (lowercase, DB, CALLER)
+      for (const badName of ["lowercase", "DB", "CALLER"]) {
+        const badNamePut = await SELF.fetch(`${bindingsUrl}/${badName}`, {
+          method: "PUT",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({ description: "Invalid", source: greeterV1 }),
+        });
+        expect(badNamePut.status).toBe(400);
+        expect(badNamePut.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badNamePut.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+        const badNameDelete = await SELF.fetch(`${bindingsUrl}/${badName}`, {
+          method: "DELETE",
+          headers: sameOriginHeaders(ownerCookie),
+        });
+        expect(badNameDelete.status).toBe(400);
+        expect(badNameDelete.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badNameDelete.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+      }
+
+      // 5. 400 INVALID_QUERY on malformed JSON, non-object JSON, and empty description/source
+      for (const rawBody of ["{not-json", "null", "[]"]) {
+        const badJsonRes = await SELF.fetch(greeterUrl, {
+          method: "PUT",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: rawBody,
+        });
+        expect(badJsonRes.status).toBe(400);
+        expect(badJsonRes.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badJsonRes.json()).toMatchObject({
+          error: {
+            code: "INVALID_QUERY",
+            message: "Request body must be a JSON object.",
+          },
+        });
+      }
+
+      for (const badPayload of [
+        { description: "", source: greeterV1 },
+        { description: "   ", source: greeterV1 },
+        { description: "Valid desc", source: "" },
+        { description: "Valid desc", source: "   \n  " },
+      ]) {
+        const emptyFieldRes = await SELF.fetch(greeterUrl, {
+          method: "PUT",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify(badPayload),
+        });
+        expect(emptyFieldRes.status).toBe(400);
+        expect(emptyFieldRes.headers.get("Cache-Control")).toBe("no-store");
+        expect(await emptyFieldRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+      }
+
+      // 6. 400 INVALID_QUERY on invalid TypeScript syntax (self-healing compile diagnostic)
+      const syntaxErrorRes = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          description: "Broken syntax binding.",
+          source: "export default class Broken { async bad( {",
+        }),
+      });
+      expect(syntaxErrorRes.status).toBe(400);
+      expect(syntaxErrorRes.headers.get("Cache-Control")).toBe("no-store");
+      const syntaxErrorPayload = (await syntaxErrorRes.json()) as {
+        error: { code: string; message: string; hint: string };
+      };
+      expect(syntaxErrorPayload.error.code).toBe("INVALID_QUERY");
+      expect(syntaxErrorPayload.error.message).toContain("GREETER");
+      expect(syntaxErrorPayload.error.hint.length).toBeGreaterThan(0);
+
+      // 7. 201 Created on PUT /bindings/GREETER returning compiled methods & types
+      const createRes = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          description: "Greets users by name.",
+          source: greeterV1,
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      expect(createRes.headers.get("Cache-Control")).toBe("no-store");
+      const createdPayload = (await createRes.json()) as ConsoleBindingMutationResponse;
+      expect(createdPayload.created).toBe(true);
+      expect(createdPayload.binding).toMatchObject({
+        name: "GREETER",
+        description: "Greets users by name.",
+        methods: ["hello"],
+        typeWarnings: [],
+        source: greeterV1,
+      });
+      expect(createdPayload.binding.types).toContain("hello(name: string)");
+
+      // Verify GET /bindings lists GREETER
+      const listAfterCreateRes = await SELF.fetch(bindingsUrl, {
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(listAfterCreateRes.status).toBe(200);
+      const listAfterCreate = (await listAfterCreateRes.json()) as ConsoleDatabaseBindingsResponse;
+      expect(listAfterCreate.bindings.map((b) => b.name)).toEqual(["GREETER"]);
+      expect(listAfterCreate.bindings[0]!.methods).toEqual(["hello"]);
+
+      // 8. 200 OK on PUT /bindings/GREETER updating source, description, methods, and types
+      const updateRes = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          description: "Greets and bids farewell.",
+          source: greeterV2,
+        }),
+      });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.headers.get("Cache-Control")).toBe("no-store");
+      const updatedPayload = (await updateRes.json()) as ConsoleBindingMutationResponse;
+      expect(updatedPayload.created).toBe(false);
+      expect(updatedPayload.binding).toMatchObject({
+        name: "GREETER",
+        description: "Greets and bids farewell.",
+        typeWarnings: [],
+        source: greeterV2,
+      });
+      expect(updatedPayload.binding.methods).toEqual(expect.arrayContaining(["hello", "farewell"]));
+      expect(updatedPayload.binding.types).toContain("farewell(name: string)");
+
+      // 9. 200 OK on DELETE /bindings/GREETER removing it, and GET /bindings no longer lists it
+      const deleteRes = await SELF.fetch(greeterUrl, {
+        method: "DELETE",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(deleteRes.headers.get("Cache-Control")).toBe("no-store");
+      const deletedPayload = (await deleteRes.json()) as ConsoleBindingDeleteResponse;
+      expect(deletedPayload).toEqual({ deleted: true, name: "GREETER" });
+
+      const listAfterDeleteRes = await SELF.fetch(bindingsUrl, {
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(listAfterDeleteRes.status).toBe(200);
+      const listAfterDelete = (await listAfterDeleteRes.json()) as ConsoleDatabaseBindingsResponse;
+      expect(listAfterDelete.bindings).toEqual([]);
     } finally {
       restore();
     }

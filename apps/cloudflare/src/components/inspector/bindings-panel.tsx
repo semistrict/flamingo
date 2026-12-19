@@ -6,27 +6,43 @@ import {
   ChevronRight,
   Code2,
   FileCode2,
+  Loader2,
+  Pencil,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import type {
   ConsoleBindingInfo,
   ConsoleDatabaseBindingsResponse,
 } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
+import { BindingEditorDialog } from "@/components/inspector/binding-editor-dialog";
 import {
   buildBindingRunnerSnippet,
   CodeRunnerPanel,
   DEFAULT_CODE_RUNNER_SNIPPET,
 } from "@/components/inspector/code-runner-panel";
 import { Alert } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toastManager } from "@/components/ui/toast";
+import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
 interface BindingsPanelProps {
@@ -86,9 +102,13 @@ function buildUsageSnippet(binding: ConsoleBindingInfo): string {
 function BindingDetailCard({
   binding,
   onTryInRunner,
+  onEdit,
+  onDelete,
 }: {
   binding: ConsoleBindingInfo;
   onTryInRunner: (snippet: string) => void;
+  onEdit: (binding: ConsoleBindingInfo) => void;
+  onDelete: (binding: ConsoleBindingInfo) => void;
 }) {
   const sourceLines = binding.source ? binding.source.split("\n").length : 0;
   const usageSnippet = buildUsageSnippet(binding);
@@ -102,16 +122,37 @@ function BindingDetailCard({
             <CardTitle className="font-mono text-base">env.{binding.name}</CardTitle>
             <TypeHealthBadge binding={binding} />
           </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={Boolean(binding.inspectError)}
-            onClick={() => onTryInRunner(runnerSnippet)}
-          >
-            <Play className="size-3" />
-            <span>Try in Runner</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={Boolean(binding.inspectError)}
+              onClick={() => onTryInRunner(runnerSnippet)}
+            >
+              <Play className="size-3" />
+              <span>Try in Runner</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onEdit(binding)}
+            >
+              <Pencil className="size-3" />
+              <span>Edit</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              aria-label={`Delete binding env.${binding.name}`}
+              onClick={() => onDelete(binding)}
+            >
+              <Trash2 className="size-3" />
+              <span>Delete</span>
+            </Button>
+          </div>
         </div>
         <CardDescription>{binding.description}</CardDescription>
       </CardHeader>
@@ -240,6 +281,11 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingBinding, setEditingBinding] = useState<ConsoleBindingInfo | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ConsoleBindingInfo | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
   const requestAbortRef = useRef<AbortController | null>(null);
   const runnerSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -295,6 +341,9 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
   useEffect(() => {
     setData(null);
     setSelectedName(null);
+    setEditorOpen(false);
+    setEditingBinding(null);
+    setDeleteTarget(null);
     setRunnerCode(DEFAULT_CODE_RUNNER_SNIPPET);
     void load();
     return () => {
@@ -316,6 +365,80 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
     runnerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
+  const handleOpenCreate = useCallback(() => {
+    setEditingBinding(null);
+    setEditorOpen(true);
+  }, []);
+
+  const handleOpenEdit = useCallback((binding: ConsoleBindingInfo) => {
+    setEditingBinding(binding);
+    setEditorOpen(true);
+  }, []);
+
+  const handleBindingSaved = useCallback(
+    (saved: ConsoleBindingInfo) => {
+      setData((prev) => {
+        const list = prev?.bindings ?? [];
+        const nextBindings = [
+          ...list.filter((b) => b.name !== saved.name),
+          saved,
+        ].sort((a, b) => a.name.localeCompare(b.name));
+        return { bindings: nextBindings };
+      });
+      setSelectedName(saved.name);
+      void load({ isRefresh: true });
+    },
+    [load],
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget || deletingRef.current) return;
+    const target = deleteTarget;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      const res = await fetch(
+        `/api/console/databases/${encodeURIComponent(databaseId)}/bindings/${encodeURIComponent(target.name)}`,
+        {
+          method: "DELETE",
+          headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
+        },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const apiErr = consoleApiError(body, res.status);
+        toastManager.add({
+          title: `Could not delete env.${target.name}`,
+          description: apiErr.hint ? `${apiErr.message} ${apiErr.hint}` : apiErr.message,
+          type: "error",
+        });
+        return;
+      }
+      setDeleteTarget(null);
+      setData((prev) => {
+        if (!prev) return prev;
+        const remaining = prev.bindings.filter((b) => b.name !== target.name);
+        setSelectedName((cur) => (cur === target.name ? (remaining[0]?.name ?? null) : cur));
+        return { bindings: remaining };
+      });
+      toastManager.add({
+        title: `Deleted env.${target.name}`,
+        description: `Removed flamingo:bindings/${target.name} from this database.`,
+        type: "success",
+      });
+      void load({ isRefresh: true });
+    } catch (err) {
+      toastManager.add({
+        title: `Could not delete env.${target.name}`,
+        description: err instanceof Error ? err.message : "Network error while deleting binding.",
+        type: "error",
+      });
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  }, [databaseId, deleteTarget, load, sessionId]);
+
   return (
     <div className="space-y-4">
       <Card>
@@ -331,21 +454,27 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
               )}
             </CardTitle>
             <CardDescription>
-              Inspect <code className="font-mono text-xs">flamingo:bindings</code> modules,
-              extracted <code className="font-mono text-xs">oxc</code> TypeScript declarations, and
-              public methods.
+              Create, edit, and inspect <code className="font-mono text-xs">flamingo:bindings</code>{" "}
+              modules, extracted <code className="font-mono text-xs">oxc</code> TypeScript
+              declarations, and public methods.
             </CardDescription>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loading || refreshing}
-            onClick={() => void load({ isRefresh: true })}
-          >
-            <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button type="button" size="sm" onClick={handleOpenCreate}>
+              <Plus className="size-3.5" />
+              <span>New binding</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading || refreshing}
+              onClick={() => void load({ isRefresh: true })}
+            >
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </CardHeader>
       </Card>
 
@@ -397,15 +526,21 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
               and run as trusted TypeScript classes exposed on{" "}
               <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (
               <code className="font-mono text-xs">code_execute</code>) and pages (
-              <code className="font-mono text-xs">db.env()</code>). Sync local{" "}
-              <code className="font-mono text-xs">bindings/*.ts</code> files with the Flamingo CLI
-              or install one via <code className="font-mono text-xs">bindings_manage</code>.
+              <code className="font-mono text-xs">db.env()</code>). Create one right here, sync
+              local <code className="font-mono text-xs">bindings/*.ts</code> files with the Flamingo
+              CLI, or install one via <code className="font-mono text-xs">bindings_manage</code>.
             </p>
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
-              <code className="font-mono text-xs text-foreground">
-                npx @semistrict/flamingo push
-              </code>
-              <CopyButton value="npx @semistrict/flamingo push" label="Copy" />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" onClick={handleOpenCreate}>
+                <Plus className="size-3.5" />
+                <span>New binding</span>
+              </Button>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5">
+                <code className="font-mono text-xs text-foreground">
+                  npx @semistrict/flamingo push
+                </code>
+                <CopyButton value="npx @semistrict/flamingo push" label="Copy" />
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -445,7 +580,12 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
           </Card>
           {bindings.map((binding) => (
             <TabsContent key={binding.name} value={binding.name} className="min-w-0">
-              <BindingDetailCard binding={binding} onTryInRunner={handleTryInRunner} />
+              <BindingDetailCard
+                binding={binding}
+                onTryInRunner={handleTryInRunner}
+                onEdit={handleOpenEdit}
+                onDelete={setDeleteTarget}
+              />
             </TabsContent>
           ))}
         </Tabs>
@@ -461,6 +601,49 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
           onCodeChange={setRunnerCode}
         />
       </div>
+
+      <BindingEditorDialog
+        open={editorOpen}
+        onOpenChange={setEditorOpen}
+        databaseId={databaseId}
+        binding={editingBinding}
+        sessionId={sessionId}
+        onSaved={handleBindingSaved}
+      />
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting && !deletingRef.current) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete env.{deleteTarget?.name ?? ""}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes{" "}
+              <code className="font-mono text-xs">
+                flamingo:bindings/{deleteTarget?.name ?? ""}
+              </code>{" "}
+              from this database. Agents and hosted pages calling{" "}
+              <code className="font-mono text-xs">env.{deleteTarget?.name ?? ""}</code> will stop
+              working until it is reinstalled.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleting && <Loader2 className="size-3.5 animate-spin" />}
+              <span>Delete</span>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

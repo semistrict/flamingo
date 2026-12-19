@@ -1,9 +1,16 @@
-import { FlamingoError, type CodeExecuteResult } from "@flamingo/protocol";
+import {
+  BindingNameSchema,
+  FlamingoError,
+  RESERVED_BINDINGS_COLLECTION,
+  parseBindingDefinition,
+  type CodeExecuteResult,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
 import { jsonError } from "../../http.ts";
 import { databaseCodeRunner, databaseCodeRuntime } from "../../code/service.ts";
-import { requireConsoleDbOwner } from "./auth.ts";
+import { methodNotAllowed, requireConsoleDbOwner } from "./auth.ts";
 
 export interface ConsoleBindingInfo {
   name: string;
@@ -19,6 +26,16 @@ export interface ConsoleDatabaseBindingsResponse {
   bindings: ConsoleBindingInfo[];
 }
 
+export interface ConsoleBindingMutationResponse {
+  binding: ConsoleBindingInfo;
+  created: boolean;
+}
+
+export interface ConsoleBindingDeleteResponse {
+  deleted: boolean;
+  name: string;
+}
+
 export interface ConsoleCodeExecuteResponse {
   result: CodeExecuteResult;
   durationMs: number;
@@ -28,7 +45,32 @@ const MAX_CONSOLE_CODE_BYTES = 64 * 1024;
 const MAX_CONSOLE_CODE_REQUEST_BYTES = 128 * 1024;
 
 const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
+const CONSOLE_DATABASE_BINDING_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/bindings\/([^/]+)$/;
 const CONSOLE_DATABASE_CODE_EXECUTE_RE = /^\/api\/console\/databases\/([^/]+)\/code\/execute$/;
+
+function decodePathSegment(raw: string, label: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new FlamingoError("INVALID_QUERY", `Malformed URL encoding in ${label}.`);
+  }
+}
+
+function parseBindingNameParam(raw: string): string {
+  const name = decodePathSegment(raw, "binding name");
+  const checked = BindingNameSchema.safeParse(name);
+  if (!checked.success) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid binding name '${name}': ${checked.error.issues[0]?.message ?? "malformed"}`,
+      {
+        details: { name },
+        hint: "Use UPPER_SNAKE_CASE (e.g. BILLING or TRACKER); 'DB' and 'CALLER' are reserved.",
+      },
+    );
+  }
+  return checked.data;
+}
 
 async function readBoundedJsonObject(
   request: Request,
@@ -144,9 +186,12 @@ export async function handleConsoleBindingsAndCodeRequest(
   url: URL,
 ): Promise<Response | null> {
   const dbCodeExecuteMatch = CONSOLE_DATABASE_CODE_EXECUTE_RE.exec(url.pathname);
-  if (dbCodeExecuteMatch && request.method === "POST") {
+  if (dbCodeExecuteMatch) {
+    if (request.method !== "POST") {
+      return methodNotAllowed("POST", request.method);
+    }
     try {
-      const databaseId = decodeURIComponent(dbCodeExecuteMatch[1]!);
+      const databaseId = decodePathSegment(dbCodeExecuteMatch[1]!, "database ID");
       const { session, auth } = await requireConsoleDbOwner(
         request,
         env,
@@ -186,22 +231,97 @@ export async function handleConsoleBindingsAndCodeRequest(
   }
 
   const dbBindingsMatch = CONSOLE_DATABASE_BINDINGS_RE.exec(url.pathname);
-  if (dbBindingsMatch && request.method === "GET") {
-    const databaseId = decodeURIComponent(dbBindingsMatch[1]!);
-    const { session, auth, db } = await requireConsoleDbOwner(
-      request,
-      env,
-      databaseId,
-      "inspect database bindings",
-    );
-    const scope = { orgId: session.orgId, databaseId };
-    const runtime = databaseCodeRuntime(env, scope);
+  if (dbBindingsMatch) {
+    if (request.method !== "GET") {
+      return methodNotAllowed("GET", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbBindingsMatch[1]!, "database ID");
+      const { session, auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "inspect database bindings",
+      );
+      const scope = { orgId: session.orgId, databaseId };
+      const runtime = databaseCodeRuntime(env, scope);
 
-    const storedBindings = await db.listCodeBindings(auth);
-    const bindings = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
+      const storedBindings = await db.listCodeBindings(auth);
+      const bindings = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
 
-    const payload: ConsoleDatabaseBindingsResponse = { bindings };
-    return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+      const payload: ConsoleDatabaseBindingsResponse = { bindings };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbBindingItemMatch = CONSOLE_DATABASE_BINDING_ITEM_RE.exec(url.pathname);
+  if (dbBindingItemMatch) {
+    if (request.method !== "PUT" && request.method !== "DELETE") {
+      return methodNotAllowed("PUT, DELETE", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbBindingItemMatch[1]!, "database ID");
+      const { session, auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "manage database bindings",
+      );
+      const name = parseBindingNameParam(dbBindingItemMatch[2]!);
+      const path = `${RESERVED_BINDINGS_COLLECTION}/${name}`;
+
+      if (request.method === "DELETE") {
+        const res = await db.deleteRecord(auth, path);
+        const payload: ConsoleBindingDeleteResponse = { deleted: res.deleted, name };
+        return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const body = await readBoundedJsonObject(request, MAX_CONSOLE_CODE_REQUEST_BYTES);
+      if (!body) {
+        throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
+          hint: "Send JSON with string 'description' and TypeScript 'source' fields.",
+        });
+      }
+      const definition = parseBindingDefinition(name, {
+        description: body.description,
+        source: body.source,
+      });
+      if (!definition.source.trim()) {
+        throw new FlamingoError("INVALID_QUERY", `Binding '${name}' source must not be empty.`, {
+          details: { binding: name },
+          hint: "Export a default class with at least one public method.",
+        });
+      }
+
+      const data: Record<string, unknown> = { ...definition };
+      const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
+      if (existing) {
+        await db.updateRecord(auth, path, {
+          // Replace the definition: drop fields the new one omits.
+          ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
+          ...data,
+        });
+      } else {
+        await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, { id: name });
+      }
+
+      const runtime = databaseCodeRuntime(env, { orgId: session.orgId, databaseId });
+      const inspected = await inspectStoredBindings([{ name, definition }], (mod) =>
+        runtime.inspect(mod),
+      );
+      const payload: ConsoleBindingMutationResponse = {
+        binding: inspected[0]!,
+        created: !existing,
+      };
+      return Response.json(payload, {
+        status: existing ? 200 : 201,
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
   }
 
   return null;
