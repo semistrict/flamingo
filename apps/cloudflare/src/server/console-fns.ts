@@ -503,43 +503,6 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
     };
   });
 
-export interface OAuthAuthorizePageState {
-  orgId: string;
-  clientId: string;
-  redirectUri: string;
-  state: string;
-  scope: string;
-  codeChallenge: string;
-  codeChallengeMethod: string;
-  loginUrl: string;
-  session: PublicSessionUser | null;
-}
-
-export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
-  async (): Promise<OAuthAuthorizePageState> => {
-    const env = serverFnEnv();
-    const request = getRequest();
-    const url = new URL(request.url);
-    const params = url.searchParams;
-
-    setResponseHeader("Cache-Control", "no-store");
-
-    const session = await readServerFnSession(request, env);
-
-    return {
-      orgId: params.get("org_id") ?? session?.orgId ?? "",
-      clientId: params.get("client_id") ?? "",
-      redirectUri: params.get("redirect_uri") ?? "",
-      state: params.get("state") ?? "",
-      scope: params.get("scope") ?? "org:read data:read data:write",
-      codeChallenge: params.get("code_challenge") ?? "",
-      codeChallengeMethod: params.get("code_challenge_method") ?? "S256",
-      loginUrl: `/auth/login?return_to=${encodeURIComponent(url.pathname + url.search)}`,
-      session: session ? toPublicSessionUser(session) : null,
-    };
-  },
-);
-
 /**
  * Lightweight optional viewer session ID lookup for public routes (such as `/docs`) so
  * authenticated actions can send `X-Flamingo-Session-Id` for the cross-tab session guard

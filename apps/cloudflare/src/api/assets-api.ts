@@ -39,12 +39,34 @@ const SAFE_INLINE_ASSET_MIME_TYPES = new Set([
   "image/bmp",
   "image/x-icon",
   "image/vnd.microsoft.icon",
-  "application/pdf",
   "text/plain",
 ]);
 
-function isSafeInlineAssetMimeType(contentType: string): boolean {
-  const base = contentType.split(";", 1)[0]!.trim().toLowerCase();
+const MIME_TYPE_TOKEN_RE = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/;
+const CHARSET_PARAM_RE = /^charset=["']?([a-z0-9._-]+)["']?$/i;
+
+/**
+ * Canonicalize an asset's stored Content-Type before sending it on Flamingo's origin.
+ * Rejects comma-separated multi-values (e.g. `image/png;x=,text/html`) and malformed tokens
+ * so browser MIME parsing cannot disagree with our `Content-Disposition: attachment` check.
+ */
+export function normalizeAssetDownloadContentType(raw: string | null | undefined): string {
+  if (!raw) return "application/octet-stream";
+  if (/[\r\n\0,]/.test(raw)) return "application/octet-stream";
+  const parts = raw.split(";");
+  const base = parts[0]!.trim().toLowerCase();
+  if (!MIME_TYPE_TOKEN_RE.test(base)) return "application/octet-stream";
+  if (base === "text/plain") {
+    for (let i = 1; i < parts.length; i++) {
+      const m = CHARSET_PARAM_RE.exec(parts[i]!.trim());
+      if (m) return `text/plain; charset=${m[1]!.toLowerCase()}`;
+    }
+  }
+  return base;
+}
+
+function isSafeInlineAssetMimeType(canonicalContentType: string): boolean {
+  const base = canonicalContentType.split(";", 1)[0]!;
   if (SAFE_INLINE_ASSET_MIME_TYPES.has(base)) return true;
   if (base.startsWith("audio/") || base.startsWith("video/")) {
     const subtype = base.slice(base.indexOf("/") + 1);
@@ -67,7 +89,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     // The owning database hands out the object's key now (and refuses once its key is revoked).
     const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.target, "read");
     const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
-    const contentType = object.contentType || "application/octet-stream";
+    const contentType = normalizeAssetDownloadContentType(object.contentType);
     headers.set("Content-Type", contentType);
     headers.set("Content-Security-Policy", ASSET_DOWNLOAD_CSP);
     if (!isSafeInlineAssetMimeType(contentType)) {

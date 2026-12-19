@@ -100,6 +100,7 @@ export function useInboxFeed({
   const seededQueryKeyRef = useRef<string | null>(
     initial.seededFromSsr ? inboxQueryKey(initial.filter, "") : null,
   );
+  const lastInitialInboxRef = useRef<InitialInboxData | null>(initialInbox);
 
   const filterRef = useRef(filter);
   filterRef.current = filter;
@@ -108,6 +109,26 @@ export function useInboxFeed({
   const prevDatabaseFilterRef = useRef(databaseFilter);
   const onUnreadCountChangeRef = useRef(onUnreadCountChange);
   onUnreadCountChangeRef.current = onUnreadCountChange;
+
+  // Keep the header/sidebar unread badge in sync with SSR-seeded or freshly reloaded loader data.
+  useEffect(() => {
+    if (!initialInbox) return;
+    if (typeof initialInbox.unreadCount === "number") {
+      onUnreadCountChangeRef.current(initialInbox.unreadCount);
+    }
+    if (lastInitialInboxRef.current === initialInbox) return;
+    lastInitialInboxRef.current = initialInbox;
+    if (databaseFilterRef.current === "" && filterRef.current === initialInbox.filter) {
+      setNowMs(Date.now());
+      setListState({
+        events: initialInbox.events ?? [],
+        nextBeforeSeq: initialInbox.nextBeforeSeq ?? null,
+        hasLoadedMore: false,
+      });
+      setUnreadByKind(initialInbox.unreadByKind ?? {});
+      setLoading(false);
+    }
+  }, [initialInbox]);
 
   useEffect(() => {
     if (prevDatabaseFilterRef.current !== databaseFilter) {

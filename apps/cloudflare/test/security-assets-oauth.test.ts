@@ -174,6 +174,60 @@ describe("Wave 31B — H1: Asset download sandbox & Content-Disposition hardenin
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(res.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
   });
+
+  it("downgrades comma-smuggled Content-Type (image/png;x=,text/html) and forces attachment on PDFs", async () => {
+    const org = await setupOrg("h1-smuggle-pdf");
+    const { databaseId, dbStub } = await org.createDatabase("h1-smuggle-pdf");
+
+    const smuggledRes = await SELF.fetch(
+      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=phish.png`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${org.accessToken}`,
+          "Content-Type": "image/png;x=,text/html",
+        },
+        body: "<h1>fake login</h1>",
+      },
+    );
+    expect(smuggledRes.status).toBe(201);
+    const { assetId: smuggledId } = (await smuggledRes.json()) as { assetId: string };
+
+    const pdfRes = await SELF.fetch(
+      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=report.pdf`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${org.accessToken}`,
+          "Content-Type": "application/pdf",
+        },
+        body: "%PDF-1.4\n",
+      },
+    );
+    expect(pdfRes.status).toBe(201);
+    const { assetId: pdfId } = (await pdfRes.json()) as { assetId: string };
+
+    await dbStub.createRecord(
+      org.owner,
+      "uploads",
+      { smuggled: { $asset: smuggledId }, pdf: { $asset: pdfId } },
+      { id: "pair1" },
+    );
+
+    const smuggledUrl = await readExpandedAssetUrl(dbStub, org.owner, "uploads/pair1", "smuggled");
+    const smuggledGet = await SELF.fetch(smuggledUrl);
+    expect(smuggledGet.status).toBe(200);
+    expect(smuggledGet.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(smuggledGet.headers.get("Content-Disposition") ?? "").toMatch(/^attachment\b/i);
+    expect(smuggledGet.headers.get("Content-Security-Policy") ?? "").toContain("sandbox");
+
+    const pdfUrl = await readExpandedAssetUrl(dbStub, org.owner, "uploads/pair1", "pdf");
+    const pdfGet = await SELF.fetch(pdfUrl);
+    expect(pdfGet.status).toBe(200);
+    expect(pdfGet.headers.get("Content-Type")).toBe("application/pdf");
+    expect(pdfGet.headers.get("Content-Disposition") ?? "").toMatch(/^attachment\b/i);
+    expect(pdfGet.headers.get("Content-Security-Policy") ?? "").toContain("sandbox");
+  });
 });
 
 describe("Wave 31B — M1: OAuth /register, /authorize CSRF, scope intersection, and consent transparency", () => {
