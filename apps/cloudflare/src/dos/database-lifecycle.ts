@@ -517,7 +517,7 @@ export class DatabaseLifecycleStore {
               `SELECT COUNT(*) AS cnt
                FROM _records
                WHERE collection_path = ?
-                 AND typeof(data_json) = 'text'
+                 AND json_valid(data_json)
                  AND COALESCE(json_extract(data_json, '$.status'), 'open') != 'resolved'`,
               RESERVED_COMMENTS_COLLECTION,
             )

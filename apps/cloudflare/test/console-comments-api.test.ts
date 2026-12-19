@@ -734,7 +734,21 @@ describe("Console Comments Moderation API", () => {
         expect(putRes.headers.get("Cache-Control")).toBe("no-store");
         expect(await putRes.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
 
-        // 4. 400 INVALID_QUERY on bad routes, empty/oversized body, invalid JSON, and oversized/non-string quote
+        // 4. 400 INVALID_QUERY on malformed/non-object JSON (distinct from missing/empty body)
+        for (const badJson of ["{not-json", "[]", "null", '"just-a-string"']) {
+          const badJsonRes = await SELF.fetch(commentsUrl, {
+            method: "POST",
+            headers: sameOriginHeaders(ownerCookie, true),
+            body: badJson,
+          });
+          expect(badJsonRes.status).toBe(400);
+          expect(badJsonRes.headers.get("Cache-Control")).toBe("no-store");
+          expect(await badJsonRes.json()).toMatchObject({
+            error: { code: "INVALID_QUERY", message: expect.stringContaining("JSON object") },
+          });
+        }
+
+        // 4b. 400 INVALID_QUERY on bad routes, empty/oversized body, and oversized/non-string quote
         for (const badBody of [
           JSON.stringify({ route: "/../secret", body: "Traversal" }),
           JSON.stringify({ route: "/pricing//extra", body: "Double slash" }),
@@ -745,7 +759,6 @@ describe("Console Comments Moderation API", () => {
           JSON.stringify({ body: "a".repeat(10_001) }),
           JSON.stringify({ body: "Valid body", quote: "q".repeat(2_001) }),
           JSON.stringify({ body: "Valid body", quote: 42 }),
-          "{not-json",
         ]) {
           const badRes = await SELF.fetch(commentsUrl, {
             method: "POST",

@@ -320,7 +320,6 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
       }
       const next = body as CommentsResponse;
       setData(next);
-      onOpenCountChangeRef.current?.(next.openCount);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -340,6 +339,12 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
     void load();
     return () => { abortRef.current?.abort(); abortRef.current = null; };
   }, [load]);
+
+  const reportedOpenCount = data && !data.truncated ? data.openCount : null;
+  useEffect(() => {
+    if (reportedOpenCount === null) return;
+    onOpenCountChangeRef.current?.(reportedOpenCount);
+  }, [reportedOpenCount]);
 
   const openCount = data?.openCount ?? 0, resolvedCount = data?.resolvedCount ?? 0, totalCount = data?.totalCount ?? 0;
   const threads = data?.threads ?? [], needle = searchQuery.trim().toLowerCase();
@@ -389,7 +394,6 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
         return;
       }
       const created = body as ConsoleCommentThread;
-      const nextOpenCount = (data?.openCount ?? 0) + 1;
       setComposerOpen(false);
       setNewRoute("/");
       setNewQuote("");
@@ -405,7 +409,6 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
             }
           : prev,
       );
-      onOpenCountChangeRef.current?.(nextOpenCount);
       toastManager.add({ title: "Discussion thread started", type: "success" });
       void load({ isRefresh: true });
     } catch (err) { toastError("Could not start thread", err); }

@@ -289,12 +289,17 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
         "start comment threads",
       );
       const payload = asRecordObject(await request.json().catch(() => null));
-      if (payload?.route !== undefined && payload.route !== null && typeof payload.route !== "string") {
+      if (!payload) {
+        throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
+          hint: "Send a JSON object with a non-empty string 'body' and optional 'route' and 'quote'.",
+        });
+      }
+      if (payload.route !== undefined && payload.route !== null && typeof payload.route !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Comment 'route' must be a string.", {
           hint: "Provide a clean site path like '/' or '/dashboard'.",
         });
       }
-      const rawRoute = typeof payload?.route === "string" ? payload.route : "/";
+      const rawRoute = typeof payload.route === "string" ? payload.route : "/";
       if (rawRoute.length > MAX_COMMENT_ROUTE_LEN) {
         throw new FlamingoError(
           "INVALID_QUERY",
@@ -304,7 +309,7 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       }
       const route = normalizeCommentRoute(rawRoute);
 
-      const body = typeof payload?.body === "string" ? payload.body.trim() : "";
+      const body = typeof payload.body === "string" ? payload.body.trim() : "";
       if (!body || body.length > MAX_COMMENT_BODY_LEN) {
         throw new FlamingoError(
           "INVALID_QUERY",
@@ -317,12 +322,12 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
         );
       }
 
-      if (payload?.quote !== undefined && payload.quote !== null && typeof payload.quote !== "string") {
+      if (payload.quote !== undefined && payload.quote !== null && typeof payload.quote !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Comment 'quote' must be a string.", {
           hint: `Omit 'quote' or send a string up to ${MAX_COMMENT_QUOTE_LEN} characters.`,
         });
       }
-      const quote = typeof payload?.quote === "string" ? payload.quote.trim() : "";
+      const quote = typeof payload.quote === "string" ? payload.quote.trim() : "";
       if (quote.length > MAX_COMMENT_QUOTE_LEN) {
         throw new FlamingoError(
           "INVALID_QUERY",
