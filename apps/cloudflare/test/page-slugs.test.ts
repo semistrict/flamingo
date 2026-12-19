@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { MAX_SLUG_LENGTH, type RecordEnvelope } from "@flamingo/protocol";
+import { doNames, MAX_SLUG_LENGTH, type RecordEnvelope } from "@flamingo/protocol";
+import { buildFlamingoBackend } from "../src/backend.ts";
 import {
   isReservedPageSlug,
   isRootRoute,
@@ -10,7 +11,16 @@ import {
   slugifyPageTitle,
 } from "../src/dos/database-page-slugs.ts";
 import type { ResolvedSitePage } from "../src/dos/database-do.ts";
+import { handleWorkerApiRequest } from "../src/worker-api.ts";
+import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
+
+const ORIGIN = "https://flamingo.test";
+const TEST_EXECUTION_CONTEXT = {
+  waitUntil() {},
+  passThroughOnException() {},
+  props: {},
+} as unknown as ExecutionContext;
 
 describe("page slug helpers (database-page-slugs.ts)", () => {
   it("slugifies titles, normalizes routes, and restricts only internal site prefixes", () => {
@@ -545,5 +555,171 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     ])) as unknown as { results: [unknown, RecordEnvelope] };
     expect(batchDeleteReuse.results[1].data.slug).toBe("temp-page");
     expect(batchDeleteReuse.results[1].data.route).toBe("/temp-page");
+  });
+
+  it("serves shell <title>, returns HTTP 308 permanent redirects with query strings preserved, and returns 403 without leaking redirect targets", { timeout: 15_000 }, async () => {
+    const t = await setup("page-slug-http-e2e");
+    const orgId = t.owner.orgId;
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    const [{ apiKey: ownerKey }, { apiKey: memberKey }] = await Promise.all([
+      orgStub.issueApiKey({
+        principalId: t.owner.uid!,
+        principalType: "user",
+        scopes: ["data:read", "data:write"],
+      }),
+      orgStub.issueApiKey({
+        principalId: t.member.uid!,
+        principalType: "user",
+        scopes: ["data:read", "data:write"],
+      }),
+    ]);
+
+    const page = (await t.dbStub.createRecord(t.owner, "flamingo:pages", {
+      title: "Q4 Roadmap",
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><h1>Q4 Roadmap</h1>",
+    })) as unknown as RecordEnvelope;
+    expect(page.data.slug).toBe("q4-roadmap");
+    expect(page.data.route).toBe("/q4-roadmap");
+
+    const siteBase = `/sites/${orgId}/${t.databaseId}`;
+    const shellRes = await handleWorkerApiRequest(
+      new Request(`${ORIGIN}${siteBase}/q4-roadmap`, {
+        headers: { Authorization: `Bearer ${ownerKey}` },
+        redirect: "manual",
+      }),
+      env,
+      TEST_EXECUTION_CONTEXT,
+    );
+    expect(shellRes?.status).toBe(200);
+    const shellHtml = await shellRes!.text();
+    expect(shellHtml).toContain(`<title>Q4 Roadmap · code-page-slug-http-e2e</title>`);
+
+    // Change slug and confirm the prior link returns a 308 preserving the query string
+    await t.dbStub.updateRecord(t.owner, page.path, { slug: "2026-plan" });
+
+    const redirectRes = await handleWorkerApiRequest(
+      new Request(`${ORIGIN}${siteBase}/q4-roadmap?view=compact`, {
+        headers: { Authorization: `Bearer ${ownerKey}` },
+        redirect: "manual",
+      }),
+      env,
+      TEST_EXECUTION_CONTEXT,
+    );
+    expect(redirectRes?.status).toBe(308);
+    expect(redirectRes?.headers.get("Location")).toBe(`${siteBase}/2026-plan?view=compact`);
+    expect(redirectRes?.headers.get("Cache-Control")).toBe("no-store");
+
+    // Deny non-owner reads via Security Rules: member must get 403, never 308 or the target slug
+    await t.dbStub.rulesApply(t.owner, {
+      rules: `
+        match /flamingo:pages/{id} {
+          allow get: if false;
+        }
+      `,
+      indexes: [],
+      indexedFields: [],
+      fullTextFields: [],
+      vectorFields: [],
+    });
+
+    const memberRes = await handleWorkerApiRequest(
+      new Request(`${ORIGIN}${siteBase}/q4-roadmap`, {
+        headers: { Authorization: `Bearer ${memberKey}` },
+        redirect: "manual",
+      }),
+      env,
+      TEST_EXECUTION_CONTEXT,
+    );
+    expect(memberRes?.status).toBe(403);
+    expect(memberRes?.headers.get("Location")).toBeNull();
+    expect(await memberRes!.text()).not.toContain("2026-plan");
+  });
+
+  it("supports create, slug update, list/get with aliases & live url, and delete via pagesManage backend", { timeout: 15_000 }, async () => {
+    const t = await setup("page-slug-pages-manage");
+    const backend = buildFlamingoBackend(env, ORIGIN);
+    const siteBase = `${ORIGIN}/sites/${t.owner.orgId}/${t.databaseId}`;
+
+    const created = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "create",
+      title: "Release Notes",
+      body: "<h1>Hi</h1>",
+    });
+    expect(created.action).toBe("create");
+    if (created.action !== "create") throw new Error("expected create result");
+    expect(created.page.title).toBe("Release Notes");
+    expect(created.page.slug).toBe("release-notes");
+    expect(created.page.route).toBe("/release-notes");
+    expect(created.url).toBe(`${siteBase}/release-notes`);
+    expect(created.page.url).toBe(`${siteBase}/release-notes`);
+
+    const updated = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "update",
+      id: created.page.id,
+      slug: "changelog",
+    });
+    expect(updated.action).toBe("update");
+    if (updated.action !== "update") throw new Error("expected update result");
+    expect(updated.page.slug).toBe("changelog");
+    expect(updated.page.route).toBe("/changelog");
+    expect(updated.page.aliases).toEqual(["/release-notes"]);
+    expect(updated.url).toBe(`${siteBase}/changelog`);
+    expect(updated.page.url).toBe(`${siteBase}/changelog`);
+
+    const listed = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "list",
+    });
+    expect(listed.action).toBe("list");
+    if (listed.action !== "list") throw new Error("expected list result");
+    const listedPage = listed.pages.find((p) => p.id === created.page.id);
+    expect(listedPage).toMatchObject({
+      title: "Release Notes",
+      slug: "changelog",
+      route: "/changelog",
+      aliases: ["/release-notes"],
+      url: `${siteBase}/changelog`,
+    });
+
+    const fetched = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "get",
+      id: created.page.id,
+    });
+    expect(fetched.action).toBe("get");
+    if (fetched.action !== "get") throw new Error("expected get result");
+    expect(fetched.page).toMatchObject({
+      title: "Release Notes",
+      slug: "changelog",
+      route: "/changelog",
+      aliases: ["/release-notes"],
+      url: `${siteBase}/changelog`,
+      body: "<h1>Hi</h1>",
+    });
+    expect(fetched.url).toBe(`${siteBase}/changelog`);
+
+    const deleted = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "delete",
+      id: created.page.id,
+    });
+    expect(deleted).toEqual({
+      action: "delete",
+      databaseId: t.databaseId,
+      deleted: true,
+      id: created.page.id,
+      route: "/changelog",
+    });
+
+    const afterDelete = await backend.pagesManage(t.owner, {
+      databaseId: t.databaseId,
+      action: "list",
+    });
+    expect(afterDelete.action).toBe("list");
+    if (afterDelete.action !== "list") throw new Error("expected list result");
+    expect(afterDelete.pages).toEqual([]);
   });
 });
