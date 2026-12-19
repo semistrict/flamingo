@@ -1,13 +1,11 @@
 import type { ParseArgsOptionsConfig } from "node:util";
 import type { CliCommand, CliOptionSpec } from "../cli-command.ts";
 
-export const DEFAULT_SERVER_URL = "http://127.0.0.1:8787";
-
 export const GLOBAL_OPTIONS = {
   server: {
     type: "string",
     valueName: "url",
-    description: `Flamingo server (FLAMINGO_URL / config; default ${DEFAULT_SERVER_URL})`,
+    description: "Flamingo server base URL (FLAMINGO_URL / saved config; required at login)",
   },
   token: {
     type: "string",

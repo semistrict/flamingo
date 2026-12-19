@@ -69,7 +69,7 @@ async function runTestCli(
     io: {
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
-      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DISCOVERY: opts.fetchCatalog ? "1" : "0" },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", FLAMINGO_DISCOVERY: opts.fetchCatalog ? "1" : "0" },
       cwd: workDir,
       isInteractive: opts.isInteractive,
       confirm: opts.confirm,

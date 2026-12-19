@@ -70,7 +70,7 @@ async function flamingo(
     io: {
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
-      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts?.env },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", ...opts?.env },
       isInteractive: opts?.isInteractive,
       confirm: opts?.confirm,
     },
@@ -198,7 +198,7 @@ describe("flamingo CLI: server commands", () => {
         io: {
           stdout: (m) => stdout.push(m),
           stderr: (m) => stderr.push(m),
-          env: { FLAMINGO_CONFIG_DIR: configDir, ...envExtra },
+          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", ...envExtra },
         },
         transport: async (target) => {
           seenAgentNames.push(target.agentName);
@@ -300,7 +300,13 @@ describe("flamingo CLI: server commands", () => {
       const code = await runCli(args, {
         io: {
           stdout: (s) => out.push(s), stderr: (s) => out.push(s),
-          env: { FLAMINGO_CONFIG_DIR: configDir, T3CODE_THREAD_ID: "private-thread", FLAMINGO_DATABASE_ID: "db_1", ...extra },
+          env: {
+            FLAMINGO_CONFIG_DIR: configDir,
+            FLAMINGO_URL: "http://127.0.0.1:8787",
+            T3CODE_THREAD_ID: "private-thread",
+            FLAMINGO_DATABASE_ID: "db_1",
+            ...extra,
+          },
         },
         transport: async ({ thread }) => {
           targets.push(thread);
@@ -386,7 +392,7 @@ describe("flamingo CLI: server commands", () => {
       io: {
         stdout: (m) => stdout.push(m),
         stderr: (m) => stderr.push(m),
-        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_TOKEN: "tok_1" },
+        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", FLAMINGO_TOKEN: "tok_1" },
       },
       transport: async () => {
         const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -450,7 +456,7 @@ describe("flamingo CLI: server commands", () => {
       io: {
         stdout: (m) => stdout.push(m),
         stderr: (m) => stderr.push(m),
-        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_TOKEN: "tok_1" },
+        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", FLAMINGO_TOKEN: "tok_1" },
       },
       transport: async () => {
         const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -572,20 +578,31 @@ describe("flamingo CLI: help and sign-in", () => {
     expect((await flamingo(["records", "frobnicate"])).code).toBe(1);
   });
 
-  it("asks to sign in when there is no credential", async () => {
+  it("requires a configured server URL instead of defaulting to localhost", async () => {
     const stderr: string[] = [];
     const code = await runCli(["org", "inspect"], {
       io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
     });
 
     expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("INVALID_QUERY: Missing server URL");
+    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login --server");
+  });
+
+  it("asks to sign in when there is no credential", async () => {
+    const stderr: string[] = [];
+    const code = await runCli(["org", "inspect", "--server", "http://127.0.0.1:8787"], {
+      io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
+    });
+
+    expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("UNAUTHENTICATED: Not signed in to http://127.0.0.1:8787/mcp.");
-    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login");
+    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login --server http://127.0.0.1:8787");
   });
 
   it("explains a credential the server rejects", async () => {
     const stderr: string[] = [];
-    const code = await runCli(["org", "inspect", "--token", "expired"], {
+    const code = await runCli(["org", "inspect", "--server", "http://127.0.0.1:8787", "--token", "expired"], {
       io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
       transport: async () => {
         const [clientSide] = InMemoryTransport.createLinkedPair();
@@ -596,7 +613,7 @@ describe("flamingo CLI: help and sign-in", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("UNAUTHENTICATED: The server rejected this credential.");
-    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login");
+    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login --server http://127.0.0.1:8787");
   });
 });
 

@@ -128,7 +128,7 @@ const syncCommand: CliCommand = {
       isNewDatabase = true;
       const orgId = await ctx.resolveOrgId().catch(() => undefined);
       await updateConfigFile(join(targetDir, PROJECT_CONFIG_FILENAME), {
-        server: ctx.serverUrl,
+        server: ctx.requireServerUrl(),
         db: databaseId,
         ...(orgId ? { org: orgId } : {}),
       });
@@ -151,7 +151,7 @@ const syncCommand: CliCommand = {
 
     const resolveSiteUrl = async () => {
       const orgId = await ctx.resolveOrgId().catch(() => undefined);
-      return orgId ? `${ctx.serverUrl}/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/` : undefined;
+      return orgId ? `${ctx.requireServerUrl()}/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/` : undefined;
     };
 
     if (options.watch === true) {
@@ -258,7 +258,7 @@ const pullCommand: CliCommand = {
     if (!isDryRun && options["no-link"] !== true) {
       const orgId = await ctx.resolveOrgId().catch(() => undefined);
       await updateConfigFile(join(targetDir, PROJECT_CONFIG_FILENAME), {
-        server: ctx.serverUrl,
+        server: ctx.requireServerUrl(),
         db: databaseId,
         ...(orgId ? { org: orgId } : {}),
       });

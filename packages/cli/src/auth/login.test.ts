@@ -268,6 +268,108 @@ describe("flamingo login", () => {
     }
   });
 
+  it("always requires an explicit base URL at login (never defaults or reuses saved config) and always saves it", async () => {
+    const serverOrigin = new URL(fake.mcpUrl).origin;
+
+    // 1. Fresh config dir: `login` and `login --temporary` fail without an explicit base URL.
+    const noUrlErr: string[] = [];
+    expect(
+      await runCli(["login"], {
+        io: { stdout: () => {}, stderr: (m) => noUrlErr.push(m), env: { FLAMINGO_CONFIG_DIR: dir }, cwd: dir },
+      }),
+    ).toBe(1);
+    expect(noUrlErr.join("\n")).toContain("Missing explicit server URL");
+
+    const noUrlTempErr: string[] = [];
+    expect(
+      await runCli(["login", "--temporary"], {
+        io: { stdout: () => {}, stderr: (m) => noUrlTempErr.push(m), env: { FLAMINGO_CONFIG_DIR: dir }, cwd: dir },
+      }),
+    ).toBe(1);
+    expect(noUrlTempErr.join("\n")).toContain("Missing explicit server URL");
+
+    // 2. Rejects invalid URLs and rejects passing both positional URL and --server.
+    const badUrlErr: string[] = [];
+    expect(
+      await runCli(["login", "--server", "not-a-url"], {
+        io: { stdout: () => {}, stderr: (m) => badUrlErr.push(m), env: { FLAMINGO_CONFIG_DIR: dir }, cwd: dir },
+      }),
+    ).toBe(1);
+    expect(badUrlErr.join("\n")).toContain("Invalid server URL");
+
+    const bothErr: string[] = [];
+    expect(
+      await runCli(["login", serverOrigin, "--server", serverOrigin], {
+        io: { stdout: () => {}, stderr: (m) => bothErr.push(m), env: { FLAMINGO_CONFIG_DIR: dir }, cwd: dir },
+      }),
+    ).toBe(1);
+    expect(bothErr.join("\n")).toContain("not both");
+
+    // 3. Explicit URL via FLAMINGO_URL succeeds (stripping trailing slash) and saves to user config.
+    const envLoginErr: string[] = [];
+    expect(
+      await runCli(["login"], {
+        io: {
+          stdout: () => {},
+          stderr: (m) => envLoginErr.push(m),
+          openUrl: (u) => { void fetch(u); },
+          env: { FLAMINGO_CONFIG_DIR: dir, FLAMINGO_URL: `${serverOrigin}/` },
+          cwd: dir,
+        },
+      }),
+    ).toBe(0);
+    expect(envLoginErr.join("\n")).toContain("(saved as default server)");
+    expect(JSON.parse(await readFile(join(dir, "config.json"), "utf8"))).toEqual({ server: serverOrigin });
+
+    // 4. Even after server is saved in user config (and .flamingo.json), `login` still requires an explicit URL.
+    await writeFile(join(dir, ".flamingo.json"), JSON.stringify({ server: serverOrigin }), "utf8");
+    const reloginErr: string[] = [];
+    expect(
+      await runCli(["login"], {
+        io: { stdout: () => {}, stderr: (m) => reloginErr.push(m), env: { FLAMINGO_CONFIG_DIR: dir }, cwd: dir },
+      }),
+    ).toBe(1);
+    expect(reloginErr.join("\n")).toContain("Missing explicit server URL");
+    expect(reloginErr.join("\n")).toContain(`--server ${serverOrigin}`);
+
+    // 5. Positional server URL works and saves normalized URL to user config.
+    const posConfigDir = await mkdtemp(join(tmpdir(), "flamingo-login-pos-"));
+    try {
+      expect(
+        await runCli(["login", `${serverOrigin}/`], {
+          io: {
+            stdout: () => {},
+            stderr: () => {},
+            openUrl: (u) => { void fetch(u); },
+            env: { FLAMINGO_CONFIG_DIR: posConfigDir },
+            cwd: posConfigDir,
+          },
+        }),
+      ).toBe(0);
+      expect(JSON.parse(await readFile(join(posConfigDir, "config.json"), "utf8"))).toEqual({ server: serverOrigin });
+
+      // 6. Temporary login via FLAMINGO_URL also saves the base URL to user config.
+      const tempConfigDir = await mkdtemp(join(tmpdir(), "flamingo-login-temp-"));
+      try {
+        expect(
+          await runCli(["login", "--temporary"], {
+            io: {
+              stdout: () => {},
+              stderr: () => {},
+              env: { FLAMINGO_CONFIG_DIR: tempConfigDir, FLAMINGO_URL: `${serverOrigin}/` },
+              cwd: tempConfigDir,
+            },
+          }),
+        ).toBe(0);
+        expect(JSON.parse(await readFile(join(tempConfigDir, "config.json"), "utf8"))).toEqual({ server: serverOrigin });
+      } finally {
+        await rm(tempConfigDir, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(posConfigDir, { recursive: true, force: true });
+    }
+  });
+
   it("provisions a temporary workspace with `flamingo login --temporary`, refuses overwrite without --force, and surfaces claim status", async () => {
     const serverOrigin = new URL(fake.mcpUrl).origin;
     const out: string[] = [];

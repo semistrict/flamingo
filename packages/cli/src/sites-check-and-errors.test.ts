@@ -43,7 +43,7 @@ async function flamingo(
     io: {
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
-      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DISCOVERY: "0", ...opts?.env },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", FLAMINGO_DISCOVERY: "0", ...opts?.env },
       cwd: workDir,
     },
     transport: async () => {

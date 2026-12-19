@@ -9,7 +9,7 @@ import type { CliContext, CliIo } from "../cli-command.ts";
 import { inspectCommandDescriptor } from "../commands/discovery.ts";
 import { cliHelpCommandFor } from "../commands/server-commands.ts";
 import { threadContext } from "../commands/sessions.ts";
-import type { ResolvedCliConfig } from "../config.ts";
+import { missingServerUrlError, parseServerUrl, type ResolvedCliConfig } from "../config.ts";
 import { connectFlamingo, type FlamingoConnection } from "../connection.ts";
 import type { WebSocketFactory } from "../watch.ts";
 
@@ -78,41 +78,69 @@ export interface BuildCliContextOptions {
 export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext; close: () => Promise<void> } {
   const { io, cwd, userConfigDir, resolvedConfig, quiet, transport, fetchCatalog, webSocketFactory, fetchFn, signal } =
     opts;
-  const serverUrl = resolvedConfig.server.value;
-  const mcpUrl = new URL("/mcp", serverUrl).toString();
+  const rawServerUrl = resolvedConfig.server.value;
+  let serverUrl: string | undefined = rawServerUrl;
+  let mcpUrl: string | undefined;
+  if (rawServerUrl) {
+    try {
+      serverUrl = parseServerUrl(rawServerUrl);
+      mcpUrl = new URL("/mcp", serverUrl).toString();
+    } catch {
+      // Keep rawServerUrl so offline diagnostics (e.g. `flamingo doctor`) can inspect and report it.
+      serverUrl = rawServerUrl;
+      mcpUrl = undefined;
+    }
+  }
   const token = opts.tokenFlag ?? io.env.FLAMINGO_TOKEN;
   const agentName = resolveAgentName(opts.agentFlag, io.env);
   const profile = resolvedConfig.profile.value;
   const store = new CredentialStore(userConfigDir, profile);
   const commandIo: CliIo = quiet ? { ...io, stderr: () => {} } : io;
 
+  const requireServerUrl = (): string => {
+    if (!rawServerUrl) throw missingServerUrlError();
+    return parseServerUrl(rawServerUrl);
+  };
+  const requireMcpUrl = (): string => new URL("/mcp", requireServerUrl()).toString();
+
   let connection: FlamingoConnection | undefined;
   let cachedOrgId = resolvedConfig.org.value;
   let cachedOverview: OrgOverview | undefined;
   const resolvedDatabases = new Map<string, string>();
 
-  const connect = async () =>
-    (connection ??= await connectFlamingo(
-      await transport({ mcpUrl, token, store, thread: threadContext(io.env), ...(agentName ? { agentName } : {}) }),
+  const connect = async () => {
+    if (connection) return connection;
+    const activeServerUrl = requireServerUrl();
+    const activeMcpUrl = new URL("/mcp", activeServerUrl).toString();
+    connection = await connectFlamingo(
+      await transport({
+        mcpUrl: activeMcpUrl,
+        token,
+        store,
+        thread: threadContext(io.env),
+        ...(agentName ? { agentName } : {}),
+      }),
       {
         clientName: agentName,
-        serverUrl,
+        serverUrl: activeServerUrl,
         helpCommandFor: cliHelpCommandFor,
         ...(fetchCatalog
           ? {
               inspectCommand: (toolName: string) =>
                 inspectCommandDescriptor({
-                  server: serverUrl,
-                  mcpUrl,
+                  server: activeServerUrl,
+                  mcpUrl: activeMcpUrl,
                   toolName,
                   fetchCatalog,
-                  resolveToken: () => resolveBearerToken({ mcpUrl, token, store }).catch(() => undefined),
+                  resolveToken: () => resolveBearerToken({ mcpUrl: activeMcpUrl, token, store }).catch(() => undefined),
                   orgId: cachedOrgId,
                 }),
             }
           : {}),
       },
-    ));
+    );
+    return connection;
+  };
 
   const fetchOverview = async (): Promise<OrgOverview> => {
     if (!cachedOverview) {
@@ -169,6 +197,8 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     resolvedConfig,
     serverUrl,
     mcpUrl,
+    requireServerUrl,
+    requireMcpUrl,
     defaultDatabaseId: resolvedConfig.db.value,
     defaultOrgId: resolvedConfig.org.value,
     profile,
@@ -176,7 +206,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     token,
     store,
     connect,
-    resolveToken: nativeTokenResolver({ mcpUrl, token, store }),
+    resolveToken: (resolveOpts) => nativeTokenResolver({ mcpUrl: requireMcpUrl(), token, store })(resolveOpts),
     resolveOrgId: async () => {
       if (cachedOrgId) return cachedOrgId;
       const overview = await fetchOverview();

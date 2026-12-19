@@ -274,7 +274,7 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
               failure: {
                 databaseId: db.id,
                 name: db.name,
-                siteUrl: buildSiteUrl(ctx.serverUrl, orgId, db.id),
+                siteUrl: buildSiteUrl(ctx.requireServerUrl(), orgId, db.id),
                 pageErrors: [formatCheckError("records_query", err)],
                 consoleErrors: [],
                 failedRequests: [],
@@ -365,7 +365,7 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     let failedRequests: PagePreviewFailedRequest[] = [];
-    let resolvedSiteUrl = buildSiteUrl(ctx.serverUrl, orgId, target.databaseId);
+    let resolvedSiteUrl = buildSiteUrl(ctx.requireServerUrl(), orgId, target.databaseId);
 
     if (previewRes.status === "fulfilled") {
       const preview = previewRes.value;

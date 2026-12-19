@@ -72,19 +72,25 @@ function parseJson(text: string): unknown {
   }
 }
 
-function unauthenticatedError(): FlamingoError {
+function loginServerFlag(serverUrl: string | undefined): string {
+  const origin = serverUrl && URL.canParse(serverUrl) ? new URL(serverUrl).origin : undefined;
+  return origin && origin !== "null" ? ` --server ${origin}` : " --server <url>";
+}
+
+function unauthenticatedError(serverUrl?: string): FlamingoError {
+  const serverFlag = loginServerFlag(serverUrl);
   return new FlamingoError("UNAUTHENTICATED", "The server rejected this credential.", {
-    hint: "Run 'npx @semistrict/flamingo login' (or 'npx @semistrict/flamingo login --temporary' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
+    hint: `Run 'npx @semistrict/flamingo login${serverFlag}' (or 'npx @semistrict/flamingo login --temporary${serverFlag}' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).`,
   });
 }
 
 /** The server rejected the credential (HTTP 401): say how to get a valid one. */
-function asAuthError(err: unknown): unknown {
+function asAuthError(err: unknown, serverUrl?: string): unknown {
   const rejected =
     err instanceof UnauthorizedError ||
     (err instanceof SdkHttpError && err.code === SdkErrorCode.ClientHttpAuthentication);
   if (!rejected) return err;
-  return unauthenticatedError();
+  return unauthenticatedError(serverUrl);
 }
 
 /** Walk every page of MCP `listTools()` before concluding a tool is absent. Returns `undefined` if `listTools()` fails. */
@@ -105,12 +111,17 @@ async function isToolListed(client: Client, name: string): Promise<boolean | und
   }
 }
 
-function forbiddenScopeError(name: string, requiredScopes: readonly ScopeRequirement[]): FlamingoError {
+function forbiddenScopeError(
+  name: string,
+  requiredScopes: readonly ScopeRequirement[],
+  serverUrl?: string,
+): FlamingoError {
+  const serverFlag = loginServerFlag(serverUrl);
   return new FlamingoError("FORBIDDEN_SCOPE", `This credential cannot run '${name}'.`, {
     details: { requiredScopes },
     hint: requiredScopes.includes("connections:manage")
-      ? "Run flamingo login --connections with your own account."
-      : `Sign in with a credential granted ${describeScopes(requiredScopes)} (npx @semistrict/flamingo login).`,
+      ? `Run flamingo login --connections${serverFlag} with your own account.`
+      : `Sign in with a credential granted ${describeScopes(requiredScopes)} (npx @semistrict/flamingo login${serverFlag}).`,
   });
 }
 
@@ -165,7 +176,7 @@ export async function connectFlamingo(
     version: pkg.version,
   });
   await client.connect(transport).catch((err: unknown) => {
-    throw asAuthError(err);
+    throw asAuthError(err, opts?.serverUrl);
   });
 
   /**
@@ -186,9 +197,9 @@ export async function connectFlamingo(
 
     switch (inspection.status) {
       case "unauthenticated":
-        return unauthenticatedError();
+        return unauthenticatedError(opts?.serverUrl);
       case "forbidden":
-        return forbiddenScopeError(name, inspection.requiredScopes);
+        return forbiddenScopeError(name, inspection.requiredScopes, opts?.serverUrl);
       case "not_found":
         return unavailableCommandError(name, opts?.serverUrl, "not_found");
       case "permitted":
@@ -208,7 +219,7 @@ export async function connectFlamingo(
         name === "view_eval" ? { timeout: MAX_VIEW_EVAL_TIMEOUT_MS + 10_000 } : undefined,
       );
     } catch (err) {
-      throw await hiddenToolError(command, asAuthError(err));
+      throw await hiddenToolError(command, asAuthError(err, opts?.serverUrl));
     }
     const text = resultText(result.content);
     const payload = parseJson(text);

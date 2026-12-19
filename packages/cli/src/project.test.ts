@@ -379,7 +379,7 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
       io: {
         stdout: (m) => out.push(m),
         stderr: (m) => err.push(m),
-        env: { FLAMINGO_CONFIG_DIR: join(tmpDir, ".cfg"), ...opts.env },
+        env: { FLAMINGO_CONFIG_DIR: join(tmpDir, ".cfg"), FLAMINGO_URL: "http://127.0.0.1:8787", ...opts.env },
         cwd: opts.cwd ?? tmpDir,
         isInteractive: opts.isInteractive,
         confirm: opts.confirm,

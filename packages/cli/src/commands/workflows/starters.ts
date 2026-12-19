@@ -235,7 +235,7 @@ async function resolveFallbackSiteUrl(
 ): Promise<string | null> {
   const orgId = orgIdHint || ctx.defaultOrgId || (await ctx.resolveOrgId().catch(() => undefined));
   if (!orgId) return null;
-  return new URL(`/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`, ctx.serverUrl).toString();
+  return new URL(`/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`, ctx.requireServerUrl()).toString();
 }
 
 const startersListCommand: CliCommand = {

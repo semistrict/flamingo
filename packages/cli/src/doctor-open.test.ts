@@ -150,6 +150,21 @@ describe("flamingo doctor", () => {
     expect(byId.get("database")?.details?.skipped).toBe(true);
   });
 
+  it("reports missing server URL cleanly in offline doctor without crashing", async () => {
+    const res = await runTestCli(["doctor", "--offline"], {
+      env: { FLAMINGO_URL: undefined },
+      failOnConnect: true,
+    });
+    expect(res.code).toBe(1);
+    const report = JSON.parse(res.stdout) as DoctorReport;
+    expect(report.ok).toBe(false);
+    const byId = new Map(report.checks.map((c) => [c.id, c]));
+    expect(byId.get("config")?.status).toBe("fail");
+    expect(byId.get("config")?.message).toContain("No server URL configured");
+    expect(byId.get("config")?.hint).toContain("npx @semistrict/flamingo login --server");
+    expect(byId.get("auth")?.status).toBe("warn");
+  });
+
   it("validates a local flamingo.jsonc project offline and fails with exit 1 when invalid", async () => {
     // Valid project in subdir
     const goodDir = join(workDir, "good-app");

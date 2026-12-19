@@ -6,7 +6,7 @@ import { resolveAgentName } from "../../agent-context.ts";
 import type { ServerCredentials } from "../../auth/credential-store.ts";
 import { login, temporaryLogin } from "../../auth/login.ts";
 import { printJson, type CliCommand } from "../../cli-command.ts";
-import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
+import { missingServerUrlError, parseServerUrl, PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
 import { commandPath } from "../server-commands.ts";
 
 /** Decode scopes locally (zero network) from stored OAuth tokens or an explicit JWT bearer token. */
@@ -48,7 +48,7 @@ function formatRequirement(req: ScopeRequirement): string {
   return typeof req === "string" ? req : req.join(" | ");
 }
 
-function summarizeGroupPermissions(scopes: readonly string[]) {
+function summarizeGroupPermissions(scopes: readonly string[], serverUrl?: string) {
   const byGroup = new Map<
     string,
     { permitted: string[]; blocked: string[]; missingScopes: Set<string>; needsConnections: boolean }
@@ -79,6 +79,7 @@ function summarizeGroupPermissions(scopes: readonly string[]) {
     }
   }
 
+  const serverFlag = serverUrl ? ` --server ${serverUrl}` : " --server <url>";
   const permittedGroups: Array<{ group: string; commands: string[] }> = [];
   const requiresRelogin: Array<{
     group: string;
@@ -97,8 +98,8 @@ function summarizeGroupPermissions(scopes: readonly string[]) {
         blockedCommands: entry.blocked,
         missingScopes: [...entry.missingScopes],
         reloginCommand: entry.needsConnections
-          ? "npx @semistrict/flamingo login --connections"
-          : "npx @semistrict/flamingo login",
+          ? `npx @semistrict/flamingo login --connections${serverFlag}`
+          : `npx @semistrict/flamingo login${serverFlag}`,
       });
     }
   }
@@ -106,12 +107,45 @@ function summarizeGroupPermissions(scopes: readonly string[]) {
   return { permittedGroups, requiresRelogin };
 }
 
+function resolveExplicitLoginServer(args: {
+  positional?: string;
+  flag?: string;
+  env?: string;
+  configured?: string;
+}): { serverUrl: string; mcpUrl: string } {
+  const pos = args.positional?.trim() || undefined;
+  const flag = args.flag?.trim() || undefined;
+  if (pos && flag) {
+    throw new FlamingoError("INVALID_QUERY", "Pass the server URL either as a positional argument or with --server, not both.", {
+      details: { flag: "server" },
+      hint: "Example: npx @semistrict/flamingo login --server https://flamingo.semistrict.com",
+    });
+  }
+  const explicit = pos ?? flag ?? (args.env?.trim() || undefined);
+  if (!explicit) {
+    const hint = args.configured
+      ? `Pass an explicit server URL, for example: npx @semistrict/flamingo login --server ${args.configured}`
+      : "Pass an explicit server URL with --server <url> (for example: npx @semistrict/flamingo login --server https://flamingo.semistrict.com), as a positional argument, or via FLAMINGO_URL.";
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      "Missing explicit server URL: 'login' requires --server <url>, a positional server URL, or FLAMINGO_URL.",
+      {
+        details: { flag: "server" },
+        hint,
+      },
+    );
+  }
+  const serverUrl = parseServerUrl(explicit);
+  return { serverUrl, mcpUrl: new URL("/mcp", serverUrl).toString() };
+}
+
 const loginCommand: CliCommand = {
   path: ["login"],
   category: "Setup & Context",
-  summary: "Sign in with OAuth 2.1 in your browser (or --temporary / --no-browser)",
+  summary: "Sign in with OAuth 2.1 in your browser (or --temporary / --no-browser) and save the server URL",
   description:
-    "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --no-browser to print the sign-in URL without launching a local browser (ideal over SSH). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
+    "Requires an explicit Flamingo server base URL (--server <url>, a positional <server> argument, or FLAMINGO_URL) and saves it to your user config on success. Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --no-browser to print the sign-in URL without launching a local browser (ideal over SSH). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
+  positionals: [{ name: "server", optional: true }],
   options: {
     connections: { type: "boolean", description: "Also request permission to manage API connections" },
     "no-browser": {
@@ -128,14 +162,21 @@ const loginCommand: CliCommand = {
       description: "Initial workspace name when using --temporary (1-80 chars)",
     },
   },
-  async run(ctx, { options }) {
+  async run(ctx, { positionals: [positionalServer], options }) {
+    const { serverUrl, mcpUrl } = resolveExplicitLoginServer({
+      positional: positionalServer,
+      flag: typeof options.server === "string" ? options.server : undefined,
+      env: ctx.io.env.FLAMINGO_URL,
+      configured: ctx.resolvedConfig.server.value,
+    });
+
     if (options.temporary === true) {
       if (options.connections) throw new Error("Connection management requires a permanent user login.");
-      const existing = await ctx.store.get(ctx.mcpUrl);
+      const existing = await ctx.store.get(mcpUrl);
       if ((ctx.token || existing.tokens) && options.force !== true) {
         throw new FlamingoError(
           "INVALID_QUERY",
-          `Already signed in to ${ctx.serverUrl}; refusing to overwrite credentials with a temporary workspace.`,
+          `Already signed in to ${serverUrl}; refusing to overwrite credentials with a temporary workspace.`,
           {
             hint: "Run 'npx @semistrict/flamingo logout' first (or pass --force to replace the stored login with a temporary workspace).",
           },
@@ -146,7 +187,7 @@ const loginCommand: CliCommand = {
         resolveAgentName(typeof options.agent === "string" ? options.agent : undefined, ctx.io.env) ??
         "Flamingo CLI";
       const result = await temporaryLogin({
-        mcpUrl: ctx.mcpUrl,
+        mcpUrl,
         store: ctx.store,
         workspaceName,
         agentName,
@@ -155,12 +196,10 @@ const loginCommand: CliCommand = {
         signal: ctx.signal,
         onProgress: (msg) => ctx.io.stderr(msg),
       });
-      if (ctx.resolvedConfig.server.source === "flag") {
-        await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: ctx.serverUrl });
-      }
+      await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: serverUrl });
       ctx.io.stderr(
         [
-          `Temporary workspace created on ${ctx.serverUrl} (expires ${result.expiresAt}).`,
+          `Temporary workspace created on ${serverUrl} (expires ${result.expiresAt}; saved as default server).`,
           `Claim it permanently in your browser:`,
           "",
           `  ${result.claimUrl}`,
@@ -168,7 +207,7 @@ const loginCommand: CliCommand = {
         ].join("\n"),
       );
       printJson(ctx.io, {
-        server: ctx.serverUrl,
+        server: serverUrl,
         profile: ctx.profile,
         temporary: true,
         claimUrl: result.claimUrl,
@@ -182,7 +221,7 @@ const loginCommand: CliCommand = {
     await login({
       connections: options.connections === true,
       noBrowser,
-      mcpUrl: ctx.mcpUrl,
+      mcpUrl,
       store: ctx.store,
       showAuthorizationUrl: (url) => {
         if (noBrowser) {
@@ -193,13 +232,9 @@ const loginCommand: CliCommand = {
         }
       },
     });
+    await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: serverUrl });
     const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
-    if (ctx.resolvedConfig.server.source === "flag") {
-      await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: ctx.serverUrl });
-      ctx.io.stderr(`Signed in to ${ctx.serverUrl}${profileNote} (saved as default server).`);
-    } else {
-      ctx.io.stderr(`Signed in to ${ctx.serverUrl}${profileNote}.`);
-    }
+    ctx.io.stderr(`Signed in to ${serverUrl}${profileNote} (saved as default server).`);
   },
 };
 
@@ -208,9 +243,11 @@ const logoutCommand: CliCommand = {
   category: "Setup & Context",
   summary: "Forget the stored sign-in for the server",
   async run(ctx) {
-    await ctx.store.remove(ctx.mcpUrl);
+    const serverUrl = ctx.requireServerUrl();
+    const mcpUrl = ctx.requireMcpUrl();
+    await ctx.store.remove(mcpUrl);
     const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
-    ctx.io.stderr(`Signed out of ${ctx.serverUrl}${profileNote}.`);
+    ctx.io.stderr(`Signed out of ${serverUrl}${profileNote}.`);
   },
 };
 
@@ -219,29 +256,31 @@ const authScopesCommand: CliCommand = {
   category: "Setup & Context",
   summary: "Inspect locally stored OAuth scopes and permitted command groups (offline)",
   description:
-    "Inspects the stored credential's granted scopes locally without contacting the server, reporting which command groups are permitted and which require re-login (e.g. 'flamingo login --connections').",
+    "Inspects the stored credential's granted scopes locally without contacting the server, reporting which command groups are permitted and which require re-login (e.g. 'flamingo login --connections --server <url>').",
   async run(ctx) {
-    const stored = await ctx.store.get(ctx.mcpUrl);
+    const stored: ServerCredentials = ctx.mcpUrl ? await ctx.store.get(ctx.mcpUrl) : {};
     const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
     const extracted = extractStoredScopes(stored, ctx.token);
 
     if (authMode === "none") {
       printJson(ctx.io, {
-        server: ctx.serverUrl,
+        server: ctx.serverUrl ?? null,
         profile: ctx.profile,
         signedIn: false,
         mode: "none",
         scopes: [],
         permittedGroups: [],
         requiresRelogin: [],
-        hint: "Run 'npx @semistrict/flamingo login' to sign in.",
+        hint: ctx.serverUrl
+          ? `Run 'npx @semistrict/flamingo login --server ${ctx.serverUrl}' to sign in.`
+          : "Run 'npx @semistrict/flamingo login --server <url>' to sign in.",
       });
       return;
     }
 
     if (extracted.scopes === null) {
       printJson(ctx.io, {
-        server: ctx.serverUrl,
+        server: ctx.serverUrl ?? null,
         profile: ctx.profile,
         signedIn: true,
         mode: authMode,
@@ -252,9 +291,9 @@ const authScopesCommand: CliCommand = {
       return;
     }
 
-    const { permittedGroups, requiresRelogin } = summarizeGroupPermissions(extracted.scopes);
+    const { permittedGroups, requiresRelogin } = summarizeGroupPermissions(extracted.scopes, ctx.serverUrl);
     printJson(ctx.io, {
-      server: ctx.serverUrl,
+      server: ctx.serverUrl ?? null,
       profile: ctx.profile,
       signedIn: true,
       mode: authMode,
@@ -288,7 +327,9 @@ const useCommand: CliCommand = {
     }
 
     const patch: { server?: string | null; db?: string | null; org?: string | null; profile?: string | null } = {};
-    if (typeof options.server === "string") patch.server = options.server.trim() || null;
+    if (typeof options.server === "string") {
+      patch.server = options.server.trim() ? parseServerUrl(options.server) : null;
+    }
     if (typeof options.db === "string") patch.db = options.db.trim() || null;
     if (typeof options.org === "string") patch.org = options.org.trim() || null;
     if (typeof options.profile === "string") patch.profile = options.profile.trim() || null;
@@ -318,7 +359,7 @@ const statusCommand: CliCommand = {
     offline: { type: "boolean", description: "Skip contacting the server (only show local config and credentials)" },
   },
   async run(ctx, { options }) {
-    const stored = await ctx.store.get(ctx.mcpUrl);
+    const stored: ServerCredentials = ctx.mcpUrl ? await ctx.store.get(ctx.mcpUrl) : {};
     const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
     const extracted = extractStoredScopes(stored, ctx.token);
     const authInfo: Record<string, unknown> = {
@@ -335,7 +376,7 @@ const statusCommand: CliCommand = {
         : {}),
     };
     const summary: Record<string, unknown> = {
-      server: ctx.resolvedConfig.server,
+      server: ctx.resolvedConfig.server.value ? ctx.resolvedConfig.server : null,
       db: ctx.resolvedConfig.db.value ? ctx.resolvedConfig.db : null,
       org: ctx.resolvedConfig.org.value ? ctx.resolvedConfig.org : null,
       profile: ctx.resolvedConfig.profile,
@@ -348,29 +389,34 @@ const statusCommand: CliCommand = {
     };
 
     if (options.offline !== true && authMode !== "none") {
-      try {
-        const overview = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
-        summary.connected = true;
-        summary.organization = {
-          orgId: overview.orgId,
-          ...(overview.temporary === true
-            ? {
-                temporary: true,
-                temporaryExpiresAt: overview.temporaryExpiresAt ?? stored.temporary?.expiresAt ?? null,
-              }
-            : {}),
-          databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
-        };
-        if (overview.temporary !== true && stored.temporary && !ctx.token) {
-          // The human claimed the temporary workspace on Bouncer: clear stale local temporary metadata.
-          await ctx.store.update(ctx.mcpUrl, ({ client, tokens }) => ({ client, tokens }));
-          authInfo.temporary = false;
-          delete authInfo.claimUrl;
-          delete authInfo.expiresAt;
-        }
-      } catch (err) {
+      if (!ctx.mcpUrl) {
         summary.connected = false;
-        summary.connectionError = err instanceof Error ? err.message : String(err);
+        summary.connectionError = missingServerUrlError().message;
+      } else {
+        try {
+          const overview = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
+          summary.connected = true;
+          summary.organization = {
+            orgId: overview.orgId,
+            ...(overview.temporary === true
+              ? {
+                  temporary: true,
+                  temporaryExpiresAt: overview.temporaryExpiresAt ?? stored.temporary?.expiresAt ?? null,
+                }
+              : {}),
+            databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
+          };
+          if (overview.temporary !== true && stored.temporary && !ctx.token) {
+            // The human claimed the temporary workspace on Bouncer: clear stale local temporary metadata.
+            await ctx.store.update(ctx.mcpUrl, ({ client, tokens }) => ({ client, tokens }));
+            authInfo.temporary = false;
+            delete authInfo.claimUrl;
+            delete authInfo.expiresAt;
+          }
+        } catch (err) {
+          summary.connected = false;
+          summary.connectionError = err instanceof Error ? err.message : String(err);
+        }
       }
     }
 

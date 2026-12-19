@@ -119,7 +119,7 @@ async function flamingo(
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
       stdoutBytes: (b) => rawChunks.push(b),
-      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts.env },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", ...opts.env },
       cwd: opts.cwd ?? workDir,
     },
     transport: async () => {
@@ -224,7 +224,7 @@ describe("flamingo CLI: config, use & status", () => {
     expect(setProj.code).toBe(0);
 
     // From nested directory: db comes from project `.flamingo.json`, server & org from user config.
-    const status = await flamingo(["status", "--offline"], { cwd: nested });
+    const status = await flamingo(["status", "--offline"], { cwd: nested, env: { FLAMINGO_URL: undefined } });
     expect(status.code).toBe(0);
     const info = JSON.parse(status.stdout) as {
       server: { value: string; source: string };

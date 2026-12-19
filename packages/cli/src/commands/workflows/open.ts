@@ -175,7 +175,7 @@ const openCommand: CliCommand = {
     },
   },
   async run(ctx, { positionals: [route], options }) {
-    const serverUrl = new URL(ctx.serverUrl);
+    const serverUrl = new URL(ctx.requireServerUrl());
     assertSameOriginHttpUrl(serverUrl, serverUrl.origin, "server URL");
     const serverOrigin = serverUrl.origin;
 

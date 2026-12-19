@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { parseJsonc } from "@flamingo/protocol";
+import { FlamingoError, parseJsonc } from "@flamingo/protocol";
 import { DEFAULT_PROFILE, validateProfileName } from "./auth/credential-store.ts";
 
 export const PROJECT_CONFIG_FILENAME = ".flamingo.json";
@@ -16,12 +16,40 @@ export interface CliConfigValues {
 export type ConfigSource = "flag" | "env" | "project" | "user" | "default";
 
 export interface ResolvedCliConfig {
-  server: { value: string; source: ConfigSource };
+  server: { value: string | undefined; source: ConfigSource | undefined };
   db: { value: string | undefined; source: ConfigSource | undefined };
   org: { value: string | undefined; source: ConfigSource | undefined };
   profile: { value: string; source: ConfigSource };
   projectConfigPath: string | undefined;
   userConfigPath: string;
+}
+
+/** Validate and normalize a Flamingo server base URL (must be http:// or https://). */
+export function parseServerUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new FlamingoError("INVALID_QUERY", `Invalid server URL '${trimmed}'. Expected an http:// or https:// URL.`, {
+      details: { server: trimmed },
+      hint: "Pass a valid base URL, for example: --server https://flamingo.semistrict.com",
+    });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new FlamingoError("INVALID_QUERY", `Invalid server URL '${trimmed}'. Expected an http:// or https:// URL.`, {
+      details: { server: trimmed },
+      hint: "Pass a valid base URL, for example: --server https://flamingo.semistrict.com",
+    });
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+export function missingServerUrlError(): FlamingoError {
+  return new FlamingoError("INVALID_QUERY", "Missing server URL: no Flamingo server is configured.", {
+    details: { flag: "server" },
+    hint: "Run 'npx @semistrict/flamingo login --server https://flamingo.semistrict.com' to sign in and save your server, or pass --server <url> / set FLAMINGO_URL.",
+  });
 }
 
 function normalizeConfig(raw: unknown): CliConfigValues {
@@ -100,7 +128,6 @@ export async function resolveCliConfig(options: {
   /** Optional target directory (e.g. `sync examples/foo`) checked for `.flamingo.json` before `cwd`. */
   projectDir?: string;
   userConfigDir: string;
-  defaultServerUrl: string;
 }): Promise<ResolvedCliConfig> {
   const userConfigPath = join(options.userConfigDir, "config.json");
   const findProject = async () => {
@@ -128,7 +155,12 @@ export async function resolveCliConfig(options: {
     return { value: undefined, source: undefined };
   };
 
-  const serverPicked = pick(options.flags.server, options.env.FLAMINGO_URL, project?.values.server, user.server);
+  const serverPicked = pick(
+    options.flags.server?.trim() || undefined,
+    options.env.FLAMINGO_URL?.trim() || undefined,
+    project?.values.server,
+    user.server,
+  );
   const dbPicked = pick(options.flags.db, options.env.FLAMINGO_DATABASE_ID, project?.values.db, user.db);
   const orgPicked = pick(
     options.flags.org,
@@ -145,9 +177,7 @@ export async function resolveCliConfig(options: {
   const profileValue = profilePicked.value ? validateProfileName(profilePicked.value) : DEFAULT_PROFILE;
 
   return {
-    server: serverPicked.value
-      ? { value: serverPicked.value, source: serverPicked.source! }
-      : { value: options.defaultServerUrl, source: "default" },
+    server: serverPicked,
     db: dbPicked,
     org: orgPicked,
     profile: profilePicked.value

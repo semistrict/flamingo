@@ -153,7 +153,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       io: {
         stdout: (m: string) => out.push(m),
         stderr: (m: string) => err.push(m),
-        env: { FLAMINGO_CONFIG_DIR: configHome, FLAMINGO_TOKEN: "tok_test" },
+        env: { FLAMINGO_CONFIG_DIR: configHome, FLAMINGO_URL: "http://127.0.0.1:8787", FLAMINGO_TOKEN: "tok_test" },
         cwd,
       },
       out,

@@ -14,7 +14,6 @@ import {
 } from "./cli/errors.ts";
 import { commandHelp, groupHelp, overviewHelp, usage } from "./cli/help.ts";
 import {
-  DEFAULT_SERVER_URL,
   findCliCommand,
   GLOBAL_OPTIONS,
   normalizeCliArgv,
@@ -28,7 +27,7 @@ import { discoveredSubcommands, mergeCliCommands, SERVER_COMMANDS } from "./comm
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 import { resolveCliConfig, type ResolvedCliConfig } from "./config.ts";
 
-export { DEFAULT_SERVER_URL, GLOBAL_OPTIONS, formatErrorDetails, toCliErrorEnvelope };
+export { GLOBAL_OPTIONS, formatErrorDetails, toCliErrorEnvelope };
 export type { RunCliOptions, TransportFactory };
 
 export const CLI_COMMANDS: readonly CliCommand[] = mergeCliCommands(WORKFLOW_COMMANDS, SERVER_COMMANDS);
@@ -74,7 +73,6 @@ export async function runCli(
       cwd,
       projectDir,
       userConfigDir,
-      defaultServerUrl: DEFAULT_SERVER_URL,
     });
 
     let commands = CLI_COMMANDS;
@@ -85,10 +83,12 @@ export async function runCli(
     if (!local && !(isDryRunLeading && knownBundledServer) && fetchCatalog && io.env.FLAMINGO_DISCOVERY !== "0") {
       // Only put bundled names in URLs. Unknown words may include positional values.
       discoveredConfig = await resolveConfig(leading.values as CliArgs["options"]);
-      const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, knownBundledServer?.toolName);
-      if (catalog) {
-        const remote = discoveredSubcommands(catalog, WORKFLOW_COMMANDS, GLOBAL_OPTIONS);
-        if (remote.length) commands = mergeCliCommands(WORKFLOW_COMMANDS, remote);
+      if (discoveredConfig.server.value) {
+        const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, knownBundledServer?.toolName);
+        if (catalog) {
+          const remote = discoveredSubcommands(catalog, WORKFLOW_COMMANDS, GLOBAL_OPTIONS);
+          if (remote.length) commands = mergeCliCommands(WORKFLOW_COMMANDS, remote);
+        }
       }
     }
     const command = local ?? findCliCommand(target, commands);
@@ -115,7 +115,7 @@ export async function runCli(
       const unknownWordCount = isLegacyManage ? 3 : Math.max(2, maxPrefix + 1);
       const unknownCmd = target.slice(0, Math.min(target.length, unknownWordCount)).join(" ");
       const suggestion = suggestCommand(target, commands);
-      const catalogUnavailable = Boolean(discoveredConfig && commands === CLI_COMMANDS);
+      const catalogUnavailable = Boolean(discoveredConfig?.server.value && commands === CLI_COMMANDS);
       if (jsonErrors) {
         reportError(
           io,

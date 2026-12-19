@@ -8,6 +8,8 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo org inspect
 ```
 
+`login` always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to your user config so subsequent commands use it automatically.
+
 The CLI discovers commands, flags, and help from the selected Flamingo server on each invocation.
 Run `flamingo --help --server https://flamingo.semistrict.com` to see the deployed commands.
 Use `FLAMINGO_DISCOVERY=0` for the bundled command definitions. Offline guides and native file workflows ship with the package.

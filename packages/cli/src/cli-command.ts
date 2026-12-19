@@ -66,10 +66,14 @@ export interface CliContext {
   cwd: string;
   configDir: string;
   resolvedConfig: ResolvedCliConfig;
-  /** The Flamingo server, e.g. `https://flamingo.example.com`. */
-  serverUrl: string;
-  /** Its MCP endpoint, which every server command goes through. */
-  mcpUrl: string;
+  /** The Flamingo server base URL, e.g. `https://flamingo.example.com`, if configured. */
+  serverUrl: string | undefined;
+  /** Its MCP endpoint, which every server command goes through, if configured. */
+  mcpUrl: string | undefined;
+  /** Return the validated server base URL, or throw a self-healing FlamingoError if missing/invalid. */
+  requireServerUrl(): string;
+  /** Return the MCP endpoint URL for the configured server, or throw if missing/invalid. */
+  requireMcpUrl(): string;
   /** `--db` / `FLAMINGO_DATABASE_ID` / `.flamingo.json` / user config. */
   defaultDatabaseId: string | undefined;
   /** `--org` / `FLAMINGO_ORG_ID` / `.flamingo.json` / user config. */

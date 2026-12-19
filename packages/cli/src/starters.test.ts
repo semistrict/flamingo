@@ -59,7 +59,7 @@ async function runTestCli(
     io: {
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
-      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts.env },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", ...opts.env },
       cwd: workDir,
     },
     transport,

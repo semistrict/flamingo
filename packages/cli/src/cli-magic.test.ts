@@ -71,7 +71,7 @@ async function runTestCli(
     io: {
       stdout: (m) => stdout.push(m),
       stderr: (m) => stderr.push(m),
-      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts.env },
+      env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_URL: "http://127.0.0.1:8787", ...opts.env },
       cwd: opts.cwd ?? workDir,
       isTTY: opts.isTTY,
       isInteractive: opts.isInteractive,
@@ -1143,7 +1143,7 @@ describe("multi-profile auth, --no-browser login, and auth scopes", () => {
     // Precedence: --profile > FLAMINGO_PROFILE > .flamingo.json > default
     await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ server: "https://flamingo.test", profile: "prod" }));
 
-    const fromProj = await runTestCli(["status", "--offline"], { failOnConnect: true });
+    const fromProj = await runTestCli(["status", "--offline"], { failOnConnect: true, env: { FLAMINGO_URL: undefined } });
     expect(fromProj.code).toBe(0);
     expect(JSON.parse(fromProj.stdout)).toMatchObject({
       profile: { value: "prod", source: "project" },
@@ -1152,7 +1152,7 @@ describe("multi-profile auth, --no-browser login, and auth scopes", () => {
 
     const fromEnv = await runTestCli(["status", "--offline"], {
       failOnConnect: true,
-      env: { FLAMINGO_PROFILE: "staging" },
+      env: { FLAMINGO_URL: undefined, FLAMINGO_PROFILE: "staging" },
     });
     expect(JSON.parse(fromEnv.stdout)).toMatchObject({
       profile: { value: "staging", source: "env" },
@@ -1161,7 +1161,7 @@ describe("multi-profile auth, --no-browser login, and auth scopes", () => {
 
     const fromFlag = await runTestCli(["status", "--offline", "--profile", "default"], {
       failOnConnect: true,
-      env: { FLAMINGO_PROFILE: "staging" },
+      env: { FLAMINGO_URL: undefined, FLAMINGO_PROFILE: "staging" },
     });
     expect(JSON.parse(fromFlag.stdout)).toMatchObject({
       profile: { value: "default", source: "flag" },
@@ -1291,7 +1291,7 @@ describe("multi-profile auth, --no-browser login, and auth scopes", () => {
     const connBlocked = body.requiresRelogin.find((g) => g.group === "connections");
     expect(connBlocked).toBeDefined();
     expect(connBlocked!.missingScopes).toContain("connections:manage");
-    expect(connBlocked!.reloginCommand).toBe("npx @semistrict/flamingo login --connections");
+    expect(connBlocked!.reloginCommand).toBe(`npx @semistrict/flamingo login --connections --server ${server}`);
 
     // When connections:manage IS granted, connections is no longer in requiresRelogin
     await store.update(`${server}/mcp`, () => ({

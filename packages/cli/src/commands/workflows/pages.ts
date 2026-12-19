@@ -169,27 +169,28 @@ async function resolveSiteUrl(
   ctx: CliContext,
   databaseId: string,
 ): Promise<{ url: string | undefined; canonical: boolean }> {
+  const serverUrl = ctx.requireServerUrl();
   try {
     const summary = (await (await ctx.connect()).call("database_inspect", {
       databaseId,
       section: "summary",
     })) as DatabaseSummaryLike;
     const raw = summary?.siteUrl ?? summary?.database?.siteUrl;
-    const canonical = parseSafeSiteUrl(raw, ctx.serverUrl);
+    const canonical = parseSafeSiteUrl(raw, serverUrl);
     if (canonical) return { url: canonical, canonical: true };
   } catch {
     // Fall back gracefully when database_inspect is forbidden or unavailable so a successful push never fails.
   }
   if (ctx.defaultOrgId) {
     return {
-      url: new URL(`/sites/${encodeURIComponent(ctx.defaultOrgId)}/${encodeURIComponent(databaseId)}/`, ctx.serverUrl).toString(),
+      url: new URL(`/sites/${encodeURIComponent(ctx.defaultOrgId)}/${encodeURIComponent(databaseId)}/`, serverUrl).toString(),
       canonical: false,
     };
   }
   try {
     const { orgId } = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
     return {
-      url: new URL(`/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`, ctx.serverUrl).toString(),
+      url: new URL(`/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`, serverUrl).toString(),
       canonical: false,
     };
   } catch (err) {

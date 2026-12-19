@@ -89,7 +89,7 @@ const watchCommand: CliCommand = {
 
     const runWatch = (bearerToken: string) =>
       watchRecords({
-        serverUrl: ctx.serverUrl,
+        serverUrl: ctx.requireServerUrl(),
         orgId,
         databaseId,
         token: bearerToken,

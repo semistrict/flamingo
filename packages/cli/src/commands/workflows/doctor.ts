@@ -107,24 +107,40 @@ function resolveTokenExpiry(
 
 function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlValid: boolean } {
   const { server, profile, db, org, projectConfigPath, userConfigPath } = ctx.resolvedConfig;
-  const displayServerValue = sanitizeServerUrlForDisplay(server.value);
-  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
+  const rawServerUrl = ctx.serverUrl;
+  const displayServerValue = server.value ? sanitizeServerUrlForDisplay(server.value) : null;
+  const displayServerUrl = rawServerUrl ? sanitizeServerUrlForDisplay(rawServerUrl) : null;
   let serverUrlValid = false;
-  try {
-    const parsed = new URL(ctx.serverUrl);
-    serverUrlValid = parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    serverUrlValid = false;
+  if (rawServerUrl) {
+    try {
+      const parsed = new URL(rawServerUrl);
+      serverUrlValid = parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      serverUrlValid = false;
+    }
   }
 
   const details: Record<string, unknown> = {
-    server: { ...server, value: displayServerValue },
+    server: displayServerValue ? { ...server, value: displayServerValue } : null,
     profile: profile,
     db: db.value ? db : null,
     org: org.value ? org : null,
     projectConfigPath: projectConfigPath ?? null,
     userConfigPath,
   };
+
+  if (!rawServerUrl) {
+    return {
+      serverUrlValid: false,
+      check: {
+        id: "config",
+        status: "fail",
+        message: "No server URL configured.",
+        details,
+        hint: "Run 'npx @semistrict/flamingo login --server https://flamingo.semistrict.com' to sign in and save your server, or pass --server <url> / set FLAMINGO_URL.",
+      },
+    };
+  }
 
   if (!serverUrlValid) {
     return {
@@ -151,8 +167,11 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
 }
 
 async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; signedIn: boolean }> {
-  const stored = await ctx.store.get(ctx.mcpUrl);
-  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
+  const stored: ServerCredentials = ctx.mcpUrl ? await ctx.store.get(ctx.mcpUrl) : {};
+  const displayServerUrl = ctx.serverUrl ? sanitizeServerUrlForDisplay(ctx.serverUrl) : null;
+  const loginHint = displayServerUrl
+    ? `npx @semistrict/flamingo login --server ${displayServerUrl}`
+    : "npx @semistrict/flamingo login --server <url>";
   const source: "flag" | "env" | "credentials.json" | "none" = ctx.token
     ? ctx.io.env.FLAMINGO_TOKEN === ctx.token
       ? "env"
@@ -167,14 +186,16 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
       check: {
         id: "auth",
         status: "warn",
-        message: `Not signed in for profile '${ctx.profile}' on ${displayServerUrl}.`,
+        message: displayServerUrl
+          ? `Not signed in for profile '${ctx.profile}' on ${displayServerUrl}.`
+          : `Not signed in for profile '${ctx.profile}' (no server URL configured).`,
         details: {
           source,
           signedIn: false,
           profile: ctx.profile,
           credentialsPath: ctx.store.path,
         },
-        hint: "Run 'npx @semistrict/flamingo login' to sign in.",
+        hint: `Run '${loginHint}' to sign in.`,
       },
     };
   }
@@ -225,7 +246,7 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
         status: "warn",
         message: `Credentials from ${source} for profile '${ctx.profile}' expired at ${expiresAt}.`,
         details,
-        hint: "Run 'npx @semistrict/flamingo login' to sign in again.",
+        hint: `Run '${loginHint}' to sign in again.`,
       },
     };
   }
@@ -250,7 +271,7 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
         status: "warn",
         message: `Authenticated via ${source} (profile '${ctx.profile}'), but no OAuth scopes are recorded locally.`,
         details,
-        hint: "Run 'npx @semistrict/flamingo login' to refresh credentials and record granted scopes.",
+        hint: `Run '${loginHint}' to refresh credentials and record granted scopes.`,
       },
     };
   }
@@ -263,7 +284,7 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
         status: "warn",
         message: `Authenticated via ${source} (profile '${ctx.profile}'), missing scopes: ${missingScopes.join(", ")}.`,
         details,
-        hint: "Run 'npx @semistrict/flamingo login' to grant full Flamingo scopes.",
+        hint: `Run '${loginHint}' to grant full Flamingo scopes.`,
       },
     };
   }
@@ -353,20 +374,21 @@ async function checkServer(
     };
   }
 
-  if (!serverUrlValid) {
+  if (!serverUrlValid || !ctx.serverUrl) {
     return {
       reachable: false,
       check: {
         id: "server",
         status: "warn",
-        message: "Skipped due to invalid server URL.",
-        details: { skipped: true, reason: "invalid_config" },
+        message: ctx.serverUrl ? "Skipped due to invalid server URL." : "Skipped (no server URL configured).",
+        details: { skipped: true, reason: ctx.serverUrl ? "invalid_config" : "missing_config" },
       },
     };
   }
 
-  const target = new URL("/llms.txt", ctx.serverUrl).toString();
-  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
+  const serverUrl = ctx.serverUrl;
+  const target = new URL("/llms.txt", serverUrl).toString();
+  const displayServerUrl = sanitizeServerUrlForDisplay(serverUrl);
   const displayTarget = sanitizeServerUrlForDisplay(target);
   const fetchFn = ctx.fetch ?? globalThis.fetch;
   const timeoutSignal = AbortSignal.timeout(SERVER_PROBE_TIMEOUT_MS);
@@ -401,8 +423,8 @@ async function checkServer(
     const latencyMs = Math.round(performance.now() - startedAt);
     const rawMessage = err instanceof Error ? err.message : String(err);
     const safeMessage =
-      displayTarget !== target || displayServerUrl !== ctx.serverUrl
-        ? rawMessage.replaceAll(target, displayTarget).replaceAll(ctx.serverUrl, displayServerUrl)
+      displayTarget !== target || displayServerUrl !== serverUrl
+        ? rawMessage.replaceAll(target, displayTarget).replaceAll(serverUrl, displayServerUrl)
         : rawMessage;
     return {
       reachable: false,

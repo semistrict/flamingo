@@ -37,19 +37,21 @@ If discovery is unavailable, the CLI falls back to the commands bundled with you
 ## Setup & Context
 
 ```sh
-# 1. Sign in with OAuth 2.1 in your browser (tokens refresh automatically)
+# 1. Sign in with OAuth 2.1 in your browser (requires explicit base URL and saves it)
 npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 
 # Or, for AI coding agents without a browser: provision an instant temporary workspace
-# (solves a Proof-of-Work challenge, lives 60 minutes, prints a single-use Claim URL)
+# (solves a Proof-of-Work challenge, lives 60 minutes, prints a single-use Claim URL, and saves the server URL)
 npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com --workspace-name "Scratch App"
 
-# 2. Save default server and database (user config, or --local for .flamingo.json)
-npx @semistrict/flamingo use --server https://flamingo.semistrict.com --db db_your_database
+# 2. Save default database (user config, or --local for .flamingo.json)
+npx @semistrict/flamingo use --db db_your_database
 
 # 3. Inspect active context and sign-in status (including temporary Claim URL / expiry)
 npx @semistrict/flamingo status
 ```
+
+`npx @semistrict/flamingo login` (including `--temporary`) always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to `~/.config/flamingo/config.json` on success so subsequent commands use it automatically.
 
 When a human opens the **Claim URL** printed by `npx @semistrict/flamingo login --temporary` and signs in, the temporary workspace is promoted in-place to a permanent organization with the exact same `orgId` and databases (lifting temporary bounds: 10,000 ops, 50 MiB storage, 5 databases). `npx @semistrict/flamingo login --temporary` refuses to overwrite an existing login unless `--force` is passed.
 
@@ -60,8 +62,9 @@ Configuration precedence (highest to lowest):
 1. CLI flags (`--server`, `--db`, `--org`, `--token`)
 2. Environment variables (`FLAMINGO_URL`, `FLAMINGO_DATABASE_ID`, `FLAMINGO_ORG_ID`, `FLAMINGO_TOKEN`)
 3. Nearest `.flamingo.json` walking upward from the current directory
-4. User defaults in `~/.config/flamingo/config.json` (written by `npx @semistrict/flamingo use`)
-5. Fallback server `http://127.0.0.1:8787`
+4. User defaults in `~/.config/flamingo/config.json` (written by `npx @semistrict/flamingo login` and `npx @semistrict/flamingo use`)
+
+There is no implicit default server URL; online commands fail until a server URL is configured or passed explicitly.
 
 ### Machine-Readable Errors (`--json-errors`)
 
