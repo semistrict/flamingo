@@ -1,8 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { validateWorkspaceSearch } from "@/components/console-ux-helpers.ts";
+import { getInitialInboxState } from "@/server/console-fns.ts";
 
 export const Route = createFileRoute("/_console/inbox")({
   validateSearch: validateWorkspaceSearch,
+  loader: () => getInitialInboxState(),
   head: () => ({ meta: [{ title: "Inbox — Flamingo Console" }] }),
   component: () => null,
 });

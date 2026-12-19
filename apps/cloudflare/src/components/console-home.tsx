@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
 import type { DatabaseFolder } from "@flamingo/protocol";
-import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
+import type {
+  ConsoleDatabaseItem,
+  ConsoleOverview,
+  InitialInboxState,
+} from "@/server/console-fns.ts";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import {
@@ -60,6 +64,7 @@ export type { ActiveSelection, HomeSearch, MagicView };
 
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
+  initialInbox?: InitialInboxState | null;
   currentUserId: string;
   sessionId?: string | null;
   impersonating?: FlamingoImpersonation | null;
@@ -75,6 +80,7 @@ const ORG_INVALIDATE_COOLDOWN_MS = 1_500;
 
 export function ConsoleHome({
   initialOverview,
+  initialInbox = null,
   currentUserId,
   sessionId,
   impersonating,
@@ -519,6 +525,7 @@ export function ConsoleHome({
                 databases={databases}
                 referenceNowMs={referenceNowMs}
                 unreadCount={unreadInboxCount}
+                initialInbox={initialInbox}
                 liveConnected={inboxLiveConnected}
                 liveVersion={inboxLiveVersion}
                 onUnreadCountChange={setUnreadInboxCount}

@@ -95,6 +95,8 @@ export interface OrgOverview {
   temporaryExpiresAt?: string | null;
   databases: DatabaseMeta[];
   folders: DatabaseFolder[];
+  /** Organization's own templates (omitted/empty for guests). */
+  templates?: DatabaseTemplateInfo[];
   agents: Array<{
     id: string;
     name: string;

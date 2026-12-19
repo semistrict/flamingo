@@ -13,7 +13,7 @@ vi.mock("@tanstack/react-start/server", () => ({
   appendResponseHeader: (...args: unknown[]) => appendResponseHeaderMock(...args),
 }));
 
-import { readServerFnSession } from "./session.server.ts";
+import { readServerFnSession, resolveServerFnAuth } from "./session.server.ts";
 
 function makeSession(userId: string): FlamingoSession {
   return {
@@ -106,5 +106,91 @@ describe("readServerFnSession per-request deduplication", () => {
     const res = await readServerFnSession(req, env);
     expect(res).toBe(recovered);
     expect(readBouncerSessionMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("resolveServerFnAuth per-request deduplication", () => {
+  function makeAuthEnv() {
+    const getMemberContext = vi.fn(async () => ({
+      id: "mem_org_test:usr_1",
+      roles: ["admin"],
+      dbGrants: ["*"],
+      teams: [],
+      isGuest: false,
+    }));
+    const memberTeams = vi.fn(async () => []);
+    const env = {
+      MEMBER_DO: { getByName: () => ({ getMemberContext }) },
+      ORG_DO: { getByName: () => ({ memberTeams }) },
+    } as unknown as Env;
+    return { env, getMemberContext, memberTeams };
+  }
+
+  it("deduplicates concurrent and sequential calls for the same Request and session", async () => {
+    const { env, getMemberContext, memberTeams } = makeAuthEnv();
+    const gate = Promise.withResolvers<{
+      id: string;
+      roles: string[];
+      dbGrants: string[];
+      teams: [];
+      isGuest: boolean;
+    }>();
+    getMemberContext.mockReturnValueOnce(gate.promise);
+
+    const req = new Request("https://app.example.com/settings/general");
+    const session = makeSession("usr_1");
+
+    const p1 = resolveServerFnAuth(req, env, session);
+    const p2 = resolveServerFnAuth(req, env, session);
+    expect(getMemberContext).toHaveBeenCalledTimes(1);
+    expect(memberTeams).toHaveBeenCalledTimes(1);
+
+    gate.resolve({
+      id: "mem_org_test:usr_1",
+      roles: ["admin"],
+      dbGrants: ["*"],
+      teams: [],
+      isGuest: false,
+    });
+
+    const [a1, a2] = await Promise.all([p1, p2]);
+    expect(a1).toBe(a2);
+    expect(a1.uid).toBe("usr_1");
+
+    const a3 = await resolveServerFnAuth(req, env, session);
+    expect(a3).toBe(a1);
+    expect(getMemberContext).toHaveBeenCalledTimes(1);
+    expect(memberTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reuse cached auth across distinct Requests or different session identities", async () => {
+    const { env, getMemberContext, memberTeams } = makeAuthEnv();
+    const req1 = new Request("https://app.example.com/settings/teams");
+    const req2 = new Request("https://app.example.com/settings/teams");
+
+    await resolveServerFnAuth(req1, env, makeSession("usr_1"));
+    await resolveServerFnAuth(req2, env, makeSession("usr_1"));
+    expect(getMemberContext).toHaveBeenCalledTimes(2);
+    expect(memberTeams).toHaveBeenCalledTimes(2);
+
+    // Different userId on same Request bypasses mismatched cache entry
+    await resolveServerFnAuth(req1, env, makeSession("usr_2"));
+    expect(getMemberContext).toHaveBeenCalledTimes(3);
+    expect(memberTeams).toHaveBeenCalledTimes(3);
+  });
+
+  it("clears the cache entry on rejection so subsequent calls retry", async () => {
+    const { env, getMemberContext, memberTeams } = makeAuthEnv();
+    getMemberContext.mockRejectedValueOnce(new Error("transient DO error"));
+
+    const req = new Request("https://app.example.com/settings/appearance");
+    const session = makeSession("usr_retry");
+
+    await expect(resolveServerFnAuth(req, env, session)).rejects.toThrow("transient DO error");
+
+    const recovered = await resolveServerFnAuth(req, env, session);
+    expect(recovered.uid).toBe("usr_retry");
+    expect(getMemberContext).toHaveBeenCalledTimes(2);
+    expect(memberTeams).toHaveBeenCalledTimes(2);
   });
 });

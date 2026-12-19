@@ -26,6 +26,8 @@ export interface ResolvedSitePage {
   cacheControl: string;
   /** Changes whenever the page's content can (a hash of its document's data). */
   etag: string;
+  /** Whether the resolved viewer holds database owner privileges (respecting role simulation). */
+  viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
   themeMode?: PageThemeMode;

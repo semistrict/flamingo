@@ -7,6 +7,8 @@ import {
   type DatabaseFolder,
   type DatabaseSurface,
   type DatabaseTemplateInfo,
+  type InboxFilter,
+  type InboxQueryResponse,
   type MemberDatabaseState,
   type MemberWorkspaceState,
   type OrgOverview,
@@ -14,12 +16,11 @@ import {
   type ResolvedOrgTheme,
   type Team,
 } from "@flamingo/protocol";
-import { resolveAuthFromBouncerSession } from "@/auth.ts";
 import {
   resolveOrgMembersForSession,
   type ResolvedOrgMember,
 } from "@/api/console-databases-api.ts";
-import { listVisibleTemplates } from "@/templates.ts";
+import { mergeVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerClient,
   getBouncerIssuerUrl,
@@ -42,7 +43,7 @@ import {
 import type { Env } from "@/env.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "@/lib/site-url.ts";
 import { serverFnEnv } from "./env.server.ts";
-import { readServerFnSession } from "./session.server.ts";
+import { readServerFnSession, resolveServerFnAuth } from "./session.server.ts";
 
 export type ConsoleSettingsSection = SettingsSection | "teams";
 export type { ResolvedOrgMember };
@@ -260,16 +261,18 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const auth = resolveAuthFromBouncerSession(env, session);
-    const [caller, rawOverviewResult, templates, workspace] = await Promise.all([
+    const auth = resolveServerFnAuth(request, env, session);
+    const [caller, rawOverviewResult, workspace] = await Promise.all([
       auth,
       auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
-      auth.then((c) => c.isGuest ? [] : listVisibleTemplates(env, session.orgId)),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
+    const templates = caller.isGuest
+      ? []
+      : await mergeVisibleTemplates(env, rawOverview?.templates ?? []);
     const overview = buildConsoleOverview(
       rawOverview,
       templates,
@@ -287,6 +290,29 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       session: toPublicSessionUser(session),
       overview,
     };
+  },
+);
+
+export type InitialInboxState = InboxQueryResponse & {
+  filter: InboxFilter;
+};
+
+/**
+ * SSR preload for `/inbox`: shares the deduplicated per-request session verification and fetches
+ * the default inbox view (`"unread"` when unread > 0, else `"all"`) in a single MemberDO RPC.
+ */
+export const getInitialInboxState = createServerFn({ method: "GET" }).handler(
+  async (): Promise<InitialInboxState | null> => {
+    const env = serverFnEnv();
+    const request = getRequest();
+    setResponseHeader("Cache-Control", "no-store");
+
+    const session = await readServerFnSession(request, env);
+    if (!session) return null;
+
+    return env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
+      .listInitialInbox(40)
+      .catch(() => null);
   },
 );
 
@@ -319,7 +345,7 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const auth = resolveAuthFromBouncerSession(env, session);
+    const auth = resolveServerFnAuth(request, env, session);
     const [caller, rawOverviewResult, workspace] = await Promise.all([
       auth,
       auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
@@ -396,7 +422,7 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
       if (!session) {
         return emptySettingsSectionState(section);
       }
-      const auth = await resolveAuthFromBouncerSession(env, session);
+      const auth = await resolveServerFnAuth(request, env, session);
       if (auth.isGuest) {
         return { ...emptySettingsSectionState(section), isGuest: true };
       }
@@ -432,7 +458,7 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
       return emptySettingsSectionState(section);
     }
 
-    const auth = await resolveAuthFromBouncerSession(env, session);
+    const auth = await resolveServerFnAuth(request, env, session);
     if (auth.isGuest) return { ...emptySettingsSectionState(section), isGuest: true };
     const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
 

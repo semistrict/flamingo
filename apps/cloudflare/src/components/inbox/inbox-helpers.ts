@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
 import { matchesInboxCategory, type InboxCategory } from "@/lib/inbox-categories.ts";
-import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
+import type { ConsoleDatabaseItem, InitialInboxState } from "@/server/console-fns.ts";
 import { dayBucketLabel } from "@/lib/relative-time.ts";
 
 export interface InboxViewProps {
@@ -22,6 +22,7 @@ export interface InboxViewProps {
   databases: ConsoleDatabaseItem[];
   referenceNowMs: number;
   unreadCount: number;
+  initialInbox?: InitialInboxState | null;
   liveConnected: boolean;
   /** Incrementing signal when the parent live-watcher receives new events. */
   liveVersion: number;

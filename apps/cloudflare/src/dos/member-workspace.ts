@@ -11,7 +11,13 @@ import type {
   MemberWorkspaceState,
 } from "@flamingo/protocol";
 import { archiveInbox, markInboxRead } from "./member-workspace/inbox-mutations.ts";
-import { appendInboxEvent, queryInbox, watchInbox } from "./member-workspace/inbox-stream.ts";
+import {
+  appendInboxEvent,
+  listInitialInbox,
+  queryInbox,
+  watchInbox,
+  type InitialInboxResponse,
+} from "./member-workspace/inbox-stream.ts";
 import { lastInboxSeq, unreadCount, type InboxFollower } from "./member-workspace/schema.ts";
 import {
   getDatabaseState,
@@ -24,6 +30,7 @@ import {
 } from "./member-workspace/workspace.ts";
 
 export { WORKSPACE_TABLES_SQL } from "./member-workspace/schema.ts";
+export type { InitialInboxResponse } from "./member-workspace/inbox-stream.ts";
 
 /**
  * Per-member workspace state (starred databases, recently opened, recently edited, mute flags)
@@ -84,6 +91,10 @@ export class MemberWorkspaceStore {
 
   queryInbox(input: InboxQueryInput = {}): InboxQueryResponse {
     return queryInbox(this.storage.sql, input);
+  }
+
+  listInitialInbox(limit = 40): InitialInboxResponse {
+    return listInitialInbox(this.storage.sql, limit);
   }
 
   async watchInbox(input: InboxWatchInput = {}): Promise<InboxWatchResponse> {

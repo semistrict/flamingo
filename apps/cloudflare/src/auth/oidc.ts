@@ -126,6 +126,7 @@ export async function resolveExternalOidcAuth(
     extraRoles: claimRoles,
     databaseId: opts.databaseId,
     sessionId: opts.sessionId,
+    skipDatabaseRoles: opts.skipDatabaseRoles,
     claims: verifiedJwt.claims,
   });
 }

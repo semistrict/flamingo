@@ -89,8 +89,10 @@ export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: str
   });
 }
 
-/** An organization's own templates, any featured public templates, plus all built-in starters. */
-export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
+function featuredTemplateSpecs(env: Env): {
+  uniqueRefs: Map<string, TemplateRef>;
+  slugsByKey: Map<string, string[]>;
+} {
   const uniqueRefs = new Map<string, TemplateRef>();
   const slugsByKey = new Map<string, string[]>();
   for (const [slug, ref] of featuredTemplates(env).entries()) {
@@ -100,10 +102,14 @@ export async function listVisibleTemplates(env: Env, orgId: string): Promise<Dat
     list.push(slug);
     slugsByKey.set(key, list);
   }
-  const [own, featured] = await Promise.all([
-    env.ORG_DO.getByName(doNames.org(orgId)).listTemplates() as Promise<DatabaseTemplateInfo[]>,
-    Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref))),
-  ]);
+  return { uniqueRefs, slugsByKey };
+}
+
+function combineVisibleTemplates(
+  own: DatabaseTemplateInfo[],
+  featured: Array<DatabaseTemplateInfo | null>,
+  slugsByKey: Map<string, string[]>,
+): DatabaseTemplateInfo[] {
   const seen = new Set(own.map((t) => `${t.orgId}/${t.databaseId}`));
   const publicFeatured = featured.filter(
     (t): t is DatabaseTemplateInfo => t !== null && t.visibility === "public" && !seen.has(`${t.orgId}/${t.databaseId}`),
@@ -121,6 +127,32 @@ export async function listVisibleTemplates(env: Env, orgId: string): Promise<Dat
     (t) => !seen.has(`${t.orgId}/${t.databaseId}`) && !seenSlugs.has(t.databaseId),
   );
   return [...own, ...publicFeatured, ...builtins];
+}
+
+/**
+ * Merge an organization's already-loaded templates with any featured public templates and built-in
+ * starters. Makes zero DO RPCs when `env.FEATURED_TEMPLATES` is unset or empty.
+ */
+export async function mergeVisibleTemplates(
+  env: Env,
+  own: DatabaseTemplateInfo[],
+): Promise<DatabaseTemplateInfo[]> {
+  const { uniqueRefs, slugsByKey } = featuredTemplateSpecs(env);
+  const featured =
+    uniqueRefs.size > 0
+      ? await Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref)))
+      : [];
+  return combineVisibleTemplates(own, featured, slugsByKey);
+}
+
+/** An organization's own templates, any featured public templates, plus all built-in starters. */
+export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
+  const { uniqueRefs, slugsByKey } = featuredTemplateSpecs(env);
+  const [own, featured] = await Promise.all([
+    env.ORG_DO.getByName(doNames.org(orgId)).listTemplates() as Promise<DatabaseTemplateInfo[]>,
+    Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref))),
+  ]);
+  return combineVisibleTemplates(own, featured, slugsByKey);
 }
 
 /** Create a database in the caller's organization, from a template when `input.template` is set. */

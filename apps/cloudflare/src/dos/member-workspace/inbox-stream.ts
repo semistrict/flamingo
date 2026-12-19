@@ -8,6 +8,7 @@ import {
   sanitizeInboxHref,
   type AppendInboxEventInput,
   type InboxEvent,
+  type InboxFilter,
   type InboxQueryInput,
   type InboxQueryResponse,
   type InboxWatchInput,
@@ -173,6 +174,22 @@ export function queryInbox(sql: SqlStorage, input: InboxQueryInput = {}): InboxQ
     lastSeq: lastInboxSeq(sql),
     unreadCount: unreadCount(sql),
     unreadByKind: unreadByKindSync(sql, q.databaseId),
+  };
+}
+
+export interface InitialInboxResponse extends InboxQueryResponse {
+  filter: InboxFilter;
+}
+
+/**
+ * Load the initial inbox page in a single synchronous SQLite read: selects `"unread"` when any
+ * unread events exist, otherwise `"all"`, matching the console inbox's default view.
+ */
+export function listInitialInbox(sql: SqlStorage, limit = 40): InitialInboxResponse {
+  const filter: InboxFilter = unreadCount(sql) > 0 ? "unread" : "all";
+  return {
+    filter,
+    ...queryInbox(sql, { filter, limit }),
   };
 }
 

@@ -92,6 +92,7 @@ async function readOverview(
   const themeVersion = deps.getOrgThemeVersionSync();
   const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
   const folders = deps.folders.listSync(meta.org_id, guest ? new Set(databases.map((db) => db.folderId)) : null);
+  const templates = guest ? [] : deps.templates.listSync();
   const agents = deps.oauth.listAgentSummariesSync();
   const oidcProviders = deps.oauth.listOidcProviderSummariesSync();
 
@@ -111,6 +112,7 @@ async function readOverview(
       : {}),
     databases,
     folders,
+    templates,
     agents: guest ? [] : agents,
     oidcProviders: guest ? [] : oidcProviders,
     quota: deps.quotas.formatQuotaSummary(meta),

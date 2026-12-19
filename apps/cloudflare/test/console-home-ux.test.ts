@@ -5,8 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/components/home/folder-share-dialog", () => ({
   FolderShareDialog: () => null,
 }));
-import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
+import { doNames, type DatabaseFolder, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../src/server/console-fns.ts";
+import { env as realEnv } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import {
   buildWorkspaceSearch,
@@ -373,6 +374,30 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       expect(settingsRes.status).toBe(200);
       const settingsHtml = await settingsRes.text();
       expect(settingsHtml).toMatch(/<aside[^>]*>[\s\S]*Databases[\s\S]*<h1[^>]*>Settings<\/h1>[\s\S]*aria-label="Settings sections"[\s\S]*<\/aside>/);
+
+      // `/inbox` preloads initial events via SSR so first paint renders real events with ZERO "Loading inbox…" spinner
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { ...headers, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Inbox Preload DB" }),
+      });
+      expect(createRes.status).toBe(201);
+      const createdDb = (await createRes.json()) as { id: string; orgId: string; ownerId: string };
+      const memberStub = realEnv.MEMBER_DO.getByName(doNames.member(createdDb.orgId, createdDb.ownerId));
+      await memberStub.appendInboxEvent({
+        kind: "comment.mention",
+        databaseId: createdDb.id,
+        databaseName: "Inbox Preload DB",
+        title: "SSR Preloaded Mention Event",
+        body: "Mentioned directly in first paint",
+        markRead: false,
+      });
+
+      const inboxRes = await SELF.fetch(`${APP_ORIGIN}/inbox`, { headers });
+      expect(inboxRes.status).toBe(200);
+      const inboxHtml = await inboxRes.text();
+      expect(inboxHtml).toContain("SSR Preloaded Mention Event");
+      expect(inboxHtml).not.toContain("Loading inbox…");
     } finally {
       restore();
     }

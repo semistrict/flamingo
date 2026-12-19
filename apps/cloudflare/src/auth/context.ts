@@ -11,7 +11,7 @@ import {
 import { holdsOwnerRole } from "@flamingo/core";
 import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
-import { currentMember, databaseRoles } from "./guards.ts";
+import { assertDatabaseGrant, currentMember, databaseRoles } from "./guards.ts";
 
 export interface ResolveAuthOptions {
   orgId?: string;
@@ -22,6 +22,8 @@ export interface ResolveAuthOptions {
   resource?: string;
   databaseId?: string;
   sessionId?: string;
+  /** Skip the eager `DATABASE_DO.getPrincipalRoles` RPC when the next call immediately hydrates roles in `DatabaseDO`. */
+  skipDatabaseRoles?: boolean;
   /** When true (used by `/mcp`), ONLY OAuth 2.1 bearer tokens (Bouncer `at+jwt` or Flamingo `flgo_`) are accepted. */
   requireOAuthOnly?: boolean;
   /** Optional agent identity hint (e.g. from MCP `clientInfo.name` or `X-Flamingo-Agent-Name`). */
@@ -40,6 +42,7 @@ export async function buildAuthFromVerified(
     extraRoles?: string[];
     databaseId?: string;
     sessionId?: string;
+    skipDatabaseRoles?: boolean;
     claims: Record<string, unknown>;
     expiresAt?: number | null;
     temporary?: boolean;
@@ -75,7 +78,15 @@ export async function buildAuthFromVerified(
   let dbRoles: string[] = [];
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
-    dbRoles = await databaseRoles(env, { orgId: input.orgId, uid: input.principalId, member, teams, isGuest }, input.databaseId);
+    if (input.skipDatabaseRoles && !input.sessionId) {
+      assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
+    } else {
+      dbRoles = await databaseRoles(
+        env,
+        { orgId: input.orgId, uid: input.principalId, member, teams, isGuest },
+        input.databaseId,
+      );
+    }
     if (input.sessionId) {
       const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
       const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...dbRoles]);

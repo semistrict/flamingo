@@ -97,7 +97,7 @@ export async function handleWorkerApiRequest(
       handleBundleRequest(request, url) ??
       (await handleNpmRequest(request, url)) ??
       (await handleFontsRequest(request, url)) ??
-      (await handleSitePageRequest(request, env, url)) ??
+      (await handleSitePageRequest(request, env, url, ctx)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??
       (await handleAssetsRequest(request, env, url)) ??

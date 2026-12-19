@@ -350,8 +350,12 @@ export class OrgTemplatesStore {
     return this.getDatabaseTemplateSync(databaseId);
   }
 
-  async listTemplates(): Promise<DatabaseTemplateInfo[]> {
+  listSync(): DatabaseTemplateInfo[] {
     return this.templatesSync(null);
+  }
+
+  async listTemplates(): Promise<DatabaseTemplateInfo[]> {
+    return this.listSync();
   }
 
   private templatesSync(databaseId: string | null): DatabaseTemplateInfo[] {

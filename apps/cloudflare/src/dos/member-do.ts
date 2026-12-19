@@ -12,7 +12,11 @@ import {
 } from "./personal-connections.ts";
 import { probePersonalConnection } from "./shared-api.ts";
 import { ACCOUNT_TABLES, ProviderAccounts, type AccountRequest, type ProviderIdentity } from "./provider-accounts.ts";
-import { MemberWorkspaceStore, WORKSPACE_TABLES_SQL } from "./member-workspace.ts";
+import {
+  MemberWorkspaceStore,
+  WORKSPACE_TABLES_SQL,
+  type InitialInboxResponse,
+} from "./member-workspace.ts";
 import {
   MemberPreviewSessionsStore,
   migratePreviewSessionsSchema,
@@ -141,6 +145,7 @@ export class MemberDO extends FlamingoDurableObject {
   async removeDatabaseState(databaseId: string): Promise<void> { this.workspace.removeDatabaseState(databaseId); }
   async appendInboxEvent(input: AppendInboxEventInput): Promise<InboxEvent> { return this.workspace.appendInboxEvent(input); }
   async queryInbox(input: InboxQueryInput = {}): Promise<InboxQueryResponse> { return this.workspace.queryInbox(input); }
+  async listInitialInbox(limit = 40): Promise<InitialInboxResponse> { return this.workspace.listInitialInbox(limit); }
   async watchInbox(input: InboxWatchInput = {}): Promise<InboxWatchResponse> { return this.workspace.watchInbox(input); }
 
   async markInboxRead(input: {

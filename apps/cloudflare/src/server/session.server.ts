@@ -1,8 +1,14 @@
 import { appendResponseHeader } from "@tanstack/react-start/server";
+import type { AuthContext } from "@flamingo/protocol";
+import { resolveAuthFromBouncerSession } from "../auth.ts";
 import type { Env } from "@/env.ts";
 import { readBouncerSession, type FlamingoSession } from "@/bouncer.ts";
 
 const sessionCache = new WeakMap<Request, Promise<FlamingoSession | null>>();
+const authCache = new WeakMap<
+  Request,
+  { orgId: string; userId: string; promise: Promise<AuthContext> }
+>();
 
 /**
  * Read the browser session in a server function. A refreshed session cookie goes out with the
@@ -24,4 +30,33 @@ export function readServerFnSession(request: Request, env: Env): Promise<Flaming
   })();
   sessionCache.set(request, pending);
   return pending;
+}
+
+/**
+ * Resolve `AuthContext` from a verified `FlamingoSession` inside a server function.
+ * Deduplicated per `Request` (matching `session.orgId` and `session.userId`) so parent and child
+ * SSR loaders (e.g. `/settings` + `/settings/$section`) share one `MemberDO`/`OrgDO` roundtrip.
+ */
+export function resolveServerFnAuth(
+  request: Request,
+  env: Env,
+  session: FlamingoSession,
+): Promise<AuthContext> {
+  const cached = authCache.get(request);
+  if (cached && cached.orgId === session.orgId && cached.userId === session.userId) {
+    return cached.promise;
+  }
+  const entry: { orgId: string; userId: string; promise: Promise<AuthContext> } = {
+    orgId: session.orgId,
+    userId: session.userId,
+    promise: null as unknown as Promise<AuthContext>,
+  };
+  entry.promise = resolveAuthFromBouncerSession(env, session).catch((err) => {
+    if (authCache.get(request) === entry) {
+      authCache.delete(request);
+    }
+    throw err;
+  });
+  authCache.set(request, entry);
+  return entry.promise;
 }

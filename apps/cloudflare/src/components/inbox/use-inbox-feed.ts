@@ -1,34 +1,105 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InboxEventKind, InboxFilter, InboxQueryResponse } from "@flamingo/protocol";
-import { mergeInboxLivePage, type InboxListState } from "@/components/console-ux-helpers.ts";
+import { mergeInboxLivePage, type InboxListState } from "../console-ux-helpers.ts";
+
+export type InitialInboxData = InboxQueryResponse & {
+  filter: InboxFilter;
+};
 
 interface UseInboxFeedOptions {
   referenceNowMs: number;
   initialUnreadCount: number;
+  initialInbox?: InitialInboxData | null;
   liveVersion: number;
   onUnreadCountChange: (count: number) => void;
+}
+
+export interface InitialInboxFeedState {
+  filter: InboxFilter;
+  listState: InboxListState;
+  unreadByKind: Partial<Record<InboxEventKind, number>> | null;
+  loading: boolean;
+  seededFromSsr: boolean;
+}
+
+/**
+ * Compute the initial state for `useInboxFeed` from optional SSR-preloaded inbox data.
+ * When `initialInbox` is present, starts with `loading: false` and marks `seededFromSsr: true`
+ * so the initial mount renders immediately and skips the redundant `/api/console/inbox` fetch.
+ */
+export function resolveInitialInboxState({
+  initialInbox,
+  initialUnreadCount,
+}: {
+  initialInbox?: InitialInboxData | null;
+  initialUnreadCount: number;
+}): InitialInboxFeedState {
+  if (initialInbox) {
+    return {
+      filter: initialInbox.filter,
+      listState: {
+        events: initialInbox.events ?? [],
+        nextBeforeSeq: initialInbox.nextBeforeSeq ?? null,
+        hasLoadedMore: false,
+      },
+      unreadByKind: initialInbox.unreadByKind ?? {},
+      loading: false,
+      seededFromSsr: true,
+    };
+  }
+  return {
+    filter: initialUnreadCount > 0 ? "unread" : "all",
+    listState: {
+      events: [],
+      nextBeforeSeq: null,
+      hasLoadedMore: false,
+    },
+    unreadByKind: null,
+    loading: true,
+    seededFromSsr: false,
+  };
+}
+
+function inboxQueryKey(filter: InboxFilter, databaseFilter: string): string {
+  return `${filter}::${databaseFilter}`;
+}
+
+/** Whether the primary inbox effect should fetch for `(filter, databaseFilter)` given an optional SSR-seeded key. */
+export function shouldFetchInboxFirstPage(
+  seededQueryKey: string | null,
+  filter: InboxFilter,
+  databaseFilter: string,
+): boolean {
+  return seededQueryKey === null || seededQueryKey !== inboxQueryKey(filter, databaseFilter);
 }
 
 export function useInboxFeed({
   referenceNowMs,
   initialUnreadCount,
+  initialInbox = null,
   liveVersion,
   onUnreadCountChange,
 }: UseInboxFeedOptions) {
-  const [filter, setFilter] = useState<InboxFilter>(initialUnreadCount > 0 ? "unread" : "all");
+  const initialStateRef = useRef<InitialInboxFeedState | null>(null);
+  if (initialStateRef.current === null) {
+    initialStateRef.current = resolveInitialInboxState({ initialInbox, initialUnreadCount });
+  }
+  const initial = initialStateRef.current;
+
+  const [filter, setFilter] = useState<InboxFilter>(initial.filter);
   const [databaseFilter, setDatabaseFilter] = useState<string>("");
-  const [listState, setListState] = useState<InboxListState>({
-    events: [],
-    nextBeforeSeq: null,
-    hasLoadedMore: false,
-  });
+  const [listState, setListState] = useState<InboxListState>(initial.listState);
   const [unreadByKind, setUnreadByKind] = useState<Partial<Record<InboxEventKind, number>> | null>(
-    null,
+    initial.unreadByKind,
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initial.loading);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(referenceNowMs);
+
+  const seededQueryKeyRef = useRef<string | null>(
+    initial.seededFromSsr ? inboxQueryKey(initial.filter, "") : null,
+  );
 
   const filterRef = useRef(filter);
   filterRef.current = filter;
@@ -164,13 +235,16 @@ export function useInboxFeed({
   }, [nextBeforeSeq, loadingMore]);
 
   useEffect(() => {
-    void loadFirstPage();
+    if (shouldFetchInboxFirstPage(seededQueryKeyRef.current, filter, databaseFilter)) {
+      seededQueryKeyRef.current = null;
+      void loadFirstPage();
+    }
     return () => {
       primaryAbortRef.current?.abort();
       liveAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
     };
-  }, [loadFirstPage]);
+  }, [filter, databaseFilter, loadFirstPage]);
 
   // Refresh smoothly when the live watcher reports newly arrived events, without
   // re-running on filter changes or collapsing loaded pagination.

@@ -53,7 +53,7 @@ export async function resolveViewerName(
 export async function siteViewerAuth(
   env: Env,
   session: FlamingoSession | null,
-  scope: { orgId: string; databaseId: string; sessionId?: string },
+  scope: { orgId: string; databaseId: string; sessionId?: string; skipDatabaseRoles?: boolean },
 ): Promise<AuthContext> {
   if (!session) {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to access this site.", {
@@ -92,12 +92,13 @@ export async function resolveSiteViewer(
   env: Env,
   request: Request,
   scope: { orgId: string; databaseId: string; sessionId?: string },
-  options: { refresh: boolean } = { refresh: false },
+  options: { refresh: boolean; skipDatabaseRoles?: boolean } = { refresh: false },
 ): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[]; previewHideChrome?: boolean }> {
   const bearer = bearerTokenFrom(request);
   if (bearer) {
     const auth = await resolveAuthContext(env, {
       ...scope,
+      skipDatabaseRoles: options.skipDatabaseRoles,
       token: bearer,
       origin: new URL(request.url).origin,
     });
@@ -115,7 +116,11 @@ export async function resolveSiteViewer(
     ? await readBouncerSession(request, env, options)
     : { session: null, setCookie: [] };
   try {
-    return { auth: await siteViewerAuth(env, session, scope), session, setCookie };
+    return {
+      auth: await siteViewerAuth(env, session, { ...scope, skipDatabaseRoles: options.skipDatabaseRoles }),
+      session,
+      setCookie,
+    };
   } catch (err) {
     if (setCookie.length > 0) {
       throw new SiteViewerAuthError(toFlamingoError(err), setCookie);

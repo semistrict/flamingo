@@ -16,6 +16,10 @@ import {
   kindsForInboxCategory,
   unreadCountForInboxCategory,
 } from "../src/lib/inbox-categories.ts";
+import {
+  resolveInitialInboxState,
+  shouldFetchInboxFirstPage,
+} from "../src/components/inbox/use-inbox-feed.ts";
 import { failure, setup } from "./code-setup.ts";
 
 describe("Notion-style workspace views (starred, recents) and per-user inbox stream", () => {
@@ -740,5 +744,99 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       expect(res.events.map((e) => e.id)).toEqual([liveEvent.id]);
       expect(res.unreadCount).toBe(2);
     }
+  });
+
+  it("listInitialInbox returns filter='unread' when unread > 0 and filter='all' when unread === 0 in one RPC", async () => {
+    const t = await setup("inbox-initial-ssr");
+    const orgId = t.owner.orgId;
+    const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
+
+    // 1. Empty inbox -> filter="all", 0 events
+    const empty = await ownerMember.listInitialInbox(40);
+    expect(empty.filter).toBe("all");
+    expect(empty.events).toEqual([]);
+    expect(empty.unreadCount).toBe(0);
+
+    // 2. Mix of read + unread events -> filter="unread" returning only unread items
+    const readEv = await ownerMember.appendInboxEvent({
+      kind: "notification",
+      title: "Already read event",
+      markRead: true,
+    });
+    const unreadEv = await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      title: "Fresh mention for SSR",
+      markRead: false,
+    });
+    const withUnread = await ownerMember.listInitialInbox(40);
+    expect(withUnread.filter).toBe("unread");
+    expect(withUnread.unreadCount).toBe(1);
+    expect(withUnread.unreadByKind).toEqual({ "comment.mention": 1 });
+    expect(withUnread.events.map((e) => e.id)).toEqual([unreadEv.id]);
+
+    // 3. After marking all read -> filter="all" returning both read events
+    await ownerMember.markInboxRead({ all: true });
+    const allRead = await ownerMember.listInitialInbox(40);
+    expect(allRead.filter).toBe("all");
+    expect(allRead.unreadCount).toBe(0);
+    expect(allRead.events.map((e) => e.id)).toEqual([unreadEv.id, readEv.id]);
+  });
+
+  it("resolveInitialInboxState seeds loading=false and skips initial client fetch when SSR preload is present", () => {
+    const sampleEvent = {
+      id: "ev_1",
+      seq: 40,
+      kind: "comment.mention" as const,
+      databaseId: "db_1",
+      databaseName: "Demo",
+      title: "Fresh mention",
+      body: null,
+      href: null,
+      actor: null,
+      details: {},
+      repeatCount: 1,
+      readAt: null,
+      archivedAt: null,
+      createdAt: "2026-12-19T12:00:00.000Z",
+      ts: Date.parse("2026-12-19T12:00:00.000Z"),
+    };
+
+    const seeded = resolveInitialInboxState({
+      initialUnreadCount: 1,
+      initialInbox: {
+        filter: "unread",
+        events: [sampleEvent],
+        nextBeforeSeq: 12,
+        lastSeq: 40,
+        unreadCount: 1,
+        unreadByKind: { "comment.mention": 1 },
+      },
+    });
+    expect(seeded.loading).toBe(false);
+    expect(seeded.seededFromSsr).toBe(true);
+    expect(seeded.filter).toBe("unread");
+    expect(seeded.listState).toEqual({
+      events: [sampleEvent],
+      nextBeforeSeq: 12,
+      hasLoadedMore: false,
+    });
+    expect(seeded.unreadByKind).toEqual({ "comment.mention": 1 });
+
+    // Without SSR preload, falls back to loading=true and initial fetch
+    const fallback = resolveInitialInboxState({
+      initialUnreadCount: 0,
+      initialInbox: null,
+    });
+    expect(fallback.loading).toBe(true);
+    expect(fallback.seededFromSsr).toBe(false);
+    expect(fallback.filter).toBe("all");
+    expect(fallback.listState).toEqual({ events: [], nextBeforeSeq: null, hasLoadedMore: false });
+    expect(fallback.unreadByKind).toBeNull();
+
+    // shouldFetchInboxFirstPage skips redundant initial fetch on seeded key, refetches on filter/db change
+    expect(shouldFetchInboxFirstPage("unread::", "unread", "")).toBe(false);
+    expect(shouldFetchInboxFirstPage("unread::", "all", "")).toBe(true);
+    expect(shouldFetchInboxFirstPage("unread::", "unread", "db_1")).toBe(true);
+    expect(shouldFetchInboxFirstPage(null, "unread", "")).toBe(true);
   });
 });

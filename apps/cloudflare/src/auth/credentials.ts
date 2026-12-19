@@ -53,6 +53,7 @@ export async function resolveBouncerAccessTokenAuth(
     extraRoles: synced.roles,
     databaseId: opts.databaseId,
     sessionId: opts.sessionId,
+    skipDatabaseRoles: opts.skipDatabaseRoles,
     claims,
     agentHint: opts.agentHint,
     temporary: synced.temporary,
@@ -83,6 +84,7 @@ export async function resolveFlamingoOAuthAuth(
     agentKind: verified.agentKind,
     databaseId: opts.databaseId ?? verified.databaseId,
     sessionId: opts.sessionId ?? verified.sessionId,
+    skipDatabaseRoles: opts.skipDatabaseRoles,
     claims: {},
     expiresAt: verified.expiresAt ?? null,
     agentHint: opts.agentHint,
@@ -111,6 +113,7 @@ export async function resolveApiKeyAuth(
     agentKind: verified.agentKind,
     databaseId: opts.databaseId ?? verified.databaseId,
     sessionId: opts.sessionId,
+    skipDatabaseRoles: opts.skipDatabaseRoles,
     claims: {},
   });
 }
@@ -144,6 +147,7 @@ export async function resolveBouncerIdTokenAuth(
     extraRoles: synced.roles,
     databaseId: opts.databaseId,
     sessionId: opts.sessionId,
+    skipDatabaseRoles: opts.skipDatabaseRoles,
     claims,
     temporary: synced.temporary,
     temporaryExpiresAt: synced.temporaryExpiresAt !== null ? synced.temporaryExpiresAt * 1000 : null,
@@ -153,7 +157,7 @@ export async function resolveBouncerIdTokenAuth(
 export async function resolveAuthFromBouncerSession(
   env: Env,
   session: FlamingoSession,
-  opts?: { orgId?: string; databaseId?: string; sessionId?: string },
+  opts?: { orgId?: string; databaseId?: string; sessionId?: string; skipDatabaseRoles?: boolean },
 ): Promise<AuthContext> {
   if (opts?.orgId && opts.orgId !== session.orgId) {
     throw new FlamingoError(
@@ -174,6 +178,7 @@ export async function resolveAuthFromBouncerSession(
     extraRoles: session.roles,
     databaseId: opts?.databaseId,
     sessionId: opts?.sessionId,
+    skipDatabaseRoles: opts?.skipDatabaseRoles,
     claims: {
       sub: session.bouncerSub,
       name: session.name,

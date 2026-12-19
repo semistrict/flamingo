@@ -4,7 +4,7 @@ import {
   type PageThemeMode,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { sha256Hex } from "@flamingo/core";
+import { isDatabaseOwner, sha256Hex } from "@flamingo/core";
 import { contentCacheControl } from "../../content-cache.ts";
 import { isRootRoute, normalizePageRoute } from "../database-page-slugs.ts";
 import type { DatabaseSitesDependencies, ResolvedSitePage } from "./types.ts";
@@ -120,6 +120,7 @@ export async function resolveSitePage(
   const commentsDisabled = data.comments === false;
   const themeMode: PageThemeMode | undefined =
     data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
+  const viewerIsOwner = isDatabaseOwner(hydrated);
 
   // Serve R2-backed $asset if present
   const assetObj = data.asset as { $asset?: string } | undefined;
@@ -134,6 +135,7 @@ export async function resolveSitePage(
       contentType: typeof data.contentType === "string" ? data.contentType : resolved.mimeType,
       cacheControl,
       etag,
+      viewerIsOwner,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(commentsDisabled ? { comments: false } : {}),
       ...(themeMode ? { themeMode } : {}),
@@ -149,6 +151,7 @@ export async function resolveSitePage(
     contentType: typeof data.contentType === "string" ? data.contentType : inferContentType(route),
     cacheControl,
     etag,
+    viewerIsOwner,
     ...(hideChrome ? { hideChrome: true } : {}),
     ...(commentsDisabled ? { comments: false } : {}),
     ...(themeMode ? { themeMode } : {}),

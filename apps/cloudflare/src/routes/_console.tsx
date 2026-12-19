@@ -1,4 +1,4 @@
-import { createFileRoute, Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useLocation, useMatch, useParams } from "@tanstack/react-router";
 import { getHomeState } from "@/server/console-fns.ts";
 import { LandingView } from "@/components/landing-view";
 import { ConsoleHome, type ActiveSelection } from "@/components/console-home";
@@ -38,6 +38,8 @@ function ConsoleWorkspaceLayout() {
   const search = Route.useSearch();
   const location = useLocation();
   const params = useParams({ strict: false }) as { folderId?: string };
+  const inboxMatch = useMatch({ from: "/_console/inbox", shouldThrow: false });
+  const initialInbox = inboxMatch?.loaderData ?? null;
 
   if (!data.session || !data.overview) {
     if (location.pathname === "/") {
@@ -75,6 +77,7 @@ function ConsoleWorkspaceLayout() {
     <>
       <ConsoleHome
         initialOverview={data.overview}
+        initialInbox={initialInbox}
         currentUserId={data.session.userId}
         sessionId={data.session.sessionId}
         impersonating={data.session.impersonating}

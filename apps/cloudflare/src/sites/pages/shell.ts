@@ -8,7 +8,6 @@ import {
   type PageThemeMode,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
-import { databaseRoles } from "../../auth.ts";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
 import { htmlPage } from "../../html-page.ts";
@@ -32,17 +31,35 @@ function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"]
   return { uid: auth.uid!, name, principalType: auth.principalType };
 }
 
+/**
+ * Predict whether a hosted site route is likely to resolve to an HTML page (so shell metadata
+ * can overlap with `DatabaseDO.resolveSitePage`) vs a non-HTML asset extension (`.js`, `.css`,
+ * images, fonts, JSON, etc., where org theme must never be fetched eagerly).
+ */
+export function isLikelyHtmlSiteRoute(route: string): boolean {
+  const clean = (route.split(/[?#]/, 1)[0] ?? "").trim();
+  if (!clean || clean === "/" || clean.endsWith("/")) return true;
+  const lastSegment = clean.slice(clean.lastIndexOf("/") + 1);
+  const dotIndex = lastSegment.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === lastSegment.length - 1) return true;
+  const ext = lastSegment.slice(dotIndex + 1).toLowerCase();
+  return ext === "html" || ext === "htm";
+}
+
 export async function serveShell(
   request: Request,
   env: Env,
   url: URL,
   site: ResolvedSiteTarget,
   timing: ServerTiming,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const primaryOrigin = resolvePrimaryOrigin(env, url);
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
-    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, request, site, { refresh: true }));
+    viewer = await timing.measure("viewer", () =>
+      resolveSiteViewer(env, request, site, { refresh: true, skipDatabaseRoles: true }),
+    );
   } catch (err) {
     const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
     const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
@@ -101,10 +118,49 @@ export async function serveShell(
     return new Response(null, { status: 308, headers: redirectHeaders });
   }
   const db = databaseStub(env, site.orgId, site.databaseId);
+  const trackMemberOpen =
+    request.method === "GET" &&
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    !session?.impersonating &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid);
+  const canStar =
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid) &&
+    Boolean(session);
+  const fetchShellMetadata = () =>
+    Promise.all([
+      loadTheme(env, site.orgId, timing),
+      timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
+      canStar
+        ? timing
+            .measure("workspace", () =>
+              env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!)).getDatabaseWorkspaceState(
+                site.databaseId,
+              ),
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+  // Overlap read-only HTML shell metadata with resolveSitePage on likely HTML routes; never fetch
+  // org theme eagerly on non-HTML file extensions (e.g. .js, .css, images, fonts, .json).
+  const pagePromise = timing.measure("page", () => db.resolveSitePage(auth, site.route));
+  const eagerMetadata = isLikelyHtmlSiteRoute(site.route)
+    ? fetchShellMetadata().then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : null;
+
   let page: ResolvedSitePage | null;
   try {
-    page = await timing.measure("page", () => db.resolveSitePage(auth, site.route));
+    page = await pagePromise;
   } catch (err) {
+    if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
     if (setCookie.length > 0) {
       const errHeaders = new Headers({ "Cache-Control": "no-store" });
       for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
@@ -113,6 +169,7 @@ export async function serveShell(
     throw err;
   }
   if (!page) {
+    if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
     const notFoundHeaders = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
     if (setCookie.length > 0) {
       notFoundHeaders.set("Cache-Control", "no-store");
@@ -122,6 +179,7 @@ export async function serveShell(
   }
 
   if (page.redirectTo) {
+    if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
     const redirectHeaders = new Headers({
       Location: `${site.siteBase}${page.redirectTo}${url.search}`,
       "Cache-Control": "no-store",
@@ -138,6 +196,7 @@ export async function serveShell(
 
   // A site's files (scripts, images) opened directly are served from the sandbox.
   if (!isHtml(page.contentType)) {
+    if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
     headers.set("Location", sandboxUrl);
     return new Response(null, { status: 302, headers });
   }
@@ -145,36 +204,29 @@ export async function serveShell(
   const siteBase = site.siteBase;
   const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
-  const trackMemberOpen =
-    request.method === "GET" &&
-    !previewHideChrome &&
-    !auth.roleSimulation &&
-    !session?.impersonating &&
-    auth.principalType === "user" &&
-    Boolean(auth.uid);
-  const canStar =
-    !previewHideChrome &&
-    !auth.roleSimulation &&
-    auth.principalType === "user" &&
-    Boolean(auth.uid) &&
-    Boolean(session);
-  // Only authorized HTML requests need shell metadata.
-  const [themeState, viewerName, viewerDbRoles, memberDbState] = await Promise.all([
-    loadTheme(env, site.orgId, timing),
-    timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
-    auth.roleSimulation ? auth.dbRoles : timing.measure("roles", () => databaseRoles(env, auth, site.databaseId)),
-    trackMemberOpen || canStar
-      ? timing.measure("workspace", () => {
-          const member = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!));
-          return trackMemberOpen
-            ? member.recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
-            : member.getDatabaseWorkspaceState(site.databaseId);
-        }).catch(() => null)
-      : null,
-  ]);
+  const [themeState, viewerName, memberDbState] = await (async () => {
+    if (eagerMetadata) {
+      const settled = await eagerMetadata;
+      if (!settled.ok) throw settled.error;
+      return settled.value;
+    }
+    return fetchShellMetadata();
+  })();
+
+  if (trackMemberOpen) {
+    const recordOpen = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
+      .recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
+      .catch(() => null);
+    if (ctx) {
+      ctx.waitUntil(recordOpen);
+    } else {
+      void recordOpen;
+    }
+  }
+
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
-  const viewerIsOwner = isDatabaseOwner({ ...auth, dbRoles: viewerDbRoles });
+  const viewerIsOwner = page.viewerIsOwner ?? isDatabaseOwner(auth);
   const cachePartition = shellCachePartition(auth);
   const config: ShellConfig = {
     orgId: site.orgId,

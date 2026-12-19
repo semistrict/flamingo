@@ -27,6 +27,7 @@ export function InboxView({
   databases,
   referenceNowMs,
   unreadCount,
+  initialInbox = null,
   liveConnected,
   liveVersion,
   onUnreadCountChange,
@@ -57,6 +58,7 @@ export function InboxView({
   } = useInboxFeed({
     referenceNowMs,
     initialUnreadCount: unreadCount,
+    initialInbox,
     liveVersion,
     onUnreadCountChange,
   });

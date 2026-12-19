@@ -127,7 +127,10 @@ export interface OrgDatabasesDependencies {
     listAgentSummariesSync(): AgentSummary[];
     listOidcProviderSummariesSync(): Array<{ id: string; issuer: string }>;
   };
-  templates: Pick<OrgTemplatesStore, "getDatabaseTemplateSync" | "deleteDatabaseTemplateSync" | "backfillMissingSiteInfo">;
+  templates: Pick<
+    OrgTemplatesStore,
+    "getDatabaseTemplateSync" | "deleteDatabaseTemplateSync" | "backfillMissingSiteInfo" | "listSync"
+  >;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow OrgDO metadata, theme, connection cleanup, asset cleanup, and cross-DO RPC callbacks. */
   getMetaOrNull(): OrgDatabasesMetaRow | null;

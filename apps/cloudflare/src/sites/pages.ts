@@ -16,7 +16,12 @@ export { escapeHtml, jsonForScript } from "./pages/shared.ts";
  * - `/sandbox/<token>/<route>`: the site's own files, served with an opaque-origin sandbox CSP.
  */
 
-export async function handleSitePageRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+export async function handleSitePageRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx?: ExecutionContext,
+): Promise<Response | null> {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const parsed = parseSiteRoute(url, env.SITE_SUBDOMAIN_BASE);
   if (!parsed) {
@@ -46,6 +51,7 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
         isSubdomain: false,
       },
       timing,
+      ctx,
     );
   } else {
     const primaryOrigin = resolvePrimaryOrigin(env, url);
@@ -56,7 +62,7 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
       });
     } else {
-      response = await serveShell(request, env, url, target, timing);
+      response = await serveShell(request, env, url, target, timing, ctx);
     }
   }
   timing.mark("total");
