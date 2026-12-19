@@ -13,11 +13,17 @@ interface SandboxTokenPayload {
   databaseId: string;
   auth: AuthContext;
   exp: number;
+  hideChrome?: boolean;
 }
 
 export const SANDBOX_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
-export function mintSandboxToken(env: Env, auth: AuthContext, databaseId: string): Promise<string> {
+export function mintSandboxToken(
+  env: Env,
+  auth: AuthContext,
+  databaseId: string,
+  opts?: { hideChrome?: boolean },
+): Promise<string> {
   const now = Date.now();
   const callerExp = auth.expiresAt ?? null;
   if (callerExp !== null && callerExp <= now) {
@@ -29,13 +35,14 @@ export function mintSandboxToken(env: Env, auth: AuthContext, databaseId: string
     databaseId,
     auth,
     exp,
+    ...(opts?.hideChrome ? { hideChrome: true } : {}),
   } satisfies SandboxTokenPayload);
 }
 
 export async function readSandboxToken(
   env: Env,
   token: string,
-): Promise<{ auth: AuthContext; orgId: string; databaseId: string } | null> {
+): Promise<{ auth: AuthContext; orgId: string; databaseId: string; hideChrome?: boolean } | null> {
   const now = Date.now();
   const payload = await unsealJson<SandboxTokenPayload>(env, "sandbox-token", token);
   if (
@@ -52,5 +59,6 @@ export async function readSandboxToken(
     auth: { ...payload.auth, expiresAt: effectiveExp },
     orgId: payload.auth.orgId,
     databaseId: payload.databaseId,
+    ...(payload.hideChrome ? { hideChrome: true } : {}),
   };
 }

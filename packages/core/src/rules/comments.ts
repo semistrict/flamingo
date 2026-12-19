@@ -37,45 +37,70 @@ function validAuthor() {
   return request.resource.data.author is map
     && request.resource.data.author.id == request.auth.uid
     && request.resource.data.author.isOwner == request.auth.token.flamingo.is_owner
-    && (request.auth.token.flamingo.actor_agent == null
-        || request.resource.data.author.agentName == request.auth.token.flamingo.actor_agent.name);
+    && (request.auth.token.flamingo.actor_agent != null
+        || !('agentName' in request.resource.data.author)
+        || request.resource.data.author.agentName == null);
+}
+
+function validResolvedBy() {
+  return !('resolvedBy' in request.resource.data)
+    || request.resource.data.resolvedBy == null
+    || (request.resource.data.resolvedBy is map
+        && request.resource.data.resolvedBy.id == request.auth.uid);
+}
+
+function validThreadRoute() {
+  return request.resource.data.route is string
+    && request.resource.data.route.matches('^/[A-Za-z0-9._~/-]*$')
+    && !request.resource.data.route.matches('.*[.][.].*')
+    && !request.resource.data.route.matches('.*//.*');
+}
+
+function validReaction() {
+  return request.resource.data.keys().hasOnly(['emojis'])
+    && request.resource.data.emojis is list
+    && request.resource.data.emojis.size() <= 20;
 }
 
 match /flamingo:comments/{threadId} {
   allow read: if isOrgMember();
-  allow create: if isAuthorizedWriter() && validAuthor();
-  allow update: if isAuthorizedWriter() && (
-    (isOwner() && request.resource.data.author == resource.data.author)
-    || (resource.flamingo.owner_id == request.auth.uid
-        && request.resource.data.author == resource.data.author)
-    || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])
+  allow create: if isAuthorizedWriter() && validAuthor() && validThreadRoute() && validResolvedBy();
+  allow update: if (
+    isAuthorizedWriter()
+    && resource.flamingo.owner_id == request.auth.uid
+    && request.resource.data.author == resource.data.author
+    && validThreadRoute()
+    && (
+      validResolvedBy()
+      || ('resolvedBy' in resource.data && request.resource.data.resolvedBy == resource.data.resolvedBy)
+    )
+  ) || (
+    (isAuthorizedWriter() || isOwner())
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])
+    && validResolvedBy()
   );
-  allow delete: if isAuthorizedWriter() && (
-    isOwner() || resource.flamingo.owner_id == request.auth.uid
-  );
+  allow delete: if isOwner() || (isAuthorizedWriter() && resource.flamingo.owner_id == request.auth.uid);
 }
 
 match /flamingo:comments/{threadId}/replies/{replyId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor();
-  allow update: if isAuthorizedWriter() && (
-    (isOwner() && request.resource.data.author == resource.data.author)
-    || (resource.flamingo.owner_id == request.auth.uid
-        && request.resource.data.author == resource.data.author)
-  );
-  allow delete: if isAuthorizedWriter() && (
-    isOwner() || resource.flamingo.owner_id == request.auth.uid
-  );
+  allow update: if isAuthorizedWriter()
+    && resource.flamingo.owner_id == request.auth.uid
+    && request.resource.data.author == resource.data.author;
+  allow delete: if isOwner() || (isAuthorizedWriter() && resource.flamingo.owner_id == request.auth.uid);
 }
 
 match /flamingo:comments/{threadId}/reactions/{uid} {
   allow read: if isOrgMember();
-  allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
+  allow create, update: if isAuthorizedWriter() && request.auth.uid == uid && validReaction();
+  allow delete: if isOwner() || (isAuthorizedWriter() && request.auth.uid == uid);
 }
 
 match /flamingo:comments/{threadId}/replies/{replyId}/reactions/{uid} {
   allow read: if isOrgMember();
-  allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
+  allow create, update: if isAuthorizedWriter() && request.auth.uid == uid && validReaction();
+  allow delete: if isOwner() || (isAuthorizedWriter() && request.auth.uid == uid);
 }
 `.trim();
 

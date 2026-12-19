@@ -218,7 +218,8 @@ async function serveShell(
     return new Response(null, { status: 308, headers: redirectHeaders });
   }
 
-  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId)}`;
+  const hideSandboxChrome = Boolean(previewHideChrome || page.hideChrome || page.comments === false);
+  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, hideSandboxChrome ? { hideChrome: true } : undefined)}`;
   const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
   for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
@@ -412,7 +413,7 @@ async function serveSandbox(
   if (metadata instanceof Response) return metadata;
   const [themeState, asset] = metadata;
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const injectPageBridge = inject && !page.hideChrome && page.comments !== false;
+  const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
   const etag = inject
     ? page.etag.replace(/"$/, `-sandbox6-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;

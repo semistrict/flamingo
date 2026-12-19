@@ -87,6 +87,12 @@ describe("hosted site request stages", () => {
     expect(response.headers.get("Server-Timing")).toContain("theme;dur=");
     expect(response.headers.get("Server-Timing")).not.toContain("extensions;");
     expect(response.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
+
+    // Chrome-less preview tokens skip eager page-bridge.js injection and omit -pb1 from the ETag.
+    const chromeless = await serve(`/sandbox/${await mintSandboxToken(env, auth, "db", { hideChrome: true })}/fallback.js`);
+    expect(chromeless.headers.get("ETag")).toContain("-t3\"");
+    expect(chromeless.headers.get("ETag")).not.toContain("-pb1");
+    expect(await chromeless.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
   });
 
   it("gates shell metadata on page authorization and skips all extension/context RPCs", async () => {

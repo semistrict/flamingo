@@ -1198,9 +1198,20 @@ describe("built-in flamingo:comments rules", () => {
     ).toBe(false);
   });
 
-  it("enforces author/owner edits, resolve/reopen, replies, and per-user reactions", () => {
+  it("enforces author/owner edits, resolve/reopen, replies, route validation, and per-user reactions", () => {
     const existing = threadDoc("usr_alice");
-    // Bob cannot edit Alice's body, but CAN resolve the thread
+    const existingReply = doc(
+      "flamingo:comments/thr_1/replies/rep_1",
+      { author: { id: "usr_alice", isOwner: false }, body: "Original reply" },
+      "usr_alice",
+    );
+    const consoleOwner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"], surface: null };
+    const longNamedAgent: AuthContext = {
+      ...member("usr_alice"),
+      agent: { id: "agt_long", name: "A".repeat(120), kind: "coding", scopes: [] },
+    };
+
+    // Bob cannot edit Alice's body, but CAN resolve the thread with his own resolvedBy stamp
     expect(
       allowed(commentsRules, {
         method: "update",
@@ -1216,19 +1227,141 @@ describe("built-in flamingo:comments rules", () => {
         path: "flamingo:comments/thr_1",
         auth: shellBob,
         resource: existing,
-        requestData: { ...existing.data, status: "resolved", resolvedBy: "usr_bob", resolvedAt: "2026-01-02T00:00:00.000Z" },
+        requestData: {
+          ...existing.data,
+          status: "resolved",
+          resolvedBy: { id: "usr_bob", isOwner: false },
+          resolvedAt: "2026-01-02T00:00:00.000Z",
+        },
       }),
     ).toBe(true);
-    // Owner can edit and delete Alice's thread
+    // Forging another user's resolvedBy.id is rejected
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: shellBob,
+        resource: existing,
+        requestData: {
+          ...existing.data,
+          status: "resolved",
+          resolvedBy: { id: "usr_alice", isOwner: false },
+          resolvedAt: "2026-01-02T00:00:00.000Z",
+        },
+      }),
+    ).toBe(false);
+
+    // M1: Owner CANNOT rewrite another user's comment body (thread or reply)
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: shellOwner,
+        resource: existing,
+        requestData: { ...existing.data, body: "Owner rewrote Alice's text" },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1/replies/rep_1",
+        auth: shellOwner,
+        resource: existingReply,
+        requestData: { ...existingReply.data, body: "Owner rewrote Alice's reply" },
+      }),
+    ).toBe(false);
+
+    // Original author CAN edit their own thread even after someone else resolved it
+    const resolvedByBob = doc(
+      "flamingo:comments/thr_1",
+      { ...existing.data, status: "resolved", resolvedBy: { id: "usr_bob", isOwner: false }, resolvedAt: "2026-01-02T00:00:00.000Z" },
+      "usr_alice",
+    );
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: shellAlice,
+        resource: resolvedByBob,
+        requestData: { ...resolvedByBob.data, body: "Clarified typo" },
+      }),
+    ).toBe(true);
+
+    // M3: Owner CAN delete and resolve/reopen directly from Console (surface: null)
     expect(
       allowed(commentsRules, {
         method: "delete",
         path: "flamingo:comments/thr_1",
-        auth: shellOwner,
+        auth: consoleOwner,
         resource: existing,
       }),
     ).toBe(true);
-    // Per-user reactions only for own uid
+    expect(
+      allowed(commentsRules, {
+        method: "delete",
+        path: "flamingo:comments/thr_1/replies/rep_1",
+        auth: consoleOwner,
+        resource: existingReply,
+      }),
+    ).toBe(true);
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: consoleOwner,
+        resource: existing,
+        requestData: {
+          ...existing.data,
+          status: "resolved",
+          resolvedBy: { id: "usr_owner", isOwner: true },
+          resolvedAt: "2026-01-02T00:00:00.000Z",
+        },
+      }),
+    ).toBe(true);
+
+    // L3: Human cannot spoof agentName; named agent with truncated name succeeds
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_fake_agent",
+        auth: shellAlice,
+        resource: null,
+        requestData: { author: { id: "usr_alice", isOwner: false, agentName: "Deploy Bot" }, body: "Hi", route: "/" },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_long_agent",
+        auth: longNamedAgent,
+        resource: null,
+        requestData: { author: { id: "usr_alice", isOwner: false, agentName: "A".repeat(80) }, body: "Hi", route: "/" },
+      }),
+    ).toBe(true);
+
+    // L1: Traversal and unsafe routes are rejected on thread create & update
+    for (const badRoute of ["/../../api/secret", "//evil.com/path", "no-slash", "/page?q=1", "/page#hash", "/a\\b"]) {
+      expect(
+        allowed(commentsRules, {
+          method: "create",
+          path: "flamingo:comments/thr_bad_route",
+          auth: shellAlice,
+          resource: null,
+          requestData: { author: { id: "usr_alice", isOwner: false }, body: "Hi", route: badRoute },
+        }),
+      ).toBe(false);
+      expect(
+        allowed(commentsRules, {
+          method: "update",
+          path: "flamingo:comments/thr_1",
+          auth: shellAlice,
+          resource: existing,
+          requestData: { ...existing.data, route: badRoute },
+        }),
+      ).toBe(false);
+    }
+
+    // L6: Per-user reactions only for own uid, with strict { emojis: list(<=20) } schema
     expect(
       allowed(commentsRules, {
         method: "create",
@@ -1245,6 +1378,33 @@ describe("built-in flamingo:comments rules", () => {
         auth: shellBob,
         resource: null,
         requestData: { emojis: ["👍"] },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1/reactions/usr_bob",
+        auth: shellBob,
+        resource: null,
+        requestData: { emojis: ["👍"], extra: "nope" },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1/reactions/usr_bob",
+        auth: shellBob,
+        resource: null,
+        requestData: { emojis: Array.from({ length: 21 }, (_, i) => `e${i}`) },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1/replies/rep_1/reactions/usr_bob",
+        auth: shellBob,
+        resource: null,
+        requestData: { emojis: "not-a-list" },
       }),
     ).toBe(false);
   });

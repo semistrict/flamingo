@@ -22,13 +22,18 @@ import {
 } from "@flamingo/protocol";
 import {
   compiledCommentsRules,
+  compileRules,
   DatabaseRules,
   defaultRulesBundle,
+  isDatabaseOwner,
   prepareRulesBundle,
   runSecurityAudit,
   sha256Hex,
+  type AuthorizeInput,
+  type AuthorizeResult,
   type CompiledRules,
   type PreparedRulesBundle,
+  type RulesDocument,
 } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
 import { indexSignature } from "./database-indexes.ts";
@@ -48,6 +53,119 @@ const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
   [RESERVED_APIS_COLLECTION, "outside APIs"],
   [RESERVED_BINDINGS_COLLECTION, "bindings"],
 ]);
+
+/** Whether a collection or document path targets a retired legacy `ext:*` namespace. */
+export function isLegacyExtPath(path: string): boolean {
+  return path.replace(/^\/+|\/+$/g, "").startsWith("ext:");
+}
+
+const LEGACY_EXT_RULES_SOURCE = `
+function isOwner() {
+  return request.auth != null
+    && request.auth.token.flamingo.org_member == true
+    && request.auth.token.flamingo.is_owner == true;
+}
+
+match /{document=**} {
+  allow read, delete: if isOwner();
+}
+`.trim();
+
+let cachedCompiledLegacyExtRules: CompiledRules | null = null;
+
+/** Compiled lockdown rules for retired legacy `ext:*` collections (owners only; deny-all for non-owners). */
+export function compiledLegacyExtRules(): CompiledRules {
+  if (cachedCompiledLegacyExtRules) return cachedCompiledLegacyExtRules;
+  const result = compileRules(LEGACY_EXT_RULES_SOURCE);
+  if (!result.ok) {
+    throw new FlamingoError(
+      "INTERNAL_ERROR",
+      `Built-in legacy ext: rules failed to compile: ${result.diagnostics.map((d) => d.message).join("; ")}`,
+    );
+  }
+  cachedCompiledLegacyExtRules = result.rules;
+  return cachedCompiledLegacyExtRules;
+}
+
+/**
+ * Stored bindings (`bindingId`), service principals (without role simulation or `enforceRules`),
+ * and explicit internal `enforceRules === false` owner overrides always bypass built-in collection
+ * rules (honoring the invariant that bindings' `this.env.DB` evaluates no Security Rules).
+ */
+function hasTrustedRulesBypass(auth: AuthContext): boolean {
+  if (!isDatabaseOwner(auth)) return false;
+  return Boolean(
+    auth.bindingId ||
+      auth.enforceRules === false ||
+      (!auth.roleSimulation && !auth.enforceRules && auth.principalType === "service"),
+  );
+}
+
+export type CommentsPageAccessCheck = (
+  auth: AuthContext,
+  docPath: string,
+  recordData?: Record<string, unknown> | null,
+  batchState?: ReadonlyMap<string, RulesDocument | null>,
+) => boolean;
+
+class CommentsDatabaseRules extends DatabaseRules {
+  private readonly trusted: DatabaseRules;
+  private readonly canAccessCommentsPage?: CommentsPageAccessCheck;
+
+  constructor(
+    compiled: CompiledRules,
+    documents: { get(docPath: string): RulesDocument | null },
+    canAccessCommentsPage?: CommentsPageAccessCheck,
+  ) {
+    super(compiled, documents, { bypassOwners: false });
+    this.trusted = new DatabaseRules(compiled, documents, { bypassOwners: true });
+    this.canAccessCommentsPage = canAccessCommentsPage;
+  }
+
+  override authorize(input: AuthorizeInput): AuthorizeResult {
+    if (hasTrustedRulesBypass(input.auth)) {
+      return this.trusted.authorize(input);
+    }
+    if (this.canAccessCommentsPage) {
+      if (
+        input.resource &&
+        !this.canAccessCommentsPage(input.auth, input.path, input.resource.data, input.batchBefore)
+      ) {
+        return { allowed: false, bypass: null, evaluations: [] };
+      }
+      if (
+        input.requestData &&
+        !this.canAccessCommentsPage(input.auth, input.path, input.requestData, input.batchAfter)
+      ) {
+        return { allowed: false, bypass: null, evaluations: [] };
+      }
+      if (
+        !input.resource &&
+        !input.requestData &&
+        !this.canAccessCommentsPage(input.auth, input.path, null)
+      ) {
+        return { allowed: false, bypass: null, evaluations: [] };
+      }
+    }
+    return super.authorize(input);
+  }
+
+  override assertAllowed(input: AuthorizeInput): void {
+    if (hasTrustedRulesBypass(input.auth)) {
+      this.trusted.assertAllowed(input);
+      return;
+    }
+    super.assertAllowed(input);
+  }
+
+  override assertQueryAllowed(input: Parameters<DatabaseRules["assertQueryAllowed"]>[0]): void {
+    if (hasTrustedRulesBypass(input.auth)) {
+      this.trusted.assertQueryAllowed(input);
+      return;
+    }
+    super.assertQueryAllowed(input);
+  }
+}
 
 /** Stored form of a rules bundle: canonical source text plus index settings. */
 export function serializeRulesBundle(bundle: PreparedRulesBundle): string {
@@ -110,6 +228,7 @@ export interface DatabaseRulesDependencies {
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   getRecordSync(docPath: string): RecordEnvelope | null;
+  canAccessCommentsPageSync?: CommentsPageAccessCheck;
   checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null;
   saveIdempotencySync(auth: AuthContext, key: string, requestHash: string, response: unknown): void;
   startIndexRebuildSync(): void;
@@ -151,7 +270,14 @@ export class DatabaseRulesStore {
   }
 
   rulesForPath(path: string): DatabaseRules {
-    if (isCommentsPath(path)) return this.bindRules(compiledCommentsRules(), false);
+    if (isCommentsPath(path)) {
+      return new CommentsDatabaseRules(
+        compiledCommentsRules(),
+        { get: (p) => this.deps.getRecordSync(p) },
+        this.deps.canAccessCommentsPageSync,
+      );
+    }
+    if (isLegacyExtPath(path)) return this.bindRules(compiledLegacyExtRules());
     return this.rules();
   }
 

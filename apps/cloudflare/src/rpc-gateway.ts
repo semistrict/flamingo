@@ -486,7 +486,10 @@ export class SiteDatabaseCapability extends ConnectedDatabaseCapability implemen
     origin?: string,
     current: CurrentAuth = pageViewer(env, auth, databaseId),
   ) {
-    super(env, auth, databaseId, origin, current, { assertWritable: assertSiteWritable });
+    super(env, auth, databaseId, origin, current, {
+      assertReadable: assertSiteReadable,
+      assertWritable: assertSiteWritable,
+    });
   }
 
   reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
@@ -510,11 +513,30 @@ function pageViewer(env: Env, auth: AuthContext, databaseId: string): CurrentAut
   return () => currentSiteAuth(env, auth, databaseId);
 }
 
+function isLegacyExtPath(path: string): boolean {
+  return path.replace(/^\/+|\/+$/g, "").startsWith("ext:");
+}
+
+function assertSiteReadable(path: string): void {
+  if (isLegacyExtPath(path)) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Pages and code_execute code cannot read '${path}': legacy ext: collections are locked down.`,
+    );
+  }
+}
+
 function assertSiteWritable(path: string): void {
   if (isReservedPath(path)) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
       `Pages and code_execute code cannot write to '${path}': the flamingo: collections are isolated from hosted page scripts.`,
+    );
+  }
+  if (isLegacyExtPath(path)) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Pages and code_execute code cannot write to '${path}': legacy ext: collections are locked down.`,
     );
   }
 }

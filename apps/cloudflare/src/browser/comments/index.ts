@@ -50,6 +50,11 @@ import {
 const OWNER_ID = "comments";
 const NS = RESERVED_COMMENTS_COLLECTION;
 const CACHE_KEY = "snapshot:v1";
+const SAFE_COMMENT_ROUTE_RE = /^\/[A-Za-z0-9._~/-]*$/;
+
+function isSafeCommentRoute(route: string): boolean {
+  return SAFE_COMMENT_ROUTE_RE.test(route) && !route.includes("..") && !route.includes("//");
+}
 
 const SELECTION_ACTIONS = [{ id: "comment", label: "Comment", icon: "comment" as const }];
 const VISUAL_ACTIONS = [
@@ -530,11 +535,15 @@ export function mountComments(opts: {
     onSelectThread: (thread) => {
       activeThreadId = thread.id;
       const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
-      const threadRoute = String(thread.data.route || "/");
+      const threadRoute = typeof thread.data.route === "string" && thread.data.route ? thread.data.route : "/";
+      if (!isSafeCommentRoute(threadRoute)) {
+        sidebar.showToast("Cannot navigate to an invalid comment route.");
+        syncPageOverlays();
+        return;
+      }
       if (threadRoute !== activeRoute) {
-        const clean = threadRoute.startsWith("/") ? threadRoute : `/${threadRoute}`;
         pendingScroll = { anchor, itemId: thread.id };
-        frame.src = `${config.sandboxBase}${clean}`;
+        frame.src = `${config.sandboxBase}${threadRoute}`;
       } else {
         void pageBridge?.scrollTo(anchor, { pulse: true, itemId: thread.id }).catch(() => {});
       }

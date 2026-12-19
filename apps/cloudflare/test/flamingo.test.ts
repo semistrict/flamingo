@@ -13,6 +13,8 @@ import {
   type LiveQueryServerFrame,
   type DatabaseCopyPage,
   type LogsWatchResponse,
+  type QueryResponse,
+  type RecordEnvelope,
   RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
@@ -5857,6 +5859,313 @@ match /approvals/{approvalId} {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("enforces Wave 16 security hardening on flamingo:comments, page-access gating, legacy ext: lockdown, and chrome-less previews", async () => {
+    const ctx = await bootstrapOrgAndDb("comments-hardening");
+    const { orgId, databaseId: dbId, ownerUserId, endUserId } = ctx;
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbId));
+
+    const ownerAuth = {
+      orgId,
+      principalType: "user" as const,
+      uid: ownerUserId,
+      issuer: null,
+      member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: ["owner"],
+      agent: null,
+      session: null,
+      claims: { name: "Alice" },
+      scopes: ["*"],
+    };
+    const peerAuth = {
+      orgId,
+      principalType: "user" as const,
+      uid: endUserId,
+      issuer: "https://idp.test",
+      member: { id: `mem_${orgId}:${endUserId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: { name: "Bob" },
+      scopes: ["*"],
+    };
+    const peerShellAuth = { ...peerAuth, surface: "comments" as const };
+    const ownerShellAuth = { ...ownerAuth, surface: "comments" as const };
+    const bindingAuth = { ...peerAuth, bindingId: "MODERATOR" };
+
+    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
+      route: "/",
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><body><h1>Public Home</h1></body></html>",
+    });
+    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
+      route: "/secret",
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><body><h1>Secret Page</h1></body></html>",
+    });
+
+    // H1 + M2: Forged `author` and `resolvedBy` are unconditionally overwritten server-side
+    const forgedThread = (await dbStub.createRecord(peerShellAuth, "flamingo:comments", {
+      route: "/",
+      status: "open",
+      anchor: { type: "page" },
+      body: "Trying to spoof CEO",
+      author: { id: ownerUserId, name: "Alice (CEO)", handle: "alice-ceo", isOwner: true, agentName: "Deploy Bot" },
+      resolvedBy: { id: ownerUserId, name: "Alice (CEO)" },
+    })) as unknown as RecordEnvelope;
+    expect(forgedThread.data.author).toMatchObject({
+      id: endUserId,
+      name: "Bob",
+      isOwner: false,
+    });
+    expect((forgedThread.data.author as Record<string, unknown>).agentName).toBeUndefined();
+    expect(forgedThread.data.resolvedBy).toBeNull();
+    expect(forgedThread.data.resolvedAt).toBeNull();
+
+    const forgedReply = (await dbStub.createRecord(peerShellAuth, `flamingo:comments/${forgedThread.id}/replies`, {
+      body: "Spoofed reply author",
+      author: { id: ownerUserId, name: "Alice (CEO)", isOwner: true, agentName: "Deploy Bot" },
+    })) as unknown as RecordEnvelope;
+    expect(forgedReply.data.author).toMatchObject({
+      id: endUserId,
+      name: "Bob",
+      isOwner: false,
+    });
+    expect((forgedReply.data.author as Record<string, unknown>).agentName).toBeUndefined();
+
+    const forgedResolve = (await dbStub.updateRecord(peerShellAuth, forgedThread.path, {
+      status: "resolved",
+      resolvedBy: { id: ownerUserId, name: "Alice (CEO)", isOwner: true },
+      resolvedAt: "1999-01-01T00:00:00.000Z",
+    })) as unknown as RecordEnvelope;
+    expect(forgedResolve.data.status).toBe("resolved");
+    expect(forgedResolve.data.resolvedBy).toMatchObject({ id: endUserId, name: "Bob", isOwner: false });
+    expect(forgedResolve.data.resolvedAt).not.toBe("1999-01-01T00:00:00.000Z");
+
+    const reopened = (await dbStub.updateRecord(peerShellAuth, forgedThread.path, {
+      status: "open",
+      resolvedBy: { id: ownerUserId, name: "Alice (CEO)" },
+    })) as unknown as RecordEnvelope;
+    expect(reopened.data.status).toBe("open");
+    expect(reopened.data.resolvedBy).toBeNull();
+    expect(reopened.data.resolvedAt).toBeNull();
+
+    // L1: Path traversal routes on comment threads are rejected
+    await expect(
+      Promise.resolve(
+        dbStub.createRecord(peerShellAuth, "flamingo:comments", {
+          route: "/../../api/secret",
+          status: "open",
+          anchor: { type: "page" },
+          body: "Traversal",
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+
+    // L6: Oversized and extra-field reaction payloads are rejected
+    await expect(
+      Promise.resolve(
+        dbStub.createRecord(
+          peerShellAuth,
+          `${forgedThread.path}/reactions`,
+          { emojis: ["👍"], extra: "forbidden" },
+          { id: endUserId },
+        ),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    await expect(
+      Promise.resolve(
+        dbStub.createRecord(
+          peerShellAuth,
+          `${forgedThread.path}/reactions`,
+          { emojis: Array.from({ length: 21 }, (_, i) => `e${i}`) },
+          { id: endUserId },
+        ),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+
+    // M1 + M3: Owner CANNOT edit another user's comment body, CAN resolve & delete from Console (surface: null)
+    await expect(
+      Promise.resolve(
+        dbStub.updateRecord(ownerShellAuth, forgedThread.path, { body: "Owner rewrote Bob's comment" }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    await expect(
+      Promise.resolve(
+        dbStub.updateRecord(ownerShellAuth, forgedReply.path, { body: "Owner rewrote Bob's reply" }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    const ownerConsoleResolved = (await dbStub.updateRecord(ownerAuth, forgedThread.path, {
+      status: "resolved",
+    })) as unknown as RecordEnvelope;
+    expect(ownerConsoleResolved.data.status).toBe("resolved");
+    expect(ownerConsoleResolved.data.resolvedBy).toMatchObject({ id: ownerUserId, isOwner: true });
+    await dbStub.deleteRecord(ownerAuth, forgedReply.path);
+    expect(await dbStub.getRecord(ownerAuth, forgedReply.path)).toBeNull();
+
+    // M3: Stored bindings (`bindingId`) still bypass `flamingo:comments` rules
+    const bindingThread = (await dbStub.createRecord(bindingAuth, "flamingo:comments", {
+      route: "/",
+      status: "open",
+      anchor: { type: "page" },
+      body: "Created by trusted binding",
+    })) as unknown as RecordEnvelope;
+    expect(bindingThread.id).toBeTruthy();
+
+    // H2: Comments are gated on the database's own `flamingo:pages` Security Rules
+    await dbStub.rulesApply(ownerAuth, {
+      rules: `
+function isOwner() {
+  return request.auth != null && request.auth.token.flamingo.is_owner == true;
+}
+match /flamingo:pages/{pageId} {
+  allow get: if isOwner() || resource.data.route == "/";
+}
+      `.trim(),
+    });
+    const secretThread = (await dbStub.createRecord(ownerShellAuth, "flamingo:comments", {
+      route: "/secret",
+      status: "open",
+      anchor: { type: "page" },
+      body: "Owner secret discussion",
+    })) as unknown as RecordEnvelope;
+    // Non-owner cannot read or create comments on `/secret`
+    await expect(Promise.resolve(dbStub.getRecord(peerAuth, secretThread.path))).rejects.toThrow(/RULE_DENIED/);
+    await expect(
+      Promise.resolve(
+        dbStub.createRecord(peerShellAuth, "flamingo:comments", {
+          route: "/secret",
+          status: "open",
+          anchor: { type: "page" },
+          body: "Unauthorized secret comment",
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    // Unfiltered query includes `/secret` thread -> denied ("rules are not filters"), while filtered to `/` succeeds
+    await expect(
+      Promise.resolve(
+        dbStub.queryRecords(peerAuth, {
+          collection: "flamingo:comments",
+          collectionGroup: false,
+          recursive: false,
+          limit: 50,
+          explain: false,
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    const publicOnly = (await dbStub.queryRecords(peerAuth, {
+      collection: "flamingo:comments",
+      collectionGroup: false,
+      recursive: false,
+      where: { route: "/" },
+      limit: 50,
+      explain: false,
+    })) as unknown as QueryResponse;
+    expect(publicOnly.records.length).toBeGreaterThan(0);
+
+    // Restricting ALL pages to owners blocks non-owners from reading or creating any comments
+    await dbStub.rulesApply(ownerAuth, {
+      rules: `
+function isOwner() {
+  return request.auth != null && request.auth.token.flamingo.is_owner == true;
+}
+match /flamingo:pages/{pageId} {
+  allow get: if isOwner();
+}
+      `.trim(),
+    });
+    await expect(
+      Promise.resolve(
+        dbStub.queryRecords(peerAuth, {
+          collection: "flamingo:comments",
+          collectionGroup: false,
+          recursive: false,
+          where: { route: "/" },
+          limit: 50,
+          explain: false,
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    await expect(
+      Promise.resolve(
+        dbStub.createRecord(peerShellAuth, "flamingo:comments", {
+          route: "/",
+          status: "open",
+          anchor: { type: "page" },
+          body: "Blocked when pages are owner-only",
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+
+    // M4: Legacy `ext:*` collections are locked down for non-owners and hosted page scripts even under default rules
+    await dbStub.rulesApply(ownerAuth, {
+      rules: `match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }`,
+    });
+    const legacyComment = (await dbStub.createRecord(ownerAuth, "ext:comments", {
+      body: "Historical comment",
+    })) as unknown as RecordEnvelope;
+    await expect(Promise.resolve(dbStub.getRecord(peerAuth, legacyComment.path))).rejects.toThrow(/RULE_DENIED/);
+    await expect(
+      Promise.resolve(
+        dbStub.queryRecords(peerAuth, {
+          collection: "ext:comments",
+          collectionGroup: false,
+          recursive: false,
+          limit: 10,
+          explain: false,
+        }),
+      ),
+    ).rejects.toThrow(/RULE_DENIED/);
+    await expect(Promise.resolve(dbStub.createRecord(peerAuth, "ext:comments", { body: "nope" }))).rejects.toThrow(
+      /RULE_DENIED/,
+    );
+
+    const origFetch = globalThis.fetch;
+    const ownerPreviewToken = await mintSitePreviewToken(env, {
+      orgId,
+      databaseId: dbId,
+      auth: ownerAuth,
+      hideChrome: true,
+    });
+    try {
+      // L4: Chrome-less preview skips eager page-bridge.js injection
+      const chromelessShell = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/`, {
+        headers: { Cookie: `${SITE_PREVIEW_COOKIE}=${ownerPreviewToken}` },
+      });
+      expect(chromelessShell.status).toBe(200);
+      const chromelessHtml = await chromelessShell.text();
+      const sbMatch = /data-src="([^"]+)"/.exec(chromelessHtml);
+      expect(sbMatch).toBeTruthy();
+      const chromelessSandbox = await SELF.fetch(`https://flamingo.test${sbMatch![1]!}`);
+      expect(chromelessSandbox.status).toBe(200);
+      expect(chromelessSandbox.headers.get("ETag")).not.toContain("-pb1");
+      expect(await chromelessSandbox.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
+
+      // M4: Hosted page script (`site()`) cannot read or write `ext:comments` even as owner
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        const headers = new Headers(req.headers);
+        headers.set("Cookie", `${SITE_PREVIEW_COOKIE}=${ownerPreviewToken}`);
+        return SELF.fetch(new Request(req, { headers }));
+      }) as typeof fetch;
+      await expect(
+        Promise.resolve(
+          newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+            .site({ orgId, databaseId: dbId })
+            .create("ext:comments", { body: "page write" }),
+        ),
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|ext:/);
+      await expect(
+        Promise.resolve(
+          newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+            .site({ orgId, databaseId: dbId })
+            .query({ collection: "ext:comments" }),
+        ),
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|ext:/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }, 30_000);
 
   it("downloads and uploads files (2-phase) through Worker-signed URLs", async () => {
     const ctx = await bootstrapOrgAndDb("signed-assets");

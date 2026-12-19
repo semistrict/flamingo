@@ -19,9 +19,11 @@ import {
   parseCollectionPath,
   parseDocumentPath,
   isGenericAgentDisplayName,
+  isCommentsPath,
   isReservedPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   parseBindingDefinition,
   BINDING_NAME_RE,
@@ -112,6 +114,7 @@ import {
   processIdentityFieldsForWrite,
   refreshIdentityParticipants,
   resolveInlineServerTimestamps,
+  type RulesDocument,
   type SealedIdentityPayload,
   selectRecordFields,
   sha256Hex,
@@ -136,7 +139,7 @@ import {
   VECTOR_TABLES_SQL,
 } from "./database-indexes.ts";
 import { DatabaseRolesStore, ROLES_TABLE_SQL } from "./database-roles.ts";
-import { DatabaseRulesStore, RULES_TABLES_SQL } from "./database-rules.ts";
+import { DatabaseRulesStore, isLegacyExtPath, RULES_TABLES_SQL } from "./database-rules.ts";
 import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
@@ -630,6 +633,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
+      canAccessCommentsPageSync: (auth, docPath, recordData, batchState) =>
+        this.canAccessCommentsPageSync(auth, this.resolveCommentRouteSync(docPath, recordData, batchState)),
       checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
       saveIdempotencySync: (auth, key, requestHash, response) =>
         this.saveIdempotencySync(auth, key, requestHash, response),
@@ -2127,6 +2132,119 @@ export class DatabaseDO extends FlamingoDurableObject {
     return nextSeq;
   }
 
+  /* ----------------------------- `flamingo:comments` Page-Access Gate ----------------------------- */
+
+  private findSitePageForRouteSync(
+    pages: readonly RecordEnvelope[],
+    rawRoute: string,
+  ): RecordEnvelope | null {
+    const cleanRoute = normalizePageRoute(rawRoute);
+    const candidates = cleanRoute === "/" ? ["/", "/index.html"] : [cleanRoute, `${cleanRoute}/index.html`];
+    for (const targetRoute of candidates) {
+      const hit = pages.find(
+        (page) => typeof page.data.route === "string" && normalizePageRoute(page.data.route) === targetRoute,
+      );
+      if (hit) return hit;
+    }
+    return pages.find((page) => page.data.spaFallback === true) ?? null;
+  }
+
+  private resolveCommentRouteSync(
+    docPath: string,
+    recordData?: Record<string, unknown> | null,
+    batchState?: ReadonlyMap<string, RulesDocument | null>,
+    threadRouteCache?: Map<string, string | null>,
+  ): string | null {
+    const segs = docPath.replace(/^\/+|\/+$/g, "").split("/");
+    if (segs.length < 2 || segs[0] !== RESERVED_COMMENTS_COLLECTION) return null;
+    const threadId = segs[1]!;
+    if (segs.length === 2) {
+      const route = typeof recordData?.route === "string" ? recordData.route : null;
+      threadRouteCache?.set(threadId, route);
+      return route;
+    }
+    if (threadRouteCache?.has(threadId)) return threadRouteCache.get(threadId)!;
+    const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${threadId}`;
+    const thread = batchState?.has(threadPath)
+      ? batchState.get(threadPath)
+      : this.getRecordSync(threadPath);
+    const route = typeof thread?.data?.route === "string" ? thread.data.route : null;
+    threadRouteCache?.set(threadId, route);
+    return route;
+  }
+
+  private canAccessCommentsPageSync(
+    hydrated: AuthContext,
+    route?: string | null,
+    opts?: { cachedPages?: readonly RecordEnvelope[]; onRead?: (docPath: string) => void },
+  ): boolean {
+    if (!isAuthenticatedOrgMember(hydrated)) return false;
+    if (isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId)) return true;
+
+    const pages = opts?.cachedPages ?? this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
+    const rules = this.rulesStore.rules();
+    const canGetPage = (page: RecordEnvelope): boolean => {
+      opts?.onRead?.(page.path);
+      return rules.authorize({
+        method: "get",
+        path: page.path,
+        auth: hydrated,
+        resource: this.hydrateLiveParticipants(page),
+        ...(opts?.onRead ? { onRead: opts.onRead } : {}),
+      }).allowed;
+    };
+    const canListPages = (): boolean => {
+      try {
+        rules.assertQueryAllowed({
+          auth: hydrated,
+          scope: RESERVED_PAGES_COLLECTION,
+          collectionPath: RESERVED_PAGES_COLLECTION,
+          documents: [],
+          query: {},
+          ...(opts?.onRead ? { onRead: opts.onRead } : {}),
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (route) {
+      const matched = this.findSitePageForRouteSync(pages, route);
+      if (matched) return canGetPage(matched);
+    }
+    if (pages.length > 0) return pages.some(canGetPage);
+    return canListPages();
+  }
+
+  private assertCommentsPageAccessSync(
+    hydrated: AuthContext,
+    route?: string | null,
+    opts?: {
+      path?: string;
+      method?: string;
+      cachedPages?: readonly RecordEnvelope[];
+      onRead?: (docPath: string) => void;
+      hint?: string;
+    },
+  ): void {
+    if (this.canAccessCommentsPageSync(hydrated, route, opts)) return;
+    const targetPath = opts?.path ?? RESERVED_COMMENTS_COLLECTION;
+    const method = opts?.method ?? "read";
+    throw new FlamingoError(
+      "RULE_DENIED",
+      `Operation '${method}' on '${targetPath}' denied: caller cannot read the corresponding page in '${RESERVED_PAGES_COLLECTION}'.`,
+      {
+        details: {
+          path: targetPath,
+          method,
+          ...(route ? { route } : {}),
+        },
+        ...(opts?.hint ? { hint: opts.hint } : {}),
+      },
+    );
+  }
+
   async getRecord(auth: AuthContext, rawPath: string): Promise<RecordEnvelope | null> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -2135,6 +2253,10 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     const rec = this.getRecordSync(parsed.documentPath);
     this.chargeUsageSync(hydrated, "op.read", 1);
+    if (isCommentsPath(parsed.documentPath)) {
+      const route = rec ? this.resolveCommentRouteSync(parsed.documentPath, rec.data) : null;
+      this.assertCommentsPageAccessSync(hydrated, route, { path: parsed.documentPath, method: "get" });
+    }
     if (!rec) return null;
 
     this.rulesStore.rulesForPath(parsed.documentPath).assertAllowed({
@@ -2170,6 +2292,37 @@ export class DatabaseDO extends FlamingoDurableObject {
     const withActors = existing
       ? this.resolveInlineActorMarkers(hydrated, applyAtomicPatch(existing.data, rawData, nowIso))
       : resolveInlineServerTimestamps(this.resolveInlineActorMarkers(hydrated, rawData), nowIso);
+    if (isCommentsPath(docPath)) {
+      const segs = docPath.split("/");
+      const isThread = segs.length === 2;
+      const isReply = segs.length === 4 && segs[2] === "replies";
+      if (!existing && (isThread || isReply)) {
+        withActors.author = this.buildCallerActorStamp(hydrated);
+        if (isThread) {
+          if (withActors.status === "resolved") {
+            withActors.resolvedBy = this.buildCallerActorStamp(hydrated);
+            withActors.resolvedAt = nowIso;
+          } else if (
+            withActors.status === "open" ||
+            (rawData.resolvedBy !== undefined && rawData.resolvedBy !== null)
+          ) {
+            withActors.resolvedBy = null;
+            withActors.resolvedAt = null;
+          }
+        }
+      } else if (existing && isThread) {
+        if (withActors.status === "open") {
+          withActors.resolvedBy = null;
+          withActors.resolvedAt = null;
+        } else if (
+          (withActors.status === "resolved" && existing.data.status !== "resolved") ||
+          (rawData.resolvedBy !== undefined && rawData.resolvedBy !== null)
+        ) {
+          withActors.resolvedBy = this.buildCallerActorStamp(hydrated);
+          withActors.resolvedAt = nowIso;
+        }
+      }
+    }
     const withDbRefs = await this.resolveDbRefsForWrite(
       meta,
       withActors,
@@ -2485,6 +2638,70 @@ export class DatabaseDO extends FlamingoDurableObject {
       query: { limit: req.limit, orderBy: req.orderBy },
       ...(onRead ? { onRead } : {}),
     });
+    if (isCommentsPath(req.collection)) {
+      if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
+        const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
+        const threadRouteCache = new Map<string, string | null>();
+        const colSegs = req.collection.replace(/^\/+|\/+$/g, "").split("/");
+        const scopedThreadRoute =
+          colSegs.length >= 2
+            ? this.resolveCommentRouteSync(`${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`, null, undefined, threadRouteCache)
+            : null;
+        this.assertCommentsPageAccessSync(hydrated, scopedThreadRoute, {
+          path: req.collection,
+          method: "list",
+          cachedPages: pages,
+          onRead,
+        });
+        for (const rec of matched) {
+          if (!isCommentsPath(rec.path)) continue;
+          const route = this.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
+          this.assertCommentsPageAccessSync(hydrated, route, {
+            path: req.collection,
+            method: "list",
+            cachedPages: pages,
+            onRead,
+            hint: "Rules are not filters: constrain the query (e.g. with a `where` filter on `route`) so every matching comment belongs to a page you may read, then retry.",
+          });
+        }
+      }
+    } else if (scope.kind !== "collection") {
+      let cachedPages: RecordEnvelope[] | null = null;
+      let threadRouteCache: Map<string, string | null> | null = null;
+      for (const rec of matched) {
+        if (isLegacyExtPath(rec.path)) {
+          this.rulesStore.rulesForPath(rec.path).assertAllowed({
+            method: "list",
+            path: rec.path,
+            auth: hydrated,
+            resource: rec,
+            query: { limit: req.limit, orderBy: req.orderBy },
+            ...(onRead ? { onRead } : {}),
+          });
+        } else if (isCommentsPath(rec.path)) {
+          this.rulesStore.rulesForPath(rec.path).assertAllowed({
+            method: "list",
+            path: rec.path,
+            auth: hydrated,
+            resource: rec,
+            query: { limit: req.limit, orderBy: req.orderBy },
+            ...(onRead ? { onRead } : {}),
+          });
+          if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
+            cachedPages ??= this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
+            threadRouteCache ??= new Map<string, string | null>();
+            const route = this.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
+            this.assertCommentsPageAccessSync(hydrated, route, {
+              path: req.collection,
+              method: "list",
+              cachedPages,
+              onRead,
+              hint: "Rules are not filters: constrain the query so every matching comment belongs to a page you may read, then retry.",
+            });
+          }
+        }
+      }
+    }
     return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
   }
 
@@ -2878,6 +3095,22 @@ export class DatabaseDO extends FlamingoDurableObject {
       // Authorize every operation with full visibility of both pre-batch (`get`/`exists`) and
       // final post-batch (`getAfter`/`existsAfter`) document states.
       for (const staged of stagedOps) {
+        if (isCommentsPath(staged.op.path)) {
+          if (staged.before) {
+            const beforeRoute = this.resolveCommentRouteSync(staged.op.path, staged.before.data, batchBefore);
+            this.assertCommentsPageAccessSync(hydrated, beforeRoute, {
+              path: staged.op.path,
+              method: staged.op.op,
+            });
+          }
+          if (staged.after) {
+            const afterRoute = this.resolveCommentRouteSync(staged.op.path, staged.after.data, batchAfter);
+            this.assertCommentsPageAccessSync(hydrated, afterRoute, {
+              path: staged.op.path,
+              method: staged.op.op,
+            });
+          }
+        }
         this.rulesStore.rulesForPath(staged.op.path).assertAllowed({
           method: staged.op.op,
           path: staged.op.path,
@@ -2905,6 +3138,10 @@ export class DatabaseDO extends FlamingoDurableObject {
         }
         const parsedTarget = parseDocumentPath(docPath);
         if (!alreadyAuthorized) {
+          if (isCommentsPath(docPath)) {
+            const route = this.resolveCommentRouteSync(docPath, existing.data, batchBefore);
+            this.assertCommentsPageAccessSync(hydrated, route, { path: docPath, method: "delete" });
+          }
           this.rulesStore.rulesForPath(docPath).assertAllowed({
             method: "delete",
             path: docPath,
