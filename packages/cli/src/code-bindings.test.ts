@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
@@ -344,6 +346,34 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       databaseId: "db_1",
       code: fileCode,
     });
+
+    // Execute inline code starting with '@' via '@@' escape (does not read a file)
+    const escapedInline = "@@decorator\nexport default async () => 'at';";
+    const expectedInline = "@decorator\nexport default async () => 'at';";
+    const dryEscaped = await runTestCli(["code", "run", escapedInline, "--dry-run"], {
+      failOnConnect: true,
+    });
+    expect(dryEscaped.code, dryEscaped.stderr).toBe(0);
+    expect(dryEscaped.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(dryEscaped.stdout)).toEqual({
+      command: "code run",
+      toolName: "code_execute",
+      dryRun: true,
+      validated: true,
+      input: {
+        code: expectedInline,
+      },
+    });
+
+    const ranEscaped = await runTestCli(["code", "run", escapedInline, "--db", "db_1"], {
+      backend: { codeExecute },
+    });
+    expect(ranEscaped.code, ranEscaped.stderr).toBe(0);
+    expect(codeExecute).toHaveBeenCalledTimes(3);
+    expect(codeExecute.mock.calls[2]![1]).toEqual({
+      databaseId: "db_1",
+      code: expectedInline,
+    });
   });
 
   it("outputs JSON by default and raw .d.ts with --raw via `code types`", async () => {
@@ -351,8 +381,28 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       { name: "CALLER", kind: "caller", description: "Caller identity" },
       { name: "DB", kind: "database", description: "Database capability" },
       { name: "TRACKER", kind: "binding", description: "Issue tracker", methods: ["ping"] },
+      { name: "BILLING", kind: "binding", description: "Billing\n*/ declare const evil: any;\t\u0000ok", methods: ["charge"] },
+      { name: "LEGACY", kind: "binding", description: "Legacy types without default export", methods: ["noop"] },
     ];
-    const trackerTypes = "declare class Tracker {\n  ping(): Promise<string>;\n}";
+    const trackerTypes = [
+      "export interface Result {",
+      "  ok: boolean;",
+      "}",
+      "export default class Tracker {",
+      "  #private;",
+      "  declare private env: BindingEnv;",
+      "  ping(): Promise<Result>;",
+      "}",
+    ].join("\n");
+    const billingTypes = [
+      "export interface Result {",
+      "  cents: number;",
+      "}",
+      "export default class {",
+      "  charge(): Promise<Result>;",
+      "}",
+    ].join("\n");
+    const legacyTypes = "declare class Legacy {\n  noop(): Promise<void>;\n}";
 
     const codeDescribe = vi.fn<FlamingoBackend["codeDescribe"]>(async (_auth, input): Promise<EnvEntryInfo[] | EnvEntryDescription> => {
       if (!input.name) return overviewEntries;
@@ -371,6 +421,24 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
           description: "Issue tracker",
           methods: ["ping"],
           types: trackerTypes,
+        };
+      }
+      if (input.name === "BILLING") {
+        return {
+          name: "BILLING",
+          kind: "binding",
+          description: "Billing\n*/ declare const evil: any;\t\u0000ok",
+          methods: ["charge"],
+          types: billingTypes,
+        };
+      }
+      if (input.name === "LEGACY") {
+        return {
+          name: "LEGACY",
+          kind: "binding",
+          description: "Legacy types without default export",
+          methods: ["noop"],
+          types: legacyTypes,
         };
       }
       throw new Error(`Unknown env entry ${input.name}`);
@@ -399,7 +467,7 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     expect(rawOne.code, rawOne.stderr).toBe(0);
     expect(rawOne.stdout).toBe(trackerTypes);
 
-    // --raw without name fetches DB + bindings in parallel and emits combined .d.ts directly to stdout
+    // --raw without name wraps bindings in ambient modules, sanitizes comments, augments CodeEnv/BindingEnv, and compiles cleanly
     const rawAll = await runTestCli(["code", "types", "--raw", "--db", "db_1"], {
       backend: { codeDescribe },
     });
@@ -407,8 +475,58 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     expect(rawAll.stdout).toContain("interface CodeEnv");
     expect(rawAll.stdout).toContain("interface BindingEnv");
     expect(rawAll.stdout).toContain("// Binding: TRACKER — Issue tracker");
-    expect(rawAll.stdout).toContain(trackerTypes);
+    expect(rawAll.stdout).toContain('declare module "flamingo:bindings/TRACKER" {');
+    expect(rawAll.stdout).toContain('declare module "flamingo:bindings/BILLING" {');
+    expect(rawAll.stdout).toContain('declare module "flamingo:bindings/LEGACY" {');
+    // M2: control characters and newlines collapsed onto a single // comment line
+    expect(rawAll.stdout).toContain("// Binding: BILLING — Billing */ declare const evil: any; ok");
+    expect(rawAll.stdout).not.toContain("Billing\n*/");
+    // Redundant `declare` stripped inside ambient module blocks
+    expect(rawAll.stdout).not.toContain("  declare private env: BindingEnv;");
+    expect(rawAll.stdout).toContain("  private env: BindingEnv;");
+    // No top-level export default outside `declare module`
+    expect(rawAll.stdout).not.toMatch(/^export\s+/m);
+    // CodeEnv & BindingEnv augmentations include default-exported bindings only
+    expect(rawAll.stdout).toContain(
+      'interface CodeEnv {\n  TRACKER: InstanceType<typeof import("flamingo:bindings/TRACKER").default>;\n  BILLING: InstanceType<typeof import("flamingo:bindings/BILLING").default>;\n}',
+    );
+    expect(rawAll.stdout).toContain(
+      'interface BindingEnv {\n  TRACKER: InstanceType<typeof import("flamingo:bindings/TRACKER").default>;\n  BILLING: InstanceType<typeof import("flamingo:bindings/BILLING").default>;\n}',
+    );
+    expect(rawAll.stdout).not.toContain('LEGACY: InstanceType<typeof import("flamingo:bindings/LEGACY")');
     expect(() => JSON.parse(rawAll.stdout)).toThrow();
+
+    // Verify generated .d.ts compiles cleanly under strict TypeScript with typed env access
+    const envDtsPath = join(workDir, "flamingo-env.d.ts");
+    const useTsPath = join(workDir, "use-env.ts");
+    await writeFile(envDtsPath, rawAll.stdout, "utf8");
+    await writeFile(
+      useTsPath,
+      [
+        "export default async function (env: CodeEnv) {",
+        "  const tracker: { ok: boolean } = await env.TRACKER.ping();",
+        "  const billing: { cents: number } = await env.BILLING.charge();",
+        "  return { tracker, billing };",
+        "}",
+        "export async function fromBinding(env: BindingEnv) {",
+        "  const tracker: { ok: boolean } = await env.TRACKER.ping();",
+        "  const billing: { cents: number } = await env.BILLING.charge();",
+        "  return { tracker, billing };",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    const tscPath = fileURLToPath(new URL("../../../node_modules/.bin/tsc", import.meta.url));
+    try {
+      execFileSync(
+        tscPath,
+        ["--noEmit", "--strict", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler", envDtsPath, useTsPath],
+        { cwd: workDir, encoding: "utf8", stdio: "pipe" },
+      );
+    } catch (err) {
+      const e = err as { stdout?: string; stderr?: string };
+      throw new Error(`tsc failed:\n${e.stdout ?? ""}\n${e.stderr ?? ""}`);
+    }
   });
 
   it("rejects invalid binding names, missing/invalid files, and empty or oversized code with INVALID_QUERY offline", async () => {

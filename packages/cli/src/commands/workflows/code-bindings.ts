@@ -178,6 +178,30 @@ function extractTypes(result: EnvEntryInfo[] | EnvEntryDescription | undefined):
   return typeof result.types === "string" ? result.types.trim() : "";
 }
 
+function sanitizeCommentText(text: string): string {
+  return text.replace(/[\r\n\u2028\u2029\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function formatBindingDeclaration(
+  name: string,
+  description: string | undefined,
+  rawTypes: string,
+): { moduleBlock: string; hasDefaultExport: boolean } {
+  // Inside an ambient `declare module`, nested `declare` modifiers trigger TS1038.
+  const stripped = rawTypes.replace(/^(\s*)(export\s+)?declare\s+/gm, "$1$2");
+  const indented = stripped
+    .split(/\r?\n/)
+    .map((line) => (line.length > 0 ? `  ${line}` : ""))
+    .join("\n");
+  const safeDesc = description ? sanitizeCommentText(description) : "";
+  const header = safeDesc ? `// Binding: ${name} — ${safeDesc}` : `// Binding: ${name}`;
+  const hasDefaultExport = /(?:^|;|\*\/)\s*export\s+(?:default\b|\{[^}]*\bas\s+default\b)/m.test(stripped);
+  return {
+    moduleBlock: `${header}\ndeclare module "flamingo:bindings/${name}" {\n${indented}\n}`,
+    hasDefaultExport,
+  };
+}
+
 const bindingsListCommand: CliCommand = {
   path: ["bindings", "list"],
   category: CATEGORY,
@@ -276,13 +300,15 @@ const codeRunCommand: CliCommand = {
   summary: "Execute a TypeScript/JS module against a database (inline, @file, or - for stdin)",
   supportsDryRun: true,
   description:
-    "Shortcut for code_execute({ code }). Pass inline TypeScript/JavaScript code, @<file> to read from disk, or '-' for stdin. Pass --dry-run to validate and preview offline.",
+    "Shortcut for code_execute({ code }). Pass inline TypeScript/JavaScript code (prefix '@@' to pass literal code starting with '@'), @<file> to read from disk, or '-' for stdin. Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "code-or-@file" }],
   async run(ctx, { positionals: [rawArg], options }) {
     const input = rawArg ?? "";
     let rawCode: string;
     if (input === "-") {
       rawCode = await readUtf8Stdin("code");
+    } else if (input.startsWith("@@")) {
+      rawCode = input.slice(1);
     } else if (input.startsWith("@")) {
       const filePath = input.slice(1);
       if (!filePath.trim()) {
@@ -387,14 +413,24 @@ const codeTypesCommand: CliCommand = {
     const coreTypes = extractTypes(coreDetail);
     if (coreTypes) sections.push(coreTypes);
 
+    const envAugmentations: string[] = [];
     for (let i = 0; i < bindingEntries.length; i++) {
       const entry = bindingEntries[i]!;
       const bindingTypes = extractTypes(bindingDetails[i]);
       if (!bindingTypes) continue;
-      const header = entry.description
-        ? `// Binding: ${entry.name} — ${entry.description}`
-        : `// Binding: ${entry.name}`;
-      sections.push(`${header}\n${bindingTypes}`);
+      const { moduleBlock, hasDefaultExport } = formatBindingDeclaration(entry.name, entry.description, bindingTypes);
+      sections.push(moduleBlock);
+      if (hasDefaultExport) {
+        envAugmentations.push(
+          `  ${entry.name}: InstanceType<typeof import("flamingo:bindings/${entry.name}").default>;`,
+        );
+      }
+    }
+
+    if (envAugmentations.length > 0) {
+      const body = envAugmentations.join("\n");
+      sections.push(`interface CodeEnv {\n${body}\n}`);
+      sections.push(`interface BindingEnv {\n${body}\n}`);
     }
 
     ctx.io.stdout(sections.join("\n\n"));
