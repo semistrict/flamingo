@@ -413,6 +413,22 @@ export class DatabasePageSlugsStore {
       .map((row) => row.route);
   }
 
+  /** List all prior-link alias routes grouped by `page_id`, oldest first per page. */
+  listAllAliasesSync(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    const rows = this.deps.sql
+      .exec<{ page_id: string; route: string }>(
+        "SELECT page_id, route FROM _page_slug_aliases ORDER BY created_at ASC, route ASC",
+      )
+      .toArray();
+    for (const row of rows) {
+      const list = out[row.page_id] ?? [];
+      list.push(row.route);
+      out[row.page_id] = list;
+    }
+    return out;
+  }
+
   /** Clear all page slug aliases (used on database purge and checkpoint restore). */
   purgeSync(): void {
     this.deps.sql.exec("DELETE FROM _page_slug_aliases");

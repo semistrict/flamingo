@@ -77,7 +77,7 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
   const timing = new ServerTiming();
   let response: Response;
   if (parsed.kind === "sandbox") {
-    response = await serveSandbox(request, env, parsed.token, parsed.route, timing);
+    response = await serveSandbox(request, env, parsed.token, parsed.route, url.search, timing);
   } else if (parsed.kind === "canonical") {
     response = await serveShell(
       request,
@@ -216,6 +216,15 @@ async function serveShell(
     return new Response("Page not found", { status: 404, headers: notFoundHeaders });
   }
 
+  if (page.redirectTo) {
+    const redirectHeaders = new Headers({
+      Location: `${site.siteBase}${page.redirectTo}${url.search}`,
+      "Cache-Control": "no-store",
+    });
+    for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+    return new Response(null, { status: 308, headers: redirectHeaders });
+  }
+
   const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId)}`;
   const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
@@ -315,7 +324,7 @@ async function serveShell(
     route: site.route,
   });
   return new Response(
-    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup, canonicalUrl),
+    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup, canonicalUrl, page.title),
     { headers },
   );
 }
@@ -332,8 +341,14 @@ export function renderShell(
   },
   shellThemeMarkup = "",
   canonicalUrl?: string,
+  pageTitle?: string,
 ): string {
-  const title = escapeHtml(config.databaseName);
+  const trimmedPageTitle = pageTitle?.trim();
+  const displayTitle =
+    trimmedPageTitle && trimmedPageTitle.toLowerCase() !== config.databaseName.trim().toLowerCase()
+      ? `${trimmedPageTitle} · ${config.databaseName}`
+      : (trimmedPageTitle || config.databaseName);
+  const title = escapeHtml(displayTitle);
   const canonicalTag = canonicalUrl ? `\n<link rel="canonical" href="${escapeHtml(canonicalUrl)}">` : "";
   const lightRule = shellBg.lightBackground
     ? `@media (prefers-color-scheme: light) { html:not([data-flamingo-appearance="dark"]), html:not([data-flamingo-appearance="dark"]) body { background: ${shellBg.lightBackground}; } }\n` +
@@ -375,7 +390,14 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 `;
 }
 
-async function serveSandbox(request: Request, env: Env, token: string, route: string, timing: ServerTiming): Promise<Response> {
+async function serveSandbox(
+  request: Request,
+  env: Env,
+  token: string,
+  route: string,
+  search: string,
+  timing: ServerTiming,
+): Promise<Response> {
   const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
   const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
   if (!sandbox) {
@@ -397,6 +419,11 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   if (!page) {
     headers.set("Content-Type", "text/plain; charset=utf-8");
     return new Response("Page not found", { status: 404, headers });
+  }
+  if (page.redirectTo) {
+    headers.set("Location", `/sandbox/${encodeURIComponent(token)}${page.redirectTo}${search}`);
+    headers.set("Cache-Control", "no-store");
+    return new Response(null, { status: 308, headers });
   }
 
   const inject = isHtml(page.contentType);

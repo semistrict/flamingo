@@ -4040,6 +4040,34 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }
 
+  /**
+   * List prior-link redirect aliases (`_page_slug_aliases`) grouped by page ID, filtered to pages
+   * the caller is allowed to `get` under Security Rules (never leaks aliases of private pages).
+   */
+  async listPageSlugAliases(auth: AuthContext, pageId?: string): Promise<Record<string, string[]>> {
+    this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    const rules = this.rulesStore.rules();
+    const raw: Record<string, string[]> = pageId
+      ? { [pageId]: this.pageSlugs.listAliasesForPageSync(pageId) }
+      : this.pageSlugs.listAllAliasesSync();
+
+    const filtered: Record<string, string[]> = {};
+    for (const [id, aliases] of Object.entries(raw)) {
+      if (aliases.length === 0) continue;
+      const docPath = `${RESERVED_PAGES_COLLECTION}/${id}`;
+      const rec = this.getRecordSync(docPath);
+      if (!rec) continue;
+      try {
+        rules.assertAllowed({ method: "get", path: docPath, auth: hydrated, resource: rec });
+        filtered[id] = aliases;
+      } catch {
+        // Omit aliases for pages this caller is not allowed to read.
+      }
+    }
+    return filtered;
+  }
+
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {

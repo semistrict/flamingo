@@ -88,14 +88,21 @@ function resolvePageRoute(data: Record<string, unknown>): string {
   return "/";
 }
 
-function toPageManageItem(record: RecordEnvelope, url: string | null, includeBody: boolean): PageManageItem {
+function toPageManageItem(
+  record: RecordEnvelope,
+  url: string | null,
+  includeBody: boolean,
+  explicitAliases?: readonly string[],
+): PageManageItem {
   const data = record.data;
   const route = resolvePageRoute(data);
   const title = typeof data.title === "string" && data.title.trim() ? data.title : undefined;
   const slug = typeof data.slug === "string" && data.slug.trim() ? data.slug : undefined;
-  const aliases = Array.isArray(data.aliases)
-    ? data.aliases.filter((a): a is string => typeof a === "string" && a.length > 0)
-    : [];
+  const aliases = explicitAliases
+    ? [...explicitAliases]
+    : Array.isArray(data.aliases)
+      ? data.aliases.filter((a): a is string => typeof a === "string" && a.length > 0)
+      : [];
   const assetObj =
     data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)
       ? (data.asset as { $asset?: unknown; sizeBytes?: unknown; mimeType?: unknown })
@@ -920,11 +927,15 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
 
       switch (input.action) {
         case "list": {
-          const [records, slugCtx] = await Promise.all([listAllPageRecords(db, auth), fetchSlugContext()]);
+          const [records, aliasesByPage, slugCtx] = await Promise.all([
+            listAllPageRecords(db, auth),
+            db.listPageSlugAliases(auth).catch(() => ({} as Record<string, string[]>)),
+            fetchSlugContext(),
+          ]);
           const pages = records
             .map((record) => {
               const route = resolvePageRoute(record.data);
-              return toPageManageItem(record, pageUrlFor(slugCtx, route), false);
+              return toPageManageItem(record, pageUrlFor(slugCtx, route), false, aliasesByPage[record.id]);
             })
             .sort((a, b) => {
               const aRoot = a.route === "/" || a.route === "/index.html" ? 0 : 1;
@@ -938,15 +949,16 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           return { action: "list", databaseId: input.databaseId, siteUrl, pages };
         }
         case "get": {
-          const [record, slugCtx] = await Promise.all([
+          const [record, aliasesByPage, slugCtx] = await Promise.all([
             findPageRecord(db, auth, { id: input.id, route: input.route, slug: input.slug }),
+            db.listPageSlugAliases(auth, input.id).catch(() => ({} as Record<string, string[]>)),
             fetchSlugContext(),
           ]);
           const url = pageUrlFor(slugCtx, resolvePageRoute(record.data));
           return {
             action: "get",
             databaseId: input.databaseId,
-            page: toPageManageItem(record, url, true),
+            page: toPageManageItem(record, url, true, aliasesByPage[record.id]),
             url,
           };
         }
@@ -1020,11 +1032,14 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
             slugCtx = resolvedSlugCtx;
             updated = (await db.updateRecord(auth, existing.path, patch, updateOpts)) as RecordEnvelope;
           }
-          const url = pageUrlFor(slugCtx, resolvePageRoute(updated.data));
+          const [aliasesByPage, url] = await Promise.all([
+            db.listPageSlugAliases(auth, updated.id).catch(() => ({} as Record<string, string[]>)),
+            Promise.resolve(pageUrlFor(slugCtx, resolvePageRoute(updated.data))),
+          ]);
           return {
             action: "update",
             databaseId: input.databaseId,
-            page: toPageManageItem(updated, url, false),
+            page: toPageManageItem(updated, url, false, aliasesByPage[updated.id]),
             url,
           };
         }
