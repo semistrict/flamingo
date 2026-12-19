@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -35,6 +35,7 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/compo
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorTab, LiveConnectionStatus } from "./inspector-types";
+import { SlugRedirectsPopover } from "./slug-redirects-popover";
 
 export function InspectorHeader({
   overview,
@@ -45,6 +46,7 @@ export function InspectorHeader({
   livePresence,
   refreshing,
   onRolesChanged,
+  onSlugSaved,
   onRefresh,
   onRequestEditSlug,
   onRequestDeleteDb,
@@ -57,16 +59,27 @@ export function InspectorHeader({
   livePresence: PresenceViewer[];
   refreshing: boolean;
   onRolesChanged: () => void;
+  onSlugSaved?: (result: { slug: string; siteUrl: string | null }) => void;
   onRefresh: () => void;
   onRequestEditSlug: () => void;
   onRequestDeleteDb: () => void;
 }) {
   const db = overview.database;
   const canManageDatabase = overview.isOwner || Boolean(overview.isOrgAdmin);
+  const [activeSlug, setActiveSlug] = useState<string | null>(db.slug ?? null);
+  const [activeSiteUrl, setActiveSiteUrl] = useState<string>(siteUrl);
   const [starred, setStarred] = useState(overview.workspace.starred);
   const [togglingStar, setTogglingStar] = useState(false);
   const [muted, setMuted] = useState(overview.workspace.muted);
   const [togglingMute, setTogglingMute] = useState(false);
+
+  useEffect(() => {
+    setActiveSlug(db.slug ?? null);
+  }, [db.slug]);
+
+  useEffect(() => {
+    setActiveSiteUrl(siteUrl);
+  }, [siteUrl]);
 
   async function handleToggleStar() {
     if (togglingStar) return;
@@ -176,14 +189,34 @@ export function InspectorHeader({
               variant="pill"
               className="max-w-[190px] sm:max-w-none"
             />
-            {db.hasSite && (
-              <CopyableId
-                value={siteUrl}
-                label="site URL"
-                variant="pill"
-                className="hidden max-w-[220px] sm:inline-flex md:max-w-[300px]"
-              />
-            )}
+            {canManageDatabase
+              ? (activeSlug || db.hasSite) && (
+                  <SlugRedirectsPopover
+                    databaseId={db.id}
+                    databaseName={db.name}
+                    orgId={db.orgId}
+                    orgSlug={overview.orgSlug}
+                    siteSubdomainBase={overview.siteSubdomainBase}
+                    origin={overview.origin}
+                    currentSlug={activeSlug}
+                    fallbackUrl={activeSiteUrl}
+                    sessionId={overview.sessionId}
+                    onSlugSaved={(updated) => {
+                      setActiveSlug(updated.slug);
+                      if (updated.siteUrl) setActiveSiteUrl(updated.siteUrl);
+                      if (onSlugSaved) onSlugSaved(updated);
+                      else onRolesChanged();
+                    }}
+                  />
+                )
+              : db.hasSite && (
+                  <CopyableId
+                    value={activeSiteUrl}
+                    label="site URL"
+                    variant="pill"
+                    className="hidden max-w-[220px] sm:inline-flex md:max-w-[300px]"
+                  />
+                )}
           </div>
         </div>
 
@@ -245,7 +278,7 @@ export function InspectorHeader({
               size="sm"
               render={
                 <a
-                  href={siteUrl}
+                  href={activeSiteUrl}
                   target="_blank"
                   rel="noreferrer"
                 />
