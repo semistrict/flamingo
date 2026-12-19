@@ -128,12 +128,27 @@ export const CHROME_STYLE = `
   }
   .presence-btn:hover,
   .theme-btn:hover,
-  .member-btn:hover {
+  .member-btn:hover,
+  .copy-btn:hover,
+  .conn-btn:hover {
     background: color-mix(in oklch, var(--foreground, #ffffff) 10%, transparent);
     border-color: color-mix(in oklch, var(--foreground, #ffffff) 22%, transparent);
   }
+  .presence-btn:focus-visible,
+  .theme-btn:focus-visible,
+  .member-btn:focus-visible,
+  .copy-btn:focus-visible,
+  .conn-btn:focus-visible,
+  .star-btn:focus-visible,
+  .conn-action:focus-visible,
+  .conn-settings-link:focus-visible {
+    outline: 2px solid var(--primary, #ff6b9d);
+    outline-offset: 2px;
+  }
   .theme-btn,
-  .member-btn {
+  .member-btn,
+  .copy-btn,
+  .conn-btn {
     all: unset;
     display: inline-flex;
     align-items: center;
@@ -146,7 +161,29 @@ export const CHROME_STYLE = `
     font-size: 12px;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 120ms ease, border-color 120ms ease;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  .copy-btn.copied {
+    background: color-mix(in oklch, var(--success, #10b981) 16%, transparent);
+    border-color: color-mix(in oklch, var(--success, #10b981) 44%, transparent);
+    color: color-mix(in oklch, var(--success, #10b981) 80%, var(--foreground, #ffffff));
+    color: light-dark(#047857, #6ee7b7);
+  }
+  .conn-btn.active {
+    background: color-mix(in oklch, var(--primary, #f472b6) 18%, transparent);
+    border-color: color-mix(in oklch, var(--primary, #f472b6) 52%, transparent);
+    color: var(--foreground, #ffffff);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
   .member-btn.active {
     background: color-mix(in oklch, var(--warning, #fbbf24) 18%, transparent);
@@ -254,13 +291,199 @@ export const CHROME_STYLE = `
     color: var(--muted-foreground, #8b90ad);
     white-space: nowrap;
   }
+  .conn-popover {
+    min-width: 280px;
+    max-width: min(360px, calc(100vw - 24px));
+    max-height: min(400px, calc(100dvh - 56px));
+    overflow-y: auto;
+    gap: 6px;
+    outline: none;
+  }
+  .conn-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 6px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8b90ad);
+  }
+  .conn-spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    border: 2px solid color-mix(in oklch, var(--foreground, #ffffff) 20%, transparent);
+    border-top-color: var(--primary, #ff6b9d);
+    animation: conn-spin 680ms linear infinite;
+    flex-shrink: 0;
+  }
+  @keyframes conn-spin {
+    to { transform: rotate(360deg); }
+  }
+  .conn-error {
+    padding: 7px 9px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.4;
+    background: color-mix(in oklch, var(--destructive, #ef4444) 12%, transparent);
+    border: 1px solid color-mix(in oklch, var(--destructive, #ef4444) 34%, transparent);
+    color: light-dark(#b91c1c, #fca5a5);
+    overflow-wrap: anywhere;
+  }
+  .conn-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 6px;
+  }
+  .conn-empty-text {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted-foreground, #8b90ad);
+  }
+  .conn-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .conn-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--foreground, #ffffff) 4%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  }
+  .conn-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+  .conn-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .conn-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--popover-foreground, #f4f4f8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .conn-hosts {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b90ad);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conn-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    border: 1px solid transparent;
+  }
+  .conn-badge.personal {
+    background: color-mix(in oklch, var(--success, #10b981) 16%, transparent);
+    border-color: color-mix(in oklch, var(--success, #10b981) 40%, transparent);
+    color: light-dark(#047857, #6ee7b7);
+  }
+  .conn-badge.org {
+    background: color-mix(in oklch, var(--primary, #38bdf8) 14%, transparent);
+    border-color: color-mix(in oklch, var(--primary, #38bdf8) 34%, transparent);
+    color: color-mix(in oklch, var(--primary, #38bdf8) 78%, var(--popover-foreground, #f4f4f8));
+  }
+  .conn-badge.action {
+    background: color-mix(in oklch, var(--warning, #d97706) 16%, transparent);
+    border-color: color-mix(in oklch, var(--warning, #d97706) 40%, transparent);
+    color: light-dark(#b45309, #fcd34d);
+  }
+  .conn-badge.setup {
+    background: color-mix(in oklch, var(--foreground, #ffffff) 8%, transparent);
+    border-color: var(--border, rgba(255, 255, 255, 0.14));
+    color: var(--muted-foreground, #8b90ad);
+  }
+  .conn-action {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 9px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    background: color-mix(in oklch, var(--foreground, #ffffff) 6%, transparent);
+    color: var(--popover-foreground, #f4f4f8);
+    transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  }
+  .conn-action:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--foreground, #ffffff) 12%, transparent);
+  }
+  .conn-action.primary {
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 18%, transparent);
+    border-color: color-mix(in oklch, var(--primary, #ff6b9d) 45%, transparent);
+    color: color-mix(in oklch, var(--primary, #ff6b9d) 82%, var(--popover-foreground, #ffffff));
+  }
+  .conn-action.primary:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 28%, transparent);
+  }
+  .conn-action.danger {
+    color: light-dark(#b91c1c, #fca5a5);
+    border-color: color-mix(in oklch, var(--destructive, #ef4444) 34%, transparent);
+    background: color-mix(in oklch, var(--destructive, #ef4444) 10%, transparent);
+  }
+  .conn-action.danger:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--destructive, #ef4444) 18%, transparent);
+  }
+  .conn-action:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .conn-footer {
+    padding: 6px 6px 2px;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    display: flex;
+    justify-content: flex-end;
+  }
+  .conn-settings-link {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #8b90ad);
+    text-decoration: none;
+    border-radius: 5px;
+    padding: 2px 4px;
+    transition: color 120ms ease, background 120ms ease;
+  }
+  .conn-settings-link:hover {
+    color: var(--popover-foreground, #f4f4f8);
+    background: color-mix(in oklch, var(--foreground, #ffffff) 7%, transparent);
+  }
   @media (max-width: 720px) {
     .brand-text, .avatars, .label { display: none; }
     .right { gap: 6px; }
     .presence-btn { padding: 8px; }
   }
   @media (max-width: 620px) {
-    .theme-text { display: none; }
+    .theme-text, .copy-text, .conn-text { display: none; }
   }
   @media (max-width: 520px) {
     .bar {
@@ -273,7 +496,7 @@ export const CHROME_STYLE = `
     .sep, .member-prefix { display: none; }
     .member-btn { text-transform: capitalize; }
     .db-pill { padding: 4px 6px; }
-    .theme-btn, .member-btn { padding: 4px 6px; }
+    .theme-btn, .member-btn, .copy-btn, .conn-btn { padding: 4px 6px; }
     .left { flex: 1; container-type: inline-size; }
   }
   @container (max-width: 94px) {

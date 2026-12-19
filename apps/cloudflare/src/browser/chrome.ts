@@ -1,14 +1,23 @@
-import type { PresenceViewer, ThemeAppearance } from "@flamingo/protocol";
-import { avatar, createMemberButton, createStarButton, el, renderThemeButton } from "./chrome/dom.ts";
+import type { PageApiStatus, PresenceViewer, ThemeAppearance } from "@flamingo/protocol";
+import { createConnectionsPopover, describeApiConnection } from "./chrome/connections-popover.ts";
+import {
+  avatar,
+  buildShareableSiteUrl,
+  createCopyLinkControl,
+  createMemberButton,
+  createStarButton,
+  el,
+  renderThemeButton,
+} from "./chrome/dom.ts";
 import { ShellRealtime } from "./chrome/realtime.ts";
 import { CHROME_HEIGHT_PX, CHROME_STYLE } from "./chrome/styles.ts";
 
 /**
- * The Flamingo top bar of a hosted site's shell: a link back to the console, the database, and
- * live presence (who else is viewing which page) over the database's realtime socket.
+ * The Flamingo top bar of a hosted site's shell: a link back to the console, the database,
+ * shareable link copy, lazy API connections status, and live presence over the realtime socket.
  */
 
-export { CHROME_HEIGHT_PX, ShellRealtime };
+export { buildShareableSiteUrl, CHROME_HEIGHT_PX, describeApiConnection, ShellRealtime };
 
 type PresenceStatus = "connecting" | "live" | "offline";
 
@@ -29,6 +38,8 @@ export function mountChrome(opts: {
   onToggleAppearance?: () => void;
   viewAsMember?: boolean;
   onToggleViewAsMember?: () => void;
+  apisUrl?: string;
+  onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
 }): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
@@ -57,6 +68,7 @@ export function mountChrome(opts: {
   const right = el("div", "right");
   const actionsSlot = document.createElement("slot");
   actionsSlot.name = "actions";
+  const copyLink = createCopyLinkControl();
   let themeBtn: HTMLButtonElement | null = null;
   const renderThemeBtn = (mode: ThemeAppearance) => renderThemeButton(themeBtn, mode);
   if (opts.onToggleAppearance) {
@@ -82,8 +94,31 @@ export function mountChrome(opts: {
   labelEl.id = "presence-label";
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
+
+  let popOpen = false;
+  const setPopOpen = (next: boolean) => {
+    if (next) connections?.close();
+    popOpen = next;
+    popover.classList.toggle("open", popOpen);
+    presenceBtn.setAttribute("aria-expanded", popOpen ? "true" : "false");
+  };
+
+  const connections =
+    opts.apisUrl && opts.onOpenApiAccess
+      ? createConnectionsPopover({
+          apisUrl: opts.apisUrl,
+          onOpenApiAccess: opts.onOpenApiAccess,
+          onWillOpen: () => {
+            if (popOpen) setPopOpen(false);
+          },
+        })
+      : null;
+
   right.append(
     actionsSlot,
+    copyLink.button,
+    copyLink.liveRegion,
+    ...(connections ? [connections.triggerBtn, connections.popover] : []),
     ...(memberBtn ? [memberBtn] : []),
     ...(themeBtn ? [themeBtn] : []),
     presenceBtn,
@@ -93,18 +128,20 @@ export function mountChrome(opts: {
   shadow.append(style, bar);
   document.body.prepend(host);
 
-  let popOpen = false;
-  const setPopOpen = (next: boolean) => {
-    popOpen = next;
-    popover.classList.toggle("open", popOpen);
-    presenceBtn.setAttribute("aria-expanded", popOpen ? "true" : "false");
-  };
   presenceBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     setPopOpen(!popOpen);
   });
+  popover.addEventListener("click", (ev) => ev.stopPropagation());
   document.addEventListener("click", () => {
     if (popOpen) setPopOpen(false);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && popOpen) {
+      ev.preventDefault();
+      setPopOpen(false);
+      presenceBtn.focus();
+    }
   });
 
   let viewers: PresenceViewer[] = [];

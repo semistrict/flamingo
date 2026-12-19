@@ -529,6 +529,24 @@ const chrome: ChromeHandle | null = config.chrome && realtime
             },
           }
         : {}),
+      ...(config.viewer.principalType === "user" && !config.cachePartition
+        ? {
+            apisUrl: `${config.apiBase}/apis`,
+            onOpenApiAccess: async (apiId: string) => {
+              if (sharedView?.active) {
+                throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
+              }
+              assertValidApiId(apiId);
+              return await openAccessModal({
+                apiBase: config.apiBase,
+                databaseName: config.databaseName,
+                apiId,
+                appearance: effectiveShellAppearance(),
+                connectPopup: () => connectApiPopup(apiId),
+              });
+            },
+          }
+        : {}),
     })
   : null;
 
