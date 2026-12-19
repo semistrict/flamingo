@@ -53,6 +53,176 @@ export function sandboxBaseOf(pathname: string): string | null {
   return /^\/sandbox\/[^/]+/.exec(pathname)?.[0] ?? null;
 }
 
+/* ----------------------------- Site History & URL Confinement ----------------------------- */
+
+const VIRTUAL_SITE_ORIGIN = "https://flamingo.invalid";
+const SCHEME_OR_PROTO_REL_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/;
+/** Reserved URL fragments owned by the Flamingo Shell (comments deep links, shared-view invitations). */
+export const RESERVED_SHELL_HASH_RE = /^#(?:fl-comment|fl-view|flamingo-view)=/i;
+/** Maximum UTF-8 byte size for JSON-serialized page `history.state` (128 KiB). */
+export const MAX_HISTORY_STATE_BYTES = 128 * 1024;
+/** Internal `window.name` payload key used by the Shell to pass initial `history.state` synchronously. */
+export const INIT_STATE_FRAME_NAME_KEY = "__flInitState";
+
+export interface ResolvedSiteRoute {
+  path: string;
+  search: string;
+  hash: string;
+}
+
+export interface SiteRouteContext {
+  siteBase: string;
+  sandboxBase: string;
+  shellOrigin: string;
+  currentPath: string;
+  currentSearch: string;
+  currentHash: string;
+}
+
+export type ClassifiedSiteLink =
+  | { kind: "same-site"; target: ResolvedSiteRoute }
+  | { kind: "external"; url: string }
+  | { kind: "ignore" };
+
+/** Returns `true` if `hash` matches a Shell-reserved fragment (normalizing WHATWG URL tabs/newlines first). */
+export function isReservedShellHash(hash: string): boolean {
+  return RESERVED_SHELL_HASH_RE.test(hash.replace(/[\t\n\r]/g, ""));
+}
+
+/** Strips any Shell-reserved fragment, returning `""` if reserved or `hash` unchanged otherwise. */
+export function stripReservedShellHash(hash: string): string {
+  return isReservedShellHash(hash) ? "" : hash;
+}
+
+/** Strips a leading `base` path segment prefix (`/sites/...` or `/sandbox/...`) if matched on a boundary. */
+export function stripSiteBasePrefix(pathname: string, base: string): string | null {
+  if (!base) return null;
+  if (pathname === base) return "/";
+  return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) || "/" : null;
+}
+
+/** Extracts the initial clean site-relative path from a sandboxed iframe's `location.pathname`. */
+export function extractInitialSitePath(pathname: string, sandboxBase: string): string {
+  return stripSiteBasePrefix(pathname, sandboxBase) ?? (pathname.startsWith("/") ? pathname || "/" : "/");
+}
+
+/**
+ * Strictly resolves a URL for `history.pushState`/`replaceState`/`site.navigate` or `<a href>`.
+ * Returns `null` for cross-origin URLs or same-origin URLs outside both `sandboxBase` and `siteBase`.
+ */
+export function resolveSiteHistoryUrl(
+  input: string | URL | null | undefined,
+  ctx: SiteRouteContext,
+): ResolvedSiteRoute | null {
+  const raw = input === undefined || input === null ? "" : input instanceof URL ? input.href : String(input);
+  if (raw === "") {
+    return { path: ctx.currentPath, search: ctx.currentSearch, hash: stripReservedShellHash(ctx.currentHash) };
+  }
+  const trimmed = raw.trim();
+  if (SCHEME_OR_PROTO_REL_RE.test(trimmed.replace(/[\t\n\r]/g, ""))) {
+    try {
+      const parsed = new URL(trimmed, ctx.shellOrigin);
+      if (parsed.origin !== ctx.shellOrigin) return null;
+      const path = stripSiteBasePrefix(parsed.pathname, ctx.sandboxBase) ?? stripSiteBasePrefix(parsed.pathname, ctx.siteBase);
+      return path === null ? null : { path, search: parsed.search, hash: stripReservedShellHash(parsed.hash) };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed, `${VIRTUAL_SITE_ORIGIN}${ctx.currentPath}${ctx.currentSearch}${ctx.currentHash}`);
+    if (parsed.origin !== VIRTUAL_SITE_ORIGIN) return null;
+    const path = stripSiteBasePrefix(parsed.pathname, ctx.sandboxBase) ?? (parsed.pathname || "/");
+    return { path, search: parsed.search, hash: stripReservedShellHash(parsed.hash) };
+  } catch {
+    return null;
+  }
+}
+
+/** Classifies an `<a href>` / `window.open` target into same-site, external `http(s)`, or ignored. */
+export function classifySiteLink(rawHref: string | null, ctx: SiteRouteContext): ClassifiedSiteLink {
+  if (rawHref === null) return { kind: "ignore" };
+  const target = resolveSiteHistoryUrl(rawHref, ctx);
+  if (target) return { kind: "same-site", target };
+  try {
+    const parsed = new URL(rawHref.trim(), ctx.shellOrigin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return { kind: "external", url: parsed.href };
+  } catch {
+    // Malformed URL or unsupported scheme.
+  }
+  return { kind: "ignore" };
+}
+
+function isRejectedNonJsonValue(v: unknown): boolean {
+  if (v === null || typeof v !== "object") return false;
+  if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return true;
+  if (v instanceof Map || v instanceof Set) return true;
+  if (typeof Blob !== "undefined" && v instanceof Blob) return true;
+  return false;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Sanitizes arbitrary page `history.state` into a bounded, pure JSON-safe clone.
+ * Rejects `undefined`, cyclic structures, `BigInt`, throwing getters, functions/symbols,
+ * binary/collection DoS payloads (`ArrayBuffer`, typed arrays, `Map`, `Set`, `Blob`),
+ * `__proto__` keys, and payloads exceeding `maxBytes` UTF-8 bytes (default 128 KiB).
+ */
+export function sanitizePageState(value: unknown, maxBytes: number = MAX_HISTORY_STATE_BYTES): unknown {
+  if (value === undefined || value === null) return null;
+  if (isRejectedNonJsonValue(value)) return null;
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value, (_key, v: unknown) => (isRejectedNonJsonValue(v) ? undefined : v));
+  } catch {
+    return null;
+  }
+  if (typeof serialized !== "string") return null;
+  if (utf8Encoder.encode(serialized).byteLength > maxBytes) return null;
+  try {
+    return JSON.parse(serialized, (key, v: unknown) => (key === "__proto__" ? undefined : v));
+  } catch {
+    return null;
+  }
+}
+
+/** Encodes initial `pageState` for synchronous transfer via `iframe.name` (capped at `maxBytes` UTF-8 bytes). */
+export function encodeInitFrameName(pageState: unknown, maxBytes: number = MAX_HISTORY_STATE_BYTES): string {
+  const clean = sanitizePageState(pageState, maxBytes);
+  if (clean === null) return "";
+  try {
+    const encoded = JSON.stringify({ [INIT_STATE_FRAME_NAME_KEY]: clean });
+    if (typeof encoded === "string" && utf8Encoder.encode(encoded).byteLength <= maxBytes) {
+      return encoded;
+    }
+  } catch {
+    // Fall back to empty name.
+  }
+  return "";
+}
+
+/** Decodes initial `pageState` passed synchronously via `window.name` by the Shell. */
+export function decodeInitFrameName(
+  rawName: string,
+  maxBytes: number = MAX_HISTORY_STATE_BYTES,
+): { found: true; state: unknown } | { found: false } {
+  if (!rawName || !rawName.startsWith("{")) return { found: false };
+  if (utf8Encoder.encode(rawName).byteLength > maxBytes) return { found: false };
+  try {
+    const parsed = JSON.parse(rawName, (key, v: unknown) => (key === "__proto__" ? undefined : v)) as Record<
+      string,
+      unknown
+    > | null;
+    if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, INIT_STATE_FRAME_NAME_KEY)) {
+      return { found: true, state: sanitizePageState(parsed[INIT_STATE_FRAME_NAME_KEY], maxBytes) };
+    }
+  } catch {
+    // Ignore non-Flamingo window.name values.
+  }
+  return { found: false };
+}
+
 /**
  * A sandbox URL in log text (`https://host/sandbox/<token>/app.js:42:10`), up to and including the
  * token: logs keep only the route after it (the token is a capability, and noise). The page's

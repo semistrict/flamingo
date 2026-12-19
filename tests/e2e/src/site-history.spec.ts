@@ -15,6 +15,13 @@ test("hosted pages support real browser Back/Forward history, URL state, multi-p
   <body>
     <h1 id="heading">Home</h1>
     <div id="boot"></div>
+    <div id="sync-state"></div>
+    <div id="sync-window-name"></div>
+    <script>
+      // Synchronous during HTML parsing (before any module scripts or postMessage round-trips):
+      document.getElementById("sync-state").textContent = JSON.stringify(history.state);
+      document.getElementById("sync-window-name").textContent = window.name;
+    </script>
     <div id="loc-path"></div>
     <div id="loc-search"></div>
     <div id="loc-hash"></div>
@@ -200,10 +207,12 @@ test("hosted pages support real browser Back/Forward history, URL state, multi-p
   await expect(frame.locator("#loc-state")).toHaveText('{"via":"site"}');
   await expect(frame.locator("#boot")).toHaveText(initialBoot!);
 
-  // 3. Reloading a pushed URL restores exact path, search, hash, and saved history.state!
+  // 3. Reloading a pushed URL restores exact path, search, hash, and saved history.state SYNCHRONOUSLY during parse (M2)!
   await page.reload();
   await expect(page).toHaveURL(siteUrl(org, databaseId, "/reports?range=7d#summary"));
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  await expect(frame.locator("#sync-state")).toHaveText('{"via":"site"}');
+  await expect(frame.locator("#sync-window-name")).toHaveText("");
   await expect(frame.locator("#loc-path")).toHaveText("/reports");
   await expect(frame.locator("#loc-search")).toHaveText("?range=7d");
   await expect(frame.locator("#loc-hash")).toHaveText("#summary");
@@ -235,14 +244,176 @@ test("hosted pages support real browser Back/Forward history, URL state, multi-p
   await expect(page).toHaveURL(siteUrl(org, databaseId, "/about"));
   await expect(frame.locator("#heading")).toHaveText("About Page");
 
-  // Single-click Back -> /reports?range=7d#summary
+  // Single-click Back -> /reports?range=7d#summary (synchronous history.state preserved across cross-doc Back!)
   await page.goBack();
   await expect(page).toHaveURL(siteUrl(org, databaseId, "/reports?range=7d#summary"));
   await expect(frame.locator("#heading")).toHaveText("Home");
+  await expect(frame.locator("#sync-state")).toHaveText('{"via":"site"}');
+  await expect(frame.locator("#sync-window-name")).toHaveText("");
   await expect(frame.locator("#loc-href")).toHaveText("/reports?range=7d#summary");
 
   // Single-click Forward -> About
   await page.goForward();
   await expect(page).toHaveURL(siteUrl(org, databaseId, "/about"));
   await expect(frame.locator("#heading")).toHaveText("About Page");
+});
+
+test("mixed SPA + multi-page Back/Forward preserves docId and reloads iframe only on document boundaries (M3)", async ({
+  page,
+  flamingo,
+}) => {
+  const org = await bootstrapOrg(flamingo.url);
+  const databaseId = await createDatabase(org, "DocId Boundary Demo");
+
+  const homeHtml = `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Home · DocId Demo</title></head>
+  <body>
+    <h1 id="heading">Home</h1>
+    <div id="boot"></div>
+    <div id="sync-state"></div>
+    <script>
+      document.getElementById("sync-state").textContent = JSON.stringify(history.state);
+    </script>
+    <div id="loc-href"></div>
+    <button id="push-filter" type="button">Filter Open</button>
+    <a id="to-about" href="/about">About</a>
+    <script type="module">
+      import { createSiteClient } from "/__flamingo/client.js";
+      document.getElementById("boot").textContent = "home-" + Math.random().toString(36).slice(2);
+      const { site } = await createSiteClient();
+      const render = () => { document.getElementById("loc-href").textContent = site.location.href; };
+      site.onNavigate(render);
+      document.getElementById("push-filter").addEventListener("click", () => {
+        history.pushState({ doc: "home", filter: "open" }, "", "/?filter=open");
+        render();
+      });
+      render();
+      document.body.dataset.ready = "1";
+    </script>
+  </body>
+</html>`;
+
+  const aboutHtml = `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>About · DocId Demo</title></head>
+  <body>
+    <h1 id="heading">About</h1>
+    <div id="boot"></div>
+    <div id="sync-state"></div>
+    <script>
+      document.getElementById("sync-state").textContent = JSON.stringify(history.state);
+    </script>
+    <div id="loc-href"></div>
+    <button id="push-team" type="button">Team Tab</button>
+    <script type="module">
+      import { createSiteClient } from "/__flamingo/client.js";
+      document.getElementById("boot").textContent = "about-" + Math.random().toString(36).slice(2);
+      const { site } = await createSiteClient();
+      const render = () => { document.getElementById("loc-href").textContent = site.location.href; };
+      site.onNavigate(render);
+      document.getElementById("push-team").addEventListener("click", () => {
+        history.pushState({ doc: "about", tab: "team" }, "", "/about?tab=team");
+        render();
+      });
+      render();
+      document.body.dataset.ready = "1";
+    </script>
+  </body>
+</html>`;
+
+  await org.mcp.call("records_mutate", {
+    databaseId,
+    operations: [
+      {
+        op: "create",
+        collection: "flamingo:pages",
+        data: { route: "/", title: "Home · DocId Demo", contentType: "text/html; charset=utf-8", body: homeHtml, spaFallback: true },
+      },
+      {
+        op: "create",
+        collection: "flamingo:pages",
+        data: { route: "/about", title: "About · DocId Demo", contentType: "text/html; charset=utf-8", body: aboutHtml },
+      },
+    ],
+  });
+
+  await signInToSite(page, org, databaseId);
+  await page.goto(siteUrl(org, databaseId, "/"));
+
+  const frame = page.frameLocator("#flamingo-site");
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+
+  // Build history: / -> /?filter=open (doc 1) -> /about -> /about?tab=team (doc 2)
+  await frame.locator("#push-filter").click();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/?filter=open"));
+
+  await frame.locator("#to-about").click();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/about"));
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  const aboutBoot1 = await frame.locator("#boot").textContent();
+
+  await frame.locator("#push-team").click();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/about?tab=team"));
+  await expect(frame.locator("#boot")).toHaveText(aboutBoot1!);
+
+  // Count exact iframe element replacements in the Shell during Back×3 + Forward×3.
+  await page.evaluate(() => {
+    (window as unknown as { __frameSwaps: number }).__frameSwaps = 0;
+    const obs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node instanceof HTMLIFrameElement && node.id === "flamingo-site") {
+            (window as unknown as { __frameSwaps: number }).__frameSwaps += 1;
+          }
+        }
+      }
+    });
+    obs.observe(document.body, { childList: true });
+  });
+
+  // Back #1: /about?tab=team -> /about (same doc 2 => 0 swaps!)
+  await page.goBack();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/about"));
+  await expect(frame.locator("#loc-href")).toHaveText("/about");
+  await expect(frame.locator("#boot")).toHaveText(aboutBoot1!);
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(0);
+
+  // Back #2: /about -> /?filter=open (doc 2 -> doc 1 => 1 swap, synchronous state restored!)
+  await page.goBack();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/?filter=open"));
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  await expect(frame.locator("#heading")).toHaveText("Home");
+  await expect(frame.locator("#sync-state")).toHaveText('{"doc":"home","filter":"open"}');
+  const homeBoot2 = await frame.locator("#boot").textContent();
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(1);
+
+  // Back #3: /?filter=open -> / (same doc 1 => STILL 1 swap!)
+  await page.goBack();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/"));
+  await expect(frame.locator("#loc-href")).toHaveText("/");
+  await expect(frame.locator("#boot")).toHaveText(homeBoot2!);
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(1);
+
+  // Forward #1: / -> /?filter=open (same doc 1 => STILL 1 swap!)
+  await page.goForward();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/?filter=open"));
+  await expect(frame.locator("#loc-href")).toHaveText("/?filter=open");
+  await expect(frame.locator("#boot")).toHaveText(homeBoot2!);
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(1);
+
+  // Forward #2: /?filter=open -> /about (doc 1 -> doc 2 => 2 swaps!)
+  await page.goForward();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/about"));
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  await expect(frame.locator("#heading")).toHaveText("About");
+  const aboutBoot2 = await frame.locator("#boot").textContent();
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(2);
+
+  // Forward #3: /about -> /about?tab=team (same doc 2 => STILL 2 swaps!)
+  await page.goForward();
+  await expect(page).toHaveURL(siteUrl(org, databaseId, "/about?tab=team"));
+  await expect(frame.locator("#loc-href")).toHaveText("/about?tab=team");
+  await expect(frame.locator("#boot")).toHaveText(aboutBoot2!);
+  expect(await page.evaluate(() => (window as unknown as { __frameSwaps: number }).__frameSwaps)).toBe(2);
 });

@@ -1,16 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildSandboxBootstrapScript,
   classifySiteLink,
+  decodeInitFrameName,
+  encodeInitFrameName,
   extractInitialSitePath,
   isReservedShellHash,
+  MAX_HISTORY_STATE_BYTES,
   resolveSiteHistoryUrl,
+  sanitizePageState,
   stripReservedShellHash,
   type SiteRouteContext,
 } from "../src/sites/pages/sandbox-bootstrap.ts";
 import {
+  createShellHistory,
   resolveShellTargetUrl,
   siteRouteFromLocation,
+  type ShellHistoryState,
 } from "../src/browser/shell-history.ts";
 
 const baseCtx: SiteRouteContext = {
@@ -192,14 +198,21 @@ describe("shell-history resolveShellTargetUrl & siteRouteFromLocation", () => {
     expect(target!.hash).toBe("#notes");
   });
 
-  it("strips reserved shell fragments from page-originated hashes", () => {
-    const a = resolveShellTargetUrl(siteBase, origin, "/items", "?a=1", "#fl-comment=thr_1");
-    expect(a?.hash).toBe("");
-    expect(a?.url.hash).toBe("");
-
-    const b = resolveShellTargetUrl(siteBase, origin, "/items", "", "#fl-view=xyz");
-    expect(b?.hash).toBe("");
-    expect(b?.url.hash).toBe("");
+  it("strips reserved shell fragments from page-originated hashes, including tab/newline obfuscations (M1)", () => {
+    const reservedCases = [
+      "#fl-comment=thr_1",
+      "#fl-view=xyz",
+      "#flamingo-view=abc",
+      "#\tflamingo-view=abc",
+      "#fl-\ncomment=x",
+      "#\r\nFL-COMMENT=1",
+    ];
+    for (const hash of reservedCases) {
+      const target = resolveShellTargetUrl(siteBase, origin, "/items", "?a=1", hash);
+      expect(target, `expected ${JSON.stringify(hash)} to resolve with stripped hash`).not.toBeNull();
+      expect(target!.hash, `hash should be stripped for ${JSON.stringify(hash)}`).toBe("");
+      expect(target!.url.hash, `url.hash should be stripped for ${JSON.stringify(hash)}`).toBe("");
+    }
   });
 
   it("rejects paths that attempt to escape siteBase or origin", () => {
@@ -228,5 +241,255 @@ describe("shell-history resolveShellTargetUrl & siteRouteFromLocation", () => {
         hash: "#fl-comment=thr_1",
       }),
     ).toEqual({ path: "/", search: "", hash: "" });
+  });
+});
+
+describe("sanitizePageState & init frame name encoding (M2 & M5)", () => {
+  it("clones valid JSON-safe state and rejects non-JSON / cyclic / BigInt / binary / oversized payloads", () => {
+    expect(sanitizePageState(undefined)).toBeNull();
+    expect(sanitizePageState(null)).toBeNull();
+    expect(sanitizePageState({ ok: true, list: [1, "two", null] })).toEqual({ ok: true, list: [1, "two", null] });
+
+    // Binary and collection DoS payloads are rejected cleanly without throwing.
+    expect(sanitizePageState(new ArrayBuffer(32))).toBeNull();
+    expect(sanitizePageState(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(sanitizePageState(new Map([["a", 1]]))).toBeNull();
+    expect(sanitizePageState(new Set([1, 2]))).toBeNull();
+    expect(sanitizePageState(new Blob(["hello"]))).toBeNull();
+    expect(sanitizePageState({ keep: 1, drop: new ArrayBuffer(16), dropMap: new Map() })).toEqual({ keep: 1 });
+
+    // BigInt, cyclic objects, throwing getters, functions, and symbols degrade to null without throwing.
+    expect(sanitizePageState(42n)).toBeNull();
+    expect(sanitizePageState({ n: 42n })).toBeNull();
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    expect(sanitizePageState(cyclic)).toBeNull();
+    expect(
+      sanitizePageState({
+        get boom() {
+          throw new Error("getter exploded");
+        },
+      }),
+    ).toBeNull();
+    expect(sanitizePageState(() => "fn")).toBeNull();
+    expect(sanitizePageState(Symbol("s"))).toBeNull();
+
+    // Exact UTF-8 byte cap (> 128 KiB rejected, both ASCII and multi-byte).
+    expect(sanitizePageState("a".repeat(MAX_HISTORY_STATE_BYTES + 1))).toBeNull();
+    expect(sanitizePageState("é".repeat(Math.floor(MAX_HISTORY_STATE_BYTES / 2) + 1))).toBeNull();
+    expect(sanitizePageState("a".repeat(1024))).toBe("a".repeat(1024));
+
+    // Strips `__proto__` keys during JSON parse.
+    const protoPayload = JSON.parse('{"safe":1,"__proto__":{"polluted":true}}');
+    const cleaned = sanitizePageState(protoPayload) as Record<string, unknown>;
+    expect(cleaned).toEqual({ safe: 1 });
+    expect(Object.prototype.hasOwnProperty.call(cleaned, "__proto__")).toBe(false);
+  });
+
+  it("round-trips initial state through iframe.name encoding and ignores unrelated names", () => {
+    const encoded = encodeInitFrameName({ via: "site", count: 3 });
+    expect(encoded).toContain("__flInitState");
+    expect(decodeInitFrameName(encoded)).toEqual({ found: true, state: { via: "site", count: 3 } });
+
+    expect(encodeInitFrameName(null)).toBe("");
+    expect(encodeInitFrameName(undefined)).toBe("");
+    expect(encodeInitFrameName("x".repeat(MAX_HISTORY_STATE_BYTES))).toBe("");
+    expect(decodeInitFrameName("")).toEqual({ found: false });
+    expect(decodeInitFrameName("user-custom-frame-name")).toEqual({ found: false });
+    expect(decodeInitFrameName('{"other":1}')).toEqual({ found: false });
+  });
+});
+
+describe("createShellHistory state machine (M3, M5, L1, L2)", () => {
+  function setupShellHistoryHarness(initialUrl = "https://flamingo.test/sites/org_1/db_1/") {
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const stack: Array<{ url: URL; state: unknown }> = [{ url: new URL(initialUrl), state: null }];
+    let cursor = 0;
+    const goCalls: number[] = [];
+    const posted: unknown[] = [];
+    const order: string[] = [];
+    const replacedFrames: Array<{ url: string; state: unknown }> = [];
+    let throwOnWrite = false;
+
+    const locationMock = {
+      get href() {
+        return stack[cursor]!.url.href;
+      },
+      get origin() {
+        return stack[cursor]!.url.origin;
+      },
+      get pathname() {
+        return stack[cursor]!.url.pathname;
+      },
+      get search() {
+        return stack[cursor]!.url.search;
+      },
+      get hash() {
+        return stack[cursor]!.url.hash;
+      },
+    };
+
+    const historyMock = {
+      get state() {
+        return stack[cursor]!.state;
+      },
+      pushState(state: unknown, _unused: string, url?: string | URL | null) {
+        if (throwOnWrite) throw new Error("pushState blocked");
+        const nextUrl = url ? new URL(String(url), stack[cursor]!.url) : new URL(stack[cursor]!.url.href);
+        stack.splice(cursor + 1);
+        stack.push({ url: nextUrl, state });
+        cursor = stack.length - 1;
+      },
+      replaceState(state: unknown, _unused: string, url?: string | URL | null) {
+        if (throwOnWrite) throw new Error("replaceState blocked");
+        const nextUrl = url ? new URL(String(url), stack[cursor]!.url) : new URL(stack[cursor]!.url.href);
+        stack[cursor] = { url: nextUrl, state };
+      },
+      go(delta: number) {
+        goCalls.push(delta);
+        const target = cursor + delta;
+        if (target < 0 || target >= stack.length) return;
+        cursor = target;
+        dispatch("popstate", { state: stack[cursor]!.state });
+      },
+    };
+
+    const dispatch = (type: string, event: unknown) => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+
+    const windowMock = {
+      addEventListener(type: string, fn: (event: unknown) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+    };
+
+    const documentMock = { title: "" };
+
+    vi.stubGlobal("window", windowMock);
+    vi.stubGlobal("location", locationMock);
+    vi.stubGlobal("history", historyMock);
+    vi.stubGlobal("document", documentMock);
+
+    const handle = createShellHistory({
+      siteBase: "/sites/org_1/db_1",
+      sandboxBase: "/sandbox/tok_abc",
+      databaseName: "Test DB",
+      getFrame: () =>
+        ({
+          contentWindow: {
+            postMessage: (msg: unknown) => posted.push(msg),
+          },
+        }) as unknown as HTMLIFrameElement,
+      replaceFrame: (url, state) => {
+        order.push(`replaceFrame:${url}`);
+        replacedFrames.push({ url, state });
+      },
+      onRouteChanged: (path) => {
+        order.push(`onRouteChanged:${path}`);
+      },
+    });
+
+    return {
+      handle,
+      stack,
+      goCalls,
+      posted,
+      order,
+      replacedFrames,
+      dispatch,
+      getCursor: () => cursor,
+      setThrowOnWrite: (v: boolean) => {
+        throwOnWrite = v;
+      },
+      simulateHashOnlyPopstate: (hash: string) => {
+        const nextUrl = new URL(stack[cursor]!.url.href);
+        nextUrl.hash = hash;
+        stack.splice(cursor + 1);
+        stack.push({ url: nextUrl, state: null });
+        cursor = stack.length - 1;
+        dispatch("popstate", { state: null });
+      },
+      cleanup: () => vi.unstubAllGlobals(),
+    };
+  }
+
+  it("preserves docId across cross-doc Back/Forward, handles hash-only null-state in-page, clamps history.go, and orders replaceFrame before onRouteChanged", () => {
+    const h = setupShellHistoryHarness();
+    try {
+      // L1: At initial entry (index 0), history.back()/forward() are clamped to no-op.
+      h.handle.handleHistoryGoMessage(-1);
+      h.handle.handleHistoryGoMessage(1);
+      expect(h.goCalls).toEqual([]);
+
+      // Doc 1: push SPA entry (index 1)
+      h.handle.handleLocationMessage({ mode: "push", path: "/", search: "?filter=open", hash: "", state: { s: 1 }, title: "Home" });
+      const doc1Id = (h.stack[0]!.state as ShellHistoryState).docId;
+      expect((h.stack[1]!.state as ShellHistoryState).docId).toBe(doc1Id);
+
+      // Navigate to Doc 2 (index 2) — L2: replaceFrame runs BEFORE onRouteChanged!
+      h.order.length = 0;
+      h.handle.handleNavigateMessage({ path: "/about", search: "", hash: "", replace: false, state: { page: "about" } });
+      expect(h.order).toEqual(["replaceFrame:/sandbox/tok_abc/about", "onRouteChanged:/about"]);
+      const doc2Id = (h.stack[2]!.state as ShellHistoryState).docId;
+      expect(doc2Id).not.toBe(doc1Id);
+
+      // Doc 2: push SPA entry (index 3)
+      h.handle.handleLocationMessage({ mode: "push", path: "/about", search: "?tab=team", hash: "", state: { tab: "team" } });
+      expect((h.stack[3]!.state as ShellHistoryState).docId).toBe(doc2Id);
+
+      // L1: history.go(-99) is clamped to -3 (cannot escape before index 0); history.go(+5) at maxIndex is ignored.
+      h.handle.handleHistoryGoMessage(5);
+      expect(h.goCalls).toEqual([]);
+
+      // Traverse Back 3 steps: only crossing doc 2 -> doc 1 triggers replaceFrame!
+      h.replacedFrames.length = 0;
+      h.order.length = 0;
+      h.handle.handleHistoryGoMessage(-1); // [3] -> [2] (same doc 2)
+      expect(h.replacedFrames).toHaveLength(0);
+      h.handle.handleHistoryGoMessage(-1); // [2] -> [1] (cross doc 2 -> doc 1)
+      expect(h.replacedFrames).toHaveLength(1);
+      expect(h.replacedFrames[0]).toEqual({ url: "/sandbox/tok_abc/?filter=open", state: { s: 1 } });
+      expect(h.order.slice(-2)).toEqual(["replaceFrame:/sandbox/tok_abc/?filter=open", "onRouteChanged:/"]);
+      // Adopted doc1Id rather than minting a fresh docId!
+      expect((h.stack[1]!.state as ShellHistoryState).docId).toBe(doc1Id);
+      h.handle.handleHistoryGoMessage(-1); // [1] -> [0] (same doc 1!)
+      expect(h.replacedFrames).toHaveLength(1);
+
+      // L1: Trying to go back past index 0 is clamped to no-op.
+      const prevGoCount = h.goCalls.length;
+      h.handle.handleHistoryGoMessage(-10);
+      expect(h.goCalls.length).toBe(prevGoCount);
+
+      // Traverse Forward 3 steps: only crossing doc 1 -> doc 2 triggers replaceFrame!
+      h.handle.handleHistoryGoMessage(1); // [0] -> [1] (same doc 1)
+      expect(h.replacedFrames).toHaveLength(1);
+      h.handle.handleHistoryGoMessage(1); // [1] -> [2] (cross doc 1 -> doc 2)
+      expect(h.replacedFrames).toHaveLength(2);
+      h.handle.handleHistoryGoMessage(1); // [2] -> [3] (same doc 2!)
+      expect(h.replacedFrames).toHaveLength(2);
+
+      // M3: Hash-only popstate with state == null stays same-document (no reload!)
+      const postedBeforeHash = h.posted.length;
+      h.simulateHashOnlyPopstate("#team-bio");
+      expect(h.replacedFrames).toHaveLength(2);
+      expect(h.posted.length).toBe(postedBeforeHash + 1);
+      expect(h.posted.at(-1)).toMatchObject({ path: "/about", search: "?tab=team", hash: "#team-bio", state: null });
+
+      // M5: If history.pushState throws, Shell does not throw or corrupt state.
+      h.setThrowOnWrite(true);
+      expect(() =>
+        h.handle.handleLocationMessage({ mode: "push", path: "/broken", search: "", hash: "", state: { bad: true } }),
+      ).not.toThrow();
+      expect(() => h.handle.handleNavigateMessage({ path: "/broken2", search: "", hash: "" })).not.toThrow();
+      expect(h.replacedFrames).toHaveLength(2);
+    } finally {
+      h.cleanup();
+    }
   });
 });

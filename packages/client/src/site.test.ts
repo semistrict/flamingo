@@ -417,28 +417,69 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     }
   });
 
-  it("falls back cleanly to location/history when running outside a sandbox iframe", async () => {
+  it("falls back cleanly to location/history when running outside a sandbox iframe and notifies onNavigate", async () => {
     const shell = new FakeShellBridge();
+    let currentUrl = new URL("https://flamingo.test/sandbox/tok/index.html");
+    const locMock = {
+      get pathname() {
+        return currentUrl.pathname;
+      },
+      get search() {
+        return currentUrl.search;
+      },
+      get hash() {
+        return currentUrl.hash;
+      },
+      get href() {
+        return currentUrl.href;
+      },
+      assign: vi.fn(),
+      replace: vi.fn(),
+    };
     const historyMock = {
-      state: { init: true },
-      pushState: vi.fn(),
-      replaceState: vi.fn(),
+      state: { init: true } as unknown,
+      pushState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
+        historyMock.state = state;
+        if (url) currentUrl = new URL(String(url), currentUrl);
+      }),
+      replaceState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
+        historyMock.state = state;
+        if (url) currentUrl = new URL(String(url), currentUrl);
+      }),
       back: vi.fn(),
       forward: vi.fn(),
       go: vi.fn(),
     };
     vi.stubGlobal("history", historyMock);
     await withShell(shell, async ({ site }) => {
-      // withShell stubs location to https://flamingo.test/sandbox/tok/index.html
+      // Override location with mutable fallback location mock so pushState/replaceState updates reflect in site.location.
+      vi.stubGlobal("location", locMock);
       expect(site.location.path).toBe("/index.html");
       expect(site.location.href).toBe("/index.html");
       expect(site.location.state).toEqual({ init: true });
 
+      const seen: Array<{ href: string; state: unknown }> = [];
+      const unsubscribe = site.onNavigate((loc) => seen.push({ href: loc.href, state: loc.state }));
+
       site.navigate("/next?a=1", { state: { s: 2 } });
       expect(historyMock.pushState).toHaveBeenCalledWith({ s: 2 }, "", "/next?a=1");
+      expect(seen).toEqual([{ href: "/next?a=1", state: { s: 2 } }]);
 
       site.navigate("/replaced", { replace: true, state: { s: 3 } });
       expect(historyMock.replaceState).toHaveBeenCalledWith({ s: 3 }, "", "/replaced");
+      expect(seen).toEqual([
+        { href: "/next?a=1", state: { s: 2 } },
+        { href: "/replaced", state: { s: 3 } },
+      ]);
+
+      // Reload navigations delegate to location.assign/replace and do not fire in-page onNavigate.
+      site.navigate("/full-reload", { reload: true });
+      expect(locMock.assign).toHaveBeenCalledWith("/full-reload");
+      expect(seen).toHaveLength(2);
+
+      unsubscribe();
+      site.navigate("/after-unsub", { state: { s: 4 } });
+      expect(seen).toHaveLength(2);
 
       site.back();
       site.forward();

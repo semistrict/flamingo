@@ -277,6 +277,7 @@ class SiteHandle implements FlamingoSite {
   readonly viewer: SiteViewer;
   readonly apis: FlamingoSite["apis"];
   #discovery?: Promise<PageApiStatus[]>;
+  #fallbackListeners = new Set<(location: SiteLocation) => void>();
 
   constructor(
     private readonly bridge: RpcStub<SiteBridgeRpc>,
@@ -339,6 +340,20 @@ class SiteHandle implements FlamingoSite {
     }
   }
 
+  #notifyFallbackListeners(): void {
+    if (!this.#fallbackListeners.size) return;
+    const loc = fallbackSiteLocation();
+    for (const fn of [...this.#fallbackListeners]) {
+      try {
+        fn(loc);
+      } catch (err) {
+        setTimeout(() => {
+          throw err;
+        }, 0);
+      }
+    }
+  }
+
   get location(): SiteLocation {
     return getSiteHistoryBridge()?.getLocation() ?? fallbackSiteLocation();
   }
@@ -358,6 +373,7 @@ class SiteHandle implements FlamingoSite {
     const hist = (globalThis as { history?: Pick<History, "pushState" | "replaceState"> }).history;
     if (options?.replace) hist?.replaceState?.(options.state ?? null, "", to);
     else hist?.pushState?.(options?.state ?? null, "", to);
+    this.#notifyFallbackListeners();
   }
 
   back(): void {
@@ -390,13 +406,19 @@ class SiteHandle implements FlamingoSite {
   onNavigate(listener: (location: SiteLocation) => void): () => void {
     const bridge = getSiteHistoryBridge();
     if (bridge) return bridge.subscribe(listener);
-    if (typeof globalThis.addEventListener !== "function") return () => {};
+    this.#fallbackListeners.add(listener);
+    const hasEvents = typeof globalThis.addEventListener === "function";
     const onChange = () => listener(fallbackSiteLocation());
-    globalThis.addEventListener("popstate", onChange);
-    globalThis.addEventListener("hashchange", onChange);
+    if (hasEvents) {
+      globalThis.addEventListener("popstate", onChange);
+      globalThis.addEventListener("hashchange", onChange);
+    }
     return () => {
-      globalThis.removeEventListener("popstate", onChange);
-      globalThis.removeEventListener("hashchange", onChange);
+      this.#fallbackListeners.delete(listener);
+      if (hasEvents) {
+        globalThis.removeEventListener("popstate", onChange);
+        globalThis.removeEventListener("hashchange", onChange);
+      }
     };
   }
 

@@ -1,6 +1,7 @@
 import { newHttpBatchRpcSession, newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import { HttpTransport, throwHttpError, type SiteBridgeRpc } from "@flamingo/client";
 import {
+  encodeInitFrameName,
   FlamingoError,
   isValidApiId,
   SITE_APPEARANCE_MESSAGE,
@@ -55,13 +56,18 @@ import { createShellHistory, isReservedShellHash } from "./shell-history.ts";
 
 const config = JSON.parse(document.getElementById(SHELL_CONFIG_ELEMENT_ID)!.textContent!) as ShellConfig;
 let frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElement;
-// Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
-// never reaches the server, so only the shell can pass it on.
+const frameTitle = frame.title;
+const frameAllow = frame.getAttribute("allow");
+const frameClassName = frame.className;
+// Load the page via `createSiteFrame` after `createShellHistory` resolves initial `history.state`:
+// the URL fragment (`#...`, e.g. a client-side route) never reaches the server, so only the shell
+// can pass both the fragment and synchronous initial `history.state` (`frame.name`) on.
 const invitation = takeViewInvitation();
 const pageHash = isReservedShellHash(location.hash) ? "" : location.hash;
-frame.src = `${frame.dataset.src ?? ""}${pageHash}`;
+const initialSandboxUrl = `${frame.dataset.src ?? ""}${pageHash}`;
 let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
+let frameReady = false;
 
 function loadPageBridge() {
   if (sharedView?.active) frame.contentWindow?.postMessage({
@@ -478,7 +484,6 @@ function pushFrameAppearance(pref: ThemeAppearance): void {
 }
 
 applyShellAppearance(appearancePref);
-frame.addEventListener("load", () => pushFrameAppearance(appearancePref));
 
 const chrome: ChromeHandle | null = config.chrome && realtime
   ? mountChrome({
@@ -563,20 +568,31 @@ function teardownPage(): void {
 }
 
 /**
+ * Uniform factory for both the initial sandbox iframe and every swapped cross-document frame,
+ * passing initial `history.state` synchronously via `iframe.name` before setting `src`.
+ */
+function createSiteFrame(sandboxUrl: string, initialPageState: unknown): HTMLIFrameElement {
+  const nextFrame = document.createElement("iframe");
+  nextFrame.id = SITE_FRAME_ELEMENT_ID;
+  nextFrame.title = frameTitle;
+  nextFrame.setAttribute("sandbox", SITE_SANDBOX_FLAGS);
+  if (frameAllow) nextFrame.setAttribute("allow", frameAllow);
+  if (frameClassName) nextFrame.className = frameClassName;
+  nextFrame.name = encodeInitFrameName(initialPageState);
+  nextFrame.addEventListener("load", () => pushFrameAppearance(appearancePref));
+  nextFrame.src = sandboxUrl;
+  return nextFrame;
+}
+
+/**
  * Swap the sandbox iframe with a fresh element so multi-page navigations and cross-document
  * Back/Forward never pollute the browser's joint session history.
  */
-function replaceFrame(sandboxUrl: string): void {
+function replaceFrame(sandboxUrl: string, initialPageState: unknown): void {
   teardownPage();
+  frameReady = false;
   const oldFrame = frame;
-  const nextFrame = document.createElement("iframe");
-  nextFrame.id = SITE_FRAME_ELEMENT_ID;
-  nextFrame.title = oldFrame.title;
-  nextFrame.setAttribute("sandbox", SITE_SANDBOX_FLAGS);
-  const allow = oldFrame.getAttribute("allow");
-  if (allow) nextFrame.setAttribute("allow", allow);
-  nextFrame.src = sandboxUrl;
-  nextFrame.addEventListener("load", () => pushFrameAppearance(appearancePref));
+  const nextFrame = createSiteFrame(sandboxUrl, initialPageState);
   oldFrame.replaceWith(nextFrame);
   frame = nextFrame;
 }
@@ -594,6 +610,10 @@ const shellHistory = createShellHistory({
   },
 });
 
+const initialFrame = createSiteFrame(initialSandboxUrl, shellHistory.getPageState());
+frame.replaceWith(initialFrame);
+frame = initialFrame;
+
 window.addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow || !frame.contentWindow) return;
   const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown; delta?: unknown } | null;
@@ -602,6 +622,7 @@ window.addEventListener("message", (event) => {
   if (message?.sandboxBase !== config.sandboxBase) return;
   switch (message.type) {
     case SITE_READY_MESSAGE:
+      frameReady = true;
       loadPageBridge();
       pushFrameAppearance(appearancePref);
       shellHistory.handleFrameReady();
@@ -631,7 +652,18 @@ window.addEventListener("message", (event) => {
       shellHistory.handleHistoryGoMessage(message.delta);
       break;
     case SANDBOX_EXPIRED_MESSAGE:
-      location.reload();
+      if (!frameReady) {
+        if (isReservedShellHash(location.hash)) {
+          try {
+            const cleanUrl = new URL(location.href);
+            cleanUrl.hash = "";
+            history.replaceState(history.state, "", cleanUrl);
+          } catch {
+            // Ignore history restrictions before reload.
+          }
+        }
+        location.reload();
+      }
       break;
     case SITE_OPEN_LINK_MESSAGE:
       if (typeof message.url === "string") promptOpenLink(message.url);
