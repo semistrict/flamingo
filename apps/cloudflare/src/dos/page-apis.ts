@@ -78,6 +78,10 @@ export interface ApiCallPlan {
   apiId: string;
   headers: Record<string, string>;
   query: Record<string, string>;
+  /** Decrypted secret credential values injected into this call (never non-secret defaults). */
+  secretValues?: string[];
+  /** True when at least one query parameter carries a secret credential. */
+  hasSecretQuery?: boolean;
 }
 
 /** A plan, or the OAuth connection that must be refreshed first (`DatabaseDO` does that). */
@@ -212,18 +216,35 @@ export class PageApiStore {
    * Static headers and query parameters of a `headers` API, with secrets decrypted. Call it in
    * the same synchronous step that read `installed`: the secrets are snapshotted before any await.
    */
-  async staticCredentials(installed: InstalledApi): Promise<{ headers: Record<string, string>; query: Record<string, string> }> {
+  async staticCredentials(installed: InstalledApi): Promise<{
+    headers: Record<string, string>;
+    query: Record<string, string>;
+    secretValues: string[];
+    hasSecretQuery: boolean;
+  }> {
     const { auth } = installed.api;
-    if (auth.type !== "headers") return { headers: {}, query: {} };
+    if (auth.type !== "headers") return { headers: {}, query: {}, secretValues: [], hasSecretQuery: false };
     const sealed = this.secrets.snapshotSync(installed.path);
+    const secretValues: string[] = [];
+    let hasSecretQuery = false;
     const resolve = async (group: "headers" | "query", values: Record<string, unknown>) => {
       const out: Record<string, string> = {};
       for (const [name, value] of Object.entries(values)) {
-        out[name] = await this.credentialValue(installed, sealed, `auth.${group}.${name}`, value);
+        const resolved = await this.credentialValue(installed, sealed, `auth.${group}.${name}`, value);
+        out[name] = resolved.value;
+        if (resolved.isSecret) {
+          secretValues.push(resolved.value);
+          if (group === "query") hasSecretQuery = true;
+        }
       }
       return out;
     };
-    return { headers: await resolve("headers", auth.headers), query: await resolve("query", auth.query) };
+    return {
+      headers: await resolve("headers", auth.headers),
+      query: await resolve("query", auth.query),
+      secretValues,
+      hasSecretQuery,
+    };
   }
 
   private async credentialValue(
@@ -231,8 +252,8 @@ export class PageApiStore {
     sealed: Map<string, SealedValue>,
     fieldPath: string,
     value: unknown,
-  ): Promise<string> {
-    if (typeof value === "string") return value;
+  ): Promise<{ value: string; isSecret: boolean }> {
+    if (typeof value === "string") return { value, isSecret: false };
     const stored = isSecretRef(value) ? sealed.get(fieldPath) : undefined;
     const secret = stored ? await this.secrets.decrypt(installed.path, fieldPath, stored) : null;
     if (secret === null) {
@@ -242,7 +263,7 @@ export class PageApiStore {
         { hint: `A database owner must set it: write { "$secret": "<value>" } to ${installed.path} field '${fieldPath}'.` },
       );
     }
-    return secret;
+    return { value: secret, isSecret: true };
   }
 
   /** The OAuth client of an API, with its secret decrypted (snapshotted like `staticCredentials`). */
@@ -256,7 +277,7 @@ export class PageApiStore {
       binding: apiBinding(installed.api),
       tokenUrl: config.tokenUrl,
       clientId: auth.clientId,
-      clientSecret: await this.credentialValue(installed, sealed, "auth.clientSecret", auth.clientSecret),
+      clientSecret: (await this.credentialValue(installed, sealed, "auth.clientSecret", auth.clientSecret)).value,
       tokenResponsePath: config.tokenResponsePath,
     };
   }
@@ -390,6 +411,8 @@ export class PageApiStore {
       apiId: installed.id,
       headers: { Authorization: `Bearer ${tokens.accessToken}` },
       query: {},
+      secretValues: [tokens.accessToken],
+      hasSecretQuery: false,
     };
   }
 

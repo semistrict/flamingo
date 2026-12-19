@@ -157,33 +157,48 @@ export function credentialFields(registration: Registration, secret: string) {
   const provider = providerFor(registration);
   const headers: Record<string, string> = { ...provider?.defaultHeaders, ...registration.defaultHeaders };
   const query: Record<string, string> = {};
+  const secretValues: string[] = [];
+  let hasSecretQuery = false;
   switch (registration.kind) {
     case "aws_oidc":
       break;
     case "oauth2":
       headers.Authorization = "Bearer " + secret;
+      secretValues.push(secret, headers.Authorization);
       break;
     case "bearer":
       headers.Authorization = secret.startsWith("Bearer ") ? secret : "Bearer " + secret;
+      secretValues.push(secret, headers.Authorization);
       break;
-    case "basic":
-      headers.Authorization = "Basic " + encodeBasicSecret(secret);
+    case "basic": {
+      const encoded = encodeBasicSecret(secret);
+      headers.Authorization = "Basic " + encoded;
+      secretValues.push(secret, encoded, headers.Authorization);
       break;
-    case "headers":
-      Object.assign(headers, parseHeadersSecret(registration.fields, secret));
+    }
+    case "headers": {
+      const parsed = parseHeadersSecret(registration.fields, secret);
+      Object.assign(headers, parsed);
+      secretValues.push(...Object.values(parsed));
       break;
+    }
     case "header": {
       const prefix = registration.valuePrefix ?? (registration.preset ? provider?.service?.valuePrefix : undefined);
-      headers[registration.field] = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      const formatted = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      headers[registration.field] = formatted;
+      secretValues.push(secret, formatted);
       break;
     }
     case "query": {
       const prefix = registration.valuePrefix;
-      query[registration.field] = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      const formatted = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      query[registration.field] = formatted;
+      secretValues.push(secret, formatted);
+      hasSecretQuery = true;
       break;
     }
   }
-  return { headers, query };
+  return { headers, query, secretValues, hasSecretQuery };
 }
 
 /** Always send probes to the trusted descriptor, never to a URL supplied by a caller. */
@@ -235,7 +250,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
     if (!hostsCover(personal.hosts, consumer.api.hosts)) denied();
     const registration = syntheticRegistrationForPersonalConnection(personal);
     const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
-    const { headers, query } = credentialFields(registration, personal.secret);
+    const { headers, query, secretValues, hasSecretQuery } = credentialFields(registration, personal.secret);
     return {
       account: { app: personal.name, grant: "", scopes: requested.scopes },
       binding: "",
@@ -257,6 +272,8 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           tools: requested.tools,
           query,
           headers,
+          secretValues,
+          hasSecretQuery,
         };
       },
     };
@@ -304,13 +321,15 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
     },
     async plan(opts?: { forceRefresh?: boolean }): Promise<SharedApiCallPlan> {
       if (personal && personalRegistration) {
-        const { headers, query } = credentialFields(personalRegistration, personal.secret);
+        const { headers, query, secretValues, hasSecretQuery } = credentialFields(personalRegistration, personal.secret);
         return {
           apiId: consumer.alias,
           shared: true,
           tools: requested.tools,
           query,
           headers,
+          secretValues,
+          hasSecretQuery,
         };
       }
       if (isAwsOidc(registration)) {
@@ -322,6 +341,8 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           tools: requested.tools,
           query: {},
           headers,
+          secretValues: [],
+          hasSecretQuery: false,
           awsSigV4: {
             region: registration.region,
             credentials: {
@@ -338,7 +359,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           ? await org.connectionClientToken(consumer, auth, key, revision, requested.scopes, opts?.forceRefresh)
           : await credential();
       if (settings && (await org.resolveConnection(consumer, auth))?.revision !== revision) denied();
-      const { headers, query } = credentialFields(registration, secret);
+      const { headers, query, secretValues, hasSecretQuery } = credentialFields(registration, secret);
       return {
         apiId: consumer.alias,
         shared: true,
@@ -346,6 +367,8 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         ...(clientCreds ? { clientCredentials: true } : {}),
         query,
         headers,
+        secretValues,
+        hasSecretQuery,
       };
     },
   };

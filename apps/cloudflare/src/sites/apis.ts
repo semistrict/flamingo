@@ -107,10 +107,7 @@ function collectCredentialTokens(credentials: SharedApiCallPlan): string[] {
     if (formEncoded !== trimmed) tokens.add(formEncoded);
   };
 
-  for (const value of Object.values(credentials.query)) {
-    add(value);
-  }
-  for (const value of Object.values(credentials.headers)) {
+  for (const value of credentials.secretValues ?? []) {
     add(value);
     const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(value.trim());
     if (schemeMatch?.[1]) add(schemeMatch[1]);
@@ -401,14 +398,14 @@ export async function callInstalledApi(
       ...(credentials.shared ? {} : { body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text }),
     });
   }
-  const hasQueryCredentials = Object.keys(credentials.query).length > 0;
+  const hasSecretQuery = credentials.hasSecretQuery ?? Object.keys(credentials.query).length > 0;
   const secretTokens = collectCredentialTokens(credentials);
   const responseHeaders = new Headers({ "Cache-Control": "no-store" });
   for (const [name, value] of upstream.headers) {
     const lower = name.toLowerCase();
     if (credentials.shared && !SHARED_RESPONSE_HEADERS.has(lower) && !provider?.allowedResponseHeaders?.includes(lower)) continue;
-    // Pagination and redirect URLs may repeat injected query credentials.
-    if (hasQueryCredentials && (lower === "link" || lower === "location")) continue;
+    // Pagination and redirect URLs may repeat injected secret query credentials.
+    if (hasSecretQuery && (lower === "link" || lower === "location")) continue;
     if (credentials.shared && lower === "location") continue;
     if (!forwardedResponseHeader(name)) continue;
     if (headerContainsSecret(value, secretTokens)) continue;

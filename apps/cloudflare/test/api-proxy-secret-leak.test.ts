@@ -214,4 +214,72 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       restoreBouncer();
     }
   });
+
+  it("preserves Content-Type and Link headers when static headers/query values are non-secret", async () => {
+    const restoreBouncer = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    const headerSecret = "sk_live_only_this_is_secret";
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (reqUrl.startsWith("https://plain.example.com/v1/items")) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            Link: '<https://plain.example.com/v1/items?page=2&format=json>; rel="next"',
+            "X-Version": "2024-01-01",
+            "X-Leaked": headerSecret,
+          },
+        });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const bouncerOrgId = "org_h1_proxy_nonsecret_preserve";
+      const owner = await signInMember("h1-ns-owner", bouncerOrgId, ["member"]);
+
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { ...owner.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Non-Secret Preserve DB" }),
+      });
+      expect(createRes.status).toBe(201);
+      const dbMeta = (await createRes.json()) as { id: string; orgId: string };
+      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+
+      await db.createRecord(
+        owner.auth,
+        "flamingo:apis",
+        {
+          name: "Plain API",
+          hosts: ["plain.example.com"],
+          paths: ["/v1/"],
+          methods: ["GET"],
+          auth: {
+            type: "headers",
+            query: { format: "json" },
+            headers: {
+              Accept: "application/json",
+              "X-Api-Version": "2024-01-01",
+              Authorization: { $secret: `Bearer ${headerSecret}` },
+            },
+          },
+        },
+        { id: "plain" },
+      );
+
+      const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/plain.example.com/v1/items`;
+      const res = await SELF.fetch(proxyUrl, { headers: owner.headers });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(res.headers.get("link")).toBe('<https://plain.example.com/v1/items?page=2&format=json>; rel="next"');
+      expect(res.headers.get("x-version")).toBe("2024-01-01");
+      expect(res.headers.get("x-leaked")).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      restoreBouncer();
+    }
+  });
 });

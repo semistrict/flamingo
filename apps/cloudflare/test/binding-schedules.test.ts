@@ -1040,4 +1040,67 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       restore();
     }
   });
+
+  it("auto-pauses scheduled binding when creator's dbGrants no longer include the database (M1)", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { dbMeta, ownerCookie, ownerAuth, db } = await setupConsoleDatabase("dbgrants-revoked");
+      const ownerMe = await (
+        await SELF.fetch(`${APP_ORIGIN}/auth/me`, { headers: sameOriginHeaders(ownerCookie) })
+      ).json<{ user: { id: string } }>();
+      const ownerUid = ownerMe.user.id;
+
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        { id: "ROLLUPS" },
+      );
+
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const createRes = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          name: "Grant-scoped owner job",
+          bindingName: "ROLLUPS",
+          method: "summarize",
+          args: ["grant-tick", 2],
+          schedule: "every 15m",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = ((await createRes.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      // Narrow the creator's dbGrants in MemberDO so they can no longer access this database
+      const memberStub = env.MEMBER_DO.getByName(doNames.member(dbMeta.orgId, ownerUid));
+      await memberStub.upsertMember({
+        orgId: dbMeta.orgId,
+        principalId: ownerUid,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["db_some_other_database"],
+      });
+
+      await db.runDueSchedules(Date.parse(created.nextRunAt!));
+      const pausedRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(pausedRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+      expect(await db.getRecord(ownerAuth, "rollups/latest")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
 });

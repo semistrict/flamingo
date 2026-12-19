@@ -131,6 +131,7 @@ export interface CreatorMembership {
   active: boolean;
   isOrgAdmin: boolean;
   teams: string[];
+  dbGrants: string[];
 }
 
 export interface DatabaseSchedulesDependencies {
@@ -345,12 +346,13 @@ export class DatabaseSchedulesStore {
     }
     const member = await currentMember(this.deps.env, orgId, uid);
     if (!member || member.isGuest || member.roles.includes("guest")) {
-      return { active: false, isOrgAdmin: false, teams: [] };
+      return { active: false, isOrgAdmin: false, teams: [], dbGrants: [] };
     }
     return {
       active: true,
       isOrgAdmin: member.roles.includes("admin"),
       teams: (member.teams ?? []).map((team) => team.id),
+      dbGrants: [...(member.dbGrants ?? [])],
     };
   }
 
@@ -969,6 +971,7 @@ export class DatabaseSchedulesStore {
         membership &&
         !(
           membership.active &&
+          (membership.dbGrants.includes("*") || membership.dbGrants.includes(meta.databaseId)) &&
           (membership.isOrgAdmin ||
             this.isStillDirectOrInheritedOwnerSync(row.created_by, membership.teams))
         )

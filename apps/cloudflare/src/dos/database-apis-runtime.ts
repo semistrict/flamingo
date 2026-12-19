@@ -58,7 +58,13 @@ export interface SecretRequestInfo {
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
 
 function bearerPlan(apiId: string, accessToken: string): ApiCallPlan {
-  return { apiId, headers: { Authorization: `Bearer ${accessToken}` }, query: {} };
+  return {
+    apiId,
+    headers: { Authorization: `Bearer ${accessToken}` },
+    query: {},
+    secretValues: [accessToken],
+    hasSecretQuery: false,
+  };
 }
 
 export interface DatabaseApisRuntimeMeta {
@@ -387,7 +393,15 @@ export class DatabaseApisRuntimeStore {
         return plan;
       }
       const step = await this.deps.pageApis.planCall(installed, hydrated);
-      if (step.kind === "send") return { apiId: step.apiId, headers: step.headers, query: step.query };
+      if (step.kind === "send") {
+        return {
+          apiId: step.apiId,
+          headers: step.headers,
+          query: step.query,
+          ...(step.secretValues ? { secretValues: step.secretValues } : {}),
+          ...(step.hasSecretQuery !== undefined ? { hasSecretQuery: step.hasSecretQuery } : {}),
+        };
+      }
       const refreshed = await this.refreshApiConnection(step);
       if (refreshed) return refreshed;
       if (attempt >= 1) {
