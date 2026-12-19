@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronRight, ExternalLink, File, FileCode2, Globe, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ArrowRight, ChevronRight, Code2, ExternalLink, File, FileCode2, Globe, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import type { ConsoleDatabasePagesResponse, ConsolePageSummary } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
+import { PageCodeDialog } from "@/components/inspector/page-code-dialog";
 import { CreatePageDialog, DeletePageAlertDialog, EditPageDialog } from "@/components/inspector/page-dialogs";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -53,10 +54,11 @@ function pageDisplayTitle(page: ConsolePageSummary): { label: string; untitled: 
 }
 
 function PageRow({
-  page, fallbackBaseUrl, onEdit, onDelete,
+  page, fallbackBaseUrl, onEditCode, onEdit, onDelete,
 }: {
   page: ConsolePageSummary;
   fallbackBaseUrl: string;
+  onEditCode: (page: ConsolePageSummary) => void;
   onEdit: (page: ConsolePageSummary) => void;
   onDelete: (page: ConsolePageSummary) => void;
 }) {
@@ -106,6 +108,11 @@ function PageRow({
           <ExternalLink className="size-3" /><span>Open</span>
         </Button>
         <CopyButton value={liveUrl} label="Copy" copiedLabel="Copied" aria-label={`Copy live URL for ${page.route}`} />
+        {page.storage === "inline" && (
+          <Button type="button" size="xs" variant="outline" onClick={() => onEditCode(page)}>
+            <Code2 className="size-3" /><span>Edit Code</span>
+          </Button>
+        )}
         <Button type="button" size="xs" variant="outline" onClick={() => onEdit(page)}>
           <Pencil className="size-3" /><span>Edit Title &amp; Slug</span>
         </Button>
@@ -127,6 +134,7 @@ export function PagesPanel({
   const [filter, setFilter] = useState<PageFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [codeTarget, setCodeTarget] = useState<ConsolePageSummary | null>(null);
   const [editTarget, setEditTarget] = useState<ConsolePageSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ConsolePageSummary | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -189,6 +197,9 @@ export function PagesPanel({
   const visibleHtml = useMemo(() => htmlPages.filter(matchesSearch), [htmlPages, matchesSearch]);
   const visibleAssets = useMemo(() => staticAssets.filter(matchesSearch), [staticAssets, matchesSearch]);
   const liveSiteUrl = data?.siteUrl ?? siteBaseUrl;
+  const codeLiveUrl = codeTarget
+    ? codeTarget.url ?? `${siteBaseUrl.replace(/\/+$/, "")}/${codeTarget.route.replace(/^\/+/, "")}`
+    : liveSiteUrl;
   const effectiveSlug = data?.databaseSlug ?? databaseSlug;
   const noMatches =
     (filter === "all" && visibleHtml.length === 0 && visibleAssets.length === 0) ||
@@ -306,13 +317,13 @@ export function PagesPanel({
 
           {filter !== "assets" && visibleHtml.length > 0 && (
             <div className="space-y-2">
-              {visibleHtml.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
+              {visibleHtml.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEditCode={setCodeTarget} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
             </div>
           )}
 
           {filter === "assets" && visibleAssets.length > 0 && (
             <div className="space-y-2">
-              {visibleAssets.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
+              {visibleAssets.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEditCode={setCodeTarget} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
             </div>
           )}
 
@@ -327,7 +338,7 @@ export function PagesPanel({
                 <Badge variant="secondary" className="text-[11px]">{visibleAssets.length}</Badge>
               </summary>
               <div className="space-y-2 border-t border-border/70 p-3">
-                {visibleAssets.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
+                {visibleAssets.map((page) => <PageRow key={page.id} page={page} fallbackBaseUrl={siteBaseUrl} onEditCode={setCodeTarget} onEdit={setEditTarget} onDelete={setDeleteTarget} />)}
               </div>
             </details>
           )}
@@ -343,6 +354,7 @@ export function PagesPanel({
       )}
 
       <CreatePageDialog open={createOpen} databaseId={databaseId} databaseName={databaseName} siteBaseUrl={siteBaseUrl} hasRootPage={hasRootPage} sessionId={sessionId} onOpenChange={setCreateOpen} onCreated={handleMutationSuccess} />
+      <PageCodeDialog open={codeTarget !== null} onOpenChange={(open) => { if (!open) setCodeTarget(null); }} databaseId={databaseId} page={codeTarget} liveUrl={codeLiveUrl} sessionId={sessionId} onSaved={handleMutationSuccess} />
       <EditPageDialog page={editTarget} databaseId={databaseId} siteBaseUrl={siteBaseUrl} sessionId={sessionId} onClose={() => setEditTarget(null)} onSaved={handleMutationSuccess} />
       <DeletePageAlertDialog page={deleteTarget} databaseId={databaseId} sessionId={sessionId} onClose={() => setDeleteTarget(null)} onDeleted={handleMutationSuccess} />
     </div>
