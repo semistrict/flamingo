@@ -483,6 +483,8 @@ describe("universal --dry-run & destructive guard", () => {
       "teams add-member",
       "teams remove-member",
       "teams delete",
+      "apis remove",
+      "apis request-secret",
     ]);
 
     for (const cmd of WORKFLOW_COMMANDS) {
