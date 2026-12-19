@@ -459,6 +459,7 @@ export class MemberWorkspaceStore {
 
   private wakeFollowersForStateChange(databaseId?: string | null): void {
     for (const follower of [...this.#followers]) {
+      if (follower.unreadOnly) continue;
       if (databaseId !== undefined && follower.databaseId && follower.databaseId !== databaseId) {
         continue;
       }
@@ -576,7 +577,11 @@ export class MemberWorkspaceStore {
     unread?: boolean;
     databaseId?: string;
     kinds?: InboxEventKind[];
-  }): { updated: number; unreadCount: number } {
+  }): {
+    updated: number;
+    unreadCount: number;
+    unreadByKind: Partial<Record<InboxEventKind, number>>;
+  } {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
     const kinds = normalizeBulkKinds(input.kinds);
@@ -616,7 +621,11 @@ export class MemberWorkspaceStore {
         );
         updated = res.toArray().length;
       }
-      return { updated, unreadCount: this.unreadCount() };
+      return {
+        updated,
+        unreadCount: this.unreadCount(),
+        unreadByKind: this.unreadByKindSync(databaseId),
+      };
     });
     if (result.updated > 0) {
       this.wakeFollowersForStateChange(wakeDatabaseId);
@@ -630,7 +639,11 @@ export class MemberWorkspaceStore {
     allRead?: boolean;
     databaseId?: string;
     kinds?: InboxEventKind[];
-  }): { updated: number; unreadCount: number } {
+  }): {
+    updated: number;
+    unreadCount: number;
+    unreadByKind: Partial<Record<InboxEventKind, number>>;
+  } {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
     const kinds = normalizeBulkKinds(input.kinds);
@@ -668,7 +681,11 @@ export class MemberWorkspaceStore {
         );
         updated = res.toArray().length;
       }
-      return { updated, unreadCount: this.unreadCount() };
+      return {
+        updated,
+        unreadCount: this.unreadCount(),
+        unreadByKind: this.unreadByKindSync(databaseId),
+      };
     });
     if (result.updated > 0) {
       this.wakeFollowersForStateChange(wakeDatabaseId);

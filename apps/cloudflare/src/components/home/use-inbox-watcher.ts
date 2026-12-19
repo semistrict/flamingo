@@ -61,6 +61,8 @@ export function useInboxWatcher(params: {
           setUnreadInboxCount(data.unreadCount);
           if (data.events.length > 0) {
             onEventsRef.current();
+          }
+          if (data.events.length > 0 || !data.timedOut) {
             setInboxLiveVersion((v) => v + 1);
           }
         } catch {

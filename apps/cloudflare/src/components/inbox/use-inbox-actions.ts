@@ -17,6 +17,7 @@ interface UseInboxActionsOptions {
   filterRef: MutableRefObject<InboxFilter>;
   databaseFilterRef: MutableRefObject<string>;
   onUnreadCountChangeRef: MutableRefObject<(count: number) => void>;
+  setUnreadByKind: Dispatch<SetStateAction<Partial<Record<InboxEventKind, number>> | null>>;
   setListState: Dispatch<SetStateAction<InboxListState>>;
   setError: Dispatch<SetStateAction<string | null>>;
 }
@@ -30,10 +31,25 @@ export function useInboxActions({
   filterRef,
   databaseFilterRef,
   onUnreadCountChangeRef,
+  setUnreadByKind,
   setListState,
   setError,
 }: UseInboxActionsOptions) {
   const [busyAction, setBusyAction] = useState(false);
+
+  function applyAuthoritativeUnreadByKind(
+    activeDbFilter: string,
+    unreadByKind: Partial<Record<InboxEventKind, number>> | undefined,
+  ) {
+    if (
+      unreadByKind &&
+      typeof unreadByKind === "object" &&
+      !Array.isArray(unreadByKind) &&
+      activeDbFilter === databaseFilterRef.current
+    ) {
+      setUnreadByKind(unreadByKind);
+    }
+  }
 
   async function handleMarkRead(event: InboxEvent, unread = false) {
     const activeFilter = filter;
@@ -71,10 +87,15 @@ export function useInboxActions({
       const res = await fetch("/api/console/inbox/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ eventId: event.id, unread }),
+        body: JSON.stringify({
+          eventId: event.id,
+          unread,
+          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         unreadCount?: number;
+        unreadByKind?: Partial<Record<InboxEventKind, number>>;
         error?: { message?: string };
       };
       if (!res.ok) {
@@ -87,6 +108,7 @@ export function useInboxActions({
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
       }
+      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
     } catch (err) {
       rollback(err instanceof Error ? err.message : "Network error while updating inbox item");
     }
@@ -115,6 +137,7 @@ export function useInboxActions({
       });
       const data = (await res.json().catch(() => ({}))) as {
         unreadCount?: number;
+        unreadByKind?: Partial<Record<InboxEventKind, number>>;
         updated?: number;
         error?: { message?: string };
       };
@@ -130,6 +153,7 @@ export function useInboxActions({
       } else if (!activeDbFilter && !activeKinds) {
         onUnreadCountChangeRef.current(0);
       }
+      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
       if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
         const matchesScope = (item: InboxEvent) =>
           (!activeDbFilter || item.databaseId === activeDbFilter) &&
@@ -202,10 +226,15 @@ export function useInboxActions({
       const res = await fetch("/api/console/inbox/archive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ eventId: event.id, archived }),
+        body: JSON.stringify({
+          eventId: event.id,
+          archived,
+          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         unreadCount?: number;
+        unreadByKind?: Partial<Record<InboxEventKind, number>>;
         error?: { message?: string };
       };
       if (!res.ok) {
@@ -218,6 +247,7 @@ export function useInboxActions({
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
       }
+      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
     } catch (err) {
       rollback(
         err instanceof Error
@@ -250,6 +280,7 @@ export function useInboxActions({
       const data = (await res.json().catch(() => ({}))) as {
         updated?: number;
         unreadCount?: number;
+        unreadByKind?: Partial<Record<InboxEventKind, number>>;
         error?: { message?: string };
       };
       if (!res.ok) {
@@ -265,6 +296,7 @@ export function useInboxActions({
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
       }
+      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
       if (
         activeFilter === "all" &&
         filterRef.current === activeFilter &&

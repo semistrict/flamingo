@@ -182,7 +182,11 @@ export class MemberDO extends FlamingoDurableObject {
     unread?: boolean;
     databaseId?: string;
     kinds?: InboxEventKind[];
-  }): Promise<{ updated: number; unreadCount: number }> {
+  }): Promise<{
+    updated: number;
+    unreadCount: number;
+    unreadByKind: Partial<Record<InboxEventKind, number>>;
+  }> {
     return this.workspace.markInboxRead(input);
   }
 
@@ -192,7 +196,11 @@ export class MemberDO extends FlamingoDurableObject {
     allRead?: boolean;
     databaseId?: string;
     kinds?: InboxEventKind[];
-  }): Promise<{ updated: number; unreadCount: number }> {
+  }): Promise<{
+    updated: number;
+    unreadCount: number;
+    unreadByKind: Partial<Record<InboxEventKind, number>>;
+  }> {
     return this.workspace.archiveInbox(input);
   }
 

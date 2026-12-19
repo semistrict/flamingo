@@ -1,9 +1,9 @@
-import { z } from "zod";
 import {
   doNames,
   FlamingoError,
-  InboxEventKindSchema,
+  InboxBulkKindsSchema,
   InboxNotifySchema,
+  MAX_INBOX_BULK_KINDS,
   type InboxEventKind,
   type InboxFilter,
 } from "@flamingo/protocol";
@@ -11,15 +11,13 @@ import type { Env } from "../env.ts";
 import { assertOrgAdmin, auditActorFromSession, resolveAuthFromBouncerSession } from "../auth.ts";
 import { requireApiSession } from "./shared.ts";
 
-const BulkInboxKindsSchema = z.array(InboxEventKindSchema).min(1).max(32);
-
 function parseOptionalInboxKinds(raw: unknown): InboxEventKind[] | undefined {
   if (raw === undefined) return undefined;
-  const parsed = BulkInboxKindsSchema.safeParse(raw);
+  const parsed = InboxBulkKindsSchema.safeParse(raw);
   if (!parsed.success) {
     throw new FlamingoError("INVALID_QUERY", "Invalid 'kinds' filter for inbox bulk action.", {
       details: { issues: parsed.error.issues },
-      hint: "Pass 1-32 valid InboxEventKind values (for example, ['comment.mention', 'comment.reply']).",
+      hint: `Pass 1-${MAX_INBOX_BULK_KINDS} valid InboxEventKind values (for example, ['comment.mention', 'comment.reply']).`,
     });
   }
   return [...new Set(parsed.data)];

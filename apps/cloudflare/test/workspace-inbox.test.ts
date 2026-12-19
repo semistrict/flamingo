@@ -231,7 +231,11 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       databaseId: dbA,
       kinds: ["comment.mention", "comment.reply", "comment.mention"],
     });
-    expect(markedCommentsA).toEqual({ updated: 2, unreadCount: 3 });
+    expect(markedCommentsA).toEqual({
+      updated: 2,
+      unreadCount: 3,
+      unreadByKind: { "pages.publish": 1 },
+    });
 
     const unreadAfterStep1 = await ownerMember.queryInbox({ filter: "unread" });
     expect(unreadAfterStep1.events.map((e) => e.id).sort()).toEqual(
@@ -243,7 +247,11 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       upToSeq: aPublish.seq,
       kinds: ["pages.publish"],
     });
-    expect(markedUpToPublish).toEqual({ updated: 1, unreadCount: 2 });
+    expect(markedUpToPublish).toEqual({
+      updated: 1,
+      unreadCount: 2,
+      unreadByKind: { "comment.mention": 1, "pages.publish": 1 },
+    });
 
     const unreadAfterStep2 = await ownerMember.queryInbox({ filter: "unread" });
     expect(unreadAfterStep2.events.map((e) => e.id).sort()).toEqual([bMention.id, bPublish.id].sort());
@@ -263,7 +271,11 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       databaseId: dbA,
       kinds: ["comment.mention", "comment.reply"],
     });
-    expect(archivedCommentsA).toEqual({ updated: 2, unreadCount: 2 });
+    expect(archivedCommentsA).toEqual({
+      updated: 2,
+      unreadCount: 2,
+      unreadByKind: {},
+    });
 
     const archivedList = await ownerMember.queryInbox({ filter: "archived" });
     expect(archivedList.events.map((e) => e.id).sort()).toEqual([aMention.id, aReply.id].sort());
@@ -284,14 +296,22 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       databaseId: dbB,
       kinds: ["comment.mention"],
     });
-    expect(backendMarkedB).toEqual({ updated: 1, unreadCount: 1 });
+    expect(backendMarkedB).toEqual({
+      updated: 1,
+      unreadCount: 1,
+      unreadByKind: { "pages.publish": 1 },
+    });
 
     const backendArchivedB = await t.backend.inboxArchive(t.owner, {
       allRead: true,
       databaseId: dbB,
       kinds: ["comment.mention"],
     });
-    expect(backendArchivedB).toEqual({ updated: 2, unreadCount: 1 });
+    expect(backendArchivedB).toEqual({
+      updated: 2,
+      unreadCount: 1,
+      unreadByKind: { "pages.publish": 1 },
+    });
 
     // 5. Reject invalid / empty kinds with INVALID_QUERY
     const emptyErr = await failure(ownerMember.markInboxRead({ all: true, kinds: [] }));
@@ -417,12 +437,12 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     expect(unreadCountForInboxCategory(undefined, "comments")).toBe(0);
 
     // Single-source bulk kinds schema export
-    expect(MAX_INBOX_BULK_KINDS).toBe(32);
+    expect(MAX_INBOX_BULK_KINDS).toBe(Math.max(32, INBOX_EVENT_KINDS.length));
     expect(InboxBulkKindsSchema.safeParse(["comment.mention"]).success).toBe(true);
     expect(InboxBulkKindsSchema.safeParse([]).success).toBe(false);
   });
 
-  it("wakes watchInbox immediately on markInboxRead and archiveInbox with fresh unreadCount, unreadByKind, and timedOut: false", async () => {
+  it("wakes watchInbox({ unreadOnly: false }) on markInboxRead/archiveInbox while keeping unreadOnly: true quiet until new unread events", async () => {
     const t = await setup("workspace-inbox-watch-sync");
     const orgId = t.owner.orgId;
     const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
@@ -451,10 +471,17 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
 
     const seq = evOtherDb.seq;
 
-    // 1. Waking an org-wide watcher on markInboxRead({ eventId })
+    // 1. Waking an org-wide unreadOnly: false watcher on markInboxRead({ eventId })
+    //    while an unreadOnly: true watcher does NOT wake spuriously on read.
     const tReadStart = Date.now();
-    const watchOnRead = ownerMember.watchInbox({ afterSeq: seq, timeoutMs: 5_000 });
-    await ownerMember.markInboxRead({ eventId: evMention.id });
+    const watchOnRead = ownerMember.watchInbox({ afterSeq: seq, unreadOnly: false, timeoutMs: 5_000 });
+    const unreadOnlyOnRead = ownerMember.watchInbox({ afterSeq: seq, unreadOnly: true, timeoutMs: 80 });
+    const readRes = await ownerMember.markInboxRead({ eventId: evMention.id, databaseId: dbA });
+    expect(readRes).toEqual({
+      updated: 1,
+      unreadCount: 2,
+      unreadByKind: { "pages.publish": 1 },
+    });
     const resAfterRead = await watchOnRead;
     expect(Date.now() - tReadStart).toBeLessThan(2_000);
     expect(resAfterRead).toEqual({
@@ -467,15 +494,43 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       },
       timedOut: false,
     });
+    const unreadOnlyReadRes = await unreadOnlyOnRead;
+    expect(unreadOnlyReadRes).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 2,
+      unreadByKind: {
+        "pages.publish": 1,
+        notification: 1,
+      },
+      timedOut: true,
+    });
 
-    // 2. Waking a database-scoped watcher on archiveInbox({ eventId })
+    // 2. Waking a database-scoped unreadOnly: false watcher on archiveInbox({ eventId })
+    //    while an unreadOnly: true watcher does NOT wake spuriously on archive.
     const tArchiveStart = Date.now();
     const watchScopedOnArchive = ownerMember.watchInbox({
       afterSeq: seq,
       databaseId: dbA,
+      unreadOnly: false,
       timeoutMs: 5_000,
     });
-    await ownerMember.archiveInbox({ eventId: evPublish.id, archived: true });
+    const unreadOnlyOnArchive = ownerMember.watchInbox({
+      afterSeq: seq,
+      databaseId: dbA,
+      unreadOnly: true,
+      timeoutMs: 80,
+    });
+    const archiveRes = await ownerMember.archiveInbox({
+      eventId: evPublish.id,
+      archived: true,
+      databaseId: dbA,
+    });
+    expect(archiveRes).toEqual({
+      updated: 1,
+      unreadCount: 1,
+      unreadByKind: {},
+    });
     const resAfterArchive = await watchScopedOnArchive;
     expect(Date.now() - tArchiveStart).toBeLessThan(2_000);
     expect(resAfterArchive).toEqual({
@@ -485,15 +540,29 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       unreadByKind: {},
       timedOut: false,
     });
+    const unreadOnlyArchiveRes = await unreadOnlyOnArchive;
+    expect(unreadOnlyArchiveRes).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 1,
+      unreadByKind: {},
+      timedOut: true,
+    });
 
-    // 3. Org-wide bulk markInboxRead({ all: true }) wakes even a database-scoped watcher
+    // 3. Org-wide bulk markInboxRead({ all: true }) wakes even a database-scoped unreadOnly: false watcher
     const tBulkStart = Date.now();
     const watchOnBulk = ownerMember.watchInbox({
       afterSeq: seq,
       databaseId: dbB,
+      unreadOnly: false,
       timeoutMs: 5_000,
     });
-    await ownerMember.markInboxRead({ all: true });
+    const bulkRes = await ownerMember.markInboxRead({ all: true });
+    expect(bulkRes).toEqual({
+      updated: 1,
+      unreadCount: 0,
+      unreadByKind: {},
+    });
     const resAfterBulk = await watchOnBulk;
     expect(Date.now() - tBulkStart).toBeLessThan(2_000);
     expect(resAfterBulk).toEqual({
@@ -504,13 +573,33 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       timedOut: false,
     });
 
-    // 4. Unwoken watch still reports timedOut: true when timeout elapses
-    const resTimeout = await ownerMember.watchInbox({ afterSeq: seq, timeoutMs: 30 });
+    // 4. unreadOnly: true watcher STILL wakes immediately when a new unread event arrives
+    const tNewUnreadStart = Date.now();
+    const unreadOnlyOnAppend = ownerMember.watchInbox({
+      afterSeq: seq,
+      unreadOnly: true,
+      timeoutMs: 5_000,
+    });
+    const freshUnread = await ownerMember.appendInboxEvent({
+      kind: "notification",
+      databaseId: dbB,
+      title: "Fresh unread alert",
+      markRead: false,
+    });
+    const resAfterAppend = await unreadOnlyOnAppend;
+    expect(Date.now() - tNewUnreadStart).toBeLessThan(2_000);
+    expect(resAfterAppend.timedOut).toBe(false);
+    expect(resAfterAppend.events.map((e) => e.id)).toEqual([freshUnread.id]);
+    expect(resAfterAppend.unreadCount).toBe(1);
+    expect(resAfterAppend.unreadByKind).toEqual({ notification: 1 });
+
+    // 5. Unwoken watch still reports timedOut: true when timeout elapses
+    const resTimeout = await ownerMember.watchInbox({ afterSeq: freshUnread.seq, timeoutMs: 30 });
     expect(resTimeout).toEqual({
       events: [],
-      lastSeq: seq,
-      unreadCount: 0,
-      unreadByKind: {},
+      lastSeq: freshUnread.seq,
+      unreadCount: 1,
+      unreadByKind: { notification: 1 },
       timedOut: true,
     });
   });
