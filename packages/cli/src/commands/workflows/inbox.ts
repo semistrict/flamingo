@@ -1,7 +1,9 @@
+import { findCommand } from "@flamingo/commands";
 import {
   FlamingoError,
   INBOX_EVENT_KINDS,
   INBOX_FILTERS,
+  InboxNotifySchema,
   MAX_INBOX_BODY_LENGTH,
   MAX_INBOX_HREF_LENGTH,
   MAX_INBOX_QUERY_LIMIT,
@@ -16,6 +18,7 @@ import { printJson, type CliCommand, type CliContext } from "../../cli-command.t
 const CATEGORY = "Orgs, Databases & Sessions" as const;
 const MAX_EVENT_ID_CHARS = 256;
 const MAX_DEDUPE_KEY_CHARS = 120;
+const MAX_INBOX_WATCH_EVENTS = 100;
 
 function parseBoundedInt(
   raw: string | boolean | undefined,
@@ -129,6 +132,22 @@ function parseOptionalText(
   return trimmed;
 }
 
+function parseOptionalRecipientUserId(raw: string | boolean | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  const parsed = InboxNotifySchema.shape.recipientUserId.safeParse(trimmed);
+  if (!parsed.success) {
+    throw new FlamingoError("INVALID_QUERY", "--to must be a valid non-empty user ID.", {
+      details: {
+        field: "to",
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+      },
+      hint: "Pass a valid member user ID for --to.",
+    });
+  }
+  return parsed.data;
+}
+
 function parseOptionalHref(raw: string | boolean | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
@@ -142,12 +161,28 @@ function parseOptionalHref(raw: string | boolean | undefined): string | undefine
 }
 
 function printDryRun(ctx: CliContext, command: string, input: Record<string, unknown>): void {
+  const spec = findCommand("inbox_manage");
+  let validated = input;
+  if (spec) {
+    const parsed = spec.input.safeParse(input);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+      throw new FlamingoError("INVALID_QUERY", `Invalid input for inbox_manage: ${issues.join("; ")}`, {
+        details: {
+          command: "inbox_manage",
+          issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+        },
+        hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema inbox_manage' for exact input schema.",
+      });
+    }
+    validated = parsed.data as Record<string, unknown>;
+  }
   printJson(ctx.io, {
     command,
     toolName: "inbox_manage",
     dryRun: true,
     validated: true,
-    input,
+    input: validated,
   });
 }
 
@@ -198,8 +233,8 @@ const inboxListCommand: CliCommand = {
   },
 };
 
-const inboxReadCommand: CliCommand = {
-  path: ["inbox", "read"],
+const inboxMarkReadCommand: CliCommand = {
+  path: ["inbox", "mark-read"],
   category: CATEGORY,
   summary: "Mark one inbox event or all unread events as read",
   supportsDryRun: true,
@@ -216,23 +251,23 @@ const inboxReadCommand: CliCommand = {
     const markAll = options.all === true;
     if (rawEventId !== undefined && markAll) {
       throw new FlamingoError("INVALID_QUERY", "Pass either <eventId> or --all, not both.", {
-        details: { command: "inbox read", eventId: rawEventId, all: true },
-        hint: "Use 'flamingo inbox read <eventId>' for one event or 'flamingo inbox read --all' for all unread events.",
+        details: { command: "inbox mark-read", eventId: rawEventId, all: true },
+        hint: "Use 'flamingo inbox mark-read <eventId>' for one event or 'flamingo inbox mark-read --all' for all unread events.",
       });
     }
     if (rawEventId === undefined && !markAll) {
       throw new FlamingoError("INVALID_QUERY", "Provide an <eventId> or pass --all to mark all unread events as read.", {
-        details: { command: "inbox read" },
-        hint: "Use 'flamingo inbox read <eventId>' or 'flamingo inbox read --all'.",
+        details: { command: "inbox mark-read" },
+        hint: "Use 'flamingo inbox mark-read <eventId>' or 'flamingo inbox mark-read --all'.",
       });
     }
-    rejectDatabaseFlagForBulkMutation(options.db, "inbox read");
+    rejectDatabaseFlagForBulkMutation(options.db, "inbox mark-read");
     const eventId = parseEventId(rawEventId);
     const payload = markAll
       ? { action: "mark_read" as const, all: true }
       : { action: "mark_read" as const, eventId: eventId! };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "inbox read", payload);
+      printDryRun(ctx, "inbox mark-read", payload);
       return;
     }
     const result = await (await ctx.connect()).call("inbox_manage", payload);
@@ -316,7 +351,7 @@ const inboxNotifyCommand: CliCommand = {
     const title = parseRequiredTitle(rawTitle);
     const body = parseOptionalText(options.body, "body", MAX_INBOX_BODY_LENGTH);
     const href = parseOptionalHref(options.href);
-    const recipientUserId = parseOptionalText(options.to, "to", MAX_EVENT_ID_CHARS);
+    const recipientUserId = parseOptionalRecipientUserId(options.to);
     const dedupeKey = parseOptionalText(options["dedupe-key"], "dedupe-key", MAX_DEDUPE_KEY_CHARS);
     const dbFlag = parseExplicitDatabaseFlag(options.db);
     const isDryRun = options["dry-run"] === true;
@@ -362,10 +397,16 @@ const inboxWatchCommand: CliCommand = {
       valueName: "ms",
       description: `Maximum wait time in milliseconds (0..${MAX_INBOX_WATCH_TIMEOUT_MS}, default 25000)`,
     },
+    "max-events": {
+      type: "string",
+      valueName: "n",
+      description: `Maximum number of events to return (1..${MAX_INBOX_WATCH_EVENTS}, default 50)`,
+    },
   },
   async run(ctx, { options }) {
     const afterSeq = parseBoundedInt(options["after-seq"], "after-seq", 0);
     const timeoutMs = parseBoundedInt(options.timeout, "timeout", 0, MAX_INBOX_WATCH_TIMEOUT_MS);
+    const maxEvents = parseBoundedInt(options["max-events"], "max-events", 1, MAX_INBOX_WATCH_EVENTS);
     const unreadOnly = options.unread === true;
     const dbFlag = parseExplicitDatabaseFlag(options.db);
     const databaseId = dbFlag !== undefined ? await ctx.resolveDatabaseId(dbFlag) : undefined;
@@ -375,6 +416,7 @@ const inboxWatchCommand: CliCommand = {
       ...(databaseId !== undefined ? { databaseId } : {}),
       ...(unreadOnly ? { unreadOnly: true } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(maxEvents !== undefined ? { maxEvents } : {}),
     });
     printJson(ctx.io, result);
   },
@@ -382,7 +424,7 @@ const inboxWatchCommand: CliCommand = {
 
 export const INBOX_COMMANDS: readonly CliCommand[] = [
   inboxListCommand,
-  inboxReadCommand,
+  inboxMarkReadCommand,
   inboxArchiveCommand,
   inboxNotifyCommand,
   inboxWatchCommand,

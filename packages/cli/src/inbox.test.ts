@@ -203,15 +203,39 @@ describe("flamingo inbox CLI workflows", () => {
     });
   });
 
+  it("keeps the generated inbox_read server command discoverable via schema and inbox read", async () => {
+    const schemaRes = await runTestCli(["schema", "inbox_read"], { failOnConnect: true });
+    expect(schemaRes.code, schemaRes.stderr).toBe(0);
+    expect(schemaRes.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(schemaRes.stdout)).toMatchObject({
+      command: "inbox read",
+      kind: "server",
+      mcpTool: "inbox_read",
+      requiredScopes: ["org:read"],
+    });
+
+    const inboxQuery = vi.fn<FlamingoBackend["inboxQuery"]>(async (): Promise<InboxQueryResponse> => ({
+      events: [makeEvent()],
+      nextBeforeSeq: null,
+      lastSeq: 42,
+      unreadCount: 1,
+    }));
+    const readRes = await runTestCli(["inbox", "read", "--filter", "all", "--limit", "5"], {
+      backend: { inboxQuery },
+    });
+    expect(readRes.code, readRes.stderr).toBe(0);
+    expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), { filter: "all", limit: 5 });
+  });
+
   it("marks a single event or all unread events as read", async () => {
     const inboxMarkRead = vi.fn<FlamingoBackend["inboxMarkRead"]>(async () => ({ updated: 1, unreadCount: 0 }));
 
-    const single = await runTestCli(["inbox", "read", "evt_42"], { backend: { inboxMarkRead } });
+    const single = await runTestCli(["inbox", "mark-read", "evt_42"], { backend: { inboxMarkRead } });
     expect(single.code, single.stderr).toBe(0);
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { eventId: "evt_42" });
     expect(JSON.parse(single.stdout)).toEqual({ updated: 1, unreadCount: 0 });
 
-    const all = await runTestCli(["inbox", "read", "--all"], { backend: { inboxMarkRead } });
+    const all = await runTestCli(["inbox", "mark-read", "--all"], { backend: { inboxMarkRead } });
     expect(all.code, all.stderr).toBe(0);
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { all: true });
   });
@@ -270,7 +294,7 @@ describe("flamingo inbox CLI workflows", () => {
     expect(JSON.parse(res.stdout)).toMatchObject({ title: "Review ready", databaseId: "db_1" });
   });
 
-  it("watches for new inbox events with --after-seq, --unread, --timeout, and --db", async () => {
+  it("watches for new inbox events with --after-seq, --unread, --timeout, --max-events, and --db", async () => {
     const inboxWatch = vi.fn<FlamingoBackend["inboxWatch"]>(async (): Promise<InboxWatchResponse> => ({
       events: [makeEvent({ seq: 43, id: "evt_43" })],
       lastSeq: 43,
@@ -279,7 +303,7 @@ describe("flamingo inbox CLI workflows", () => {
     }));
 
     const res = await runTestCli(
-      ["inbox", "watch", "--after-seq", "42", "--unread", "--timeout", "15000", "--db", "db_1"],
+      ["inbox", "watch", "--after-seq", "42", "--unread", "--timeout", "15000", "--max-events", "10", "--db", "db_1"],
       { backend: { inboxWatch } },
     );
 
@@ -288,21 +312,22 @@ describe("flamingo inbox CLI workflows", () => {
       afterSeq: 42,
       unreadOnly: true,
       timeoutMs: 15000,
+      maxEvents: 10,
       databaseId: "db_1",
     });
     expect(JSON.parse(res.stdout)).toMatchObject({ lastSeq: 43, timedOut: false });
   });
 
-  it("supports --dry-run offline without connecting for read, archive, and notify", async () => {
+  it("supports --dry-run offline without connecting for mark-read, archive, and notify", async () => {
     const cases: Array<{ argv: string[]; expectedCommand: string; expectedInput: Record<string, unknown> }> = [
       {
-        argv: ["inbox", "read", "evt_42", "--dry-run"],
-        expectedCommand: "inbox read",
+        argv: ["inbox", "mark-read", "evt_42", "--dry-run"],
+        expectedCommand: "inbox mark-read",
         expectedInput: { action: "mark_read", eventId: "evt_42" },
       },
       {
-        argv: ["inbox", "read", "--all", "--dry-run"],
-        expectedCommand: "inbox read",
+        argv: ["inbox", "mark-read", "--all", "--dry-run"],
+        expectedCommand: "inbox mark-read",
         expectedInput: { action: "mark_read", all: true },
       },
       {
@@ -362,15 +387,15 @@ describe("flamingo inbox CLI workflows", () => {
   it("enforces mutual exclusion, rejects unsupported --db on bulk read/archive, and validates options with INVALID_QUERY", async () => {
     const cases: string[][] = [
       // Mutual exclusion / missing selector
-      ["inbox", "read", "--json-errors"],
-      ["inbox", "read", "evt_42", "--all", "--json-errors"],
-      ["inbox", "read", "   ", "--json-errors"],
+      ["inbox", "mark-read", "--json-errors"],
+      ["inbox", "mark-read", "evt_42", "--all", "--json-errors"],
+      ["inbox", "mark-read", "   ", "--json-errors"],
       ["inbox", "archive", "--json-errors"],
       ["inbox", "archive", "evt_42", "--read", "--json-errors"],
       ["inbox", "archive", "   ", "--json-errors"],
       // Fail-closed --db on actions where inbox_manage does not forward databaseId
-      ["inbox", "read", "--all", "--db", "db_1", "--json-errors"],
-      ["inbox", "read", "evt_42", "--db", "db_1", "--json-errors"],
+      ["inbox", "mark-read", "--all", "--db", "db_1", "--json-errors"],
+      ["inbox", "mark-read", "evt_42", "--db", "db_1", "--json-errors"],
       ["inbox", "archive", "--read", "--db", "db_1", "--json-errors"],
       ["inbox", "archive", "evt_42", "--db", "db_1", "--json-errors"],
       // list option validation
@@ -399,6 +424,9 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "watch", "--timeout", "-10", "--json-errors"],
       ["inbox", "watch", "--timeout", "30001", "--json-errors"],
       ["inbox", "watch", "--timeout", "1000.5", "--json-errors"],
+      ["inbox", "watch", "--max-events", "0", "--json-errors"],
+      ["inbox", "watch", "--max-events", "101", "--json-errors"],
+      ["inbox", "watch", "--max-events", "1.5", "--json-errors"],
       ["inbox", "watch", "--db", "   ", "--json-errors"],
     ];
 

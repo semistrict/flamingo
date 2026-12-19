@@ -457,7 +457,7 @@ describe("universal --dry-run & destructive guard", () => {
       "comments resolve",
       "comments reopen",
       "comments delete",
-      "inbox read",
+      "inbox mark-read",
       "inbox archive",
       "inbox notify",
       "rules push",
