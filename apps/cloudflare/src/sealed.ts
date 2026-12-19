@@ -18,8 +18,7 @@ export type SealPurpose =
   | "asset-download"
   | "asset-upload"
   | "asset-upload-part"
-  | "asset-multipart"
-  | "sync-token";
+  | "asset-multipart";
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
 
