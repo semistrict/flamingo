@@ -21,6 +21,7 @@ import {
   type BindingScheduleStatus,
   type BindingScheduleTrigger,
   type BindingScheduleUpdateInput,
+  type DatabaseChangeArea,
 } from "@flamingo/protocol";
 import { databaseCodeRunner } from "../code/service.ts";
 import type { Env } from "../env.ts";
@@ -126,6 +127,7 @@ export interface DatabaseSchedulesDependencies {
     auth: AuthContext,
     input: DatabaseActivityInput,
   ): Promise<void>;
+  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
 }
 
 function generateSortableId(prefix: "sch" | "srun", nowMs = Date.now()): string {
@@ -390,6 +392,7 @@ export class DatabaseSchedulesStore {
       return this.getRowSync(id)!;
     });
 
+    this.deps.broadcastInvalidation?.(["schedules", "audit"]);
     return rowToSchedule(created);
   }
 
@@ -482,6 +485,7 @@ export class DatabaseSchedulesStore {
       return this.getRowSync(scheduleId)!;
     });
 
+    this.deps.broadcastInvalidation?.(["schedules", "audit"]);
     return rowToSchedule(updated);
   }
 
@@ -521,6 +525,7 @@ export class DatabaseSchedulesStore {
       });
     });
 
+    this.deps.broadcastInvalidation?.(["schedules", "audit"]);
     return { deleted: true, id: scheduleId };
   }
 
@@ -715,6 +720,8 @@ export class DatabaseSchedulesStore {
 
       return this.getRowSync(row.id);
     });
+
+    this.deps.broadcastInvalidation?.(["schedules", "audit"]);
 
     if (status === "error") {
       try {

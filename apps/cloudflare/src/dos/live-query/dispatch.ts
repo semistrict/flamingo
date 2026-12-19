@@ -1,14 +1,19 @@
 import {
+  isCommentsPath,
+  RESERVED_APIS_COLLECTION,
+  RESERVED_BINDINGS_COLLECTION,
+  RESERVED_PAGES_COLLECTION,
   toFlamingoError,
   validateLiveQueryLimit,
   type AuthContext,
+  type DatabaseChangeArea,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
   type MemberContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { classifyMembershipChange, matchesWhere } from "@flamingo/core";
-import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
+import { isAuthExpired, sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import {
   isListAllowed,
   isLiveSubMemberSync,
@@ -26,6 +31,7 @@ import {
   type DispatchFilter,
   type LiveQueryChange,
   type LiveQueryContext,
+  type LiveSocketAttachment,
   type SocketTarget,
   type SubIdentity,
   type SubRow,
@@ -325,5 +331,85 @@ export async function dispatchChangesNow(
       ),
     );
   }
+
+  if (!filter?.replay) {
+    const areas = classifyChangeAreas(changes);
+    if (areas.length > 0) {
+      let maxSeq = 0;
+      for (const ch of changes) {
+        if (ch.seq > maxSeq) maxSeq = ch.seq;
+      }
+      broadcastInvalidationNow(ctx, areas, maxSeq);
+    }
+  }
+
   return batchOverflow.size > 0;
+}
+
+export function classifyChangeAreas(changes: readonly LiveQueryChange[]): DatabaseChangeArea[] {
+  const areas = new Set<DatabaseChangeArea>();
+  for (const ch of changes) {
+    if (ch.collectionPath === RESERVED_PAGES_COLLECTION) {
+      areas.add("pages");
+      areas.add("meta");
+      areas.add("audit");
+    } else if (ch.collectionPath === RESERVED_BINDINGS_COLLECTION) {
+      areas.add("bindings");
+      areas.add("meta");
+      areas.add("audit");
+    } else if (isCommentsPath(ch.collectionPath)) {
+      areas.add("comments");
+      areas.add("meta");
+    } else if (ch.collectionPath === RESERVED_APIS_COLLECTION) {
+      areas.add("records");
+      areas.add("meta");
+      areas.add("audit");
+    } else if (ch.before === null || ch.after === null) {
+      areas.add("records");
+      areas.add("meta");
+    }
+  }
+  return [...areas];
+}
+
+/**
+ * Push a control-plane `{ op: "invalidate", areas, seq }` frame ONLY to authenticated
+ * console/inspector sockets (`mode === "inspector"`). Hosted-site viewers (`mode === "site"`),
+ * shared views, guests, simulations, and expired/revoked sockets never receive these frames.
+ */
+export function broadcastInvalidationNow(
+  ctx: LiveQueryContext,
+  areas: readonly DatabaseChangeArea[],
+  seq?: number,
+): void {
+  if (areas.length === 0) return;
+  const uniqueAreas = [...new Set(areas)];
+  if (uniqueAreas.length === 0) return;
+
+  const liveSockets = ctx.deps.getWebSockets();
+  if (liveSockets.length === 0) return;
+
+  const currentSeq = seq ?? ctx.deps.getMetaSync()?.seq ?? 0;
+  const payload = JSON.stringify({
+    op: "invalidate",
+    areas: uniqueAreas,
+    seq: currentSeq,
+  } satisfies LiveQueryServerFrame);
+  const nowMs = Date.now();
+
+  for (const ws of liveSockets) {
+    if (typeof ws.readyState === "number" && ws.readyState !== 1) continue;
+    const att = ws.deserializeAttachment() as LiveSocketAttachment | null;
+    if (!att || att.mode !== "inspector" || att.view) continue;
+    if (att.authExpiredNotified || att.grantRevokedNotified) continue;
+    const raw = ctx.auth.socketAuth(att);
+    if (!raw) continue;
+    if (raw.isGuest || raw.member?.isGuest || raw.roleSimulation || raw.temporary || raw.enforceRules) continue;
+    if (isAuthExpired(raw, nowMs)) continue;
+    try {
+      ws.send(payload);
+    } catch {
+      // Dead/closing socket must never interrupt broadcasts to other sockets.
+    }
+  }
 }

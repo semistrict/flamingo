@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, FileJson, FileText, Loader2, Pause, Play, RefreshCw, Terminal } from "lucide-react";
+import { Copy, Download, FileJson, FileText, Loader2, Pause, Play, Terminal } from "lucide-react";
 import {
   LOG_SOURCES,
   type LogEntry,
@@ -284,10 +284,6 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
             <Button size="sm" variant={live ? "secondary" : "outline"} onClick={() => setLive((v) => !v)}>
               {live ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
               <span>{live ? "Live" : "Paused"}</span>
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
-              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
             </Button>
             <Menu>
               <MenuTrigger

@@ -10,6 +10,7 @@ import {
   type ActorAgentContext,
   type AuditActor,
   type AuthContext,
+  type DatabaseChangeArea,
   type DatabaseRulesBundle,
   type InboxDetailValue,
   type InboxEventKind,
@@ -233,6 +234,7 @@ export interface DatabaseRulesDependencies {
   saveIdempotencySync(auth: AuthContext, key: string, requestHash: string, response: unknown): void;
   startIndexRebuildSync(): void;
   emitActivity(meta: DatabaseRulesMeta, auth: AuthContext, input: DatabaseRulesActivityInput): Promise<void>;
+  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
 }
 
 /**
@@ -419,6 +421,7 @@ export class DatabaseRulesStore {
     // The new rules are in force; rebuilding indexes for new field settings is separate work, so
     // it can never hold a rules change back. Until it completes, queries scan instead.
     this.deps.startIndexRebuildSync();
+    this.deps.broadcastInvalidation?.(["rules", "audit"]);
     const meta = this.deps.getMetaSync();
     if (meta) {
       await this.deps.emitActivity(meta, hydrated, {

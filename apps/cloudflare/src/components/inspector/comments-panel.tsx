@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, MessageSquare, Plus, RefreshCw, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, MessageSquare, Plus, Search } from "lucide-react";
 import type { ConsoleCommentThread } from "@/api/console-comments-api.ts";
 import { Alert } from "@/components/ui/alert";
 import {
@@ -18,16 +18,16 @@ import { useComments } from "./comments/use-comments";
 export interface CommentsPanelProps {
   databaseId: string;
   sessionId?: string | null;
+  liveVersion?: number;
   onOpenCountChange?: (count: number) => void;
 }
 
 type StatusFilter = "open" | "resolved" | "all";
 
-export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: CommentsPanelProps) {
+export function CommentsPanel({ databaseId, sessionId, liveVersion, onOpenCountChange }: CommentsPanelProps) {
   const {
     data,
     loading,
-    refreshing,
     error,
     replyDrafts,
     submittingIds,
@@ -43,6 +43,21 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
     handleToggleStatus,
     handleConfirmDelete,
   } = useComments({ databaseId, sessionId, onOpenCountChange });
+
+  const lastLiveVersionRef = useRef(liveVersion ?? 0);
+  useEffect(() => {
+    const version = liveVersion ?? 0;
+    if (version === 0) {
+      lastLiveVersionRef.current = 0;
+      return;
+    }
+    if (version === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = version;
+    const timer = setTimeout(() => {
+      void load({ isRefresh: true });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [liveVersion, load]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [searchQuery, setSearchQuery] = useState("");
@@ -100,9 +115,6 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
           <div className="flex shrink-0 items-center gap-2">
             <Button type="button" size="sm" onClick={() => setComposerOpen(true)}>
               <Plus className="size-3.5" /><span>New thread</span>
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /><span>Refresh</span>
             </Button>
           </div>
         </CardHeader>

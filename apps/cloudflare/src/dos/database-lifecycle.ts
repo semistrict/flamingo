@@ -182,7 +182,7 @@ export interface DatabaseLifecycleDependencies {
     "purgeSync" | "rewritePlaintextPartsSync" | "listRecentCheckpointsSync"
   >;
   pageSlugs: Pick<DatabasePageSlugsStore, "purgeSync">;
-  liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresenceSync">;
+  liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresenceSync" | "broadcastInvalidation">;
   sitesStore: Pick<DatabaseSitesStore, "computeSiteSummarySync">;
   audit: Pick<AuditLogStore, "recordSync">;
   tasks: Pick<ScheduledTasks, "clear">;
@@ -358,11 +358,11 @@ export class DatabaseLifecycleStore {
   }
 
   async setName(name: string, actor?: AuditActor | null): Promise<void> {
-    this.deps.transactionSync(() => {
+    const changed = this.deps.transactionSync(() => {
       const dbMeta = this.getMetaSync();
-      if (!dbMeta) return;
+      if (!dbMeta) return false;
       const previousName = dbMeta.name;
-      if (previousName === name) return;
+      if (previousName === name) return false;
       this.setMetaValue("name", name);
       this.deps.audit.recordSync({
         action: "database.rename",
@@ -372,7 +372,11 @@ export class DatabaseLifecycleStore {
         actor: actor ?? { id: null, type: "system", source: "system" },
         details: { previousName, name },
       });
+      return true;
     });
+    if (changed) {
+      this.deps.liveQuery.broadcastInvalidation(["meta", "audit"]);
+    }
   }
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */

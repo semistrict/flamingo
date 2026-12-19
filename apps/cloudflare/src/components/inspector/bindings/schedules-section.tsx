@@ -9,7 +9,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Trash2,
 } from "lucide-react";
 import type { BindingSchedule, BindingScheduleRun } from "@flamingo/protocol";
@@ -53,6 +52,7 @@ export interface SchedulesSectionProps {
   sessionId?: string | null;
   bindings: ConsoleBindingInfo[];
   bindingsLoading?: boolean;
+  liveVersion?: number;
 }
 
 function formatUtcShort(iso: string | null): string {
@@ -73,10 +73,10 @@ export function SchedulesSection({
   sessionId,
   bindings,
   bindingsLoading = false,
+  liveVersion,
 }: SchedulesSectionProps) {
   const [schedules, setSchedules] = useState<BindingSchedule[]>([]);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -96,6 +96,9 @@ export function SchedulesSection({
   const requestAbortRef = useRef<AbortController | null>(null);
   const activeDbRef = useRef(databaseId);
   activeDbRef.current = databaseId;
+  const expandedHistoryIdRef = useRef<string | null>(expandedHistoryId);
+  expandedHistoryIdRef.current = expandedHistoryId;
+  const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
   const loadSchedules = useCallback(
     async (opts?: { isRefresh?: boolean }) => {
@@ -104,8 +107,7 @@ export function SchedulesSection({
       requestAbortRef.current = controller;
       const { signal } = controller;
 
-      if (opts?.isRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (!opts?.isRefresh) setLoading(true);
       setError(null);
       try {
         const res = await fetch(
@@ -133,7 +135,6 @@ export function SchedulesSection({
         }
         if (!signal.aborted) {
           setLoading(false);
-          setRefreshing(false);
         }
       }
     },
@@ -156,9 +157,9 @@ export function SchedulesSection({
   }, [loadSchedules]);
 
   const loadRunsForSchedule = useCallback(
-    async (scheduleId: string) => {
+    async (scheduleId: string, opts?: { silent?: boolean }) => {
       const targetDb = databaseId;
-      setRunsLoadingId(scheduleId);
+      if (!opts?.silent) setRunsLoadingId(scheduleId);
       setRunsErrorBySchedule((prev) => {
         const next = { ...prev };
         delete next[scheduleId];
@@ -189,13 +190,30 @@ export function SchedulesSection({
           [scheduleId]: err instanceof Error ? err.message : String(err),
         }));
       } finally {
-        if (activeDbRef.current === targetDb) {
+        if (activeDbRef.current === targetDb && !opts?.silent) {
           setRunsLoadingId((cur) => (cur === scheduleId ? null : cur));
         }
       }
     },
     [databaseId, sessionId],
   );
+
+  useEffect(() => {
+    const version = liveVersion ?? 0;
+    if (version === 0) {
+      lastLiveVersionRef.current = 0;
+      return;
+    }
+    if (version === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = version;
+    const timer = setTimeout(() => {
+      void loadSchedules({ isRefresh: true });
+      if (expandedHistoryIdRef.current) {
+        void loadRunsForSchedule(expandedHistoryIdRef.current, { silent: true });
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [liveVersion, loadSchedules, loadRunsForSchedule]);
 
   const handleToggleHistory = useCallback(
     (scheduleId: string) => {
@@ -418,16 +436,6 @@ export function SchedulesSection({
               <Plus className="size-3.5" />
               <span>New schedule</span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={loading || refreshing}
-              onClick={() => void loadSchedules({ isRefresh: true })}
-            >
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </Button>
           </div>
         </CardHeader>
 
@@ -641,18 +649,6 @@ export function SchedulesSection({
                                 <p className="text-xs font-medium text-foreground">
                                   Recent runs for {schedule.name}
                                 </p>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="ghost"
-                                  disabled={loadingRuns}
-                                  onClick={() => void loadRunsForSchedule(schedule.id)}
-                                >
-                                  <RefreshCw
-                                    className={`size-3 ${loadingRuns ? "animate-spin" : ""}`}
-                                  />
-                                  <span>Refresh history</span>
-                                </Button>
                               </div>
 
                               {runsError && (

@@ -4,6 +4,7 @@ import {
   toFlamingoError,
   type AuditActor,
   type AuthContext,
+  type DatabaseChangeArea,
   type InboxDetailValue,
   type InboxEventKind,
   type InheritedRoleGrant,
@@ -65,6 +66,7 @@ export interface DatabaseRolesDependencies {
   syncOrgDatabaseTeamRoles(orgId: string, databaseId: string, teamId: string, roles: string[]): Promise<void>;
   syncOrgDatabaseUserGrant(orgId: string, databaseId: string, userId: string, granted: boolean): Promise<void>;
   emitActivity(meta: DatabaseRolesMeta, auth: AuthContext, input: DatabaseRolesActivityInput): Promise<void>;
+  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
 }
 
 /** Deduplicate and trim a list of database role names. */
@@ -243,6 +245,7 @@ export class DatabaseRolesStore {
         );
       }
     });
+    this.deps.broadcastInvalidation?.(["roles", "audit"]);
   }
 
   listInheritedRolesSync(): InheritedRoleGrant[] {
@@ -283,6 +286,7 @@ export class DatabaseRolesStore {
       this.deps.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
       this.deps.sql.exec("DELETE FROM _db_inherited_roles WHERE principal_id = ?", teamId);
     });
+    this.deps.broadcastInvalidation?.(["roles", "audit"]);
   }
 
   async syncRoleCatalog(): Promise<void> {
@@ -342,6 +346,7 @@ export class DatabaseRolesStore {
         nowIso: now,
       });
     });
+    this.deps.broadcastInvalidation?.(["roles", "audit"]);
     try {
       if (isTeam) {
         await this.deps.syncOrgDatabaseTeamRoles(meta.orgId, meta.databaseId, principalId, cleanRoles);

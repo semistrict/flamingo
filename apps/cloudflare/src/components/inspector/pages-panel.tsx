@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronRight, Code2, ExternalLink, File, FileCode2, Globe, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ArrowRight, ChevronRight, Code2, ExternalLink, File, FileCode2, Globe, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { ConsoleDatabasePagesResponse, ConsolePageSummary } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
 import { PageCodeDialog } from "@/components/inspector/page-code-dialog";
@@ -22,6 +22,7 @@ export interface PagesPanelProps {
   siteSubdomainBase: string | null;
   origin: string;
   sessionId?: string | null;
+  liveVersion?: number;
   onPagesChanged?: () => void;
 }
 
@@ -125,11 +126,10 @@ function PageRow({
 }
 
 export function PagesPanel({
-  databaseId, databaseName, orgId, orgSlug, databaseSlug, siteSubdomainBase, origin, sessionId, onPagesChanged,
+  databaseId, databaseName, orgId, orgSlug, databaseSlug, siteSubdomainBase, origin, sessionId, liveVersion, onPagesChanged,
 }: PagesPanelProps) {
   const [data, setData] = useState<ConsoleDatabasePagesResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<PageFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -138,6 +138,7 @@ export function PagesPanel({
   const [editTarget, setEditTarget] = useState<ConsolePageSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ConsolePageSummary | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
   const siteBaseUrl = useMemo(
     () => resolveDatabaseSiteBaseUrl({ origin, subdomainBase: siteSubdomainBase, orgId, orgSlug, databaseId, databaseSlug: data?.databaseSlug ?? databaseSlug }),
@@ -149,8 +150,7 @@ export function PagesPanel({
     const controller = new AbortController();
     abortRef.current = controller;
     const { signal } = controller;
-    if (opts?.isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (!opts?.isRefresh) setLoading(true);
     setError(null);
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/pages`, {
@@ -168,7 +168,7 @@ export function PagesPanel({
       if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
-      if (!signal.aborted) { setLoading(false); setRefreshing(false); }
+      if (!signal.aborted) setLoading(false);
     }
   }, [databaseId, sessionId]);
 
@@ -177,6 +177,20 @@ export function PagesPanel({
     void load();
     return () => { abortRef.current?.abort(); abortRef.current = null; };
   }, [load]);
+
+  useEffect(() => {
+    const version = liveVersion ?? 0;
+    if (version === 0) {
+      lastLiveVersionRef.current = 0;
+      return;
+    }
+    if (version === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = version;
+    const timer = setTimeout(() => {
+      void load({ isRefresh: true });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [liveVersion, load]);
 
   const pages = data?.pages ?? [];
   const htmlPages = useMemo(() => pages.filter(isHtmlPage), [pages]);
@@ -247,9 +261,6 @@ export function PagesPanel({
                 <ExternalLink className="size-3.5" /><span>Open Live Site</span>
               </Button>
             )}
-            <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /><span>Refresh</span>
-            </Button>
             <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
               <Plus className="size-3.5" /><span>New Page</span>
             </Button>

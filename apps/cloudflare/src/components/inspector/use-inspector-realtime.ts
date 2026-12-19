@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { LiveQueryServerFrame, PresenceViewer } from "@flamingo/protocol";
+import type { DatabaseChangeArea, LiveQueryServerFrame, PresenceViewer } from "@flamingo/protocol";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
 import type { LiveConnectionStatus } from "./inspector-types";
 
@@ -18,11 +18,28 @@ export interface InspectorRealtimeState {
   liveSeq: number;
   livePresence: PresenceViewer[];
   flashedPaths: Map<string, "create" | "update">;
+  areaVersions: Record<DatabaseChangeArea, number>;
+  reconnectCount: number;
+}
+
+function createInitialAreaVersions(): Record<DatabaseChangeArea, number> {
+  return {
+    records: 0,
+    pages: 0,
+    bindings: 0,
+    comments: 0,
+    rules: 0,
+    roles: 0,
+    schedules: 0,
+    checkpoints: 0,
+    audit: 0,
+    meta: 0,
+  };
 }
 
 /**
  * Connects to the DatabaseDO hibernating WebSocket for live record updates,
- * presence tracking, and collection re-subscription.
+ * control-plane invalidation pushes, presence tracking, and collection re-subscription.
  */
 export function useInspectorRealtime({
   orgId,
@@ -39,6 +56,10 @@ export function useInspectorRealtime({
   const [flashedPaths, setFlashedPaths] = useState<Map<string, "create" | "update">>(
     () => new Map(),
   );
+  const [areaVersions, setAreaVersions] = useState<Record<DatabaseChangeArea, number>>(
+    createInitialAreaVersions,
+  );
+  const [reconnectCount, setReconnectCount] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const selectedCollectionRef = useRef<string | null>(selectedCollection);
@@ -53,18 +74,32 @@ export function useInspectorRealtime({
     setLiveSeq((prev) => Math.max(prev, initialSeq));
   }, [initialSeq]);
 
-  // Connect to DatabaseDO hibernating WebSocket for live record updates & live presence
+  // Connect to DatabaseDO hibernating WebSocket for live record updates, invalidations & presence
   useEffect(() => {
     if (typeof window === "undefined") return;
     let closed = false;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let backoffMs = 1000;
+    let wasEverLive = false;
+    let awaitingReconnectLive = false;
+
+    setAreaVersions(createInitialAreaVersions());
+    setReconnectCount(0);
 
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/realtime`;
+    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/realtime?mode=inspector`;
 
     const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const markLive = () => {
+      setLiveStatus("live");
+      if (wasEverLive && awaitingReconnectLive) {
+        awaitingReconnectLive = false;
+        setReconnectCount((prev) => prev + 1);
+      }
+      wasEverLive = true;
+    };
 
     const flashPath = (path: string, kind: "create" | "update") => {
       if (closed) return;
@@ -160,12 +195,26 @@ export function useInspectorRealtime({
           return;
         }
         if (msg.op === "subscribed") {
-          setLiveStatus("live");
+          markLive();
         } else if (msg.op === "presence") {
-          setLiveStatus("live");
+          markLive();
           setLivePresence(msg.viewers);
+        } else if (msg.op === "invalidate") {
+          markLive();
+          if (typeof msg.seq === "number" && Number.isFinite(msg.seq)) {
+            setLiveSeq((prev) => Math.max(prev, msg.seq));
+          }
+          if (Array.isArray(msg.areas) && msg.areas.length > 0) {
+            setAreaVersions((prev) => {
+              const next = { ...prev };
+              for (const area of msg.areas) {
+                if (area in next) next[area] += 1;
+              }
+              return next;
+            });
+          }
         } else if (msg.op === "event") {
-          setLiveStatus("live");
+          markLive();
           setLiveSeq((prev) => Math.max(prev, msg.seq));
           const item = toInspectorRecordItem(msg.record);
           if (item.collection !== selectedCollectionRef.current) return;
@@ -189,6 +238,7 @@ export function useInspectorRealtime({
         }
         if (wsRef.current === ws) wsRef.current = null;
         if (!closed) {
+          if (wasEverLive) awaitingReconnectLive = true;
           setLiveStatus("reconnecting");
           scheduleReconnect();
         }
@@ -245,5 +295,5 @@ export function useInspectorRealtime({
     }
   }, [selectedCollection]);
 
-  return { liveStatus, liveSeq, livePresence, flashedPaths };
+  return { liveStatus, liveSeq, livePresence, flashedPaths, areaVersions, reconnectCount };
 }

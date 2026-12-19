@@ -116,6 +116,20 @@ export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
 ]);
 export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
 
+export const DATABASE_CHANGE_AREAS = [
+  "records",
+  "pages",
+  "bindings",
+  "comments",
+  "rules",
+  "roles",
+  "schedules",
+  "checkpoints",
+  "audit",
+  "meta",
+] as const;
+export type DatabaseChangeArea = (typeof DATABASE_CHANGE_AREAS)[number];
+
 export type LiveQueryServerFrame =
   | { op: "auth_ok"; principalId: string | null; expiresAt: number | null }
   /** Registration watermark. Older servers may omit it. Replay is complete only at `synced`. */
@@ -144,5 +158,6 @@ export type LiveQueryServerFrame =
       message: string;
       resyncRequired: true;
     }
+  | { op: "invalidate"; areas: DatabaseChangeArea[]; seq: number }
   | { op: "pong" }
   | { op: "error"; subId?: string; code: string; message: string; hint?: string };

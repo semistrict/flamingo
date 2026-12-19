@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -112,7 +112,6 @@ export function DatabaseInspector({
 
   const [importOpen, setImportOpen] = useState(false);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
-  const [refreshing, setRefreshing] = useState(false);
 
   const [deleteDbOpen, setDeleteDbOpen] = useState(false);
   const [deletingDb, setDeletingDb] = useState(false);
@@ -168,26 +167,75 @@ export function DatabaseInspector({
     setExternalConflictVersion(null);
   }, [selectedRecord?.path]);
 
-  const { liveStatus, liveSeq, livePresence, flashedPaths } = useInspectorRealtime({
-    orgId: db.orgId,
-    databaseId: db.id,
-    initialSeq: db.seq,
-    initialPresence: overview.activePresence,
-    selectedCollection,
-    onRecordUpsert: (item) => {
-      recordsState.upsertRecord(item);
-      if (item.path === selectedRecord?.path && isDirty) setExternalConflictVersion(item.version);
-    },
-    onRecordDelete: (path) => recordsState.removeRecord(path),
-  });
+  const { liveStatus, liveSeq, livePresence, flashedPaths, areaVersions, reconnectCount } =
+    useInspectorRealtime({
+      orgId: db.orgId,
+      databaseId: db.id,
+      initialSeq: db.seq,
+      initialPresence: overview.activePresence,
+      selectedCollection,
+      onRecordUpsert: (item) => {
+        recordsState.upsertRecord(item);
+        if (item.path === selectedRecord?.path && isDirty) setExternalConflictVersion(item.version);
+      },
+      onRecordDelete: (path) => recordsState.removeRecord(path),
+    });
+
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const reloadActiveCollectionRef = useRef(recordsState.reloadActiveCollection);
+  reloadActiveCollectionRef.current = recordsState.reloadActiveCollection;
+
+  const overviewSyncSignal =
+    areaVersions.meta +
+    areaVersions.records +
+    areaVersions.comments +
+    areaVersions.checkpoints +
+    areaVersions.rules +
+    areaVersions.roles;
+  const lastOverviewSignalRef = useRef(overviewSyncSignal);
+  const overviewSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (overviewSyncSignal === 0) {
+      lastOverviewSignalRef.current = 0;
+      return;
+    }
+    if (overviewSyncSignal === lastOverviewSignalRef.current) return;
+    lastOverviewSignalRef.current = overviewSyncSignal;
+    if (overviewSyncTimerRef.current) clearTimeout(overviewSyncTimerRef.current);
+    overviewSyncTimerRef.current = setTimeout(() => {
+      overviewSyncTimerRef.current = null;
+      void routerRef.current.invalidate();
+    }, 200);
+  }, [overviewSyncSignal]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount === 0) {
+      lastReconnectRef.current = 0;
+      return;
+    }
+    if (reconnectCount === lastReconnectRef.current) return;
+    lastReconnectRef.current = reconnectCount;
+    if (overviewSyncTimerRef.current) {
+      clearTimeout(overviewSyncTimerRef.current);
+      overviewSyncTimerRef.current = null;
+    }
+    void reloadActiveCollectionRef.current(() => routerRef.current.invalidate());
+  }, [reconnectCount]);
+
+  useEffect(() => {
+    return () => {
+      if (overviewSyncTimerRef.current) {
+        clearTimeout(overviewSyncTimerRef.current);
+        overviewSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   async function refreshAll() {
-    setRefreshing(true);
-    try {
-      await recordsState.reloadActiveCollection(() => router.invalidate());
-    } finally {
-      setRefreshing(false);
-    }
+    await recordsState.reloadActiveCollection(() => router.invalidate());
   }
 
   function openCreateDialog(targetCollection = selectedCollection ?? "items") {
@@ -233,7 +281,6 @@ export function DatabaseInspector({
   }
 
   const busyBar =
-    refreshing ||
     recordsState.loadingRecords ||
     recordsState.searchingServer ||
     recordsState.loadingMore ||
@@ -326,9 +373,7 @@ export function DatabaseInspector({
         liveStatus={liveStatus}
         liveSeq={liveSeq}
         livePresence={livePresence}
-        refreshing={refreshing}
         onRolesChanged={() => void router.invalidate()}
-        onRefresh={() => void refreshAll()}
         onOpenPresence={overview.isOwner ? () => handleTabChange("internals") : undefined}
         onRequestEditSlug={() => setEditSlugOpen(true)}
         onRequestDeleteDb={() => setDeleteDbOpen(true)}
@@ -497,6 +542,7 @@ export function DatabaseInspector({
                 siteSubdomainBase={overview.siteSubdomainBase}
                 origin={overview.origin}
                 sessionId={overview.sessionId}
+                liveVersion={areaVersions.pages + reconnectCount}
                 onPagesChanged={() => void router.invalidate()}
               />
             </TabsContent>
@@ -507,6 +553,7 @@ export function DatabaseInspector({
               <CommentsPanel
                 databaseId={db.id}
                 sessionId={overview.sessionId}
+                liveVersion={areaVersions.comments + reconnectCount}
                 onOpenCountChange={setOpenCommentCount}
               />
             </TabsContent>
@@ -520,7 +567,11 @@ export function DatabaseInspector({
 
           {overview.isOwner && (
             <TabsContent value="bindings">
-              <BindingsPanel databaseId={overview.database.id} />
+              <BindingsPanel
+                databaseId={overview.database.id}
+                liveVersion={areaVersions.bindings + reconnectCount}
+                schedulesLiveVersion={areaVersions.schedules + reconnectCount}
+              />
             </TabsContent>
           )}
 
@@ -556,7 +607,11 @@ export function DatabaseInspector({
           )}
 
           <TabsContent value="audit">
-            <AuditLogPanel scope="database" databaseId={overview.database.id} />
+            <AuditLogPanel
+              scope="database"
+              databaseId={overview.database.id}
+              liveVersion={areaVersions.audit + reconnectCount}
+            />
           </TabsContent>
         </Tabs>
       </main>

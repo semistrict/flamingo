@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Copy, Link2, Loader2, RefreshCw } from "lucide-react";
+import { Check, Copy, Link2, Loader2 } from "lucide-react";
 import { appendSlugSuffix, isReservedSubdomain, MAX_SLUG_LENGTH, SLUG_PATTERN } from "@flamingo/protocol";
 import type { ConsoleDatabaseSlugResponse } from "@/api/console-databases-api.ts";
 import { Alert } from "@/components/ui/alert";
@@ -189,23 +189,14 @@ export function SlugRedirectsPopover({
       </PopoverTrigger>
 
       <PopoverContent align="start" className="w-[min(92vw,420px)] space-y-3.5 p-4">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <PopoverTitle className="flex items-center gap-1.5">
-              <Link2 className="size-3.5 text-primary" />
-              <span>Short URL &amp; redirects</span>
-            </PopoverTitle>
-            <PopoverDescription>
-              Prior slugs stay reserved and permanently redirect (<code className="font-mono">308</code>) so shared links never break.
-            </PopoverDescription>
-          </div>
-          <Button
-            type="button" variant="ghost" size="xs" className="size-7 p-0"
-            disabled={loading} onClick={() => void loadSlugDetails()}
-            aria-label="Refresh slug and redirects"
-          >
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-          </Button>
+        <div className="min-w-0">
+          <PopoverTitle className="flex items-center gap-1.5">
+            <Link2 className="size-3.5 text-primary" />
+            <span>Short URL &amp; redirects</span>
+          </PopoverTitle>
+          <PopoverDescription>
+            Prior slugs stay reserved and permanently redirect (<code className="font-mono">308</code>) so shared links never break.
+          </PopoverDescription>
         </div>
 
         <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5">

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Blocks, Terminal } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
@@ -17,9 +18,16 @@ import { useBindings } from "./bindings/use-bindings";
 interface BindingsPanelProps {
   databaseId: string;
   sessionId?: string | null;
+  liveVersion?: number;
+  schedulesLiveVersion?: number;
 }
 
-export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
+export function BindingsPanel({
+  databaseId,
+  sessionId,
+  liveVersion,
+  schedulesLiveVersion,
+}: BindingsPanelProps) {
   const {
     data,
     selectedName,
@@ -33,6 +41,21 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
     handleConfirmDelete,
     handleDeleteDialogOpenChange,
   } = useBindings({ databaseId, sessionId });
+
+  const lastLiveVersionRef = useRef(liveVersion ?? 0);
+  useEffect(() => {
+    const version = liveVersion ?? 0;
+    if (version === 0) {
+      lastLiveVersionRef.current = 0;
+      return;
+    }
+    if (version === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = version;
+    const timer = setTimeout(() => {
+      void load({ isRefresh: true });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [liveVersion, load]);
 
   const bindings = data?.bindings ?? [];
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
@@ -131,6 +154,7 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
         sessionId={sessionId}
         bindings={bindings}
         bindingsLoading={loading}
+        liveVersion={schedulesLiveVersion}
       />
 
       <DeleteBindingDialog

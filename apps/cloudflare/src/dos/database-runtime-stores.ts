@@ -166,6 +166,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     syncOrgDatabaseUserGrant: (orgId, databaseId, userId, granted) =>
       orgDo(orgId).syncDatabaseUserGrant(databaseId, userId, granted),
     emitActivity: hooks.emitActivity,
+    broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
   rulesStore = new DatabaseRulesStore({
@@ -188,6 +189,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
       core.idempotency.saveSync(auth, key, requestHash, response),
     startIndexRebuildSync: hooks.startIndexRebuildSync,
     emitActivity: hooks.emitActivity,
+    broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
   const apisRuntime = new DatabaseApisRuntimeStore({
@@ -236,6 +238,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     },
     scheduleBindingAlarmSync: hooks.scheduleBindingAlarmSync,
     emitActivity: hooks.emitActivity,
+    broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
   sitesStore = new DatabaseSitesStore({

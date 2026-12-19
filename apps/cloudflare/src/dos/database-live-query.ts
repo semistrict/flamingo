@@ -1,12 +1,13 @@
 import type {
   AuthContext,
+  DatabaseChangeArea,
   PresenceViewer,
   RecordsWatchRequest,
   RecordsWatchResponse,
 } from "@flamingo/protocol";
 import { LiveSocketAuth } from "./live-socket-auth.ts";
 import { LiveWatch } from "./live-watch.ts";
-import { dispatchChangesNow } from "./live-query/dispatch.ts";
+import { broadcastInvalidationNow, dispatchChangesNow } from "./live-query/dispatch.ts";
 import { cleanupSocket, handleFetch, handleMessage, refuseFrame } from "./live-query/socket.ts";
 import type {
   DatabaseLiveQueryDependencies,
@@ -107,6 +108,11 @@ export class DatabaseLiveQuery {
   /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
   cleanupSocket(ws: WebSocket, chargeUsage = true): void {
     cleanupSocket(this.ctx, ws, chargeUsage);
+  }
+
+  /** Push a control-plane invalidation frame to authenticated inspector sockets (never hosted-site sockets). */
+  broadcastInvalidation(areas: readonly DatabaseChangeArea[], seq?: number): void {
+    broadcastInvalidationNow(this.ctx, areas, seq);
   }
 
   /* ----------------------------- QueryHash 5-Event Dispatcher ----------------------------- */

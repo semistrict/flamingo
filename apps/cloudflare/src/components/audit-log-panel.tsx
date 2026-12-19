@@ -7,7 +7,6 @@ import {
   FileJson,
   FileSpreadsheet,
   Loader2,
-  RefreshCw,
   ScrollText,
   User,
   X,
@@ -48,6 +47,7 @@ interface AuditLogPanelProps {
   databaseId?: string;
   title?: string;
   description?: string;
+  liveVersion?: number;
 }
 
 const ACTION_LABELS: Record<AuditAction, string> = {
@@ -249,7 +249,7 @@ function downloadExportFile(content: string, filename: string, mimeType: string)
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AuditLogPanel({ scope, databaseId, title, description }: AuditLogPanelProps) {
+export function AuditLogPanel({ scope, databaseId, title, description, liveVersion }: AuditLogPanelProps) {
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [actionFilter, setActionFilter] = useState<string>("");
@@ -262,6 +262,8 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const hasPaginatedRef = useRef(false);
+  const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
   const filterActions = scope === "org" ? ORG_FILTER_ACTIONS : DB_FILTER_ACTIONS;
 
@@ -273,13 +275,13 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
   }, [actorInput]);
 
   const fetchEntries = useCallback(
-    async (opts: { cursor?: string | null; append?: boolean } = {}) => {
+    async (opts: { cursor?: string | null; append?: boolean; silent?: boolean } = {}) => {
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
       if (opts.append) setLoadingMore(true);
-      else setLoading(true);
+      else if (!opts.silent) setLoading(true);
       setError(null);
 
       try {
@@ -308,8 +310,21 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
           setError(data.error?.message ?? `Failed to load audit log (HTTP ${res.status})`);
           return;
         }
-        setEntries((prev) => (opts.append ? [...prev, ...(data.entries ?? [])] : (data.entries ?? [])));
-        setNextCursor(data.nextCursor ?? null);
+        const incoming = data.entries ?? [];
+        if (opts.append) {
+          hasPaginatedRef.current = true;
+          setEntries((prev) => [...prev, ...incoming]);
+          setNextCursor(data.nextCursor ?? null);
+        } else if (opts.silent && hasPaginatedRef.current) {
+          setEntries((prev) => {
+            const seen = new Set(incoming.map((e) => e.id));
+            return [...incoming, ...prev.filter((e) => !seen.has(e.id))];
+          });
+        } else {
+          hasPaginatedRef.current = false;
+          setEntries(incoming);
+          setNextCursor(data.nextCursor ?? null);
+        }
       } catch (err) {
         if (controller.signal.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -325,11 +340,43 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
   );
 
   useEffect(() => {
+    hasPaginatedRef.current = false;
     void fetchEntries();
     return () => {
       abortControllerRef.current?.abort();
     };
   }, [fetchEntries]);
+
+  useEffect(() => {
+    const version = liveVersion ?? 0;
+    if (version === 0) {
+      lastLiveVersionRef.current = 0;
+      return;
+    }
+    if (version === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = version;
+    const timer = setTimeout(() => {
+      void fetchEntries({ silent: true });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [liveVersion, fetchEntries]);
+
+  useEffect(() => {
+    if (scope !== "org" || typeof window === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onOrgChanged = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void fetchEntries({ silent: true });
+      }, 150);
+    };
+    window.addEventListener("flamingo:org-changed", onOrgChanged);
+    return () => {
+      window.removeEventListener("flamingo:org-changed", onOrgChanged);
+      if (timer) clearTimeout(timer);
+    };
+  }, [scope, fetchEntries]);
 
   const hasActiveFilters = Boolean(actionFilter || actorFilter || datePreset !== "all");
   const hasMoreEntries = Boolean(nextCursor);
@@ -437,15 +484,17 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
                 </MenuItem>
               </MenuContent>
             </Menu>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={loading}
-              onClick={() => void fetchEntries()}
+            <span
+              role="status"
+              aria-label="Live audit updates enabled"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-300"
             >
-              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </Button>
+              <span className="relative flex size-1.5 shrink-0" aria-hidden="true">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-75 motion-reduce:animate-none" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
+              </span>
+              <span>Live</span>
+            </span>
           </div>
         </div>
 

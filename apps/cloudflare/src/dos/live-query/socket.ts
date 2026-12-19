@@ -11,7 +11,7 @@ import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../../realtime-headers.t
 import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import { handleSubscribeFrame, handleUnsubscribeFrame } from "./subscriptions.ts";
 import { clearSocketSubscriptionsSync } from "./tracking.ts";
-import type { DispatchChangesFn, LiveQueryContext } from "./types.ts";
+import type { DispatchChangesFn, LiveQueryContext, LiveSocketAttachment, LiveSocketMode } from "./types.ts";
 
 /** Refuse a LiveQuery frame that arrived while the data keys could not be made usable. */
 export function refuseFrame(ws: WebSocket, message: string | ArrayBuffer, err: unknown): void {
@@ -65,13 +65,27 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
   const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
   const socketId = createId("key");
 
+  const url = new URL(request.url);
+  const requestedMode = url.searchParams.get("mode");
+  const mode: LiveSocketMode =
+    requestedMode === "inspector" &&
+    !bindingSocket &&
+    !preAuth.isGuest &&
+    !preAuth.member?.isGuest &&
+    !preAuth.roleSimulation &&
+    !preAuth.temporary &&
+    !preAuth.enforceRules
+      ? "inspector"
+      : "site";
+
   ctx.auth.pruneDeadSocketsSync();
   ctx.deps.acceptWebSocket(server, [socketId]);
-  const attachment: WsAttachment = {
+  const attachment: LiveSocketAttachment = {
     socketId,
     orgId: meta.orgId,
     connectedAt: Date.now(),
-    origin: new URL(request.url).origin,
+    origin: url.origin,
+    mode,
   };
   server.serializeAttachment(attachment);
   // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.

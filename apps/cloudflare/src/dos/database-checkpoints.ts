@@ -91,7 +91,7 @@ export interface DatabaseCheckpointsDependencies {
   pageSlugs: Pick<DatabasePageSlugsStore, "snapshotAliasesSync" | "purgeSync" | "restoreAliasesSync">;
   indexRebuild: Pick<IndexRebuild, "resetSync">;
   assetsStore: Pick<DatabaseAssetsStore, "recountAssetReferencesSync">;
-  liveQuery: Pick<DatabaseLiveQuery, "closeAllSocketsForRollback">;
+  liveQuery: Pick<DatabaseLiveQuery, "closeAllSocketsForRollback" | "broadcastInvalidation">;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow DatabaseDO auth, rules, scheduling, activity, and OrgDO sync callbacks. */
   assertOrg(auth: AuthContext): DatabaseCheckpointsMeta;
@@ -254,6 +254,7 @@ export class DatabaseCheckpointsStore {
         nowIso: createdAt,
       });
     });
+    this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
     await this.deps.emitActivity(meta, hydrated, {
       kind: "checkpoint.create",
       title: label ? `Saved checkpoint "${label}"` : "Saved database checkpoint",
@@ -306,6 +307,7 @@ export class DatabaseCheckpointsStore {
     try {
       await this.deps.onNextSessionRestoreBookmark(row.bookmark);
       this.restoreArmed = true;
+      this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
       this.deps.liveQuery.closeAllSocketsForRollback();
       return { ...result, restart: true };
     } catch (err) {
@@ -324,6 +326,7 @@ export class DatabaseCheckpointsStore {
       this.deps.scheduleRoleSync(Date.now());
       await this.deps.syncSiteSummaryToOrg(meta);
       await this.emitRollbackActivity(meta, hydrated, result);
+      this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
       this.deps.liveQuery.closeAllSocketsForRollback();
       return { ...result, restart: false };
     }
@@ -338,6 +341,7 @@ export class DatabaseCheckpointsStore {
     // Only someone who may roll the database back may record a rollback in its audit log.
     const hydrated = this.rollbackCallerSync(auth);
     this.recordRollbackSync(hydrated, rollback);
+    this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
     this.deps.scheduleRoleSync(Date.now());
     await this.deps.resetDatabaseSiteInfo(meta);
     await this.emitRollbackActivity(meta, hydrated, rollback);

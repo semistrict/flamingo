@@ -156,6 +156,12 @@ export interface BatchOverflowEntry {
   lastSeq: number;
 }
 
+export type LiveSocketMode = "inspector" | "site";
+
+export type LiveSocketAttachment = WsAttachment & {
+  mode?: LiveSocketMode;
+};
+
 export interface SocketTarget {
   ws: WebSocket;
   att: WsAttachment;

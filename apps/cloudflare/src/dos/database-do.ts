@@ -837,7 +837,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async recordExternalAudit(entry: AuditEntryInput): Promise<void> {
-    return this.stores.observability.recordExternalAudit(entry);
+    await this.stores.observability.recordExternalAudit(entry);
+    if (this.stores.lifecycle.getMetaSync()) {
+      this.stores.liveQuery.broadcastInvalidation(["audit", "meta"]);
+    }
   }
 
   async summarize(auth: AuthContext, catalog: DatabaseSummarizeCatalog): Promise<DatabaseSummary> {
