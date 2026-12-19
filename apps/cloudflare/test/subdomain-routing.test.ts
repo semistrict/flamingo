@@ -1190,13 +1190,22 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       expect(subRes?.headers.get("Location")).toBe("/q4-plan/sub/page?tab=2&sort=asc");
       expect(subRes?.headers.get("Cache-Control")).toBe("no-store");
 
+      // Unauthenticated request to a prior slug must NOT leak the renamed slug (401 without Location)
       const subRootUrl = new URL(`https://acme.flamingo.test/${oldSlug}`);
-      const subRootRes = await handleSitePageRequest(new Request(subRootUrl), subEnv, subRootUrl);
+      const unauthRes = await handleSitePageRequest(new Request(subRootUrl), subEnv, subRootUrl);
+      expect(unauthRes?.status).toBe(401);
+      expect(unauthRes?.headers.get("Location")).toBeNull();
+
+      const subRootRes = await handleSitePageRequest(
+        new Request(subRootUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+        subEnv,
+        subRootUrl,
+      );
       expect(subRootRes?.status).toBe(308);
       expect(subRootRes?.headers.get("Location")).toBe("/q4-plan/");
 
       const headRes = await handleSitePageRequest(
-        new Request(subSubRouteUrl, { method: "HEAD" }),
+        new Request(subSubRouteUrl, { method: "HEAD", headers: { Authorization: `Bearer ${site.apiKey}` } }),
         subEnv,
         subSubRouteUrl,
       );
@@ -1215,7 +1224,11 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       expect(shortRes?.headers.get("Cache-Control")).toBe("no-store");
 
       const shortRootUrl = new URL(`http://localhost:8787/s/acme/${oldSlug}/?view=board`);
-      const shortRootRes = await handleSitePageRequest(new Request(shortRootUrl), env, shortRootUrl);
+      const shortRootRes = await handleSitePageRequest(
+        new Request(shortRootUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+        env,
+        shortRootUrl,
+      );
       expect(shortRootRes?.status).toBe(308);
       expect(shortRootRes?.headers.get("Location")).toBe("/s/acme/q4-plan/?view=board");
     }

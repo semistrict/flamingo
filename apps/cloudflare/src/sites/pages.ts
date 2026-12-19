@@ -100,15 +100,6 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
         status: 404,
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
       });
-    } else if (target.redirectFrom) {
-      const redirectPath = target.route ? `${target.siteBase}/${target.route}` : `${target.siteBase}/`;
-      response = new Response(null, {
-        status: 308,
-        headers: {
-          Location: `${redirectPath}${url.search}`,
-          "Cache-Control": "no-store",
-        },
-      });
     } else {
       response = await serveShell(request, env, url, target, timing);
     }
@@ -168,7 +159,7 @@ async function serveShell(
                   orgId: site.orgId,
                   orgSlug: site.orgSlug,
                   databaseId: site.databaseId,
-                  dbSlug: site.dbSlug,
+                  dbSlug: site.redirectFrom ?? site.dbSlug,
                   route: site.route,
                 },
               )}${url.search}`
@@ -195,6 +186,15 @@ async function serveShell(
     return jsonError(flg, errHeaders);
   }
   const { auth, session, setCookie, previewHideChrome } = viewer;
+  if (site.redirectFrom) {
+    const redirectPath = site.route ? `${site.siteBase}/${site.route}` : `${site.siteBase}/`;
+    const redirectHeaders = new Headers({
+      Location: `${redirectPath}${url.search}`,
+      "Cache-Control": "no-store",
+    });
+    for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+    return new Response(null, { status: 308, headers: redirectHeaders });
+  }
   const db = databaseStub(env, site.orgId, site.databaseId);
   let page: ResolvedSitePage | null;
   try {
