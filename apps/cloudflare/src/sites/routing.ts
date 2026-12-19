@@ -157,6 +157,8 @@ interface PrimedOrgSlugEntry {
 const POSITIVE_TTL_MS = 5 * 60 * 1000;
 const MIN_RELIST_INTERVAL_MS = 60 * 1000;
 const MAX_PRIMED_ENTRIES = 2_000;
+const EDGE_CACHE_TTL_SECONDS = 300;
+const EDGE_CACHE_ORIGIN = "https://flamingo-internal.cache";
 
 const orgSlugSnapshots = new Map<string, OrgSlugSnapshot>();
 const primedOrgSlugs = new Map<string, PrimedOrgSlugEntry>();
@@ -164,6 +166,38 @@ const inFlightSnapshots = new Map<string, Promise<OrgSlugSnapshot>>();
 
 function primedKey(issuer: string, orgSlug: string): string {
   return `${issuer}|${orgSlug}`;
+}
+
+function setPrimedOrgSlug(issuer: string, orgSlug: string, orgId: string | null, expiresAt: number): void {
+  const key = primedKey(issuer, orgSlug);
+  if (primedOrgSlugs.size >= MAX_PRIMED_ENTRIES && !primedOrgSlugs.has(key)) {
+    primedOrgSlugs.clear();
+  }
+  primedOrgSlugs.set(key, { orgId, expiresAt });
+}
+
+function orgSlugEdgeCacheKey(issuer: string, orgSlug: string): Request {
+  const url = new URL("/org-slug", EDGE_CACHE_ORIGIN);
+  url.searchParams.set("issuer", issuer);
+  url.searchParams.set("slug", orgSlug);
+  return new Request(url.toString(), { method: "GET" });
+}
+
+function defaultEdgeCache(): Cache | null {
+  if (typeof caches === "undefined" || !("default" in caches)) return null;
+  return (caches as unknown as { default?: Cache }).default ?? null;
+}
+
+function remainingEdgeCacheTtlMs(response: Response): number {
+  const ageHeader = response.headers.get("Age");
+  if (ageHeader !== null) {
+    const ageSeconds = Number.parseInt(ageHeader, 10);
+    if (Number.isFinite(ageSeconds) && ageSeconds >= 0) {
+      const remainingMs = EDGE_CACHE_TTL_SECONDS * 1000 - ageSeconds * 1000;
+      return Math.max(1_000, Math.min(POSITIVE_TTL_MS, remainingMs));
+    }
+  }
+  return Math.min(POSITIVE_TTL_MS, EDGE_CACHE_TTL_SECONDS * 1000);
 }
 
 /** Prime an isolate-memory `orgSlug -> orgId` override (useful for tests or immediately after org creation). */
@@ -175,11 +209,27 @@ export function primeOrgSlugCache(
 ): void {
   const normalized = orgSlug.trim().toLowerCase();
   if (!isValidSlug(normalized)) return;
-  const key = primedKey(getBouncerIssuerUrl(env as Env), normalized);
-  if (primedOrgSlugs.size >= MAX_PRIMED_ENTRIES && !primedOrgSlugs.has(key)) {
-    primedOrgSlugs.clear();
+  setPrimedOrgSlug(getBouncerIssuerUrl(env as Env), normalized, orgId, Date.now() + ttlMs);
+}
+
+/** Evict a single org slug from isolate memory and the colo-wide edge cache (`caches.default`). */
+export async function evictOrgSlugEdgeCache(
+  env: Pick<Env, "BOUNCER_ISSUER">,
+  orgSlug: string,
+  edgeCache?: Cache | null,
+): Promise<void> {
+  const normalized = orgSlug.trim().toLowerCase();
+  if (!isValidSlug(normalized)) return;
+  const issuer = getBouncerIssuerUrl(env as Env);
+  primedOrgSlugs.delete(primedKey(issuer, normalized));
+  orgSlugSnapshots.get(issuer)?.slugs.delete(normalized);
+  const cache = edgeCache !== undefined ? edgeCache : defaultEdgeCache();
+  if (!cache) return;
+  try {
+    await cache.delete(orgSlugEdgeCacheKey(issuer, normalized));
+  } catch {
+    // Best-effort edge cache eviction.
   }
-  primedOrgSlugs.set(key, { orgId, expiresAt: Date.now() + ttlMs });
 }
 
 /** Clear all cached org-slug snapshots, primed entries, and in-flight refreshes in this isolate. */
@@ -194,13 +244,17 @@ export interface ResolveSlugOptions {
   listOrgs?: () => Promise<Array<{ slug: string; flamingoOrgId: string }>>;
   /** Optional clock override for deterministic TTL tests. */
   now?: () => number;
+  /** Optional ExecutionContext for non-blocking edge cache population via `waitUntil`. */
+  ctx?: ExecutionContext;
+  /** Optional Cache override for deterministic colo edge cache tests. */
+  edgeCache?: Cache;
 }
 
 /**
  * Resolve `<orgSlug>` to its Flamingo `orgId` (`tnt_...`) without any global registry DO:
- * maintains one isolate-wide Bouncer org-slug snapshot (`slug -> orgId`) per issuer with a
- * minimum relist interval (`MIN_RELIST_INTERVAL_MS`) and request coalescing, so unknown-slug
- * probes never amplify into repeated Bouncer listings.
+ * checks isolate-memory primed entries and snapshot first, then the colo-wide edge cache
+ * (`caches.default`, positive hits only, 5m TTL) so cold sibling isolates avoid paying a
+ * Bouncer org listing, and falls back to one coalesced Bouncer org-slug snapshot per issuer.
  */
 export async function resolveOrgIdBySlug(
   env: Env,
@@ -224,6 +278,28 @@ export async function resolveOrgIdBySlug(
     const hit = snapshot.slugs.get(orgSlug);
     if (hit !== undefined) return hit;
     if (now < snapshot.relistAfter) return null;
+  }
+
+  const edgeCache =
+    options?.edgeCache !== undefined
+      ? options.edgeCache
+      : options?.listOrgs
+        ? null
+        : defaultEdgeCache();
+
+  if (edgeCache) {
+    try {
+      const cachedRes = await edgeCache.match(orgSlugEdgeCacheKey(issuer, orgSlug));
+      if (cachedRes && cachedRes.ok) {
+        const cachedOrgId = (await cachedRes.text()).trim();
+        if (cachedOrgId) {
+          setPrimedOrgSlug(issuer, orgSlug, cachedOrgId, now + remainingEdgeCacheTtlMs(cachedRes));
+          return cachedOrgId;
+        }
+      }
+    } catch {
+      // Fall through to Bouncer org listing when edge cache is unavailable.
+    }
   }
 
   if (!options?.listOrgs && !env.BOUNCER_ORIGIN_SEED?.trim()) {
@@ -261,7 +337,23 @@ export async function resolveOrgIdBySlug(
 
   try {
     const refreshed = await pending;
-    return refreshed.slugs.get(orgSlug) ?? null;
+    const resolvedOrgId = refreshed.slugs.get(orgSlug) ?? null;
+    if (resolvedOrgId && edgeCache) {
+      const cacheRes = new Response(resolvedOrgId, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+        },
+      });
+      const writePromise = edgeCache.put(orgSlugEdgeCacheKey(issuer, orgSlug), cacheRes).catch(() => {});
+      if (options?.ctx) {
+        options.ctx.waitUntil(writePromise);
+      } else {
+        void writePromise;
+      }
+    }
+    return resolvedOrgId;
   } catch {
     // Never poison the snapshot on transient upstream failures.
     return null;

@@ -1,7 +1,7 @@
 import { BouncerError } from "@bouncer/client";
 import { doNames, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { clearOrgSlugCache, primeOrgSlugCache } from "../sites/routing.ts";
+import { clearOrgSlugCache, evictOrgSlugEdgeCache, primeOrgSlugCache } from "../sites/routing.ts";
 import {
   actingFor,
   bouncerApi,
@@ -13,6 +13,7 @@ import {
 import {
   deriveOrgId,
   deriveUserId,
+  getCachedBouncerOrgSlug,
   invalidateBouncerOrgSlugCache,
   setCachedBouncerOrgSlug,
 } from "./identity.ts";
@@ -62,7 +63,7 @@ function roleSlugs(
 async function mirrorOrgSlugToFlamingo(
   env: Env,
   bouncerOrg: { id: string; slug: string },
-  opts?: { clearRoutingCache?: boolean },
+  opts?: { clearRoutingCache?: boolean; extraEvictSlugs?: Array<string | null | undefined> },
 ): Promise<string> {
   const issuer = getBouncerIssuerUrl(env);
   const flamingoOrgId = await deriveOrgId(issuer, `org|${bouncerOrg.id}`);
@@ -71,14 +72,33 @@ async function mirrorOrgSlugToFlamingo(
       ? bouncerOrg.slug.trim().toLowerCase()
       : null;
 
+  const orgStub = env.ORG_DO.getByName(doNames.org(flamingoOrgId));
+  const previousCachedSlug = opts?.clearRoutingCache ? getCachedBouncerOrgSlug(issuer, bouncerOrg.id) : null;
+  let previousDoSlug: string | null = null;
+  if (opts?.clearRoutingCache && typeof orgStub.getOrgSlug === "function") {
+    try {
+      previousDoSlug = await orgStub.getOrgSlug();
+    } catch {
+      previousDoSlug = null;
+    }
+  }
+
   setCachedBouncerOrgSlug(issuer, bouncerOrg.id, normalizedSlug);
   if (opts?.clearRoutingCache) {
     clearOrgSlugCache();
+    const slugsToEvict = new Set<string>();
+    for (const candidate of [previousCachedSlug, previousDoSlug, normalizedSlug, ...(opts.extraEvictSlugs ?? [])]) {
+      const clean = typeof candidate === "string" ? candidate.trim().toLowerCase() : "";
+      if (clean && isValidSlug(clean)) slugsToEvict.add(clean);
+    }
+    if (slugsToEvict.size > 0) {
+      await Promise.all([...slugsToEvict].map((slug) => evictOrgSlugEdgeCache(env, slug)));
+    }
   }
   if (normalizedSlug) {
     primeOrgSlugCache(env, normalizedSlug, flamingoOrgId);
     try {
-      await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).setOrgSlug(normalizedSlug, {
+      await orgStub.setOrgSlug(normalizedSlug, {
         onlyIfMissing: false,
       });
     } catch (err) {
@@ -133,6 +153,10 @@ export async function updateBouncerOrg(
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch, actingFor(session)));
   await mirrorOrgSlugToFlamingo(env, updated, {
     clearRoutingCache: patch.slug !== undefined,
+    extraEvictSlugs: [
+      patch.slug,
+      session.bouncerOrgId === orgId ? session.orgSlug : null,
+    ],
   });
   return {
     id: updated.id,
@@ -193,6 +217,7 @@ export async function updateBouncerOrgAsApp(
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch));
   const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, updated, {
     clearRoutingCache: patch.slug !== undefined,
+    extraEvictSlugs: [patch.slug],
   });
   return {
     id: updated.id,
@@ -213,15 +238,33 @@ export async function deleteBouncerOrgAsApp(
 ): Promise<{ deleted: true; id: string }> {
   await bouncerApi(getBouncerClient(env, origin).deleteOrg(orgId));
   const issuer = getBouncerIssuerUrl(env);
+  const previousCachedSlug = getCachedBouncerOrgSlug(issuer, orgId);
   invalidateBouncerOrgSlugCache(issuer, orgId);
   clearOrgSlugCache();
+  let previousDoSlug: string | null = null;
   try {
     const flamingoOrgId = await deriveOrgId(issuer, `org|${orgId}`);
-    await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).setOrgSlug(null, {
+    const orgStub = env.ORG_DO.getByName(doNames.org(flamingoOrgId));
+    if (typeof orgStub.getOrgSlug === "function") {
+      try {
+        previousDoSlug = await orgStub.getOrgSlug();
+      } catch {
+        previousDoSlug = null;
+      }
+    }
+    await orgStub.setOrgSlug(null, {
       onlyIfMissing: false,
     });
   } catch (err) {
     console.error("[bouncer] failed to clear deleted org slug in OrgDO:", err);
+  }
+  const slugsToEvict = new Set<string>();
+  for (const candidate of [previousCachedSlug, previousDoSlug]) {
+    const clean = typeof candidate === "string" ? candidate.trim().toLowerCase() : "";
+    if (clean && isValidSlug(clean)) slugsToEvict.add(clean);
+  }
+  if (slugsToEvict.size > 0) {
+    await Promise.all([...slugsToEvict].map((slug) => evictOrgSlugEdgeCache(env, slug)));
   }
   return { deleted: true, id: orgId };
 }

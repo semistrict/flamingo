@@ -168,6 +168,11 @@ export function setCachedBouncerOrgSlug(
   });
 }
 
+/** Return the isolate-cached Bouncer org slug for `(issuer, bouncerOrgId)`, if any. */
+export function getCachedBouncerOrgSlug(issuer: string, bouncerOrgId: string): string | null {
+  return bouncerOrgSlugCache.get(bouncerOrgSlugKey(issuer, bouncerOrgId))?.slug ?? null;
+}
+
 /** Invalidate a cached Bouncer org slug in this isolate. */
 export function invalidateBouncerOrgSlugCache(issuer: string, bouncerOrgId: string): void {
   bouncerOrgSlugCache.delete(bouncerOrgSlugKey(issuer, bouncerOrgId));

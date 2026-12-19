@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { newHttpBatchRpcSession } from "capnweb";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandNamed, runCommand } from "@flamingo/commands";
 import { sha256Hex } from "@flamingo/core";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../src/lib/site-url.ts";
 import {
   clearOrgSlugCache,
+  evictOrgSlugEdgeCache,
   parseSiteRoute,
   primeOrgSlugCache,
   resolveOrgIdBySlug,
@@ -1338,5 +1339,108 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       slug: "q4-plan",
     });
     expect(freshC.slug).toBe("q4-plan");
+  });
+});
+
+describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
+  function createMockEdgeCache() {
+    const store = new Map<string, { body: string; headers: Headers; status: number }>();
+    const matchCalls: string[] = [];
+    const putCalls: Array<{ url: string; cacheControl: string | null; body: string }> = [];
+    const deleteCalls: string[] = [];
+
+    const toUrl = (req: RequestInfo | URL): string =>
+      typeof req === "string" ? req : req instanceof URL ? req.toString() : req.url;
+
+    const edgeCache = {
+      match: vi.fn(async (req: RequestInfo | URL) => {
+        const key = toUrl(req);
+        matchCalls.push(key);
+        const hit = store.get(key);
+        if (!hit) return undefined;
+        return new Response(hit.body, { status: hit.status, headers: new Headers(hit.headers) });
+      }),
+      put: vi.fn(async (req: RequestInfo | URL, res: Response) => {
+        const key = toUrl(req);
+        const body = await res.clone().text();
+        putCalls.push({ url: key, cacheControl: res.headers.get("Cache-Control"), body });
+        store.set(key, { body, headers: new Headers(res.headers), status: res.status });
+      }),
+      delete: vi.fn(async (req: RequestInfo | URL) => {
+        const key = toUrl(req);
+        deleteCalls.push(key);
+        return store.delete(key);
+      }),
+    } as unknown as Cache;
+
+    return { edgeCache, store, matchCalls, putCalls, deleteCalls };
+  }
+
+  it("serves cold sibling isolates from colo edge cache with 0 listOrgs calls and purges cleanly on eviction", async () => {
+    const { edgeCache, matchCalls, putCalls, deleteCalls } = createMockEdgeCache();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: vi.fn((p: Promise<unknown>) => {
+        waitUntilPromises.push(p);
+      }),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+
+    let listOrgsCalls = 0;
+    let catalog = [{ slug: "team", flamingoOrgId: "tnt_team_edge_1" }];
+    const listOrgs = async () => {
+      listOrgsCalls++;
+      return catalog;
+    };
+
+    const cacheEnv = { ...env, BOUNCER_ISSUER };
+
+    // 1. Cold isolate miss populates both isolate cache and colo edge cache (via waitUntil).
+    expect(
+      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
+    ).toBe("tnt_team_edge_1");
+    await Promise.all(waitUntilPromises.splice(0));
+    expect(listOrgsCalls).toBe(1);
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0]!.cacheControl).toBe("public, max-age=300");
+    expect(putCalls[0]!.body).toBe("tnt_team_edge_1");
+    const cachedUrl = new URL(putCalls[0]!.url);
+    expect(cachedUrl.searchParams.get("issuer")).toBe(BOUNCER_ISSUER);
+    expect(cachedUrl.searchParams.get("slug")).toBe("team");
+
+    // 2. Negative lookup is never written to the colo edge cache.
+    expect(
+      await resolveOrgIdBySlug(cacheEnv, "nonexistent-slug", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
+    ).toBeNull();
+    await Promise.all(waitUntilPromises.splice(0));
+    expect(putCalls).toHaveLength(1);
+
+    // 3. Simulate a cold sibling isolate by clearing isolate memory; edge cache hits with 0 listOrgs calls!
+    clearOrgSlugCache();
+    const matchesBeforeSibling = matchCalls.length;
+    expect(
+      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
+    ).toBe("tnt_team_edge_1");
+    expect(listOrgsCalls).toBe(1);
+    expect(matchCalls.length).toBe(matchesBeforeSibling + 1);
+
+    // 4. Subsequent hit in the same sibling isolate is served from isolate primed cache (0 extra edgeCache.match calls!).
+    expect(
+      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
+    ).toBe("tnt_team_edge_1");
+    expect(listOrgsCalls).toBe(1);
+    expect(matchCalls.length).toBe(matchesBeforeSibling + 1);
+
+    // 5. Evicting from edge cache + clearing isolate memory forces a fresh listOrgs resolution.
+    catalog = [{ slug: "team", flamingoOrgId: "tnt_team_edge_2" }];
+    await evictOrgSlugEdgeCache(cacheEnv, "team", edgeCache);
+    clearOrgSlugCache();
+    expect(deleteCalls).toHaveLength(1);
+    expect(
+      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
+    ).toBe("tnt_team_edge_2");
+    await Promise.all(waitUntilPromises.splice(0));
+    expect(listOrgsCalls).toBe(2);
   });
 });

@@ -9,6 +9,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
+import type { BrowserSession } from "../../bouncer.ts";
 import type { Env } from "../../env.ts";
 import { htmlPage } from "../../html-page.ts";
 import { jsonError } from "../../http.ts";
@@ -53,12 +54,17 @@ export async function serveShell(
   site: ResolvedSiteTarget,
   timing: ServerTiming,
   ctx?: ExecutionContext,
+  options?: { preloadedSession?: Promise<BrowserSession> },
 ): Promise<Response> {
   const primaryOrigin = resolvePrimaryOrigin(env, url);
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
     viewer = await timing.measure("viewer", () =>
-      resolveSiteViewer(env, request, site, { refresh: true, skipDatabaseRoles: true }),
+      resolveSiteViewer(env, request, site, {
+        refresh: true,
+        skipDatabaseRoles: true,
+        ...(options?.preloadedSession ? { preloadedSession: options.preloadedSession } : {}),
+      }),
     );
   } catch (err) {
     const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];

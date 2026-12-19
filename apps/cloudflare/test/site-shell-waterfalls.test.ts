@@ -10,13 +10,14 @@ import {
 import type { Env } from "../src/env.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
+import { clearOrgSlugCache } from "../src/sites/routing.ts";
 import { SHELL_CONFIG_ELEMENT_ID, type ShellConfig } from "../src/sites/shell-config.ts";
 import { isLikelyHtmlSiteRoute } from "../src/sites/pages/shell.ts";
 import { mergeVisibleTemplates } from "../src/templates.ts";
 import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
 import { env as realEnv } from "./env.ts";
 import { setup } from "./code-setup.ts";
-import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
 
 function extractShellConfig(html: string): ShellConfig {
   const escapedId = SHELL_CONFIG_ELEMENT_ID.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -439,5 +440,335 @@ describe("Wave 31A — OrgDO.getOverview templates & mergeVisibleTemplates zero-
     const merged = await mergeVisibleTemplates(env, own);
     expect(getByName).not.toHaveBeenCalled();
     expect(merged).toEqual([...own, ...BUILTIN_STARTER_TEMPLATES]);
+  });
+});
+
+describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloading", () => {
+  it("starts readBouncerSession concurrently with resolveSlugSiteTarget (not after) and calls it only once", async () => {
+    clearOrgSlugCache();
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const installedFetch = globalThis.fetch;
+
+    try {
+      const bouncerOrgId = `org_w33_par_${crypto.randomUUID().slice(0, 8)}`;
+      const bouncerSub = `usr_w33_par_${crypto.randomUUID().slice(0, 8)}`;
+      const orgSlug = `w33-team-${crypto.randomUUID().slice(0, 6)}`;
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      const idToken = (expOffset = 3600) =>
+        fakeBouncer.signIdToken({
+          sub: bouncerSub,
+          name: "Parallel Viewer",
+          org_id: bouncerOrgId,
+          org_name: "Parallel Team",
+          org_slug: orgSlug,
+          roles: ["admin"],
+          permissions: ["db:manage"],
+          iat: nowSec,
+          exp: nowSec + expOffset,
+        });
+
+      const initialCookie = await fakeBouncer.signIn({
+        id_token: idToken(3600),
+        refresh_token: "rt_w33_par_1",
+      });
+
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { Cookie: initialCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Improvement Hub" }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
+      const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+      await realDb.createRecord(
+        {
+          orgId: created.orgId,
+          uid: created.ownerId,
+          principalType: "user",
+          issuer: BOUNCER_ISSUER,
+          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], dbGrants: ["*"] },
+          dbRoles: ["owner"],
+          claims: {},
+          scopes: ["*"],
+          agent: null,
+          session: null,
+        },
+        RESERVED_PAGES_COLLECTION,
+        { route: "/", contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>Hub</body></html>" },
+      );
+
+      // Clear isolate slug cache so route resolution must hit Bouncer listOrgs.
+      clearOrgSlugCache();
+
+      const routeGate = Promise.withResolvers<Response>();
+      let routeResolved = false;
+      const resolveRoute = (res: Response) => {
+        if (routeResolved) return;
+        routeResolved = true;
+        routeGate.resolve(res);
+      };
+      let listOrgsStarted = false;
+      fakeBouncer.onApi("GET", "/api/v1/orgs", () => {
+        listOrgsStarted = true;
+        return routeGate.promise;
+      });
+
+      // Advance past Bouncer's 300s refresh threshold so readBouncerSession performs a refresh grant.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.userTokens = {
+        access_token: "bnc_access_2",
+        id_token: idToken(7200),
+        refresh_token: "rt_w33_par_2",
+      };
+
+      let refreshGrantsStarted = 0;
+      let refreshStartedBeforeRouteResolved = false;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (req.url === `${BOUNCER_ISSUER}/oauth/token` && req.method === "POST") {
+          const clone = req.clone();
+          const form = new URLSearchParams(await clone.text());
+          if (form.get("grant_type") === "refresh_token") {
+            refreshGrantsStarted++;
+            if (!routeResolved) {
+              refreshStartedBeforeRouteResolved = true;
+            }
+          }
+        }
+        return installedFetch(req);
+      }) as typeof fetch;
+
+      const { ctx, pending } = makeFakeCtx();
+      const url = new URL(`${APP_ORIGIN}/s/${orgSlug}/${created.slug}/`);
+      const responsePromise = handleSitePageRequest(
+        new Request(url, { headers: { Cookie: initialCookie, Accept: "text/html" } }),
+        { ...realEnv, PUBLIC_ORIGIN: APP_ORIGIN, BOUNCER_ISSUER },
+        url,
+        ctx,
+      );
+
+      try {
+        // Wait until route resolution is actively blocked inside Bouncer listOrgs.
+        await vi.waitFor(() => expect(listOrgsStarted).toBe(true));
+        // RED before fix / GREEN after fix: readBouncerSession MUST start BEFORE route finishes!
+        await vi.waitFor(() => expect(refreshGrantsStarted).toBe(1));
+        expect(refreshStartedBeforeRouteResolved).toBe(true);
+
+        // Now unblock route resolution.
+        resolveRoute(
+          Response.json({
+            object: "list",
+            data: [
+              {
+                organization: {
+                  object: "organization",
+                  id: bouncerOrgId,
+                  name: "Parallel Team",
+                  slug: orgSlug,
+                  domains: [],
+                  auto_join_domains: false,
+                  auto_domain_org: false,
+                  metadata: {},
+                  created_at: nowSec,
+                  updated_at: nowSec,
+                },
+                membership: null,
+              },
+            ],
+          }),
+        );
+
+        const res = await responsePromise;
+        await Promise.all(pending);
+
+        expect(res?.status).toBe(200);
+        // readBouncerSession must NOT be called a second time inside resolveSiteViewer!
+        expect(refreshGrantsStarted).toBe(1);
+        // Rotated Set-Cookie from the preloaded session must be preserved on the 200 response.
+        const rotatedCookie = sessionCookieFrom(res!);
+        expect(rotatedCookie).not.toBeNull();
+        expect(rotatedCookie).not.toBe(initialCookie);
+        // Server-Timing must still record route, viewer, and total cleanly.
+        const serverTiming = res!.headers.get("Server-Timing") ?? "";
+        expect(serverTiming).toContain("route;dur=");
+        expect(serverTiming).toContain("viewer;dur=");
+        expect(serverTiming).toContain("total;dur=");
+      } finally {
+        resolveRoute(Response.json({ object: "list", data: [] }));
+      }
+    } finally {
+      vi.useRealTimers();
+      globalThis.fetch = installedFetch;
+      restore();
+      clearOrgSlugCache();
+    }
+  });
+
+  it("preserves refreshed Set-Cookie on 404 when route resolution misses after speculative readBouncerSession", async () => {
+    clearOrgSlugCache();
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+
+    try {
+      const bouncerOrgId = `org_w33_404_${crypto.randomUUID().slice(0, 8)}`;
+      const bouncerSub = `usr_w33_404_${crypto.randomUUID().slice(0, 8)}`;
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      const idToken = (expOffset = 3600) =>
+        fakeBouncer.signIdToken({
+          sub: bouncerSub,
+          name: "Missing Route Viewer",
+          org_id: bouncerOrgId,
+          org_name: "Existing Org",
+          roles: ["member"],
+          iat: nowSec,
+          exp: nowSec + expOffset,
+        });
+
+      const initialCookie = await fakeBouncer.signIn({
+        id_token: idToken(3600),
+        refresh_token: "rt_w33_404_1",
+      });
+
+      clearOrgSlugCache();
+      fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ object: "list", data: [] }));
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.userTokens = {
+        access_token: "bnc_access_404_2",
+        id_token: idToken(7200),
+        refresh_token: "rt_w33_404_2",
+      };
+
+      const url = new URL(`${APP_ORIGIN}/s/unknown-org-w33/nonexistent/`);
+      const res = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: initialCookie, Accept: "text/html" } }),
+        { ...realEnv, PUBLIC_ORIGIN: APP_ORIGIN, BOUNCER_ISSUER },
+        url,
+      );
+
+      expect(res?.status).toBe(404);
+      expect(res?.headers.get("Cache-Control")).toBe("no-store");
+      const rotatedCookie = sessionCookieFrom(res!);
+      expect(rotatedCookie).not.toBeNull();
+      expect(rotatedCookie).not.toBe(initialCookie);
+      const refreshGrants = fakeBouncer.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token");
+      expect(refreshGrants).toHaveLength(1);
+      expect(refreshGrants[0]!.get("refresh_token")).toBe("rt_w33_404_1");
+
+      // If Bouncer refuses the refresh on a 404 route, the cleared cookie (Max-Age=0) is still forwarded on the 404.
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.refuseRefresh = true;
+      const revokedRes = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: rotatedCookie!, Accept: "text/html" } }),
+        { ...realEnv, PUBLIC_ORIGIN: APP_ORIGIN, BOUNCER_ISSUER },
+        url,
+      );
+      expect(revokedRes?.status).toBe(404);
+      expect(revokedRes?.headers.get("Cache-Control")).toBe("no-store");
+      expect(revokedRes?.headers.getSetCookie().some((c) => c.includes("bouncer_session=;") && c.includes("Max-Age=0"))).toBe(true);
+
+      // If readBouncerSession throws an upstream error on a 404 route, the 404 never turns into a 500.
+      const installedFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (req.url === `${BOUNCER_ISSUER}/oauth/token`) {
+          return new Response("upstream down", { status: 503 });
+        }
+        return installedFetch(req);
+      }) as typeof fetch;
+      try {
+        const brokenSessionRes = await handleSitePageRequest(
+          new Request(url, { headers: { Cookie: rotatedCookie!, Accept: "text/html" } }),
+          { ...realEnv, PUBLIC_ORIGIN: APP_ORIGIN, BOUNCER_ISSUER },
+          url,
+        );
+        expect(brokenSessionRes?.status).toBe(404);
+      } finally {
+        globalThis.fetch = installedFetch;
+      }
+    } finally {
+      vi.useRealTimers();
+      restore();
+      clearOrgSlugCache();
+    }
+  });
+
+  it("never speculatively calls readBouncerSession for unauthenticated, cross-site, bearer, or preview-cookie requests", async () => {
+    clearOrgSlugCache();
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const cookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: `usr_w33_noauth_${crypto.randomUUID().slice(0, 8)}`,
+          name: "Guard Viewer",
+          org_id: `org_w33_noauth_${crypto.randomUUID().slice(0, 8)}`,
+          org_name: "Guard Org",
+          roles: ["member"],
+          iat: nowSec,
+          exp: nowSec + 7200,
+        }),
+        refresh_token: "rt_w33_guard_1",
+      });
+
+      clearOrgSlugCache();
+      fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ object: "list", data: [] }));
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      const beforeRefreshCount = fakeBouncer.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token").length;
+      const testEnv = { ...realEnv, PUBLIC_ORIGIN: APP_ORIGIN, BOUNCER_ISSUER };
+      const url = new URL(`${APP_ORIGIN}/s/team-missing/app/`);
+
+      // 1. Unauthenticated curl / bot probe (no Cookie header)
+      const noCookieRes = await handleSitePageRequest(new Request(url), testEnv, url);
+      expect(noCookieRes?.status).toBe(404);
+
+      // 2. Cookie header without bouncer_session=
+      const otherCookieRes = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: "theme=dark; foo=bar" } }),
+        testEnv,
+        url,
+      );
+      expect(otherCookieRes?.status).toBe(404);
+
+      // 3. Cross-site request carrying a bouncer_session cookie
+      const crossSiteRes = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: cookie, Origin: "https://evil.example" } }),
+        testEnv,
+        url,
+      );
+      expect(crossSiteRes?.status).toBe(404);
+
+      // 4. Bearer token request carrying a bouncer_session cookie
+      const bearerRes = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: cookie, Authorization: "Bearer flg_test_token" } }),
+        testEnv,
+        url,
+      );
+      expect(bearerRes?.status).toBe(404);
+
+      // 5. Site preview cookie request carrying a bouncer_session cookie
+      const previewRes = await handleSitePageRequest(
+        new Request(url, { headers: { Cookie: `${cookie}; ${SITE_PREVIEW_COOKIE}=preview_tok` } }),
+        testEnv,
+        url,
+      );
+      expect(previewRes?.status).toBe(404);
+
+      const afterRefreshCount = fakeBouncer.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token").length;
+      expect(afterRefreshCount - beforeRefreshCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      restore();
+      clearOrgSlugCache();
+    }
   });
 });

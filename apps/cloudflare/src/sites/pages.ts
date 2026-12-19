@@ -1,12 +1,34 @@
+import { readBouncerSession, type BrowserSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
+import { bearerTokenFrom, isSameOriginRequest, jsonError } from "../http.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
-import { parseSiteRoute, resolveSlugSiteTarget } from "./routing.ts";
+import { sitePreviewCookieFrom } from "./preview-token.ts";
+import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "./routing.ts";
 import { serveSandbox } from "./pages/sandbox.ts";
 import { serveShell } from "./pages/shell.ts";
 
 export { injectSandboxBootstrap, renderShell } from "./pages/html.ts";
 export { escapeHtml, jsonForScript } from "./pages/shared.ts";
+
+/**
+ * Only start speculative `readBouncerSession(..., { refresh: true })` in parallel with slug route
+ * resolution when the request is same-origin, has no Bearer token or site preview cookie, and
+ * actually carries a Bouncer session cookie — so unauthenticated bots, curl, and HEAD probes make
+ * zero extra Bouncer calls and cross-site requests never touch cookie sessions.
+ */
+function shouldPreloadBouncerSession(request: Request, url: URL): boolean {
+  if (!isSameOriginRequest(request, url)) return false;
+  if (bearerTokenFrom(request)) return false;
+  const cookieHeader = request.headers.get("Cookie");
+  if (!cookieHeader || !cookieHeader.includes("bouncer_session=")) return false;
+  try {
+    if (sitePreviewCookieFrom(request)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Hosted sites (`flamingo:pages`):
@@ -55,14 +77,49 @@ export async function handleSitePageRequest(
     );
   } else {
     const primaryOrigin = resolvePrimaryOrigin(env, url);
-    const target = await timing.measure("route", () => resolveSlugSiteTarget(env, parsed, primaryOrigin));
+    const preloadedSession: Promise<BrowserSession> | undefined = shouldPreloadBouncerSession(request, url)
+      ? readBouncerSession(request, env, { refresh: true })
+      : undefined;
+    // Prevent unhandled rejection if route resolution completes or throws after a session error.
+    preloadedSession?.catch(() => {});
+
+    let target: ResolvedSiteTarget | null;
+    try {
+      target = await timing.measure("route", () =>
+        resolveSlugSiteTarget(env, parsed, primaryOrigin, { ctx }),
+      );
+    } catch (err) {
+      if (preloadedSession) {
+        const settled = await preloadedSession.catch(() => null);
+        if (settled && settled.setCookie.length > 0) {
+          const errHeaders = new Headers({ "Cache-Control": "no-store" });
+          for (const cookie of settled.setCookie) errHeaders.append("Set-Cookie", cookie);
+          const errResponse = jsonError(err, errHeaders);
+          timing.mark("total");
+          errResponse.headers.set("Server-Timing", timing.header());
+          return errResponse;
+        }
+      }
+      throw err;
+    }
+
     if (!target) {
+      const notFoundHeaders = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      if (preloadedSession) {
+        const settled = await timing.measure("viewer", () => preloadedSession.catch(() => null));
+        if (settled) {
+          for (const cookie of settled.setCookie) notFoundHeaders.append("Set-Cookie", cookie);
+        }
+      }
       response = new Response("Site not found", {
         status: 404,
-        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+        headers: notFoundHeaders,
       });
     } else {
-      response = await serveShell(request, env, url, target, timing, ctx);
+      response = await serveShell(request, env, url, target, timing, ctx, { preloadedSession });
     }
   }
   timing.mark("total");
