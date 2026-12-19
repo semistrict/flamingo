@@ -10,7 +10,13 @@ import { actorFromAuth, DatabaseObservabilityStore } from "./database-observabil
 import { createDatabaseRuntimeStores, type DatabaseRuntimeStores } from "./database-runtime-stores.ts";
 
 /** The kinds of scheduled task run from `DatabaseDO.alarm()`. */
-export type DatabaseTaskKind = "role_sync" | "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex";
+export type DatabaseTaskKind =
+  | "role_sync"
+  | "usage_flush"
+  | "idempotency_gc"
+  | "asset_gc"
+  | "reindex"
+  | "binding_schedules";
 
 export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores {
   checkpoints: DatabaseCheckpointsStore;
@@ -118,6 +124,7 @@ export function createDatabaseStores(input: {
     idempotency_gc: { needsKeys: false, run: (now) => core.idempotency.collectExpiredSync(now) },
     asset_gc: { needsKeys: false, run: (now) => input.runAssetGc(now) },
     reindex: { needsKeys: true, run: () => rebuildStaleIndexesSync() },
+    binding_schedules: { needsKeys: true, run: (now) => runtime.schedulesStore.runDueSchedules(now) },
   };
   const taskKind = (kind: string) =>
     Object.hasOwn(taskKinds, kind) ? taskKinds[kind as DatabaseTaskKind] : null;
@@ -161,6 +168,7 @@ export function createDatabaseStores(input: {
       lifecycle.chargeUsageSync(auth, metric, units, deductFromOpLease),
     scheduleAssetGcSync: (at) => scheduleTaskSync("asset_gc", at),
     scheduleRoleSync: (runAt) => scheduleTaskSync("role_sync", runAt),
+    scheduleBindingAlarmSync: (runAt) => scheduleTaskSync("binding_schedules", runAt),
     startIndexRebuildSync,
     verifyStagingAssetsInR2: input.verifyStagingAssetsInR2,
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),

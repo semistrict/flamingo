@@ -18,6 +18,7 @@ import {
   BindingsLoadingSkeleton,
   DeleteBindingDialog,
 } from "./bindings/binding-sidebar";
+import { SchedulesSection } from "./bindings/schedules-section";
 import { useBindings } from "./bindings/use-bindings";
 
 interface BindingsPanelProps {
@@ -158,6 +159,13 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
           ))}
         </Tabs>
       )}
+
+      <SchedulesSection
+        databaseId={databaseId}
+        sessionId={sessionId}
+        bindings={bindings}
+        bindingsLoading={loading}
+      />
 
       <div ref={runnerSectionRef} className="scroll-mt-4">
         <CodeRunnerPanel

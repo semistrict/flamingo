@@ -14,6 +14,7 @@ import { OBJECT_COLUMN_MIGRATIONS, OBJECT_TABLES_SQL } from "./database-objects.
 import { PAGE_SLUG_TABLES_SQL } from "./database-page-slugs.ts";
 import { ROLES_TABLE_SQL } from "./database-roles.ts";
 import { RULES_TABLES_SQL } from "./database-rules.ts";
+import { SCHEDULE_TABLES_SQL } from "./database-schedules.ts";
 import { SESSIONS_TABLES_SQL } from "./database-sessions.ts";
 import { PAGE_API_COLUMN_MIGRATIONS, PAGE_API_TABLES_SQL } from "./page-apis.ts";
 import { VIEW_SQL } from "./page-views.ts";
@@ -73,6 +74,8 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
     ${CHECKPOINTS_TABLES_SQL}
 
     ${DATABASE_AUDIT_SQL}
+
+    ${SCHEDULE_TABLES_SQL}
 
   `);
   sql.exec(SCHEDULED_TASKS_SQL);

@@ -9,6 +9,10 @@ import type {
   AuditLogQueryResponse,
   AuthContext,
   BatchOperation,
+  BindingSchedule,
+  BindingScheduleCreateInput,
+  BindingScheduleRun,
+  BindingScheduleUpdateInput,
   CheckpointRecord,
   CreateSessionInput,
   DatabaseAgentInfo,
@@ -173,6 +177,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `quotaResetsAt`), which the organization takes back.
    */
   async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
+    this.stores.schedulesStore.purgeSync();
     return this.stores.lifecycle.purgeAllData();
   }
 
@@ -625,6 +630,53 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** Add a finished run (of `code_execute` code, or of one binding instance) to the log: its console output, and its failure. */
   async recordCodeRun(auth: AuthContext, run: CodeRunRecord): Promise<void> {
     return this.stores.bindingsStore.recordCodeRun(auth, run);
+  }
+
+  /* ----------------------------- Scheduled Automations on Stored Bindings ----------------------------- */
+
+  async listSchedules(auth: AuthContext): Promise<BindingSchedule[]> {
+    return this.stores.schedulesStore.listSchedules(auth);
+  }
+
+  async createSchedule(
+    auth: AuthContext,
+    input: BindingScheduleCreateInput,
+  ): Promise<BindingSchedule> {
+    return this.stores.schedulesStore.createSchedule(auth, input);
+  }
+
+  async updateSchedule(
+    auth: AuthContext,
+    scheduleId: string,
+    patch: BindingScheduleUpdateInput,
+  ): Promise<BindingSchedule> {
+    return this.stores.schedulesStore.updateSchedule(auth, scheduleId, patch);
+  }
+
+  async deleteSchedule(
+    auth: AuthContext,
+    scheduleId: string,
+  ): Promise<{ deleted: true; id: string }> {
+    return this.stores.schedulesStore.deleteSchedule(auth, scheduleId);
+  }
+
+  async listScheduleRuns(
+    auth: AuthContext,
+    scheduleId: string,
+    limit?: number,
+  ): Promise<BindingScheduleRun[]> {
+    return this.stores.schedulesStore.listScheduleRuns(auth, scheduleId, limit);
+  }
+
+  async runScheduleNow(
+    auth: AuthContext,
+    scheduleId: string,
+  ): Promise<{ schedule: BindingSchedule; run: BindingScheduleRun }> {
+    return this.stores.schedulesStore.runScheduleNow(auth, scheduleId);
+  }
+
+  async runDueSchedules(nowMs = Date.now()): Promise<{ executed: number }> {
+    return this.stores.schedulesStore.runDueSchedules(nowMs);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */

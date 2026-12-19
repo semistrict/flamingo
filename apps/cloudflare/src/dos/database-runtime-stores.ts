@@ -1,4 +1,11 @@
-import { doNames, type AuthContext, type RecordEnvelope, type UsageMetric } from "@flamingo/protocol";
+import {
+  doNames,
+  parseBindingDefinition,
+  RESERVED_BINDINGS_COLLECTION,
+  type AuthContext,
+  type RecordEnvelope,
+  type UsageMetric,
+} from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { DatabaseApisRuntimeStore } from "./database-apis-runtime.ts";
 import { DatabaseAssetsStore } from "./database-assets.ts";
@@ -11,6 +18,7 @@ import { actorFromAuth, type DatabaseActivityInput } from "./database-observabil
 import { DatabaseQueryRunner } from "./database-query-runner.ts";
 import { DatabaseRolesStore } from "./database-roles.ts";
 import { DatabaseRulesStore } from "./database-rules.ts";
+import { DatabaseSchedulesStore } from "./database-schedules.ts";
 import { DatabaseSessionsStore } from "./database-sessions.ts";
 import { DatabaseSitesStore } from "./database-sites.ts";
 import { DatabaseWritesStore } from "./database-writes.ts";
@@ -33,6 +41,7 @@ export interface DatabaseRuntimeStoreHooks {
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   scheduleAssetGcSync(runAt: number): void;
   scheduleRoleSync(runAt: number): void;
+  scheduleBindingAlarmSync(runAt: number): void;
   startIndexRebuildSync(): void;
   verifyStagingAssetsInR2(ids: string[]): Promise<void>;
   emitActivity(
@@ -51,6 +60,7 @@ export interface DatabaseRuntimeStores {
   rulesStore: DatabaseRulesStore;
   apisRuntime: DatabaseApisRuntimeStore;
   bindingsStore: DatabaseBindingsStore;
+  schedulesStore: DatabaseSchedulesStore;
   sitesStore: DatabaseSitesStore;
   queryRunner: DatabaseQueryRunner;
   writes: DatabaseWritesStore;
@@ -206,6 +216,28 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     ...quota,
   });
 
+  const schedulesStore = new DatabaseSchedulesStore({
+    ...storage,
+    env,
+    audit: core.audit,
+    getMetaSync: hooks.getMetaSync,
+    assertOrg: hooks.assertOrg,
+    assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
+    actorFromAuth,
+    hasStoredBindingSync: (bindingName) => {
+      const record = getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${bindingName}`);
+      if (!record) return false;
+      try {
+        parseBindingDefinition(record.id, record.data);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    scheduleBindingAlarmSync: hooks.scheduleBindingAlarmSync,
+    emitActivity: hooks.emitActivity,
+  });
+
   sitesStore = new DatabaseSitesStore({
     env,
     records: core.records,
@@ -278,6 +310,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     rulesStore,
     apisRuntime,
     bindingsStore,
+    schedulesStore,
     sitesStore,
     queryRunner,
     writes,

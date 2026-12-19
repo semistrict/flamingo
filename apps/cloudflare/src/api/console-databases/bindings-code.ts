@@ -1,10 +1,16 @@
 import {
   BindingNameSchema,
+  BindingScheduleCreateSchema,
+  BindingScheduleUpdateSchema,
   FlamingoError,
   MAX_CODE_SOURCE_BYTES,
   MAX_QUERY_LIMIT,
+  MAX_SCHEDULE_RUN_HISTORY,
   RESERVED_BINDINGS_COLLECTION,
   parseBindingDefinition,
+  parseInput,
+  type BindingSchedule,
+  type BindingScheduleRun,
   type CodeExecuteResult,
   type QueryResponse,
   type RecordEnvelope,
@@ -45,13 +51,49 @@ export interface ConsoleCodeExecuteResponse {
   durationMs: number;
 }
 
+export interface ConsoleDatabaseSchedulesResponse {
+  schedules: BindingSchedule[];
+}
+
+export interface ConsoleScheduleMutationResponse {
+  schedule: BindingSchedule;
+}
+
+export interface ConsoleScheduleDeleteResponse {
+  deleted: boolean;
+  id: string;
+}
+
+export interface ConsoleScheduleRunNowResponse {
+  schedule: BindingSchedule;
+  run: BindingScheduleRun;
+}
+
+export interface ConsoleScheduleRunsResponse {
+  runs: BindingScheduleRun[];
+}
+
 const MAX_CONSOLE_CODE_BYTES = 64 * 1024;
 const MAX_CONSOLE_CODE_REQUEST_BYTES = 128 * 1024;
 const MAX_CONSOLE_BINDING_REQUEST_BYTES = MAX_CODE_SOURCE_BYTES * 2 + 16 * 1024;
+const MAX_CONSOLE_SCHEDULE_REQUEST_BYTES = 32 * 1024;
 
 const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
 const CONSOLE_DATABASE_BINDING_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/bindings\/([^/]+)$/;
 const CONSOLE_DATABASE_CODE_EXECUTE_RE = /^\/api\/console\/databases\/([^/]+)\/code\/execute$/;
+const CONSOLE_DATABASE_SCHEDULES_RE = /^\/api\/console\/databases\/([^/]+)\/schedules$/;
+const CONSOLE_DATABASE_SCHEDULE_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)$/;
+const CONSOLE_DATABASE_SCHEDULE_RUN_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)\/run$/;
+const CONSOLE_DATABASE_SCHEDULE_RUNS_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)\/runs$/;
+
+async function plainRpc<T>(call: Promise<unknown>): Promise<T> {
+  const result = await call;
+  try {
+    return structuredClone(result) as T;
+  } finally {
+    (result as Partial<Disposable> | null)?.[Symbol.dispose]?.();
+  }
+}
 
 function decodePathSegment(raw: string, label: string): string {
   try {
@@ -406,6 +448,149 @@ export async function handleConsoleBindingsAndCodeRequest(
       };
       return Response.json(payload, {
         status: existing ? 200 : 201,
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbScheduleRunMatch = CONSOLE_DATABASE_SCHEDULE_RUN_RE.exec(url.pathname);
+  if (dbScheduleRunMatch) {
+    if (request.method !== "POST") {
+      return methodNotAllowed("POST", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbScheduleRunMatch[1]!, "database ID");
+      const scheduleId = decodePathSegment(dbScheduleRunMatch[2]!, "schedule ID");
+      const { auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "run scheduled bindings",
+      );
+      const outcome = await plainRpc<{ schedule: BindingSchedule; run: BindingScheduleRun }>(
+        db.runScheduleNow(auth, scheduleId),
+      );
+      const payload: ConsoleScheduleRunNowResponse = {
+        schedule: outcome.schedule,
+        run: outcome.run,
+      };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbScheduleRunsMatch = CONSOLE_DATABASE_SCHEDULE_RUNS_RE.exec(url.pathname);
+  if (dbScheduleRunsMatch) {
+    if (request.method !== "GET") {
+      return methodNotAllowed("GET", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbScheduleRunsMatch[1]!, "database ID");
+      const scheduleId = decodePathSegment(dbScheduleRunsMatch[2]!, "schedule ID");
+      const { auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "inspect scheduled binding runs",
+      );
+      const rawLimit = url.searchParams.get("limit");
+      let limit: number | undefined;
+      if (rawLimit !== null && rawLimit.trim() !== "") {
+        const parsedLimit = Number(rawLimit);
+        if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > MAX_SCHEDULE_RUN_HISTORY) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Invalid limit '${rawLimit}'. Expected an integer between 1 and ${MAX_SCHEDULE_RUN_HISTORY}.`,
+          );
+        }
+        limit = parsedLimit;
+      }
+      const runs = await plainRpc<BindingScheduleRun[]>(db.listScheduleRuns(auth, scheduleId, limit));
+      const payload: ConsoleScheduleRunsResponse = { runs };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbScheduleItemMatch = CONSOLE_DATABASE_SCHEDULE_ITEM_RE.exec(url.pathname);
+  if (dbScheduleItemMatch) {
+    if (request.method !== "PATCH" && request.method !== "DELETE") {
+      return methodNotAllowed("PATCH, DELETE", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbScheduleItemMatch[1]!, "database ID");
+      const scheduleId = decodePathSegment(dbScheduleItemMatch[2]!, "schedule ID");
+      const { auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "manage scheduled bindings",
+      );
+
+      if (request.method === "DELETE") {
+        const res = await db.deleteSchedule(auth, scheduleId);
+        const payload: ConsoleScheduleDeleteResponse = { deleted: res.deleted, id: res.id };
+        return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const body = await readBoundedJsonObject(
+        request,
+        MAX_CONSOLE_SCHEDULE_REQUEST_BYTES,
+        "Keep schedule update payloads under 32 KiB.",
+      );
+      if (!body) {
+        throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
+          hint: "Send JSON fields to update (e.g. { enabled: false } or { schedule: 'every 15m' }).",
+        });
+      }
+      const patch = parseInput(BindingScheduleUpdateSchema, body, "schedule update");
+      const schedule = await plainRpc<BindingSchedule>(db.updateSchedule(auth, scheduleId, patch));
+      const payload: ConsoleScheduleMutationResponse = { schedule };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbSchedulesMatch = CONSOLE_DATABASE_SCHEDULES_RE.exec(url.pathname);
+  if (dbSchedulesMatch) {
+    if (request.method !== "GET" && request.method !== "POST") {
+      return methodNotAllowed("GET, POST", request.method);
+    }
+    try {
+      const databaseId = decodePathSegment(dbSchedulesMatch[1]!, "database ID");
+      const { auth, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        request.method === "GET" ? "list scheduled bindings" : "create scheduled bindings",
+      );
+
+      if (request.method === "GET") {
+        const schedules = await plainRpc<BindingSchedule[]>(db.listSchedules(auth));
+        const payload: ConsoleDatabaseSchedulesResponse = { schedules };
+        return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const body = await readBoundedJsonObject(
+        request,
+        MAX_CONSOLE_SCHEDULE_REQUEST_BYTES,
+        "Keep schedule creation payloads under 32 KiB.",
+      );
+      if (!body) {
+        throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
+          hint: "Send JSON with name, bindingName, method, schedule, and optional args/enabled fields.",
+        });
+      }
+      const input = parseInput(BindingScheduleCreateSchema, body, "schedule");
+      const schedule = await plainRpc<BindingSchedule>(db.createSchedule(auth, input));
+      const payload: ConsoleScheduleMutationResponse = { schedule };
+      return Response.json(payload, {
+        status: 201,
         headers: { "Cache-Control": "no-store" },
       });
     } catch (err) {
