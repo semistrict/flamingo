@@ -126,8 +126,10 @@ export function DatabaseInspector({
   const [checkpointLabel, setCheckpointLabel] = useState("");
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<InspectorCheckpoint | null>(null);
+  const [openCommentCount, setOpenCommentCount] = useState<number>(overview.openCommentCount ?? 0);
 
   useEffect(() => { setCheckpoints(overview.checkpoints ?? []); }, [overview.checkpoints]);
+  useEffect(() => { setOpenCommentCount(overview.openCommentCount ?? 0); }, [overview.openCommentCount]);
 
   const recordsState = useInspectorRecords({
     databaseId: db.id,
@@ -268,7 +270,18 @@ export function DatabaseInspector({
               {overview.isOwner && (
                 <>
                   <TabsTrigger value="pages"><Globe className="size-3.5" />Pages</TabsTrigger>
-                  <TabsTrigger value="comments"><MessageSquare className="size-3.5" />Comments</TabsTrigger>
+                  <TabsTrigger value="comments">
+                    <MessageSquare className="size-3.5" />
+                    <span>Comments</span>
+                    {openCommentCount > 0 && (
+                      <span
+                        aria-label={`${openCommentCount} open ${openCommentCount === 1 ? "comment" : "comments"}`}
+                        className="inline-flex min-w-4.5 items-center justify-center rounded-full border border-primary/25 bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary tabular-nums dark:text-pink-100"
+                      >
+                        {openCommentCount}
+                      </span>
+                    )}
+                  </TabsTrigger>
                   <TabsTrigger value="rules"><ShieldCheck className="size-3.5" />Security Rules</TabsTrigger>
                   <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
                   <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
@@ -370,7 +383,11 @@ export function DatabaseInspector({
 
           {overview.isOwner && (
             <TabsContent value="comments">
-              <CommentsPanel databaseId={db.id} sessionId={overview.sessionId} />
+              <CommentsPanel
+                databaseId={db.id}
+                sessionId={overview.sessionId}
+                onOpenCountChange={setOpenCommentCount}
+              />
             </TabsContent>
           )}
 

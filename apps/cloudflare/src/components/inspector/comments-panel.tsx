@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Loader2, MapPin,
-  MessageSquare, Quote, RefreshCw, Reply, RotateCcw, Search, Send, Trash2,
+  MessageSquare, Plus, Quote, RefreshCw, Reply, RotateCcw, Search, Send, Trash2,
 } from "lucide-react";
 import type {
   ConsoleCommentAuthor, ConsoleCommentReaction, ConsoleCommentReply,
@@ -15,6 +15,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -22,7 +25,11 @@ import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
-export interface CommentsPanelProps { databaseId: string; sessionId?: string | null; }
+export interface CommentsPanelProps {
+  databaseId: string;
+  sessionId?: string | null;
+  onOpenCountChange?: (count: number) => void;
+}
 type StatusFilter = "open" | "resolved" | "all";
 type CommentsResponse = ConsoleDatabaseCommentsResponse & { truncated?: boolean };
 type DeleteTarget =
@@ -188,7 +195,87 @@ function ThreadCard({
   );
 }
 
-export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
+function NewThreadDialog({
+  open, route, quote, body, submitting,
+  onOpenChange, onRouteChange, onQuoteChange, onBodyChange, onSubmit,
+}: {
+  open: boolean; route: string; quote: string; body: string; submitting: boolean;
+  onOpenChange: (open: boolean) => void; onRouteChange: (value: string) => void;
+  onQuoteChange: (value: string) => void; onBodyChange: (value: string) => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
+      <DialogContent className="w-[min(94vw,540px)]">
+        <DialogHeader>
+          <DialogTitle>Start a new discussion thread</DialogTitle>
+          <DialogDescription>
+            Create an open comment thread in <code className="font-mono text-xs">flamingo:comments</code> anchored to a hosted page route.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }} className="space-y-3">
+          <div className="space-y-1">
+            <label htmlFor="new-comment-route" className="text-xs font-medium text-muted-foreground">Page route</label>
+            <Input
+              id="new-comment-route"
+              value={route}
+              onChange={(e) => onRouteChange(e.target.value)}
+              disabled={submitting}
+              maxLength={2_048}
+              placeholder="/"
+              className="font-mono text-xs"
+            />
+            <p className="text-[11px] text-muted-foreground">Defaults to <code className="font-mono">/</code> if left blank.</p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="new-comment-quote" className="text-xs font-medium text-muted-foreground">Quoted text (optional)</label>
+            <Input
+              id="new-comment-quote"
+              value={quote}
+              onChange={(e) => onQuoteChange(e.target.value)}
+              disabled={submitting}
+              maxLength={2_000}
+              placeholder="Optional text snippet to attach a text anchor…"
+              className="text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="new-comment-body" className="text-xs font-medium text-muted-foreground">Comment</label>
+            <Textarea
+              id="new-comment-body"
+              value={body}
+              onChange={(e) => onBodyChange(e.target.value)}
+              disabled={submitting}
+              rows={4}
+              maxLength={10_000}
+              required
+              placeholder="Write your comment… (@mention teammates)"
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && body.trim() && !submitting) {
+                  e.preventDefault();
+                  onSubmit();
+                }
+              }}
+              className="min-h-24 resize-y bg-background/95 font-sans text-xs"
+            />
+            <p className="text-[11px] text-muted-foreground">Press ⌘/Ctrl+Enter to post</p>
+          </div>
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" disabled={submitting} />}>
+              Cancel
+            </DialogClose>
+            <Button type="submit" disabled={submitting || !body.trim()}>
+              {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+              <span>{submitting ? "Posting…" : "Post thread"}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: CommentsPanelProps) {
   const [data, setData] = useState<CommentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -199,11 +286,19 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [submittingIds, setSubmittingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [replyFocus, setReplyFocus] = useState<{ threadId: string; tick: number }>({ threadId: "", tick: 0 });
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [newRoute, setNewRoute] = useState("/");
+  const [newQuote, setNewQuote] = useState("");
+  const [newBody, setNewBody] = useState("");
+  const [creatingThread, setCreatingThread] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef<Set<string>>(new Set());
+  const creatingThreadRef = useRef(false);
+  const onOpenCountChangeRef = useRef(onOpenCountChange);
+  onOpenCountChangeRef.current = onOpenCountChange;
 
   const load = useCallback(async (opts?: { isRefresh?: boolean }) => {
     abortRef.current?.abort();
@@ -223,7 +318,9 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
         const parsed = consoleApiError(body, res.status);
         throw new Error(parsed.hint ? `${parsed.message} (${parsed.hint})` : parsed.message);
       }
-      setData(body as CommentsResponse);
+      const next = body as CommentsResponse;
+      setData(next);
+      onOpenCountChangeRef.current?.(next.openCount);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -236,6 +333,10 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
     setData(null);
     setReplyDrafts({});
     setExpandedIds(new Set());
+    setComposerOpen(false);
+    setNewRoute("/");
+    setNewQuote("");
+    setNewBody("");
     void load();
     return () => { abortRef.current?.abort(); abortRef.current = null; };
   }, [load]);
@@ -260,6 +361,59 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
     setReplyFocus((prev) => ({ threadId: id, tick: prev.tick + 1 }));
   };
   const handleDraftChange = (id: string, value: string) => setReplyDrafts((prev) => ({ ...prev, [id]: value }));
+
+  async function handleCreateThread() {
+    const bodyText = newBody.trim();
+    if (!bodyText || creatingThreadRef.current) return;
+    creatingThreadRef.current = true;
+    setCreatingThread(true);
+    try {
+      const routeText = newRoute.trim() || "/";
+      const quoteText = newQuote.trim();
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/comments`, {
+        method: "POST",
+        headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          route: routeText,
+          body: bodyText,
+          ...(quoteText ? { quote: quoteText } : {}),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toastManager.add({
+          title: "Could not start thread",
+          description: consoleApiError(body, res.status).message,
+          type: "error",
+        });
+        return;
+      }
+      const created = body as ConsoleCommentThread;
+      const nextOpenCount = (data?.openCount ?? 0) + 1;
+      setComposerOpen(false);
+      setNewRoute("/");
+      setNewQuote("");
+      setNewBody("");
+      if (statusFilter === "resolved") setStatusFilter("open");
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              openCount: prev.openCount + 1,
+              totalCount: prev.totalCount + 1,
+              threads: [created, ...prev.threads],
+            }
+          : prev,
+      );
+      onOpenCountChangeRef.current?.(nextOpenCount);
+      toastManager.add({ title: "Discussion thread started", type: "success" });
+      void load({ isRefresh: true });
+    } catch (err) { toastError("Could not start thread", err); }
+    finally {
+      creatingThreadRef.current = false;
+      setCreatingThread(false);
+    }
+  }
 
   async function handleSubmitReply(thread: ConsoleCommentThread) {
     const bodyText = (replyDrafts[thread.id] ?? "").trim();
@@ -341,9 +495,14 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
               Review, reply to, resolve, or remove comment threads left across hosted pages in <code className="font-mono text-xs">flamingo:comments</code>.
             </CardDescription>
           </div>
-          <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
-            <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /><span>Refresh</span>
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button type="button" size="sm" onClick={() => setComposerOpen(true)}>
+              <Plus className="size-3.5" /><span>New thread</span>
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /><span>Refresh</span>
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-2.5 pt-0">
           <Tabs value={statusFilter} onValueChange={(v) => { if (v === "open" || v === "resolved" || v === "all") setStatusFilter(v); }} className="gap-0">
@@ -410,6 +569,19 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
           ))}
         </div>
       )}
+
+      <NewThreadDialog
+        open={composerOpen}
+        route={newRoute}
+        quote={newQuote}
+        body={newBody}
+        submitting={creatingThread}
+        onOpenChange={setComposerOpen}
+        onRouteChange={setNewRoute}
+        onQuoteChange={setNewQuote}
+        onBodyChange={setNewBody}
+        onSubmit={() => void handleCreateThread()}
+      />
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null); }}>
         <AlertDialogContent>

@@ -73,6 +73,7 @@ export interface InspectorOverviewDto {
   };
   agents: DatabaseAgentInfo[];
   totalRecords: number;
+  openCommentCount: number;
   collections: Array<{
     path: string;
     count: number;
@@ -266,6 +267,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
           },
           agents: rawOverview.agents ?? [],
           totalRecords: rawOverview.totalRecords,
+          openCommentCount: rawOverview.openCommentCount ?? 0,
           collections: sortedCollections,
           activePresence: rawOverview.activePresence,
           rules: rawOverview.rules,

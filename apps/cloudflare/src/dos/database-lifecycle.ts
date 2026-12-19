@@ -3,6 +3,7 @@ import {
   databaseCopyAuditDetails,
   FlamingoError,
   RESERVED_APIS_COLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   type ActiveRulesBundle,
   type ActorAgentContext,
@@ -119,6 +120,7 @@ export interface DatabaseInspectorOverview {
   isOwner: boolean;
   agents: DatabaseAgentInfo[];
   totalRecords: number;
+  openCommentCount: number;
   collections: Array<{
     path: string;
     count: number;
@@ -507,6 +509,21 @@ export class DatabaseLifecycleStore {
       lastUpdatedAt: r.last_updated,
     }));
     const totalRecords = collections.reduce((acc, c) => acc + c.count, 0);
+    const hasComments = collections.some((c) => c.path === RESERVED_COMMENTS_COLLECTION);
+    const openCommentCount = hasComments
+      ? Number(
+          this.deps.sql
+            .exec<{ cnt: number }>(
+              `SELECT COUNT(*) AS cnt
+               FROM _records
+               WHERE collection_path = ?
+                 AND typeof(data_json) = 'text'
+                 AND COALESCE(json_extract(data_json, '$.status'), 'open') != 'resolved'`,
+              RESERVED_COMMENTS_COLLECTION,
+            )
+            .toArray()[0]?.cnt ?? 0,
+        )
+      : 0;
 
     const activePresence = this.deps.liveQuery.listPresenceSync();
 
@@ -525,6 +542,7 @@ export class DatabaseLifecycleStore {
       isOwner,
       agents: this.deps.sessions.listAgentsSync(),
       totalRecords,
+      openCommentCount,
       collections,
       activePresence,
     };

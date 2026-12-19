@@ -20,6 +20,7 @@ import {
   extractCommentMentions,
   isSafeCommentRoute,
   listCommentSubtree,
+  normalizeCommentRoute,
   parseCommentTimestamp,
   parseConsoleCommentAuthor,
   readStoredCommentRoute,
@@ -72,7 +73,9 @@ export interface ConsoleDatabaseCommentsResponse {
 }
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
-const MAX_COMMENT_REPLY_BODY_LEN = 10_000;
+const MAX_COMMENT_BODY_LEN = 10_000;
+const MAX_COMMENT_QUOTE_LEN = 2_000;
+const MAX_COMMENT_ROUTE_LEN = 2_048;
 const COMMENTS_RE = /^\/api\/console\/databases\/([^/]+)\/comments$/;
 const THREAD_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)$/;
 const REPLIES_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)\/replies$/;
@@ -277,6 +280,100 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       return Response.json(payload, NO_STORE);
     }
 
+    if (listMatch && request.method === "POST") {
+      const databaseId = decodeSegment(listMatch[1]!, "database");
+      const { session, auth, org, db } = await requireConsoleDbOwner(
+        request,
+        env,
+        databaseId,
+        "start comment threads",
+      );
+      const payload = asRecordObject(await request.json().catch(() => null));
+      if (payload?.route !== undefined && payload.route !== null && typeof payload.route !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "Comment 'route' must be a string.", {
+          hint: "Provide a clean site path like '/' or '/dashboard'.",
+        });
+      }
+      const rawRoute = typeof payload?.route === "string" ? payload.route : "/";
+      if (rawRoute.length > MAX_COMMENT_ROUTE_LEN) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Comment 'route' must be at most ${MAX_COMMENT_ROUTE_LEN} characters.`,
+          { hint: "Provide a clean site path like '/' or '/dashboard'." },
+        );
+      }
+      const route = normalizeCommentRoute(rawRoute);
+
+      const body = typeof payload?.body === "string" ? payload.body.trim() : "";
+      if (!body || body.length > MAX_COMMENT_BODY_LEN) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          !body
+            ? "Comment 'body' must be a non-empty string."
+            : `Comment 'body' must be at most ${MAX_COMMENT_BODY_LEN} characters.`,
+          {
+            hint: `Send JSON with a non-empty 'body' string (up to ${MAX_COMMENT_BODY_LEN} characters).`,
+          },
+        );
+      }
+
+      if (payload?.quote !== undefined && payload.quote !== null && typeof payload.quote !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "Comment 'quote' must be a string.", {
+          hint: `Omit 'quote' or send a string up to ${MAX_COMMENT_QUOTE_LEN} characters.`,
+        });
+      }
+      const quote = typeof payload?.quote === "string" ? payload.quote.trim() : "";
+      if (quote.length > MAX_COMMENT_QUOTE_LEN) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Comment 'quote' must be at most ${MAX_COMMENT_QUOTE_LEN} characters.`,
+          { hint: `Keep quoted text to at most ${MAX_COMMENT_QUOTE_LEN} characters.` },
+        );
+      }
+
+      const mentions = extractCommentMentions(body);
+      const [created, meta, orgSlug] = await Promise.all([
+        db.createRecord(
+          { ...auth, surface: "comments" },
+          RESERVED_COMMENTS_COLLECTION,
+          {
+            route,
+            status: "open",
+            body,
+            anchor: quote ? { type: "text", exact: quote } : { type: "page" },
+            author: { $actor: "caller" },
+            resolvedBy: null,
+            resolvedAt: null,
+            ...(mentions.length > 0 ? { mentions } : {}),
+          },
+        ) as unknown as Promise<RecordEnvelope>,
+        org.getDatabaseMeta(databaseId),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      const dbSlug = meta?.slug ?? null;
+      const storedRoute = readStoredCommentRoute(created.data.route);
+      const liveUrl = isSafeCommentRoute(storedRoute)
+        ? formatSiteUrl(env, { origin: url.origin, orgId: session.orgId, orgSlug, databaseId, dbSlug, route: storedRoute })
+        : null;
+      const thread: ConsoleCommentThread = {
+        id: created.id,
+        route: storedRoute,
+        liveUrl,
+        status: created.data.status === "resolved" ? "resolved" : "open",
+        body: typeof created.data.body === "string" ? created.data.body : body,
+        anchor: parseAnchor(created.data.anchor),
+        author: parseConsoleCommentAuthor(created.data.author, created.ownerId),
+        resolvedBy: asRecordObject(created.data.resolvedBy) ? parseConsoleCommentAuthor(created.data.resolvedBy) : null,
+        resolvedAt: parseCommentTimestamp(created.data.resolvedAt),
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+        replyCount: 0,
+        replies: [],
+        reactions: [],
+      };
+      return Response.json(thread, { status: 201, headers: NO_STORE.headers });
+    }
+
     if (threadMatch && request.method === "PATCH") {
       const databaseId = decodeSegment(threadMatch[1]!, "database");
       const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "moderate database comments");
@@ -312,14 +409,14 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       const threadId = assertSafeDocId(decodeSegment(repliesMatch[2]!, "comment thread"), "comment thread");
       const payload = asRecordObject(await request.json().catch(() => null));
       const body = typeof payload?.body === "string" ? payload.body.trim() : "";
-      if (!body || body.length > MAX_COMMENT_REPLY_BODY_LEN) {
+      if (!body || body.length > MAX_COMMENT_BODY_LEN) {
         throw new FlamingoError(
           "INVALID_QUERY",
           !body
             ? "Comment reply 'body' must be a non-empty string."
-            : `Comment reply 'body' must be at most ${MAX_COMMENT_REPLY_BODY_LEN} characters.`,
+            : `Comment reply 'body' must be at most ${MAX_COMMENT_BODY_LEN} characters.`,
           {
-            hint: `Send JSON with a non-empty 'body' string (up to ${MAX_COMMENT_REPLY_BODY_LEN} characters).`,
+            hint: `Send JSON with a non-empty 'body' string (up to ${MAX_COMMENT_BODY_LEN} characters).`,
           },
         );
       }
@@ -379,7 +476,7 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       return Response.json({ deleted: true, id: threadId, deletedCount }, NO_STORE);
     }
 
-    const allow = listMatch ? "GET" : threadMatch ? "PATCH, DELETE" : repliesMatch ? "POST" : "DELETE";
+    const allow = listMatch ? "GET, POST" : threadMatch ? "PATCH, DELETE" : repliesMatch ? "POST" : "DELETE";
     return methodNotAllowed(allow, request.method);
   } catch (err) {
     return jsonError(err, NO_STORE.headers);
