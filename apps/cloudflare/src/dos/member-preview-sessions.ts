@@ -306,9 +306,15 @@ export class MemberPreviewSessionsStore {
   }
 
   deletePreviewSession(sessionId: string, opts?: PreviewSessionDeleteOptions): boolean {
+    if (!sessionId) return false;
     const now = Date.now();
     return this.storage.transactionSync(() => {
-      const existing = this.selectSessionWithLeaseSync(sessionId);
+      const existing = this.sql
+        .exec<PreviewSessionLeaseRow>(
+          "SELECT session_id, state_json, lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+          sessionId,
+        )
+        .toArray()[0];
       if (!existing) return false;
       if (opts?.leaseId) {
         assertLeaseMatches(

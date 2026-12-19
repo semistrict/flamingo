@@ -37,7 +37,7 @@ export interface DatabaseGuardPolicy {
   assertWritable(path: string): void;
 }
 
-/** Symbol holding capability internals off the Cap'n Web prototype surface (never re-exported publicly). */
+/** @internal Shared only between apps/cloudflare/src/rpc/* submodules; never re-exported. */
 export const DB_INTERNAL = Symbol("dbInternal");
 
 export interface DatabaseCapabilityContext {

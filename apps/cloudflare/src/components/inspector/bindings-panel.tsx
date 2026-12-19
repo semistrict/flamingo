@@ -286,6 +286,8 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
   const [deleteTarget, setDeleteTarget] = useState<ConsoleBindingInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
+  const activeDatabaseIdRef = useRef(databaseId);
+  activeDatabaseIdRef.current = databaseId;
   const requestAbortRef = useRef<AbortController | null>(null);
   const runnerSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -377,6 +379,8 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
 
   const handleBindingSaved = useCallback(
     (saved: ConsoleBindingInfo) => {
+      const targetDatabaseId = databaseId;
+      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
       setData((prev) => {
         const list = prev?.bindings ?? [];
         const nextBindings = [
@@ -388,23 +392,25 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
       setSelectedName(saved.name);
       void load({ isRefresh: true });
     },
-    [load],
+    [databaseId, load],
   );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget || deletingRef.current) return;
     const target = deleteTarget;
+    const targetDatabaseId = databaseId;
     deletingRef.current = true;
     setDeleting(true);
     try {
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/bindings/${encodeURIComponent(target.name)}`,
+        `/api/console/databases/${encodeURIComponent(targetDatabaseId)}/bindings/${encodeURIComponent(target.name)}`,
         {
           method: "DELETE",
           headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
         },
       );
       const body = await res.json().catch(() => ({}));
+      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
       if (!res.ok) {
         const apiErr = consoleApiError(body, res.status);
         toastManager.add({
@@ -414,13 +420,12 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
         });
         return;
       }
+      const remaining = (data?.bindings ?? []).filter((b) => b.name !== target.name);
       setDeleteTarget(null);
-      setData((prev) => {
-        if (!prev) return prev;
-        const remaining = prev.bindings.filter((b) => b.name !== target.name);
-        setSelectedName((cur) => (cur === target.name ? (remaining[0]?.name ?? null) : cur));
-        return { bindings: remaining };
-      });
+      setData((prev) =>
+        prev ? { bindings: prev.bindings.filter((b) => b.name !== target.name) } : prev,
+      );
+      setSelectedName((cur) => (cur === target.name ? (remaining[0]?.name ?? null) : cur));
       toastManager.add({
         title: `Deleted env.${target.name}`,
         description: `Removed flamingo:bindings/${target.name} from this database.`,
@@ -428,6 +433,7 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
       });
       void load({ isRefresh: true });
     } catch (err) {
+      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
       toastManager.add({
         title: `Could not delete env.${target.name}`,
         description: err instanceof Error ? err.message : "Network error while deleting binding.",
@@ -437,7 +443,7 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
       deletingRef.current = false;
       setDeleting(false);
     }
-  }, [databaseId, deleteTarget, load, sessionId]);
+  }, [data, databaseId, deleteTarget, load, sessionId]);
 
   return (
     <div className="space-y-4">

@@ -655,8 +655,9 @@ describe("Console Bindings Studio CRUD API", () => {
         source: greeterV1,
       });
       expect(createdPayload.binding.types).toContain("hello(name: string)");
+      expect(createdPayload.binding.version).toBe(1);
 
-      // Verify GET /bindings lists GREETER
+      // Verify GET /bindings lists GREETER with its version
       const listAfterCreateRes = await SELF.fetch(bindingsUrl, {
         headers: sameOriginHeaders(ownerCookie),
       });
@@ -664,11 +665,33 @@ describe("Console Bindings Studio CRUD API", () => {
       const listAfterCreate = (await listAfterCreateRes.json()) as ConsoleDatabaseBindingsResponse;
       expect(listAfterCreate.bindings.map((b) => b.name)).toEqual(["GREETER"]);
       expect(listAfterCreate.bindings[0]!.methods).toEqual(["hello"]);
+      expect(listAfterCreate.bindings[0]!.version).toBe(1);
 
-      // 8. 200 OK on PUT /bindings/GREETER updating source, description, methods, and types
+      // 7b. 409 VERSION_CONFLICT when creating with If-None-Match: * and GREETER already exists
+      const duplicateCreateRes = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: {
+          ...sameOriginHeaders(ownerCookie, true),
+          "If-None-Match": "*",
+        },
+        body: JSON.stringify({
+          description: "Should not overwrite.",
+          source: greeterV2,
+        }),
+      });
+      expect(duplicateCreateRes.status).toBe(409);
+      expect(duplicateCreateRes.headers.get("Cache-Control")).toBe("no-store");
+      expect(await duplicateCreateRes.json()).toMatchObject({
+        error: { code: "VERSION_CONFLICT" },
+      });
+
+      // 8. 200 OK on PUT /bindings/GREETER updating source, description, methods, and types with matching If-Match
       const updateRes = await SELF.fetch(greeterUrl, {
         method: "PUT",
-        headers: sameOriginHeaders(ownerCookie, true),
+        headers: {
+          ...sameOriginHeaders(ownerCookie, true),
+          "If-Match": String(createdPayload.binding.version),
+        },
         body: JSON.stringify({
           description: "Greets and bids farewell.",
           source: greeterV2,
@@ -683,9 +706,28 @@ describe("Console Bindings Studio CRUD API", () => {
         description: "Greets and bids farewell.",
         typeWarnings: [],
         source: greeterV2,
+        version: 2,
       });
       expect(updatedPayload.binding.methods).toEqual(expect.arrayContaining(["hello", "farewell"]));
       expect(updatedPayload.binding.types).toContain("farewell(name: string)");
+
+      // 8b. 409 VERSION_CONFLICT on stale If-Match: 1 after update
+      const staleUpdateRes = await SELF.fetch(greeterUrl, {
+        method: "PUT",
+        headers: {
+          ...sameOriginHeaders(ownerCookie, true),
+          "If-Match": "1",
+        },
+        body: JSON.stringify({
+          description: "Stale overwrite attempt.",
+          source: greeterV1,
+        }),
+      });
+      expect(staleUpdateRes.status).toBe(409);
+      expect(staleUpdateRes.headers.get("Cache-Control")).toBe("no-store");
+      expect(await staleUpdateRes.json()).toMatchObject({
+        error: { code: "VERSION_CONFLICT" },
+      });
 
       // 9. 200 OK on DELETE /bindings/GREETER removing it, and GET /bindings no longer lists it
       const deleteRes = await SELF.fetch(greeterUrl, {

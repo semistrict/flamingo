@@ -1,9 +1,12 @@
 import {
   BindingNameSchema,
   FlamingoError,
+  MAX_CODE_SOURCE_BYTES,
+  MAX_QUERY_LIMIT,
   RESERVED_BINDINGS_COLLECTION,
   parseBindingDefinition,
   type CodeExecuteResult,
+  type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
@@ -20,6 +23,7 @@ export interface ConsoleBindingInfo {
   typeWarnings: string[];
   source?: string;
   inspectError?: string;
+  version?: number;
 }
 
 export interface ConsoleDatabaseBindingsResponse {
@@ -43,6 +47,7 @@ export interface ConsoleCodeExecuteResponse {
 
 const MAX_CONSOLE_CODE_BYTES = 64 * 1024;
 const MAX_CONSOLE_CODE_REQUEST_BYTES = 128 * 1024;
+const MAX_CONSOLE_BINDING_REQUEST_BYTES = MAX_CODE_SOURCE_BYTES * 2 + 16 * 1024;
 
 const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
 const CONSOLE_DATABASE_BINDING_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/bindings\/([^/]+)$/;
@@ -72,9 +77,57 @@ function parseBindingNameParam(raw: string): string {
   return checked.data;
 }
 
+function parseIfMatchVersion(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const unquoted = trimmed.replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim();
+  if (!/^\d+$/.test(unquoted)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid If-Match header '${raw}'.`, {
+      details: { ifMatch: raw },
+      hint: "Send the binding's numeric version (e.g. If-Match: 2).",
+    });
+  }
+  const version = Number(unquoted);
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid If-Match version '${raw}'.`, {
+      details: { ifMatch: raw },
+      hint: "Send a positive integer version from GET /bindings or the previous PUT response.",
+    });
+  }
+  return version;
+}
+
+async function loadBindingVersions(
+  db: ReturnType<Env["DATABASE_DO"]["getByName"]>,
+  auth: Parameters<ReturnType<Env["DATABASE_DO"]["getByName"]>["queryRecords"]>[0],
+): Promise<Map<string, number>> {
+  const versions = new Map<string, number>();
+  let cursor: string | null = null;
+  try {
+    do {
+      const page: QueryResponse = await db.queryRecords(auth, {
+        collection: RESERVED_BINDINGS_COLLECTION,
+        limit: MAX_QUERY_LIMIT,
+        collectionGroup: false,
+        explain: false,
+        ...(cursor ? { cursor } : {}),
+      });
+      for (const rec of page.records) {
+        versions.set(rec.id, rec.version);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+  } catch {
+    // Non-fatal: version metadata enables optimistic concurrency (If-Match) in Bindings Studio.
+  }
+  return versions;
+}
+
 async function readBoundedJsonObject(
   request: Request,
   maxBytes: number,
+  hint = "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
 ): Promise<Record<string, unknown> | null> {
   const rawContentLength = request.headers.get("Content-Length");
   if (rawContentLength !== null) {
@@ -85,7 +138,7 @@ async function readBoundedJsonObject(
         `Request body exceeds the ${Math.floor(maxBytes / 1024)} KiB limit.`,
         {
           details: { maxBytes, contentLength },
-          hint: "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
+          hint,
         },
       );
     }
@@ -106,7 +159,7 @@ async function readBoundedJsonObject(
           `Request body exceeds the ${Math.floor(maxBytes / 1024)} KiB limit.`,
           {
             details: { maxBytes },
-            hint: "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
+            hint,
           },
         );
       }
@@ -246,8 +299,15 @@ export async function handleConsoleBindingsAndCodeRequest(
       const scope = { orgId: session.orgId, databaseId };
       const runtime = databaseCodeRuntime(env, scope);
 
-      const storedBindings = await db.listCodeBindings(auth);
-      const bindings = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
+      const [storedBindings, versions] = await Promise.all([
+        db.listCodeBindings(auth),
+        loadBindingVersions(db, auth),
+      ]);
+      const inspected = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
+      const bindings: ConsoleBindingInfo[] = inspected.map((binding) => {
+        const version = versions.get(binding.name);
+        return version !== undefined ? { ...binding, version } : binding;
+      });
 
       const payload: ConsoleDatabaseBindingsResponse = { bindings };
       return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
@@ -278,7 +338,14 @@ export async function handleConsoleBindingsAndCodeRequest(
         return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
       }
 
-      const body = await readBoundedJsonObject(request, MAX_CONSOLE_CODE_REQUEST_BYTES);
+      const ifNoneMatch = request.headers.get("If-None-Match")?.trim();
+      const ifMatchVersion = parseIfMatchVersion(request.headers.get("If-Match"));
+
+      const body = await readBoundedJsonObject(
+        request,
+        MAX_CONSOLE_BINDING_REQUEST_BYTES,
+        "Keep stored binding source under 256 KiB.",
+      );
       if (!body) {
         throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
           hint: "Send JSON with string 'description' and TypeScript 'source' fields.",
@@ -297,22 +364,44 @@ export async function handleConsoleBindingsAndCodeRequest(
 
       const data: Record<string, unknown> = { ...definition };
       const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
-      if (existing) {
-        await db.updateRecord(auth, path, {
-          // Replace the definition: drop fields the new one omits.
-          ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
-          ...data,
+      if (ifNoneMatch === "*" && existing) {
+        throw new FlamingoError("VERSION_CONFLICT", `Binding '${name}' already exists.`, {
+          details: { name },
+          hint: "Choose a different binding name or edit the existing binding instead.",
         });
-      } else {
-        await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, { id: name });
       }
+      if (!existing && ifMatchVersion !== undefined) {
+        throw new FlamingoError(
+          "VERSION_CONFLICT",
+          `Binding '${name}' no longer exists (expected v${ifMatchVersion}).`,
+          {
+            details: { name, expectedVersion: ifMatchVersion },
+            hint: "Refresh the Bindings list before saving or create the binding again.",
+          },
+        );
+      }
+
+      const savedRecord = existing
+        ? ((await db.updateRecord(
+            auth,
+            path,
+            {
+              // Replace the definition: drop fields the new one omits.
+              ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
+              ...data,
+            },
+            ifMatchVersion !== undefined ? { ifVersion: ifMatchVersion } : undefined,
+          )) as RecordEnvelope)
+        : ((await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
+            id: name,
+          })) as RecordEnvelope);
 
       const runtime = databaseCodeRuntime(env, { orgId: session.orgId, databaseId });
       const inspected = await inspectStoredBindings([{ name, definition }], (mod) =>
         runtime.inspect(mod),
       );
       const payload: ConsoleBindingMutationResponse = {
-        binding: inspected[0]!,
+        binding: { ...inspected[0]!, version: savedRecord.version },
         created: !existing,
       };
       return Response.json(payload, {

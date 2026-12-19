@@ -121,6 +121,11 @@ export function BindingEditorDialog({
           headers: buildSessionHeaders(sessionId, {
             "Content-Type": "application/json",
             Accept: "application/json",
+            ...(isEdit
+              ? binding.version !== undefined
+                ? { "If-Match": String(binding.version) }
+                : {}
+              : { "If-None-Match": "*" }),
           }),
           body: JSON.stringify({ description: description.trim(), source }),
         },
@@ -141,14 +146,22 @@ export function BindingEditorDialog({
       }
       const saved = payload.binding;
       const warnCount = saved.typeWarnings.length;
-      toastManager.add({
-        title: payload.created ? `Created env.${saved.name}` : `Saved env.${saved.name}`,
-        description:
-          warnCount > 0
-            ? `Compiled with ${warnCount} isolatedDeclarations ${warnCount === 1 ? "warning" : "warnings"}. Annotate parameter and return types for cleaner .d.ts output.`
-            : `${saved.methods.length} public ${saved.methods.length === 1 ? "method" : "methods"} ready on env.${saved.name}.`,
-        type: "success",
-      });
+      if (saved.inspectError) {
+        toastManager.add({
+          title: `Saved env.${saved.name} with compile warning`,
+          description: saved.inspectError,
+          type: "error",
+        });
+      } else {
+        toastManager.add({
+          title: payload.created ? `Created env.${saved.name}` : `Saved env.${saved.name}`,
+          description:
+            warnCount > 0
+              ? `Compiled with ${warnCount} isolatedDeclarations ${warnCount === 1 ? "warning" : "warnings"}. Annotate parameter and return types for cleaner .d.ts output.`
+              : `${saved.methods.length} public ${saved.methods.length === 1 ? "method" : "methods"} ready on env.${saved.name}.`,
+          type: "success",
+        });
+      }
       onSaved(saved);
       onOpenChange(false);
     } catch (err) {
@@ -161,7 +174,7 @@ export function BindingEditorDialog({
       submittingRef.current = false;
       setSaving(false);
     }
-  }, [databaseId, description, effectiveName, isEdit, name, onOpenChange, onSaved, sessionId, source]);
+  }, [binding, databaseId, description, effectiveName, isEdit, name, onOpenChange, onSaved, sessionId, source]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
     if ((e.metaKey || e.ctrlKey) && (e.key === "Enter" || e.key.toLowerCase() === "s")) {
