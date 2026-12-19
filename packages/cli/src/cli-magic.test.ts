@@ -572,10 +572,6 @@ describe("universal --dry-run & destructive guard", () => {
         argv: ["browser", "tabs", "close"],
         expectedCommand: "browser tabs close",
       },
-      {
-        argv: ["view", "edit", "cancel", "--db", "db_1"],
-        expectedCommand: "view edit cancel",
-      },
     ];
 
     for (const { argv, expectedCommand } of blockedServerCalls) {

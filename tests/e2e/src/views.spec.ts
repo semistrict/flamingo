@@ -154,7 +154,7 @@ test("single-use links connect only the intended tab and isolate views until sto
   expect(await cli("view", "read", "--name", "Left")).toMatchObject({ top: 1420, selection: "Projected annual total" });
   await site.locator("#edit").evaluate((el) => window.getSelection()!.selectAllChildren(el));
   expect((await cli("view", "read", "--name", "Left")).selection).toBeNull();
-  const edit = (...args: string[]) => cli("view", "edit", "--name", "Left", ...args);
+  const edit = (action: string, ...args: string[]) => cli("view", "edit", action, "--name", "Left", ...args);
   const snapshot = async (): Promise<string> => (await cli("view", "snapshot", "--name", "Left")).snapshot;
   const yaml = await snapshot();
   expect(yaml).toContain('heading "Costs"');

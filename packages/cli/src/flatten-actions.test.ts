@@ -349,7 +349,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       [["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'], "rules apply"],
       [["sessions", "close", "--db", "db_1", "--session-id", "ses_1"], "sessions close"],
       [["browser", "tabs", "close"], "browser tabs close"],
-      [["view", "edit", "cancel", "--db", "db_1"], "view edit cancel"],
     ];
 
     for (const [argv, expectedLabel] of destructiveCases) {

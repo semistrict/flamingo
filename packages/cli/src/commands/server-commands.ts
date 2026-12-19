@@ -472,7 +472,6 @@ const DESTRUCTIVE_COMMAND_ACTIONS: Readonly<Record<string, ReadonlySet<string>>>
   rules_manage: new Set(["apply", "set_roles"]),
   sessions_manage: new Set(["close"]),
   browser_tabs: new Set(["close"]),
-  view_edit: new Set(["cancel"]),
 };
 
 function isDestructiveActionValue(commandName: string, value: unknown): boolean {
