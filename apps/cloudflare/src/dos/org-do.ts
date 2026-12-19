@@ -866,6 +866,11 @@ export class OrgDO extends FlamingoDurableObject {
     return this.slugs.getForDatabase(databaseId);
   }
 
+  async listDatabaseSlugAliases(databaseId: string): Promise<string[]> {
+    if (!this.getMetaOrNull()) return [];
+    return this.slugs.listAliasesForDatabase(databaseId);
+  }
+
   /** Return this org's slug, a single database's slug, and its template record in one DO roundtrip. */
   async getDatabaseSlugContext(databaseId: string): Promise<{
     orgSlug: string | null;
@@ -1481,6 +1486,8 @@ export class OrgDO extends FlamingoDurableObject {
         "_team_members",
         "_database_teams",
         "_database_user_grants",
+        "_database_slugs",
+        "_database_slug_aliases",
         "_teams",
         "_databases",
         "_folders",

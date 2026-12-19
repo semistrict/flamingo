@@ -353,7 +353,7 @@ describe("OrgDO database & organization slugs", () => {
     expect((await failure(org.setDatabaseSlug(dbApi.id, "api"))).code).toBe("INVALID_QUERY");
     expect((await failure(org.setDatabaseSlug(dbApi.id, "issue-tracker"))).code).toBe("VERSION_CONFLICT");
 
-    // Updating slug succeeds, returns updated DatabaseMeta, and frees the previous slug
+    // Updating slug succeeds, returns updated DatabaseMeta, and keeps the previous slug as a redirect alias
     const updatedSlug = await org.setDatabaseSlug(db2.id, "bugs");
     expect(updatedSlug).toMatchObject({
       databaseId: db2.id,
@@ -362,15 +362,20 @@ describe("OrgDO database & organization slugs", () => {
       database: expect.objectContaining({ id: db2.id, slug: "bugs" }),
     });
     expect(await org.resolveDatabaseSlug("bugs")).toEqual({ databaseId: db2.id, slug: "bugs" });
-    expect(await org.resolveDatabaseSlug("issue-tracker-2")).toBeNull();
+    expect(await org.resolveDatabaseSlug("issue-tracker-2")).toEqual({
+      databaseId: db2.id,
+      slug: "bugs",
+      redirectFrom: "issue-tracker-2",
+    });
 
     // Display-name rename keeps the URL slug stable
     await org.renameDatabase({ databaseId: db1.id, name: "Renamed Display Title" });
     expect(await org.getDatabaseSlug(db1.id)).toBe("issue-tracker");
 
-    // Deleting a database frees its slug for reuse
+    // Deleting a database frees its active slug and all prior aliases for reuse
     await org.deleteDatabase({ databaseId: db2.id, confirmDatabaseId: db2.id });
     expect(await org.resolveDatabaseSlug("bugs")).toBeNull();
+    expect(await org.resolveDatabaseSlug("issue-tracker-2")).toBeNull();
     const db4 = await org.createDatabase({ name: "Bugs", ownerId });
     expect(await org.getDatabaseSlug(db4.id)).toBe("bugs");
   });
@@ -1015,7 +1020,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
         );
       }
 
-      // Site is immediately served at the new short subdomain URL and /s/ URL, while old slug 404s
+      // Site is immediately served at the new short subdomain URL, while old slug issues a 308 permanent redirect
       const newSubSite = await fetch("https://acme.flamingo.test/ops-hub/", {
         headers: { Cookie: ownerCookie, Accept: "text/html" },
         redirect: "manual",
@@ -1031,7 +1036,8 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
         headers: { Cookie: ownerCookie, Accept: "text/html" },
         redirect: "manual",
       });
-      expect(oldSubSite.status).toBe(404);
+      expect(oldSubSite.status).toBe(308);
+      expect(oldSubSite.headers.get("Location")).toBe("/ops-hub/");
 
       // Org admin (non-creator) can also update the database slug -> 200
       const adminOkRes = await patchSlug(adminCookie, "ops-console");
@@ -1132,5 +1138,188 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     })) as DatabaseMeta;
     expect(shortUpdated.slug).toBe("incident-desk");
     expect(shortUpdated.siteUrl).toBe("http://localhost:8787/s/acme/incident-desk/");
+  });
+
+  it("issues 308 permanent redirects for prior database slugs, blocks stealing, allows self-reclaim, and frees aliases on delete", async () => {
+    const site = await publishSimpleSite("link-safe-slugs", {
+      orgSlug: "acme",
+      dbName: "Issue Tracker",
+      heading: "Link-Safe App",
+    });
+    primeOrgSlugCache(env, "acme", site.orgId);
+
+    const subEnv: Env = {
+      ...env,
+      PUBLIC_ORIGIN: "https://flamingo.test",
+      SITE_SUBDOMAIN_BASE: "flamingo.test",
+    };
+
+    expect(site.dbSlug).toBe("issue-tracker");
+    expect(await site.orgStub.listDatabaseSlugAliases(site.databaseId)).toEqual([]);
+
+    // Rename A -> B -> C ("issue-tracker" -> "roadmap" -> "q4-plan")
+    await site.orgStub.setDatabaseSlug(site.databaseId, "roadmap");
+    await site.orgStub.setDatabaseSlug(site.databaseId, "q4-plan");
+
+    expect(await site.orgStub.getDatabaseSlug(site.databaseId)).toBe("q4-plan");
+    expect(await site.orgStub.listDatabaseSlugAliases(site.databaseId)).toEqual(["issue-tracker", "roadmap"]);
+    expect(await site.orgStub.resolveDatabaseSlug("q4-plan")).toEqual({
+      databaseId: site.databaseId,
+      slug: "q4-plan",
+    });
+    expect(await site.orgStub.resolveDatabaseSlug("issue-tracker")).toEqual({
+      databaseId: site.databaseId,
+      slug: "q4-plan",
+      redirectFrom: "issue-tracker",
+    });
+    expect(await site.orgStub.resolveDatabaseSlug("roadmap")).toEqual({
+      databaseId: site.databaseId,
+      slug: "q4-plan",
+      redirectFrom: "roadmap",
+    });
+
+    // Prior slugs redirect with 308 on subdomain URLs, preserving sub-route and query string
+    for (const oldSlug of ["issue-tracker", "roadmap"]) {
+      const subSubRouteUrl = new URL(`https://acme.flamingo.test/${oldSlug}/sub/page?tab=2&sort=asc`);
+      const subRes = await handleSitePageRequest(
+        new Request(subSubRouteUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+        subEnv,
+        subSubRouteUrl,
+      );
+      expect(subRes?.status).toBe(308);
+      expect(subRes?.headers.get("Location")).toBe("/q4-plan/sub/page?tab=2&sort=asc");
+      expect(subRes?.headers.get("Cache-Control")).toBe("no-store");
+
+      const subRootUrl = new URL(`https://acme.flamingo.test/${oldSlug}`);
+      const subRootRes = await handleSitePageRequest(new Request(subRootUrl), subEnv, subRootUrl);
+      expect(subRootRes?.status).toBe(308);
+      expect(subRootRes?.headers.get("Location")).toBe("/q4-plan/");
+
+      const headRes = await handleSitePageRequest(
+        new Request(subSubRouteUrl, { method: "HEAD" }),
+        subEnv,
+        subSubRouteUrl,
+      );
+      expect(headRes?.status).toBe(308);
+      expect(headRes?.headers.get("Location")).toBe("/q4-plan/sub/page?tab=2&sort=asc");
+
+      // Short /s/<org>/<oldSlug>/... URLs also 308 redirect to /s/<org>/q4-plan/...
+      const shortSubRouteUrl = new URL(`http://localhost:8787/s/acme/${oldSlug}/sub/page?tab=2`);
+      const shortRes = await handleSitePageRequest(
+        new Request(shortSubRouteUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+        env,
+        shortSubRouteUrl,
+      );
+      expect(shortRes?.status).toBe(308);
+      expect(shortRes?.headers.get("Location")).toBe("/s/acme/q4-plan/sub/page?tab=2");
+      expect(shortRes?.headers.get("Cache-Control")).toBe("no-store");
+
+      const shortRootUrl = new URL(`http://localhost:8787/s/acme/${oldSlug}/?view=board`);
+      const shortRootRes = await handleSitePageRequest(new Request(shortRootUrl), env, shortRootUrl);
+      expect(shortRootRes?.status).toBe(308);
+      expect(shortRootRes?.headers.get("Location")).toBe("/s/acme/q4-plan/?view=board");
+    }
+
+    // Current canonical slug serves 200 without redirecting
+    const activeUrl = new URL("https://acme.flamingo.test/q4-plan/");
+    const activeRes = await handleSitePageRequest(
+      new Request(activeUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+      subEnv,
+      activeUrl,
+    );
+    expect(activeRes?.status).toBe(200);
+    expect(parseShellConfig(await activeRes!.text())).toMatchObject({
+      databaseId: site.databaseId,
+      siteBase: "/q4-plan",
+    });
+
+    // Another database in the same org CANNOT steal prior aliases (explicit update/create or auto-slug)
+    const otherDb = await site.orgStub.createDatabase({ name: "Other App", ownerId: site.owner.uid });
+    expect((await failure(site.orgStub.setDatabaseSlug(otherDb.id, "issue-tracker"))).code).toBe("VERSION_CONFLICT");
+    expect((await failure(site.orgStub.setDatabaseSlug(otherDb.id, "roadmap"))).code).toBe("VERSION_CONFLICT");
+    expect(
+      (
+        await failure(
+          site.orgStub.createDatabase({
+            name: "Sneaky Tracker",
+            ownerId: site.owner.uid,
+            slug: "issue-tracker",
+          }),
+        )
+      ).code,
+    ).toBe("VERSION_CONFLICT");
+
+    // Auto-slug generation disambiguates (-2) instead of colliding with an existing prior alias
+    const autoTracker = await site.orgStub.createDatabase({ name: "Issue Tracker", ownerId: site.owner.uid });
+    expect(autoTracker.slug).toBe("issue-tracker-2");
+    const autoRoadmap = await site.orgStub.createDatabase({ name: "Roadmap", ownerId: site.owner.uid });
+    expect(autoRoadmap.slug).toBe("roadmap-2");
+
+    // Original database CAN reclaim its own prior slug "issue-tracker":
+    // "issue-tracker" becomes active (no redirect), while "q4-plan" becomes an alias redirecting to "issue-tracker"
+    await site.orgStub.setDatabaseSlug(site.databaseId, "issue-tracker");
+    expect(await site.orgStub.getDatabaseSlug(site.databaseId)).toBe("issue-tracker");
+    expect(await site.orgStub.resolveDatabaseSlug("issue-tracker")).toEqual({
+      databaseId: site.databaseId,
+      slug: "issue-tracker",
+    });
+    expect(await site.orgStub.resolveDatabaseSlug("q4-plan")).toEqual({
+      databaseId: site.databaseId,
+      slug: "issue-tracker",
+      redirectFrom: "q4-plan",
+    });
+    expect(await site.orgStub.resolveDatabaseSlug("roadmap")).toEqual({
+      databaseId: site.databaseId,
+      slug: "issue-tracker",
+      redirectFrom: "roadmap",
+    });
+    const aliasesAfterReclaim = await site.orgStub.listDatabaseSlugAliases(site.databaseId);
+    expect(aliasesAfterReclaim).toHaveLength(2);
+    expect(aliasesAfterReclaim).toEqual(expect.arrayContaining(["roadmap", "q4-plan"]));
+    expect(aliasesAfterReclaim).not.toContain("issue-tracker");
+
+    // Reclaimed slug serves 200; previous active slug "q4-plan" now 308 redirects to "issue-tracker"
+    const reclaimedUrl = new URL("https://acme.flamingo.test/issue-tracker/");
+    const reclaimedRes = await handleSitePageRequest(
+      new Request(reclaimedUrl, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+      subEnv,
+      reclaimedUrl,
+    );
+    expect(reclaimedRes?.status).toBe(200);
+    expect(parseShellConfig(await reclaimedRes!.text())).toMatchObject({
+      databaseId: site.databaseId,
+      siteBase: "/issue-tracker",
+    });
+
+    const oldQ4Url = new URL("https://acme.flamingo.test/q4-plan/tasks/9?filter=open");
+    const oldQ4Res = await handleSitePageRequest(new Request(oldQ4Url), subEnv, oldQ4Url);
+    expect(oldQ4Res?.status).toBe(308);
+    expect(oldQ4Res?.headers.get("Location")).toBe("/issue-tracker/tasks/9?filter=open");
+
+    // Setting the same active slug again is a no-op and does not self-alias
+    await site.orgStub.setDatabaseSlug(site.databaseId, "issue-tracker");
+    expect(await site.orgStub.listDatabaseSlugAliases(site.databaseId)).not.toContain("issue-tracker");
+
+    // Deleting the original database frees its active slug AND all prior aliases
+    await site.orgStub.deleteDatabase({ databaseId: site.databaseId, confirmDatabaseId: site.databaseId });
+    expect(await site.orgStub.resolveDatabaseSlug("issue-tracker")).toBeNull();
+    expect(await site.orgStub.resolveDatabaseSlug("roadmap")).toBeNull();
+    expect(await site.orgStub.resolveDatabaseSlug("q4-plan")).toBeNull();
+    expect(await site.orgStub.listDatabaseSlugAliases(site.databaseId)).toEqual([]);
+
+    const goneRes = await handleSitePageRequest(new Request(oldQ4Url), subEnv, oldQ4Url);
+    expect(goneRes?.status).toBe(404);
+
+    // New databases can cleanly claim every freed slug (active + prior aliases)
+    const freshA = await site.orgStub.createDatabase({ name: "Issue Tracker", ownerId: site.owner.uid });
+    expect(freshA.slug).toBe("issue-tracker");
+    const freshB = await site.orgStub.createDatabase({ name: "Roadmap", ownerId: site.owner.uid });
+    expect(freshB.slug).toBe("roadmap");
+    const freshC = await site.orgStub.createDatabase({
+      name: "New Q4 Plan",
+      ownerId: site.owner.uid,
+      slug: "q4-plan",
+    });
+    expect(freshC.slug).toBe("q4-plan");
   });
 });

@@ -100,6 +100,15 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
         status: 404,
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
       });
+    } else if (target.redirectFrom) {
+      const redirectPath = target.route ? `${target.siteBase}/${target.route}` : `${target.siteBase}/`;
+      response = new Response(null, {
+        status: 308,
+        headers: {
+          Location: `${redirectPath}${url.search}`,
+          "Cache-Control": "no-store",
+        },
+      });
     } else {
       response = await serveShell(request, env, url, target, timing);
     }

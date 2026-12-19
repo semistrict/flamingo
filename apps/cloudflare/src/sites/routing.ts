@@ -46,6 +46,8 @@ export interface ResolvedSiteTarget {
   route: string;
   siteBase: string;
   isSubdomain: boolean;
+  /** Set when matched via a prior database slug alias (caller should 308 redirect to canonical `siteBase`). */
+  redirectFrom?: string;
 }
 
 function decodeSegment(raw: string): string | null {
@@ -283,13 +285,20 @@ export async function resolveSlugSiteTarget(
   const resolvedDb = await env.ORG_DO.getByName(doNames.org(orgId)).resolveDatabaseSlug(parsed.appSlug);
   if (!resolvedDb) return null;
 
+  const siteBase = resolvedDb.redirectFrom
+    ? parsed.kind === "subdomain"
+      ? `/${encodeURIComponent(resolvedDb.slug)}`
+      : `/s/${encodeURIComponent(parsed.orgSlug)}/${encodeURIComponent(resolvedDb.slug)}`
+    : parsed.siteBase;
+
   return {
     orgId,
     orgSlug: parsed.orgSlug,
     databaseId: resolvedDb.databaseId,
     dbSlug: resolvedDb.slug,
     route: parsed.route,
-    siteBase: parsed.siteBase,
+    siteBase,
     isSubdomain: parsed.kind === "subdomain",
+    ...(resolvedDb.redirectFrom ? { redirectFrom: resolvedDb.redirectFrom } : {}),
   };
 }

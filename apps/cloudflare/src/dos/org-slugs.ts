@@ -14,6 +14,12 @@ export const SLUG_TABLES_SQL = `
     slug TEXT NOT NULL UNIQUE,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS _database_slug_aliases (
+    slug TEXT PRIMARY KEY,
+    database_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_database_slug_aliases_db ON _database_slug_aliases(database_id);
 `;
 
 const RAW_DATABASE_ID_RE = /^db_[A-Za-z0-9]+$/;
@@ -22,6 +28,8 @@ const MAX_COLLISION_ATTEMPTS = 1000;
 export interface ResolvedDatabaseSlug {
   databaseId: string;
   slug: string;
+  /** Set when matched via a prior slug in `_database_slug_aliases` (caller should 308 redirect to `slug`). */
+  redirectFrom?: string;
 }
 
 /** Validate and normalize a user-supplied database or organization slug. */
@@ -151,8 +159,20 @@ export class OrgSlugStore {
         slug,
       )
       .toArray()[0];
-    if (!row) return null;
-    return { databaseId: row.database_id, slug: row.slug };
+    if (row) return { databaseId: row.database_id, slug: row.slug };
+
+    const aliasRow = this.sql
+      .exec<{ database_id: string; slug: string }>(
+        `SELECT a.database_id, s.slug
+         FROM _database_slug_aliases a
+         JOIN _database_slugs s ON s.database_id = a.database_id
+         JOIN _databases d ON d.id = a.database_id
+         WHERE a.slug = ? AND d.import_token IS NULL`,
+        slug,
+      )
+      .toArray()[0];
+    if (!aliasRow) return null;
+    return { databaseId: aliasRow.database_id, slug: aliasRow.slug, redirectFrom: slug };
   }
 
   getForDatabase(databaseId: string): string | null {
@@ -163,14 +183,32 @@ export class OrgSlugStore {
     );
   }
 
+  listAliasesForDatabase(databaseId: string): string[] {
+    return this.sql
+      .exec<{ slug: string }>(
+        "SELECT slug FROM _database_slug_aliases WHERE database_id = ? ORDER BY created_at ASC, slug ASC",
+        databaseId,
+      )
+      .toArray()
+      .map((row) => row.slug);
+  }
+
   deleteDatabaseSync(databaseId: string): void {
     this.sql.exec("DELETE FROM _database_slugs WHERE database_id = ?", databaseId);
+    this.sql.exec("DELETE FROM _database_slug_aliases WHERE database_id = ?", databaseId);
   }
 
   private isAvailableSync(slug: string, excludeDatabaseId: string): boolean {
-    return (
+    if (
       this.sql
         .exec("SELECT 1 FROM _database_slugs WHERE slug = ? AND database_id != ?", slug, excludeDatabaseId)
+        .toArray().length > 0
+    ) {
+      return false;
+    }
+    return (
+      this.sql
+        .exec("SELECT 1 FROM _database_slug_aliases WHERE slug = ? AND database_id != ?", slug, excludeDatabaseId)
         .toArray().length === 0
     );
   }
@@ -184,6 +222,21 @@ export class OrgSlugStore {
   }
 
   private upsertSync(databaseId: string, slug: string, nowIso: string): void {
+    const existing = this.getForDatabase(databaseId);
+    if (existing && existing !== slug) {
+      this.sql.exec(
+        `INSERT OR REPLACE INTO _database_slug_aliases (slug, database_id, created_at)
+         VALUES (?, ?, ?)`,
+        existing,
+        databaseId,
+        nowIso,
+      );
+    }
+    this.sql.exec(
+      "DELETE FROM _database_slug_aliases WHERE slug = ? AND database_id = ?",
+      slug,
+      databaseId,
+    );
     this.sql.exec(
       `INSERT INTO _database_slugs (database_id, slug, updated_at)
        VALUES (?, ?, ?)
