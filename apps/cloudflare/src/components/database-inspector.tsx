@@ -3,7 +3,11 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Blocks,
+  Copy,
   Database,
+  Download,
+  FileJson,
+  FileSpreadsheet,
   Globe,
   History,
   Layers,
@@ -41,9 +45,15 @@ import { LogsPanel } from "@/components/logs-panel";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
 import { Button } from "@/components/ui/button";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
+import {
+  buildExportFilename,
+  serializeRecordsToCsv,
+  serializeRecordsToJson,
+} from "@/lib/records-export.ts";
 import {
   createInspectorCheckpoint,
   updateInspectorRecord,
@@ -241,6 +251,53 @@ export function DatabaseInspector({
     });
   }
 
+  function downloadExportFile(content: string, filename: string, mimeType: string) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function handleExportCsv() {
+    const records = recordsState.filteredRecords;
+    if (records.length === 0) return;
+    const filename = buildExportFilename(selectedCollection ?? "", "csv");
+    downloadExportFile(serializeRecordsToCsv(records), filename, "text/csv;charset=utf-8");
+    const noun = records.length === 1 ? "record" : "records";
+    toastManager.add({ title: `Exported ${records.length} ${noun} to ${filename}`, type: "success" });
+  }
+
+  function handleExportJson() {
+    const records = recordsState.filteredRecords;
+    if (records.length === 0) return;
+    const filename = buildExportFilename(selectedCollection ?? "", "json");
+    downloadExportFile(serializeRecordsToJson(records), filename, "application/json;charset=utf-8");
+    const noun = records.length === 1 ? "record" : "records";
+    toastManager.add({ title: `Exported ${records.length} ${noun} to ${filename}`, type: "success" });
+  }
+
+  async function handleCopyJson() {
+    const records = recordsState.filteredRecords;
+    if (records.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(serializeRecordsToJson(records));
+      const noun = records.length === 1 ? "record" : "records";
+      toastManager.add({ title: `Copied ${records.length} ${noun} as JSON`, type: "success" });
+    } catch (err) {
+      toastManager.add({
+        title: "Could not copy JSON",
+        description: err instanceof Error ? err.message : "Clipboard access denied",
+        type: "error",
+      });
+    }
+  }
+
   return (
     <div className="flex min-h-screen flex-col">
       {busyBar && <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />}
@@ -297,9 +354,45 @@ export function DatabaseInspector({
 
             <div className="flex items-center gap-2">
               {activeTab === "records" && (
-                <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-                  <Upload /> Import CSV
-                </Button>
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                    <Upload /> Import CSV
+                  </Button>
+                  <Menu>
+                    <MenuTrigger
+                      disabled={recordsState.filteredRecords.length === 0}
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={recordsState.filteredRecords.length === 0}
+                        />
+                      }
+                    >
+                      <Download className="size-3.5" />
+                      <span>
+                        {recordsState.filteredRecords.length > 0
+                          ? `Export (${recordsState.filteredRecords.length})`
+                          : "Export"}
+                      </span>
+                    </MenuTrigger>
+                    <MenuContent align="end">
+                      <MenuItem onClick={handleExportCsv}>
+                        <FileSpreadsheet className="size-3.5" />
+                        <span>Export CSV (.csv)</span>
+                      </MenuItem>
+                      <MenuItem onClick={handleExportJson}>
+                        <FileJson className="size-3.5" />
+                        <span>Export JSON (.json)</span>
+                      </MenuItem>
+                      <MenuItem onClick={() => void handleCopyJson()}>
+                        <Copy className="size-3.5" />
+                        <span>Copy JSON</span>
+                      </MenuItem>
+                    </MenuContent>
+                  </Menu>
+                </>
               )}
               <Button size="sm" onClick={() => openCreateDialog()}>
                 <Plus className="size-3.5" />
