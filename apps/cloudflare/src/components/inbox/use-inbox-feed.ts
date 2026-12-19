@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { InboxFilter, InboxQueryResponse } from "@flamingo/protocol";
+import type { InboxEventKind, InboxFilter, InboxQueryResponse } from "@flamingo/protocol";
 import { mergeInboxLivePage, type InboxListState } from "@/components/console-ux-helpers.ts";
 
 interface UseInboxFeedOptions {
@@ -22,6 +22,9 @@ export function useInboxFeed({
     nextBeforeSeq: null,
     hasLoadedMore: false,
   });
+  const [unreadByKind, setUnreadByKind] = useState<Partial<Record<InboxEventKind, number>> | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,8 +34,16 @@ export function useInboxFeed({
   filterRef.current = filter;
   const databaseFilterRef = useRef(databaseFilter);
   databaseFilterRef.current = databaseFilter;
+  const prevDatabaseFilterRef = useRef(databaseFilter);
   const onUnreadCountChangeRef = useRef(onUnreadCountChange);
   onUnreadCountChangeRef.current = onUnreadCountChange;
+
+  useEffect(() => {
+    if (prevDatabaseFilterRef.current !== databaseFilter) {
+      prevDatabaseFilterRef.current = databaseFilter;
+      setUnreadByKind(null);
+    }
+  }, [databaseFilter]);
 
   const epochRef = useRef(0);
   const requestSeqRef = useRef(0);
@@ -82,6 +93,9 @@ export function useInboxFeed({
       });
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
+      }
+      if (data.unreadByKind && typeof data.unreadByKind === "object") {
+        setUnreadByKind(data.unreadByKind);
       }
     } catch (err) {
       if (controller.signal.aborted || reqSeq !== requestSeqRef.current) return;
@@ -135,6 +149,9 @@ export function useInboxFeed({
       });
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
+      }
+      if (data.unreadByKind && typeof data.unreadByKind === "object") {
+        setUnreadByKind(data.unreadByKind);
       }
     } catch (err) {
       if (controller.signal.aborted || epoch !== epochRef.current) return;
@@ -191,6 +208,9 @@ export function useInboxFeed({
         if (typeof data.unreadCount === "number") {
           onUnreadCountChangeRef.current(data.unreadCount);
         }
+        if (data.unreadByKind && typeof data.unreadByKind === "object") {
+          setUnreadByKind(data.unreadByKind);
+        }
       } catch {
         // Ignore aborted or transient background refresh errors.
       }
@@ -204,6 +224,8 @@ export function useInboxFeed({
     setDatabaseFilter,
     listState,
     setListState,
+    unreadByKind,
+    setUnreadByKind,
     loading,
     loadingMore,
     error,

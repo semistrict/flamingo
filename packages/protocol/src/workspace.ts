@@ -67,6 +67,8 @@ export const MAX_INBOX_BODY_LENGTH = 1000;
 export const MAX_INBOX_HREF_LENGTH = 512;
 export const MAX_INBOX_QUERY_LIMIT = 100;
 export const MAX_INBOX_WATCH_TIMEOUT_MS = 30_000;
+export const MAX_INBOX_BULK_KINDS = 32;
+export const InboxBulkKindsSchema = z.array(InboxEventKindSchema).min(1).max(MAX_INBOX_BULK_KINDS);
 
 export type InboxDetailValue = string | number | boolean | null | string[];
 
@@ -121,6 +123,7 @@ export interface InboxQueryResponse {
   nextBeforeSeq: number | null;
   lastSeq: number;
   unreadCount: number;
+  unreadByKind?: Partial<Record<InboxEventKind, number>>;
 }
 
 export const InboxWatchSchema = z.object({
@@ -136,6 +139,7 @@ export interface InboxWatchResponse {
   events: InboxEvent[];
   lastSeq: number;
   unreadCount: number;
+  unreadByKind?: Partial<Record<InboxEventKind, number>>;
   timedOut: boolean;
 }
 

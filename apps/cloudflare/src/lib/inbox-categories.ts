@@ -70,3 +70,19 @@ export function matchesInboxCategory(kind: InboxEventKind, category: InboxCatego
   if (category === "all") return true;
   return inboxEventCategory(kind) === category;
 }
+
+export function unreadCountForInboxCategory(
+  unreadByKind: Partial<Record<InboxEventKind, number>> | null | undefined,
+  category: InboxCategory,
+): number {
+  if (!unreadByKind) return 0;
+  const kinds = category === "all" ? INBOX_EVENT_KINDS : KINDS_BY_CATEGORY[category];
+  let total = 0;
+  for (const kind of kinds) {
+    const count = unreadByKind[kind];
+    if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+      total += count;
+    }
+  }
+  return total;
+}

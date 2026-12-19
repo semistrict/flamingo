@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { createId, doNames, INBOX_EVENT_KINDS, RESERVED_PAGES_COLLECTION, type AuthContext } from "@flamingo/protocol";
+import {
+  createId,
+  doNames,
+  INBOX_EVENT_KINDS,
+  InboxBulkKindsSchema,
+  MAX_INBOX_BULK_KINDS,
+  RESERVED_PAGES_COLLECTION,
+  type AuthContext,
+} from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
-import { INBOX_CATEGORIES, kindsForInboxCategory } from "../src/lib/inbox-categories.ts";
+import {
+  INBOX_CATEGORIES,
+  kindsForInboxCategory,
+  unreadCountForInboxCategory,
+} from "../src/lib/inbox-categories.ts";
 import { failure, setup } from "./code-setup.ts";
 
 describe("Notion-style workspace views (starred, recents) and per-user inbox stream", () => {
@@ -314,5 +326,192 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       }
     }
     expect(covered.size).toBe(INBOX_EVENT_KINDS.length);
+  });
+
+  it("returns exact unreadByKind from queryInbox (org-wide and per-database) and sums per category", async () => {
+    const t = await setup("workspace-inbox-unread-by-kind");
+    const orgId = t.owner.orgId;
+    const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
+
+    const dbA = "db_counts_a";
+    const dbB = "db_counts_b";
+
+    // Seed unread, read, and archived events across databases and kinds
+    await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbA,
+      title: "Mention 1 in A",
+      markRead: false,
+    });
+    await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbA,
+      title: "Mention 2 in A",
+      markRead: false,
+    });
+    await ownerMember.appendInboxEvent({
+      kind: "pages.publish",
+      databaseId: dbA,
+      title: "Publish in A",
+      markRead: false,
+    });
+    await ownerMember.appendInboxEvent({
+      kind: "comment.reply",
+      databaseId: dbA,
+      title: "Already read reply in A",
+      markRead: true,
+    });
+    const toArchive = await ownerMember.appendInboxEvent({
+      kind: "rules.apply",
+      databaseId: dbA,
+      title: "Archived rule in A",
+      markRead: false,
+    });
+    await ownerMember.archiveInbox({ eventId: toArchive.id, archived: true });
+
+    await ownerMember.appendInboxEvent({
+      kind: "comment.reply",
+      databaseId: dbB,
+      title: "Unread reply in B",
+      markRead: false,
+    });
+    await ownerMember.appendInboxEvent({
+      kind: "notification",
+      databaseId: null,
+      title: "Org-wide alert",
+      markRead: false,
+    });
+
+    // Org-wide query (even with filter: "all" or filter: "archived", unreadByKind reports exact unread totals)
+    const orgWide = await ownerMember.queryInbox({ filter: "all" });
+    expect(orgWide.unreadCount).toBe(5);
+    expect(orgWide.unreadByKind).toEqual({
+      "comment.mention": 2,
+      "pages.publish": 1,
+      "comment.reply": 1,
+      notification: 1,
+    });
+
+    // Database-scoped query returns unreadByKind scoped to that database
+    const scopedA = await ownerMember.queryInbox({ filter: "all", databaseId: dbA });
+    expect(scopedA.unreadCount).toBe(5);
+    expect(scopedA.unreadByKind).toEqual({
+      "comment.mention": 2,
+      "pages.publish": 1,
+    });
+
+    const scopedB = await ownerMember.queryInbox({ filter: "unread", databaseId: dbB });
+    expect(scopedB.unreadByKind).toEqual({
+      "comment.reply": 1,
+    });
+
+    // Pure category summation helper
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "all")).toBe(5);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "comments")).toBe(3);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "sites")).toBe(1);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "data")).toBe(0);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "access")).toBe(1);
+    expect(unreadCountForInboxCategory(scopedA.unreadByKind, "all")).toBe(3);
+    expect(unreadCountForInboxCategory(scopedA.unreadByKind, "comments")).toBe(2);
+    expect(unreadCountForInboxCategory(null, "all")).toBe(0);
+    expect(unreadCountForInboxCategory(undefined, "comments")).toBe(0);
+
+    // Single-source bulk kinds schema export
+    expect(MAX_INBOX_BULK_KINDS).toBe(32);
+    expect(InboxBulkKindsSchema.safeParse(["comment.mention"]).success).toBe(true);
+    expect(InboxBulkKindsSchema.safeParse([]).success).toBe(false);
+  });
+
+  it("wakes watchInbox immediately on markInboxRead and archiveInbox with fresh unreadCount, unreadByKind, and timedOut: false", async () => {
+    const t = await setup("workspace-inbox-watch-sync");
+    const orgId = t.owner.orgId;
+    const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
+
+    const dbA = "db_sync_a";
+    const dbB = "db_sync_b";
+
+    const evMention = await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbA,
+      title: "Mention in A",
+      markRead: false,
+    });
+    const evPublish = await ownerMember.appendInboxEvent({
+      kind: "pages.publish",
+      databaseId: dbA,
+      title: "Publish in A",
+      markRead: false,
+    });
+    const evOtherDb = await ownerMember.appendInboxEvent({
+      kind: "notification",
+      databaseId: dbB,
+      title: "Notice in B",
+      markRead: false,
+    });
+
+    const seq = evOtherDb.seq;
+
+    // 1. Waking an org-wide watcher on markInboxRead({ eventId })
+    const tReadStart = Date.now();
+    const watchOnRead = ownerMember.watchInbox({ afterSeq: seq, timeoutMs: 5_000 });
+    await ownerMember.markInboxRead({ eventId: evMention.id });
+    const resAfterRead = await watchOnRead;
+    expect(Date.now() - tReadStart).toBeLessThan(2_000);
+    expect(resAfterRead).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 2,
+      unreadByKind: {
+        "pages.publish": 1,
+        notification: 1,
+      },
+      timedOut: false,
+    });
+
+    // 2. Waking a database-scoped watcher on archiveInbox({ eventId })
+    const tArchiveStart = Date.now();
+    const watchScopedOnArchive = ownerMember.watchInbox({
+      afterSeq: seq,
+      databaseId: dbA,
+      timeoutMs: 5_000,
+    });
+    await ownerMember.archiveInbox({ eventId: evPublish.id, archived: true });
+    const resAfterArchive = await watchScopedOnArchive;
+    expect(Date.now() - tArchiveStart).toBeLessThan(2_000);
+    expect(resAfterArchive).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 1,
+      unreadByKind: {},
+      timedOut: false,
+    });
+
+    // 3. Org-wide bulk markInboxRead({ all: true }) wakes even a database-scoped watcher
+    const tBulkStart = Date.now();
+    const watchOnBulk = ownerMember.watchInbox({
+      afterSeq: seq,
+      databaseId: dbB,
+      timeoutMs: 5_000,
+    });
+    await ownerMember.markInboxRead({ all: true });
+    const resAfterBulk = await watchOnBulk;
+    expect(Date.now() - tBulkStart).toBeLessThan(2_000);
+    expect(resAfterBulk).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 0,
+      unreadByKind: {},
+      timedOut: false,
+    });
+
+    // 4. Unwoken watch still reports timedOut: true when timeout elapses
+    const resTimeout = await ownerMember.watchInbox({ afterSeq: seq, timeoutMs: 30 });
+    expect(resTimeout).toEqual({
+      events: [],
+      lastSeq: seq,
+      unreadCount: 0,
+      unreadByKind: {},
+      timedOut: true,
+    });
   });
 });

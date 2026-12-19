@@ -1,6 +1,11 @@
+import { useMemo } from "react";
 import { Archive, CheckCheck, RefreshCw } from "lucide-react";
-import type { InboxFilter } from "@flamingo/protocol";
-import { INBOX_CATEGORY_OPTIONS, type InboxCategory } from "@/lib/inbox-categories.ts";
+import type { InboxEventKind, InboxFilter } from "@flamingo/protocol";
+import {
+  INBOX_CATEGORY_OPTIONS,
+  unreadCountForInboxCategory,
+  type InboxCategory,
+} from "@/lib/inbox-categories.ts";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
@@ -22,6 +27,7 @@ export interface InboxToolbarProps {
   categoryFilter: InboxCategory;
   onCategoryFilterChange: (category: InboxCategory) => void;
   unreadCount: number;
+  unreadByKind?: Partial<Record<InboxEventKind, number>> | null;
   databases: ConsoleDatabaseItem[];
   databaseFilter: string;
   onDatabaseFilterChange: (databaseId: string) => void;
@@ -42,6 +48,7 @@ export function InboxToolbar({
   categoryFilter,
   onCategoryFilterChange,
   unreadCount,
+  unreadByKind,
   databases,
   databaseFilter,
   onDatabaseFilterChange,
@@ -55,6 +62,14 @@ export function InboxToolbar({
   onArchiveRead,
   onRefresh,
 }: InboxToolbarProps) {
+  const categorySelectOptions = useMemo(
+    () =>
+      INBOX_CATEGORY_SELECT_OPTIONS.map((opt) => {
+        const count = unreadCountForInboxCategory(unreadByKind, opt.value);
+        return count > 0 ? { ...opt, label: `${opt.label} (${count})` } : opt;
+      }),
+    [unreadByKind],
+  );
   const dbName = selectedDatabase?.name ?? "selected database";
   const isCategoryScoped = categoryFilter !== "all";
   const categoryLabel =
@@ -127,10 +142,10 @@ export function InboxToolbar({
         <SelectField<InboxCategory>
           aria-label="Filter inbox by category"
           size="sm"
-          className="w-48 max-w-[210px]"
+          className="w-52 max-w-[230px]"
           value={categoryFilter}
           onValueChange={onCategoryFilterChange}
-          options={INBOX_CATEGORY_SELECT_OPTIONS}
+          options={categorySelectOptions}
         />
       </div>
 

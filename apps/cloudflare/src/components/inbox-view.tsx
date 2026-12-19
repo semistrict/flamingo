@@ -1,11 +1,16 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Inbox as InboxIcon, Loader2 } from "lucide-react";
-import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
+import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
 import { canonicalizeConsoleHref } from "@/components/console-ux-helpers.ts";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { INBOX_CATEGORY_OPTIONS, type InboxCategory } from "@/lib/inbox-categories.ts";
+import {
+  INBOX_CATEGORY_OPTIONS,
+  kindsForInboxCategory,
+  unreadCountForInboxCategory,
+  type InboxCategory,
+} from "@/lib/inbox-categories.ts";
 import { InboxEventRow } from "./inbox/inbox-event-row";
 import {
   computeCanMarkAllRead,
@@ -39,6 +44,8 @@ export function InboxView({
     setDatabaseFilter,
     listState,
     setListState,
+    unreadByKind,
+    setUnreadByKind,
     loading,
     loadingMore,
     error,
@@ -65,6 +72,19 @@ export function InboxView({
   const selectedDatabase = databaseFilter ? (dbById.get(databaseFilter) ?? null) : null;
   const selectedCategoryLabel =
     INBOX_CATEGORY_OPTIONS.find((opt) => opt.value === categoryFilter)?.label ?? "this category";
+  const effectiveUnreadByKind = useMemo(
+    () => (unreadCount === 0 ? {} : unreadByKind),
+    [unreadCount, unreadByKind],
+  );
+
+  const actionErrorRef = useRef(false);
+  const setActionError = useCallback<typeof setError>(
+    (next) => {
+      actionErrorRef.current = typeof next === "string" && next.length > 0;
+      setError(next);
+    },
+    [setError],
+  );
 
   const { busyAction, handleMarkRead, handleMarkAllRead, handleArchive, handleArchiveRead } =
     useInboxActions({
@@ -77,12 +97,64 @@ export function InboxView({
       databaseFilterRef,
       onUnreadCountChangeRef,
       setListState,
-      setError,
+      setError: setActionError,
     });
+
+  function adjustUnreadByKind(kind: InboxEventKind, delta: number) {
+    setUnreadByKind((prev) => {
+      if (!prev) return prev;
+      const nextCount = (prev[kind] ?? 0) + delta;
+      const next = { ...prev };
+      if (nextCount > 0) {
+        next[kind] = nextCount;
+      } else {
+        delete next[kind];
+      }
+      return next;
+    });
+  }
+
+  async function onMarkRead(event: InboxEvent, unread = false) {
+    const activeDb = databaseFilterRef.current;
+    const wasUnread = event.readAt === null;
+    actionErrorRef.current = false;
+    await handleMarkRead(event, unread);
+    if (actionErrorRef.current || databaseFilterRef.current !== activeDb) return;
+    if (activeDb && event.databaseId !== activeDb) return;
+    if (wasUnread && !unread) adjustUnreadByKind(event.kind, -1);
+    else if (!wasUnread && unread) adjustUnreadByKind(event.kind, 1);
+  }
+
+  async function onMarkAllRead() {
+    if (busyAction) return;
+    const activeDb = databaseFilterRef.current;
+    const activeCategory = categoryFilter;
+    actionErrorRef.current = false;
+    await handleMarkAllRead();
+    if (actionErrorRef.current || databaseFilterRef.current !== activeDb) return;
+    const kinds = kindsForInboxCategory(activeCategory);
+    setUnreadByKind((prev) => {
+      if (!prev) return prev;
+      if (!kinds) return {};
+      const next = { ...prev };
+      for (const kind of kinds) delete next[kind];
+      return next;
+    });
+  }
+
+  async function onArchive(event: InboxEvent, archived = true) {
+    const activeDb = databaseFilterRef.current;
+    const wasUnread = event.readAt === null;
+    actionErrorRef.current = false;
+    await handleArchive(event, archived);
+    if (actionErrorRef.current || databaseFilterRef.current !== activeDb) return;
+    if (activeDb && event.databaseId !== activeDb) return;
+    if (wasUnread) adjustUnreadByKind(event.kind, archived ? -1 : 1);
+  }
 
   function handleOpenEvent(event: InboxEvent) {
     if (!event.readAt) {
-      void handleMarkRead(event, false);
+      void onMarkRead(event, false);
     }
     if (!event.href) return;
     if (event.href.startsWith("/sites/")) {
@@ -98,8 +170,8 @@ export function InboxView({
     databaseFilter,
     listContainerRef,
     onOpenEvent: handleOpenEvent,
-    onMarkRead: handleMarkRead,
-    onArchive: handleArchive,
+    onMarkRead,
+    onArchive,
   });
 
   function handleCategoryFilterChange(next: InboxCategory) {
@@ -110,13 +182,17 @@ export function InboxView({
   const hasUnreadVisible = visibleEvents.some((e) => e.readAt === null);
   const canMarkAllRead =
     categoryFilter === "all"
-      ? computeCanMarkAllRead({
-          databaseFilter,
-          filter,
-          eventsCount: events.length,
-          unreadCount,
-        })
-      : hasUnreadVisible;
+      ? databaseFilter && effectiveUnreadByKind
+        ? unreadCountForInboxCategory(effectiveUnreadByKind, "all") > 0
+        : computeCanMarkAllRead({
+            databaseFilter,
+            filter,
+            eventsCount: events.length,
+            unreadCount,
+          })
+      : effectiveUnreadByKind
+        ? unreadCountForInboxCategory(effectiveUnreadByKind, categoryFilter) > 0
+        : hasUnreadVisible;
   const hasReadEvents = visibleEvents.some((e) => e.readAt !== null);
   const groupedEvents = useMemo(
     () => groupInboxEvents(visibleEvents, nowMs),
@@ -131,6 +207,7 @@ export function InboxView({
         categoryFilter={categoryFilter}
         onCategoryFilterChange={handleCategoryFilterChange}
         unreadCount={unreadCount}
+        unreadByKind={effectiveUnreadByKind}
         databases={databases}
         databaseFilter={databaseFilter}
         onDatabaseFilterChange={setDatabaseFilter}
@@ -140,7 +217,7 @@ export function InboxView({
         hasReadEvents={hasReadEvents}
         busyAction={busyAction}
         loading={loading}
-        onMarkAllRead={() => void handleMarkAllRead()}
+        onMarkAllRead={() => void onMarkAllRead()}
         onArchiveRead={() => void handleArchiveRead()}
         onRefresh={() => void loadFirstPage()}
       />
@@ -199,8 +276,8 @@ export function InboxView({
                     hasActiveFocus={focusedEventId !== null}
                     onHoverFocus={setFocusedEventId}
                     onOpen={handleOpenEvent}
-                    onMarkRead={(ev, unread) => void handleMarkRead(ev, unread)}
-                    onArchive={(ev, archived) => void handleArchive(ev, archived)}
+                    onMarkRead={(ev, unread) => void onMarkRead(ev, unread)}
+                    onArchive={(ev, archived) => void onArchive(ev, archived)}
                     onToggleMute={(dbId, muted) => void onToggleMute(dbId, muted)}
                   />
                 ))}

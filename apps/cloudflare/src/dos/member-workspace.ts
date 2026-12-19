@@ -1,10 +1,9 @@
 import { z } from "zod";
 import {
   FlamingoError,
-  INBOX_EVENT_KINDS,
   INBOX_RETENTION_EVENTS,
   INBOX_RETENTION_MS,
-  InboxEventKindSchema,
+  InboxBulkKindsSchema,
   InboxQuerySchema,
   InboxWatchSchema,
   MAX_INBOX_BODY_LENGTH,
@@ -27,8 +26,6 @@ import {
 
 const createEventId = monotonicIdFactory("event");
 const DEFAULT_COALESCE_WINDOW_MS = 60_000;
-const MAX_BULK_INBOX_KINDS = Math.max(32, INBOX_EVENT_KINDS.length);
-const BulkInboxKindsSchema = z.array(InboxEventKindSchema).min(1).max(MAX_BULK_INBOX_KINDS);
 
 export const WORKSPACE_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _member_databases (
@@ -114,7 +111,7 @@ function parseInput<T extends z.ZodType>(schema: T, input: unknown): z.output<T>
 
 function normalizeBulkKinds(kinds?: readonly InboxEventKind[]): InboxEventKind[] | undefined {
   if (kinds === undefined) return undefined;
-  const parsed = parseInput(BulkInboxKindsSchema, kinds);
+  const parsed = parseInput(InboxBulkKindsSchema, kinds);
   return [...new Set(parsed)];
 }
 
@@ -214,6 +211,28 @@ export class MemberWorkspaceStore {
         )
         .toArray()[0]?.c ?? 0
     );
+  }
+
+  private unreadByKindSync(databaseId?: string): Partial<Record<InboxEventKind, number>> {
+    const rows = databaseId
+      ? this.sql
+          .exec<{ kind: string; cnt: number }>(
+            "SELECT kind, COUNT(*) AS cnt FROM _inbox_events WHERE archived_at IS NULL AND read_at IS NULL AND database_id = ? GROUP BY kind",
+            databaseId,
+          )
+          .toArray()
+      : this.sql
+          .exec<{ kind: string; cnt: number }>(
+            "SELECT kind, COUNT(*) AS cnt FROM _inbox_events WHERE archived_at IS NULL AND read_at IS NULL GROUP BY kind",
+          )
+          .toArray();
+    const counts: Partial<Record<InboxEventKind, number>> = {};
+    for (const row of rows) {
+      if (row.cnt > 0) {
+        counts[row.kind as InboxEventKind] = row.cnt;
+      }
+    }
+    return counts;
   }
 
   getWorkspaceState(): MemberWorkspaceState {
@@ -438,6 +457,15 @@ export class MemberWorkspaceStore {
     }
   }
 
+  private wakeFollowersForStateChange(databaseId?: string | null): void {
+    for (const follower of [...this.#followers]) {
+      if (databaseId !== undefined && follower.databaseId && follower.databaseId !== databaseId) {
+        continue;
+      }
+      follower.wake();
+    }
+  }
+
   queryInbox(input: InboxQueryInput = {}): InboxQueryResponse {
     const q = parseInput(InboxQuerySchema, input);
     const where: string[] = [];
@@ -479,6 +507,7 @@ export class MemberWorkspaceStore {
       nextBeforeSeq: hasMore ? slice.at(-1)!.seq : null,
       lastSeq: this.lastInboxSeq(),
       unreadCount: this.unreadCount(),
+      unreadByKind: this.unreadByKindSync(q.databaseId),
     };
   }
 
@@ -507,29 +536,36 @@ export class MemberWorkspaceStore {
     };
 
     let events = read();
+    let timedOut = events.length === 0;
     if (events.length === 0 && w.timeoutMs > 0) {
       afterSeq = Math.max(afterSeq, this.lastInboxSeq());
-      await new Promise<void>((resolve) => {
+      const wokeByChange = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (woken: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          this.#followers.delete(follower);
+          resolve(woken);
+        };
         const follower: InboxFollower = {
           databaseId: w.databaseId,
           unreadOnly: w.unreadOnly,
-          wake: () => {
-            clearTimeout(timer);
-            this.#followers.delete(follower);
-            resolve();
-          },
+          wake: () => finish(true),
         };
-        const timer = setTimeout(follower.wake, w.timeoutMs);
+        const timer = setTimeout(() => finish(false), w.timeoutMs);
         this.#followers.add(follower);
       });
       events = read();
+      timedOut = !wokeByChange && events.length === 0;
     }
 
     return {
       events,
       lastSeq: events.at(-1)?.seq ?? Math.max(afterSeq, this.lastInboxSeq()),
       unreadCount: this.unreadCount(),
-      timedOut: events.length === 0,
+      unreadByKind: this.unreadByKindSync(w.databaseId),
+      timedOut,
     };
   }
 
@@ -544,16 +580,21 @@ export class MemberWorkspaceStore {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
     const kinds = normalizeBulkKinds(input.kinds);
-    return this.storage.transactionSync(() => {
+    let wakeDatabaseId: string | null | undefined = databaseId;
+    const result = this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
-        updated = this.sql
-          .exec(
-            "UPDATE _inbox_events SET read_at = ? WHERE id = ? RETURNING 1",
+        const rows = this.sql
+          .exec<{ database_id: string | null }>(
+            "UPDATE _inbox_events SET read_at = ? WHERE id = ? RETURNING database_id",
             input.unread ? null : now,
             input.eventId,
           )
-          .toArray().length;
+          .toArray();
+        updated = rows.length;
+        if (updated > 0) {
+          wakeDatabaseId = rows[0]!.database_id;
+        }
       } else if (input.upToSeq !== undefined || input.all) {
         const where: string[] = ["archived_at IS NULL", "read_at IS NULL"];
         const params: SqlStorageValue[] = [now];
@@ -577,6 +618,10 @@ export class MemberWorkspaceStore {
       }
       return { updated, unreadCount: this.unreadCount() };
     });
+    if (result.updated > 0) {
+      this.wakeFollowersForStateChange(wakeDatabaseId);
+    }
+    return result;
   }
 
   archiveInbox(input: {
@@ -589,18 +634,23 @@ export class MemberWorkspaceStore {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
     const kinds = normalizeBulkKinds(input.kinds);
-    return this.storage.transactionSync(() => {
+    let wakeDatabaseId: string | null | undefined = databaseId;
+    const result = this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
         const shouldArchive = input.archived !== false;
-        updated = this.sql
-          .exec(
+        const rows = this.sql
+          .exec<{ database_id: string | null }>(
             shouldArchive
-              ? "UPDATE _inbox_events SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ? RETURNING 1"
-              : "UPDATE _inbox_events SET archived_at = NULL WHERE id = ? RETURNING 1",
+              ? "UPDATE _inbox_events SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ? RETURNING database_id"
+              : "UPDATE _inbox_events SET archived_at = NULL WHERE id = ? RETURNING database_id",
             ...(shouldArchive ? [now, now, input.eventId] : [input.eventId]),
           )
-          .toArray().length;
+          .toArray();
+        updated = rows.length;
+        if (updated > 0) {
+          wakeDatabaseId = rows[0]!.database_id;
+        }
       } else if (input.allRead) {
         const where: string[] = ["archived_at IS NULL", "read_at IS NOT NULL"];
         const params: SqlStorageValue[] = [now];
@@ -620,5 +670,9 @@ export class MemberWorkspaceStore {
       }
       return { updated, unreadCount: this.unreadCount() };
     });
+    if (result.updated > 0) {
+      this.wakeFollowersForStateChange(wakeDatabaseId);
+    }
+    return result;
   }
 }
