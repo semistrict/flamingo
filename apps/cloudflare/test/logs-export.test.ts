@@ -139,7 +139,7 @@ describe("serializeLogsToNdjson", () => {
     expect(serializeLogsToNdjson([])).toBe("");
   });
 
-  it("serializes each entry as one sanitized JSON object per line joined by newline", () => {
+  it("serializes each entry as one sanitized JSON object per line with a trailing newline", () => {
     const entries = [
       makeLogEntry({
         seq: 10,
@@ -160,7 +160,8 @@ describe("serializeLogsToNdjson", () => {
     ];
 
     const ndjson = serializeLogsToNdjson(entries);
-    const lines = ndjson.split("\n");
+    expect(ndjson.endsWith("\n")).toBe(true);
+    const lines = ndjson.slice(0, -1).split("\n");
 
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[0]!)).toEqual({

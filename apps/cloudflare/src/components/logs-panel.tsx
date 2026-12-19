@@ -98,15 +98,30 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [trackedScope, setTrackedScope] = useState({ databaseId, filter });
+  const filterChanged =
+    trackedScope.filter.minLevel !== filter.minLevel ||
+    trackedScope.filter.source !== filter.source ||
+    trackedScope.filter.search !== filter.search;
+  if (trackedScope.databaseId !== databaseId) {
+    setTrackedScope({ databaseId, filter });
+    setEntries([]);
+    setNextBeforeSeq(null);
+    setLastSeq(null);
+    setExpanded(new Set());
+    setError(null);
+    setLoading(true);
+    setLoadingOlder(false);
+  } else if (filterChanged) {
+    setTrackedScope({ databaseId, filter });
+    setLastSeq(null);
+  }
+
   const loadControllerRef = useRef<AbortController | null>(null);
   const loadOlderControllerRef = useRef<AbortController | null>(null);
 
   const summary = useMemo(() => summarizeLogLevels(entries), [entries]);
   const hasOlderEntries = nextBeforeSeq !== null;
-
-  useEffect(() => {
-    setExpanded(new Set());
-  }, [databaseId]);
 
   const load = useCallback(async () => {
     loadControllerRef.current?.abort();
@@ -116,7 +131,6 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
     setLoading(true);
     setLoadingOlder(false);
     setError(null);
-    setLastSeq(null);
     try {
       const params = filterParams(filter);
       if (filter.search) params.set("search", filter.search);
@@ -282,7 +296,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={entries.length === 0}
+                    disabled={loading || entries.length === 0}
                   />
                 }
               >
@@ -412,6 +426,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
             <TableBody>
               {entries.map((entry) => {
                 const isExpanded = expanded.has(entry.seq);
+                const sanitized = isExpanded ? sanitizeLogEntryForExport(entry) : null;
                 return (
                   <Fragment key={entry.seq}>
                     <TableRow className="cursor-pointer align-top" onClick={() => toggle(entry.seq)}>
@@ -431,7 +446,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
                       </TableCell>
                       <TableCell className="truncate text-xs text-muted-foreground">{actorLabel(entry)}</TableCell>
                     </TableRow>
-                    {isExpanded && (
+                    {isExpanded && sanitized && (
                       <TableRow>
                         <TableCell colSpan={5}>
                           <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
@@ -440,7 +455,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
                                 Entry #{entry.seq}
                               </span>
                               <CopyButton
-                                value={JSON.stringify(sanitizeLogEntryForExport(entry), null, 2)}
+                                value={JSON.stringify(sanitized, null, 2)}
                                 label="Copy JSON"
                                 copiedLabel="Copied!"
                                 size="xs"
@@ -448,7 +463,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
                               />
                             </div>
                             <pre className="max-h-80 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-[11px] whitespace-pre-wrap">
-                              {JSON.stringify({ actor: entry.actor, ...entry.details }, null, 2)}
+                              {JSON.stringify({ actor: sanitized.actor, ...sanitized.details }, null, 2)}
                             </pre>
                           </div>
                         </TableCell>

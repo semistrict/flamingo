@@ -81,12 +81,12 @@ export function sanitizeLogEntryForExport(entry: LogEntry): LogEntry {
 }
 
 /**
- * Serialize log entries to NDJSON (one sanitized JSON object per line joined by `\n`,
- * or `""` when empty).
+ * Serialize log entries to NDJSON (one sanitized JSON object per line,
+ * terminated by `\n`, or `""` when empty).
  */
 export function serializeLogsToNdjson(entries: readonly LogEntry[]): string {
   if (entries.length === 0) return "";
-  return entries.map((entry) => JSON.stringify(sanitizeLogEntryForExport(entry))).join("\n");
+  return `${entries.map((entry) => JSON.stringify(sanitizeLogEntryForExport(entry))).join("\n")}\n`;
 }
 
 /**
