@@ -565,10 +565,6 @@ describe("universal --dry-run & destructive guard", () => {
         expectedCommand: "rules apply",
       },
       {
-        argv: ["rules", "set-roles", "--db", "db_1", "--principal-id", "usr_1", "--roles", '["editor"]'],
-        expectedCommand: "rules set-roles",
-      },
-      {
         argv: ["sessions", "close", "--db", "db_1", "--session-id", "ses_1"],
         expectedCommand: "sessions close",
       },
@@ -592,11 +588,11 @@ describe("universal --dry-run & destructive guard", () => {
       expect(envelope.error.hint).toContain("--force");
     }
 
-    // Session cancel/close, database delete, records_mutate delete, and destructive non-dispatch names are guarded;
+    // Session close, database delete, records_mutate delete, and destructive non-dispatch names are guarded;
     // view_eval and code_execute are NOT blocked just because MCP sets destructiveHint: true.
     const sessionsSpec = findCommand("sessions_manage")!;
-    expect(isDestructiveInvocation(sessionsSpec, { action: "cancel" }, true)).toBe(true);
     expect(isDestructiveInvocation(sessionsSpec, { action: "close" }, true)).toBe(true);
+    expect(isDestructiveInvocation(sessionsSpec, { action: "cancel" }, true)).toBe(false);
     expect(isDestructiveInvocation(sessionsSpec, { action: "get" }, true)).toBe(false);
 
     const dbSpec = findCommand("database_manage")!;

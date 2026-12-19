@@ -7,6 +7,7 @@ import { resolveBearerToken } from "../auth/credentials.ts";
 import { openBrowser } from "../auth/login.ts";
 import type { CliContext, CliIo } from "../cli-command.ts";
 import { inspectCommandDescriptor } from "../commands/discovery.ts";
+import { cliHelpCommandFor } from "../commands/server-commands.ts";
 import { threadContext } from "../commands/sessions.ts";
 import type { ResolvedCliConfig } from "../config.ts";
 import { connectFlamingo, type FlamingoConnection } from "../connection.ts";
@@ -96,6 +97,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
       {
         clientName: agentName,
         serverUrl,
+        helpCommandFor: cliHelpCommandFor,
         ...(fetchCatalog
           ? {
               inspectCommand: (toolName: string) =>
@@ -156,7 +158,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
       details: { query: value, availableDatabases: overview.databases.map((d) => ({ id: d.id, name: d.name })) },
       hint: available
         ? `Available databases: ${available}. Pass --db <name-or-id> or run 'npx @semistrict/flamingo org inspect'.`
-        : "Run 'npx @semistrict/flamingo database manage create --name <name>' to create a database, or 'npx @semistrict/flamingo org inspect' to list databases.",
+        : "Run 'npx @semistrict/flamingo database create <name>' to create a database, or 'npx @semistrict/flamingo org inspect' to list databases.",
     });
   };
 

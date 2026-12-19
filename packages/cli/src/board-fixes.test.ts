@@ -291,14 +291,14 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(provider.discoveryState()).toBeUndefined();
   });
 
-  it("#16593: CLI exposes rules roles and rules set-roles", async () => {
+  it("#16593: CLI exposes roles list and roles set (covering rules_inspect:roles and rules_manage:set_roles)", async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
     const c1 = captureIo(tmp);
     expect(
       await runCli(
-        ["rules", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]', "--force"],
+        ["roles", "set", "usr_alice", "approver,reviewer", "--db", "db_1"],
         { io: c1.io, transport },
       ),
     ).toBe(0);
@@ -309,7 +309,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
 
     const c2 = captureIo(tmp);
-    expect(await runCli(["rules", "roles", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
+    expect(await runCli(["roles", "list", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
     expect(c2.err).toEqual([]);
     expect(JSON.parse(c2.out.join("\n"))).toEqual({
       roles: [{ principalId: "usr_a", roles: ["approver"] }],

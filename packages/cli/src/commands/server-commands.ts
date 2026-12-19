@@ -37,10 +37,26 @@ export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandN
   "logs_read",
   "assets_write",
   "records_get",
+  "inbox_read",
 ]);
 
+/**
+ * Curated `toolName:action` pairs already completely covered by a richer native workflow
+ * under an idiomatic verb (still inspectable via `flamingo schema <toolName>`).
+ * Maps each shadowed `toolName:action` to its canonical workflow CLI path.
+ */
+export const SHADOWED_ACTION_ALIASES: Readonly<Record<string, string>> = {
+  "comments_manage:create": "comments post",
+  "bindings_manage:remove": "bindings delete",
+  "rules_inspect:get": "rules status",
+  "rules_inspect:roles": "roles list",
+  "rules_manage:set_roles": "roles set",
+};
+
+export const SHADOWED_ACTIONS: ReadonlySet<string> = new Set(Object.keys(SHADOWED_ACTION_ALIASES));
+
 /** Curated concise summaries for expanded `toolName:action` subcommands. */
-const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
+export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "org_manage:set_theme": "Set or reset the organization's default page theme",
   "teams_manage:create": "Create a new organization team",
   "teams_manage:update": "Update an organization team's name or description",
@@ -64,13 +80,10 @@ const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "database_manage:folder_create": "Create a shared database folder",
   "database_manage:folder_rename": "Rename a shared database folder",
   "database_manage:folder_delete": "Delete a shared database folder (unfiles its databases)",
-  "rules_inspect:get": "Read active Security Rules, AST, version, and index settings",
   "rules_inspect:plan": "Validate draft Security Rules and index settings without applying",
   "rules_inspect:test": "Simulate a Security Rules check for a method and path",
   "rules_inspect:audit": "Audit active Security Rules for errors and overly broad access",
-  "rules_inspect:roles": "List database-scoped roles granted to principals",
   "rules_manage:apply": "Apply Security Rules and index settings to a database",
-  "rules_manage:set_roles": "Grant or replace database-scoped roles for a principal",
   "pages_manage:list": "List hosted pages in flamingo:pages",
   "pages_manage:get": "Fetch a single hosted page",
   "pages_manage:create": "Create a new hosted page in flamingo:pages",
@@ -78,7 +91,6 @@ const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "pages_manage:delete": "Delete a hosted page from flamingo:pages",
   "comments_manage:list": "List comment threads in flamingo:comments",
   "comments_manage:get": "Fetch a single comment thread",
-  "comments_manage:create": "Create a comment thread on a hosted page route",
   "comments_manage:reply": "Reply to an existing comment thread",
   "comments_manage:resolve": "Mark a comment thread as resolved",
   "comments_manage:reopen": "Reopen a resolved comment thread",
@@ -106,7 +118,6 @@ const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "bindings_manage:list": "List installed stored bindings in flamingo:bindings",
   "bindings_manage:get": "Fetch a stored binding's definition and source",
   "bindings_manage:install": "Install or replace a stored binding in flamingo:bindings",
-  "bindings_manage:remove": "Uninstall a stored binding from flamingo:bindings",
   "view_edit:start": "Start a live text edit preview on a shared page element",
   "view_edit:set": "Replace the active shared edit draft with text",
   "view_edit:append": "Append text to the active shared edit draft",
@@ -118,6 +129,140 @@ const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "sessions_manage:remove_participant": "Remove a human participant from an agent session",
   "sessions_manage:close": "Close an active agent session",
 };
+
+const fieldsSet = (...names: string[]): ReadonlySet<string> => new Set(names);
+
+/**
+ * Per-action field allowlist for every bundled action-dispatched MCP tool so each expanded
+ * subcommand's `--help` and `schema` only expose fields that actually apply to that action.
+ */
+export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "org_manage:set_theme": fieldsSet("theme"),
+
+  "teams_manage:create": fieldsSet("slug", "name", "description", "color", "external"),
+  "teams_manage:update": fieldsSet("teamId", "slug", "name", "description", "color", "external"),
+  "teams_manage:delete": fieldsSet("teamId"),
+  "teams_manage:add_member": fieldsSet("teamId", "userId", "role"),
+  "teams_manage:remove_member": fieldsSet("teamId", "userId"),
+  "teams_manage:set_member_role": fieldsSet("teamId", "userId", "role"),
+
+  "inbox_manage:notify": fieldsSet("title", "body", "databaseId", "href", "recipientUserId", "dedupeKey"),
+  "inbox_manage:mark_read": fieldsSet("eventId", "upToSeq", "all", "unread", "databaseId", "kinds"),
+  "inbox_manage:archive": fieldsSet("eventId", "archived", "allRead", "databaseId", "kinds"),
+  "inbox_manage:star": fieldsSet("databaseId"),
+  "inbox_manage:unstar": fieldsSet("databaseId"),
+  "inbox_manage:mute": fieldsSet("databaseId"),
+  "inbox_manage:unmute": fieldsSet("databaseId"),
+
+  "database_manage:create": fieldsSet("name", "id", "template", "folderId"),
+  "database_manage:clone": fieldsSet("databaseId", "name", "id", "folderId"),
+  "database_manage:update": fieldsSet("databaseId", "databaseIds", "name", "slug", "folderId", "template"),
+  "database_manage:delete": fieldsSet("databaseId", "confirmDatabaseId"),
+  "database_manage:checkpoint": fieldsSet("databaseId", "label"),
+  "database_manage:rollback": fieldsSet("databaseId", "checkpointId"),
+  "database_manage:folder_create": fieldsSet("name"),
+  "database_manage:folder_rename": fieldsSet("folderId", "name"),
+  "database_manage:folder_delete": fieldsSet("folderId"),
+
+  "rules_inspect:get": fieldsSet("databaseId"),
+  "rules_inspect:plan": fieldsSet("databaseId", "bundle"),
+  "rules_inspect:test": fieldsSet("databaseId", "method", "path", "rules", "auth", "resource", "requestData"),
+  "rules_inspect:audit": fieldsSet("databaseId"),
+  "rules_inspect:roles": fieldsSet("databaseId"),
+
+  "rules_manage:apply": fieldsSet("databaseId", "bundle", "idempotencyKey"),
+  "rules_manage:set_roles": fieldsSet("databaseId", "principalId", "roles"),
+
+  "pages_manage:list": fieldsSet("databaseId"),
+  "pages_manage:get": fieldsSet("databaseId", "id", "route", "slug"),
+  "pages_manage:create": fieldsSet(
+    "databaseId",
+    "id",
+    "title",
+    "slug",
+    "route",
+    "body",
+    "assetId",
+    "contentType",
+    "cacheControl",
+    "spaFallback",
+    "hideChrome",
+    "theme",
+    "ignoreHtmlErrors",
+  ),
+  "pages_manage:update": fieldsSet(
+    "databaseId",
+    "id",
+    "targetRoute",
+    "targetSlug",
+    "title",
+    "slug",
+    "route",
+    "body",
+    "assetId",
+    "contentType",
+    "cacheControl",
+    "spaFallback",
+    "hideChrome",
+    "theme",
+    "ifVersion",
+    "ignoreHtmlErrors",
+  ),
+  "pages_manage:delete": fieldsSet("databaseId", "id", "route", "slug"),
+
+  "comments_manage:list": fieldsSet("databaseId", "route", "status", "mention", "limit"),
+  "comments_manage:get": fieldsSet("databaseId", "threadId"),
+  "comments_manage:create": fieldsSet("databaseId", "route", "body", "quote"),
+  "comments_manage:reply": fieldsSet("databaseId", "threadId", "body"),
+  "comments_manage:resolve": fieldsSet("databaseId", "threadId"),
+  "comments_manage:reopen": fieldsSet("databaseId", "threadId"),
+  "comments_manage:delete": fieldsSet("databaseId", "threadId", "replyId"),
+
+  "browser_tabs:list": fieldsSet("sessionId"),
+  "browser_tabs:new": fieldsSet("sessionId", "databaseId", "route", "html", "url", "asRoles", "asUser"),
+  "browser_tabs:select": fieldsSet("sessionId", "index"),
+  "browser_tabs:close": fieldsSet("sessionId", "index"),
+
+  "apis_manage:list": fieldsSet("databaseId"),
+  "apis_manage:install": fieldsSet("databaseId", "id", "api"),
+  "apis_manage:remove": fieldsSet("databaseId", "id"),
+  "apis_manage:request_secret": fieldsSet("databaseId", "path", "field", "label"),
+
+  "connections_manage:create": fieldsSet("name", "registration", "secret", "preset", "authMode", "clientId"),
+  "connections_manage:rotate": fieldsSet("name", "revision", "secret"),
+  "connections_manage:maintainers": fieldsSet("name", "revision", "members"),
+  "connections_manage:grant": fieldsSet("name", "revision", "databaseId", "api", "generation", "automated"),
+  "connections_manage:revoke": fieldsSet("name", "revision", "grant"),
+  "connections_manage:suspend": fieldsSet("name", "revision"),
+  "connections_manage:resume": fieldsSet("name", "revision"),
+  "connections_manage:delete": fieldsSet("name", "revision"),
+  "connections_manage:test": fieldsSet("name", "revision"),
+  "connections_manage:disconnect": fieldsSet("name"),
+  "connections_manage:disconnect_here": fieldsSet("name", "databaseId", "api"),
+  "connections_manage:discover": fieldsSet("issuer"),
+
+  "bindings_manage:list": fieldsSet("databaseId"),
+  "bindings_manage:get": fieldsSet("databaseId", "name"),
+  "bindings_manage:install": fieldsSet("databaseId", "name", "binding"),
+  "bindings_manage:remove": fieldsSet("databaseId", "name"),
+
+  "view_edit:start": fieldsSet("databaseId", "name", "ref", "selector"),
+  "view_edit:set": fieldsSet("databaseId", "name", "text", "stream"),
+  "view_edit:append": fieldsSet("databaseId", "name", "text"),
+  "view_edit:finish": fieldsSet("databaseId", "name"),
+  "view_edit:cancel": fieldsSet("databaseId", "name"),
+
+  "sessions_manage:create": fieldsSet("databaseId", "sessionId", "agentId", "participants", "metadata"),
+  "sessions_manage:get": fieldsSet("databaseId", "sessionId"),
+  "sessions_manage:add_participant": fieldsSet("databaseId", "sessionId", "participantId"),
+  "sessions_manage:remove_participant": fieldsSet("databaseId", "sessionId", "participantId"),
+  "sessions_manage:close": fieldsSet("databaseId", "sessionId"),
+};
+
+/** Return the allowed input field names for a bundled `toolName:action`, or `undefined` if unscoped. */
+export function allowedFieldsForAction(toolName: string, action: string): ReadonlySet<string> | undefined {
+  return ACTION_ALLOWED_FIELDS[`${toolName}:${action}`];
+}
 
 function formatActionSummary(command: Command, fixedAction: string): string {
   const curated = ACTION_SUMMARIES[`${command.name}:${fixedAction}`];
@@ -325,7 +470,7 @@ const DESTRUCTIVE_ACTION_VERBS = new Set(["delete", "remove", "revoke", "rollbac
 const DESTRUCTIVE_COMMAND_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   connections_manage: new Set(["rotate", "suspend", "disconnect", "disconnect_here"]),
   rules_manage: new Set(["apply", "set_roles"]),
-  sessions_manage: new Set(["close", "cancel"]),
+  sessions_manage: new Set(["close"]),
   browser_tabs: new Set(["close"]),
   view_edit: new Set(["cancel"]),
 };
@@ -430,12 +575,25 @@ function expandedCommandPath(commandName: string, fixedAction?: string): readonl
   return [...basePath, actionSlug];
 }
 
-function buildCliCommand(command: Command, rawFields: InputField[], fixedAction?: string): ServerCliCommand {
+function buildCliCommand(
+  command: Command,
+  rawFields: InputField[],
+  fixedAction?: string,
+  knownBundledFieldNames?: ReadonlySet<string>,
+): ServerCliCommand {
   const hasScreenshotOutput = command.name === "pages_preview" || command.name === "browser_take_screenshot";
   const opensBrowser = command.name === "connections_connect" || command.name === "view_open";
-  // Keep flags that drive local output/browser behavior — and bound `action` discriminators — out of options.
+  const allowedFields = fixedAction !== undefined ? allowedFieldsForAction(command.name, fixedAction) : undefined;
+  // Keep flags that drive local output/browser behavior — bound `action` discriminators — and
+  // sibling-action fields out of this subcommand's options. Newly discovered server fields absent
+  // from the bundled schema still pass through for forward compatibility.
   const fields = rawFields.filter(({ field, option }) => {
     if (fixedAction !== undefined && field === "action") return false;
+    if (allowedFields && !allowedFields.has(field)) {
+      const isNewDiscoveredField =
+        "inputSchema" in command && knownBundledFieldNames !== undefined && knownBundledFieldNames.size > 0 && !knownBundledFieldNames.has(field);
+      if (!isNewDiscoveredField) return false;
+    }
     if (option === OUT_OPTION) return !hasScreenshotOutput;
     if (option === "print") return !opensBrowser;
     if (option === "tree") return command.name !== "view_snapshot";
@@ -529,8 +687,10 @@ function buildCliCommand(command: Command, rawFields: InputField[], fixedAction?
         if (input.action !== undefined) {
           const normalized = typeof input.action === "string" ? input.action.replaceAll("-", "_") : input.action;
           if (normalized !== fixedAction) {
+            const shadowedTarget =
+              typeof normalized === "string" ? SHADOWED_ACTION_ALIASES[`${command.name}:${normalized}`] : undefined;
             const suggestedAction = typeof input.action === "string" ? input.action.replaceAll("_", "-") : undefined;
-            const suggestedPath = suggestedAction ? [...path.slice(0, -1), suggestedAction].join(" ") : undefined;
+            const suggestedPath = shadowedTarget ?? (suggestedAction ? [...path.slice(0, -1), suggestedAction].join(" ") : undefined);
             throw new FlamingoError(
               "INVALID_QUERY",
               `'${path.join(" ")}' always executes action '${fixedAction}' and cannot be overridden with action '${String(input.action)}' in --input.`,
@@ -673,29 +833,51 @@ function buildCliCommand(command: Command, rawFields: InputField[], fixedAction?
   };
 }
 
-function toCliCommands(command: Command, fields: InputField[]): ServerCliCommand[] {
+function toCliCommands(
+  command: Command,
+  fields: InputField[],
+  knownBundledFieldNames?: ReadonlySet<string>,
+): ServerCliCommand[] {
   const dispatchField = findDispatchField(fields);
   if (dispatchField?.field === "action") {
     const actions = (dispatchField.schema.enum ?? []).filter(
-      (value): value is string => typeof value === "string" && /^[a-z][a-z0-9_-]*$/.test(value),
+      (value): value is string =>
+        typeof value === "string" &&
+        /^[a-z][a-z0-9_-]*$/.test(value) &&
+        !SHADOWED_ACTIONS.has(`${command.name}:${value}`),
     );
     if (actions.length > 0) {
-      return actions.map((action) => buildCliCommand(command, fields, action));
+      return actions.map((action) => buildCliCommand(command, fields, action, knownBundledFieldNames));
+    }
+    if ((dispatchField.schema.enum ?? []).length > 0) {
+      return [];
     }
   }
-  return [buildCliCommand(command, fields)];
+  return [buildCliCommand(command, fields, undefined, knownBundledFieldNames)];
+}
+
+/**
+ * Check whether a candidate CLI path is already owned or shadowed by a native workflow command.
+ * Both `mergeCliCommands` and `discoveredSubcommands` share this exact rule so runtime dispatch
+ * (`findCliCommand` checking `WORKFLOW_COMMANDS` first) and help/discovery stay strictly consistent.
+ */
+function isReservedByWorkflow(path: readonly string[], workflows: readonly CliCommand[]): boolean {
+  return workflows.some(
+    (workflow) =>
+      workflow.path.length <= path.length &&
+      workflow.path.every((word, index) => word === path[index]),
+  );
 }
 
 /**
  * Combine native workflow commands and server-derived commands, letting richer workflow
- * implementations win whenever an expanded server command shares the exact same CLI path.
+ * implementations win whenever a server command collides with a workflow path.
  */
 export function mergeCliCommands<TWorkflow extends CliCommand, TServer extends CliCommand>(
   workflows: readonly TWorkflow[],
   serverCommands: readonly TServer[],
 ): Array<TWorkflow | TServer> {
-  const workflowPaths = new Set(workflows.map((c) => c.path.join(" ")));
-  return [...workflows, ...serverCommands.filter((c) => !workflowPaths.has(c.path.join(" ")))];
+  return [...workflows, ...serverCommands.filter((c) => !isReservedByWorkflow(c.path, workflows))];
 }
 
 const bundled = FLAMINGO_COMMANDS.filter((command) => !OVERRIDDEN_COMMANDS.has(command.name));
@@ -703,14 +885,19 @@ const bundledFields = new Map<string, InputField[]>(bundled.map((command) => [
   command.name,
   inputFields(z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema),
 ]));
+const bundledFieldNames = new Map<string, ReadonlySet<string>>(
+  [...bundledFields.entries()].map(([name, list]) => [name, new Set(list.map((f) => f.field))]),
+);
 export const SERVER_COMMANDS: readonly ServerCliCommand[] = bundled.flatMap((command) =>
-  toCliCommands(command, bundledFields.get(command.name)!),
+  toCliCommands(command, bundledFields.get(command.name)!, bundledFieldNames.get(command.name)),
 );
 
 /** Resolve the user-facing CLI command path for an MCP tool call (used in validation hints). */
 export function cliHelpCommandFor(toolName: string, input?: Record<string, unknown>): string {
   const action = typeof input?.action === "string" ? input.action : undefined;
   if (action !== undefined) {
+    const shadowed = SHADOWED_ACTION_ALIASES[`${toolName}:${action}`];
+    if (shadowed) return shadowed;
     const exact = SERVER_COMMANDS.find((c) => c.toolName === toolName && c.fixedAction === action);
     if (exact) return exact.path.join(" ");
   }
@@ -718,8 +905,20 @@ export function cliHelpCommandFor(toolName: string, input?: Record<string, unkno
   if (match) return match.path.join(" ");
   if (toolName === "logs_read") return "logs";
   if (toolName === "docs_get") return "docs";
+  if (toolName === "records_get") return "records get";
+  if (toolName === "inbox_read") return input?.mode === "watch" ? "inbox watch" : "inbox list";
   if (toolName === "assets_write") return action === "edit" ? "assets edit" : "assets put";
-  return commandPath(toolName).join(" ");
+  if (
+    SERVER_COMMANDS.some((c) => c.toolName === toolName && c.fixedAction !== undefined) ||
+    Object.keys(SHADOWED_ACTION_ALIASES).some((key) => key.startsWith(`${toolName}:`))
+  ) {
+    return `schema ${toolName}`;
+  }
+  const base = commandPath(toolName);
+  if (base.length === 2 && (base[1] === "manage" || base[1] === "inspect")) {
+    return `schema ${toolName}`;
+  }
+  return base.join(" ");
 }
 
 /** Reserve native workflows, global flags and local I/O switches for the installed CLI. */
@@ -736,12 +935,12 @@ export function discoveredSubcommands(
     if (basePath[0] === "help" || basePath[0] in Object.prototype) continue;
     const fields = inputFields(command.inputSchema, bundledFields.get(command.name) ?? []);
     if (fields.some(({ field, option }) => field in Object.prototype || reserved.has(option))) continue;
-    for (const expanded of toCliCommands(command, fields)) {
+    for (const expanded of toCliCommands(command, fields, bundledFieldNames.get(command.name))) {
       if (expanded.path.some((seg) => seg in Object.prototype)) continue;
-      if (workflows.some((c) => c.path.length <= expanded.path.length && c.path.every((word, i) => word === expanded.path[i]))) {
-        continue;
-      }
-      commands.set(expanded.path.join(" "), expanded);
+      if (isReservedByWorkflow(expanded.path, workflows)) continue;
+      const pathKey = expanded.path.join(" ");
+      if (commands.has(pathKey)) continue;
+      commands.set(pathKey, expanded);
     }
   }
   return [...commands.values()];

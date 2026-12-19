@@ -339,7 +339,7 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("reports server errors with their hint", async () => {
-    const res = await flamingo(["rules", "get", "--db", "db_x"], {
+    const res = await flamingo(["rules", "status", "--db", "db_x"], {
       rulesGet: async () => {
         throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with npx @semistrict/flamingo org inspect." });
       },

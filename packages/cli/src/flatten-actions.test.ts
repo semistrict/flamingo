@@ -9,12 +9,19 @@ import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { FLAMINGO_MCP_SCOPES } from "@flamingo/protocol";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, runCli } from "./cli.ts";
+import { connectFlamingo } from "./connection.ts";
+import { EMBEDDED_DOCS } from "./docs.ts";
 import {
+  ACTION_ALLOWED_FIELDS,
+  ACTION_SUMMARIES,
+  cliHelpCommandFor,
   commandPath,
   discoveredSubcommands,
   mergeCliCommands,
   OVERRIDDEN_COMMANDS,
   SERVER_COMMANDS,
+  SHADOWED_ACTION_ALIASES,
+  SHADOWED_ACTIONS,
 } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 import { buildCommandSchema, searchCliCommands } from "./commands/workflows/cli-meta.ts";
@@ -101,7 +108,7 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     }
   });
 
-  it("exposes every action of every action-dispatched MCP tool as a flat CLI subcommand", () => {
+  it("exposes every action of every action-dispatched MCP tool via a flat subcommand or curated workflow alias", () => {
     const cliPathSet = new Set(CLI_COMMANDS.map((c) => c.path.join(" ")));
     const expectedActionTools: string[] = [];
 
@@ -120,16 +127,34 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       const base = commandPath(spec.name);
       for (const actionVal of actionEnum) {
         if (typeof actionVal !== "string") continue;
+        const actionKey = `${spec.name}:${actionVal}`;
         const slug = actionVal.replaceAll("_", "-");
         const flatPath =
           base.length === 2 && (base[1] === "manage" || base[1] === "inspect")
             ? `${base[0]} ${slug}`
             : `${base.join(" ")} ${slug}`;
-        expect(
-          cliPathSet.has(flatPath),
-          `Expected flat CLI subcommand '${flatPath}' for ${spec.name}(action='${actionVal}')`,
-        ).toBe(true);
+        if (SHADOWED_ACTIONS.has(actionKey)) {
+          const aliasPath = SHADOWED_ACTION_ALIASES[actionKey]!;
+          expect(
+            cliPathSet.has(aliasPath),
+            `Expected curated workflow alias '${aliasPath}' for shadowed ${actionKey}`,
+          ).toBe(true);
+          expect(
+            cliPathSet.has(flatPath),
+            `Shadowed ${actionKey} must not also expose duplicate sibling '${flatPath}'`,
+          ).toBe(false);
+        } else {
+          expect(
+            cliPathSet.has(flatPath),
+            `Expected flat CLI subcommand '${flatPath}' for ${spec.name}(action='${actionVal}')`,
+          ).toBe(true);
+        }
       }
+    }
+
+    // Shadowed duplicate commands & overridden `inbox read` must not appear as duplicate siblings.
+    for (const removed of ["inbox read", "comments create", "bindings remove", "rules get", "rules roles", "rules set-roles"]) {
+      expect(cliPathSet.has(removed), `duplicate sibling '${removed}' must be suppressed`).toBe(false);
     }
 
     expect(expectedActionTools).toEqual([
@@ -148,6 +173,37 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "view_edit",
       "sessions_manage",
     ]);
+  });
+
+  it("curates ACTION_SUMMARIES and ACTION_ALLOWED_FIELDS for every bundled expanded action with valid schema keys", () => {
+    for (const spec of FLAMINGO_COMMANDS) {
+      if (OVERRIDDEN_COMMANDS.has(spec.name)) continue;
+      const schema = z.toJSONSchema(spec.input, { io: "input", unrepresentable: "any" }) as {
+        properties?: Record<string, { enum?: unknown[] }>;
+      };
+      const props = schema.properties ?? {};
+      if (Array.isArray(props.section?.enum) && props.section.enum.length > 0) continue;
+      const actionEnum = props.action?.enum;
+      if (!Array.isArray(actionEnum) || actionEnum.length === 0) continue;
+
+      const validPropNames = new Set(Object.keys(props));
+      for (const actionVal of actionEnum) {
+        if (typeof actionVal !== "string") continue;
+        const key = `${spec.name}:${actionVal}`;
+        const allowed = ACTION_ALLOWED_FIELDS[key];
+        expect(allowed, `Missing ACTION_ALLOWED_FIELDS entry for '${key}'`).toBeDefined();
+        for (const field of allowed!) {
+          expect(
+            validPropNames.has(field),
+            `ACTION_ALLOWED_FIELDS['${key}'] references unknown schema field '${field}'`,
+          ).toBe(true);
+          expect(field, `ACTION_ALLOWED_FIELDS['${key}'] must not include bound 'action'`).not.toBe("action");
+        }
+        if (!SHADOWED_ACTIONS.has(key)) {
+          expect(ACTION_SUMMARIES[key], `Missing curated ACTION_SUMMARIES entry for '${key}'`).toBeTruthy();
+        }
+      }
+    }
   });
 
   it("dispatches flat subcommands to the exact underlying MCP tool + bound action payload", async () => {
@@ -291,11 +347,9 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       [["connections", "disconnect-here", "--name", "gh", "--db", "db_1", "--api", "gh"], "connections disconnect-here"],
       [["database", "folder-delete", "--folder-id", "fld_1"], "database folder-delete"],
       [["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'], "rules apply"],
-      [["rules", "set-roles", "--db", "db_1", "--principal-id", "u1", "--roles", '["editor"]'], "rules set-roles"],
       [["sessions", "close", "--db", "db_1", "--session-id", "ses_1"], "sessions close"],
       [["browser", "tabs", "close"], "browser tabs close"],
       [["view", "edit", "cancel", "--db", "db_1"], "view edit cancel"],
-      [["bindings", "remove", "--db", "db_1", "--name", "TASKS"], "bindings remove"],
     ];
 
     for (const [argv, expectedLabel] of destructiveCases) {
@@ -446,5 +500,179 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     expect(res.stderr).toContain("INVALID_QUERY:");
     expect(res.stderr).toContain("npx @semistrict/flamingo database folder-create --help");
     expect(res.stderr).not.toContain("database manage");
+  });
+
+  it("scopes CLI options and schema properties per action without breaking --input JSON", async () => {
+    const connTestHelp = await runTestCli(["connections", "test", "--help"], { failOnConnect: true });
+    expect(connTestHelp.code, connTestHelp.stderr).toBe(0);
+    expect(connTestHelp.stdout).toContain("--name");
+    expect(connTestHelp.stdout).toContain("--revision");
+    expect(connTestHelp.stdout).toContain("--input");
+    for (const forbidden of ["--registration", "--issuer", "--preset", "--auth-mode", "--client-id", "--members", "--grant", "--database-id", "--secret-stdin"]) {
+      expect(connTestHelp.stdout, `connections test --help must not show ${forbidden}`).not.toContain(forbidden);
+    }
+
+    const folderCreateHelp = await runTestCli(["database", "folder-create", "--help"], { failOnConnect: true });
+    expect(folderCreateHelp.code, folderCreateHelp.stderr).toBe(0);
+    expect(folderCreateHelp.stdout).toContain("--name");
+    expect(folderCreateHelp.stdout).toContain("--input");
+    for (const forbidden of ["--slug", "--template", "--checkpoint-id", "--folder-id", "--database-id", "--database-ids", "--confirm-database-id", "--label"]) {
+      expect(folderCreateHelp.stdout, `database folder-create --help must not show ${forbidden}`).not.toContain(forbidden);
+    }
+
+    const connTestSchema = buildCommandSchema(["connections", "test"]);
+    expect(connTestSchema.options.map((o) => o.name).sort()).toEqual(["input", "name", "revision"]);
+    const connTestProps = Object.keys((connTestSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort();
+    expect(connTestProps).toEqual(["action", "name", "revision"]);
+
+    const folderCreateSchema = buildCommandSchema(["database", "folder-create"]);
+    expect(folderCreateSchema.options.map((o) => o.name).sort()).toEqual(["input", "name"]);
+    const folderCreateProps = Object.keys((folderCreateSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort();
+    expect(folderCreateProps).toEqual(["action", "name"]);
+
+    const browserTabsListSchema = buildCommandSchema(["browser", "tabs", "list"]);
+    expect(browserTabsListSchema.options.map((o) => o.name).sort()).toEqual(["input", "session-id"]);
+    expect(Object.keys((browserTabsListSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort()).toEqual([
+      "action",
+      "sessionId",
+    ]);
+
+    // Sibling-action flags are rejected at parse time on scoped subcommands
+    const badFlag = await runTestCli(
+      ["connections", "test", "--name", "github", "--issuer", "https://example.test", "--json-errors"],
+      { failOnConnect: true },
+    );
+    expect(badFlag.code).toBe(1);
+    expect(JSON.parse(badFlag.stderr)).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { parseErrorCode: "ERR_PARSE_ARGS_UNKNOWN_OPTION" } },
+    });
+
+    // --input JSON still works end-to-end on scoped subcommands
+    const dryRunJson = await runTestCli(
+      ["database", "folder-create", "--input", '{"name":"Production"}', "--dry-run"],
+      { failOnConnect: true },
+    );
+    expect(dryRunJson.code, dryRunJson.stderr).toBe(0);
+    expect(JSON.parse(dryRunJson.stdout)).toMatchObject({
+      command: "database folder-create",
+      toolName: "database_manage",
+      input: { action: "folder_create", name: "Production" },
+    });
+  });
+
+  it("uses flattened hints on missing database errors and schema fallback in cliHelpCommandFor / connectFlamingo", async () => {
+    const missingDb = await runTestCli(["records", "query", "--collection", "tasks", "--db", "nonexistent"], {
+      backend: {
+        orgOverview: async () => ({
+          orgId: "org_1",
+          name: "Acme",
+          plan: "pro",
+          databases: [],
+          folders: [],
+          agents: [],
+          oidcProviders: [],
+          quota: {
+            opsLimit: 1000,
+            opsUsed: 0,
+            opsRemaining: 1000,
+            storageBytesUsed: 0,
+            storageBytesLimit: 1000,
+            resetsAt: "2027-01-01T00:00:00Z",
+          },
+        }),
+      },
+    });
+    expect(missingDb.code).toBe(1);
+    expect(missingDb.stderr).toContain("npx @semistrict/flamingo database create <name>");
+    expect(missingDb.stderr).not.toContain("database manage");
+
+    // cliHelpCommandFor returns `schema <toolName>` when action is missing/invalid for flattened tools
+    expect(cliHelpCommandFor("database_manage", {})).toBe("schema database_manage");
+    expect(cliHelpCommandFor("connections_manage", { action: "nonexistent" })).toBe("schema connections_manage");
+    expect(cliHelpCommandFor("rules_inspect", {})).toBe("schema rules_inspect");
+    expect(cliHelpCommandFor("rules_inspect", { action: "roles" })).toBe("roles list");
+    expect(cliHelpCommandFor("rules_manage", { action: "set_roles" })).toBe("roles set");
+    expect(cliHelpCommandFor("inbox_read", {})).toBe("inbox list");
+    expect(cliHelpCommandFor("inbox_read", { mode: "watch" })).toBe("inbox watch");
+    expect(cliHelpCommandFor("records_get", {})).toBe("records get");
+
+    // Standalone connectFlamingo works without importing server-commands.ts and respects injected helpCommandFor
+    const [clientA, serverA] = InMemoryTransport.createLinkedPair();
+    await createFlamingoMcpServer({ backend: stubBackend({}), auth: testAuth([...FLAMINGO_MCP_SCOPES]) }).connect(serverA);
+    const defaultConn = await connectFlamingo(clientA);
+    await expect(
+      defaultConn.call("database_manage", {} as never),
+    ).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+      hint: "See 'npx @semistrict/flamingo database manage --help'.",
+    });
+    await defaultConn.close();
+
+    const [clientB, serverB] = InMemoryTransport.createLinkedPair();
+    await createFlamingoMcpServer({ backend: stubBackend({}), auth: testAuth([...FLAMINGO_MCP_SCOPES]) }).connect(serverB);
+    const injectedConn = await connectFlamingo(clientB, { helpCommandFor: cliHelpCommandFor });
+    await expect(
+      injectedConn.call("database_manage", {} as never),
+    ).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+      hint: "See 'npx @semistrict/flamingo schema database_manage'.",
+    });
+    await injectedConn.close();
+  });
+
+  it("skips collisions in discoveredSubcommands (first-wins) and enforces the same workflow rule as mergeCliCommands", () => {
+    const discovered = discoveredSubcommands(
+      [
+        {
+          name: "alpha_manage",
+          title: "First Alpha",
+          description: "First tool",
+          requiredScopes: ["data:read"],
+          inputSchema: { type: "object", properties: { action: { enum: ["sync"] }, firstOnly: { type: "string" } } },
+        },
+        {
+          name: "alpha_sync",
+          title: "Second Alpha",
+          description: "Colliding second tool",
+          requiredScopes: ["data:read"],
+          inputSchema: { type: "object", properties: { secondOnly: { type: "string" } } },
+        },
+        {
+          name: "login_extra",
+          title: "Blocked by 1-word login workflow",
+          description: "Shadowed by login",
+          requiredScopes: ["org:read"],
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+      WORKFLOW_COMMANDS,
+      GLOBAL_OPTIONS,
+    );
+
+    const alphaSync = discovered.find((c) => c.path.join(" ") === "alpha sync");
+    expect(alphaSync).toBeDefined();
+    expect(alphaSync?.toolName).toBe("alpha_manage");
+    expect(alphaSync?.options?.["first-only"]).toBeDefined();
+    expect(alphaSync?.options?.["second-only"]).toBeUndefined();
+    expect(discovered.map((c) => c.path.join(" "))).not.toContain("login extra");
+
+    // mergeCliCommands also rejects a server command shadowed by a 1-word workflow prefix
+    const merged = mergeCliCommands(WORKFLOW_COMMANDS, [
+      { path: ["login", "extra"], summary: "Blocked", async run() {} },
+    ]);
+    expect(merged.map((c) => c.path.join(" "))).not.toContain("login extra");
+  });
+
+  it("keeps embedded CLI docs free of stale manage / rules inspect CLI invocations", () => {
+    const stalePattern =
+      /\b(?:flamingo\s+[a-z-]+\s+manage\b|(?:database|connections|rules|pages|comments|bindings|apis|teams|inbox|sessions|org)\s+manage\b|rules\s+inspect\b)/i;
+
+    for (const doc of EMBEDDED_DOCS) {
+      const match = stalePattern.exec(doc.markdown);
+      expect(
+        match,
+        `Embedded doc '${doc.slug}' still contains stale CLI invocation: '${match?.[0] ?? ""}'`,
+      ).toBeNull();
+    }
   });
 });

@@ -13,7 +13,7 @@ import {
   type CliOptionSpec,
   type CliPositional,
 } from "../../cli-command.ts";
-import { mergeCliCommands, SERVER_COMMANDS } from "../server-commands.ts";
+import { allowedFieldsForAction, mergeCliCommands, SERVER_COMMANDS } from "../server-commands.ts";
 import { WORKFLOW_COMMANDS } from "../workflows.ts";
 import { parsePositiveInt } from "./shared.ts";
 
@@ -352,12 +352,16 @@ function formatOptionMetadata(options?: Readonly<Record<string, CliOptionSpec>>)
 
 function narrowActionInputSchema(
   rawSchema: Record<string, unknown>,
+  toolName: string,
   fixedAction: string,
 ): Record<string, unknown> {
+  const allowed = allowedFieldsForAction(toolName, fixedAction);
   const properties = rawSchema.properties as Record<string, Record<string, unknown>> | undefined;
   const nextProperties = properties
     ? {
-        ...properties,
+        ...Object.fromEntries(
+          Object.entries(properties).filter(([field]) => field !== "action" && (!allowed || allowed.has(field))),
+        ),
         action: {
           ...(properties.action ? Object.fromEntries(Object.entries(properties.action).filter(([k]) => k !== "enum")) : {}),
           type: "string",
@@ -366,7 +370,7 @@ function narrowActionInputSchema(
       }
     : undefined;
   const required = Array.isArray(rawSchema.required)
-    ? rawSchema.required.filter((field) => field !== "action")
+    ? rawSchema.required.filter((field) => field !== "action" && (!allowed || allowed.has(field)))
     : undefined;
   return {
     ...rawSchema,
@@ -395,7 +399,7 @@ export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaO
     if (spec) {
       const rawInputSchema = z.toJSONSchema(spec.input, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
       const inputSchema = matched.fixedAction
-        ? narrowActionInputSchema(rawInputSchema, matched.fixedAction)
+        ? narrowActionInputSchema(rawInputSchema, spec.name, matched.fixedAction)
         : rawInputSchema;
       return {
         command: matched.path.join(" "),

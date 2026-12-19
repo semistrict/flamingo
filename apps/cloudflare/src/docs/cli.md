@@ -426,8 +426,8 @@ npx @semistrict/flamingo rules fmt flamingo.rules --ast              # Print JSO
 npx @semistrict/flamingo rules push flamingo.rules --dry-run         # Validate with rules_inspect(plan)
 npx @semistrict/flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
 npx @semistrict/flamingo rules audit                                 # Exits 1 if audit state is "fail"
-npx @semistrict/flamingo rules roles                                 # List database-scoped roles
-npx @semistrict/flamingo rules set-roles --principal-id usr_1 --roles '["editor"]'
+npx @semistrict/flamingo roles list                                  # List database-scoped roles
+npx @semistrict/flamingo roles set usr_1 editor                      # Grant or replace roles for a principal
 ```
 
 `flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_manage({ action: "apply" })` takes them.
@@ -447,15 +447,15 @@ npx @semistrict/flamingo org theme pull ./theme                                 
 npx @semistrict/flamingo org theme push ./theme                                            # Validate & push org theme directory
 
 npx @semistrict/flamingo inbox list                                                        # List unread inbox events
-npx @semistrict/flamingo inbox watch --timeout-ms 25000                                    # Long-poll for new inbox events
+npx @semistrict/flamingo inbox watch --timeout 25000                                       # Long-poll for new inbox events
 npx @semistrict/flamingo inbox notify "Review ready" --db db_...                           # Post an inbox notification
 npx @semistrict/flamingo inbox star --database-id db_...                                   # Star a database in your workspace
 npx @semistrict/flamingo inbox mark-read --all                                             # Mark all unread inbox events read
 
 npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
 npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
-npx @semistrict/flamingo database create "billing" --folder-id fld_...                     # Create a DB inside a folder
-npx @semistrict/flamingo database clone db_... "billing-staging"                           # Clone a DB (rules, docs, files)
+npx @semistrict/flamingo database create "billing" --folder fld_...                        # Create a DB inside a folder
+npx @semistrict/flamingo database clone "billing-staging" --db db_...                      # Clone a DB (rules, docs, files)
 npx @semistrict/flamingo database update --db db_... --name "billing-prod"                 # Rename a database
 npx @semistrict/flamingo database update --db db_... --folder-id fld_...                   # Move one DB into a folder
 npx @semistrict/flamingo database update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs

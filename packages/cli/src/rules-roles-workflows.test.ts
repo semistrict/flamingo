@@ -78,11 +78,12 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(paths).not.toContain("rules manage");
 
     const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
-    expect(serverPaths).toContain("rules get");
     expect(serverPaths).toContain("rules plan");
-    expect(serverPaths).toContain("rules roles");
     expect(serverPaths).toContain("rules apply");
-    expect(serverPaths).toContain("rules set-roles");
+    // Shadowed by richer native workflows (`rules status`, `roles list`, `roles set` / `roles revoke`)
+    expect(serverPaths).not.toContain("rules get");
+    expect(serverPaths).not.toContain("rules roles");
+    expect(serverPaths).not.toContain("rules set-roles");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [

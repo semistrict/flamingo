@@ -203,7 +203,7 @@ describe("flamingo inbox CLI workflows", () => {
     });
   });
 
-  it("keeps the generated inbox_read server command discoverable via schema and inbox read", async () => {
+  it("keeps inbox_read discoverable via schema while overriding duplicate inbox read with inbox list/watch", async () => {
     const schemaRes = await runTestCli(["schema", "inbox_read"], { failOnConnect: true });
     expect(schemaRes.code, schemaRes.stderr).toBe(0);
     expect(schemaRes.transport).not.toHaveBeenCalled();
@@ -214,17 +214,12 @@ describe("flamingo inbox CLI workflows", () => {
       requiredScopes: ["org:read"],
     });
 
-    const inboxQuery = vi.fn<FlamingoBackend["inboxQuery"]>(async (): Promise<InboxQueryResponse> => ({
-      events: [makeEvent()],
-      nextBeforeSeq: null,
-      lastSeq: 42,
-      unreadCount: 1,
-    }));
     const readRes = await runTestCli(["inbox", "read", "--filter", "all", "--limit", "5"], {
-      backend: { inboxQuery },
+      failOnConnect: true,
     });
-    expect(readRes.code, readRes.stderr).toBe(0);
-    expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), { filter: "all", limit: 5 });
+    expect(readRes.code).toBe(1);
+    expect(readRes.stderr).toContain("Unknown command: npx @semistrict/flamingo inbox read");
+    expect(readRes.transport).not.toHaveBeenCalled();
   });
 
   it("marks a single event or all unread events as read (including --db and --kind scoping)", async () => {

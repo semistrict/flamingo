@@ -17,7 +17,6 @@ import {
 } from "@flamingo/commands";
 import { FlamingoError, MAX_VIEW_EVAL_TIMEOUT_MS, parseErrorEnvelope } from "@flamingo/protocol";
 import type { CommandDescriptorInspection } from "./commands/discovery.ts";
-import { cliHelpCommandFor } from "./commands/server-commands.ts";
 import pkg from "../package.json" with { type: "json" };
 
 type Tool = Pick<FlamingoCommand, "name" | "requiredScopes">;
@@ -26,6 +25,7 @@ export interface ConnectFlamingoOptions {
   clientName?: string;
   serverUrl?: string;
   inspectCommand?: (name: string) => Promise<CommandDescriptorInspection>;
+  helpCommandFor?: (toolName: string, input: Record<string, unknown>) => string;
 }
 
 /** Runs Flamingo commands on a server, as the MCP tools of the same name. */
@@ -230,9 +230,13 @@ export async function connectFlamingo(
       // Validate here for precise local errors; the server validates again.
       const parsed = command.input.safeParse(input);
       if (!parsed.success) {
-        const cliCmd = cliHelpCommandFor(name, input as Record<string, unknown>);
+        const resolveHelp = opts?.helpCommandFor ?? ((toolName: string) => toolName.replaceAll("_", " "));
+        const cliCmd = resolveHelp(name, input as Record<string, unknown>);
+        const hint = cliCmd.startsWith("schema ")
+          ? `See 'npx @semistrict/flamingo ${cliCmd}'.`
+          : `See 'npx @semistrict/flamingo ${cliCmd} --help'.`;
         throw new FlamingoError("INVALID_QUERY", `Invalid input for ${name}:\n${z.prettifyError(parsed.error)}`, {
-          hint: `See 'npx @semistrict/flamingo ${cliCmd} --help'.`,
+          hint,
         });
       }
 

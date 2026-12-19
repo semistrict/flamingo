@@ -21,7 +21,7 @@ Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links st
 - **Editable app slugs:** Every database receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Database Inspector** (Console), via MCP (`database_manage({ action: "update", databaseId, slug: "my-app" })`), or from the CLI:
 
   ```sh
-  npx @semistrict/flamingo database manage update --db <databaseId> --slug my-app
+  npx @semistrict/flamingo database set-slug my-app --db <databaseId>
   ```
 
 - **Launch Day-1 starters from the terminal:** Browse all built-in interactive starter apps offline (zero network or credentials required) and launch any of them into a live database and hosted site in one command:
@@ -295,7 +295,7 @@ Hosted pages come with **native built-in Comments** rendered directly inside the
   - Hosted page scripts (`createSiteClient()`) cannot write to `flamingo:comments` (or any `flamingo:*` collection).
   - Only the trusted Flamingo Shell Comments surface (`request.auth.token.flamingo.surface == "comments"`) OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
   - Org members can read threads; authors and database owners can edit/delete their comments; any authorized writer can resolve/reopen threads and toggle their own per-user reaction (`reactions/{uid}`).
-- **Agent & CLI interoperability (`comments_manage`):** Use the first-class `comments_manage` MCP tool (or `npx @semistrict/flamingo comments manage <list|get|create|reply|resolve|reopen|delete>`) to list open/resolved threads (filter by `route`, `status`, or `@mention`), inspect a thread with replies and aggregated reactions, post new threads or replies, resolve/reopen, or delete threads and replies in one call — `author` and `resolvedBy` are stamped automatically by Flamingo. Pass `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when writing as a named agent, or use `records_watch` (`collection: "flamingo:comments"`, `recursive: true`) to long-poll for new mentions in real time.
+- **Agent & CLI interoperability (`comments_manage`):** Use the first-class `comments_manage` MCP tool (or `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`) to list open/resolved threads (filter by `route`, `status`, or `@mention`), inspect a thread with replies and aggregated reactions, post new threads or replies, resolve/reopen, or delete threads and replies in one call — `author` and `resolvedBy` are stamped automatically by Flamingo. Pass `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when writing as a named agent, or use `records_watch` (`collection: "flamingo:comments"`, `recursive: true`) to long-poll for new mentions in real time.
 - **Opt-out:** Set `comments: false` (or `hideChrome: true`) on a `flamingo:pages` document to turn off the Comments UI for that page.
 
 ## Browser Details

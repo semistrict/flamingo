@@ -22,11 +22,11 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com   # OAut
 export FLAMINGO_URL=https://flamingo.semistrict.com FLAMINGO_DATABASE_ID=db_...
 npx @semistrict/flamingo org inspect
 npx @semistrict/flamingo records query --collection tasks --limit 5
-npx @semistrict/flamingo rules inspect test --input @request.json
+npx @semistrict/flamingo rules test get tasks/t_1 --auth @auth.json
 npx @semistrict/flamingo pages push ./site --prune
 ```
 
-Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action tools accept their `action` or `section` positionally (`npx @semistrict/flamingo org inspect theme`, `npx @semistrict/flamingo database manage create --name app`, `npx @semistrict/flamingo rules inspect audit`), and every field is an option (`--collection-group`, `--where '<json>'`) or `--input <json|@file|->`. Run `npx @semistrict/flamingo --help` for every command, and `npx @semistrict/flamingo <command> --help` for its options. Headless runtimes pass an OAuth access token with `--token` or `FLAMINGO_TOKEN` instead of signing in.
+Tool `records_query` is `npx @semistrict/flamingo records query`; action-dispatched tools expand into flat subcommands (`npx @semistrict/flamingo database create app`, `npx @semistrict/flamingo rules audit`, `npx @semistrict/flamingo rules test <method> <path>`), section-dispatched inspect tools accept a positional section (`npx @semistrict/flamingo org inspect theme`), and every field is an option (`--collection-group`, `--where '<json>'`) or `--input <json|@file|->`. Run `npx @semistrict/flamingo --help` for every command, and `npx @semistrict/flamingo <command> --help` for its options. Headless runtimes pass an OAuth access token with `--token` or `FLAMINGO_TOKEN` instead of signing in.
 
 ## Progressive Scope Disclosure
 
