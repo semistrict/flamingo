@@ -1,38 +1,41 @@
 import {
-  accountUser,
-  managementUser,
   ConnectionStore,
   CONNECTION_TABLES,
   connectionKeys,
-  denied,
   type Change,
   type ConnectionConsumerInspection,
   type Consumer,
   type MaintainedGrantConsumer,
 } from "./connections.ts";
 import {
+  CONN_ACCESS_REQUESTS_TABLE_SQL,
+  migrateLegacyConnectionGrantsSync,
+  OrgConnectionsFacade,
+  type ApproveConnectionGrantResult,
+  type RequestConnectionAccessInput,
+} from "./org-connections.ts";
+import {
   DATABASE_COLUMN_MIGRATIONS,
   DATABASES_TABLES_SQL,
   OrgDatabasesStore,
 } from "./org-databases.ts";
+import {
+  ORG_META_COLUMN_MIGRATIONS,
+  ORG_META_TABLE_SQL,
+  OrgLifecycleStore,
+  type InitOrgInput,
+  type InitOrgResult,
+} from "./org-lifecycle.ts";
 import {
   OrgTemplatesStore,
   SITE_COLUMN_MIGRATIONS,
   TEMPLATES_TABLE_SQL,
   type DatabaseSitePreviewState,
 } from "./org-templates.ts";
+import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
-import {
-  billingPeriod,
-  DEFAULT_OPS_LIMIT,
-  DEFAULT_STORAGE_LIMIT_BYTES,
-  OrgQuotaStore,
-  PROMOTED_TEMPORARY_OPS_LIMIT,
-  QUOTA_TABLES_SQL,
-  TEMPORARY_OPS_LIMIT,
-  TEMPORARY_STORAGE_LIMIT_BYTES,
-} from "./org-quota.ts";
+import { OrgQuotaStore, QUOTA_TABLES_SQL } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -40,8 +43,6 @@ import {
   monotonicIdFactory,
   doNames,
   FlamingoError,
-  isValidSlug,
-  OrgThemeInputSchema,
   type ActorAgentContext,
   type AuditActor,
   type AuditLogQueryInput,
@@ -62,7 +63,7 @@ import {
 } from "@flamingo/protocol";
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { isHumanPrincipalId, reportDatabaseActivity } from "../activity.ts";
+import { reportDatabaseActivity } from "../activity.ts";
 import { checkBouncerOrgExists, listBouncerOrgMembersAsApp } from "../bouncer.ts";
 import { normalizeSubdomainBase } from "../lib/site-url.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
@@ -76,10 +77,6 @@ const createAuditId = monotonicIdFactory("audit");
 
 export type { DatabaseSitePreviewState, VerifiedCredential };
 
-const TEMPORARY_CLEANUP_GRACE_MS = 5 * 60 * 1000;
-const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
-const CONNECTION_ACCESS_REQUEST_COOLDOWN_MS = 5 * 60 * 1000;
-
 /**
  * Per-Org SQLite Durable Object (`tnt:<orgId>`).
  * Owns database catalog, registered Agents, prefix-routed API keys, OAuth 2.1 tokens,
@@ -92,25 +89,40 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly folders: OrgFoldersStore;
   private readonly quotas: OrgQuotaStore;
   private readonly oauth: OrgOAuthStore;
+  private readonly theme: OrgThemeStore;
+  private readonly connections: OrgConnectionsFacade;
+  private readonly lifecycle: OrgLifecycleStore;
   private readonly templates: OrgTemplatesStore;
   private readonly databases: OrgDatabasesStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.lifecycle = new OrgLifecycleStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      getAlarm: () => ctx.storage.getAlarm(),
+      setAlarm: (at) => ctx.storage.setAlarm(at),
+      rolloverQuotaIfInitializedSync: () => this.quotas.rolloverIfInitializedSync(),
+      pruneExpiredOAuthSync: (now) => this.oauth.pruneExpiredSync(now),
+      flushTeams: () => this.teams.flush(),
+      deleteDatabase: (input) => this.databases.deleteDatabase(input),
+      hasBouncerOriginSeed: () => Boolean(this.env.BOUNCER_ORIGIN_SEED),
+      checkBouncerOrgExists: (origin, bouncerOrgId) => checkBouncerOrgExists(this.env, origin, bouncerOrgId),
+    });
     this.teams = new OrgTeamStore(ctx.storage.sql, {
       transaction: (fn) => ctx.storage.transactionSync(fn),
-      scheduleRetry: () => this.scheduleAlarm(Date.now() + 30_000),
+      scheduleRetry: () => this.lifecycle.scheduleAlarm(Date.now() + 30_000),
       syncMember: (uid, teams, revision) => this.env.MEMBER_DO
-        .getByName(doNames.member(this.getMetaOrThrow().org_id, uid)).syncTeams(teams, revision),
+        .getByName(doNames.member(this.lifecycle.getMetaOrThrow().org_id, uid)).syncTeams(teams, revision),
       revoke: (db, team) => this.env.DATABASE_DO
-        .getByName(doNames.database(this.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
+        .getByName(doNames.database(this.lifecycle.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
     });
     this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
     this.folders = new OrgFoldersStore({
       sql: ctx.storage.sql,
       transaction: (fn) => ctx.storage.transactionSync(fn),
-      getOrgId: () => this.getMetaOrThrow().org_id,
+      getOrgId: () => this.lifecycle.getMetaOrThrow().org_id,
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       getDatabaseMetaSync: (databaseId) => this.databases.getDatabaseMetaSync(databaseId),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
@@ -133,25 +145,51 @@ export class OrgDO extends FlamingoDurableObject {
     this.quotas = new OrgQuotaStore({
       sql: ctx.storage.sql,
       transaction: (fn) => ctx.storage.transactionSync(fn),
-      getQuotaMetaOrNull: () => this.getMetaOrNull(),
-      getQuotaMetaOrThrow: () => this.getMetaOrThrow(),
+      getQuotaMetaOrNull: () => this.lifecycle.getMetaOrNull(),
+      getQuotaMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
     });
     this.oauth = new OrgOAuthStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      getOrgId: () => this.getMetaOrThrow().org_id,
+      getOrgId: () => this.lifecycle.getMetaOrThrow().org_id,
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       upsertAgentMember: (input) =>
         this.env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId)).upsertMember(input),
     });
+    this.theme = new OrgThemeStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      audit: this.audit,
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      fallbackActor: (ownerId) => this.fallbackActor(ownerId),
+    });
+    this.connections = new OrgConnectionsFacade({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      audit: this.audit,
+      getMetaOrNull: () => this.lifecycle.getMetaOrNull(),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      createConnectionStore: (orgId, issuer) =>
+        new ConnectionStore(ctx.storage, connectionKeys(ctx.storage, this.env, orgId), {
+          orgId,
+          issuer,
+          mintToken: (input) => mintWorkloadToken(this.env, input),
+        }),
+      resolveWorkloadIssuer: (appOrigin, requestOrigin) => canonicalWorkloadIssuer(this.env, appOrigin, requestOrigin),
+      publicOrigin: () => this.env.PUBLIC_ORIGIN,
+      getMember: (orgId, uid) => this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMember(),
+      listBouncerOrgMembers: (origin, bouncerOrgId) => listBouncerOrgMembersAsApp(this.env, origin, bouncerOrgId),
+      appendMemberInboxEvent: (orgId, uid, event) =>
+        this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).appendInboxEvent(event),
+    });
     this.templates = new OrgTemplatesStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       audit: this.audit,
-      getMetaOrNull: () => this.getMetaOrNull(),
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      getOrgThemeState: () => this.getOrgThemeState(),
+      getMetaOrNull: () => this.lifecycle.getMetaOrNull(),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      getOrgThemeState: () => this.theme.getOrgThemeState(),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
       getDatabaseSiteSummary: (orgId, databaseId) =>
@@ -169,13 +207,13 @@ export class OrgDO extends FlamingoDurableObject {
       oauth: this.oauth,
       templates: this.templates,
       audit: this.audit,
-      getMetaOrNull: () => this.getMetaOrNull(),
-      getMetaOrThrow: () => this.getMetaOrThrow(),
+      getMetaOrNull: () => this.lifecycle.getMetaOrNull(),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
       billingMetaSync: () => this.billingMetaSync(),
-      getOrgThemeVersionSync: () => this.getOrgThemeVersionSync(),
+      getOrgThemeVersionSync: () => this.theme.getOrgThemeVersionSync(),
       siteSubdomainBase: () => normalizeSubdomainBase(this.env.SITE_SUBDOMAIN_BASE),
       fallbackActor: (ownerId, actorAgent) => this.fallbackActor(ownerId, actorAgent),
-      clearConnectionGrantsSync: (databaseId) => this.clearConnectionGrantsSync(databaseId),
+      clearConnectionGrantsSync: (databaseId) => this.connections.clearConnectionGrantsSync(databaseId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
       getDatabaseImportState: (orgId, databaseId, token) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).importState(token),
@@ -203,77 +241,24 @@ export class OrgDO extends FlamingoDurableObject {
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
-          CREATE TABLE IF NOT EXISTS _org_meta (
-            org_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            plan TEXT NOT NULL DEFAULT 'pro',
-            ops_limit INTEGER NOT NULL DEFAULT ${DEFAULT_OPS_LIMIT},
-            ops_leased INTEGER NOT NULL DEFAULT 0,
-            ops_used INTEGER NOT NULL DEFAULT 0,
-            storage_limit_bytes INTEGER NOT NULL DEFAULT ${DEFAULT_STORAGE_LIMIT_BYTES},
-            storage_used_bytes INTEGER NOT NULL DEFAULT 0,
-            hard_limit INTEGER NOT NULL DEFAULT 1,
-            period_start TEXT NOT NULL,
-            period_end TEXT NOT NULL,
-            billing_webhook_url TEXT,
-            temporary INTEGER NOT NULL DEFAULT 0,
-            temporary_expires_at INTEGER,
-            bouncer_org_id TEXT,
-            app_origin TEXT,
-            org_slug TEXT,
-            created_at TEXT NOT NULL
-          );
-
+          ${ORG_META_TABLE_SQL}
           ${DATABASES_TABLES_SQL}
-
           ${TEMPLATES_TABLE_SQL}
-
-          CREATE TABLE IF NOT EXISTS _org_theme (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            theme_json TEXT,
-            version INTEGER NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL,
-            updated_by TEXT
-          );
-
+          ${ORG_THEME_TABLE_SQL}
           ${ORG_AUDIT_SQL}
-
-          CREATE TABLE IF NOT EXISTS _conn_access_requests (
-            requester_uid TEXT NOT NULL,
-            database_id TEXT NOT NULL,
-            api_id TEXT NOT NULL,
-            last_requested_at INTEGER NOT NULL,
-            PRIMARY KEY (requester_uid, database_id, api_id)
-          );
+          ${CONN_ACCESS_REQUESTS_TABLE_SQL}
         `);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
-          ["_org_meta", "temporary", "INTEGER NOT NULL DEFAULT 0"],
-          ["_org_meta", "temporary_expires_at", "INTEGER"],
-          ["_org_meta", "bouncer_org_id", "TEXT"],
-          ["_org_meta", "app_origin", "TEXT"],
-          ["_org_meta", "org_slug", "TEXT"],
+          ...ORG_META_COLUMN_MIGRATIONS,
           ...DATABASE_COLUMN_MIGRATIONS,
           ...SITE_COLUMN_MIGRATIONS,
         ]);
-        const grantCols = new Set(
-          this.ctx.storage.sql
-            .exec<{ name: string }>("PRAGMA table_info(_connection_grants)")
-            .toArray()
-            .map((c) => c.name),
-        );
-        if (grantCols.has("resources_json")) {
-          // Fail closed any legacy grant narrowed to specific resources so admins must re-approve under full-grant semantics.
-          this.ctx.storage.sql.exec(
-            "DELETE FROM _connection_grants WHERE resources_json IS NOT NULL AND TRIM(resources_json) != '' AND TRIM(resources_json) != '[]'",
-          );
-          this.ctx.storage.sql.exec("UPDATE _connection_grants SET resources_json = '[]'");
-        }
-        this.ctx.storage.sql.exec("DROP TABLE IF EXISTS _conn_viewer_resources");
+        migrateLegacyConnectionGrantsSync(this.ctx.storage.sql);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
         this.slugs.backfillMissingSync();
       });
-      if (this.teams.hasPendingSync()) await this.scheduleAlarm(Date.now() + 30_000);
+      if (this.teams.hasPendingSync()) await this.lifecycle.scheduleAlarm(Date.now() + 30_000);
     });
   }
 
@@ -286,145 +271,53 @@ export class OrgDO extends FlamingoDurableObject {
     this.quotas.migrateTenantRollupBucketSync();
   }
 
-  private getMetaOrNull() {
-    return (
-      this.ctx.storage.sql
-        .exec<{
-          org_id: string;
-          name: string;
-          plan: string;
-          ops_limit: number;
-          ops_leased: number;
-          ops_used: number;
-          storage_limit_bytes: number;
-          storage_used_bytes: number;
-          hard_limit: number;
-          period_start: string;
-          period_end: string;
-          billing_webhook_url: string | null;
-          temporary: number;
-          temporary_expires_at: number | null;
-          bouncer_org_id: string | null;
-          app_origin: string | null;
-          org_slug: string | null;
-          created_at: string;
-        }>("SELECT * FROM _org_meta LIMIT 1")
-        .toArray()[0] ?? null
-    );
-  }
-
-  private getMetaOrThrow() {
-    const row = this.getMetaOrNull();
-    if (!row) {
-      throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
-    }
-    return row;
-  }
-
   /** Called inside the transaction reading or changing the current month's counters. */
   private billingMetaSync() {
-    return this.quotas.rolloverIfNeededSync(this.getMetaOrThrow());
-  }
-
-  private connections?: ConnectionStore;
-
-  private resolveWorkloadIssuer(requestOrigin?: string): string | null {
-    return canonicalWorkloadIssuer(this.env, this.getMetaOrNull()?.app_origin, requestOrigin);
-  }
-
-  private connectionStore(): ConnectionStore {
-    const { org_id } = this.getMetaOrThrow();
-    return this.connections ??= new ConnectionStore(
-      this.ctx.storage,
-      connectionKeys(this.ctx.storage, this.env, org_id),
-      {
-        orgId: org_id,
-        issuer: () => this.resolveWorkloadIssuer(),
-        mintToken: (input) => mintWorkloadToken(this.env, input),
-      },
-    );
-  }
-
-  private directory(auth: AuthContext) {
-    const { org_id } = this.getMetaOrThrow();
-    if (auth.orgId !== org_id) denied();
-    return this.connectionStore();
+    return this.quotas.rolloverIfNeededSync(this.lifecycle.getMetaOrThrow());
   }
 
   async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {
-    return this.resolveWorkloadIssuer(requestOrigin);
+    return this.connections.getWorkloadIdentityIssuer(requestOrigin);
   }
 
   async listConnections(auth: AuthContext, origin?: string) {
-    return this.directory(auth).list(auth, this.resolveWorkloadIssuer(origin) ?? undefined);
+    return this.connections.listConnections(auth, origin);
   }
 
   async accountGrant(auth: AuthContext, name: string, databaseId: string, alias: string) {
-    accountUser(auth);
-    if (auth.orgId !== this.getMetaOrThrow().org_id) denied();
-    const grant = this.ctx.storage.sql.exec<{ grant_key: string }>(
-      "SELECT grant_key FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?", name, databaseId, alias,
-    ).toArray()[0];
-    if (!grant) denied("No current database grant.");
-    return grant.grant_key;
+    return this.connections.accountGrant(auth, name, databaseId, alias);
   }
 
   async pendingConnections(auth: AuthContext, consumers: Consumer[]) {
-    managementUser(auth);
-    return this.directory(auth).pending(consumers);
+    return this.connections.pendingConnections(auth, consumers);
   }
 
   async changeConnection(auth: AuthContext, name: string, revision: string, change: Change, actor?: AuditActor) {
-    managementUser(auth);
-    if (change.action === "maintainers") {
-      if (change.members.length > 32) denied();
-      await Promise.all(change.members.map(async (uid) => {
-        const member = await this.env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid)).getMember();
-        if (member?.principalType !== "user" || member.roles.includes("guest")) {
-          denied("Choose existing non-guest human organization members.");
-        }
-      }));
-    }
-    await this.directory(auth).change(auth, name, revision, change, () => {
-      this.audit.recordSync({
-        action: "connection.manage", resourceType: "api", resourceId: name,
-        actor: actor ?? { id: auth.uid, type: "user", source: "console" },
-        details: { action: change.action,
-          ...(change.action === "grant" ? { db: change.consumer.db, alias: change.consumer.alias, automated: change.automated } : {}),
-          ...(change.action === "maintainers" ? { members: change.members } : {}),
-          ...(change.action === "revoke" ? { grant: change.grant } : {}),
-        },
-      });
-    });
+    return this.connections.changeConnection(auth, name, revision, change, actor);
   }
 
   async canConnect(auth: AuthContext, consumer: Consumer) {
-    return this.directory(auth).canConnect(consumer);
+    return this.connections.canConnect(auth, consumer);
   }
 
   async resolveConnection(consumer: Consumer, auth: AuthContext) {
-    return this.directory(auth).resolve(consumer, auth);
+    return this.connections.resolveConnection(consumer, auth);
   }
 
   async testConnectionCredential(auth: AuthContext, name: string, revision?: string) {
-    return this.directory(auth).testCredential(auth, name, revision);
+    return this.connections.testConnectionCredential(auth, name, revision);
   }
 
   async testConnectionClientToken(auth: AuthContext, name: string, revision?: string, forceRefresh = false) {
-    return this.directory(auth).testClientToken(auth, name, revision, forceRefresh);
+    return this.connections.testConnectionClientToken(auth, name, revision, forceRefresh);
   }
 
   async testConnectionAwsCredentials(auth: AuthContext, name: string, revision?: string, origin?: string) {
-    return this.directory(auth).testAwsCredentials(
-      auth,
-      name,
-      revision,
-      this.resolveWorkloadIssuer(origin) ?? undefined,
-    );
+    return this.connections.testConnectionAwsCredentials(auth, name, revision, origin);
   }
 
   async connectionCredential(consumer: Consumer, auth: AuthContext, key: string, revision: string) {
-    return this.directory(auth).credential(consumer, auth, key, revision);
+    return this.connections.connectionCredential(consumer, auth, key, revision);
   }
 
   async connectionClientToken(
@@ -435,33 +328,22 @@ export class OrgDO extends FlamingoDurableObject {
     scopes: readonly string[],
     forceRefresh = false,
   ) {
-    return this.directory(auth).clientToken(consumer, auth, key, revision, scopes, forceRefresh);
+    return this.connections.connectionClientToken(consumer, auth, key, revision, scopes, forceRefresh);
   }
 
   async connectionAwsCredentials(consumer: Consumer, auth: AuthContext, key: string, revision: string, origin?: string) {
-    return this.directory(auth).awsCredentials(
-      consumer,
-      auth,
-      key,
-      revision,
-      this.resolveWorkloadIssuer(origin) ?? undefined,
-    );
-  }
-
-  private clearConnectionGrantsSync(databaseId: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
-    this.ctx.storage.sql.exec("DELETE FROM _conn_access_requests WHERE database_id = ?", databaseId);
+    return this.connections.connectionAwsCredentials(consumer, auth, key, revision, origin);
   }
 
   async clearConnectionGrants(databaseId: string) {
-    this.ctx.storage.transactionSync(() => this.clearConnectionGrantsSync(databaseId));
+    return this.connections.clearConnectionGrants(databaseId);
   }
 
   async inspectConnectionsForConsumers(
     consumers: Consumer[],
     auth: AuthContext,
   ): Promise<ConnectionConsumerInspection[]> {
-    return this.directory(auth).inspectConsumers(consumers, auth);
+    return this.connections.inspectConnectionsForConsumers(consumers, auth);
   }
 
   async findMaintainedGrantConsumer(
@@ -469,317 +351,26 @@ export class OrgDO extends FlamingoDurableObject {
     databaseId: string,
     alias: string,
   ): Promise<MaintainedGrantConsumer | null> {
-    if (auth.orgId !== this.getMetaOrThrow().org_id) return null;
-    return this.connectionStore().findMaintainedGrantConsumer(auth, databaseId, alias);
+    return this.connections.findMaintainedGrantConsumer(auth, databaseId, alias);
   }
 
   async approveConnectionGrant(
     auth: AuthContext,
     input: { consumer: Consumer; automated?: boolean },
     actor?: AuditActor,
-  ): Promise<{
-    connectionName: string;
-    grantKey: string;
-    automated: boolean;
-    inspection: ConnectionConsumerInspection;
-  }> {
-    return this.directory(auth).approveGrant(auth, input, (result) => {
-      this.audit.recordSync({
-        action: "connection.manage",
-        resourceType: "api",
-        resourceId: input.consumer.api.auth.type === "connection" ? input.consumer.api.auth.name : input.consumer.alias,
-        actor: actor ?? { id: auth.uid, type: "user", source: "api" },
-        details: {
-          action: "grant",
-          db: input.consumer.db,
-          alias: input.consumer.alias,
-          automated: result.automated,
-        },
-      });
-    });
+  ): Promise<ApproveConnectionGrantResult> {
+    return this.connections.approveConnectionGrant(auth, input, actor);
   }
 
   async requestConnectionAccess(
     auth: AuthContext,
-    input: {
-      databaseId: string;
-      databaseTitle: string;
-      apiId: string;
-      connectionName: string;
-      providerId?: string | null;
-      requesterLabel: string;
-      reason?: string | null;
-      extraAdminUserIds?: string[];
-      origin?: string;
-    },
+    input: RequestConnectionAccessInput,
   ): Promise<{ notifiedCount: number; rateLimited?: boolean }> {
-    const meta = this.getMetaOrThrow();
-    const orgId = meta.org_id;
-    if (auth.orgId !== orgId) denied();
-    if (
-      auth.isGuest ||
-      auth.member?.isGuest ||
-      auth.member?.roles.includes("guest") ||
-      !auth.uid ||
-      auth.principalType !== "user" ||
-      auth.agent ||
-      auth.bindingId ||
-      auth.roleSimulation ||
-      auth.claims?.act
-    ) {
-      denied("Sign in as an organization member to request connection access.");
-    }
-    const requesterUid = auth.uid;
-    const nowMs = Date.now();
-    const throttled = this.ctx.storage.transactionSync(() => {
-      const existing = this.ctx.storage.sql
-        .exec<{ last_requested_at: number }>(
-          "SELECT last_requested_at FROM _conn_access_requests WHERE requester_uid = ? AND database_id = ? AND api_id = ?",
-          requesterUid,
-          input.databaseId,
-          input.apiId,
-        )
-        .toArray()[0];
-      if (existing && nowMs - existing.last_requested_at < CONNECTION_ACCESS_REQUEST_COOLDOWN_MS) {
-        return true;
-      }
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _conn_access_requests (requester_uid, database_id, api_id, last_requested_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(requester_uid, database_id, api_id)
-         DO UPDATE SET last_requested_at = excluded.last_requested_at`,
-        requesterUid,
-        input.databaseId,
-        input.apiId,
-        nowMs,
-      );
-      return false;
-    });
-    if (throttled) {
-      return { notifiedCount: 0, rateLimited: true };
-    }
-
-    const store = this.connectionStore();
-    const recipients = new Set<string>();
-
-    for (const uid of store.maintainersOf(input.connectionName)) {
-      if (isHumanPrincipalId(uid)) recipients.add(uid);
-    }
-    if (input.extraAdminUserIds !== undefined) {
-      for (const uid of input.extraAdminUserIds) {
-        if (isHumanPrincipalId(uid)) recipients.add(uid);
-      }
-    } else if (meta.bouncer_org_id) {
-      const origin = (input.origin ?? meta.app_origin ?? this.env.PUBLIC_ORIGIN ?? "").trim().replace(/\/+$/, "");
-      if (origin) {
-        try {
-          const { members } = await listBouncerOrgMembersAsApp(this.env, origin, meta.bouncer_org_id);
-          for (const member of members) {
-            if (member.status === "active" && member.roles.includes("admin") && isHumanPrincipalId(member.flamingoUserId)) {
-              recipients.add(member.flamingoUserId);
-            }
-          }
-        } catch {
-          // Best-effort: connection maintainers are still notified when Bouncer is unavailable.
-        }
-      }
-    }
-
-    if (recipients.size > 1 && recipients.has(requesterUid)) {
-      recipients.delete(requesterUid);
-    }
-
-    const dbTitle = input.databaseTitle.trim() || "this database";
-    const requesterLabel = input.requesterLabel.trim() || "A team member";
-    const targetLabel = input.connectionName || input.providerId || input.apiId;
-    const reasonText = input.reason?.trim() || "";
-    const title = `${requesterLabel} requested ${targetLabel} access for ${dbTitle}`.slice(0, 160);
-    const body = (reasonText || `Review and approve ${targetLabel} for ${dbTitle} in Connections settings.`).slice(0, 1000);
-    const actor: AuditActor = {
-      id: requesterUid,
-      type: "user",
-      name: requesterLabel,
-      source: "api",
-    };
-
-    const recipientList = [...recipients].slice(0, 25);
-    const deliveries = await Promise.allSettled(
-      recipientList.map((uid) =>
-        this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).appendInboxEvent({
-          kind: "connection.manage",
-          databaseId: input.databaseId,
-          databaseName: dbTitle,
-          title,
-          body,
-          href: "/settings/connections",
-          actor,
-          details: {
-            apiId: input.apiId,
-            connectionName: input.connectionName,
-            ...(input.providerId ? { providerId: input.providerId } : {}),
-          },
-          dedupeKey: `conn-request:${input.databaseId}:${input.apiId}:${requesterUid}`,
-          markRead: false,
-        }),
-      ),
-    );
-    const notifiedCount = deliveries.filter((d) => d.status === "fulfilled").length;
-
-    this.ctx.storage.transactionSync(() => {
-      this.audit.recordSync({
-        action: "connection.manage",
-        resourceType: "api",
-        resourceId: input.connectionName || input.apiId,
-        actor,
-        details: {
-          action: "request_access",
-          db: input.databaseId,
-          alias: input.apiId,
-          notifiedCount,
-        },
-      });
-    });
-
-    return { notifiedCount };
+    return this.connections.requestConnectionAccess(auth, input);
   }
 
-  async initOrg(input: {
-    orgId: string;
-    name: string;
-    slug?: string | null;
-    plan?: string;
-    opsLimit?: number;
-    storageLimitBytes?: number;
-    hardLimit?: boolean;
-    billingWebhookUrl?: string;
-    temporary?: boolean;
-    temporaryExpiresAt?: number | null;
-    bouncerOrgId?: string | null;
-    appOrigin?: string | null;
-  }): Promise<{ orgId: string; name: string; plan: string; slug?: string | null; temporary?: boolean }> {
-    const now = new Date();
-    const { periodStart, periodEnd } = billingPeriod(now);
-    const isTemporary = input.temporary === true;
-    const permanentPlan = input.plan ?? "pro";
-    const permanentOpsLimit = input.opsLimit ?? DEFAULT_OPS_LIMIT;
-    const permanentStorageLimit = input.storageLimitBytes ?? DEFAULT_STORAGE_LIMIT_BYTES;
-    const temporaryExpiresAt =
-      isTemporary && typeof input.temporaryExpiresAt === "number" && Number.isFinite(input.temporaryExpiresAt)
-        ? Math.floor(input.temporaryExpiresAt)
-        : null;
-    const normalizedExplicitSlug =
-      typeof input.slug === "string" && isValidSlug(input.slug.trim().toLowerCase())
-        ? input.slug.trim().toLowerCase()
-        : null;
-
-    let scheduleCleanupAt: number | null = null;
-    this.ctx.storage.transactionSync(() => {
-      const existing = this.getMetaOrNull();
-      if (!existing) {
-        this.ctx.storage.sql.exec(
-          `INSERT INTO _org_meta
-           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, org_slug, created_at)
-           VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          input.orgId,
-          input.name,
-          isTemporary ? "temporary" : permanentPlan,
-          isTemporary ? Math.min(permanentOpsLimit, TEMPORARY_OPS_LIMIT) : permanentOpsLimit,
-          isTemporary ? Math.min(permanentStorageLimit, TEMPORARY_STORAGE_LIMIT_BYTES) : permanentStorageLimit,
-          input.hardLimit === false ? 0 : 1,
-          periodStart,
-          periodEnd,
-          input.billingWebhookUrl ?? null,
-          isTemporary ? 1 : 0,
-          temporaryExpiresAt,
-          input.bouncerOrgId ?? null,
-          input.appOrigin ?? null,
-          normalizedExplicitSlug,
-          now.toISOString(),
-        );
-        if (isTemporary && temporaryExpiresAt !== null) {
-          scheduleCleanupAt = temporaryExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
-        }
-        return;
-      }
-
-      // Claim promotion: an unclaimed temporary workspace was claimed on Bouncer and now receives a
-      // permanent (non-temporary) identity. Promote atomically in-place and lift temporary bounds.
-      if (existing.temporary === 1 && !isTemporary) {
-        this.ctx.storage.sql.exec(
-          `UPDATE _org_meta
-           SET temporary = 0,
-               temporary_expires_at = NULL,
-               plan = ?,
-               ops_limit = MAX(ops_limit, ?),
-               storage_limit_bytes = MAX(storage_limit_bytes, ?),
-               name = ?,
-               bouncer_org_id = COALESCE(bouncer_org_id, ?),
-               app_origin = COALESCE(app_origin, ?),
-               org_slug = COALESCE(?, org_slug)
-           WHERE org_id = ?`,
-          permanentPlan,
-          permanentOpsLimit,
-          permanentStorageLimit,
-          input.name || existing.name,
-          input.bouncerOrgId ?? null,
-          input.appOrigin ?? null,
-          normalizedExplicitSlug,
-          existing.org_id,
-        );
-        return;
-      }
-
-      // Keep temporary metadata / cleanup alarm populated while still unclaimed.
-      if (existing.temporary === 1 && isTemporary) {
-        const nextExpiresAt = temporaryExpiresAt ?? existing.temporary_expires_at;
-        this.ctx.storage.sql.exec(
-          `UPDATE _org_meta
-           SET temporary_expires_at = ?,
-               bouncer_org_id = COALESCE(bouncer_org_id, ?),
-               app_origin = COALESCE(app_origin, ?),
-               org_slug = COALESCE(?, org_slug)
-           WHERE org_id = ?`,
-          nextExpiresAt,
-          input.bouncerOrgId ?? null,
-          input.appOrigin ?? null,
-          normalizedExplicitSlug,
-          existing.org_id,
-        );
-        if (nextExpiresAt !== null) {
-          scheduleCleanupAt = nextExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
-        }
-        return;
-      }
-
-      // Permanent org re-init: mirror Bouncer's organization.slug when explicitly provided.
-      if (normalizedExplicitSlug && existing.org_slug !== normalizedExplicitSlug) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ?",
-          normalizedExplicitSlug,
-          existing.org_id,
-        );
-      }
-    });
-
-    if (scheduleCleanupAt !== null) {
-      await this.scheduleAlarm(scheduleCleanupAt);
-    }
-
-    const meta = this.getMetaOrThrow();
-    return {
-      orgId: meta.org_id,
-      name: meta.name,
-      plan: meta.plan,
-      ...(meta.org_slug ? { slug: meta.org_slug } : {}),
-      ...(meta.temporary === 1 ? { temporary: true } : {}),
-    };
-  }
-
-  private getOrgThemeVersionSync(): number {
-    const row = this.ctx.storage.sql
-      .exec<{ version: number }>("SELECT version FROM _org_theme WHERE id = 1")
-      .toArray()[0];
-    return row?.version ?? 0;
+  async initOrg(input: InitOrgInput): Promise<InitOrgResult> {
+    return this.lifecycle.initOrg(input);
   }
 
   /**
@@ -793,7 +384,7 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async createTeam(input: TeamInput) {
-    this.getMetaOrThrow();
+    this.lifecycle.getMetaOrThrow();
     return this.teams.create(input);
   }
 
@@ -809,7 +400,7 @@ export class OrgDO extends FlamingoDurableObject {
   async deleteTeam(teamId: string) { return this.teams.delete(teamId); }
 
   async addTeamMember(input: Omit<TeamMemberInput, "role"> & { role?: TeamMemberInput["role"] }) {
-    const orgId = this.getMetaOrThrow().org_id;
+    const orgId = this.lifecycle.getMetaOrThrow().org_id;
     const member = await this.env.MEMBER_DO.getByName(doNames.member(orgId, input.userId)).getMember();
     if (member?.principalType !== "user" || member.orgId !== orgId || member.principalId !== input.userId) {
       throw new FlamingoError("NOT_FOUND", "Choose an existing user in this organization.");
@@ -842,21 +433,21 @@ export class OrgDO extends FlamingoDurableObject {
 
   /** Last Bouncer-synced organization slug, if any (Bouncer's `organization.slug` is authoritative). */
   async getOrgSlug(): Promise<string | null> {
-    return this.getMetaOrNull()?.org_slug ?? null;
+    return this.lifecycle.getMetaOrNull()?.org_slug ?? null;
   }
 
   async resolveDatabaseSlug(slug: string): Promise<ResolvedDatabaseSlug | null> {
-    if (!this.getMetaOrNull()) return null;
+    if (!this.lifecycle.getMetaOrNull()) return null;
     return this.slugs.resolve(slug);
   }
 
   async getDatabaseSlug(databaseId: string): Promise<string | null> {
-    if (!this.getMetaOrNull()) return null;
+    if (!this.lifecycle.getMetaOrNull()) return null;
     return this.slugs.getForDatabase(databaseId);
   }
 
   async listDatabaseSlugAliases(databaseId: string): Promise<string[]> {
-    if (!this.getMetaOrNull()) return [];
+    if (!this.lifecycle.getMetaOrNull()) return [];
     return this.slugs.listAliasesForDatabase(databaseId);
   }
 
@@ -1067,7 +658,7 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async queryAuditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
-    const meta = this.getMetaOrThrow();
+    const meta = this.lifecycle.getMetaOrThrow();
     return this.audit.querySync({ orgId: meta.org_id }, input);
   }
 
@@ -1232,26 +823,11 @@ export class OrgDO extends FlamingoDurableObject {
   /* ----------------------------- Organization Theme ----------------------------- */
 
   async getOrgThemeState(): Promise<{ record: OrgThemeRecord | null; version: number }> {
-    const row = this.ctx.storage.sql
-      .exec<{ theme_json: string | null; version: number; updated_at: string; updated_by: string | null }>(
-        "SELECT theme_json, version, updated_at, updated_by FROM _org_theme WHERE id = 1",
-      )
-      .toArray()[0];
-    if (!row) return { record: null, version: 0 };
-    if (!row.theme_json) return { record: null, version: row.version };
-    return {
-      record: {
-        theme: JSON.parse(row.theme_json) as OrgThemeInput,
-        version: row.version,
-        updatedAt: row.updated_at,
-        updatedBy: row.updated_by,
-      },
-      version: row.version,
-    };
+    return this.theme.getOrgThemeState();
   }
 
   async getOrgTheme(): Promise<OrgThemeRecord | null> {
-    return (await this.getOrgThemeState()).record;
+    return this.theme.getOrgTheme();
   }
 
   async setOrgTheme(
@@ -1259,154 +835,11 @@ export class OrgDO extends FlamingoDurableObject {
     updatedBy: string | null,
     actor?: AuditActor | null,
   ): Promise<{ record: OrgThemeRecord | null; version: number }> {
-    const meta = this.getMetaOrThrow();
-    let parsed: OrgThemeInput | null = null;
-    if (input !== null) {
-      const result = OrgThemeInputSchema.safeParse(input);
-      if (!result.success) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Invalid organization theme: ${result.error.issues.map((i) => `${i.path.join(".") || "theme"}: ${i.message}`).join("; ")}`,
-        );
-      }
-      parsed = result.data;
-    }
-    const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const existing = this.ctx.storage.sql
-        .exec<{ version: number }>("SELECT version FROM _org_theme WHERE id = 1")
-        .toArray()[0];
-      const nextVersion = (existing?.version ?? 0) + 1;
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _org_theme (id, theme_json, version, updated_at, updated_by)
-         VALUES (1, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           theme_json = excluded.theme_json,
-           version = excluded.version,
-           updated_at = excluded.updated_at,
-           updated_by = excluded.updated_by`,
-        parsed ? JSON.stringify(parsed) : null,
-        nextVersion,
-        now,
-        updatedBy,
-      );
-      this.audit.recordSync({
-        action: parsed ? "org.theme.set" : "org.theme.reset",
-        resourceType: "org",
-        resourceId: meta.org_id,
-        resourceName: meta.name,
-        actor: actor ?? this.fallbackActor(updatedBy),
-        details: { version: nextVersion },
-        nowIso: now,
-      });
-      return {
-        record: parsed
-          ? { theme: parsed, version: nextVersion, updatedAt: now, updatedBy }
-          : null,
-        version: nextVersion,
-      };
-    });
-  }
-
-  /** Set the alarm for `at` unless it is already set earlier. */
-  private async scheduleAlarm(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
-  }
-
-  /**
-   * Check whether an expired temporary organization was claimed on Bouncer; promote it if claimed,
-   * purge all of its databases and metadata if Bouncer confirms 404, or return a retry timestamp.
-   */
-  private async handleTemporaryExpiry(now: number): Promise<number | null> {
-    const meta = this.getMetaOrNull();
-    if (!meta || meta.temporary !== 1 || meta.temporary_expires_at === null) return null;
-    if (now < meta.temporary_expires_at) {
-      return meta.temporary_expires_at + TEMPORARY_CLEANUP_GRACE_MS;
-    }
-    if (!meta.bouncer_org_id || !meta.app_origin || !this.env.BOUNCER_ORIGIN_SEED) {
-      // Without a Bouncer org reference + origin key we cannot safely verify claim state.
-      return null;
-    }
-
-    const status = await checkBouncerOrgExists(this.env, meta.app_origin, meta.bouncer_org_id);
-    if (status.status === "exists") {
-      // Claimed on Bouncer before expiry: promote in-place and preserve all data!
-      this.ctx.storage.sql.exec(
-        `UPDATE _org_meta
-         SET temporary = 0,
-             temporary_expires_at = NULL,
-             plan = 'pro',
-             ops_limit = MAX(ops_limit, ?),
-             storage_limit_bytes = MAX(storage_limit_bytes, ?),
-             name = ?
-         WHERE org_id = ? AND temporary = 1`,
-        PROMOTED_TEMPORARY_OPS_LIMIT,
-        DEFAULT_STORAGE_LIMIT_BYTES,
-        status.name || meta.name,
-        meta.org_id,
-      );
-      return null;
-    }
-    if (status.status === "error") {
-      // Transient error talking to Bouncer: never delete data, retry later.
-      return Date.now() + TEMPORARY_CLEANUP_RETRY_MS;
-    }
-
-    // Bouncer confirmed 404 (unclaimed & expired): purge every database and clear org state.
-    const dbRows = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM _databases").toArray();
-    for (const row of dbRows) {
-      try {
-        await this.deleteDatabase({ databaseId: row.id, confirmDatabaseId: row.id });
-      } catch (err) {
-        if (err instanceof FlamingoError && err.code === "NOT_FOUND") continue;
-        return Date.now() + TEMPORARY_CLEANUP_GRACE_MS;
-      }
-    }
-
-    this.ctx.storage.transactionSync(() => {
-      // Re-check inside the transaction in case the org was promoted concurrently while purging.
-      const current = this.getMetaOrNull();
-      if (!current || current.temporary !== 1) return;
-      for (const table of [
-        "_org_meta",
-        "_team_sync_outbox",
-        "_team_members",
-        "_database_teams",
-        "_database_user_grants",
-        "_database_slugs",
-        "_database_slug_aliases",
-        "_teams",
-        "_databases",
-        "_folders",
-        "_templates",
-        "_agents",
-        "_api_keys",
-        "_oauth_tokens",
-        "_oauth_auth_codes",
-        "_oauth_clients",
-        "_oidc_providers",
-        "_org_theme",
-        "_audit_log",
-        "_usage_events",
-        "_usage_rollups",
-      ]) {
-        this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
-      }
-    });
-    return null;
+    return this.theme.setOrgTheme(input, updatedBy, actor);
   }
 
   async alarm(): Promise<void> {
-    // Prune expired OAuth tokens and single-use PKCE authorization codes.
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.quotas.rolloverIfInitializedSync();
-      this.oauth.pruneExpiredSync(now);
-    });
-    await this.teams.flush();
-    const nextTemp = await this.handleTemporaryExpiry(now);
-    if (nextTemp !== null) await this.scheduleAlarm(Math.max(nextTemp, Date.now()));
+    return this.lifecycle.alarm();
   }
 }
 
