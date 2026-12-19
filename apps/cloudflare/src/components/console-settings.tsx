@@ -138,7 +138,11 @@ export function ConsoleSettingsShell({
     [router],
   );
 
-  useOrgWatcher({ onChange: handleOrgChange });
+  useOrgWatcher({
+    initialSeq: initialOverview.orgEventsSeq,
+    initialEpoch: initialOverview.orgEventsEpoch,
+    onChange: handleOrgChange,
+  });
 
   const trackRequest = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     setActiveRequests((n) => n + 1);

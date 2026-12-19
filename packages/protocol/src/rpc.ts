@@ -104,6 +104,10 @@ export interface OrgOverview {
   }>;
   oidcProviders: Array<{ id: string; issuer: string }>;
   quota: UsageReport["quota"];
+  /** Current in-memory `OrgDO` event hub sequence cursor for gap-free live watching after SSR. */
+  eventsSeq?: number;
+  /** Current in-memory `OrgDO` event hub epoch paired with `eventsSeq`. */
+  eventsEpoch?: string;
 }
 
 export interface CheckpointRecord {

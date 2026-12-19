@@ -1,6 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { createId, doNames } from "@flamingo/protocol";
+import { createId, doNames, type OrgOverview } from "@flamingo/protocol";
 import { ALL_ORG_CHANGE_AREAS, OrgEventHub, type OrgWatchResult } from "../src/dos/org-events.ts";
 import { bouncerIdentity } from "../src/bouncer/identity.ts";
 import { env } from "./env.ts";
@@ -192,6 +192,38 @@ describe("Wave 29H-2 — OrgDO Live Push Watch & Console Org Watch API", () => {
     expect(stale.timedOut).toBe(false);
     expect(stale.epoch).toBe(hub.epoch);
     expect(stale.areas).toEqual(expect.arrayContaining([...ALL_ORG_CHANGE_AREAS]));
+  });
+
+  it("seeds watchOrgChanges from getOverview eventsSeq/eventsEpoch so SSR-gap mutations wake immediately", async () => {
+    const orgId = createId("org");
+    const ownerId = createId("user");
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "SSR Gap Seed Org", opsLimit: 100_000 });
+
+    const overview = (await orgStub.getOverview({
+      uid: ownerId,
+      isGuest: false,
+      member: { id: ownerId, roles: ["admin"], dbGrants: ["*"] },
+    })) as unknown as OrgOverview;
+
+    expect(typeof overview.eventsSeq).toBe("number");
+    expect(typeof overview.eventsEpoch).toBe("string");
+    expect(overview.eventsEpoch!.length).toBeGreaterThan(0);
+
+    // Mutate AFTER getOverview returns and BEFORE watchOrgChanges starts (simulates SSR -> hydration gap)
+    await orgStub.createDatabase({ name: "Gap DB", ownerId });
+
+    const tWatchStart = Date.now();
+    const watch = await orgStub.watchOrgChanges({
+      afterSeq: overview.eventsSeq,
+      epoch: overview.eventsEpoch,
+      timeoutMs: 10_000,
+    });
+    expect(Date.now() - tWatchStart).toBeLessThan(500);
+    expect(watch.timedOut).toBe(false);
+    expect(watch.seq).toBeGreaterThan(overview.eventsSeq!);
+    expect(watch.epoch).toBe(overview.eventsEpoch);
+    expect(watch.areas).toEqual(expect.arrayContaining(["databases", "audit"]));
   });
 
   it("requires active non-guest membership on GET /api/console/org/watch and wakes cleanly on live org mutation", async () => {

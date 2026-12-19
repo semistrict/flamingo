@@ -137,6 +137,10 @@ export interface ConsoleOverview {
   unreadInboxCount: number;
   /** Latest inbox sequence number for live watching. */
   inboxLastSeq: number;
+  /** Initial `OrgDO` event hub sequence cursor for gap-free live watching after SSR. */
+  orgEventsSeq?: number;
+  /** Initial `OrgDO` event hub epoch paired with `orgEventsSeq`. */
+  orgEventsEpoch?: string;
   /** Server timestamp (ms) when the overview was loaded, keeping relative views hydration-safe. */
   loadedAt: number;
   /** Whether the signed-in user holds the organization admin role. */
@@ -211,6 +215,8 @@ function buildConsoleOverview(
     templates,
     unreadInboxCount: workspace?.unreadCount ?? 0,
     inboxLastSeq: workspace?.inboxLastSeq ?? 0,
+    ...(typeof rawOverview.eventsSeq === "number" ? { orgEventsSeq: rawOverview.eventsSeq } : {}),
+    ...(typeof rawOverview.eventsEpoch === "string" ? { orgEventsEpoch: rawOverview.eventsEpoch } : {}),
     loadedAt: Date.now(),
     isOrgAdmin: Boolean(access?.isOrgAdmin),
     isGuest: Boolean(access?.isGuest),

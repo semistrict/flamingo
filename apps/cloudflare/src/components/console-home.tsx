@@ -142,7 +142,12 @@ export function ConsoleHome({
     [router],
   );
 
-  useOrgWatcher({ enabled: !initialOverview.isGuest, onChange: handleOrgChange });
+  useOrgWatcher({
+    enabled: !initialOverview.isGuest,
+    initialSeq: initialOverview.orgEventsSeq,
+    initialEpoch: initialOverview.orgEventsEpoch,
+    onChange: handleOrgChange,
+  });
 
   useEffect(() => {
     setFilter(searchQuery);
@@ -499,10 +504,12 @@ export function ConsoleHome({
                 </div>
                 <p className="text-sm text-muted-foreground">{pageSubtitle}</p>
               </div>
-              <Button onClick={() => dialogs.openCreateModal()}>
-                <Plus className="size-4" />
-                <span>New database</span>
-              </Button>
+              {!isSelectedMagic("inbox") && (
+                <Button onClick={() => dialogs.openCreateModal()}>
+                  <Plus className="size-4" />
+                  <span>New database</span>
+                </Button>
+              )}
             </div>
 
             {/* Inbox Event Stream, Inline Templates Gallery, or Database Views */}

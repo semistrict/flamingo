@@ -248,6 +248,7 @@ export class OrgDO extends FlamingoDurableObject {
       billingMetaSync: () => this.billingMetaSync(),
       getOrgThemeVersionSync: () => this.theme.getOrgThemeVersionSync(),
       getDefaultDbAccessSync: () => this.lifecycle.getDefaultDbAccessSync(),
+      getEventCursor: () => this.events.cursor(),
       siteSubdomainBase: () => normalizeSubdomainBase(this.env.SITE_SUBDOMAIN_BASE),
       fallbackActor: (ownerId, actorAgent) => this.fallbackActor(ownerId, actorAgent),
       clearConnectionGrantsSync: (databaseId) => this.connections.clearConnectionGrantsSync(databaseId),

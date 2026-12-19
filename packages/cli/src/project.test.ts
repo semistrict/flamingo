@@ -16,6 +16,7 @@ import {
   type RulesDiagnostic,
 } from "@flamingo/protocol";
 import { runCli, type TransportFactory } from "./cli.ts";
+import { deriveProjectDatabaseName } from "./commands/workflows/project.ts";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
@@ -838,5 +839,17 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     });
     expect(pulledDiff.code).toBe(0);
     expect(JSON.parse(pulledDiff.stdout).hasChanges).toBe(false);
+  });
+
+  it("derives project database names from both POSIX and Windows paths (L4)", () => {
+    expect(deriveProjectDatabaseName("C:\\Users\\alice\\my-app")).toBe("my-app");
+    expect(deriveProjectDatabaseName("C:\\Users\\alice\\my-app\\")).toBe("my-app");
+    expect(deriveProjectDatabaseName("C:/Users/alice/my-app/")).toBe("my-app");
+    expect(deriveProjectDatabaseName("/Users/alice/my-app")).toBe("my-app");
+    expect(deriveProjectDatabaseName("/Users/alice/my-app/")).toBe("my-app");
+    expect(deriveProjectDatabaseName("my-app")).toBe("my-app");
+    expect(deriveProjectDatabaseName("C:\\")).toBe("flamingo-app");
+    expect(deriveProjectDatabaseName("/")).toBe("flamingo-app");
+    expect(deriveProjectDatabaseName("")).toBe("flamingo-app");
   });
 });

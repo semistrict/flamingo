@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { OrgChangeArea, OrgWatchResult } from "@/dos/org-events.ts";
 
 export type { OrgChangeArea, OrgWatchResult };
@@ -24,26 +24,34 @@ const ALL_AREAS: OrgChangeArea[] = [
 
 export function useOrgWatcher(params?: {
   enabled?: boolean;
+  initialSeq?: number | null;
+  initialEpoch?: string | null;
   onChange?: (areas: OrgChangeArea[], seq: number) => void;
 }) {
   const enabled = params?.enabled ?? true;
+  const initialSeq =
+    typeof params?.initialSeq === "number" && Number.isFinite(params.initialSeq)
+      ? params.initialSeq
+      : null;
+  const initialEpoch = params?.initialEpoch?.trim() || null;
   const onChange = params?.onChange;
-  const [orgLiveConnected, setOrgLiveConnected] = useState(false);
-  const [orgLiveVersion, setOrgLiveVersion] = useState(0);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const epochRef = useRef<string | null>(null);
+  const initialSeqRef = useRef<number | null>(initialSeq);
+  initialSeqRef.current = initialSeq;
+  const initialEpochRef = useRef<string | null>(initialEpoch);
+  initialEpochRef.current = initialEpoch;
+  const epochRef = useRef<string | null>(initialEpoch);
 
   useEffect(() => {
     if (!enabled) {
       epochRef.current = null;
-      setOrgLiveConnected(false);
       return;
     }
 
     let disposed = false;
-    epochRef.current = null;
+    epochRef.current = initialEpochRef.current;
     let activeFetch: AbortController | null = null;
     let wakeWaiter: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,7 +93,6 @@ export function useOrgWatcher(params?: {
       });
 
     const emitOrgChange = (seq: number, areas: OrgChangeArea[]) => {
-      setOrgLiveVersion((v) => v + 1);
       onChangeRef.current?.(areas, seq);
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -100,7 +107,6 @@ export function useOrgWatcher(params?: {
       if (disposed) return;
       if (document.hidden) {
         wasHidden = true;
-        setOrgLiveConnected(false);
         activeFetch?.abort();
         activeFetch = null;
         cancelSleep();
@@ -114,13 +120,12 @@ export function useOrgWatcher(params?: {
     }
 
     void (async () => {
-      let lastSeq: number | null = null;
+      let lastSeq: number | null = initialSeqRef.current;
       let backoffIndex = 0;
 
       while (!disposed) {
         if (typeof document !== "undefined" && document.hidden) {
           wasHidden = true;
-          setOrgLiveConnected(false);
           await waitUntilWoken();
           continue;
         }
@@ -140,14 +145,12 @@ export function useOrgWatcher(params?: {
           const search = new URLSearchParams({ timeoutMs: String(LONG_POLL_TIMEOUT_MS) });
           if (lastSeq !== null) search.set("afterSeq", String(lastSeq));
           if (epochRef.current !== null) search.set("epoch", epochRef.current);
-          setOrgLiveConnected(true);
           const res = await fetch(`/api/console/org/watch?${search.toString()}`, {
             signal: controller.signal,
             headers: { Accept: "application/json" },
           });
           if (disposed) return;
           if (!res.ok) {
-            setOrgLiveConnected(false);
             const delay = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
             backoffIndex = Math.min(backoffIndex + 1, BACKOFF_MS.length - 1);
             await waitDelay(delay);
@@ -156,7 +159,6 @@ export function useOrgWatcher(params?: {
           const data = (await res.json()) as OrgWatchResult;
           if (disposed) return;
           backoffIndex = 0;
-          setOrgLiveConnected(true);
           const epochChanged =
             epochRef.current !== null && Boolean(data.epoch) && data.epoch !== epochRef.current;
           if (data.epoch) epochRef.current = data.epoch;
@@ -171,10 +173,8 @@ export function useOrgWatcher(params?: {
         } catch {
           if (disposed) return;
           if (typeof document !== "undefined" && document.hidden) {
-            setOrgLiveConnected(false);
             continue;
           }
-          setOrgLiveConnected(false);
           const delay = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
           backoffIndex = Math.min(backoffIndex + 1, BACKOFF_MS.length - 1);
           await waitDelay(delay);
@@ -196,9 +196,4 @@ export function useOrgWatcher(params?: {
       cancelSleep();
     };
   }, [enabled]);
-
-  return {
-    orgLiveConnected,
-    orgLiveVersion,
-  };
 }

@@ -135,6 +135,7 @@ export interface OrgDatabasesDependencies {
   billingMetaSync(): OrgDatabasesMetaRow;
   getOrgThemeVersionSync(): number;
   getDefaultDbAccessSync(): OrgDefaultDbAccess;
+  getEventCursor(): { seq: number; epoch: string };
   siteSubdomainBase(): string | null;
   fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor;
   clearConnectionGrantsSync(databaseId: string): void;

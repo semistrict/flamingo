@@ -48,6 +48,10 @@ export class OrgEventHub {
 
   get currentSeq(): number { return this.seq; }
 
+  cursor(): { seq: number; epoch: string } {
+    return { seq: this.seq, epoch: this.epoch };
+  }
+
   emit(areas: readonly OrgChangeArea[]): number {
     const unique = [...new Set(areas)];
     if (unique.length === 0) return this.seq;

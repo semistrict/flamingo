@@ -73,6 +73,8 @@ async function readOverview(
   deps: OrgDatabasesDependencies,
   caller: Pick<AuthContext, "uid" | "member" | "isGuest"> | null,
 ): Promise<OrgOverview> {
+  // Capture before any await so mutations committed during backfill wake the watcher.
+  const { seq: eventsSeq, epoch: eventsEpoch } = deps.getEventCursor();
   const meta = deps.transactionSync(() => deps.billingMetaSync());
   let dbRows = selectAllCatalogRowsSync(deps.sql);
 
@@ -112,6 +114,8 @@ async function readOverview(
     agents: guest ? [] : agents,
     oidcProviders: guest ? [] : oidcProviders,
     quota: deps.quotas.formatQuotaSummary(meta),
+    eventsSeq,
+    eventsEpoch,
   };
 }
 

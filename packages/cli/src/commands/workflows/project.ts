@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { SITE_AUTHORING_HINT, FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
@@ -14,6 +14,14 @@ import {
   type SyncSection,
 } from "../../project.ts";
 import { withProcessSignals } from "./shared.ts";
+
+/** Derive a fallback database name from a POSIX or Windows project directory path. */
+export function deriveProjectDatabaseName(targetDir: string): string {
+  const trimmed = targetDir.replace(/[\\/]+$/, "");
+  const name = win32.basename(trimmed);
+  if (!name || /^[a-zA-Z]:$/.test(name)) return "flamingo-app";
+  return name;
+}
 
 function parseOnlySections(raw: string | boolean | undefined): SyncSection[] | undefined {
   if (typeof raw !== "string" || !raw.trim()) return undefined;
@@ -118,8 +126,7 @@ const syncCommand: CliCommand = {
       const dbName =
         (typeof options.name === "string" && options.name.trim()) ||
         loaded.manifest.name ||
-        targetDir.split("/").filter(Boolean).pop() ||
-        "flamingo-app";
+        deriveProjectDatabaseName(targetDir);
       const created = (await connection.call("database_manage", {
         action: "create",
         name: dbName,
