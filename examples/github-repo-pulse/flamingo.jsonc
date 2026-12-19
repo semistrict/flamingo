@@ -23,6 +23,9 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    "routes": {
+      "/": { "title": "GitHub Repo Pulse" },
+    },
   },
   "apis": {
     "github": {

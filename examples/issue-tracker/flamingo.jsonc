@@ -38,6 +38,10 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    // Optional per-route titles (non-root pages also turn `title` into a unique changeable `slug` with 308 redirects).
+    "routes": {
+      "/": { "title": "Issue Tracker" },
+    },
   },
   // Stored bindings: what the page (db.env()) and agents' code_execute use as env.TRACKER, as live objects.
   "bindings": {

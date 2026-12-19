@@ -46,6 +46,8 @@ export interface BundledStarterSummary {
 
 export interface BundledStarterPage {
   route: string;
+  title?: string;
+  slug?: string;
   contentType: string;
   body: string;
   spaFallback?: boolean;
@@ -272,6 +274,8 @@ export function collectStartersFromDisk(examplesDir = DEFAULT_EXAMPLES_DIR): {
         const cacheControl = override?.cacheControl ?? pagesCfg?.cacheControl;
         pages.push({
           route,
+          ...(override?.title ? { title: override.title } : {}),
+          ...(override?.slug ? { slug: override.slug } : {}),
           contentType,
           body,
           ...(spaFallback ? { spaFallback: true } : {}),

@@ -1,0 +1,260 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  DatabaseProjectManifestSchema,
+  parseJsonc,
+  RESERVED_PAGES_COLLECTION,
+  type BatchOperation,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
+import type { FlamingoConnection } from "./connection.ts";
+import { listPages, pushPagesDirectory } from "./pages.ts";
+import { pullProject } from "./project/pull.ts";
+import { syncProject } from "./project/sync.ts";
+
+let workDir: string;
+
+beforeEach(async () => {
+  workDir = await mkdtemp(join(tmpdir(), "flamingo-pages-test-"));
+});
+
+afterEach(async () => {
+  await rm(workDir, { recursive: true, force: true });
+});
+
+function createMockPagesConnection(initial: RecordEnvelope[] = []) {
+  const records = new Map<string, RecordEnvelope>(initial.map((r) => [r.id, r]));
+  const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+
+  const applyUpdate = (existing: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> => {
+    const next: Record<string, unknown> = { ...existing };
+    for (const [key, val] of Object.entries(patch)) {
+      if (val && typeof val === "object" && "$unset" in val && (val as { $unset?: unknown }).$unset === true) {
+        delete next[key];
+      } else {
+        next[key] = val;
+      }
+    }
+    return next;
+  };
+
+  const connection = {
+    call: async (tool: string, args: Record<string, unknown>) => {
+      calls.push({ tool, args });
+      if (tool === "records_query") {
+        return { records: [...records.values()], nextCursor: null };
+      }
+      if (tool === "records_mutate") {
+        const ops = (args.operations ?? []) as BatchOperation[];
+        for (const op of ops) {
+          if (op.op === "create") {
+            const id = op.id ?? `pg_${records.size + 1}`;
+            records.set(id, {
+              id,
+              path: `${RESERVED_PAGES_COLLECTION}/${id}`,
+              collection: RESERVED_PAGES_COLLECTION,
+              version: 1,
+              createdAt: "2026-12-19T00:00:00.000Z",
+              updatedAt: "2026-12-19T00:00:00.000Z",
+              ownerId: "usr_1",
+              sessionId: null,
+              createdBy: null,
+              updatedBy: null,
+              data: { ...op.data },
+            });
+          } else if (op.op === "update") {
+            const id = op.path.split("/").pop()!;
+            const prev = records.get(id)!;
+            records.set(id, {
+              ...prev,
+              version: prev.version + 1,
+              updatedAt: "2026-12-19T00:01:00.000Z",
+              data: applyUpdate(prev.data, op.data),
+            });
+          } else if (op.op === "delete") {
+            const id = op.path.split("/").pop()!;
+            records.delete(id);
+          }
+        }
+        return { results: [] };
+      }
+      if (tool === "org_inspect") {
+        if (args.section === "overview") return { databases: [{ id: "db_1", name: "demo-site" }] };
+        if (args.section === "templates") return [];
+      }
+      if (tool === "rules_inspect") {
+        if (args.action === "get") {
+          return {
+            version: 1,
+            rules: "match /{document=**} {\n  allow read: if request.auth != null;\n}\n",
+            ast: { functions: [], matches: [] },
+            indexes: [],
+            indexedFields: [],
+            fullTextFields: [],
+            vectorFields: [],
+          };
+        }
+        if (args.action === "plan") return { valid: true, diagnostics: [] };
+      }
+      if (tool === "extensions_manage") return { extensions: [] };
+      if (tool === "apis_manage") return { apis: [] };
+      if (tool === "bindings_manage") return { bindings: [] };
+      if (tool === "database_manage") return { checkpointId: "cp_1" };
+      throw new Error(`Unexpected tool call: ${tool}`);
+    },
+  } as unknown as FlamingoConnection;
+
+  return { connection, records, calls };
+}
+
+describe("CLI pages title & slug support", () => {
+  const htmlV1 = "<!doctype html><html><head><meta charset='utf-8' /></head><body><h1>Hello</h1></body></html>";
+  const htmlV2 = "<!doctype html><html><head><meta charset='utf-8' /></head><body><h1>Updated</h1></body></html>";
+
+  it("pushes routes['/'].title to index.html, skips unchanged re-pushes, and updates when title changes", async () => {
+    await writeFile(join(workDir, "index.html"), htmlV1, "utf8");
+    const { connection, records } = createMockPagesConnection();
+
+    // First push applies routes["/"].title to /index.html
+    const first = await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: { "/": { title: "Issue Tracker" } },
+    });
+    expect(first.uploaded).toBe(1);
+    const created = [...records.values()][0]!;
+    expect(created.data.route).toBe("/index.html");
+    expect(created.data.title).toBe("Issue Tracker");
+
+    // Re-push with same title skips as unchanged
+    const second = await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: { "/": { title: "Issue Tracker" } },
+    });
+    expect(second.uploaded).toBe(0);
+    expect(second.unchanged).toBe(1);
+
+    // Re-push with a new title updates in place
+    const third = await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: { "/": { title: "Team Issues" } },
+    });
+    expect(third.uploaded).toBe(1);
+    expect(records.get(created.id)?.data.title).toBe("Team Issues");
+  });
+
+  it("preserves an existing page title on plain push (unchanged skip and body-only update)", async () => {
+    await writeFile(join(workDir, "index.html"), htmlV1, "utf8");
+    const { connection, records } = createMockPagesConnection();
+
+    await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: { "/": { title: "Agent Board" } },
+    });
+    const pageId = [...records.keys()][0]!;
+
+    // Plain push without routes skips unchanged page without treating title as removed
+    const plainUnchanged = await pushPagesDirectory(connection, "db_1", workDir);
+    expect(plainUnchanged.uploaded).toBe(0);
+    expect(plainUnchanged.unchanged).toBe(1);
+    expect(records.get(pageId)?.data.title).toBe("Agent Board");
+
+    // Plain push after body edit updates body while preserving existing title
+    await writeFile(join(workDir, "index.html"), htmlV2, "utf8");
+    const plainUpdated = await pushPagesDirectory(connection, "db_1", workDir);
+    expect(plainUpdated.uploaded).toBe(1);
+    expect(records.get(pageId)?.data.body).toBe(htmlV2);
+    expect(records.get(pageId)?.data.title).toBe("Agent Board");
+  });
+
+  it("pushes slug on non-root pages, ignores slug on root pages, and surfaces title & slug in listPages", async () => {
+    await writeFile(join(workDir, "index.html"), htmlV1, "utf8");
+    await writeFile(join(workDir, "about.html"), htmlV1, "utf8");
+    const { connection, records } = createMockPagesConnection();
+
+    await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: {
+        "/": { title: "Home", slug: "ignored-root-slug" },
+        "/about.html": { title: "About Team", slug: "about-team" },
+      },
+    });
+
+    const pages = await listPages(connection, "db_1");
+    expect(pages).toHaveLength(2);
+
+    const about = pages.find((p) => p.route === "/about.html");
+    expect(about?.title).toBe("About Team");
+    expect(about?.slug).toBe("about-team");
+
+    const home = pages.find((p) => p.route === "/index.html");
+    expect(home?.title).toBe("Home");
+    expect(home?.slug).toBeUndefined();
+    expect(records.get(home!.id)?.data.slug).toBeUndefined();
+
+    // Re-pushing unchanged non-root page with same title & slug skips cleanly
+    const rerun = await pushPagesDirectory(connection, "db_1", workDir, {
+      routes: {
+        "/": { title: "Home" },
+        "/about.html": { title: "About Team", slug: "about-team" },
+      },
+    });
+    expect(rerun.uploaded).toBe(0);
+    expect(rerun.unchanged).toBe(2);
+  });
+
+  it("round-trips page titles and slugs cleanly through pullProject -> syncProject", async () => {
+    const { connection } = createMockPagesConnection([
+      {
+        id: "pg_home",
+        path: `${RESERVED_PAGES_COLLECTION}/pg_home`,
+        collection: RESERVED_PAGES_COLLECTION,
+        version: 1,
+        createdAt: "2026-12-19T00:00:00.000Z",
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        ownerId: "usr_1",
+        sessionId: null,
+        createdBy: null,
+        updatedBy: null,
+        data: {
+          route: "/index.html",
+          title: "Explainer Doc",
+          contentType: "text/html; charset=utf-8",
+          cacheControl: "private, no-store",
+          body: htmlV1,
+        },
+      },
+      {
+        id: "pg_guide",
+        path: `${RESERVED_PAGES_COLLECTION}/pg_guide`,
+        collection: RESERVED_PAGES_COLLECTION,
+        version: 1,
+        createdAt: "2026-12-19T00:00:00.000Z",
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        ownerId: "usr_1",
+        sessionId: null,
+        createdBy: null,
+        updatedBy: null,
+        data: {
+          route: "/rollout-guide",
+          title: "Rollout Guide",
+          slug: "rollout-guide",
+          contentType: "text/html; charset=utf-8",
+          cacheControl: "private, no-store",
+          body: htmlV2,
+        },
+      },
+    ]);
+
+    const pulled = await pullProject(connection, "db_1", workDir);
+    const rawManifest = await readFile(pulled.manifestPath, "utf8");
+    const manifest = DatabaseProjectManifestSchema.parse(parseJsonc(rawManifest, pulled.manifestPath));
+    expect(manifest.pages?.routes?.["/index.html"]).toEqual({ title: "Explainer Doc" });
+    expect(manifest.pages?.routes?.["/rollout-guide"]).toEqual({
+      title: "Rollout Guide",
+      slug: "rollout-guide",
+      contentType: "text/html; charset=utf-8",
+    });
+
+    const synced = await syncProject(connection, "db_1", workDir, { dryRun: true });
+    expect(synced.hasChanges).toBe(false);
+    expect(synced.pages?.uploaded).toBe(0);
+    expect(synced.pages?.unchanged).toBe(2);
+  });
+});

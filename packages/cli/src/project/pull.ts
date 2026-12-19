@@ -19,7 +19,7 @@ import {
   type ProjectPagesConfig,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "../connection.ts";
-import { listPages, pullPagesDirectory, type PageSummary } from "../pages.ts";
+import { inferMime, listPages, pullPagesDirectory, type PageSummary } from "../pages.ts";
 import { canonicalizeRules } from "./normalize.ts";
 import type { LiveApiRecord, PullProjectOptions, PullProjectResult } from "./types.ts";
 
@@ -39,6 +39,10 @@ function inferPagesManifestConfig(pages: readonly PageSummary[], pagesDirRel: st
   for (const p of pages) {
     const html = p.contentType.toLowerCase().includes("text/html");
     const override: ProjectPageRouteOverride = {};
+    if (p.title) override.title = p.title;
+    if (p.slug) override.slug = p.slug;
+    const inferredType = inferMime(p.route === "/" || p.route.endsWith("/") ? "index.html" : p.route).type;
+    if (p.contentType && p.contentType !== inferredType) override.contentType = p.contentType;
     const expectedSpa = spa && p.route === "/index.html";
     if (p.spaFallback !== expectedSpa) override.spaFallback = p.spaFallback;
     if (html && p.hideChrome !== hideChrome) override.hideChrome = p.hideChrome;

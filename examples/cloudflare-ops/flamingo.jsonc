@@ -30,6 +30,9 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    "routes": {
+      "/": { "title": "Cloudflare Ops" },
+    },
   },
   "apis": {
     "cloudflare": {

@@ -19,6 +19,9 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    "routes": {
+      "/": { "title": "Agent Board" },
+    },
   },
   "seed": "seed.jsonc",
 }

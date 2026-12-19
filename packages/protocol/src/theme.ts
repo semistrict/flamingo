@@ -233,7 +233,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
 };
 
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary).";
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Supply an optional human-readable `title` on `flamingo:pages` documents: it sets the page `<title>`, auto-generates a unique changeable `slug` route (`/<slug>`) for non-root pages, and keeps all prior slugs redirecting with `308` when changed.";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [

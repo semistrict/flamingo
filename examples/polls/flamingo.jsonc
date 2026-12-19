@@ -20,6 +20,9 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    "routes": {
+      "/": { "title": "Team Polls" },
+    },
   },
   // Stored bindings: env.POLLS, for the page (db.env()) and for agents (code_execute).
   "bindings": {

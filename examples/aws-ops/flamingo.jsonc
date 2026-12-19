@@ -30,6 +30,9 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+    "routes": {
+      "/": { "title": "AWS Ops" },
+    },
   },
   // Keyless AWS OIDC connection: Flamingo exchanges a short-lived workload OIDC JWT via STS
   // and signs AWS API requests with SigV4 — zero static access keys anywhere.

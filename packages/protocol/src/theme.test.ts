@@ -74,4 +74,10 @@ describe("org theme UI kit discovery", () => {
       expect(SITE_THEME_GUIDE).toContain(token);
     }
   });
+
+  it("recommends optional page title and changeable slug with 308 redirects in SITE_AUTHORING_HINT", () => {
+    for (const token of ["title", "<title>", "slug", "/<slug>", "308", "flamingo:pages"]) {
+      expect(SITE_AUTHORING_HINT).toContain(token);
+    }
+  });
 });

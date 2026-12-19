@@ -11,7 +11,13 @@
     "highlights": ["Real-time LiveQuery charts", "Zero-credential USGS API bridge", "Responsive Dark & Light theme"]
   },
   "rules": "flamingo.rules",
-  "pages": { "dir": "pages", "theme": "inherit" },
+  "pages": {
+    "dir": "pages",
+    "theme": "inherit",
+    "routes": {
+      "/": { "title": "Charts Studio" }
+    }
+  },
   "apis": {
     "usgs": {
       "name": "USGS earthquake summary",

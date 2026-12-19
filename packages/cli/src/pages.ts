@@ -155,10 +155,23 @@ function isHtmlType(contentType: string): boolean {
   return contentType.toLowerCase().includes("text/html");
 }
 
+function isTextContentType(contentType: string): boolean {
+  const lower = contentType.toLowerCase();
+  return (
+    lower.startsWith("text/") ||
+    lower.includes("javascript") ||
+    lower.includes("json") ||
+    lower.includes("xml") ||
+    lower.includes("svg")
+  );
+}
+
 function isPageUnchanged(
   existing: RecordEnvelope | undefined,
   desired: {
     route: string;
+    title?: string;
+    slug?: string;
     contentType: string;
     cacheControl: string;
     spaFallback: boolean;
@@ -172,6 +185,10 @@ function isPageUnchanged(
   const data = existing?.data;
   if (!data || typeof data !== "object") return false;
   if (data.route !== desired.route) return false;
+  const existingTitle = typeof data.title === "string" && data.title.trim().length > 0 ? data.title : undefined;
+  if (existingTitle !== desired.title) return false;
+  const existingSlug = typeof data.slug === "string" && data.slug.trim().length > 0 ? data.slug : undefined;
+  if (existingSlug !== desired.slug) return false;
   if (data.contentType !== desired.contentType) return false;
   if (data.cacheControl !== desired.cacheControl) return false;
   if (Boolean(data.spaFallback) !== desired.spaFallback) return false;
@@ -254,6 +271,8 @@ export async function pushPagesDirectory(
     file: CollectedSiteFile;
     id: string;
     targetRoute: string;
+    title?: string;
+    slug?: string;
     contentType: string;
     cacheControl: string;
     inline: boolean;
@@ -306,11 +325,23 @@ export async function pushPagesDirectory(
     const previousRoute = matched?.data.route;
     const targetRoute = previousRoute === "/" ? "/" : file.route;
     const override =
-      (typeof previousRoute === "string" ? options.routes?.[previousRoute] : undefined) ?? options.routes?.[file.route];
+      (typeof previousRoute === "string" ? options.routes?.[previousRoute] : undefined) ??
+      options.routes?.[file.route] ??
+      (file.route === "/index.html" ? options.routes?.["/"] : undefined);
+    const existingTitle =
+      typeof matched?.data?.title === "string" && matched.data.title.trim().length > 0 ? matched.data.title : undefined;
+    const existingSlug =
+      typeof matched?.data?.slug === "string" && matched.data.slug.trim().length > 0 ? matched.data.slug : undefined;
+    const isRootRoute = targetRoute === "/" || canonicalKey === "/index.html";
+    const explicitTitle = override?.title?.trim() || undefined;
+    const explicitSlug = !isRootRoute ? override?.slug?.trim().toLowerCase() || undefined : undefined;
+    const desiredTitle = explicitTitle ?? existingTitle;
+    const desiredSlug = explicitSlug ?? existingSlug;
     const contentType = override?.contentType ?? file.contentType;
     const cacheControl = override?.cacheControl ?? defaultCacheControl;
     const html = isHtmlType(contentType);
-    const inline = !options.alwaysAsset && file.isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
+    const isText = override?.contentType ? isTextContentType(contentType) : file.isText;
+    const inline = !options.alwaysAsset && isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
     const body = inline ? new TextDecoder().decode(file.bytes) : undefined;
     const sha256 = await sha256Hex(file.bytes);
     const spaFallback = override?.spaFallback ?? Boolean(options.spa && canonicalKey === "/index.html");
@@ -320,6 +351,8 @@ export async function pushPagesDirectory(
       !options.force &&
       isPageUnchanged(matched, {
         route: targetRoute,
+        title: desiredTitle,
+        slug: desiredSlug,
         contentType,
         cacheControl,
         spaFallback,
@@ -333,6 +366,8 @@ export async function pushPagesDirectory(
       file,
       id,
       targetRoute,
+      ...(explicitTitle !== undefined ? { title: explicitTitle } : {}),
+      ...(explicitSlug !== undefined ? { slug: explicitSlug } : {}),
       contentType,
       cacheControl,
       inline,
@@ -383,6 +418,8 @@ export async function pushPagesDirectory(
     const content = item.inline ? { body: item.body! } : { asset: { $asset: assetId! } };
     const data: Record<string, unknown> = {
       route: item.targetRoute,
+      ...(item.title !== undefined ? { title: item.title } : {}),
+      ...(item.slug !== undefined ? { slug: item.slug } : {}),
       contentType: item.contentType,
       cacheControl: item.cacheControl,
       ...(item.spaFallback ? { spaFallback: true } : {}),
@@ -432,6 +469,8 @@ export async function pushPagesDirectory(
 export interface PageSummary {
   id: string;
   route: string;
+  title?: string;
+  slug?: string;
   contentType: string;
   storage: "inline" | "asset";
   sizeBytes: number | null;
@@ -448,6 +487,8 @@ export async function listPages(connection: FlamingoConnection, databaseId: stri
   const pages: PageSummary[] = records.map((rec) => {
     const data = rec.data ?? {};
     const route = typeof data.route === "string" ? data.route : `/${rec.id}`;
+    const title = typeof data.title === "string" && data.title.trim().length > 0 ? data.title : undefined;
+    const slug = typeof data.slug === "string" && data.slug.trim().length > 0 ? data.slug : undefined;
     const contentType = typeof data.contentType === "string" ? data.contentType : "application/octet-stream";
     const asset = asExpandedAsset(data.asset);
     const body = typeof data.body === "string" ? data.body : undefined;
@@ -456,6 +497,8 @@ export async function listPages(connection: FlamingoConnection, databaseId: stri
     return {
       id: rec.id,
       route,
+      ...(title !== undefined ? { title } : {}),
+      ...(slug !== undefined ? { slug } : {}),
       contentType,
       storage: asset ? "asset" : "inline",
       sizeBytes: asset ? (asset.sizeBytes ?? null) : body !== undefined ? Buffer.byteLength(body, "utf8") : null,

@@ -32,6 +32,13 @@ Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links st
   npx @semistrict/flamingo starters launch aws-ops --dry-run
   ```
 
+### Page Titles, Slugs & Permanent Redirects
+
+Give HTML pages in `flamingo:pages` an optional human-readable **`title`** (recommended for every page, either directly on the `flamingo:pages` record or under `pages.routes.<route>.title` in `flamingo.jsonc`):
+
+- **Sets `<title>` and readable page routes:** `title` sets the rendered page `<title>` and shell title. On non-root pages, omitting `route` (or supplying `title`) auto-generates a unique, DNS-safe **`slug`** and serves the page at `/<slug>` — so multi-page apps and agent-published docs get clean URLs without manually inventing paths.
+- **Changeable slugs with permanent redirects:** Both **page slugs** (`slug` on a `flamingo:pages` record) and **database slugs** (`database_manage({ action: "update", databaseId, slug })`) can be renamed anytime. Flamingo records every prior slug and automatically responds with **`308 Permanent Redirect`** to the current slug (preserving subpaths and query strings), so bookmarks and shared links never break.
+
 ## How a Site Runs
 
 A site's own code never runs with your Flamingo account. Opening a site URL loads a small Flamingo **shell** page, which frames your site in a **sandbox**:
@@ -70,6 +77,7 @@ import { Asset } from "@flamingo/client";
 // Inline HTML shell
 await db.collection("flamingo:pages").create({
   route: "/",
+  title: "Team Queue",
   contentType: "text/html; charset=utf-8",
   body: `<!doctype html>
 <html>
@@ -239,7 +247,9 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `route` | `string` | Route served under `/sites/:orgId/:databaseId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). |
+| `route` | `string` | Route served under `/sites/:orgId/:databaseId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). Optional on non-root pages with `title` (auto-defaults to `"/<slug>"`). |
+| `title` | `string` | Optional human-readable page title (recommended for HTML pages). Sets `<title>` and auto-generates a unique changeable `slug` on non-root pages. |
+| `slug` | `string` | Optional lowercase DNS-safe slug for non-root pages (`/<slug>`). Changeable anytime; all prior slugs redirect permanently (`308`). |
 | `contentType` | `string` | HTTP `Content-Type` header. |
 | `body` | `string` | Inline response body for small HTML/CSS/JS files. |
 | `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_write(edit)`). |

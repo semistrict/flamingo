@@ -12,7 +12,13 @@
     "requiresConnections": ["workspace-calendar"]
   },
   "rules": "flamingo.rules",
-  "pages": { "dir": "pages", "theme": "inherit" },
+  "pages": {
+    "dir": "pages",
+    "theme": "inherit",
+    "routes": {
+      "/": { "title": "Workspace Calendar" }
+    }
+  },
   "apis": {
     "agenda": {
       "name": "Google Calendar",

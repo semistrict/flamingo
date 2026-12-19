@@ -19,6 +19,10 @@
     "dir": "pages",
     "spa": false,
     "theme": "inherit",
+    // Non-root pages with a `title` automatically receive a unique changeable `slug` route (`/<slug>`).
+    "routes": {
+      "/": { "title": "Explainer Doc" },
+    },
   },
   "seed": "seed.jsonc",
 }

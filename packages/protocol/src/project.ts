@@ -8,6 +8,7 @@ import {
 } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
 import { SecretValueSchema } from "./secrets.ts";
+import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
   CompositeIndexSpecSchema,
   DatabaseTemplateInputSchema,
@@ -258,6 +259,19 @@ export const PageThemeModeSchema = z.enum(["inherit", "flamingo", "none"]);
 
 export const ProjectPageRouteOverrideSchema = z
   .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    slug: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(
+        SLUG_PATTERN,
+        `Slug must be 1-${MAX_SLUG_LENGTH} lowercase letters, digits, or hyphens, starting and ending with a letter or digit.`,
+      )
+      .refine((v) => v !== "__flamingo" && v !== "sandbox" && v !== "sandbox-ext", {
+        message: "This page slug is reserved by Flamingo.",
+      })
+      .optional(),
     spaFallback: z.boolean().optional(),
     hideChrome: z.boolean().optional(),
     theme: PageThemeModeSchema.optional(),

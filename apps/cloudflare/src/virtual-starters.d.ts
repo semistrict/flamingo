@@ -12,6 +12,8 @@ declare module "virtual:flamingo-starters" {
 
   export interface BundledStarterPage {
     route: string;
+    title?: string;
+    slug?: string;
     contentType: string;
     body: string;
     spaFallback?: boolean;
