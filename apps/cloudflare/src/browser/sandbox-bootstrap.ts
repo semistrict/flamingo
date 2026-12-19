@@ -14,6 +14,7 @@ import {
   SITE_OPEN_LINK_MESSAGE,
   SITE_POPSTATE_MESSAGE,
   SITE_READY_MESSAGE,
+  SITE_SCROLL_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   stripReservedShellHash,
   stripSandboxUrls,
@@ -23,6 +24,7 @@ import {
   type SiteNavigateOptions,
   type SiteRouteContext,
 } from "@flamingo/protocol";
+import { createScrollCollapseController } from "./chrome/scroll-collapse.ts";
 
 export interface SandboxBootstrapConfig {
   siteBase: string;
@@ -101,6 +103,87 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
   const send = (msg: Record<string, unknown>): void => {
     parent.postMessage({ ...msg, sandboxBase }, shellOrigin);
   };
+
+  // Safari-style scroll-to-collapse / scroll-up-to-reveal controller (rAF-throttled, state-change-only messages).
+  const scrollCollapse = createScrollCollapseController();
+  const nowMs = (): number => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+  let lastReportedCollapsed = false;
+  let lastViewportHeight = window.innerHeight || 0;
+  let ignoreResizeUntil = 0;
+  let scrollRaf: number | null = null;
+  let pendingScrollTarget: EventTarget | null = null;
+
+  const reportCollapsed = (next: boolean): void => {
+    if (next === lastReportedCollapsed) return;
+    lastReportedCollapsed = next;
+    ignoreResizeUntil = nowMs() + 280;
+    send({ type: SITE_SCROLL_MESSAGE, collapsed: next });
+  };
+
+  const resetScrollCollapse = (): void => {
+    scrollCollapse.reset();
+    reportCollapsed(false);
+  };
+
+  const readScrollMetrics = (target: EventTarget | null) => {
+    const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0;
+    if (!target || target === window || target === document || target === document.documentElement || target === document.body) {
+      const root = document.scrollingElement ?? document.documentElement;
+      const scrollTop = typeof window.scrollY === "number" ? window.scrollY : (root?.scrollTop ?? 0);
+      const scrollHeight = root?.scrollHeight ?? 0;
+      const clientHeight = viewportH || root?.clientHeight || 0;
+      const maxScroll = Math.max(0, scrollHeight - clientHeight);
+      return { target: window as EventTarget, scrollTop, maxScroll, eligible: scrollTop <= 0 || maxScroll > 40 };
+    }
+    if (target instanceof Element) {
+      const scrollTop = target.scrollTop;
+      const clientHeight = target.clientHeight;
+      const scrollHeight = target.scrollHeight;
+      const maxScroll = Math.max(0, scrollHeight - clientHeight);
+      const eligible = scrollTop <= 0 || (clientHeight >= viewportH * 0.45 && maxScroll > 40);
+      return { target: target as EventTarget, scrollTop, maxScroll, eligible };
+    }
+    return null;
+  };
+
+  const flushScroll = (): void => {
+    scrollRaf = null;
+    const metrics = readScrollMetrics(pendingScrollTarget);
+    pendingScrollTarget = null;
+    if (!metrics || !metrics.eligible) return;
+    const effectiveTop =
+      metrics.scrollTop > 0 && metrics.maxScroll > 0 ? Math.min(metrics.scrollTop, metrics.maxScroll) : metrics.scrollTop;
+    const vh = window.innerHeight || 0;
+    const viewportResized = vh !== lastViewportHeight;
+    lastViewportHeight = vh;
+    if ((viewportResized || nowMs() < ignoreResizeUntil) && effectiveTop > 0) {
+      scrollCollapse.sync(effectiveTop, metrics.target);
+      return;
+    }
+    reportCollapsed(scrollCollapse.update(effectiveTop, metrics.target));
+  };
+
+  const onScroll = (event: Event): void => {
+    pendingScrollTarget = event.target ?? window;
+    if (scrollRaf !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      scrollRaf = requestAnimationFrame(flushScroll);
+    } else {
+      flushScroll();
+    }
+  };
+
+  addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("scroll", onScroll, { passive: true, capture: true });
+  addEventListener(
+    "resize",
+    () => {
+      lastViewportHeight = window.innerHeight || 0;
+      ignoreResizeUntil = Math.max(ignoreResizeUntil, nowMs() + 280);
+    },
+    { passive: true },
+  );
+  addEventListener("popstate", resetScrollCollapse);
 
   const getRouteCtx = (): SiteRouteContext => ({
     siteBase,
@@ -191,12 +274,14 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
 
   /** Explicit history mutation (`pushState` / `replaceState` / `site.navigate` / hash anchor) — carries `state`. */
   const commitHistory = (mode: "push" | "replace", target: ResolvedSiteRoute, nextState: unknown): void => {
+    const routeChanged = target.path !== currentPath || target.search !== currentSearch;
     stateMutated = true;
     currentPath = target.path;
     currentSearch = target.search;
     currentHash = stripReservedShellHash(target.hash);
     currentState = nextState;
     syncFrameUrl();
+    if (routeChanged) resetScrollCollapse();
     send({
       type: SITE_LOCATION_MESSAGE,
       mode,
@@ -231,6 +316,10 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       } else {
         delete document.documentElement.dataset.flamingoAppearance;
       }
+    } else if (msg.type === SITE_SCROLL_MESSAGE && msg.collapsed === false) {
+      lastReportedCollapsed = false;
+      ignoreResizeUntil = Math.max(ignoreResizeUntil, nowMs() + 280);
+      scrollCollapse.expand();
     } else if (msg.type === SITE_HISTORY_INIT_MESSAGE) {
       if (!stateMutated && !stateInitializedFromName && currentState === null) {
         currentState = sanitizePageState(msg.state);
@@ -245,6 +334,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       currentHash = typeof msg.hash === "string" && msg.hash.startsWith("#") ? stripReservedShellHash(msg.hash) : "";
       currentState = sanitizePageState(msg.state);
       syncFrameUrl();
+      resetScrollCollapse();
       notify();
       dispatchEvent(new PopStateEvent("popstate", { state: currentState }));
       if (prevPath === currentPath && prevSearch === currentSearch && prevHash !== currentHash) {
@@ -466,6 +556,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
 
   // Native hash changes (e.g. `location.hash = "#foo"`) push a real Shell history entry without clobbering unrelated state.
   addEventListener("hashchange", () => {
+    resetScrollCollapse();
     if (suppressHashchange) return;
     const nextHash = stripReservedShellHash(location.hash || "");
     if (nextHash !== currentHash) {
@@ -485,7 +576,10 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
   });
 
   addEventListener("pagehide", () => send({ type: SITE_UNLOAD_MESSAGE }));
-  addEventListener("pageshow", () => reportMeta());
+  addEventListener("pageshow", () => {
+    resetScrollCollapse();
+    reportMeta();
+  });
   addEventListener("DOMContentLoaded", () => {
     // Re-attach at the end of window's bubble queue so page window click listeners run first.
     removeEventListener("click", handleSameSiteClick);

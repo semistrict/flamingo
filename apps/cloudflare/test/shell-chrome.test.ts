@@ -1,7 +1,11 @@
 import { FlamingoError, type PageApiStatus } from "@flamingo/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, mountChrome, type ShellRealtime } from "../src/browser/chrome.ts";
 import { buildShareableSiteUrl, copyTextToClipboard } from "../src/browser/chrome/dom.ts";
-import { createConnectionsPopover, describeApiConnection } from "../src/browser/chrome/connections-popover.ts";
+import { createPageMenuPopover, describeApiConnection } from "../src/browser/chrome/connections-popover.ts";
+import { createScrollCollapseController } from "../src/browser/chrome/scroll-collapse.ts";
+import { CHROME_STYLE } from "../src/browser/chrome/styles.ts";
+import { CONTROLS_CSS } from "../src/browser/comments/styles.ts";
 
 function apiStatus(overrides: Partial<PageApiStatus> & { id: string }): PageApiStatus {
   return {
@@ -19,6 +23,7 @@ function apiStatus(overrides: Partial<PageApiStatus> & { id: string }): PageApiS
 
 class FakeElement {
   readonly tagName: string;
+  id = "";
   className = "";
   textContent = "";
   type = "";
@@ -26,10 +31,18 @@ class FakeElement {
   href = "";
   target = "";
   rel = "";
+  name = "";
   disabled = false;
   tabIndex = 0;
   focused = false;
+  shadowRoot: FakeElement | null = null;
   children: FakeElement[] = [];
+  readonly style: Record<string, string> & {
+    cssText: string;
+    props: Map<string, string>;
+    setProperty(name: string, value: string): void;
+    getPropertyValue(name: string): string;
+  };
   readonly attrs = new Map<string, string>();
   readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
   readonly classList: {
@@ -39,6 +52,15 @@ class FakeElement {
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+    const props = new Map<string, string>();
+    this.style = {
+      cssText: "",
+      props,
+      setProperty: (name: string, value: string) => {
+        props.set(name, value);
+      },
+      getPropertyValue: (name: string) => props.get(name) ?? "",
+    } as FakeElement["style"];
     this.classList = {
       contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
       toggle: (name: string, force?: boolean) => {
@@ -50,6 +72,12 @@ class FakeElement {
         return next;
       },
     };
+  }
+
+  attachShadow(): FakeElement {
+    const root = new FakeElement("#shadow-root");
+    this.shadowRoot = root;
+    return root;
   }
 
   setAttribute(name: string, value: string): void {
@@ -70,6 +98,29 @@ class FakeElement {
     }
   }
 
+  prepend(...nodes: Array<FakeElement | string>): void {
+    const items = nodes.map((n) => {
+      if (typeof n === "string") {
+        const t = new FakeElement("#text");
+        t.textContent = n;
+        return t;
+      }
+      return n;
+    });
+    this.children.unshift(...items);
+  }
+
+  get firstChild(): FakeElement | null {
+    return this.children[0] ?? null;
+  }
+
+  insertBefore(node: FakeElement, ref: FakeElement | null): FakeElement {
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx === -1) this.children.push(node);
+    else this.children.splice(idx, 0, node);
+    return node;
+  }
+
   appendChild(node: FakeElement): FakeElement {
     this.children.push(node);
     return node;
@@ -79,6 +130,14 @@ class FakeElement {
     this.children = [];
     this.textContent = "";
     this.append(...nodes);
+  }
+
+  contains(target: unknown): boolean {
+    if (target === this) return true;
+    for (const child of this.children) {
+      if (child.contains(target)) return true;
+    }
+    return false;
   }
 
   addEventListener(type: string, fn: (ev: unknown) => void): void {
@@ -93,6 +152,11 @@ class FakeElement {
   dispatch(type: string, ev: Record<string, unknown> = {}): void {
     const event = { stopPropagation: () => {}, preventDefault: () => {}, ...ev };
     for (const fn of this.listeners.get(type) ?? []) fn(event);
+  }
+
+  dispatchEvent(ev: { type: string; detail?: unknown }): boolean {
+    this.dispatch(ev.type, ev as unknown as Record<string, unknown>);
+    return true;
   }
 
   focus(): void {
@@ -113,7 +177,11 @@ class FakeElement {
 
 function setupFakeDocument() {
   const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const documentElement = new FakeElement("html");
+  const body = new FakeElement("body");
   const doc = {
+    documentElement,
+    body,
     createElement: (tag: string) => new FakeElement(tag),
     createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
     createTextNode: (text: string) => {
@@ -135,6 +203,7 @@ function setupFakeDocument() {
     },
   };
   vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", { dispatchEvent: vi.fn() });
   return doc;
 }
 
@@ -480,23 +549,34 @@ describe("describeApiConnection", () => {
   });
 });
 
-describe("createConnectionsPopover", () => {
-  it("does zero fetches on mount, fetches lazily on click, and renders empty state with Settings link", async () => {
+describe("createPageMenuPopover", () => {
+  it("does zero fetches on mount, fetches lazily on open, renders Appearance + Connections + Owner Tools, and restores focus on Escape", async () => {
     const doc = setupFakeDocument();
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
     const onOpenApiAccess = vi.fn(async () => undefined);
+    const onSetAppearance = vi.fn();
+    const onToggleViewAsMember = vi.fn();
 
-    const handle = createConnectionsPopover({
+    const handle = createPageMenuPopover({
+      databaseId: "db_1",
+      appearancePreference: "system",
+      onSetAppearance,
+      viewAsMember: false,
+      onToggleViewAsMember,
       apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
       onOpenApiAccess,
       fetcher: fetcher as unknown as typeof fetch,
     });
 
-    // High-RTT discipline: zero fetches before user opens the popover.
+    // High-RTT discipline: zero fetches before user opens the Page Menu.
     expect(fetcher).not.toHaveBeenCalled();
 
     const trigger = handle.triggerBtn as unknown as FakeElement;
     const popover = handle.popover as unknown as FakeElement;
+    expect(trigger.getAttribute("aria-label")).toBe("Page menu");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("true");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
     trigger.dispatch("click");
     await flushAsync();
 
@@ -505,18 +585,64 @@ describe("createConnectionsPopover", () => {
       headers: { "X-Flamingo-Site": "1", "Cache-Control": "no-store" },
     });
     expect(handle.isOpen()).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(popover.collectText()).toContain("Appearance");
+    expect(popover.collectText()).toContain("API Connections");
     expect(popover.collectText()).toContain("This app doesn't use any outside API connections.");
+    expect(popover.collectText()).toContain("Owner Tools");
+    expect(popover.collectText()).toContain("Preview as member");
+    expect(popover.collectText()).toContain("Enforce Security Rules as a regular member");
+
+    // 3-way Appearance segmented control sets mode directly.
+    const lightOpt = popover.findAll((n) => n.getAttribute("data-appearance") === "light")[0]!;
+    const darkOpt = popover.findAll((n) => n.getAttribute("data-appearance") === "dark")[0]!;
+    const autoOpt = popover.findAll((n) => n.getAttribute("data-appearance") === "system")[0]!;
+    expect(autoOpt.getAttribute("aria-pressed")).toBe("true");
+    expect(lightOpt.getAttribute("aria-pressed")).toBe("false");
+    darkOpt.dispatch("click");
+    expect(onSetAppearance).toHaveBeenCalledWith("dark");
+    expect(darkOpt.getAttribute("aria-pressed")).toBe("true");
+    expect(autoOpt.getAttribute("aria-pressed")).toBe("false");
+
+    // External setAppearance updates active state.
+    handle.setAppearance("light");
+    expect(lightOpt.getAttribute("aria-pressed")).toBe("true");
+    expect(darkOpt.getAttribute("aria-pressed")).toBe("false");
+
+    // Owner Tools switch & Inspect database link.
+    const previewSwitch = popover.findAll((n) => n.getAttribute("role") === "switch")[0]!;
+    expect(previewSwitch.getAttribute("aria-checked")).toBe("false");
+    previewSwitch.dispatch("click");
+    expect(onToggleViewAsMember).toHaveBeenCalledTimes(1);
 
     const links = popover.findAll((node) => node.tagName === "A");
-    expect(links).toHaveLength(1);
-    expect(links[0]!.href).toBe("/settings/connections");
-    expect(links[0]!.target).toBe("_blank");
-    expect(links[0]!.rel).toBe("noopener");
+    expect(links.some((l) => l.href === "/settings/connections" && l.target === "_blank" && l.rel === "noopener")).toBe(true);
+    expect(links.some((l) => l.href === "/databases/db_1" && l.collectText().includes("Inspect database"))).toBe(true);
 
-    // Escape closes popover and restores focus to trigger.
+    // Escape closes menu and restores focus to trigger.
     doc.dispatch("keydown", { key: "Escape" });
     expect(handle.isOpen()).toBe(false);
     expect(trigger.focused).toBe(true);
+  });
+
+  it("omits Owner Tools for non-owners while keeping API Connections available regardless of viewAsMember", async () => {
+    setupFakeDocument();
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
+    const handle = createPageMenuPopover({
+      databaseId: "db_1",
+      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      onOpenApiAccess: vi.fn(async () => undefined),
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+
+    const trigger = handle.triggerBtn as unknown as FakeElement;
+    const popover = handle.popover as unknown as FakeElement;
+    trigger.dispatch("click");
+    await flushAsync();
+
+    expect(popover.collectText()).toContain("API Connections");
+    expect(popover.collectText()).not.toContain("Owner Tools");
+    expect(popover.collectText()).not.toContain("Preview as member");
   });
 
   it("wires Connect / Use personal token to onOpenApiAccess and Disconnect to DELETE .../connection with refresh", async () => {
@@ -566,7 +692,8 @@ describe("createConnectionsPopover", () => {
       );
     });
 
-    const handle = createConnectionsPopover({
+    const handle = createPageMenuPopover({
+      databaseId: "db_1",
       apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
       onOpenApiAccess,
       fetcher: fetcher as unknown as typeof fetch,
@@ -610,7 +737,7 @@ describe("createConnectionsPopover", () => {
     expect(handle.isOpen()).toBe(false);
   });
 
-  it("routes Disconnect through onDisconnectApi and surfaces shared-view errors cleanly without crashing (M3)", async () => {
+  it("routes Disconnect through onDisconnectApi and surfaces shared-view errors cleanly without crashing", async () => {
     setupFakeDocument();
     const apis: PageApiStatus[] = [
       apiStatus({
@@ -643,7 +770,8 @@ describe("createConnectionsPopover", () => {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
     });
 
-    const handle = createConnectionsPopover({
+    const handle = createPageMenuPopover({
+      databaseId: "db_1",
       apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
       onOpenApiAccess,
       onDisconnectApi,
@@ -655,8 +783,6 @@ describe("createConnectionsPopover", () => {
     trigger.dispatch("click");
     await flushAsync();
 
-    // org_oauth renders Connected (Org OAuth) with both Personal token + Disconnect buttons;
-    // org_shared with personalSupported: true renders Use personal token.
     expect(popover.collectText()).toContain("Connected (Org OAuth)");
     const personalBtn = popover.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Personal token")[0]!;
     expect(personalBtn).toBeTruthy();
@@ -671,7 +797,6 @@ describe("createConnectionsPopover", () => {
     await flushAsync();
     expect(onOpenApiAccess).toHaveBeenCalledWith("stripe");
 
-    // Clicking Disconnect calls onDisconnectApi (NOT direct DELETE fetch) and shows error inline.
     const callsBefore = fetcher.mock.calls.length;
     const disconnectBtn = popover.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Disconnect")[0]!;
     disconnectBtn.dispatch("click");
@@ -682,5 +807,230 @@ describe("createConnectionsPopover", () => {
     const errorEl = popover.findAll((n) => n.className === "conn-error")[0]!;
     expect(errorEl?.textContent).toBe("Stop sharing this tab before disconnecting an account.");
     expect(handle.isOpen()).toBe(true);
+  });
+});
+
+describe("uniform 28px pill styling & mountChrome top bar", () => {
+  it("enforces uniform 28px pill geometry across top bar and comments control styles", () => {
+    expect(CHROME_HEIGHT_PX).toBe(40);
+    expect(CHROME_PILL_HEIGHT_PX).toBe(28);
+    expect(CHROME_STYLE).toContain("height: 28px;");
+    expect(CHROME_STYLE).toContain("width: 20px;");
+    expect(CHROME_STYLE).toContain("height: 20px;");
+    expect(CHROME_STYLE).toContain(".bar.collapsed");
+    expect(CHROME_STYLE).toContain("transform: translateY(-100%)");
+    expect(CHROME_STYLE).toContain("prefers-reduced-motion: reduce");
+    expect(CHROME_STYLE).toContain(".reveal-strip");
+    expect(CHROME_STYLE).toContain("height: 6px;");
+    expect(CONTROLS_CSS).toContain("height: 28px;");
+    expect(CONTROLS_CSS).toContain("border-radius: 999px;");
+  });
+
+  it("hides the member preview banner when viewAsMember is false and renders it only when viewAsMember is true", () => {
+    const doc = setupFakeDocument();
+    const realtime = { pageChanged: vi.fn() } as unknown as ShellRealtime;
+    const onToggleViewAsMember = vi.fn();
+
+    mountChrome({
+      databaseName: "Orders",
+      databaseId: "db_orders",
+      realtime,
+      viewAsMember: false,
+      onToggleViewAsMember,
+      appearancePreference: "system",
+      onSetAppearance: vi.fn(),
+    });
+
+    const hostNormal = doc.body.children[0]!;
+    const shadowNormal = hostNormal.shadowRoot!;
+    expect(shadowNormal.findAll((n) => n.className.includes("member-banner-pill"))).toHaveLength(0);
+    expect(shadowNormal.findAll((n) => n.className.includes("menu-btn"))).toHaveLength(1);
+
+    doc.body.children = [];
+    mountChrome({
+      databaseName: "Orders",
+      databaseId: "db_orders",
+      realtime,
+      viewAsMember: true,
+      onToggleViewAsMember,
+      appearancePreference: "system",
+      onSetAppearance: vi.fn(),
+    });
+
+    const hostMember = doc.body.children[0]!;
+    const shadowMember = hostMember.shadowRoot!;
+    const banners = shadowMember.findAll((n) => n.className.includes("member-banner-pill"));
+    expect(banners).toHaveLength(1);
+    expect(banners[0]!.collectText().replace(/\s+/g, " ").trim()).toBe("Member preview · Exit");
+    banners[0]!.dispatch("click");
+    expect(onToggleViewAsMember).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors scroll-to-collapse, hover reveal strip, pin-open guards (popovers/focus/comments/modal), and pageChanged reset", async () => {
+    const doc = setupFakeDocument();
+    const pageChanged = vi.fn();
+    const realtime = { pageChanged } as unknown as ShellRealtime;
+    const onCollapsedChange = vi.fn();
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
+
+    const handle = mountChrome({
+      databaseName: "Tracker",
+      databaseId: "db_tracker",
+      realtime,
+      appearancePreference: "system",
+      onSetAppearance: vi.fn(),
+      apisUrl: "/v1/orgs/org_1/dbs/db_tracker/apis",
+      onOpenApiAccess: vi.fn(async () => undefined),
+      onCollapsedChange,
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+
+    const host = doc.body.children[0]!;
+    const shadow = host.shadowRoot!;
+    const bar = shadow.findAll((n) => n.tagName === "HEADER")[0]!;
+    const revealStrip = shadow.findAll((n) => n.className.includes("reveal-strip"))[0]!;
+    const menuBtn = shadow.findAll((n) => n.className.includes("menu-btn"))[0]!;
+    const presenceBtn = shadow.findAll((n) => n.className.includes("presence-btn"))[0]!;
+
+    // Collapse slides bar up, zeroes --flamingo-chrome-height, and activates the 6px reveal strip.
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+    expect(bar.classList.contains("collapsed")).toBe(true);
+    expect(revealStrip.classList.contains("active")).toBe(true);
+    expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe("0px");
+    expect(onCollapsedChange).toHaveBeenLastCalledWith(true);
+
+    // Moving cursor to top 6px reveal strip immediately expands the bar.
+    revealStrip.dispatch("mouseenter");
+    expect(handle.isCollapsed()).toBe(false);
+    expect(bar.classList.contains("collapsed")).toBe(false);
+    expect(revealStrip.classList.contains("active")).toBe(false);
+    expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe(`${CHROME_HEIGHT_PX}px`);
+    expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
+
+    // Opening Page Menu pins chrome open; scroll collapse is ignored while open.
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+    menuBtn.dispatch("click");
+    await flushAsync();
+    expect(handle.isCollapsed()).toBe(false);
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(false);
+
+    // Opening Presence closes Page Menu and keeps chrome pinned open.
+    presenceBtn.dispatch("click");
+    expect(menuBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(presenceBtn.getAttribute("aria-expanded")).toBe("true");
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(false);
+
+    // Closing Presence releases the popover pin so scroll collapse works again.
+    presenceBtn.dispatch("click");
+    expect(presenceBtn.getAttribute("aria-expanded")).toBe("false");
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+
+    // Focus entering <flamingo-chrome> reveals & pins; focus leaving unpins.
+    host.dispatch("focusin");
+    expect(handle.isCollapsed()).toBe(false);
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(false);
+    host.dispatch("focusout", { relatedTarget: null });
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+
+    // Comments sidebar pin event reveals & pins open.
+    host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: true } });
+    expect(handle.isCollapsed()).toBe(false);
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(false);
+    host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: false } });
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+
+    // Connection Access modal pin reveals & pins open.
+    handle.setPinned("access-modal", true);
+    expect(handle.isCollapsed()).toBe(false);
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(false);
+    handle.setPinned("access-modal", false);
+    handle.setCollapsed(true);
+    expect(handle.isCollapsed()).toBe(true);
+
+    // Route change resets collapsed to false and notifies realtime.
+    handle.pageChanged();
+    expect(handle.isCollapsed()).toBe(false);
+    expect(pageChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createScrollCollapseController", () => {
+  it("requires both scrollTop >= 56 and cumulative downward scroll >= 24px before collapsing", () => {
+    const ctrl = createScrollCollapseController();
+
+    expect(ctrl.isCollapsed()).toBe(false);
+    // Below 56px top offset: never collapses even with > 24px downward scroll.
+    expect(ctrl.update(30)).toBe(false);
+    expect(ctrl.update(55)).toBe(false);
+
+    // Reversing direction resets downward accumulator; small push past 56px (< 24px) stays expanded.
+    expect(ctrl.update(50)).toBe(false);
+    expect(ctrl.update(60)).toBe(false); // downAccum = 10
+    expect(ctrl.update(73)).toBe(false); // downAccum = 23
+
+    // Crossing 24px cumulative downward scroll at scrollTop >= 56 collapses cleanly.
+    expect(ctrl.update(74)).toBe(true); // downAccum = 24
+    expect(ctrl.isCollapsed()).toBe(true);
+  });
+
+  it("ignores tiny upward micro-scrolls (< 14px) and reveals on >= 14px upward scroll", () => {
+    const ctrl = createScrollCollapseController();
+    expect(ctrl.update(180)).toBe(true);
+
+    expect(ctrl.update(175)).toBe(true); // upAccum = 5
+    expect(ctrl.update(167)).toBe(true); // upAccum = 13
+    expect(ctrl.update(166)).toBe(false); // upAccum = 14 -> reveals
+  });
+
+  it("expands immediately near top of page (scrollTop <= 16) and on negative overscroll", () => {
+    const ctrl = createScrollCollapseController();
+    expect(ctrl.update(200)).toBe(true);
+
+    // Jumping directly to scrollTop <= 16 expands immediately.
+    expect(ctrl.update(16)).toBe(false);
+
+    // Re-collapse, then test negative iOS elastic overscroll and rebound.
+    expect(ctrl.update(120)).toBe(true);
+    expect(ctrl.update(-24)).toBe(false);
+    expect(ctrl.update(0)).toBe(false);
+    expect(ctrl.update(12)).toBe(false);
+  });
+
+  it("handles container switches, resize sync(), external expand(), and reset()", () => {
+    const ctrl = createScrollCollapseController();
+    const containerA = { id: "a" };
+    const containerB = { id: "b" };
+
+    expect(ctrl.update(100, containerA)).toBe(true);
+
+    // Switching to another scroll container resets baseline without bogus cross-container delta.
+    expect(ctrl.update(40, containerB)).toBe(true);
+    expect(ctrl.update(30, containerB)).toBe(true); // upAccum = 10 < 14
+    expect(ctrl.update(26, containerB)).toBe(false); // upAccum = 14 -> reveals
+
+    // Re-collapse on containerA, then absorb viewport resize clamp via sync().
+    expect(ctrl.update(200, containerA)).toBe(false); // container switch resets baseline to 200
+    expect(ctrl.update(230, containerA)).toBe(true); // +30 >= 24 -> collapses
+    expect(ctrl.sync(190, containerA)).toBe(true); // resize clamp absorbed, stays collapsed
+    expect(ctrl.update(180, containerA)).toBe(true); // only 10px up after sync
+
+    // External expand() keeps baseline at 180 so scrolling down another 24px re-collapses cleanly.
+    expect(ctrl.expand()).toBe(false);
+    expect(ctrl.update(200, containerA)).toBe(false); // +20 < 24
+    expect(ctrl.update(204, containerA)).toBe(true); // +24 -> re-collapses
+
+    // Reset returns to clean top-of-page expanded state.
+    expect(ctrl.reset()).toBe(false);
+    expect(ctrl.isCollapsed()).toBe(false);
   });
 });

@@ -1,89 +1,100 @@
 import type { PageApiStatus, PresenceViewer, ThemeAppearance } from "@flamingo/protocol";
-import { createConnectionsPopover, describeApiConnection } from "./chrome/connections-popover.ts";
+import { createPageMenuPopover, describeApiConnection } from "./chrome/connections-popover.ts";
 import {
+  appendNodes,
   avatar,
   buildShareableSiteUrl,
   createCopyLinkControl,
-  createMemberButton,
+  createMemberBannerPill,
   createStarButton,
   el,
-  renderThemeButton,
 } from "./chrome/dom.ts";
 import { ShellRealtime } from "./chrome/realtime.ts";
-import { CHROME_HEIGHT_PX, CHROME_STYLE } from "./chrome/styles.ts";
+import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, CHROME_STYLE } from "./chrome/styles.ts";
 
 /**
- * The Flamingo top bar of a hosted site's shell: a link back to the console, the database,
- * shareable link copy, lazy API connections status, and live presence over the realtime socket.
+ * The Flamingo top bar of a hosted site's shell: console link, database pill, star toggle,
+ * comments slot, active member preview indicator, link copy, live presence, and unified Page Menu,
+ * with scroll-to-collapse and pin-open guards.
  */
 
-export { buildShareableSiteUrl, CHROME_HEIGHT_PX, describeApiConnection, ShellRealtime };
+export { buildShareableSiteUrl, CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, describeApiConnection, ShellRealtime };
 
 type PresenceStatus = "connecting" | "live" | "offline";
 
 export interface ChromeHandle {
-  /** The page path changed: re-announce presence. */
+  /** The page path changed: re-announce presence and expand the top bar. */
   pageChanged(): void;
-  /** Reflect an updated appearance preference on the toggle button. */
+  /** Reflect an updated appearance preference in the Page Menu. */
   setAppearance?(appearance: ThemeAppearance): void;
+  /** Collapse or expand the top bar (honoring active pin-open guards). */
+  setCollapsed(collapsed: boolean): void;
+  /** Pin the top bar open for a named reason (e.g. "comments", "access-modal"). */
+  setPinned(reason: string, pinned: boolean): void;
+  /** Whether the top bar is currently collapsed. */
+  isCollapsed(): boolean;
 }
 
-export function mountChrome(opts: {
+export interface MountChromeOptions {
   databaseName: string;
   databaseId: string;
   realtime: ShellRealtime;
   starred?: boolean;
   onToggleStar?: (nextStarred: boolean) => Promise<boolean> | boolean;
   appearancePreference?: ThemeAppearance;
+  onSetAppearance?: (appearance: ThemeAppearance) => void;
   onToggleAppearance?: () => void;
   viewAsMember?: boolean;
   onToggleViewAsMember?: () => void;
   apisUrl?: string;
   onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
   onDisconnectApi?: (apiId: string) => Promise<void>;
-}): ChromeHandle {
+  onCollapsedChange?: (collapsed: boolean) => void;
+  fetcher?: typeof fetch;
+}
+
+export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
   const host = document.createElement("flamingo-chrome");
-  host.style.cssText = `position:fixed;top:0;left:0;right:0;height:${CHROME_HEIGHT_PX}px;z-index:2147483000;display:block;`;
+  host.style.cssText = `position:fixed;top:0;left:0;right:0;height:${CHROME_HEIGHT_PX}px;z-index:2147483000;display:block;pointer-events:none;`;
   const shadow = host.attachShadow({ mode: "open" });
   const style = el("style");
   style.textContent = CHROME_STYLE;
 
+  const revealStrip = el("div", "reveal-strip");
+  revealStrip.setAttribute("aria-hidden", "true");
+
   const bar = el("header", "bar");
   bar.setAttribute("aria-label", "Flamingo database bar");
+
   const left = el("div", "left");
   const brand = el("a", "brand");
   brand.href = "/";
   brand.title = "Back to Flamingo Console";
   brand.setAttribute("aria-label", brand.title);
-  brand.append(el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
-  const dbPill = el("a", "db-pill", opts.databaseName);
+  appendNodes(brand, el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
+
+  const dbPill = el("a", "db-pill");
   dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
   dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;
-  left.append(brand, el("span", "sep", "/"), dbPill);
+  appendNodes(dbPill, el("span", "db-pill-text", opts.databaseName));
+
+  appendNodes(left, brand, el("span", "sep", "/"), dbPill);
   if (opts.onToggleStar) {
-    left.append(createStarButton(opts.databaseName, Boolean(opts.starred), opts.onToggleStar));
+    appendNodes(left, createStarButton(opts.databaseName, Boolean(opts.starred), opts.onToggleStar));
   }
 
   const right = el("div", "right");
   const actionsSlot = document.createElement("slot");
   actionsSlot.name = "actions";
+
+  // Show the amber member preview banner ONLY while `viewAsMember === true`.
+  const memberBannerPill =
+    opts.viewAsMember && opts.onToggleViewAsMember ? createMemberBannerPill(opts.onToggleViewAsMember) : null;
+
   const copyLink = createCopyLinkControl();
-  let themeBtn: HTMLButtonElement | null = null;
-  const renderThemeBtn = (mode: ThemeAppearance) => renderThemeButton(themeBtn, mode);
-  if (opts.onToggleAppearance) {
-    themeBtn = el("button", "theme-btn");
-    themeBtn.type = "button";
-    renderThemeBtn(opts.appearancePreference ?? "system");
-    themeBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      opts.onToggleAppearance!();
-    });
-  }
-  const memberBtn = opts.onToggleViewAsMember
-    ? createMemberButton(Boolean(opts.viewAsMember), opts.onToggleViewAsMember)
-    : null;
+
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
   presenceBtn.setAttribute("aria-labelledby", "presence-label");
@@ -93,42 +104,109 @@ export function mountChrome(opts: {
   const avatarsEl = el("span", "avatars");
   const labelEl = el("span", "label", "Presence…");
   labelEl.id = "presence-label";
-  presenceBtn.append(dot, avatarsEl, labelEl);
+  appendNodes(presenceBtn, dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
+
+  let collapsed = false;
+  const pins = new Set<string>();
+
+  const applyCollapsed = (next: boolean) => {
+    if (next === collapsed) return;
+    collapsed = next;
+    host.classList.toggle("collapsed", collapsed);
+    bar.classList.toggle("collapsed", collapsed);
+    revealStrip.classList.toggle("active", collapsed);
+    document.documentElement.style.setProperty(
+      "--flamingo-chrome-height",
+      collapsed ? "0px" : `${CHROME_HEIGHT_PX}px`,
+    );
+    opts.onCollapsedChange?.(collapsed);
+  };
+
+  const setPinned = (reason: string, pinned: boolean) => {
+    if (pinned) {
+      pins.add(reason);
+      applyCollapsed(false);
+    } else {
+      pins.delete(reason);
+    }
+  };
+
+  const setCollapsed = (next: boolean) => {
+    applyCollapsed(pins.size > 0 ? false : next);
+  };
 
   let popOpen = false;
   const setPopOpen = (next: boolean) => {
-    if (next) connections?.close();
+    if (next === popOpen) return;
+    if (next) pageMenu?.close();
     popOpen = next;
     popover.classList.toggle("open", popOpen);
     presenceBtn.setAttribute("aria-expanded", popOpen ? "true" : "false");
+    setPinned("presence", popOpen);
   };
 
-  const connections =
-    opts.apisUrl && opts.onOpenApiAccess
-      ? createConnectionsPopover({
-          apisUrl: opts.apisUrl,
-          onOpenApiAccess: opts.onOpenApiAccess,
-          ...(opts.onDisconnectApi ? { onDisconnectApi: opts.onDisconnectApi } : {}),
-          onWillOpen: () => {
-            if (popOpen) setPopOpen(false);
-          },
-        })
-      : null;
+  const hasMenuSections = Boolean(
+    opts.onSetAppearance ||
+      opts.onToggleAppearance ||
+      (opts.apisUrl && opts.onOpenApiAccess) ||
+      opts.onToggleViewAsMember,
+  );
+  const pageMenu = hasMenuSections
+    ? createPageMenuPopover({
+        databaseId: opts.databaseId,
+        ...(opts.appearancePreference ? { appearancePreference: opts.appearancePreference } : {}),
+        ...(opts.onSetAppearance ? { onSetAppearance: opts.onSetAppearance } : {}),
+        ...(opts.onToggleAppearance ? { onToggleAppearance: opts.onToggleAppearance } : {}),
+        ...(opts.viewAsMember !== undefined ? { viewAsMember: opts.viewAsMember } : {}),
+        ...(opts.onToggleViewAsMember ? { onToggleViewAsMember: opts.onToggleViewAsMember } : {}),
+        ...(opts.apisUrl ? { apisUrl: opts.apisUrl } : {}),
+        ...(opts.onOpenApiAccess ? { onOpenApiAccess: opts.onOpenApiAccess } : {}),
+        ...(opts.onDisconnectApi ? { onDisconnectApi: opts.onDisconnectApi } : {}),
+        ...(opts.fetcher ? { fetcher: opts.fetcher } : {}),
+        onWillOpen: () => {
+          if (popOpen) setPopOpen(false);
+        },
+        onOpenChange: (open) => {
+          setPinned("menu", open);
+        },
+      })
+    : null;
 
-  right.append(
+  appendNodes(
+    right,
     actionsSlot,
+    ...(memberBannerPill ? [memberBannerPill] : []),
     copyLink.button,
     copyLink.liveRegion,
-    ...(connections ? [connections.triggerBtn, connections.popover] : []),
-    ...(memberBtn ? [memberBtn] : []),
-    ...(themeBtn ? [themeBtn] : []),
     presenceBtn,
     popover,
+    ...(pageMenu ? [pageMenu.triggerBtn, pageMenu.popover] : []),
   );
-  bar.append(left, right);
-  shadow.append(style, bar);
-  document.body.prepend(host);
+  appendNodes(bar, left, right);
+  appendNodes(shadow, style, revealStrip, bar);
+  document.body.insertBefore(host, document.body.firstChild);
+
+  const reveal = () => setCollapsed(false);
+  revealStrip.addEventListener("mouseenter", reveal);
+  revealStrip.addEventListener("pointerdown", reveal);
+  revealStrip.addEventListener("click", reveal);
+
+  host.addEventListener("focusin", () => setPinned("focus", true));
+  host.addEventListener("focusout", (ev) => {
+    const nextTarget = (ev as FocusEvent).relatedTarget as Node | null;
+    const stillInside =
+      nextTarget !== null &&
+      ((typeof host.contains === "function" && host.contains(nextTarget)) ||
+        (typeof shadow.contains === "function" && shadow.contains(nextTarget)));
+    if (!stillInside) setPinned("focus", false);
+  });
+  host.addEventListener("flamingo:chrome-pin", (ev) => {
+    const detail = (ev as CustomEvent<{ key?: unknown; pinned?: unknown }>).detail;
+    if (detail && typeof detail.key === "string") {
+      setPinned(detail.key, Boolean(detail.pinned));
+    }
+  });
 
   presenceBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -156,7 +234,7 @@ export function mountChrome(opts: {
     popover.replaceChildren();
     if (status !== "live") {
       labelEl.textContent = status === "connecting" ? "Connecting…" : "Offline";
-      popover.append(el("div", "pop-title", status === "connecting" ? "Connecting to live presence…" : "Presence disconnected"));
+      appendNodes(popover, el("div", "pop-title", status === "connecting" ? "Connecting to live presence…" : "Presence disconnected"));
       return;
     }
     const others = viewers.filter((v) => v.id !== selfId);
@@ -164,23 +242,23 @@ export function mountChrome(opts: {
     for (const v of others.slice(0, 5)) {
       const av = avatar(v);
       av.title = v.name + (v.tabs > 1 ? ` (${v.tabs} tabs)` : "");
-      avatarsEl.append(av);
+      appendNodes(avatarsEl, av);
     }
     if (others.length > 5) {
       const extra = el("span", "avatar overflow", `+${others.length - 5}`);
       extra.title = `${others.length - 5} more viewing`;
-      avatarsEl.append(extra);
+      appendNodes(avatarsEl, extra);
     }
     labelEl.textContent =
       others.length === 0 ? "Just you" : others.length === 1 ? `${others[0]!.name} is here` : `${others.length} others here`;
-    popover.append(el("div", "pop-title", `On this page (${viewers.length})`));
+    appendNodes(popover, el("div", "pop-title", `On this page (${viewers.length})`));
     for (const v of self ? [...others, self] : others) {
       const meta: string[] = [];
       if (v.id === selfId) meta.push("you");
       if (v.tabs > 1) meta.push(`${v.tabs} tabs`);
       const row = el("div", "pop-row");
-      row.append(avatar(v), el("span", "pop-name", v.name), el("span", "pop-meta", meta.join(" · ")));
-      popover.append(row);
+      appendNodes(row, avatar(v), el("span", "pop-name", v.name), el("span", "pop-meta", meta.join(" · ")));
+      appendNodes(popover, row);
     }
   };
   render();
@@ -196,5 +274,15 @@ export function mountChrome(opts: {
     }
     render();
   };
-  return { pageChanged: () => opts.realtime.pageChanged(), setAppearance: renderThemeBtn };
+
+  return {
+    pageChanged: () => {
+      setCollapsed(false);
+      opts.realtime.pageChanged();
+    },
+    setAppearance: (mode) => pageMenu?.setAppearance(mode),
+    setCollapsed,
+    setPinned,
+    isCollapsed: () => collapsed,
+  };
 }

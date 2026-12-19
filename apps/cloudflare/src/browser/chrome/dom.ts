@@ -1,4 +1,4 @@
-import { isReservedShellHash, type PresenceViewer, type ThemeAppearance } from "@flamingo/protocol";
+import { isReservedShellHash, type PresenceViewer } from "@flamingo/protocol";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COPY_FEEDBACK_MS = 1_800;
@@ -15,9 +15,33 @@ export const CHROME_ICONS = {
     "M4.25 5.5h7.5v2.25a3.75 3.75 0 0 1-7.5 0V5.5Z",
     "M8 11.5v2.5",
   ],
+  ellipsis: [
+    "M3.5 8a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0",
+    "M7.25 8a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0",
+    "M11 8a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0",
+  ],
+  auto: [
+    "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z",
+    "M8 2.5v11",
+    "M8 5.25l2.75 2.75",
+    "M8 8.25l2.25 2.25",
+  ],
+  sun: [
+    "M8 5.25a2.75 2.75 0 1 0 0 5.5 2.75 2.75 0 0 0 0-5.5Z",
+    "M8 1.75v1.5",
+    "M8 12.75v1.5",
+    "M1.75 8h1.5",
+    "M12.75 8h1.5",
+    "M3.58 3.58l1.06 1.06",
+    "M11.36 11.36l1.06 1.06",
+    "M12.42 3.58l-1.06 1.06",
+    "M4.64 11.36l-1.06 1.06",
+  ],
+  moon: ["M12.75 9.8A5.25 5.25 0 0 1 6.2 3.25a5.25 5.25 0 1 0 6.55 6.55Z"],
+  arrowRight: ["M3.25 8h9.5", "M9 4.25 12.75 8 9 11.75"],
 } as const;
 
-export function chromeIcon(paths: readonly string[], size = 13): SVGSVGElement {
+export function chromeIcon(paths: readonly string[], size = 14): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("width", String(size));
@@ -165,33 +189,25 @@ export function createStarButton(
   return starBtn;
 }
 
-export function renderThemeButton(themeBtn: HTMLButtonElement | null, mode: ThemeAppearance): void {
-  if (!themeBtn) return;
-  const icon = mode === "light" ? "☀" : mode === "dark" ? "☾" : "◐";
-  const text = mode === "light" ? "Light" : mode === "dark" ? "Dark" : "Auto";
-  themeBtn.replaceChildren(icon, el("span", "theme-text", text));
-  themeBtn.title = `Theme: ${text} (click to switch)`;
-  themeBtn.setAttribute("aria-label", `Switch theme (current: ${text})`);
-}
-
-export function createMemberButton(
-  viewAsMember: boolean,
-  onToggleViewAsMember: () => void,
-): HTMLButtonElement {
-  const memberBtn = el("button", viewAsMember ? "member-btn active" : "member-btn");
-  memberBtn.type = "button";
-  const prefix = viewAsMember ? "Viewing as " : "View as ";
-  memberBtn.setAttribute("aria-label", prefix + "member");
-  appendNodes(memberBtn, el("span", "member-prefix", prefix), "member");
-  memberBtn.title = viewAsMember
-    ? "Security Rules are enforced for you on this page (click to return to owner bypass)"
-    : "Enforce Security Rules for you on this page instead of bypassing as owner";
-  memberBtn.setAttribute("aria-pressed", viewAsMember ? "true" : "false");
-  memberBtn.addEventListener("click", (ev) => {
+/**
+ * Active-only amber pill rendered in the top bar exclusively while `viewAsMember === true`.
+ * Clicking exits member preview back to owner mode.
+ */
+export function createMemberBannerPill(onExitMemberPreview: () => void): HTMLButtonElement {
+  const btn = el("button", "member-banner-pill");
+  btn.type = "button";
+  btn.setAttribute("aria-label", "Member preview · Exit");
+  btn.title = "Security Rules are enforced for you on this page. Click to return to owner view.";
+  const dot = el("span", "member-banner-dot");
+  dot.setAttribute("aria-hidden", "true");
+  const label = el("span", "member-banner-label");
+  appendNodes(label, "Member", el("span", "member-banner-word", " preview"), " · Exit");
+  appendNodes(btn, dot, label);
+  btn.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    onToggleViewAsMember();
+    onExitMemberPreview();
   });
-  return memberBtn;
+  return btn;
 }
 
 export interface CopyLinkControl {
@@ -216,7 +232,7 @@ export function createCopyLinkControl(
     button.title = "Copy link to this page";
     button.setAttribute("aria-label", "Copy link to this page");
     label.textContent = "Copy link";
-    button.replaceChildren(chromeIcon(CHROME_ICONS.link, 13), label);
+    button.replaceChildren(chromeIcon(CHROME_ICONS.link, 14), label);
   };
 
   const renderCopied = () => {
@@ -224,7 +240,7 @@ export function createCopyLinkControl(
     button.title = "Link copied";
     button.setAttribute("aria-label", "Link copied");
     label.textContent = "Copied";
-    button.replaceChildren(chromeIcon(CHROME_ICONS.check, 13), label);
+    button.replaceChildren(chromeIcon(CHROME_ICONS.check, 14), label);
   };
 
   renderIdle();

@@ -17,7 +17,7 @@ export function mountCommentsControls(onToggle: () => void): CommentsControls {
   topbarBtn.type = "button";
   topbarBtn.className = "btn";
   topbarBtn.title = "Comments";
-  topbarBtn.append(svgIcon(ICONS.comment, 13));
+  topbarBtn.append(svgIcon(ICONS.comment, 14));
   const btnLabel = document.createElement("span");
   btnLabel.className = "btn-label";
   btnLabel.textContent = "Comments";
@@ -48,6 +48,10 @@ export function mountCommentsControls(onToggle: () => void): CommentsControls {
     hostShadow,
     setOpen(open) {
       topbarBtn.classList.toggle("active", open);
+      const targetChrome = chromeHost ?? document.querySelector("flamingo-chrome");
+      targetChrome?.dispatchEvent(
+        new CustomEvent("flamingo:chrome-pin", { detail: { key: "comments", pinned: open } }),
+      );
     },
     setBadgeCount(openOnRoute) {
       badgeEl.textContent = String(openOnRoute);

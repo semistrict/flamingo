@@ -55,37 +55,41 @@ export const CONTROLS_CSS = `
   :host {
     all: initial; display: inline-flex; align-items: center; gap: 6px;
     font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-    font-size: 12px; color: var(--foreground, #f4f4f8);
+    font-size: 12px; line-height: 1; color: var(--foreground, #f4f4f8);
   }
   .btn {
-    all: unset; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
-    border-radius: 999px; background: color-mix(in oklch, var(--foreground, #ffffff) 6%, transparent);
-    border: 1px solid var(--border, rgba(255, 255, 255, 0.12)); color: var(--foreground, #e4e6f2); font-family: inherit;
-    font-size: 12px; font-weight: 500; cursor: pointer; user-select: none;
+    all: unset; box-sizing: border-box; height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
+    border-radius: 999px; background: color-mix(in oklch, var(--foreground, #ffffff) 5%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1)); color: var(--foreground, #d4d6e4); font-family: inherit;
+    font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; user-select: none;
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
   }
   .btn:hover {
-    background: color-mix(in oklch, var(--foreground, #ffffff) 12%, transparent);
-    border-color: color-mix(in oklch, var(--foreground, #ffffff) 24%, transparent);
+    background: color-mix(in oklch, var(--foreground, #ffffff) 10%, transparent);
+    border-color: color-mix(in oklch, var(--foreground, #ffffff) 22%, transparent);
+  }
+  .btn:focus-visible {
+    outline: 2px solid var(--primary, #ff6b9d);
+    outline-offset: 2px;
   }
   .btn.active {
-    background: color-mix(in oklch, var(--primary, #f472b6) 20%, transparent);
-    border-color: color-mix(in oklch, var(--primary, #f472b6) 60%, transparent);
+    background: color-mix(in oklch, var(--primary, #f472b6) 18%, transparent);
+    border-color: color-mix(in oklch, var(--primary, #f472b6) 52%, transparent);
     color: var(--foreground, #ffffff);
   }
   .badge {
-    display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px;
+    display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px;
     padding: 0 5px; border-radius: 999px;
     background: var(--primary, oklch(0.69 0.21 355));
     color: var(--primary-foreground, #ffffff);
-    font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    font-size: 10px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
   }
   .badge.zero {
     background: var(--muted, rgba(255, 255, 255, 0.12));
     color: var(--muted-foreground, rgba(255, 255, 255, 0.62));
   }
   @media (max-width: 620px) {
-    .btn { padding: 6px 8px; }
+    .btn { min-width: 28px; height: 28px; padding: 0 7px; justify-content: center; gap: 4px; }
     .btn-label {
       position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
     }

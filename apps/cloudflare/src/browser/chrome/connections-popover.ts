@@ -1,4 +1,4 @@
-import type { PageApiStatus } from "@flamingo/protocol";
+import type { PageApiStatus, ThemeAppearance } from "@flamingo/protocol";
 import { SITE_REQUEST_HEADER } from "../../sites/shell-config.ts";
 import { appendNodes, CHROME_ICONS, chromeIcon, el } from "./dom.ts";
 
@@ -25,25 +25,56 @@ export interface ApiConnectionPresentation {
   secondaryAction?: ApiConnectionSecondaryAction;
 }
 
-export interface ConnectionsPopoverOptions {
+export interface ConnectionsSectionOptions {
   apisUrl: string;
   onOpenApiAccess: (apiId: string) => Promise<PageApiStatus | void>;
   onDisconnectApi?: (apiId: string) => Promise<void>;
-  onWillOpen?: () => void;
   fetcher?: typeof fetch;
 }
 
-export interface ConnectionsPopoverHandle {
+export interface ConnectionsSectionHandle {
+  element: HTMLDivElement;
+  onMenuOpen(): void;
+  isAccessModalOpen(): boolean;
+}
+
+export interface PageMenuPopoverOptions {
+  databaseId: string;
+  appearancePreference?: ThemeAppearance;
+  onSetAppearance?: (appearance: ThemeAppearance) => void;
+  onToggleAppearance?: () => void;
+  viewAsMember?: boolean;
+  onToggleViewAsMember?: () => void;
+  apisUrl?: string;
+  onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
+  onDisconnectApi?: (apiId: string) => Promise<void>;
+  onWillOpen?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  fetcher?: typeof fetch;
+}
+
+export interface PageMenuPopoverHandle {
   triggerBtn: HTMLButtonElement;
   popover: HTMLDivElement;
   isOpen(): boolean;
   close(): void;
+  setAppearance(appearance: ThemeAppearance): void;
 }
 
 const CACHE_TTL_MS = 5_000;
 const REQUEST_HEADERS = { [SITE_REQUEST_HEADER]: "1", "Cache-Control": "no-store" } as const;
 
-/** Classify a `PageApiStatus` into a concise badge and actions for the Shell popover. */
+const APPEARANCE_OPTIONS: ReadonlyArray<{
+  mode: ThemeAppearance;
+  label: string;
+  icon: readonly string[];
+}> = [
+  { mode: "system", label: "Auto", icon: CHROME_ICONS.auto },
+  { mode: "light", label: "Light", icon: CHROME_ICONS.sun },
+  { mode: "dark", label: "Dark", icon: CHROME_ICONS.moon },
+];
+
+/** Classify a `PageApiStatus` into a concise badge and actions for the Page Menu. */
 export function describeApiConnection(api: PageApiStatus): ApiConnectionPresentation {
   const displayName = api.name?.trim() || api.id;
   if (api.grantState === "needs_connect" || (api.auth === "oauth2" && api.connected === false)) {
@@ -112,41 +143,24 @@ function createSettingsLink(label: string): HTMLAnchorElement {
 const toErrorText = (err: unknown, fallback: string) =>
   err instanceof Error && err.message ? err.message : fallback;
 
-/** Lazy-loaded Shadow DOM popover showing declared API connections and 1-click connect/disconnect controls. */
-export function createConnectionsPopover(opts: ConnectionsPopoverOptions): ConnectionsPopoverHandle {
+/**
+ * Lazy-loaded API Connections section embedded inside the Page Menu popover.
+ * Performs zero network fetches on mount; loads only when `onMenuOpen()` is called.
+ */
+export function createConnectionsSection(opts: ConnectionsSectionOptions): ConnectionsSectionHandle {
   const doFetch = opts.fetcher ?? globalThis.fetch.bind(globalThis);
-  const triggerBtn = el("button", "conn-btn");
-  triggerBtn.type = "button";
-  triggerBtn.title = "API connections";
-  triggerBtn.setAttribute("aria-label", "API connections");
-  triggerBtn.setAttribute("aria-haspopup", "dialog");
-  triggerBtn.setAttribute("aria-expanded", "false");
-  appendNodes(triggerBtn, chromeIcon(CHROME_ICONS.plug, 13), el("span", "conn-text", "Connections"));
+  const section = el("section", "menu-section conn-section");
+  const title = el("div", "menu-section-title", "API Connections");
+  const body = el("div", "conn-body");
+  appendNodes(section, title, body);
 
-  const popover = el("div", "popover conn-popover");
-  popover.setAttribute("role", "dialog");
-  popover.setAttribute("aria-label", "API connections");
-  popover.tabIndex = -1;
-
-  let open = false, loading = false, accessModalOpen = false;
+  let loading = false;
+  let accessModalOpen = false;
   let errorText: string | null = null;
   let apis: PageApiStatus[] | null = null;
-  let fetchedAt = 0, requestSeq = 0;
+  let fetchedAt = 0;
+  let requestSeq = 0;
   const busyById = new Map<string, "access" | "disconnect">();
-
-  const setOpen = (next: boolean) => {
-    if (next === open) return;
-    if (next) opts.onWillOpen?.();
-    open = next;
-    popover.classList.toggle("open", open);
-    triggerBtn.classList.toggle("active", open);
-    triggerBtn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) {
-      if (apis === null || Date.now() - fetchedAt > CACHE_TTL_MS) void load(false);
-      else render();
-      popover.focus({ preventScroll: true });
-    }
-  };
 
   async function load(force: boolean): Promise<void> {
     if (!force && loading) return;
@@ -188,7 +202,7 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
     } finally {
       busyById.delete(apiId);
       accessModalOpen = false;
-      if (open && succeeded) void load(true);
+      if (succeeded) void load(true);
       else render();
     }
   }
@@ -219,13 +233,12 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
   }
 
   function render(): void {
-    popover.replaceChildren();
-    appendNodes(popover, el("div", "pop-title", "API Connections"));
-    if (errorText) appendNodes(popover, el("div", "conn-error", errorText));
+    body.replaceChildren();
+    if (errorText) appendNodes(body, el("div", "conn-error", errorText));
     if (loading && apis === null) {
       const row = el("div", "conn-loading");
       appendNodes(row, el("span", "conn-spinner"), el("span", undefined, "Loading connections…"));
-      appendNodes(popover, row);
+      appendNodes(body, row);
       return;
     }
     if (apis === null) {
@@ -234,7 +247,7 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
       retry.addEventListener("click", () => void load(true));
       const empty = el("div", "conn-empty");
       appendNodes(empty, retry);
-      appendNodes(popover, empty);
+      appendNodes(body, empty);
       return;
     }
     if (apis.length === 0) {
@@ -242,9 +255,9 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
       appendNodes(
         empty,
         el("p", "conn-empty-text", "This app doesn't use any outside API connections."),
-        createSettingsLink("Manage connections in Settings"),
+        createSettingsLink("Manage in Settings"),
       );
-      appendNodes(popover, empty);
+      appendNodes(body, empty);
       return;
     }
     const list = el("div", "conn-list");
@@ -298,27 +311,170 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
         appendNodes(item, buttons[0]!);
       } else if (buttons.length > 1) {
         const actions = el("div", "conn-actions");
-        actions.setAttribute("style", "display:flex;align-items:center;gap:6px;flex-shrink:0");
         appendNodes(actions, ...buttons);
         appendNodes(item, actions);
       }
       appendNodes(list, item);
     }
     const footer = el("div", "conn-footer");
-    appendNodes(footer, createSettingsLink("Settings → Connections"));
-    appendNodes(popover, list, footer);
+    appendNodes(footer, createSettingsLink("Manage in Settings"));
+    appendNodes(body, list, footer);
   }
 
-  triggerBtn.addEventListener("click", (ev) => { ev.stopPropagation(); setOpen(!open); });
+  return {
+    element: section as HTMLDivElement,
+    onMenuOpen() {
+      if (apis === null || Date.now() - fetchedAt > CACHE_TTL_MS) void load(false);
+      else render();
+    },
+    isAccessModalOpen: () => accessModalOpen,
+  };
+}
+
+/**
+ * Unified Page Menu (`⋯`) popover consolidating Appearance, lazy API Connections, and Owner Tools.
+ */
+export function createPageMenuPopover(opts: PageMenuPopoverOptions): PageMenuPopoverHandle {
+  const triggerBtn = el("button", "menu-btn");
+  triggerBtn.type = "button";
+  triggerBtn.title = "Page menu";
+  triggerBtn.setAttribute("aria-label", "Page menu");
+  triggerBtn.setAttribute("aria-haspopup", "true");
+  triggerBtn.setAttribute("aria-expanded", "false");
+  appendNodes(triggerBtn, chromeIcon(CHROME_ICONS.ellipsis, 14));
+
+  const popover = el("div", "popover menu-popover");
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", "Page menu");
+  popover.tabIndex = -1;
+
+  // 1. Appearance section (3-way segmented control: Auto / Light / Dark)
+  let currentAppearance: ThemeAppearance = opts.appearancePreference ?? "system";
+  const appearanceBtns = new Map<ThemeAppearance, HTMLButtonElement>();
+  const syncAppearance = (mode: ThemeAppearance) => {
+    currentAppearance = mode;
+    for (const [m, btn] of appearanceBtns) {
+      const active = m === currentAppearance;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  };
+
+  if (opts.onSetAppearance || opts.onToggleAppearance) {
+    const section = el("section", "menu-section");
+    appendNodes(section, el("div", "menu-section-title", "Appearance"));
+    const group = el("div", "appearance-seg");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Appearance");
+    for (const item of APPEARANCE_OPTIONS) {
+      const btn = el("button", "appearance-opt");
+      btn.type = "button";
+      btn.setAttribute("data-appearance", item.mode);
+      appendNodes(btn, chromeIcon(item.icon, 13), el("span", undefined, item.label));
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (opts.onSetAppearance) {
+          syncAppearance(item.mode);
+          opts.onSetAppearance(item.mode);
+        } else {
+          opts.onToggleAppearance?.();
+        }
+      });
+      appearanceBtns.set(item.mode, btn);
+      appendNodes(group, btn);
+    }
+    syncAppearance(currentAppearance);
+    appendNodes(section, group);
+    appendNodes(popover, section);
+  }
+
+  // 2. API Connections section (lazy fetch on open — NEVER gated on viewAsMember)
+  const connectionsSection =
+    opts.apisUrl && opts.onOpenApiAccess
+      ? createConnectionsSection({
+          apisUrl: opts.apisUrl,
+          onOpenApiAccess: opts.onOpenApiAccess,
+          ...(opts.onDisconnectApi ? { onDisconnectApi: opts.onDisconnectApi } : {}),
+          ...(opts.fetcher ? { fetcher: opts.fetcher } : {}),
+        })
+      : null;
+  if (connectionsSection) {
+    appendNodes(popover, connectionsSection.element);
+  }
+
+  // 3. Owner Tools section (database owners only)
+  if (opts.onToggleViewAsMember) {
+    const ownerSection = el("section", "menu-section owner-section");
+    appendNodes(ownerSection, el("div", "menu-section-title", "Owner Tools"));
+
+    const viewAsMember = Boolean(opts.viewAsMember);
+    const toggleRow = el("button", viewAsMember ? "menu-toggle-row active" : "menu-toggle-row");
+    toggleRow.type = "button";
+    toggleRow.setAttribute("role", "switch");
+    toggleRow.setAttribute("aria-checked", viewAsMember ? "true" : "false");
+    const copyCol = el("span", "menu-toggle-copy");
+    appendNodes(
+      copyCol,
+      el("span", "menu-toggle-label", "Preview as member"),
+      el("span", "menu-toggle-desc", "Enforce Security Rules as a regular member"),
+    );
+    const switchTrack = el("span", viewAsMember ? "menu-switch on" : "menu-switch");
+    switchTrack.setAttribute("aria-hidden", "true");
+    appendNodes(switchTrack, el("span", "menu-switch-thumb"));
+    appendNodes(toggleRow, copyCol, switchTrack);
+    toggleRow.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onToggleViewAsMember!();
+    });
+
+    const inspectLink = el("a", "menu-link-row");
+    inspectLink.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
+    appendNodes(
+      inspectLink,
+      el("span", "menu-link-label", "Inspect database"),
+      chromeIcon(CHROME_ICONS.arrowRight, 13),
+    );
+
+    appendNodes(ownerSection, toggleRow, inspectLink);
+    appendNodes(popover, ownerSection);
+  }
+
+  let open = false;
+  const setOpen = (next: boolean) => {
+    if (next === open) return;
+    if (next) opts.onWillOpen?.();
+    open = next;
+    popover.classList.toggle("open", open);
+    triggerBtn.classList.toggle("active", open);
+    triggerBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    opts.onOpenChange?.(open);
+    if (open) {
+      connectionsSection?.onMenuOpen();
+      popover.focus({ preventScroll: true });
+    }
+  };
+
+  triggerBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setOpen(!open);
+  });
   popover.addEventListener("click", (ev) => ev.stopPropagation());
-  document.addEventListener("click", () => { if (open && !accessModalOpen) setOpen(false); });
+  document.addEventListener("click", () => {
+    if (open && !connectionsSection?.isAccessModalOpen()) setOpen(false);
+  });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && open && !accessModalOpen) {
+    if (ev.key === "Escape" && open && !connectionsSection?.isAccessModalOpen()) {
       ev.preventDefault();
       setOpen(false);
       triggerBtn.focus();
     }
   });
 
-  return { triggerBtn, popover, isOpen: () => open, close: () => setOpen(false) };
+  return {
+    triggerBtn,
+    popover,
+    isOpen: () => open,
+    close: () => setOpen(false),
+    setAppearance: syncAppearance,
+  };
 }

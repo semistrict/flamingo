@@ -35,6 +35,8 @@ export const SITE_READY_MESSAGE = "flamingo:ready";
 export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
 /** Sent by a sandboxed page's head bootstrap with one console call or uncaught error (`PageLogInput`) for the database log. */
 export const SITE_LOG_MESSAGE = "flamingo:log";
+/** Sent by a sandboxed page's head bootstrap when scroll direction requests collapsing or expanding the top bar. */
+export const SITE_SCROLL_MESSAGE = "flamingo:site:scroll";
 /** Sent by the Flamingo Page Bridge inside the page iframe with its Cap'n Web MessagePort. */
 export const SITE_PAGE_BRIDGE_CONNECT_MESSAGE = "flamingo:page-bridge-connect";
 

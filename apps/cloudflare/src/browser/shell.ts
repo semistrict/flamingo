@@ -16,6 +16,7 @@ import {
   SITE_OPEN_LINK_MESSAGE,
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
+  SITE_SCROLL_MESSAGE,
   SITE_LOAD_BRIDGE_MESSAGE,
   type ApiAccessRequestOptions,
   type PageBridgeRpcApi,
@@ -368,7 +369,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeRpc {
         throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
       }
       assertValidApiId(apiId);
-      return await openAccessModal({
+      return await openShellAccessModal({
         apiBase: config.apiBase,
         databaseName: config.databaseName,
         apiId,
@@ -456,13 +457,6 @@ function saveAppearancePreference(next: ThemeAppearance): void {
   }
 }
 
-function nextAppearance(current: ThemeAppearance): ThemeAppearance {
-  const prefersLight = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches;
-  if (current === "system") return prefersLight ? "dark" : "light";
-  if (current === (prefersLight ? "dark" : "light")) return prefersLight ? "light" : "dark";
-  return "system";
-}
-
 const canToggleAppearance = config.appearance === "system";
 let appearancePref: ThemeAppearance = canToggleAppearance ? readAppearancePreference() : "system";
 
@@ -488,6 +482,15 @@ function pushFrameAppearance(pref: ThemeAppearance): void {
 }
 
 applyShellAppearance(appearancePref);
+
+async function openShellAccessModal(opts: Parameters<typeof openAccessModal>[0]): Promise<PageApiStatus> {
+  chrome?.setPinned("access-modal", true);
+  try {
+    return await openAccessModal(opts);
+  } finally {
+    chrome?.setPinned("access-modal", false);
+  }
+}
 
 const chrome: ChromeHandle | null = config.chrome && realtime
   ? mountChrome({
@@ -523,8 +526,8 @@ const chrome: ChromeHandle | null = config.chrome && realtime
       ...(canToggleAppearance
         ? {
             appearancePreference: appearancePref,
-            onToggleAppearance: () => {
-              appearancePref = nextAppearance(appearancePref);
+            onSetAppearance: (next: ThemeAppearance) => {
+              appearancePref = next;
               saveAppearancePreference(appearancePref);
               applyShellAppearance(appearancePref);
               pushFrameAppearance(appearancePref);
@@ -541,7 +544,7 @@ const chrome: ChromeHandle | null = config.chrome && realtime
                 throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
               }
               assertValidApiId(apiId);
-              return await openAccessModal({
+              return await openShellAccessModal({
                 apiBase: config.apiBase,
                 databaseName: config.databaseName,
                 apiId,
@@ -552,6 +555,14 @@ const chrome: ChromeHandle | null = config.chrome && realtime
             onDisconnectApi: disconnectApiConnection,
           }
         : {}),
+      onCollapsedChange: (nextCollapsed) => {
+        if (!nextCollapsed && frame.contentWindow) {
+          frame.contentWindow.postMessage(
+            { type: SITE_SCROLL_MESSAGE, sandboxBase: config.sandboxBase, collapsed: false },
+            "*",
+          );
+        }
+      },
     })
   : null;
 
@@ -583,6 +594,8 @@ function connectPage(port: MessagePort): void {
 function teardownPage(): void {
   pageLogs.flush();
   dismissAccessModal();
+  chrome?.setPinned("access-modal", false);
+  chrome?.setCollapsed(false);
   for (const { bridge, port } of bridges) bridge.shutdown(port);
   bridges = [];
   pageBridge = null;
@@ -639,16 +652,26 @@ frame = initialFrame;
 
 window.addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow || !frame.contentWindow) return;
-  const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown; delta?: unknown } | null;
+  const message = event.data as {
+    type?: unknown;
+    sandboxBase?: unknown;
+    url?: unknown;
+    delta?: unknown;
+    collapsed?: unknown;
+  } | null;
   // Only documents of this site (served under its sandbox token) talk to this shell: a document
   // that replaced it in the frame (another site, another token) gets no bridge.
   if (message?.sandboxBase !== config.sandboxBase) return;
   switch (message.type) {
     case SITE_READY_MESSAGE:
       frameReady = true;
+      chrome?.setCollapsed(false);
       loadPageBridge();
       pushFrameAppearance(appearancePref);
       shellHistory.handleFrameReady();
+      break;
+    case SITE_SCROLL_MESSAGE:
+      chrome?.setCollapsed(Boolean(message.collapsed));
       break;
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
