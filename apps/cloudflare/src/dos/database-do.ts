@@ -2,16 +2,13 @@ import type { SharedApiCallPlan } from "./shared-api.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import type { Consumer } from "./connections.ts";
 import {
-  createId,
   monotonicIdFactory,
-  databaseCopyAuditDetails,
   doNames,
   FlamingoError,
   RESERVED_APIS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   slugifyMentionHandle,
   toFlamingoError,
-  type ActorAgentContext,
   type AgentSessionRecord,
   type AgentSessionInfo,
   type ViewAction,
@@ -42,7 +39,6 @@ import {
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
   type StoredObjectRef,
-  type PresenceViewer,
   type QueryRequest,
   type QueryResponse,
   type ReadRecordAssetInput,
@@ -53,14 +49,12 @@ import {
   type RulesApplyResult,
   type RulesPlanResult,
   type DatabaseCopyManifest,
-  type DatabaseCopyOrigin,
   type DatabaseCopyPage,
   type DatabaseCopyResult,
   type RulesTestInput,
   type RulesTestResult,
   type SecurityAuditReport,
   stripSandboxUrls,
-  type UsageEvent,
   type UsageMetric,
 } from "@flamingo/protocol";
 import {
@@ -110,7 +104,7 @@ import {
 } from "./database-checkpoints.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
-import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
+import { DataCodec, type ColumnCodec } from "./data-codec.ts";
 import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
@@ -141,87 +135,25 @@ import {
   type DeleteRecordOptions,
   type UpdateRecordOptions,
 } from "./database-writes.ts";
+import {
+  DatabaseLifecycleStore,
+  META_TABLE_SQL,
+  USAGE_FLUSH_BATCH,
+  USAGE_OUTBOX_TABLE_SQL,
+  type DatabaseInspectorOverview,
+  type DatabaseSummarizeCatalog,
+  type DbMeta,
+  type InitializeDatabaseInput,
+  type SuperadminRewritePlaintextOptions,
+  type SuperadminRewritePlaintextResult,
+} from "./database-lifecycle.ts";
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
 
-interface DbMeta {
-  orgId: string;
-  databaseId: string;
-  name: string;
-  ownerId: string | null;
-  seq: number;
-  quotaOpsRemaining: number;
-  quotaStorageRemaining: number;
-  quotaHardLimit: boolean;
-  quotaResetsAt: string;
-  rulesVersion: number;
-}
-
-export type { DatabaseSiteSummary, ResolvedSitePage, SecretRequestInfo };
-
-export interface DatabaseInspectorOverview {
-  database: {
-    id: string;
-    orgId: string;
-    name: string;
-    seq: number;
-    rulesVersion: number;
-    quotaOpsRemaining: number;
-    hasSite: boolean;
-    siteRoute: string | null;
-  };
-  isOwner: boolean;
-  agents: DatabaseAgentInfo[];
-  totalRecords: number;
-  collections: Array<{
-    path: string;
-    count: number;
-    lastUpdatedAt: string;
-  }>;
-  activePresence: PresenceViewer[];
-  rules?: ActiveRulesBundle;
-  roles?: Array<{
-    principalId: string;
-    roles: string[];
-    updatedAt: string;
-  }>;
-  checkpoints?: Array<{
-    checkpointId: string;
-    bookmark: string;
-    label: string | null;
-    createdAt: string;
-  }>;
-  assets?: Array<{
-    id: string;
-    filename: string;
-    mimeType: string;
-    sizeBytes: number;
-    status: string;
-    refCount: number;
-    createdAt: number;
-  }>;
-  sessions?: Array<{
-    id: string;
-    agentId: string;
-    status: string;
-    participants: string[];
-    createdAt: string;
-  }>;
-  indexes?: Array<{
-    collectionPath: string;
-    field: string;
-    entries: number;
-  }>;
-}
-
-const DEFAULT_LEASE_OPS = 5_000;
+export type { DatabaseInspectorOverview, DatabaseSiteSummary, ResolvedSitePage, SecretRequestInfo };
 
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-
-const USAGE_FLUSH_INTERVAL_MS = 60_000;
-/** Usage events sent to the organization per flush (a full flush continues at once). */
-const USAGE_FLUSH_BATCH = 500;
 
 /** The log's own methods: their failures are the caller's to see, not the database's. */
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
@@ -292,9 +224,30 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly checkpoints: DatabaseCheckpointsStore;
   private readonly logs: DatabaseLogStore;
   private readonly audit: AuditLogStore;
+  private readonly lifecycle: DatabaseLifecycleStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    const storage = {
+      sql: ctx.storage.sql,
+      transactionSync: <T>(fn: () => T) => ctx.storage.transactionSync(fn),
+    };
+    const meta = {
+      get: (key: string) => this.lifecycle.getMetaValue(key),
+      set: (key: string, value: string) => this.lifecycle.setMetaValue(key, value),
+      delete: (key: string) => this.lifecycle.deleteMetaValue(key),
+    };
+    const authDeps = {
+      assertOrg: (auth: AuthContext) => this.assertOrg(auth),
+      hydrateAuth: (auth: AuthContext) => this.hydrateAuth(auth),
+    };
+    const quota = {
+      ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
+        this.lifecycle.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean) =>
+        this.lifecycle.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    };
+    const orgDo = (orgId: string) => this.env.ORG_DO.getByName(doNames.org(orgId));
     this.tasks = new ScheduledTasks({
       sql: ctx.storage.sql,
       setAlarm: (at) => ctx.storage.setAlarm(at),
@@ -302,48 +255,36 @@ export class DatabaseDO extends FlamingoDurableObject {
       run: (kind, now) => this.runTask(kind, now),
     });
     this.keyring = new DatabaseKeyring({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      scope: () => this.getMetaOrThrow(),
+      ...storage,
+      scope: () => this.lifecycle.getMetaOrThrow(),
       masterSecret: this.env.SECRETS_KEY,
     });
-    const meta = {
-      get: (key: string) => this.getMetaValue(key),
-      set: (key: string, value: string) => this.setMetaValue(key, value),
-      delete: (key: string) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
-    };
     this.keyMaterial = new DatabaseKeyMaterial({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       keyring: this.keyring,
       meta,
     });
     this.objects = new DatabaseObjects({
       env: this.env,
       store: assetStore(this.env),
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       keyring: this.keyring,
-      scope: () => this.getMetaOrThrow(),
+      scope: () => this.lifecycle.getMetaOrThrow(),
       scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
     });
     this.codec = new DataCodec(this.keyring);
     this.assetsStore = new DatabaseAssetsStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       objects: this.objects,
       codec: this.codec,
       publicOrigin: () => this.env.PUBLIC_ORIGIN,
       meta,
       scheduleAssetGcSync: (at) => this.scheduleTaskSync("asset_gc", at),
       assertInitialized: () => {
-        this.getMetaOrThrow();
+        this.lifecycle.getMetaOrThrow();
       },
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...authDeps,
+      ...quota,
       rules: () => this.rulesStore.rules(),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
@@ -360,7 +301,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.indexes = new DatabaseIndexes(indexDeps);
     this.indexRebuild = new IndexRebuild({
       meta,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      transactionSync: storage.transactionSync,
       records: this.records,
       expectedFormat: () => this.indexes.expectedIndexFormatSync(),
       expectedFullText: () => this.indexes.expectedFullTextSync(),
@@ -390,16 +331,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       changeLog: this.changeLog,
       query: this.query,
       views: this.views,
-      getMetaSync: () => this.getMetaSync(),
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
+      getMetaSync: () => this.lifecycle.getMetaSync(),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      ...authDeps,
       assertNotImportingSync: (auth) => this.assertNotImportingSync(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
       rolesForAuth: (auth) => this.rolesStore.rolesForAuth(auth),
       getPrincipalRolesSync: (principalId, teamIds) => this.rolesStore.getPrincipalRolesSync(principalId, teamIds),
-      ensureQuota: (meta, neededOps) => this.ensureQuota(meta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...quota,
       rules: () => this.rulesStore.rules(),
       rulesForPath: (path) => this.rulesStore.rulesForPath(path),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
@@ -413,53 +351,43 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
     this.sessions = new DatabaseSessionsStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       codec: this.codec,
       keyMaterial: this.keyMaterial,
       views: this.views,
-      assertOrg: (auth) => this.assertOrg(auth),
+      ...authDeps,
       assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...quota,
     });
     this.identity = new DatabaseIdentityStore({
       keyMaterial: this.keyMaterial,
       sessions: this.sessions,
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      assertOrg: authDeps.assertOrg,
     });
     this.rolesStore = new DatabaseRolesStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       audit: this.audit,
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      ...authDeps,
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
-      replaceOrgDatabaseGrants: (orgId, databaseId, grants) =>
-        this.env.ORG_DO.getByName(doNames.org(orgId)).replaceDatabaseGrants(databaseId, grants),
-      resolveOrgTeamSlug: (orgId, slug) =>
-        this.env.ORG_DO.getByName(doNames.org(orgId)).resolveTeamSlug(slug),
+      replaceOrgDatabaseGrants: (orgId, databaseId, grants) => orgDo(orgId).replaceDatabaseGrants(databaseId, grants),
+      resolveOrgTeamSlug: (orgId, slug) => orgDo(orgId).resolveTeamSlug(slug),
       syncOrgDatabaseTeamRoles: (orgId, databaseId, teamId, roles) =>
-        this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseTeamRoles(databaseId, teamId, roles),
+        orgDo(orgId).syncDatabaseTeamRoles(databaseId, teamId, roles),
       syncOrgDatabaseUserGrant: (orgId, databaseId, userId, granted) =>
-        this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseUserGrant(databaseId, userId, granted),
+        orgDo(orgId).syncDatabaseUserGrant(databaseId, userId, granted),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
     this.rulesStore = new DatabaseRulesStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       meta,
       indexRebuild: this.indexRebuild,
       audit: this.audit,
-      getMetaSync: () => this.getMetaSync(),
-      assertOrg: (auth) => this.assertOrg(auth),
+      getMetaSync: () => this.lifecycle.getMetaSync(),
+      ...authDeps,
       assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       canAccessCommentsPageSync: (auth, docPath, recordData, batchState) =>
@@ -478,8 +406,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       listPagesSync: () => this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]),
     });
     this.checkpoints = new DatabaseCheckpointsStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       getCurrentBookmark: () => ctx.storage.getCurrentBookmark(),
       onNextSessionRestoreBookmark: (bookmark) => ctx.storage.onNextSessionRestoreBookmark(bookmark),
       codec: this.codec,
@@ -490,31 +417,25 @@ export class DatabaseDO extends FlamingoDurableObject {
       assetsStore: this.assetsStore,
       liveQuery: this.liveQuery,
       audit: this.audit,
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      ...authDeps,
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       invalidateRulesCache: () => this.rulesStore.invalidateCache(),
       retireDeveloperRoleSync: () => this.rolesStore.retireDeveloperRoleSync(),
       startIndexRebuildSync: () => this.startIndexRebuildSync(),
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
-      clearConnectionGrants: (dbMeta) =>
-        this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId)).clearConnectionGrants(dbMeta.databaseId),
+      clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
       syncSiteSummaryToOrg: (dbMeta) => this.sitesStore.syncSiteSummaryToOrg(dbMeta),
-      resetDatabaseSiteInfo: (dbMeta) =>
-        this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId))
-          .resetDatabaseSiteInfo(dbMeta.databaseId)
-          .catch(() => {}),
+      resetDatabaseSiteInfo: (dbMeta) => orgDo(dbMeta.orgId).resetDatabaseSiteInfo(dbMeta.databaseId).catch(() => {}),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
     this.copyStore = new DatabaseCopyStore({
-      sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      ...storage,
       meta,
       records: this.records,
       assetsStore: this.assetsStore,
       audit: this.audit,
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      assertOrg: authDeps.assertOrg,
       assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       loadRulesBundleSync: () => this.rulesStore.loadRulesBundleSync(),
@@ -540,12 +461,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       rolesStore: this.rolesStore,
       rulesStore: this.rulesStore,
       secretRequestLabel: column("_secret_requests", "label"),
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      ...authDeps,
+      ...quota,
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
     });
@@ -556,16 +474,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       pageSlugs: this.pageSlugs,
       rulesStore: this.rulesStore,
       logs: this.logs,
-      getMetaValue: (key) => this.getMetaValue(key),
-      getMetaOrThrow: () => this.getMetaOrThrow(),
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      getMetaValue: (key) => this.lifecycle.getMetaValue(key),
+      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
+      ...authDeps,
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...quota,
     });
     this.queryRunner = new DatabaseQueryRunner({
       records: this.records,
@@ -574,16 +489,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       rulesStore: this.rulesStore,
       sitesStore: this.sitesStore,
       liveQuery: this.liveQuery,
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      ...authDeps,
       hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...quota,
     });
     this.writes = new DatabaseWritesStore({
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      transactionSync: storage.transactionSync,
       waitUntil: (promise) => ctx.waitUntil(promise),
       env: this.env,
       meta,
@@ -600,11 +512,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       sitesStore: this.sitesStore,
       sessions: this.sessions,
       audit: this.audit,
-      assertOrg: (auth) => this.assertOrg(auth),
-      hydrateAuth: (auth) => this.hydrateAuth(auth),
-      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
-        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      ...authDeps,
+      ...quota,
       checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
       saveIdempotencySync: (auth, key, requestHash, response) =>
         this.saveIdempotencySync(auth, key, requestHash, response),
@@ -616,6 +525,31 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.identity.verifyIdentityCandidate(dbMeta, identity, recordPath, fieldPath),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
+    });
+    this.lifecycle = new DatabaseLifecycleStore({
+      ...storage,
+      keyMaterial: this.keyMaterial,
+      keyring: this.keyring,
+      codec: this.codec,
+      records: this.records,
+      indexes: this.indexes,
+      indexRebuild: this.indexRebuild,
+      assetsStore: this.assetsStore,
+      rolesStore: this.rolesStore,
+      rulesStore: this.rulesStore,
+      sessions: this.sessions,
+      checkpoints: this.checkpoints,
+      pageSlugs: this.pageSlugs,
+      liveQuery: this.liveQuery,
+      sitesStore: this.sitesStore,
+      audit: this.audit,
+      tasks: this.tasks,
+      ftsAvailable: () => this.ftsAvailable,
+      ...authDeps,
+      scheduleUsageFlush: (runAt) => this.scheduleTaskSync("usage_flush", runAt),
+      scheduleReindex: (runAt) => this.scheduleTaskSync("reindex", runAt),
+      requestOrgQuotaLease: (orgId, input) => orgDo(orgId).requestQuotaLease(input),
+      ingestOrgUsageBatch: (orgId, events) => orgDo(orgId).ingestUsageBatch(events),
     });
     setUpDurableObject(ctx, async () => {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
@@ -630,10 +564,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS _meta (
-          k TEXT PRIMARY KEY,
-          v TEXT NOT NULL
-        );
+        ${META_TABLE_SQL}
 
         ${ROLES_TABLE_SQL}
 
@@ -656,14 +587,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
         ${VECTOR_TABLES_SQL}
 
-        CREATE TABLE IF NOT EXISTS _usage_outbox (
-          event_id TEXT PRIMARY KEY,
-          principal_id TEXT,
-          session_id TEXT,
-          metric TEXT NOT NULL,
-          units INTEGER NOT NULL,
-          ts INTEGER NOT NULL
-        );
+        ${USAGE_OUTBOX_TABLE_SQL}
 
         ${CHECKPOINTS_TABLES_SQL}
 
@@ -683,10 +607,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
       this.rolesStore.retireDeveloperRoleSync();
       // Existing databases backfill direct grants on first activation, off the request path.
-      if (this.getMetaValue("org_id") && !this.getMetaValue("role_catalog")) {
+      if (this.lifecycle.getMetaValue("org_id") && !this.lifecycle.getMetaValue("role_catalog")) {
         this.ctx.storage.transactionSync(() => {
           this.scheduleTaskSync("role_sync", Date.now());
-          this.setMetaValue("role_catalog", "1");
+          this.lifecycle.setMetaValue("role_catalog", "1");
         });
       }
 
@@ -705,47 +629,8 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
 
-  private getMetaValue(key: string): string | null {
-    const row = this.ctx.storage.sql
-      .exec<{ v: string }>("SELECT v FROM _meta WHERE k = ?", key)
-      .toArray()[0];
-    return row?.v ?? null;
-  }
-
-  private setMetaValue(key: string, value: string): void {
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, ?)", key, value);
-  }
-
-  private getMetaSync(): DbMeta | null {
-    if (!this.getMetaValue("org_id") || !this.getMetaValue("database_id")) return null;
-    return this.getMetaOrThrow();
-  }
-
-  private getMetaOrThrow(): DbMeta {
-    const orgId = this.getMetaValue("org_id");
-    const databaseId = this.getMetaValue("database_id");
-    if (!orgId || !databaseId) {
-      throw new FlamingoError("NOT_FOUND", "Database has not been initialized.");
-    }
-    const quotaResetsAt = this.getMetaValue("quota_resets_at") ?? new Date().toISOString();
-    return {
-      orgId,
-      databaseId,
-      name: this.getMetaValue("name") ?? databaseId,
-      ownerId: this.getMetaValue("owner_id") || null,
-      seq: Number(this.getMetaValue("seq") ?? "0"),
-      quotaOpsRemaining: this.remainingOpsSync(quotaResetsAt),
-      quotaStorageRemaining: Date.parse(quotaResetsAt) > Date.now()
-        ? Number(this.getMetaValue("quota_storage_remaining") ?? "0")
-        : 0,
-      quotaHardLimit: this.getMetaValue("quota_hard_limit") !== "0",
-      quotaResetsAt,
-      rulesVersion: Number(this.getMetaValue("rules_version") ?? "1"),
-    };
-  }
-
   private assertOrg(auth: AuthContext): DbMeta {
-    const meta = this.getMetaOrThrow();
+    const meta = this.lifecycle.getMetaOrThrow();
     if (auth.orgId !== meta.orgId) {
       throw new FlamingoError(
         "ORG_MISMATCH",
@@ -806,78 +691,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     return { ...withRoles, session: this.sessions.currentSessionSync(withRoles) };
   }
 
-  async initialize(input: {
-    orgId: string;
-    databaseId: string;
-    name: string;
-    ownerId: string | null;
-    folderId?: string | null;
-    folderName?: string | null;
-    copiedFrom?: DatabaseCopyOrigin | null;
-    /** Opens the database only once the copy holding this token completes. */
-    importToken?: string;
-    actorAgent?: ActorAgentContext | null;
-    actor?: AuditActor | null;
-  }): Promise<{ initialized: true; databaseId: string }> {
-    // A retry (the database exists): nothing to create, so no call to the key provider either.
-    if (this.getMetaValue("org_id")) return { initialized: true, databaseId: input.databaseId };
-    const now = new Date().toISOString();
-    // Creates the database's data key with its organization's provider (external I/O: before the transaction).
-    const identityKeys = await this.keyMaterial.generate({ orgId: input.orgId, databaseId: input.databaseId });
-    const created = this.ctx.storage.transactionSync(() => {
-      // A concurrent call initialized it meanwhile.
-      if (this.getMetaValue("org_id")) return false;
-      this.setMetaValue("org_id", input.orgId);
-      this.setMetaValue("database_id", input.databaseId);
-      this.setMetaValue("name", input.name);
-      this.setMetaValue("owner_id", input.ownerId ?? "");
-      this.setMetaValue("role_catalog", "1");
-      this.setMetaValue("seq", "0");
-      this.setMetaValue("quota_ops_remaining", "0");
-      this.setMetaValue("quota_storage_remaining", "0");
-      this.setMetaValue("quota_hard_limit", "1");
-      this.setMetaValue("quota_resets_at", now);
-      this.setMetaValue("rules_version", "1");
-      this.indexRebuild.markCurrentSync();
-      if (input.importToken) this.setMetaValue("import_token", input.importToken);
-      for (const [key, value] of identityKeys) this.setMetaValue(key, value);
-
-      this.rolesStore.initializeSync(input.ownerId, now);
-      this.rulesStore.initializeSync(now);
-
-      if (input.actorAgent) {
-        this.sessions.upsertAgentSync(input.actorAgent, now);
-      }
-
-      this.audit.recordSync({
-        action: "database.create",
-        resourceType: "database",
-        resourceId: input.databaseId,
-        resourceName: input.name,
-        actor: input.actor ?? {
-          id: input.ownerId,
-          type: input.ownerId ? "user" : "system",
-          ...(input.actorAgent
-            ? {
-                agentId: input.actorAgent.id,
-                agentName: input.actorAgent.name,
-                agentKind: input.actorAgent.kind,
-              }
-            : {}),
-          source: "system",
-        },
-        details: {
-          ...(input.folderId ? { folderId: input.folderId, folderName: input.folderName ?? null } : {}),
-          ...databaseCopyAuditDetails(input.copiedFrom),
-        },
-        nowIso: now,
-      });
-      return true;
-    });
-
-    // Request initial quota lease from OrgDO via Workers RPC (a database without one leases on first use).
-    if (created) await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
-    return { initialized: true, databaseId: input.databaseId };
+  async initialize(input: InitializeDatabaseInput): Promise<{ initialized: true; databaseId: string }> {
+    return this.lifecycle.initialize(input);
   }
 
   /**
@@ -887,37 +702,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `quotaResetsAt`), which the organization takes back.
    */
   async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
-    const returnedOps = Math.max(0, Math.floor(this.remainingOpsSync() || 0));
-    const quotaResetsAt = this.getMetaValue("quota_resets_at");
-    await this.assetsStore.purgeAllAssets();
-    this.ctx.storage.sql.exec(`
-      DELETE FROM _records;
-      DELETE FROM _index_entries;
-      DELETE FROM _vector_entries;
-      DELETE FROM _refs;
-      DELETE FROM _view_invitations;
-      DELETE FROM _change_log;
-      DELETE FROM _idempotency;
-      DELETE FROM _usage_outbox;
-      DELETE FROM _secrets;
-      DELETE FROM _api_connections;
-      DELETE FROM _secret_requests;
-      DELETE FROM _audit_log;
-      DELETE FROM _meta;
-    `);
-    this.rolesStore.purgeSync();
-    this.rulesStore.purgeSync();
-    this.sessions.purgeSync();
-    this.checkpoints.purgeSync();
-    this.pageSlugs.purgeSync();
-    this.liveQuery.purgeSync();
-    this.keyring.purgeSync();
-    if (this.ftsAvailable) {
-      this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
-    }
-    // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).
-    await this.tasks.clear();
-    return { purged: true, returnedOps, quotaResetsAt };
+    return this.lifecycle.purgeAllData();
   }
 
   /* ----------------------------- Database Add-ons & Active Agents ----------------------------- */
@@ -982,118 +767,8 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
 
-  private remainingOpsSync(resetsAt = this.getMetaValue("quota_resets_at")): number {
-    return resetsAt && Date.parse(resetsAt) > Date.now()
-      ? Number(this.getMetaValue("quota_ops_remaining") ?? "0")
-      : 0;
-  }
-
-  private leaseRefresh?: Promise<void>;
-
-  private refreshQuotaLease(orgId: string, databaseId: string, requestedOps: number): Promise<void> {
-    return this.leaseRefresh ??= this.acquireQuotaLease(orgId, databaseId, requestedOps).finally(() => {
-      this.leaseRefresh = undefined;
-    });
-  }
-
-  private async acquireQuotaLease(
-    orgId: string,
-    databaseId: string,
-    requestedOps: number,
-  ): Promise<void> {
-    const orgStub = this.env.ORG_DO.getByName(doNames.org(orgId));
-    const lease = await orgStub.requestQuotaLease({ databaseId, requestedOps });
-    this.ctx.storage.transactionSync(() => {
-      const cur = this.getMetaValue("quota_resets_at") === lease.resetsAt ? this.remainingOpsSync() : 0;
-      this.setMetaValue("quota_ops_remaining", String(cur + lease.grantedOps));
-      this.setMetaValue("quota_storage_remaining", String(lease.grantedStorageBytes));
-      this.setMetaValue("quota_hard_limit", lease.hardLimit ? "1" : "0");
-      this.setMetaValue("quota_resets_at", lease.resetsAt);
-    });
-  }
-
-  private async ensureQuota(meta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void> {
-    // Other requests may have spent or renewed the lease since this caller read its metadata.
-    if (this.remainingOpsSync() >= neededOps) return;
-    await this.refreshQuotaLease(
-      meta.orgId,
-      meta.databaseId,
-      Math.max(DEFAULT_LEASE_OPS, neededOps * 2),
-    );
-    const updated = this.getMetaOrThrow();
-    if (updated.quotaHardLimit && updated.quotaOpsRemaining < neededOps) {
-      throw new FlamingoError("QUOTA_EXCEEDED", "Organization operation quota exhausted.", {
-        details: {
-          metric: "ops",
-          remaining: updated.quotaOpsRemaining,
-          needed: neededOps,
-          scope: "org",
-          resetsAt: updated.quotaResetsAt,
-        },
-      });
-    }
-  }
-
-  private chargeUsageSync(
-    auth: AuthContext,
-    metric: UsageMetric,
-    units: number,
-    deductFromOpLease = true,
-  ): number {
-    if (units <= 0) return this.remainingOpsSync();
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      createId("event"),
-      auth.uid,
-      auth.session?.id ?? null,
-      metric,
-      units,
-      Date.now(),
-    );
-    let remaining = this.remainingOpsSync();
-    if (deductFromOpLease) {
-      remaining = Math.max(0, remaining - units);
-      this.setMetaValue("quota_ops_remaining", String(remaining));
-    }
-    this.scheduleTaskSync("usage_flush", Date.now() + USAGE_FLUSH_INTERVAL_MS);
-    return remaining;
-  }
-
   async flushUsageOutbox(): Promise<{ flushed: number }> {
-    const meta = this.getMetaOrThrow();
-    const rows = this.ctx.storage.sql
-      .exec<{
-        event_id: string;
-        principal_id: string | null;
-        session_id: string | null;
-        metric: string;
-        units: number;
-        ts: number;
-      }>("SELECT * FROM _usage_outbox LIMIT ?", USAGE_FLUSH_BATCH)
-      .toArray();
-    if (rows.length === 0) return { flushed: 0 };
-
-    const events: UsageEvent[] = rows.map((r) => ({
-      eventId: r.event_id,
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      principalId: r.principal_id,
-      sessionId: r.session_id,
-      metric: r.metric as UsageMetric,
-      units: r.units,
-      ts: r.ts,
-    }));
-
-    const orgStub = this.env.ORG_DO.getByName(doNames.org(meta.orgId));
-    await orgStub.ingestUsageBatch(events);
-
-    this.ctx.storage.transactionSync(() => {
-      for (const r of rows) {
-        this.ctx.storage.sql.exec("DELETE FROM _usage_outbox WHERE event_id = ?", r.event_id);
-      }
-    });
-    return { flushed: rows.length };
+    return this.lifecycle.flushUsageOutbox();
   }
 
   /* ----------------------------- Logs ----------------------------- */
@@ -1175,7 +850,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   static logFailedCall(db: DatabaseDO, method: string, args: readonly unknown[], err: unknown): void {
     try {
       const auth = args[0];
-      if (!isAuthContext(auth) || UNLOGGED_METHODS.has(method) || !db.getMetaValue("org_id")) return;
+      if (!isAuthContext(auth) || UNLOGGED_METHODS.has(method) || !db.lifecycle.getMetaValue("org_id")) return;
       const error = toFlamingoError(err);
       const target = typeof args[1] === "string" ? args[1] : undefined;
       db.logs.append([
@@ -1258,14 +933,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   async superadminExecSql(
     statements: ReadonlyArray<{ sql: string; params?: unknown[] }>,
   ): Promise<{ results: Array<Record<string, unknown>[]> }> {
-    const results = this.ctx.storage.transactionSync(() =>
-      statements.map(({ sql, params }) =>
-        this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(sql, ...((params ?? []) as SqlStorageValue[])).toArray(),
-      ),
-    );
-    // Rules and their compiled form may have changed underneath the cache.
-    this.rulesStore.invalidateCache();
-    return { results };
+    return this.lifecycle.superadminExecSql(statements);
   }
 
   /**
@@ -1274,80 +942,10 @@ export class DatabaseDO extends FlamingoDurableObject {
    * in plain format. Leaves R2 assets, `$secret`s, OAuth tokens, and `_keys` untouched.
    * Safe to call repeatedly until `done` is `true`.
    */
-  async superadminRewritePlaintext(options?: {
-    maxRows?: number;
-    maxIndexBatches?: number;
-  }): Promise<{
-    done: boolean;
-    rewrittenRows: number;
-    rewrittenCheckpoints: number;
-    reindexedBatches: number;
-    indexesCurrent: boolean;
-  }> {
-    this.getMetaOrThrow();
-    const maxRows = Math.max(1, Math.min(2000, Math.floor(options?.maxRows ?? 500)));
-    const maxIndexBatches = Math.max(1, Math.min(50, Math.floor(options?.maxIndexBatches ?? 10)));
-    let rewrittenRows = 0;
-    let rewrittenCheckpoints = 0;
-    let moreRows = false;
-
-    this.ctx.storage.transactionSync(() => {
-      for (const { table, rowKey, columns } of STORED_TABLES) {
-        if (table === "_checkpoint_parts") continue;
-        if (rewrittenRows >= maxRows) {
-          moreRows = true;
-          break;
-        }
-        const blobPredicate = columns.map((c) => `typeof(${c}) = 'blob'`).join(" OR ");
-        const limit = maxRows - rewrittenRows + 1;
-        const rows = this.ctx.storage.sql
-          .exec<Record<string, SqlStorageValue>>(
-            `SELECT rowid AS _rowid, ${[...rowKey, ...columns].join(", ")} FROM ${table} WHERE ${blobPredicate} ORDER BY rowid LIMIT ?`,
-            limit,
-          )
-          .toArray();
-        if (rows.length > maxRows - rewrittenRows) {
-          moreRows = true;
-          rows.pop();
-        }
-        for (const row of rows) {
-          const key = rowKey.map((c) => row[c] as string | number);
-          const blobCols = columns.filter((c) => row[c] instanceof ArrayBuffer);
-          if (blobCols.length === 0) continue;
-          const decoded = blobCols.map((c) => this.codec.column(table, c).decodeText(key, row[c]));
-          this.ctx.storage.sql.exec(
-            `UPDATE ${table} SET ${blobCols.map((c) => `${c} = ?`).join(", ")} WHERE rowid = ?`,
-            ...decoded,
-            row._rowid!,
-          );
-          rewrittenRows++;
-        }
-      }
-
-      if (!moreRows) {
-        const rewritten = this.checkpoints.rewritePlaintextPartsSync(10);
-        rewrittenCheckpoints += rewritten.rewrittenCheckpoints;
-        if (rewritten.hasMore) moreRows = true;
-      }
-    });
-
-    let reindexedBatches = 0;
-    let indexesCurrent = this.indexRebuild.currentSync();
-    if (!moreRows && !indexesCurrent) {
-      for (let i = 0; i < maxIndexBatches && !indexesCurrent; i++) {
-        indexesCurrent = this.indexRebuild.rebuildBatchSync();
-        reindexedBatches++;
-      }
-      if (!indexesCurrent) this.scheduleTaskSync("reindex", Date.now());
-    }
-
-    return {
-      done: !moreRows && indexesCurrent,
-      rewrittenRows,
-      rewrittenCheckpoints,
-      reindexedBatches,
-      indexesCurrent,
-    };
+  async superadminRewritePlaintext(
+    options?: SuperadminRewritePlaintextOptions,
+  ): Promise<SuperadminRewritePlaintextResult> {
+    return this.lifecycle.superadminRewritePlaintext(options);
   }
 
   /* ----------------------------- Rules & Security Audit ----------------------------- */
@@ -1377,67 +975,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const isOwner = isDatabaseOwner(hydrated);
-
-    const collectionRows = this.ctx.storage.sql
-      .exec<{ collection_path: string; cnt: number; last_updated: string }>(
-        `SELECT collection_path, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
-         FROM _records
-         GROUP BY collection_path
-         ORDER BY collection_path ASC`,
-      )
-      .toArray();
-
-    const collections = collectionRows.map((r) => ({
-      path: r.collection_path,
-      count: Number(r.cnt),
-      lastUpdatedAt: r.last_updated,
-    }));
-    const totalRecords = collections.reduce((acc, c) => acc + c.count, 0);
-
-    const activePresence = this.liveQuery.listPresenceSync();
-
-    const siteSummary = this.sitesStore.computeSiteSummarySync();
-    const base: DatabaseInspectorOverview = {
-      database: {
-        id: meta.databaseId,
-        orgId: meta.orgId,
-        name: meta.name,
-        seq: meta.seq,
-        rulesVersion: meta.rulesVersion,
-        quotaOpsRemaining: meta.quotaOpsRemaining,
-        hasSite: siteSummary.hasSite,
-        siteRoute: siteSummary.siteRoute,
-      },
-      isOwner,
-      agents: this.sessions.listAgentsSync(),
-      totalRecords,
-      collections,
-      activePresence,
-    };
-
-    if (!isOwner) {
-      return base;
-    }
-
-    const roles = this.rolesStore.listRolesWithUpdatedAtSync();
-
-    const checkpoints = this.checkpoints.listRecentCheckpointsSync(25);
-    const assets = this.assetsStore.listRecentAssetsSync(50);
-    const sessions = this.sessions.listRecentSessionsSync(30);
-    const indexes = this.indexes.summarySync();
-
-    return {
-      ...base,
-      rules: this.rulesStore.activeRulesBundle(),
-      roles,
-      checkpoints,
-      assets,
-      sessions,
-      indexes,
-    };
+    return this.lifecycle.inspectOverview(auth);
   }
 
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */
@@ -1969,93 +1507,16 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
 
   async setName(name: string, actor?: AuditActor | null): Promise<void> {
-    this.ctx.storage.transactionSync(() => {
-      const dbMeta = this.getMetaSync();
-      if (!dbMeta) return;
-      const previousName = dbMeta.name;
-      if (previousName === name) return;
-      this.setMetaValue("name", name);
-      this.audit.recordSync({
-        action: "database.rename",
-        resourceType: "database",
-        resourceId: dbMeta.databaseId,
-        resourceName: name,
-        actor: actor ?? { id: null, type: "system", source: "system" },
-        details: { previousName, name },
-      });
-    });
+    return this.lifecycle.setName(name, actor);
   }
 
   async recordExternalAudit(entry: AuditEntryInput): Promise<void> {
-    if (!this.getMetaSync()) return;
+    if (!this.lifecycle.getMetaSync()) return;
     this.audit.recordSync(entry);
   }
 
-  async summarize(
-    auth: AuthContext,
-    catalog: {
-      ownerId: string | null;
-      folderId: string | null;
-      folderName: string | null;
-      createdAt: string;
-      isTemplate: boolean;
-    },
-  ): Promise<DatabaseSummary> {
-    const meta = this.assertOrg(auth);
-    this.hydrateAuth(auth);
-
-    const totalRow = this.ctx.storage.sql
-      .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _records")
-      .toArray()[0];
-
-    const collectionRows = this.ctx.storage.sql
-      .exec<{ collection_path: string; cnt: number; last_updated: string }>(
-        `SELECT collection_path, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
-         FROM _records
-         GROUP BY collection_path
-         ORDER BY cnt DESC, collection_path ASC
-         LIMIT 100`,
-      )
-      .toArray();
-
-    const pages: Array<{ route: string; contentType: string }> = [];
-    for (const { data } of this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION], { orderBy: "id ASC", limit: 100 })) {
-      if (typeof data.route === "string") {
-        pages.push({ route: data.route, contentType: typeof data.contentType === "string" ? data.contentType : "text/html" });
-      }
-    }
-    pages.sort((a, b) => a.route.localeCompare(b.route));
-
-    const apis = this.ctx.storage.sql
-      .exec<{ id: string }>(
-        "SELECT id FROM _records WHERE collection_path = ? ORDER BY id ASC LIMIT 50",
-        RESERVED_APIS_COLLECTION,
-      )
-      .toArray()
-      .map((r) => r.id);
-
-    return {
-      database: {
-        id: meta.databaseId,
-        orgId: meta.orgId,
-        name: meta.name,
-        ownerId: catalog.ownerId,
-        folderId: catalog.folderId,
-        folderName: catalog.folderName,
-        createdAt: catalog.createdAt,
-        rulesVersion: meta.rulesVersion,
-        isTemplate: catalog.isTemplate,
-      },
-      totalRecords: Number(totalRow?.cnt ?? 0),
-      collections: collectionRows.map((r) => ({
-        path: r.collection_path,
-        count: Number(r.cnt),
-        lastUpdatedAt: r.last_updated,
-      })),
-      pages,
-      apis,
-      assets: this.assetsStore.summarizeAssetsSync(),
-    };
+  async summarize(auth: AuthContext, catalog: DatabaseSummarizeCatalog): Promise<DatabaseSummary> {
+    return this.lifecycle.summarize(auth, catalog);
   }
 
   private actorFromAuth(auth: AuthContext): AuditActor {
@@ -2120,7 +1581,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
     if (db.checkpoints.isRestoreArmed()) db.ctx.abort("Restarting to restore a checkpoint.");
-    if (!db.getMetaValue("org_id")) return null;
+    if (!db.lifecycle.getMetaValue("org_id")) return null;
     return db.keyring.prepareAll();
   }
 
@@ -2160,7 +1621,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   override async alarm(): Promise<void> {
     // A deleted database has nothing to continue. `purgeAllData` clears its tasks; one deleted
     // before it did still holds them, and each would fail and be retried forever.
-    if (!this.getMetaValue("org_id")) return this.tasks.clear();
+    if (!this.lifecycle.getMetaValue("org_id")) return this.tasks.clear();
     await this.tasks.runDue();
   }
 
