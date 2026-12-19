@@ -1,13 +1,15 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Inbox as InboxIcon, Loader2 } from "lucide-react";
 import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
 import { canonicalizeConsoleHref } from "@/components/console-ux-helpers.ts";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { INBOX_CATEGORY_OPTIONS, type InboxCategory } from "@/lib/inbox-categories.ts";
 import { InboxEventRow } from "./inbox/inbox-event-row";
 import {
   computeCanMarkAllRead,
+  filterInboxEventsByCategory,
   groupInboxEvents,
   type InboxViewProps,
 } from "./inbox/inbox-helpers";
@@ -28,6 +30,7 @@ export function InboxView({
 }: InboxViewProps) {
   const navigate = useNavigate();
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const [categoryFilter, setCategoryFilter] = useState<InboxCategory>("all");
 
   const {
     filter,
@@ -54,8 +57,14 @@ export function InboxView({
   });
 
   const { events, nextBeforeSeq } = listState;
+  const visibleEvents = useMemo(
+    () => filterInboxEventsByCategory(events, categoryFilter),
+    [events, categoryFilter],
+  );
   const dbById = useMemo(() => new Map(databases.map((db) => [db.id, db])), [databases]);
   const selectedDatabase = databaseFilter ? (dbById.get(databaseFilter) ?? null) : null;
+  const selectedCategoryLabel =
+    INBOX_CATEGORY_OPTIONS.find((opt) => opt.value === categoryFilter)?.label ?? "this category";
 
   const { busyAction, handleMarkRead, handleMarkAllRead, handleArchive, handleArchiveRead } =
     useInboxActions({
@@ -83,7 +92,7 @@ export function InboxView({
   }
 
   const { focusedEventId, setFocusedEventId } = useInboxKeyboard({
-    events,
+    events: visibleEvents,
     filter,
     databaseFilter,
     listContainerRef,
@@ -92,6 +101,11 @@ export function InboxView({
     onArchive: handleArchive,
   });
 
+  function handleCategoryFilterChange(next: InboxCategory) {
+    setCategoryFilter(next);
+    setFocusedEventId(null);
+  }
+
   const canMarkAllRead = computeCanMarkAllRead({
     databaseFilter,
     filter,
@@ -99,13 +113,18 @@ export function InboxView({
     unreadCount,
   });
   const hasReadEvents = events.some((e) => e.readAt !== null);
-  const groupedEvents = useMemo(() => groupInboxEvents(events, nowMs), [events, nowMs]);
+  const groupedEvents = useMemo(
+    () => groupInboxEvents(visibleEvents, nowMs),
+    [visibleEvents, nowMs],
+  );
 
   return (
     <div className="space-y-5">
       <InboxToolbar
         filter={filter}
         onFilterChange={setFilter}
+        categoryFilter={categoryFilter}
+        onCategoryFilterChange={handleCategoryFilterChange}
         unreadCount={unreadCount}
         databases={databases}
         databaseFilter={databaseFilter}
@@ -130,6 +149,32 @@ export function InboxView({
         </div>
       ) : events.length === 0 ? (
         <InboxEmptyState filter={filter} onViewAll={() => setFilter("all")} />
+      ) : visibleEvents.length === 0 ? (
+        <div className="space-y-4">
+          <InboxCategoryEmptyState
+            categoryLabel={selectedCategoryLabel}
+            onReset={() => handleCategoryFilterChange("all")}
+          />
+          {nextBeforeSeq !== null && (
+            <div className="flex justify-center pt-1">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loadingMore}
+                onClick={() => void loadOlderEvents()}
+              >
+                {loadingMore ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Loading older…</span>
+                  </>
+                ) : (
+                  <span>Load older events</span>
+                )}
+              </Button>
+            </div>
+          )}
+        </div>
       ) : (
         <div ref={listContainerRef} className="space-y-6">
           {groupedEvents.map((group) => (
@@ -216,6 +261,29 @@ function InboxEmptyState({
           View all activity
         </Button>
       )}
+    </div>
+  );
+}
+
+function InboxCategoryEmptyState({
+  categoryLabel,
+  onReset,
+}: {
+  categoryLabel: string;
+  onReset: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
+      <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-card text-primary">
+        <InboxIcon className="size-5" />
+      </div>
+      <h2 className="text-base font-semibold text-foreground">No {categoryLabel} events</h2>
+      <p className="mt-1 max-w-md text-sm text-muted-foreground">
+        There are loaded inbox events, but none match the selected category filter.
+      </p>
+      <Button size="sm" variant="outline" className="mt-4" onClick={onReset}>
+        Reset category filter
+      </Button>
     </div>
   );
 }

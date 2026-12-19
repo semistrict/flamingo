@@ -1,12 +1,26 @@
 import { Archive, CheckCheck, RefreshCw } from "lucide-react";
 import type { InboxFilter } from "@flamingo/protocol";
+import { INBOX_CATEGORY_OPTIONS, type InboxCategory } from "@/lib/inbox-categories.ts";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+const INBOX_FILTER_TABS: readonly { id: InboxFilter; label: string }[] = [
+  { id: "unread", label: "Unread" },
+  { id: "all", label: "All activity" },
+  { id: "archived", label: "Archived" },
+];
+
+const INBOX_CATEGORY_SELECT_OPTIONS = INBOX_CATEGORY_OPTIONS.map((opt) =>
+  opt.value === "all" ? { ...opt, label: "All types" } : opt,
+);
 
 export interface InboxToolbarProps {
   filter: InboxFilter;
   onFilterChange: (filter: InboxFilter) => void;
+  categoryFilter: InboxCategory;
+  onCategoryFilterChange: (category: InboxCategory) => void;
   unreadCount: number;
   databases: ConsoleDatabaseItem[];
   databaseFilter: string;
@@ -25,6 +39,8 @@ export interface InboxToolbarProps {
 export function InboxToolbar({
   filter,
   onFilterChange,
+  categoryFilter,
+  onCategoryFilterChange,
   unreadCount,
   databases,
   databaseFilter,
@@ -41,35 +57,29 @@ export function InboxToolbar({
 }: InboxToolbarProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {(
-          [
-            { id: "unread", label: "Unread", badge: unreadCount },
-            { id: "all", label: "All activity" },
-            { id: "archived", label: "Archived" },
-          ] as const
-        ).map((tab) => {
-          const active = filter === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onFilterChange(tab.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                active
-                  ? "border-primary/50 bg-primary/15 text-foreground"
-                  : "border-border/75 bg-card/60 text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <span>{tab.label}</span>
-              {"badge" in tab && tab.badge > 0 && (
-                <span className="rounded-full bg-primary/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center gap-2">
+        <Tabs
+          value={filter}
+          onValueChange={(value) => {
+            if (value === "unread" || value === "all" || value === "archived") {
+              onFilterChange(value);
+            }
+          }}
+          className="gap-0"
+        >
+          <TabsList aria-label="Filter inbox by status" className="flex-wrap bg-card/70">
+            {INBOX_FILTER_TABS.map((tab) => (
+              <TabsTrigger key={tab.id} value={tab.id} className="px-2.5 py-1 text-xs">
+                <span>{tab.label}</span>
+                {tab.id === "unread" && unreadCount > 0 && (
+                  <span className="rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary dark:bg-primary/25 dark:text-pink-100">
+                    {unreadCount}
+                  </span>
+                )}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
         {databases.length > 0 && (
           <SelectField
@@ -84,6 +94,15 @@ export function InboxToolbar({
             ]}
           />
         )}
+
+        <SelectField<InboxCategory>
+          aria-label="Filter inbox by category"
+          size="sm"
+          className="w-48 max-w-[210px]"
+          value={categoryFilter}
+          onValueChange={onCategoryFilterChange}
+          options={INBOX_CATEGORY_SELECT_OPTIONS}
+        />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

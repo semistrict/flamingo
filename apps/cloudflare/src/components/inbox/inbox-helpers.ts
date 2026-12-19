@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
+import { matchesInboxCategory, type InboxCategory } from "@/lib/inbox-categories.ts";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { dayBucketLabel } from "@/lib/relative-time.ts";
 
@@ -120,6 +121,14 @@ export function eventAppearance(kind: InboxEventKind): InboxEventAppearance {
         label: "Database",
       };
   }
+}
+
+export function filterInboxEventsByCategory(
+  events: InboxEvent[],
+  category: InboxCategory,
+): InboxEvent[] {
+  if (category === "all") return events;
+  return events.filter((event) => matchesInboxCategory(event.kind, category));
 }
 
 export function groupInboxEvents(events: InboxEvent[], nowMs: number): InboxEventGroup[] {
