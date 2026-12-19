@@ -1698,6 +1698,8 @@ match /channels/{channelId}/threads/{threadId} {
             connectUrl: null,
             connectionName: null,
             grantState: "ready",
+            credentialSource: "database",
+            personalSupported: false,
           },
           {
             id: "github",
@@ -1710,6 +1712,8 @@ match /channels/{channelId}/threads/{threadId} {
             connectUrl: `${base}/apis/github/connect`,
             connectionName: null,
             grantState: "needs_connect",
+            credentialSource: "database",
+            personalSupported: false,
           },
         ],
       });
@@ -2266,6 +2270,8 @@ match /channels/{channelId}/threads/{threadId} {
               connected: null,
               connectionName: null,
               grantState: "ready",
+              credentialSource: "database",
+              personalSupported: false,
             },
           },
         ],
