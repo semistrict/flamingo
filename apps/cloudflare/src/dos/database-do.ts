@@ -217,6 +217,16 @@ interface PreparedDocumentWrite {
   rebindsApi: boolean;
 }
 
+interface WriteBatchOptions {
+  idempotencyKey?: string;
+  ignoreHtmlErrors?: boolean;
+  clientMutationId?: string;
+  _deferSiteSync?: boolean;
+  _copy?: boolean;
+  _inTransaction?: (current: RecordEnvelope) => void;
+  _idempotencyPayload?: unknown;
+}
+
 interface DbMeta {
   orgId: string;
   databaseId: string;
@@ -2129,6 +2139,69 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.assetsStore.expandRecordAssets(rec, hydrated);
   }
 
+  /**
+   * Async pre-transaction preparation shared by creates and updates: resolves actor markers,
+   * server timestamps / atomic patches, `$dbRef`s, `$identity` fields, `$secret` sealing,
+   * document size, R2 staging assets, HTML linting, and `_createdBy`/`_updatedBy` envelopes.
+   */
+  private async prepareRecordWrite(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    docPath: string,
+    collectionPath: string,
+    rawData: Record<string, unknown>,
+    existing: RecordEnvelope | null,
+    nowIso: string,
+    opts?: { ignoreHtmlErrors?: boolean; _copy?: boolean },
+  ): Promise<{
+    prepared: PreparedDocumentWrite;
+    dataJson: string;
+    assetIds: string[];
+    createdBy: RecordEnvelope["createdBy"];
+    updatedBy: RecordEnvelope["updatedBy"];
+  }> {
+    const withActors = existing
+      ? this.resolveInlineActorMarkers(hydrated, applyAtomicPatch(existing.data, rawData, nowIso))
+      : resolveInlineServerTimestamps(this.resolveInlineActorMarkers(hydrated, rawData), nowIso);
+    const withDbRefs = await this.resolveDbRefsForWrite(
+      meta,
+      withActors,
+      nowIso,
+      existing ? existing.data : opts?._copy ? rawData : undefined,
+    );
+    const identityResolved = await processIdentityFieldsForWrite(withDbRefs, {
+      mintForField: (fieldPath) =>
+        this.mintIdentityForCaller(meta, hydrated, docPath, fieldPath, true),
+      verifyExisting: (candidate, fieldPath) =>
+        this.verifyIdentityCandidate(meta, candidate, docPath, fieldPath),
+    });
+    const prepared = await this.prepareDocumentWrite(
+      hydrated,
+      docPath,
+      collectionPath,
+      identityResolved,
+      existing,
+      nowIso,
+    );
+    const dataJson = JSON.stringify(prepared.data);
+    if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
+      throw new FlamingoError(
+        "DOCUMENT_TOO_LARGE",
+        existing ? "Updated document JSON exceeds 1 MiB limit." : "Document JSON exceeds 1 MiB limit.",
+      );
+    }
+    const assetIds = extractAssetIds(prepared.data);
+    await this.verifyStagingAssetsInR2(assetIds);
+    await this.validatePageHtmlIfNeeded(collectionPath, prepared.data, {
+      ignoreHtmlErrors: opts?.ignoreHtmlErrors || (!existing && opts?._copy),
+    });
+    const [updatedBy, createdBy] = await Promise.all([
+      this.mintIdentityForCaller(meta, hydrated, docPath, "_updatedBy", false),
+      existing ? Promise.resolve(null) : this.mintIdentityForCaller(meta, hydrated, docPath, "_createdBy", false),
+    ]);
+    return { prepared, dataJson, assetIds, createdBy, updatedBy };
+  }
+
   async createRecord(
     auth: AuthContext,
     rawCollection: string,
@@ -2144,136 +2217,24 @@ export class DatabaseDO extends FlamingoDurableObject {
       _copy?: boolean;
     },
   ): Promise<RecordEnvelope> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
+    this.assertOrg(auth);
     const col = parseCollectionPath(rawCollection);
     const id = opts?.id ?? createId("record");
-    const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
-    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
-    await this.ensureQuota(meta, 1);
-
-    const nowIso = new Date().toISOString();
-    const withActors = this.resolveInlineActorMarkers(hydrated, rawData);
-    const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
-    const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso, opts?._copy ? rawData : undefined);
-    const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
-      mintForField: (fieldPath) =>
-        this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
-      verifyExisting: (candidate, fieldPath) =>
-        this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
-    });
-    const [createdBy, updatedBy] = await Promise.all([
-      this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_createdBy", false),
-      this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_updatedBy", false),
-    ]);
-    const prepared = await this.prepareDocumentWrite(
-      hydrated,
-      parsedDoc.documentPath,
-      col.collectionPath,
-      withSecretsData,
-      null,
-      nowIso,
+    const { results } = await this.#executeWrites(
+      auth,
+      [{ op: "create", collection: col.collectionPath, id, data: rawData }],
+      {
+        idempotencyKey: opts?.idempotencyKey,
+        ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+        clientMutationId: opts?.clientMutationId,
+        _deferSiteSync: opts?._deferSiteSync,
+        _copy: opts?._copy,
+        ...(opts?.idempotencyKey
+          ? { _idempotencyPayload: { op: "create", col: col.collectionPath, id, rawData } }
+          : {}),
+      },
     );
-    const resolvedData = prepared.data;
-
-    const dataJson = JSON.stringify(resolvedData);
-    if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
-      throw new FlamingoError("DOCUMENT_TOO_LARGE", "Document JSON exceeds 1 MiB limit.");
-    }
-
-    const assetIds = extractAssetIds(resolvedData);
-    await this.verifyStagingAssetsInR2(assetIds);
-    await this.validatePageHtmlIfNeeded(col.collectionPath, resolvedData, {
-      ignoreHtmlErrors: opts?.ignoreHtmlErrors || opts?._copy,
-    });
-
-    const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(JSON.stringify({ op: "create", col: col.collectionPath, id, rawData }))
-      : null;
-
-    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
-    const { record, seq, replayed } = this.ctx.storage.transactionSync(() => {
-      if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
-        if (hit) {
-          const current = this.getRecordSync(hit.path);
-          this.rulesStore.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "create", current);
-          return { record: hit, seq: 0, replayed: true };
-        }
-      }
-
-      const existing = this.getRecordSync(parsedDoc.documentPath);
-      if (existing) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `Document '${parsedDoc.documentPath}' already exists.`,
-        );
-      }
-
-      rules.assertAllowed({
-        method: "create",
-        path: parsedDoc.documentPath,
-        auth: hydrated,
-        resource: null,
-        requestData: resolvedData,
-        time: new Date(nowIso),
-      });
-
-      const created: RecordEnvelope = {
-        id,
-        path: parsedDoc.documentPath,
-        collection: col.collectionPath,
-        version: 1,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        ownerId: hydrated.uid,
-        sessionId: hydrated.session?.id ?? null,
-        createdBy,
-        updatedBy,
-        data: resolvedData,
-      };
-      this.records.insertSync(created, col.collectionName, dataJson);
-      this.commitDocumentWriteSync(parsedDoc.documentPath, col.collectionPath, prepared, nowIso);
-
-      this.indexes.writeRecordSync(
-        col.collectionPath,
-        col.collectionName,
-        id,
-        parsedDoc.documentPath,
-        resolvedData,
-      );
-      this.assetsStore.adjustAssetRefCountsSync(hydrated, assetIds, []);
-      this.chargeUsageSync(hydrated, "op.write", 1);
-      this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
-
-      const nextSeq = this.recordChangeLogSync(col.collectionPath, col.collectionName, null, created);
-      this.recordReservedWriteAuditSync(hydrated, col.collectionPath, id, resolvedData, "create", nowIso);
-      if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, created);
-      }
-      return { record: created, seq: nextSeq, replayed: false };
-    });
-
-    if (!replayed) {
-      const change: LiveQueryChange = {
-        collectionPath: col.collectionPath,
-        collectionName: col.collectionName,
-        seq,
-        before: null,
-        after: record,
-        ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
-      };
-      // Queued for delivery at the commit, so listeners see changes in `seq` order.
-      await this.liveQuery.dispatchChanges([change]);
-      if (col.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
-        await this.syncSiteSummaryToOrg(meta);
-      }
-      if (!opts?._deferSiteSync) {
-        await this.emitRecordWriteActivity(meta, hydrated, col.collectionPath, "create", record);
-      }
-    }
-    const expanded = await this.assetsStore.expandRecordAssets(record, hydrated);
-    return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
+    return results[0] as RecordEnvelope;
   }
 
   async updateRecord(
@@ -2290,180 +2251,37 @@ export class DatabaseDO extends FlamingoDurableObject {
       _inTransaction?: (current: RecordEnvelope) => void;
     },
   ): Promise<RecordEnvelope> {
-    return retryPreparation(() => this.#updateRecordAttempt(auth, rawPath, patch, opts));
-  }
-
-  async #updateRecordAttempt(
-    ...[auth, rawPath, patch, opts]: Parameters<DatabaseDO["updateRecord"]>
-  ): Promise<RecordEnvelope> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
+    this.assertOrg(auth);
     const parsedDoc = parseDocumentPath(rawPath);
-    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
-    await this.ensureQuota(meta, 1);
-
-    const existingBefore = this.getRecordSync(parsedDoc.documentPath);
-    if (!existingBefore) {
-      throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
-    }
-
-    const nowIso = new Date().toISOString();
-    const previewPatched = this.resolveInlineActorMarkers(
-      hydrated,
-      applyAtomicPatch(existingBefore.data, patch, nowIso),
+    const { results } = await this.#executeWrites(
+      auth,
+      [
+        {
+          op: "update",
+          path: parsedDoc.documentPath,
+          data: patch,
+          ...(opts?.ifVersion !== undefined ? { ifVersion: opts.ifVersion } : {}),
+        },
+      ],
+      {
+        idempotencyKey: opts?.idempotencyKey,
+        ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+        clientMutationId: opts?.clientMutationId,
+        _deferSiteSync: opts?._deferSiteSync,
+        _inTransaction: opts?._inTransaction,
+        ...(opts?.idempotencyKey
+          ? {
+              _idempotencyPayload: {
+                op: "update",
+                path: parsedDoc.documentPath,
+                patch,
+                ifVersion: opts.ifVersion,
+              },
+            }
+          : {}),
+      },
     );
-    const withDbRefs = await this.resolveDbRefsForWrite(
-      meta,
-      previewPatched,
-      nowIso,
-      existingBefore.data,
-    );
-    const identityResolved = await processIdentityFieldsForWrite(withDbRefs, {
-      mintForField: (fieldPath) =>
-        this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
-      verifyExisting: (candidate, fieldPath) =>
-        this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
-    });
-    const prepared = await this.prepareDocumentWrite(
-      hydrated,
-      parsedDoc.documentPath,
-      parsedDoc.collectionPath,
-      identityResolved,
-      existingBefore,
-      nowIso,
-    );
-    const resolvedNextData = prepared.data;
-    const updatedBy = await this.mintIdentityForCaller(
-      meta,
-      hydrated,
-      parsedDoc.documentPath,
-      "_updatedBy",
-      false,
-    );
-    const previewAssets = extractAssetIds(resolvedNextData);
-    await this.verifyStagingAssetsInR2(previewAssets);
-    await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, resolvedNextData, {
-      ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-    });
-
-    const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(
-          JSON.stringify({
-            op: "update",
-            path: parsedDoc.documentPath,
-            patch,
-            ifVersion: opts.ifVersion,
-          }),
-        )
-      : null;
-
-    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
-    const { before, after, seq, replayed } = this.ctx.storage.transactionSync(() => {
-      if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
-        if (hit) {
-          const current = this.getRecordSync(parsedDoc.documentPath);
-          this.rulesStore.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "update", current);
-          return { before: null, after: hit, seq: 0, replayed: true };
-        }
-      }
-
-      const current = this.getRecordSync(parsedDoc.documentPath);
-      assertPreparedVersion(parsedDoc.documentPath, existingBefore, current, opts?.ifVersion !== undefined);
-      if (!current) {
-        throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
-      }
-      if (opts?.ifVersion !== undefined && current.version !== opts.ifVersion) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `Version mismatch on '${parsedDoc.documentPath}': expected ${opts.ifVersion}, found ${current.version}.`,
-          { details: { expectedVersion: opts.ifVersion, actualVersion: current.version } },
-        );
-      }
-      opts?._inTransaction?.(current);
-
-      const nextData = resolvedNextData;
-      const nextJson = JSON.stringify(nextData);
-      if (new TextEncoder().encode(nextJson).byteLength > MAX_DOCUMENT_BYTES) {
-        throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
-      }
-
-      rules.assertAllowed({
-        method: "update",
-        path: parsedDoc.documentPath,
-        auth: hydrated,
-        resource: current,
-        requestData: nextData,
-        time: new Date(nowIso),
-      });
-
-      const nextVersion = current.version + 1;
-      this.records.updateSync(parsedDoc.documentPath, { version: nextVersion, json: nextJson, updatedBy, updatedAt: nowIso });
-      this.commitDocumentWriteSync(parsedDoc.documentPath, parsedDoc.collectionPath, prepared, nowIso);
-
-      this.indexes.writeRecordSync(
-        parsedDoc.collectionPath,
-        parsedDoc.collectionName,
-        parsedDoc.id,
-        parsedDoc.documentPath,
-        nextData,
-      );
-
-      const oldAssets = new Set(extractAssetIds(current.data));
-      const newAssets = new Set(extractAssetIds(nextData));
-      const added = [...newAssets].filter((a) => !oldAssets.has(a));
-      const removed = [...oldAssets].filter((a) => !newAssets.has(a));
-      this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
-      this.chargeUsageSync(hydrated, "op.write", 1);
-      this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
-
-      const updated: RecordEnvelope = {
-        ...current,
-        version: nextVersion,
-        updatedAt: nowIso,
-        updatedBy,
-        data: nextData,
-      };
-      const nextSeq = this.recordChangeLogSync(
-        parsedDoc.collectionPath,
-        parsedDoc.collectionName,
-        current,
-        updated,
-      );
-      this.recordReservedWriteAuditSync(
-        hydrated,
-        parsedDoc.collectionPath,
-        parsedDoc.id,
-        nextData,
-        "update",
-        nowIso,
-      );
-      if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, updated);
-      }
-      return { before: current, after: updated, seq: nextSeq, replayed: false };
-    });
-
-    if (!replayed) {
-      const change: LiveQueryChange = {
-        collectionPath: parsedDoc.collectionPath,
-        collectionName: parsedDoc.collectionName,
-        seq,
-        before,
-        after,
-        ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
-      };
-      // Queued for delivery at the commit, so listeners see changes in `seq` order.
-      await this.liveQuery.dispatchChanges([change]);
-      if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
-        await this.syncSiteSummaryToOrg(meta);
-      }
-      if (!opts?._deferSiteSync) {
-        await this.emitRecordWriteActivity(meta, hydrated, parsedDoc.collectionPath, "update", after);
-      }
-    }
-    const expanded = await this.assetsStore.expandRecordAssets(after, hydrated);
-    return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
+    return results[0] as RecordEnvelope;
   }
 
   private nullifyReferenceSync(before: RecordEnvelope, target: string, updatedAt: string): LiveQueryChange {
@@ -2482,117 +2300,27 @@ export class DatabaseDO extends FlamingoDurableObject {
     rawPath: string,
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string; _deferSiteSync?: boolean },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
+    this.assertOrg(auth);
     const parsedDoc = parseDocumentPath(rawPath);
-    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
-    await this.ensureQuota(meta, 1);
-
-    const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(
-          JSON.stringify({ op: "delete", path: parsedDoc.documentPath, ifVersion: opts.ifVersion }),
-        )
-      : null;
-
-    const liveChanges: LiveQueryChange[] = [];
-
-    const result = this.ctx.storage.transactionSync(() => {
-      if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<{ deleted: true; path: string }>(
-          hydrated,
-          opts.idempotencyKey,
-          reqHash,
-        );
-        if (hit) return hit;
-      }
-
-      const deleteOneSync = (docPath: string, expectedVersion?: number): void => {
-        const existing = this.getRecordSync(docPath);
-        if (!existing) {
-          throw new FlamingoError("NOT_FOUND", `Document '${docPath}' not found.`);
-        }
-        if (expectedVersion !== undefined && existing.version !== expectedVersion) {
-          throw new FlamingoError("VERSION_CONFLICT", `Version mismatch on '${docPath}'.`, {
-            details: { expectedVersion, actualVersion: existing.version },
-          });
-        }
-
-        this.rulesStore.rulesForPath(docPath).assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
-        const parsedTarget = parseDocumentPath(docPath);
-        this.rulesStore.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
-
-        // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
-        const incoming = this.indexes.incomingDeleteActionsSync(docPath);
-
-        this.records.deleteSync(docPath);
-        this.indexes.deleteRecordSync(docPath);
-        this.secretStore.deleteRecordSync(docPath);
-        if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-          this.pageApis.deleteApiSync(parsedTarget.id);
-        }
-        this.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
-        this.chargeUsageSync(hydrated, "op.delete", 1);
-
-        const seq = this.recordChangeLogSync(
-          parsedTarget.collectionPath,
-          parsedTarget.collectionName,
-          existing,
-          null,
-        );
-        this.recordReservedDeleteAuditSync(hydrated, parsedTarget.collectionPath, parsedTarget.id, existing.data);
-        liveChanges.push({
-          collectionPath: parsedTarget.collectionPath,
-          collectionName: parsedTarget.collectionName,
-          seq,
-          before: existing,
-          after: null,
-        });
-
-        for (const { from_path, policy } of incoming) {
-          const source = this.getRecordSync(from_path);
-          if (!source) continue;
-          if (policy === "cascade") {
-            deleteOneSync(from_path);
-          } else {
-            liveChanges.push(this.nullifyReferenceSync(source, docPath, new Date().toISOString()));
-          }
-        }
-      };
-
-      deleteOneSync(parsedDoc.documentPath, opts?.ifVersion);
-      this.sessions.touchAgentFromAuthSync(hydrated, new Date().toISOString());
-      const commitSeq = liveChanges.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
-      const out = { deleted: true as const, path: parsedDoc.documentPath, commitSeq };
-      if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
-      }
-      return out;
-    });
-
-    if (opts?.clientMutationId && liveChanges.length) {
-      liveChanges[liveChanges.length - 1]!.clientMutationId = opts.clientMutationId;
-    }
-    if (liveChanges.length > 0) {
-      await this.liveQuery.dispatchChanges(liveChanges);
-      if (
-        !opts?._deferSiteSync &&
-        liveChanges.some((item) => item.collectionPath === RESERVED_PAGES_COLLECTION)
-      ) {
-        await this.syncSiteSummaryToOrg(meta);
-      }
-      if (!opts?._deferSiteSync) {
-        const primary = liveChanges[liveChanges.length - 1]!;
-        await this.emitRecordWriteActivity(
-          meta,
-          hydrated,
-          primary.collectionPath,
-          "delete",
-          primary.before,
-          liveChanges.length,
-        );
-      }
-    }
-    return result;
+    const { results } = await this.#executeWrites(
+      auth,
+      [
+        {
+          op: "delete",
+          path: parsedDoc.documentPath,
+          ...(opts?.ifVersion !== undefined ? { ifVersion: opts.ifVersion } : {}),
+        },
+      ],
+      {
+        idempotencyKey: opts?.idempotencyKey,
+        clientMutationId: opts?.clientMutationId,
+        _deferSiteSync: opts?._deferSiteSync,
+        ...(opts?.idempotencyKey
+          ? { _idempotencyPayload: { op: "delete", path: parsedDoc.documentPath, ifVersion: opts.ifVersion } }
+          : {}),
+      },
+    );
+    return results[0] as { deleted: true; path: string; commitSeq?: number };
   }
 
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
@@ -2760,11 +2488,78 @@ export class DatabaseDO extends FlamingoDurableObject {
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
+    return this.#executeWrites(auth, operations, opts);
+  }
+
+  #executeWrites(
+    auth: AuthContext,
+    operations: BatchOperation[],
+    opts?: WriteBatchOptions,
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return retryPreparation(() => this.#batchAttempt(auth, operations, opts));
   }
 
+  private checkBatchIdempotencySync(
+    hydrated: AuthContext,
+    key: string,
+    requestHash: string,
+  ): { results: unknown[]; commitSeq?: number } | null {
+    const hit = this.checkIdempotencySync<unknown>(hydrated, key, requestHash);
+    if (!hit) return null;
+    if (typeof hit === "object" && "results" in hit && Array.isArray((hit as { results: unknown[] }).results)) {
+      return hit as { results: unknown[]; commitSeq?: number };
+    }
+    return { results: [hit] };
+  }
+
+  private assertBatchReplayAllowedSync(
+    hydrated: AuthContext,
+    operations: BatchOperation[],
+    results: unknown[],
+  ): void {
+    for (let i = 0; i < operations.length; i++) {
+      const opItem = operations[i]!;
+      const resItem = results[i];
+      if (
+        (opItem.op === "create" || opItem.op === "update") &&
+        resItem &&
+        typeof resItem === "object" &&
+        typeof (resItem as RecordEnvelope).path === "string"
+      ) {
+        const rec = resItem as RecordEnvelope;
+        const current = this.getRecordSync(rec.path);
+        this.rulesStore.assertIdempotentRecordReplayAllowedSync(
+          this.rulesStore.rulesForPath(rec.path),
+          hydrated,
+          rec,
+          opItem.op,
+          current,
+        );
+      }
+    }
+  }
+
+  private async expandWriteResults(
+    hydrated: AuthContext,
+    out: { results: unknown[]; commitSeq?: number },
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
+    const expandedResults = await Promise.all(
+      out.results.map(async (item) => {
+        if (item && typeof item === "object" && "data" in item && "path" in item) {
+          const rec = item as RecordEnvelope;
+          const expanded = await this.assetsStore.expandRecordAssets(rec, hydrated);
+          return rec.commitSeq ? { ...expanded, commitSeq: rec.commitSeq } : expanded;
+        }
+        return item;
+      }),
+    );
+    return out.commitSeq ? { results: expandedResults, commitSeq: out.commitSeq } : { results: expandedResults };
+  }
+
   async #batchAttempt(
-    ...[auth, operations, opts]: Parameters<DatabaseDO["batch"]>
+    auth: AuthContext,
+    operations: BatchOperation[],
+    opts?: WriteBatchOptions,
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     const meta = this.assertOrg(auth);
     if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
@@ -2774,15 +2569,11 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     const hydrated = this.hydrateAuth(auth);
     const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(JSON.stringify({ op: "batch", operations }))
+      ? await sha256Hex(JSON.stringify(opts._idempotencyPayload ?? { op: "batch", operations }))
       : null;
 
     if (opts?.idempotencyKey && reqHash) {
-      const hit = this.checkIdempotencySync<{ results: unknown[]; commitSeq?: number }>(
-        hydrated,
-        opts.idempotencyKey,
-        reqHash,
-      );
+      const hit = this.checkBatchIdempotencySync(hydrated, opts.idempotencyKey, reqHash);
       if (hit) {
         for (let i = 0; i < operations.length; i++) {
           const opItem = operations[i]!;
@@ -2793,19 +2584,11 @@ export class DatabaseDO extends FlamingoDurableObject {
             typeof resItem === "object" &&
             typeof (resItem as RecordEnvelope).path === "string"
           ) {
-            const rec = resItem as RecordEnvelope;
-            await this.rulesStore.ensureExtensionLoaded(meta, rec.path);
-            const current = this.getRecordSync(rec.path);
-            this.rulesStore.assertIdempotentRecordReplayAllowedSync(
-              this.rulesStore.rulesForPath(rec.path),
-              hydrated,
-              rec,
-              opItem.op,
-              current,
-            );
+            await this.rulesStore.ensureExtensionLoaded(meta, (resItem as RecordEnvelope).path);
           }
         }
-        return hit;
+        this.assertBatchReplayAllowedSync(hydrated, operations, hit.results);
+        return this.expandWriteResults(hydrated, hit);
       }
     }
 
@@ -2824,7 +2607,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           prepared: PreparedDocumentWrite;
           dataJson: string;
           assetIds: string[];
-          clientMutationId?: string;
         }
       | {
           op: "update";
@@ -2834,14 +2616,13 @@ export class DatabaseDO extends FlamingoDurableObject {
           updatedBy: RecordEnvelope["updatedBy"];
           prepared: PreparedDocumentWrite;
           dataJson: string;
-          clientMutationId?: string;
+          assetIds: string[];
         }
       | {
           op: "delete";
           parsedDoc: ReturnType<typeof parseDocumentPath>;
           path: string;
           ifVersion?: number;
-          clientMutationId?: string;
         };
 
     // Phase 1: Async preparation (extensions, identity minting, $dbRef, $secret encryption, R2/HTML checks).
@@ -2857,9 +2638,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       return stored;
     };
 
-    for (let i = 0; i < operations.length; i++) {
-      const opItem = operations[i]!;
-      const clientMutationId = i === operations.length - 1 ? opts?.clientMutationId : undefined;
+    for (const opItem of operations) {
       if (opItem.op === "create") {
         const col = parseCollectionPath(opItem.collection);
         if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
@@ -2867,43 +2646,18 @@ export class DatabaseDO extends FlamingoDurableObject {
         const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
         await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         if (readPreview(parsedDoc.documentPath)) {
-          throw new FlamingoError(
-            "VERSION_CONFLICT",
-            `Document '${parsedDoc.documentPath}' already exists.`,
-          );
+          throw new FlamingoError("VERSION_CONFLICT", `Document '${parsedDoc.documentPath}' already exists.`);
         }
-
-        const withActors = this.resolveInlineActorMarkers(hydrated, opItem.data);
-        const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
-        const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso);
-        const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
-          mintForField: (fieldPath) =>
-            this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
-          verifyExisting: (candidate, fieldPath) =>
-            this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
-        });
-        const [createdBy, updatedBy] = await Promise.all([
-          this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_createdBy", false),
-          this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_updatedBy", false),
-        ]);
-        const prepared = await this.prepareDocumentWrite(
+        const prep = await this.prepareRecordWrite(
+          meta,
           hydrated,
           parsedDoc.documentPath,
           col.collectionPath,
-          withSecretsData,
+          opItem.data,
           null,
           nowIso,
+          opts,
         );
-        const dataJson = JSON.stringify(prepared.data);
-        if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
-          throw new FlamingoError("DOCUMENT_TOO_LARGE", "Document JSON exceeds 1 MiB limit.");
-        }
-        const assetIds = extractAssetIds(prepared.data);
-        await this.verifyStagingAssetsInR2(assetIds);
-        await this.validatePageHtmlIfNeeded(col.collectionPath, prepared.data, {
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-        });
-
         previewState.set(parsedDoc.documentPath, {
           id,
           path: parsedDoc.documentPath,
@@ -2913,21 +2667,20 @@ export class DatabaseDO extends FlamingoDurableObject {
           updatedAt: nowIso,
           ownerId: hydrated.uid,
           sessionId: hydrated.session?.id ?? null,
-          createdBy,
-          updatedBy,
-          data: prepared.data,
+          createdBy: prep.createdBy,
+          updatedBy: prep.updatedBy,
+          data: prep.prepared.data,
         });
         preparedOps.push({
           op: "create",
           col,
           id,
           path: parsedDoc.documentPath,
-          createdBy,
-          updatedBy,
-          prepared,
-          dataJson,
-          assetIds,
-          ...(clientMutationId ? { clientMutationId } : {}),
+          createdBy: prep.createdBy,
+          updatedBy: prep.updatedBy,
+          prepared: prep.prepared,
+          dataJson: prep.dataJson,
+          assetIds: prep.assetIds,
         });
       } else if (opItem.op === "update") {
         const parsedDoc = parseDocumentPath(opItem.path);
@@ -2937,64 +2690,32 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (!existingBefore) {
           throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
         }
-
-        const previewPatched = this.resolveInlineActorMarkers(
-          hydrated,
-          applyAtomicPatch(existingBefore.data, opItem.data, nowIso),
-        );
-        const withDbRefs = await this.resolveDbRefsForWrite(
+        const prep = await this.prepareRecordWrite(
           meta,
-          previewPatched,
-          nowIso,
-          existingBefore.data,
-        );
-        const identityResolved = await processIdentityFieldsForWrite(withDbRefs, {
-          mintForField: (fieldPath) =>
-            this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
-          verifyExisting: (candidate, fieldPath) =>
-            this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
-        });
-        const prepared = await this.prepareDocumentWrite(
           hydrated,
           parsedDoc.documentPath,
           parsedDoc.collectionPath,
-          identityResolved,
+          opItem.data,
           existingBefore,
           nowIso,
+          opts,
         );
-        const updatedBy = await this.mintIdentityForCaller(
-          meta,
-          hydrated,
-          parsedDoc.documentPath,
-          "_updatedBy",
-          false,
-        );
-        const dataJson = JSON.stringify(prepared.data);
-        if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
-          throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
-        }
-        const previewAssets = extractAssetIds(prepared.data);
-        await this.verifyStagingAssetsInR2(previewAssets);
-        await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, prepared.data, {
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-        });
-
         previewState.set(parsedDoc.documentPath, {
           ...existingBefore,
           version: existingBefore.version + 1,
           updatedAt: nowIso,
-          updatedBy,
-          data: prepared.data,
+          updatedBy: prep.updatedBy,
+          data: prep.prepared.data,
         });
         preparedOps.push({
           op: "update",
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
-          updatedBy,
-          prepared,
-          dataJson,
-          ...(clientMutationId ? { clientMutationId } : {}),
+          updatedBy: prep.updatedBy,
+          prepared: prep.prepared,
+          dataJson: prep.dataJson,
+          assetIds: prep.assetIds,
         });
       } else {
         const parsedDoc = parseDocumentPath(opItem.path);
@@ -3010,7 +2731,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
-          ...(clientMutationId ? { clientMutationId } : {}),
         });
       }
     }
@@ -3019,32 +2739,9 @@ export class DatabaseDO extends FlamingoDurableObject {
     // in the batch regardless of input order), and SQLite commit inside one transactionSync().
     const txOut = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<{ results: unknown[]; commitSeq?: number }>(
-          hydrated,
-          opts.idempotencyKey,
-          reqHash,
-        );
+        const hit = this.checkBatchIdempotencySync(hydrated, opts.idempotencyKey, reqHash);
         if (hit) {
-          for (let i = 0; i < operations.length; i++) {
-            const opItem = operations[i]!;
-            const resItem = hit.results[i];
-            if (
-              (opItem.op === "create" || opItem.op === "update") &&
-              resItem &&
-              typeof resItem === "object" &&
-              typeof (resItem as RecordEnvelope).path === "string"
-            ) {
-              const rec = resItem as RecordEnvelope;
-              const current = this.getRecordSync(rec.path);
-              this.rulesStore.assertIdempotentRecordReplayAllowedSync(
-                this.rulesStore.rulesForPath(rec.path),
-                hydrated,
-                rec,
-                opItem.op,
-                current,
-              );
-            }
-          }
+          this.assertBatchReplayAllowedSync(hydrated, operations, hit.results);
           return { replayed: true as const, out: hit, changes: [] as LiveQueryChange[] };
         }
       }
@@ -3102,6 +2799,7 @@ export class DatabaseDO extends FlamingoDurableObject {
               { details: { expectedVersion: item.ifVersion, actualVersion: current.version } },
             );
           }
+          opts?._inTransaction?.(current);
           const updated: RecordEnvelope = {
             ...current,
             version: current.version + 1,
@@ -3120,7 +2818,6 @@ export class DatabaseDO extends FlamingoDurableObject {
               details: { expectedVersion: item.ifVersion, actualVersion: current.version },
             });
           }
-          this.rulesStore.assertReservedDeleteAllowed(hydrated, item.parsedDoc.collectionPath);
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
         }
@@ -3129,39 +2826,18 @@ export class DatabaseDO extends FlamingoDurableObject {
       // Authorize every operation with full visibility of both pre-batch (`get`/`exists`) and
       // final post-batch (`getAfter`/`existsAfter`) document states.
       for (const staged of stagedOps) {
-        const rules = this.rulesStore.rulesForPath(staged.op.path);
-        if (staged.op.op === "create") {
-          rules.assertAllowed({
-            method: "create",
-            path: staged.op.path,
-            auth: hydrated,
-            resource: null,
-            requestData: staged.after!.data,
-            time: nowDate,
-            batchBefore,
-            batchAfter,
-          });
-        } else if (staged.op.op === "update") {
-          rules.assertAllowed({
-            method: "update",
-            path: staged.op.path,
-            auth: hydrated,
-            resource: staged.before,
-            requestData: staged.after!.data,
-            time: nowDate,
-            batchBefore,
-            batchAfter,
-          });
-        } else {
-          rules.assertAllowed({
-            method: "delete",
-            path: staged.op.path,
-            auth: hydrated,
-            resource: staged.before,
-            time: nowDate,
-            batchBefore,
-            batchAfter,
-          });
+        this.rulesStore.rulesForPath(staged.op.path).assertAllowed({
+          method: staged.op.op,
+          path: staged.op.path,
+          auth: hydrated,
+          resource: staged.before,
+          ...(staged.after ? { requestData: staged.after.data } : {}),
+          time: nowDate,
+          batchBefore,
+          batchAfter,
+        });
+        if (staged.op.op === "delete") {
+          this.rulesStore.assertReservedDeleteAllowed(hydrated, staged.op.parsedDoc.collectionPath);
         }
       }
 
@@ -3170,11 +2846,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const changes: LiveQueryChange[] = [];
       let commitSeq = 0;
 
-      const deleteOneInBatchSync = (
-        docPath: string,
-        alreadyAuthorized: boolean,
-        clientMutationId?: string,
-      ): number => {
+      const deleteOneInBatchSync = (docPath: string, alreadyAuthorized: boolean): number => {
         const existing = this.getRecordSync(docPath);
         if (!existing) {
           throw new FlamingoError("NOT_FOUND", `Document '${docPath}' not found.`);
@@ -3217,7 +2889,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           seq: delSeq,
           before: existing,
           after: null,
-          ...(clientMutationId ? { clientMutationId } : {}),
         });
         let maxSeq = delSeq;
 
@@ -3236,83 +2907,57 @@ export class DatabaseDO extends FlamingoDurableObject {
       };
 
       for (const staged of stagedOps) {
-        if (staged.op.op === "create") {
+        if (staged.op.op === "delete") {
           const item = staged.op;
-          const created = staged.after!;
-          this.records.insertSync(created, item.col.collectionName, item.dataJson);
-          this.commitDocumentWriteSync(item.path, item.col.collectionPath, item.prepared, nowIso);
-          this.indexes.writeRecordSync(
-            item.col.collectionPath,
-            item.col.collectionName,
-            item.id,
-            item.path,
-            created.data,
-          );
+          const delSeq = deleteOneInBatchSync(item.path, true);
+          commitSeq = Math.max(commitSeq, delSeq);
+          rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
+          continue;
+        }
+
+        const item = staged.op;
+        const after = staged.after!;
+        const collectionPath = item.op === "create" ? item.col.collectionPath : item.parsedDoc.collectionPath;
+        const collectionName = item.op === "create" ? item.col.collectionName : item.parsedDoc.collectionName;
+        const docId = item.op === "create" ? item.id : item.parsedDoc.id;
+
+        if (item.op === "create") {
+          this.records.insertSync(after, collectionName, item.dataJson);
           this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
-          this.chargeUsageSync(hydrated, "op.write", 1);
-          this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
-          const nextSeq = this.recordChangeLogSync(item.col.collectionPath, item.col.collectionName, null, created);
-          this.recordReservedWriteAuditSync(hydrated, item.col.collectionPath, item.id, created.data, "create", nowIso);
-          commitSeq = Math.max(commitSeq, nextSeq);
-          changes.push({
-            collectionPath: item.col.collectionPath,
-            collectionName: item.col.collectionName,
-            seq: nextSeq,
-            before: null,
-            after: created,
-            ...(item.clientMutationId ? { clientMutationId: item.clientMutationId } : {}),
-          });
-          rawResults.push({ ...created, commitSeq: nextSeq });
-        } else if (staged.op.op === "update") {
-          const item = staged.op;
+        } else {
           const current = staged.before!;
-          const updated = staged.after!;
-          this.records.updateSync(item.path, { version: updated.version, json: item.dataJson, updatedBy: item.updatedBy, updatedAt: nowIso });
-          this.commitDocumentWriteSync(item.path, item.parsedDoc.collectionPath, item.prepared, nowIso);
-          this.indexes.writeRecordSync(
-            item.parsedDoc.collectionPath,
-            item.parsedDoc.collectionName,
-            item.parsedDoc.id,
-            item.path,
-            updated.data,
-          );
+          this.records.updateSync(item.path, {
+            version: after.version,
+            json: item.dataJson,
+            updatedBy: item.updatedBy,
+            updatedAt: nowIso,
+          });
           const oldAssets = new Set(extractAssetIds(current.data));
-          const newAssets = new Set(extractAssetIds(updated.data));
+          const newAssets = new Set(item.assetIds);
           const added = [...newAssets].filter((a) => !oldAssets.has(a));
           const removed = [...oldAssets].filter((a) => !newAssets.has(a));
           this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
-          this.chargeUsageSync(hydrated, "op.write", 1);
-          this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
-          const nextSeq = this.recordChangeLogSync(
-            item.parsedDoc.collectionPath,
-            item.parsedDoc.collectionName,
-            current,
-            updated,
-          );
-          this.recordReservedWriteAuditSync(
-            hydrated,
-            item.parsedDoc.collectionPath,
-            item.parsedDoc.id,
-            updated.data,
-            "update",
-            nowIso,
-          );
-          commitSeq = Math.max(commitSeq, nextSeq);
-          changes.push({
-            collectionPath: item.parsedDoc.collectionPath,
-            collectionName: item.parsedDoc.collectionName,
-            seq: nextSeq,
-            before: current,
-            after: updated,
-            ...(item.clientMutationId ? { clientMutationId: item.clientMutationId } : {}),
-          });
-          rawResults.push({ ...updated, commitSeq: nextSeq });
-        } else {
-          const item = staged.op;
-          const delSeq = deleteOneInBatchSync(item.path, true, item.clientMutationId);
-          commitSeq = Math.max(commitSeq, delSeq);
-          rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
         }
+
+        this.commitDocumentWriteSync(item.path, collectionPath, item.prepared, nowIso);
+        this.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
+        this.chargeUsageSync(hydrated, "op.write", 1);
+        const nextSeq = this.recordChangeLogSync(collectionPath, collectionName, staged.before, after);
+        this.recordReservedWriteAuditSync(hydrated, collectionPath, docId, after.data, item.op, nowIso);
+        commitSeq = Math.max(commitSeq, nextSeq);
+        changes.push({
+          collectionPath,
+          collectionName,
+          seq: nextSeq,
+          before: staged.before,
+          after,
+        });
+        rawResults.push({ ...after, commitSeq: nextSeq });
+      }
+
+      this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
+      if (opts?.clientMutationId && changes.length > 0) {
+        changes[changes.length - 1]!.clientMutationId = opts.clientMutationId;
       }
 
       const out = commitSeq > 0 ? { results: rawResults, commitSeq } : { results: rawResults };
@@ -3323,16 +2968,19 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
 
     if (txOut.replayed) {
-      return txOut.out;
+      return this.expandWriteResults(hydrated, txOut.out);
     }
 
     if (txOut.changes.length > 0) {
       await this.liveQuery.dispatchChanges(txOut.changes);
     }
-    if (touchedPages) {
+    if (
+      !opts?._deferSiteSync &&
+      (touchedPages || txOut.changes.some((ch) => ch.collectionPath === RESERVED_PAGES_COLLECTION))
+    ) {
       await this.syncSiteSummaryToOrg(meta);
     }
-    if (txOut.changes.length > 0) {
+    if (!opts?._deferSiteSync && txOut.changes.length > 0) {
       const grouped = new Map<
         string,
         { op: "create" | "update" | "delete"; record: RecordEnvelope | null; count: number }
@@ -3360,19 +3008,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
     }
 
-    const expandedResults = await Promise.all(
-      txOut.out.results.map(async (item) => {
-        if (item && typeof item === "object" && "data" in item && "path" in item) {
-          const rec = item as RecordEnvelope;
-          const expanded = await this.assetsStore.expandRecordAssets(rec, hydrated);
-          return rec.commitSeq ? { ...expanded, commitSeq: rec.commitSeq } : expanded;
-        }
-        return item;
-      }),
-    );
-    return txOut.out.commitSeq
-      ? { results: expandedResults, commitSeq: txOut.out.commitSeq }
-      : { results: expandedResults };
+    return this.expandWriteResults(hydrated, txOut.out);
   }
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */

@@ -40,7 +40,6 @@ import {
   isReservedPath,
   type SiteDatabaseRpcApi,
   type IdentityValue,
-  type QueryRequest,
   type QueryRequestInput,
   type QueryResponse,
   type ReadRecordAssetInput,
@@ -175,53 +174,74 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 }
 
-export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
-  readonly #worker: Env;
-  readonly #current: CurrentAuth;
-  #code?: ConnectionEnv;
-  #codeAuthority?: string;
+/**
+ * Who holds a capability now, asked on every call: it throws once they no longer may use it.
+ */
+export type CurrentAuth = () => AuthContext | Promise<AuthContext>;
+
+interface DatabaseGuardPolicy {
+  assertReadable?(path: string): void;
+  assertQuery?(req: QueryRequestInput): void;
+  assertWritable(path: string): void;
+}
+
+/** Non-exported symbol holding capability internals off the Cap'n Web prototype surface. */
+const DB_INTERNAL = Symbol("dbInternal");
+
+interface DatabaseCapabilityContext {
+  readonly worker: Env;
+  readonly auth: AuthContext;
+  readonly databaseId: string;
+  readonly origin?: string;
+  readonly current: CurrentAuth;
+  readonly policy?: DatabaseGuardPolicy;
+  stub(orgId?: string): ReturnType<Env["DATABASE_DO"]["getByName"]>;
+  run<T>(scope: string, fn: (auth: AuthContext) => Promise<T>, check?: () => void): Promise<T>;
+}
+
+/**
+ * Shared Cap'n Web base for database capabilities (`DatabaseCapability`, `SiteDatabaseCapability`,
+ * `ExtensionDatabaseCapability`). Exposes only the core data-plane RPC methods on its prototype;
+ * internal state and helpers live under the module-private {@link DB_INTERNAL} symbol.
+ */
+abstract class GuardedDatabaseCapability extends RpcTarget {
+  readonly [DB_INTERNAL]: DatabaseCapabilityContext;
 
   constructor(
     worker: Env,
-    private readonly auth: AuthContext,
-    private readonly databaseId: string,
-    private readonly origin?: string,
+    auth: AuthContext,
+    databaseId: string,
+    origin?: string,
     current: CurrentAuth = pageViewer(worker, auth, databaseId),
+    policy?: DatabaseGuardPolicy,
   ) {
     super();
-    this.#worker = worker;
-    this.#current = current;
-  }
-
-  #run<T>(scope: string, run: (auth: AuthContext) => Promise<T>): Promise<T> {
-    return rpcGuard(async () => {
-      requireScope(this.auth, scope);
-      const auth = await this.#current();
-      requireScope(auth, scope);
-      return run(auth);
-    });
-  }
-
-  #stub() {
-    return this.#worker.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
-  }
-
-  // A binding instance captures its caller. Drop it when the caller's authority changes.
-  async #connection(auth: AuthContext) {
-    const roles = auth.roleSimulation ? auth.dbRoles : await databaseRoles(this.#worker, auth, this.databaseId);
-    const authority = JSON.stringify([auth.member, roles, auth.teams, auth.isGuest, auth.session, auth.scopes]);
-    if (!this.#code || this.#codeAuthority !== authority) {
-      this.#code?.close();
-      this.#codeAuthority = authority;
-      this.#code = new ConnectionEnv(() =>
-        databaseCodeRunner(this.#worker, this.origin, { orgId: auth.orgId, databaseId: this.databaseId }).connect(auth),
-      );
-    }
-    return this.#code;
+    this[DB_INTERNAL] = {
+      worker,
+      auth,
+      databaseId,
+      origin,
+      current,
+      policy,
+      stub: (orgId = auth.orgId) => worker.DATABASE_DO.getByName(doNames.database(orgId, databaseId)),
+      run: <T>(scope: string, fn: (resolved: AuthContext) => Promise<T>, check?: () => void): Promise<T> =>
+        rpcGuard(async () => {
+          requireScope(auth, scope);
+          check?.();
+          const resolved = await current();
+          requireScope(resolved, scope);
+          return fn(resolved);
+        }),
+    };
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
-    return this.#run("data:read", async (auth) => absolutizeAssetUrls(await this.#stub().getRecord(auth, path), this.origin));
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:read",
+      async (auth) => absolutizeAssetUrls(await ctx.stub(auth.orgId).getRecord(auth, path), ctx.origin),
+      () => ctx.policy?.assertReadable?.(path),
+    );
   }
 
   create(
@@ -229,17 +249,21 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     data: Record<string, unknown>,
     opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
+    const ctx = this[DB_INTERNAL];
     // Only public options cross the RPC boundary (internal ones carry callbacks).
-    return this.#run("data:write", async (auth) =>
-      absolutizeAssetUrls(
-        await this.#stub().createRecord(auth, collection, data, {
-          id: opts?.id,
-          idempotencyKey: opts?.idempotencyKey,
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-          clientMutationId: opts?.clientMutationId,
-        }),
-        this.origin,
-      ),
+    return ctx.run(
+      "data:write",
+      async (auth) =>
+        absolutizeAssetUrls(
+          await ctx.stub(auth.orgId).createRecord(auth, collection, data, {
+            id: opts?.id,
+            idempotencyKey: opts?.idempotencyKey,
+            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+            clientMutationId: opts?.clientMutationId,
+          }),
+          ctx.origin,
+        ),
+      () => ctx.policy?.assertWritable(collection),
     );
   }
 
@@ -248,16 +272,20 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     patch: Record<string, unknown>,
     opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
-    return this.#run("data:write", async (auth) =>
-      absolutizeAssetUrls(
-        await this.#stub().updateRecord(auth, path, patch, {
-          ifVersion: opts?.ifVersion,
-          idempotencyKey: opts?.idempotencyKey,
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-          clientMutationId: opts?.clientMutationId,
-        }),
-        this.origin,
-      ),
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:write",
+      async (auth) =>
+        absolutizeAssetUrls(
+          await ctx.stub(auth.orgId).updateRecord(auth, path, patch, {
+            ifVersion: opts?.ifVersion,
+            idempotencyKey: opts?.idempotencyKey,
+            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+            clientMutationId: opts?.clientMutationId,
+          }),
+          ctx.origin,
+        ),
+      () => ctx.policy?.assertWritable(path),
     );
   }
 
@@ -265,18 +293,32 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     path: string,
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    return this.#run("data:write", (auth) =>
-      this.#stub().deleteRecord(auth, path, {
-        ifVersion: opts?.ifVersion,
-        idempotencyKey: opts?.idempotencyKey,
-        clientMutationId: opts?.clientMutationId,
-      }),
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:write",
+      (auth) =>
+        ctx.stub(auth.orgId).deleteRecord(auth, path, {
+          ifVersion: opts?.ifVersion,
+          idempotencyKey: opts?.idempotencyKey,
+          clientMutationId: opts?.clientMutationId,
+        }),
+      () => ctx.policy?.assertWritable(path),
     );
   }
 
   query(req: QueryRequestInput): Promise<QueryResponse> {
-    return this.#run("data:read", async (auth) =>
-      absolutizeAssetUrls(await this.#stub().queryRecords(auth, parseInput(QueryRequestSchema, req, "query()")), this.origin),
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:read",
+      async (auth) =>
+        absolutizeAssetUrls(
+          await ctx.stub(auth.orgId).queryRecords(auth, parseInput(QueryRequestSchema, req, "query()")),
+          ctx.origin,
+        ),
+      () => {
+        ctx.policy?.assertQuery?.(req);
+        ctx.policy?.assertReadable?.(req.collection);
+      },
     );
   }
 
@@ -284,63 +326,32 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
-    return this.#run("data:write", async (auth) =>
-      absolutizeAssetUrls(
-        await this.#stub().batch(auth, operations, {
-          idempotencyKey: opts?.idempotencyKey,
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-          clientMutationId: opts?.clientMutationId,
-        }),
-        this.origin,
-      ),
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:write",
+      async (auth) =>
+        absolutizeAssetUrls(
+          await ctx.stub(auth.orgId).batch(auth, operations, {
+            idempotencyKey: opts?.idempotencyKey,
+            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+            clientMutationId: opts?.clientMutationId,
+          }),
+          ctx.origin,
+        ),
+      () => {
+        if (!ctx.policy) return;
+        for (const op of operations) ctx.policy.assertWritable(op.op === "create" ? op.collection : op.path);
+      },
     );
-  }
-
-  createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
-    return this.#run("assets:write", async (auth) =>
-      absolutizeAssetUrls(await this.#stub().createAssetIntent(auth, req), this.origin),
-    );
-  }
-
-  readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
-    return this.#run("data:read", (auth) => this.#stub().readRecordAssetText(auth, input));
-  }
-
-  editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
-    return this.#run("assets:write", (auth) => {
-      requireScope(auth, "data:write");
-      return this.#stub().editRecordAsset(auth, input);
-    });
-  }
-
-  createSession(input: CreateSessionInput): Promise<AgentSessionRecord> {
-    return this.#run("sessions:write", (auth) => this.#stub().createSession(auth, input));
-  }
-
-  getSession(sessionId: string): Promise<AgentSessionRecord> {
-    return this.#run("sessions:write", (auth) => this.#stub().getSession(auth, sessionId));
-  }
-
-  addSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
-    return this.#run("sessions:write", (auth) => this.#stub().addSessionParticipant(auth, sessionId, participantId));
-  }
-
-  removeSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
-    return this.#run("sessions:write", (auth) =>
-      this.#stub().removeSessionParticipant(auth, sessionId, participantId),
-    );
-  }
-
-  closeSession(sessionId: string): Promise<AgentSessionRecord> {
-    return this.#run("sessions:write", (auth) => this.#stub().closeSession(auth, sessionId));
   }
 
   verifyIdentity(
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
-    return this.#run("data:read", async (auth) => {
-      const res = await this.#stub().verifyIdentity(auth, identity, expected);
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("data:read", async (auth) => {
+      const res = await ctx.stub(auth.orgId).verifyIdentity(auth, identity, expected);
       return {
         valid: res.valid,
         ...(res.reason !== undefined ? { reason: res.reason } : {}),
@@ -348,24 +359,66 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
       };
     });
   }
+}
 
-  async admin(): Promise<DatabaseAdminRpcApi> {
-    return rpcGuard(async () => {
-      if (!["rules:read", "rules:write", "db:manage", "org:read"].some((scope) => hasScope(this.auth, scope))) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks database administration scopes.");
-      }
-      const auth = orgMemberOnly(await this.#current());
-      await assertDatabaseOwner(this.#worker, auth, this.databaseId);
-      return new DatabaseAdminCapability(this.#worker, auth, this.databaseId);
-    });
+/**
+ * Adds asset operations and live stored-binding connections (`env()`, `binding()`) shared by
+ * direct clients (`DatabaseCapability`) and hosted sites (`SiteDatabaseCapability`), but never
+ * exposed to mounted extensions (`ExtensionDatabaseCapability`).
+ */
+abstract class ConnectedDatabaseCapability extends GuardedDatabaseCapability {
+  #code?: ConnectionEnv;
+  #codeAuthority?: string;
+
+  // A binding instance captures its caller. Drop it when the caller's authority changes.
+  async #connection(auth: AuthContext) {
+    const ctx = this[DB_INTERNAL];
+    const roles = auth.roleSimulation ? auth.dbRoles : await databaseRoles(ctx.worker, auth, ctx.databaseId);
+    const authority = JSON.stringify([auth.member, roles, auth.teams, auth.isGuest, auth.session, auth.scopes]);
+    if (!this.#code || this.#codeAuthority !== authority) {
+      this.#code?.close();
+      this.#codeAuthority = authority;
+      this.#code = new ConnectionEnv(() =>
+        databaseCodeRunner(ctx.worker, ctx.origin, { orgId: auth.orgId, databaseId: ctx.databaseId }).connect(auth),
+      );
+    }
+    return this.#code;
   }
 
+  createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("assets:write", async (auth) =>
+      absolutizeAssetUrls(await ctx.stub(auth.orgId).createAssetIntent(auth, req), ctx.origin),
+    );
+  }
+
+  readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("data:read", (auth) => ctx.stub(auth.orgId).readRecordAssetText(auth, input));
+  }
+
+  editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "assets:write",
+      (auth) => {
+        requireScope(auth, "data:write");
+        return ctx.stub(auth.orgId).editRecordAsset(auth, input);
+      },
+      () => ctx.policy?.assertWritable(input.path),
+    );
+  }
+
+  /**
+   * `env.CALLER` (the viewer) and the bindings `allow invoke` admits the viewer to.
+   */
   env(): Promise<EnvInfo> {
-    return this.#run("data:read", async (auth) => (await this.#connection(auth)).info());
+    return this[DB_INTERNAL].run("data:read", async (auth) => (await this.#connection(auth)).info());
   }
 
+  /** `env.<NAME>`: the binding's instance for this connection, as its caller. */
   binding(name: string): Promise<unknown> {
-    return this.#run("data:read", async (auth) => (await this.#connection(auth)).binding(name));
+    return this[DB_INTERNAL].run("data:read", async (auth) => (await this.#connection(auth)).binding(name));
   }
 
   /** Released (the connection ended, or its holder let go): stop its bindings. */
@@ -374,10 +427,56 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   }
 }
 
-/**
- * Who holds a capability now, asked on every call: it throws once they no longer may use it.
- */
-export type CurrentAuth = () => AuthContext | Promise<AuthContext>;
+export class DatabaseCapability extends ConnectedDatabaseCapability implements DatabaseRpcApi {
+  constructor(
+    worker: Env,
+    auth: AuthContext,
+    databaseId: string,
+    origin?: string,
+    current: CurrentAuth = pageViewer(worker, auth, databaseId),
+  ) {
+    super(worker, auth, databaseId, origin, current);
+  }
+
+  createSession(input: CreateSessionInput): Promise<AgentSessionRecord> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("sessions:write", (auth) => ctx.stub(auth.orgId).createSession(auth, input));
+  }
+
+  getSession(sessionId: string): Promise<AgentSessionRecord> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("sessions:write", (auth) => ctx.stub(auth.orgId).getSession(auth, sessionId));
+  }
+
+  addSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("sessions:write", (auth) => ctx.stub(auth.orgId).addSessionParticipant(auth, sessionId, participantId));
+  }
+
+  removeSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("sessions:write", (auth) =>
+      ctx.stub(auth.orgId).removeSessionParticipant(auth, sessionId, participantId),
+    );
+  }
+
+  closeSession(sessionId: string): Promise<AgentSessionRecord> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("sessions:write", (auth) => ctx.stub(auth.orgId).closeSession(auth, sessionId));
+  }
+
+  async admin(): Promise<DatabaseAdminRpcApi> {
+    return rpcGuard(async () => {
+      const ctx = this[DB_INTERNAL];
+      if (!["rules:read", "rules:write", "db:manage", "org:read"].some((scope) => hasScope(ctx.auth, scope))) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks database administration scopes.");
+      }
+      const auth = orgMemberOnly(await ctx.current());
+      await assertDatabaseOwner(ctx.worker, auth, ctx.databaseId);
+      return new DatabaseAdminCapability(ctx.worker, auth, ctx.databaseId);
+    });
+  }
+}
 
 /**
  * A hosted page's view of its database, acting as the page's viewer, and `code_execute` code's
@@ -386,123 +485,24 @@ export type CurrentAuth = () => AuthContext | Promise<AuthContext>;
  * outside APIs, even when its viewer is the database owner). Security Rules apply as they do to
  * any direct access.
  */
-export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
-  readonly #env: Env;
-  readonly #current: CurrentAuth;
-  readonly #databaseId: string;
-  readonly #db: DatabaseCapability;
-
+export class SiteDatabaseCapability extends ConnectedDatabaseCapability implements SiteDatabaseRpcApi {
   /**
    * As `auth`, rechecked with `current` on every call: by default, a page viewer's sign-in
    * ({@link pageViewer}).
    */
-  constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string, current: CurrentAuth = pageViewer(env, auth, databaseId)) {
-    super();
-    this.#env = env;
-    this.#current = current;
-    this.#databaseId = databaseId;
-    this.#db = new DatabaseCapability(env, auth, databaseId, origin, current);
-  }
-
-  get(path: string): Promise<RecordEnvelope | null> {
-    return this.#db.get(path);
-  }
-
-  create(
-    collection: string,
-    data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
-  ): Promise<RecordEnvelope> {
-    return rpcGuard(async () => {
-      assertSiteWritable(collection);
-      return this.#db.create(collection, data, opts);
-    });
-  }
-
-  update(
-    path: string,
-    patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
-  ): Promise<RecordEnvelope> {
-    return rpcGuard(async () => {
-      assertSiteWritable(path);
-      return this.#db.update(path, patch, opts);
-    });
-  }
-
-  delete(
-    path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
-  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    return rpcGuard(async () => {
-      assertSiteWritable(path);
-      return this.#db.delete(path, opts);
-    });
-  }
-
-  query(req: QueryRequest): Promise<QueryResponse> {
-    return this.#db.query(req);
-  }
-
-  batch(
-    operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
-  ): Promise<{ results: unknown[]; commitSeq?: number }> {
-    return rpcGuard(async () => {
-      for (const op of operations) assertSiteWritable(op.op === "create" ? op.collection : op.path);
-      return this.#db.batch(operations, opts);
-    });
-  }
-
-  createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
-    return this.#db.createAssetIntent(req);
-  }
-
-  readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
-    return this.#db.readAssetText(input);
-  }
-
-  editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
-    return rpcGuard(async () => {
-      assertSiteWritable(input.path);
-      return this.#db.editAsset(input);
-    });
-  }
-
-  verifyIdentity(
-    identity: IdentityValue,
-    expected?: { path?: string; field?: string },
-  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
-    return this.#db.verifyIdentity(identity, expected);
+  constructor(
+    env: Env,
+    auth: AuthContext,
+    databaseId: string,
+    origin?: string,
+    current: CurrentAuth = pageViewer(env, auth, databaseId),
+  ) {
+    super(env, auth, databaseId, origin, current, { assertWritable: assertSiteWritable });
   }
 
   reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
-    return rpcGuard(async () => {
-      const auth = await this.#current();
-      requireScope(auth, "data:read");
-      return this.#env.DATABASE_DO.getByName(doNames.database(auth.orgId, this.#databaseId)).recordPageLogs(
-        auth,
-        entries,
-      );
-    });
-  }
-
-  /**
-   * `env.CALLER` (the viewer) and the bindings `allow invoke` admits the viewer to. `env.DB` is
-   * this capability: the database as the viewer, Security Rules enforced.
-   */
-  env(): Promise<EnvInfo> {
-    return this.#db.env();
-  }
-
-  /** `env.<NAME>`: the binding's instance for this page, as its viewer (trusted server code: it decides what the viewer may do). */
-  binding(name: string): Promise<unknown> {
-    return this.#db.binding(name);
-  }
-
-  /** The page went away (or let go of this capability): stop its bindings. */
-  [Symbol.dispose](): void {
-    this.#db[Symbol.dispose]();
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("data:read", (auth) => ctx.stub(auth.orgId).recordPageLogs(auth, entries));
   }
 
   /** Not available to pages; answers with a clear error instead of an unknown-method failure. */
@@ -536,16 +536,57 @@ function assertSiteWritable(path: string): void {
   }
 }
 
+function extensionGuardPolicy(
+  extensionId: string,
+  permissions: Set<ExtensionPermission>,
+): DatabaseGuardPolicy {
+  return {
+    assertReadable(path) {
+      const extId = extensionIdFromPath(path);
+      if (extId === extensionId) {
+        if (!permissions.has("db:namespace")) {
+          throw new FlamingoError(
+            "FORBIDDEN_SCOPE",
+            `Extension '${extensionId}' was not granted 'db:namespace' permission.`,
+          );
+        }
+        return;
+      }
+      if (extId !== null || isReservedPath(path)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", `Extension '${extensionId}' cannot access '${path}'.`);
+      }
+      if (!permissions.has("db:read")) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${extensionId}' can only read its own namespace '${extensionCollectionFor(extensionId)}' (missing 'db:read' permission).`,
+        );
+      }
+    },
+    assertQuery(req) {
+      if (req.collectionGroup) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${extensionId}' cannot run unrestricted collectionGroup queries.`,
+        );
+      }
+    },
+    assertWritable(path) {
+      if (extensionIdFromPath(path) !== extensionId || !permissions.has("db:namespace")) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${extensionId}' can only write inside '${extensionCollectionFor(extensionId)}/*'.`,
+        );
+      }
+    },
+  };
+}
+
 /**
  * Attenuated database capability minted for a mounted site extension.
  * Enforces collection isolation (`ext:<extensionId>/*` for writes, plus optional read-only app data
  * if `db:read` is granted) and stamps `auth.extensionId` for Security Rules evaluation.
  */
-export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionDatabaseRpcApi {
-  readonly #db: DatabaseCapability;
-  readonly #env: Env;
-  readonly #auth: AuthContext;
-  readonly #databaseId: string;
+export class ExtensionDatabaseCapability extends GuardedDatabaseCapability implements ExtensionDatabaseRpcApi {
   readonly #extensionId: string;
   readonly #permissions: Set<ExtensionPermission>;
 
@@ -557,144 +598,27 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     permissions: readonly ExtensionPermission[],
     origin?: string,
   ) {
-    super();
-    this.#env = env;
-    this.#auth = { ...auth, extensionId };
-    this.#databaseId = databaseId;
+    const extAuth: AuthContext = { ...auth, extensionId };
+    const perms = new Set(permissions);
+    super(env, extAuth, databaseId, origin, pageViewer(env, extAuth, databaseId), extensionGuardPolicy(extensionId, perms));
     this.#extensionId = extensionId;
-    this.#permissions = new Set(permissions);
-    this.#db = new DatabaseCapability(env, this.#auth, databaseId, origin);
-  }
-
-  #assertReadable(path: string): void {
-    const extId = extensionIdFromPath(path);
-    if (extId === this.#extensionId) {
-      if (!this.#permissions.has("db:namespace")) {
-        throw new FlamingoError(
-          "FORBIDDEN_SCOPE",
-          `Extension '${this.#extensionId}' was not granted 'db:namespace' permission.`,
-        );
-      }
-      return;
-    }
-    if (extId !== null || isReservedPath(path)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Extension '${this.#extensionId}' cannot access '${path}'.`,
-      );
-    }
-    if (!this.#permissions.has("db:read")) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Extension '${this.#extensionId}' can only read its own namespace '${extensionCollectionFor(this.#extensionId)}' (missing 'db:read' permission).`,
-      );
-    }
-  }
-
-  #assertWritable(path: string): void {
-    const extId = extensionIdFromPath(path);
-    if (extId !== this.#extensionId || !this.#permissions.has("db:namespace")) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Extension '${this.#extensionId}' can only write inside '${extensionCollectionFor(this.#extensionId)}/*'.`,
-      );
-    }
-  }
-
-  get(path: string): Promise<RecordEnvelope | null> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:read");
-      this.#assertReadable(path);
-      return this.#db.get(path);
-    });
-  }
-
-  create(
-    collection: string,
-    data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; clientMutationId?: string },
-  ): Promise<RecordEnvelope> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:write");
-      this.#assertWritable(collection);
-      return this.#db.create(collection, data, opts);
-    });
-  }
-
-  update(
-    path: string,
-    patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
-  ): Promise<RecordEnvelope> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:write");
-      this.#assertWritable(path);
-      return this.#db.update(path, patch, opts);
-    });
-  }
-
-  delete(
-    path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
-  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:write");
-      this.#assertWritable(path);
-      return this.#db.delete(path, opts);
-    });
-  }
-
-  query(req: QueryRequest): Promise<QueryResponse> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:read");
-      if (req.collectionGroup) {
-        throw new FlamingoError(
-          "FORBIDDEN_SCOPE",
-          `Extension '${this.#extensionId}' cannot run unrestricted collectionGroup queries.`,
-        );
-      }
-      this.#assertReadable(req.collection);
-      return this.#db.query(req);
-    });
-  }
-
-  batch(
-    operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; clientMutationId?: string },
-  ): Promise<{ results: unknown[]; commitSeq?: number }> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:write");
-      for (const op of operations) {
-        this.#assertWritable(op.op === "create" ? op.collection : op.path);
-      }
-      return this.#db.batch(operations, opts);
-    });
-  }
-
-  verifyIdentity(
-    identity: IdentityValue,
-    expected?: { path?: string; field?: string },
-  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:read");
-      return this.#db.verifyIdentity(identity, expected);
-    });
+    this.#permissions = perms;
   }
 
   actors(): Promise<DatabaseAgentInfo[]> {
-    return rpcGuard(async () => {
-      requireScope(this.#auth, "data:read");
-      if (!this.#permissions.has("actors:read")) {
-        throw new FlamingoError(
-          "FORBIDDEN_SCOPE",
-          `Extension '${this.#extensionId}' was not granted 'actors:read' permission.`,
-        );
-      }
-      const auth = await currentSiteAuth(this.#env, this.#auth, this.#databaseId);
-      return this.#env.DATABASE_DO.getByName(
-        doNames.database(auth.orgId, this.#databaseId),
-      ).listActors(auth);
-    });
+    const ctx = this[DB_INTERNAL];
+    return ctx.run(
+      "data:read",
+      (auth) => ctx.stub(auth.orgId).listActors(auth),
+      () => {
+        if (!this.#permissions.has("actors:read")) {
+          throw new FlamingoError(
+            "FORBIDDEN_SCOPE",
+            `Extension '${this.#extensionId}' was not granted 'actors:read' permission.`,
+          );
+        }
+      },
+    );
   }
 }
 
