@@ -20,10 +20,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
+import {
+  deriveMentionHandle,
+  MentionTextarea,
+  type MentionCandidate,
+} from "./mention-textarea";
 
 export interface CommentsPanelProps {
   databaseId: string;
@@ -86,11 +90,12 @@ function appendReply(threads: readonly ConsoleCommentThread[], threadId: string,
 }
 
 function ThreadCard({
-  thread, expanded, toggling, draft, submitting, focusTick,
+  thread, expanded, toggling, draft, submitting, focusTick, mentionCandidates,
   onToggleExpand, onReplyClick, onDraftChange, onSubmitReply,
   onToggleStatus, onRequestDeleteThread, onRequestDeleteReply,
 }: {
   thread: ConsoleCommentThread; expanded: boolean; toggling: boolean; draft: string; submitting: boolean; focusTick: number;
+  mentionCandidates: readonly MentionCandidate[];
   onToggleExpand: (id: string) => void; onReplyClick: (id: string) => void; onDraftChange: (id: string, value: string) => void;
   onSubmitReply: (thread: ConsoleCommentThread) => void; onToggleStatus: (thread: ConsoleCommentThread) => void;
   onRequestDeleteThread: (thread: ConsoleCommentThread) => void; onRequestDeleteReply: (thread: ConsoleCommentThread, reply: ConsoleCommentReply) => void;
@@ -169,11 +174,11 @@ function ThreadCard({
                   </div>
                 ))}
                 <form onSubmit={(e) => { e.preventDefault(); onSubmitReply(thread); }} className="space-y-2 rounded-lg border border-border/75 bg-muted/25 p-2.5">
-                  <Textarea
-                    ref={replyInputRef} value={draft} disabled={submitting} rows={2} maxLength={10_000}
+                  <MentionTextarea
+                    ref={replyInputRef} value={draft} onValueChange={(next) => onDraftChange(thread.id, next)}
+                    candidates={mentionCandidates} disabled={submitting} rows={2} maxLength={10_000}
                     placeholder="Reply to this thread… (@mention teammates)"
                     aria-label={`Reply to comment on ${thread.route}`}
-                    onChange={(e) => onDraftChange(thread.id, e.target.value)}
                     onKeyDown={(e) => {
                       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.trim() && !submitting) { e.preventDefault(); onSubmitReply(thread); }
                     }}
@@ -196,10 +201,11 @@ function ThreadCard({
 }
 
 function NewThreadDialog({
-  open, route, quote, body, submitting,
+  open, route, quote, body, submitting, mentionCandidates,
   onOpenChange, onRouteChange, onQuoteChange, onBodyChange, onSubmit,
 }: {
   open: boolean; route: string; quote: string; body: string; submitting: boolean;
+  mentionCandidates: readonly MentionCandidate[];
   onOpenChange: (open: boolean) => void; onRouteChange: (value: string) => void;
   onQuoteChange: (value: string) => void; onBodyChange: (value: string) => void;
   onSubmit: () => void;
@@ -241,10 +247,12 @@ function NewThreadDialog({
           </div>
           <div className="space-y-1">
             <label htmlFor="new-comment-body" className="text-xs font-medium text-muted-foreground">Comment</label>
-            <Textarea
+            <MentionTextarea
               id="new-comment-body"
               value={body}
-              onChange={(e) => onBodyChange(e.target.value)}
+              onValueChange={onBodyChange}
+              candidates={mentionCandidates}
+              popoverPlacement="top"
               disabled={submitting}
               rows={4}
               maxLength={10_000}
@@ -294,6 +302,7 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef<Set<string>>(new Set());
   const creatingThreadRef = useRef(false);
@@ -339,6 +348,44 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
     void load();
     return () => { abortRef.current?.abort(); abortRef.current = null; };
   }, [load]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setMentionCandidates([]);
+    void (async () => {
+      try {
+        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/roles`, {
+          signal: controller.signal,
+          headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
+        });
+        if (!res.ok || controller.signal.aborted) return;
+        const body = (await res.json().catch(() => null)) as {
+          members?: Array<{
+            userId?: unknown;
+            displayName?: unknown;
+            email?: unknown;
+          }>;
+        } | null;
+        if (controller.signal.aborted || !Array.isArray(body?.members)) return;
+        const seen = new Set<string>();
+        const next: MentionCandidate[] = [];
+        for (const member of body.members) {
+          const userId = typeof member.userId === "string" ? member.userId : "";
+          if (!userId || seen.has(userId)) continue;
+          const displayName = typeof member.displayName === "string" ? member.displayName : null;
+          const email = typeof member.email === "string" ? member.email : null;
+          const handle = deriveMentionHandle({ userId, displayName, email });
+          if (!handle) continue;
+          seen.add(userId);
+          next.push({ userId, handle, displayName, email });
+        }
+        setMentionCandidates(next);
+      } catch {
+        // Non-fatal: mention autocomplete degrades silently to an empty list.
+      }
+    })();
+    return () => { controller.abort(); };
+  }, [databaseId, sessionId]);
 
   const reportedOpenCount = data && !data.truncated ? data.openCount : null;
   useEffect(() => {
@@ -564,6 +611,7 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
               key={thread.id} thread={thread} expanded={expandedIds.has(thread.id)} toggling={togglingId === thread.id}
               draft={replyDrafts[thread.id] ?? ""} submitting={submittingIds.has(thread.id)}
               focusTick={replyFocus.threadId === thread.id ? replyFocus.tick : 0}
+              mentionCandidates={mentionCandidates}
               onToggleExpand={toggleExpand} onReplyClick={handleReplyClick} onDraftChange={handleDraftChange}
               onSubmitReply={(t) => void handleSubmitReply(t)} onToggleStatus={(t) => void handleToggleStatus(t)}
               onRequestDeleteThread={(t) => setDeleteTarget({ kind: "thread", thread: t })}
@@ -579,6 +627,7 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
         quote={newQuote}
         body={newBody}
         submitting={creatingThread}
+        mentionCandidates={mentionCandidates}
         onOpenChange={setComposerOpen}
         onRouteChange={setNewRoute}
         onQuoteChange={setNewQuote}

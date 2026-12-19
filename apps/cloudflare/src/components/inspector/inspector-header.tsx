@@ -37,6 +37,15 @@ import { toastManager } from "@/components/ui/toast";
 import type { InspectorTab, LiveConnectionStatus } from "./inspector-types";
 import { SlugRedirectsPopover } from "./slug-redirects-popover";
 
+function compactPresenceRoute(page: string): string {
+  if (!page) return "/";
+  try {
+    return new URL(page).pathname || "/";
+  } catch {
+    return page;
+  }
+}
+
 export function InspectorHeader({
   overview,
   impersonating,
@@ -48,6 +57,7 @@ export function InspectorHeader({
   onRolesChanged,
   onSlugSaved,
   onRefresh,
+  onOpenPresence,
   onRequestEditSlug,
   onRequestDeleteDb,
 }: {
@@ -61,6 +71,7 @@ export function InspectorHeader({
   onRolesChanged: () => void;
   onSlugSaved?: (result: { slug: string; siteUrl: string | null }) => void;
   onRefresh: () => void;
+  onOpenPresence?: () => void;
   onRequestEditSlug: () => void;
   onRequestDeleteDb: () => void;
 }) {
@@ -250,11 +261,38 @@ export function InspectorHeader({
             </span>
             <span className="text-border">·</span>
             <span className="font-mono">seq #{liveSeq}</span>
-            <span className="text-border">·</span>
-            <span>
-              <strong className="text-foreground">{livePresence.length}</strong> online
-            </span>
+            {livePresence.length === 0 && (
+              <>
+                <span className="text-border">·</span>
+                <span>
+                  <strong className="text-foreground">0</strong> online
+                </span>
+              </>
+            )}
           </div>
+
+          {livePresence.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenPresence}
+              disabled={!onOpenPresence}
+              title={`Active viewers:\n${livePresence
+                .map((v) => {
+                  const route = compactPresenceRoute(v.page);
+                  const tabs = v.tabs > 1 ? ` · ${v.tabs} tabs` : "";
+                  return `${v.name} (${route})${tabs}`;
+                })
+                .join("\n")}`}
+              aria-label={`${livePresence.length} live ${livePresence.length === 1 ? "viewer" : "viewers"} — inspect active presence`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-emerald-500/10 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+            >
+              <span className="relative flex size-2" aria-hidden="true">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-75" />
+                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+              </span>
+              <span className="tabular-nums">{livePresence.length} live</span>
+            </button>
+          )}
 
           {overview.isOwner && (
             <ShareDatabasePopover

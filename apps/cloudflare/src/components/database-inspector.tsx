@@ -232,6 +232,15 @@ export function DatabaseInspector({
     deleting ||
     deletingDb;
 
+  function handleTabChange(tab: InspectorTab) {
+    void navigate({
+      to: "/databases/$databaseId/$tab",
+      params: { databaseId: db.id, tab },
+      search: selectedCollection ? { collection: selectedCollection } : {},
+      replace: false,
+    });
+  }
+
   return (
     <div className="flex min-h-screen flex-col">
       {busyBar && <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />}
@@ -246,6 +255,7 @@ export function DatabaseInspector({
         refreshing={refreshing}
         onRolesChanged={() => void router.invalidate()}
         onRefresh={() => void refreshAll()}
+        onOpenPresence={overview.isOwner ? () => handleTabChange("internals") : undefined}
         onRequestEditSlug={() => setEditSlugOpen(true)}
         onRequestDeleteDb={() => setDeleteDbOpen(true)}
       />
@@ -253,15 +263,7 @@ export function DatabaseInspector({
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-4 sm:px-5">
         <Tabs
           value={activeTab}
-          onValueChange={(next) => {
-            const tab = String(next) as InspectorTab;
-            void navigate({
-              to: "/databases/$databaseId/$tab",
-              params: { databaseId: db.id, tab },
-              search: selectedCollection ? { collection: selectedCollection } : {},
-              replace: false,
-            });
-          }}
+          onValueChange={(next) => handleTabChange(String(next) as InspectorTab)}
           className="flex flex-1 flex-col gap-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
