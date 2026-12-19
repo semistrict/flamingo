@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Blocks,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Code2,
   FileCode2,
+  Play,
   RefreshCw,
   ShieldAlert,
   Terminal,
@@ -15,15 +16,22 @@ import type {
   ConsoleDatabaseBindingsResponse,
 } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
+import {
+  buildBindingRunnerSnippet,
+  CodeRunnerPanel,
+  DEFAULT_CODE_RUNNER_SNIPPET,
+} from "@/components/inspector/code-runner-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
 interface BindingsPanelProps {
   databaseId: string;
+  sessionId?: string | null;
 }
 
 const AMBER_BADGE = "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-200";
@@ -75,16 +83,35 @@ function buildUsageSnippet(binding: ConsoleBindingInfo): string {
     : `const { ${binding.name} } = await db.env();`;
 }
 
-function BindingDetailCard({ binding }: { binding: ConsoleBindingInfo }) {
+function BindingDetailCard({
+  binding,
+  onTryInRunner,
+}: {
+  binding: ConsoleBindingInfo;
+  onTryInRunner: (snippet: string) => void;
+}) {
   const sourceLines = binding.source ? binding.source.split("\n").length : 0;
   const usageSnippet = buildUsageSnippet(binding);
+  const runnerSnippet = buildBindingRunnerSnippet(binding.name, binding.methods[0]);
 
   return (
     <Card className="min-w-0">
       <CardHeader className="gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="font-mono text-base">env.{binding.name}</CardTitle>
-          <TypeHealthBadge binding={binding} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="font-mono text-base">env.{binding.name}</CardTitle>
+            <TypeHealthBadge binding={binding} />
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={Boolean(binding.inspectError)}
+            onClick={() => onTryInRunner(runnerSnippet)}
+          >
+            <Play className="size-3" />
+            <span>Try in Runner</span>
+          </Button>
         </div>
         <CardDescription>{binding.description}</CardDescription>
       </CardHeader>
@@ -122,12 +149,17 @@ function BindingDetailCard({ binding }: { binding: ConsoleBindingInfo }) {
           {binding.methods.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {binding.methods.map((method) => (
-                <code
+                <button
                   key={method}
-                  className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground"
+                  type="button"
+                  disabled={Boolean(binding.inspectError)}
+                  title={`Try env.${binding.name}.${method}() in Runner`}
+                  onClick={() => onTryInRunner(buildBindingRunnerSnippet(binding.name, method))}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-primary/45 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-55"
                 >
-                  {method}()
-                </code>
+                  <span>{method}()</span>
+                  <Play className="size-2.5 text-muted-foreground" />
+                </button>
               ))}
             </div>
           ) : (
@@ -201,13 +233,15 @@ function BindingDetailCard({ binding }: { binding: ConsoleBindingInfo }) {
   );
 }
 
-export function BindingsPanel({ databaseId }: BindingsPanelProps) {
+export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
   const [data, setData] = useState<ConsoleDatabaseBindingsResponse | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [runnerCode, setRunnerCode] = useState(DEFAULT_CODE_RUNNER_SNIPPET);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const runnerSectionRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(
     async (opts?: { isRefresh?: boolean }) => {
@@ -224,7 +258,7 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
           `/api/console/databases/${encodeURIComponent(databaseId)}/bindings`,
           {
             signal,
-            headers: { Accept: "application/json" },
+            headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
           },
         );
         const body = (await res.json().catch(() => ({}))) as {
@@ -255,12 +289,13 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
         }
       }
     },
-    [databaseId],
+    [databaseId, sessionId],
   );
 
   useEffect(() => {
     setData(null);
     setSelectedName(null);
+    setRunnerCode(DEFAULT_CODE_RUNNER_SNIPPET);
     void load();
     return () => {
       requestAbortRef.current?.abort();
@@ -270,6 +305,16 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
 
   const bindings = data?.bindings ?? [];
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
+  const bindingNames = useMemo(() => bindings.map((b) => b.name), [bindings]);
+  const bindingMethods = useMemo(
+    () => Object.fromEntries(bindings.map((b) => [b.name, b.methods])),
+    [bindings],
+  );
+
+  const handleTryInRunner = useCallback((snippet: string) => {
+    setRunnerCode(snippet);
+    runnerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
 
   return (
     <div className="space-y-4">
@@ -400,11 +445,22 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
           </Card>
           {bindings.map((binding) => (
             <TabsContent key={binding.name} value={binding.name} className="min-w-0">
-              <BindingDetailCard binding={binding} />
+              <BindingDetailCard binding={binding} onTryInRunner={handleTryInRunner} />
             </TabsContent>
           ))}
         </Tabs>
       )}
+
+      <div ref={runnerSectionRef} className="scroll-mt-4">
+        <CodeRunnerPanel
+          databaseId={databaseId}
+          sessionId={sessionId}
+          code={runnerCode}
+          bindingNames={bindingNames}
+          bindingMethods={bindingMethods}
+          onCodeChange={setRunnerCode}
+        />
+      </div>
     </div>
   );
 }
