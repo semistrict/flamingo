@@ -1,5 +1,7 @@
 import type { CliCommand } from "../cli-command.ts";
 import { SETUP_COMMANDS } from "./workflows/setup.ts";
+import { DOCTOR_COMMANDS } from "./workflows/doctor.ts";
+import { OPEN_COMMANDS } from "./workflows/open.ts";
 import { COMPLETE_COMMANDS } from "./workflows/complete.ts";
 import { PROJECT_COMMANDS } from "./workflows/project.ts";
 import { STARTERS_COMMANDS } from "./workflows/starters.ts";
@@ -21,6 +23,12 @@ import { DATABASE_COMMANDS } from "./workflows/database.ts";
 import { ORG_TEAMS_COMMANDS } from "./workflows/org-teams.ts";
 import { APIS_CONNECTIONS_COMMANDS } from "./workflows/apis-connections.ts";
 
+export {
+  type DoctorCheckResult,
+  type DoctorCheckStatus,
+  type DoctorReport,
+} from "./workflows/doctor.ts";
+export { INSPECTOR_TABS } from "./workflows/open.ts";
 export { formatPagesPushOutput } from "./workflows/pages.ts";
 export {
   checkSites,
@@ -52,6 +60,8 @@ export {
  */
 export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...SETUP_COMMANDS,
+  ...DOCTOR_COMMANDS,
+  ...OPEN_COMMANDS,
   ...COMPLETE_COMMANDS,
   ...PROJECT_COMMANDS,
   ...STARTERS_COMMANDS,

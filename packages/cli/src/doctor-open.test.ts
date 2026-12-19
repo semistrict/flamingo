@@ -1,0 +1,483 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
+import type { FlamingoBackend } from "@flamingo/commands";
+import { stubBackend, testAuth } from "@flamingo/commands/testing";
+import { FLAMINGO_MCP_SCOPES, type DatabaseSummary } from "@flamingo/protocol";
+import { createFlamingoMcpServer } from "@flamingo/mcp";
+import { CredentialStore } from "./auth/credential-store.ts";
+import { runCli } from "./cli.ts";
+import { INSPECTOR_TABS, searchCliCommands, WORKFLOW_COMMANDS, type DoctorReport } from "./commands/workflows.ts";
+
+const SERVER_URL = "http://127.0.0.1:8787";
+const MCP_URL = `${SERVER_URL}/mcp`;
+
+let configDir: string;
+let workDir: string;
+
+beforeEach(async () => {
+  configDir = await mkdtemp(join(tmpdir(), "flamingo-doc-open-cfg-"));
+  workDir = await mkdtemp(join(tmpdir(), "flamingo-doc-open-work-"));
+});
+
+afterEach(async () => {
+  await rm(configDir, { recursive: true, force: true });
+  await rm(workDir, { recursive: true, force: true });
+});
+
+function makeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.sig_secret_part`;
+}
+
+function makeSummary(overrides: {
+  id?: string;
+  name?: string;
+  slug?: string;
+  siteUrl?: string | null;
+} = {}): DatabaseSummary & { siteUrl?: string | null } {
+  const id = overrides.id ?? "db_1";
+  const name = overrides.name ?? "My App";
+  return {
+    database: {
+      id,
+      orgId: "org_team",
+      name,
+      ownerId: "user_1",
+      folderId: null,
+      folderName: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      rulesVersion: 1,
+      isTemplate: false,
+      ...(overrides.slug !== undefined ? { slug: overrides.slug } : {}),
+      ...(overrides.siteUrl !== undefined ? { siteUrl: overrides.siteUrl } : {}),
+    },
+    totalRecords: 0,
+    collections: [],
+    pages: [],
+    apis: [],
+    assets: { count: 0, totalBytes: 0 },
+    ...(overrides.siteUrl !== undefined ? { siteUrl: overrides.siteUrl } : {}),
+  };
+}
+
+async function seedCredentials(
+  mcpUrl: string,
+  creds: Parameters<CredentialStore["update"]>[1] extends (c: infer C) => infer _ ? C : never,
+  profile = "default",
+) {
+  const store = new CredentialStore(configDir, profile);
+  await store.update(mcpUrl, () => creds);
+}
+
+async function runTestCli(
+  argv: string[],
+  opts: {
+    backend?: Partial<FlamingoBackend>;
+    scopes?: string[];
+    env?: Record<string, string | undefined>;
+    fetch?: typeof globalThis.fetch;
+    openUrl?: (url: string) => void;
+    failOnConnect?: boolean;
+  } = {},
+) {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const transport = vi.fn(async () => {
+    if (opts.failOnConnect) {
+      throw new Error("Transport should not have been called");
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createFlamingoMcpServer({
+      backend: stubBackend(opts.backend ?? {}),
+      auth: testAuth(opts.scopes ?? [...FLAMINGO_MCP_SCOPES]),
+    }).connect(serverSide);
+    return clientSide;
+  });
+
+  const code = await runCli(argv, {
+    io: {
+      stdout: (m) => stdout.push(m),
+      stderr: (m) => stderr.push(m),
+      openUrl: opts.openUrl,
+      env: {
+        FLAMINGO_CONFIG_DIR: configDir,
+        FLAMINGO_URL: SERVER_URL,
+        ...opts.env,
+      },
+      cwd: workDir,
+    },
+    transport,
+    fetch: opts.fetch,
+  });
+
+  return {
+    code,
+    stdout: stdout.join("\n"),
+    stderr: stderr.join("\n"),
+    transport,
+  };
+}
+
+describe("flamingo doctor", () => {
+  it("runs offline with valid config, warns on missing auth, skips server/db, and exits 0", async () => {
+    const fetchSpy = vi.fn();
+    const res = await runTestCli(["doctor", "--offline"], {
+      fetch: fetchSpy as unknown as typeof globalThis.fetch,
+      failOnConnect: true,
+    });
+
+    expect(res.code).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(res.transport).not.toHaveBeenCalled();
+
+    const report = JSON.parse(res.stdout) as DoctorReport;
+    expect(report.ok).toBe(true);
+    expect(report.summary).toEqual({ pass: 4, warn: 1, fail: 0 });
+
+    const byId = new Map(report.checks.map((c) => [c.id, c]));
+    expect(byId.get("config")?.status).toBe("pass");
+    expect(byId.get("config")?.details?.server).toEqual({ value: SERVER_URL, source: "env" });
+    expect(byId.get("auth")?.status).toBe("warn");
+    expect(byId.get("auth")?.hint).toContain("npx @semistrict/flamingo login");
+    expect(byId.get("project")?.status).toBe("pass");
+    expect(byId.get("project")?.details?.skipped).toBe(true);
+    expect(byId.get("server")?.details?.skipped).toBe(true);
+    expect(byId.get("database")?.details?.skipped).toBe(true);
+  });
+
+  it("validates a local flamingo.jsonc project offline and fails with exit 1 when invalid", async () => {
+    // Valid project in subdir
+    const goodDir = join(workDir, "good-app");
+    const badDir = join(workDir, "bad-app");
+    await writeFile(
+      join(workDir, "flamingo.jsonc"),
+      JSON.stringify({ name: "Root App" }),
+      "utf8",
+    );
+    const okRes = await runTestCli(["doctor", "--offline"], { failOnConnect: true });
+    expect(okRes.code).toBe(0);
+    const okReport = JSON.parse(okRes.stdout) as DoctorReport;
+    expect(okReport.checks.find((c) => c.id === "project")?.status).toBe("pass");
+
+    // Missing manifest when --dir is explicit fails
+    const missingRes = await runTestCli(["doctor", "--offline", "--dir", goodDir], {
+      failOnConnect: true,
+    });
+    expect(missingRes.code).toBe(1);
+    const missingReport = JSON.parse(missingRes.stdout) as DoctorReport;
+    expect(missingReport.ok).toBe(false);
+    expect(missingReport.checks.find((c) => c.id === "project")?.status).toBe("fail");
+
+    // Invalid manifest fails with exit 1 and validation details
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(badDir, { recursive: true });
+    await writeFile(join(badDir, "flamingo.jsonc"), "{ not valid jsonc", "utf8");
+    const badRes = await runTestCli(["doctor", "--offline", "--dir", badDir], {
+      failOnConnect: true,
+    });
+    expect(badRes.code).toBe(1);
+    const badReport = JSON.parse(badRes.stdout) as DoctorReport;
+    expect(badReport.ok).toBe(false);
+    expect(badReport.summary.fail).toBe(1);
+    expect(badReport.checks.find((c) => c.id === "project")?.status).toBe("fail");
+  });
+
+  it("warns on expired or incomplete credentials and never leaks token secrets", async () => {
+    const secretToken = "flgo_super_secret_token_value_9999";
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: secretToken,
+        token_type: "Bearer",
+        refresh_token: "rt_super_secret_refresh_value_8888",
+        scope: "org:read",
+      },
+      temporary: {
+        claimUrl: "https://auth.example.com/claim/abc",
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+        issuer: "https://auth.example.com",
+        clientId: "cli_1",
+      },
+    });
+
+    const expiredRes = await runTestCli(["doctor", "--offline"], { failOnConnect: true });
+    expect(expiredRes.code).toBe(0);
+    expect(expiredRes.stdout).not.toContain(secretToken);
+    expect(expiredRes.stdout).not.toContain("rt_super_secret_refresh_value_8888");
+    const expiredReport = JSON.parse(expiredRes.stdout) as DoctorReport;
+    const authCheck = expiredReport.checks.find((c) => c.id === "auth");
+    expect(authCheck?.status).toBe("warn");
+    expect(authCheck?.details?.expired).toBe(true);
+    expect(authCheck?.hint).toContain("npx @semistrict/flamingo login");
+
+    // Env JWT with missing scopes also warns and never leaks raw token
+    const partialJwt = makeJwt({
+      scope: "org:read data:read",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const envRes = await runTestCli(["doctor", "--offline"], {
+      env: { FLAMINGO_TOKEN: partialJwt },
+      failOnConnect: true,
+    });
+    expect(envRes.code).toBe(0);
+    expect(envRes.stdout).not.toContain(partialJwt);
+    expect(envRes.stdout).not.toContain("sig_secret_part");
+    const envReport = JSON.parse(envRes.stdout) as DoctorReport;
+    const envAuth = envReport.checks.find((c) => c.id === "auth");
+    expect(envAuth?.status).toBe("warn");
+    expect(envAuth?.details?.source).toBe("env");
+    expect(envAuth?.details?.missingScopes).toContain("db:manage");
+    expect(envAuth?.hint).toContain("npx @semistrict/flamingo login");
+
+    // Opaque env token passes without leaking
+    const opaqueSecret = "opaque_bearer_do_not_leak_12345";
+    const opaqueRes = await runTestCli(["doctor", "--offline"], {
+      env: { FLAMINGO_TOKEN: opaqueSecret },
+      failOnConnect: true,
+    });
+    expect(opaqueRes.code).toBe(0);
+    expect(opaqueRes.stdout).not.toContain(opaqueSecret);
+    const opaqueReport = JSON.parse(opaqueRes.stdout) as DoctorReport;
+    expect(opaqueReport.checks.find((c) => c.id === "auth")?.status).toBe("pass");
+  });
+
+  it("checks server reachability and default database summary online", async () => {
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: "stored_tok_never_print",
+        token_type: "Bearer",
+        scope: FLAMINGO_MCP_SCOPES.join(" "),
+      },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(`${SERVER_URL}/llms.txt`);
+      return new Response("# Flamingo\n", { status: 200 });
+    });
+
+    const summaryMock = vi.fn(async (_auth, input: { databaseId: string }) => {
+      expect(input.databaseId).toBe("db_app");
+      return makeSummary({
+        id: "db_app",
+        name: "Ops Hub",
+        slug: "ops-hub",
+        siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
+      });
+    });
+
+    const res = await runTestCli(["doctor", "--db", "db_app"], {
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+      backend: { databaseSummary: summaryMock },
+    });
+
+    expect(res.code).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(summaryMock).toHaveBeenCalledTimes(1);
+    expect(res.stdout).not.toContain("stored_tok_never_print");
+
+    const report = JSON.parse(res.stdout) as DoctorReport;
+    expect(report.ok).toBe(true);
+    expect(report.summary).toEqual({ pass: 5, warn: 0, fail: 0 });
+    const byId = new Map(report.checks.map((c) => [c.id, c]));
+    expect(byId.get("server")?.status).toBe("pass");
+    expect(typeof byId.get("server")?.details?.latencyMs).toBe("number");
+    expect(byId.get("database")?.status).toBe("pass");
+    expect(byId.get("database")?.details).toEqual({
+      databaseId: "db_app",
+      name: "Ops Hub",
+      slug: "ops-hub",
+      siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
+    });
+  });
+
+  it("fails with exit 1 and skips database check when server is unreachable", async () => {
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: "stored_tok",
+        token_type: "Bearer",
+        scope: FLAMINGO_MCP_SCOPES.join(" "),
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response("Service Unavailable", { status: 503 }));
+
+    const res = await runTestCli(["doctor", "--db", "db_app"], {
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+      failOnConnect: true,
+    });
+
+    expect(res.code).toBe(1);
+    expect(res.transport).not.toHaveBeenCalled();
+    const report = JSON.parse(res.stdout) as DoctorReport;
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.id === "server")?.status).toBe("fail");
+    expect(report.checks.find((c) => c.id === "database")?.details?.skipped).toBe(true);
+  });
+});
+
+describe("flamingo open", () => {
+  it("prints canonical siteUrl with appended route, query, and hash without opening browser", async () => {
+    const openUrl = vi.fn();
+    const res = await runTestCli(["open", "/issues/42?tab=comments#c3", "--db", "db_app", "--print"], {
+      openUrl,
+      backend: {
+        databaseSummary: async () =>
+          makeSummary({
+            id: "db_app",
+            name: "Ops Hub",
+            slug: "ops-hub",
+            siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
+          }),
+      },
+    });
+
+    expect(res.code).toBe(0);
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(JSON.parse(res.stdout)).toEqual({
+      url: `${SERVER_URL}/s/team/ops-hub/issues/42?tab=comments#c3`,
+      databaseId: "db_app",
+      target: "site",
+      opened: false,
+    });
+  });
+
+  it("falls back to /sites/<orgId>/<databaseId>/ when database_inspect omits siteUrl", async () => {
+    const res = await runTestCli(["open", "--db", "db_app", "--org", "org_team", "--print"], {
+      backend: {
+        databaseSummary: async () => makeSummary({ id: "db_app", name: "Ops Hub" }),
+      },
+    });
+
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual({
+      url: `${SERVER_URL}/sites/org_team/db_app/`,
+      databaseId: "db_app",
+      target: "site",
+      opened: false,
+    });
+  });
+
+  it("opens the live hosted site via ctx.io.openUrl when --print is omitted", async () => {
+    const openUrl = vi.fn();
+    const res = await runTestCli(["open", "/about", "--db", "db_app"], {
+      openUrl,
+      backend: {
+        databaseSummary: async () =>
+          makeSummary({
+            id: "db_app",
+            siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
+          }),
+      },
+    });
+
+    expect(res.code).toBe(0);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(`${SERVER_URL}/s/team/ops-hub/about`);
+    expect(JSON.parse(res.stdout)).toEqual({
+      url: `${SERVER_URL}/s/team/ops-hub/about`,
+      databaseId: "db_app",
+      target: "site",
+      opened: true,
+    });
+  });
+
+  it("rejects external origins, protocol-relative URLs, backslashes, traversal, and cross-origin siteUrl", async () => {
+    const openUrl = vi.fn();
+    const backend: Partial<FlamingoBackend> = {
+      databaseSummary: async () =>
+        makeSummary({
+          id: "db_app",
+          siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
+        }),
+    };
+
+    for (const badRoute of [
+      "https://evil.com",
+      "https://evil.com/phish",
+      "//evil.com/path",
+      "javascript:alert(1)",
+      "/../../admin",
+      "/a/../b",
+      "/%2e%2e/admin",
+      "\\evil",
+    ]) {
+      const res = await runTestCli(["open", badRoute, "--db", "db_app"], { openUrl, backend });
+      expect(res.code, `expected failure for route ${badRoute}`).toBe(1);
+    }
+
+    const crossOriginRes = await runTestCli(["open", "--db", "db_app"], {
+      openUrl,
+      backend: {
+        databaseSummary: async () =>
+          makeSummary({
+            id: "db_app",
+            siteUrl: "https://evil.example.com/s/team/ops-hub/",
+          }),
+      },
+    });
+    expect(crossOriginRes.code).toBe(1);
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("builds Console Inspector URLs with --console and validated --tab", async () => {
+    const withTab = await runTestCli(
+      ["open", "--console", "--tab", "comments", "--db", "db_app", "--print"],
+      { failOnConnect: true },
+    );
+    expect(withTab.code).toBe(0);
+    expect(JSON.parse(withTab.stdout)).toEqual({
+      url: `${SERVER_URL}/databases/db_app/comments`,
+      databaseId: "db_app",
+      target: "console",
+      opened: false,
+    });
+
+    // --tab implies --console
+    const implied = await runTestCli(["open", "--tab", "logs", "--db", "db_app", "--print"], {
+      failOnConnect: true,
+    });
+    expect(implied.code).toBe(0);
+    expect(JSON.parse(implied.stdout)).toEqual({
+      url: `${SERVER_URL}/databases/db_app/logs`,
+      databaseId: "db_app",
+      target: "console",
+      opened: false,
+    });
+
+    // Base Inspector without --tab
+    const base = await runTestCli(["open", "--console", "--db", "db_app", "--print"], {
+      failOnConnect: true,
+    });
+    expect(base.code).toBe(0);
+    expect(JSON.parse(base.stdout)).toEqual({
+      url: `${SERVER_URL}/databases/db_app`,
+      databaseId: "db_app",
+      target: "console",
+      opened: false,
+    });
+
+    // Invalid tab fails cleanly with valid tab list
+    const invalid = await runTestCli(
+      ["open", "--console", "--tab", "nonexistent", "--db", "db_app", "--print"],
+      { failOnConnect: true },
+    );
+    expect(invalid.code).toBe(1);
+    expect(invalid.stderr).toContain(INSPECTOR_TABS.join(", "));
+
+    // Combining --console with positional route fails
+    const combined = await runTestCli(["open", "/about", "--console", "--db", "db_app", "--print"], {
+      failOnConnect: true,
+    });
+    expect(combined.code).toBe(1);
+  });
+});
+
+describe("search intent synonyms for doctor & open", () => {
+  it("surfaces doctor and open for natural synonym queries", () => {
+    expect(searchCliCommands("diagnose", WORKFLOW_COMMANDS).map((r) => r.command)).toContain("doctor");
+    expect(searchCliCommands("health", WORKFLOW_COMMANDS).map((r) => r.command)).toContain("doctor");
+    expect(searchCliCommands("launch", WORKFLOW_COMMANDS).map((r) => r.command)).toContain("open");
+    expect(searchCliCommands("browser", WORKFLOW_COMMANDS).map((r) => r.command)).toContain("open");
+  });
+});
