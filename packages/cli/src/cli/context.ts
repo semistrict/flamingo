@@ -1,0 +1,196 @@
+import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
+import { FlamingoError, THREAD_HEADER, type OrgOverview } from "@flamingo/protocol";
+import { resolveAgentName } from "../agent-context.ts";
+import { CredentialStore } from "../auth/credential-store.ts";
+import { nativeTokenResolver, resolveCredential } from "../auth.ts";
+import { resolveBearerToken } from "../auth/credentials.ts";
+import { openBrowser } from "../auth/login.ts";
+import type { CliContext, CliIo } from "../cli-command.ts";
+import { inspectCommandDescriptor } from "../commands/discovery.ts";
+import { threadContext } from "../commands/sessions.ts";
+import type { ResolvedCliConfig } from "../config.ts";
+import { connectFlamingo, type FlamingoConnection } from "../connection.ts";
+import type { WebSocketFactory } from "../watch.ts";
+
+/** Opens the transport to the server's MCP endpoint. */
+export type TransportFactory = (target: {
+  mcpUrl: string;
+  token: string | undefined;
+  store: CredentialStore;
+  agentName?: string;
+  thread?: string;
+}) => Promise<Transport>;
+
+export const httpTransport: TransportFactory = async (target) =>
+  new StreamableHTTPClientTransport(new URL(target.mcpUrl), {
+    authProvider: await resolveCredential(target),
+    requestInit: { headers: {
+      ...(target.agentName ? { "X-Flamingo-Agent-Name": target.agentName } : {}),
+      ...(target.thread ? { [THREAD_HEADER]: target.thread } : {}),
+    } },
+  });
+
+export interface RunCliOptions {
+  io?: CliIo;
+  /** How to reach the server (default: Streamable HTTP with the resolved credential). */
+  transport?: TransportFactory;
+  /** Public command metadata. Custom MCP transports use the bundled catalog unless supplied. */
+  fetchCatalog?: typeof globalThis.fetch;
+  /** Custom WebSocket factory for `flamingo watch` (defaults to globalThis.WebSocket). */
+  webSocketFactory?: WebSocketFactory;
+  /** Custom fetch implementation for asset/page transfers (defaults to globalThis.fetch). */
+  fetch?: typeof globalThis.fetch;
+  /** Optional abort signal for long-running commands (`watch`, `pages push --watch`). */
+  signal?: AbortSignal;
+}
+
+export const processIo = (): CliIo => ({
+  stdout: (m) => process.stdout.write(`${m}\n`),
+  stderr: (m) => process.stderr.write(`${m}\n`),
+  stdoutBytes: (b) => process.stdout.write(b),
+  openUrl: openBrowser,
+  get isTTY() {
+    return Boolean(process.stdout.isTTY);
+  },
+  get isInteractive() {
+    return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  },
+  env: process.env,
+  cwd: process.cwd(),
+});
+
+export interface BuildCliContextOptions {
+  io: CliIo;
+  cwd: string;
+  userConfigDir: string;
+  resolvedConfig: ResolvedCliConfig;
+  tokenFlag: string | undefined;
+  agentFlag: string | undefined;
+  quiet: boolean;
+  transport: TransportFactory;
+  fetchCatalog: typeof globalThis.fetch | undefined;
+  webSocketFactory: WebSocketFactory | undefined;
+  fetchFn: typeof globalThis.fetch | undefined;
+  signal: AbortSignal | undefined;
+}
+
+export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext; close: () => Promise<void> } {
+  const { io, cwd, userConfigDir, resolvedConfig, quiet, transport, fetchCatalog, webSocketFactory, fetchFn, signal } =
+    opts;
+  const serverUrl = resolvedConfig.server.value;
+  const mcpUrl = new URL("/mcp", serverUrl).toString();
+  const token = opts.tokenFlag ?? io.env.FLAMINGO_TOKEN;
+  const agentName = resolveAgentName(opts.agentFlag, io.env);
+  const profile = resolvedConfig.profile.value;
+  const store = new CredentialStore(userConfigDir, profile);
+  const commandIo: CliIo = quiet ? { ...io, stderr: () => {} } : io;
+
+  let connection: FlamingoConnection | undefined;
+  let cachedOrgId = resolvedConfig.org.value;
+  let cachedOverview: OrgOverview | undefined;
+  const resolvedDatabases = new Map<string, string>();
+
+  const connect = async () =>
+    (connection ??= await connectFlamingo(
+      await transport({ mcpUrl, token, store, thread: threadContext(io.env), ...(agentName ? { agentName } : {}) }),
+      {
+        clientName: agentName,
+        serverUrl,
+        ...(fetchCatalog
+          ? {
+              inspectCommand: (toolName: string) =>
+                inspectCommandDescriptor({
+                  server: serverUrl,
+                  mcpUrl,
+                  toolName,
+                  fetchCatalog,
+                  resolveToken: () => resolveBearerToken({ mcpUrl, token, store }).catch(() => undefined),
+                  orgId: cachedOrgId,
+                }),
+            }
+          : {}),
+      },
+    ));
+
+  const fetchOverview = async (): Promise<OrgOverview> => {
+    if (!cachedOverview) {
+      cachedOverview = (await (await connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
+      if (!cachedOrgId && cachedOverview.orgId) cachedOrgId = cachedOverview.orgId;
+    }
+    return cachedOverview;
+  };
+
+  const resolveDatabaseId = async (raw?: string): Promise<string> => {
+    const value = (raw ?? resolvedConfig.db.value)?.trim();
+    if (!value) {
+      throw new Error(
+        "Missing database: pass --db <name-or-id>, set FLAMINGO_DATABASE_ID, or run 'npx @semistrict/flamingo use --db <databaseId>'.",
+      );
+    }
+    if (value.startsWith("db_")) return value;
+    const cacheKey = value.toLowerCase();
+    const cached = resolvedDatabases.get(cacheKey);
+    if (cached) return cached;
+
+    const overview = await fetchOverview();
+    const matches = overview.databases.filter((d) => d.name.trim().toLowerCase() === cacheKey);
+    if (matches.length === 1) {
+      const match = matches[0]!;
+      resolvedDatabases.set(cacheKey, match.id);
+      commandIo.stderr(`Using database: ${match.name} (${match.id})`);
+      return match.id;
+    }
+    if (matches.length > 1) {
+      const list = matches.map((d) => `${d.name} (${d.id})`).join(", ");
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Database name '${value}' is ambiguous (${matches.length} matches): ${list}.`,
+        {
+          details: { query: value, matches: matches.map((d) => ({ id: d.id, name: d.name })) },
+          hint: `Pass an explicit database ID with --db <id> (for example, --db ${matches[0]!.id}).`,
+        },
+      );
+    }
+    const available = overview.databases.map((d) => `${d.name} (${d.id})`).join(", ");
+    throw new FlamingoError("NOT_FOUND", `No database named '${value}' found in this organization.`, {
+      details: { query: value, availableDatabases: overview.databases.map((d) => ({ id: d.id, name: d.name })) },
+      hint: available
+        ? `Available databases: ${available}. Pass --db <name-or-id> or run 'npx @semistrict/flamingo org inspect'.`
+        : "Run 'npx @semistrict/flamingo database manage create --name <name>' to create a database, or 'npx @semistrict/flamingo org inspect' to list databases.",
+    });
+  };
+
+  const ctx: CliContext = {
+    io: commandIo,
+    cwd,
+    configDir: userConfigDir,
+    resolvedConfig,
+    serverUrl,
+    mcpUrl,
+    defaultDatabaseId: resolvedConfig.db.value,
+    defaultOrgId: resolvedConfig.org.value,
+    profile,
+    quiet,
+    token,
+    store,
+    connect,
+    resolveToken: nativeTokenResolver({ mcpUrl, token, store }),
+    resolveOrgId: async () => {
+      if (cachedOrgId) return cachedOrgId;
+      const overview = await fetchOverview();
+      cachedOrgId = overview.orgId;
+      return cachedOrgId;
+    },
+    resolveDatabaseId,
+    webSocketFactory,
+    fetch: fetchFn,
+    signal,
+  };
+
+  return {
+    ctx,
+    close: async () => {
+      await connection?.close();
+    },
+  };
+}
