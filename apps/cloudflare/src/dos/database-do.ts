@@ -1,13 +1,12 @@
-import { sharedApi, accountOwner, oauthSettings, providerFor, type SharedApiCallPlan } from "./shared-api.ts";
+import type { SharedApiCallPlan } from "./shared-api.ts";
 import { reportDatabaseActivity } from "../activity.ts";
-import { denied, type Consumer } from "./connections.ts";
+import type { Consumer } from "./connections.ts";
 import {
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
   doNames,
   FlamingoError,
-  hasScope,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   MAX_QUERY_SCAN_BYTES,
@@ -25,9 +24,6 @@ import {
   RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
-  parseBindingDefinition,
-  BINDING_NAME_RE,
-  RESERVED_ENV_NAMES,
   slugifyMentionHandle,
   toFlamingoError,
   validateQueryLimit,
@@ -53,10 +49,7 @@ import {
   type InboxDetailValue,
   type InboxEventKind,
   type OperationCounts,
-  matchApiPath,
-  matchProviderByHosts,
   type PageApi,
-  type PageApiGrantState,
   type PageApiStatus,
   type PageLogInput,
   type LogsQueryInput,
@@ -67,9 +60,7 @@ import {
   MAX_LOG_MESSAGE_LENGTH,
   type StoredObjectRef,
   type PresenceViewer,
-  type PageThemeMode,
   type QueryRequest,
-  type BindingDefinition,
   type QueryResponse,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
@@ -91,22 +82,15 @@ import {
 } from "@flamingo/protocol";
 import {
   applyAtomicPatch,
-  bindingModule,
-  codeCallerOf,
   type CodeEnvGrant,
   type CodeRunRecord,
   type StoredBinding,
   collectSecretRefs,
-  getAtFieldPath,
   planSecretWrites,
-  setAtFieldPath,
   extractAssetIds,
   extractRefs,
-  formatHtmlLintSummary,
   isAuthenticatedOrgMember,
   isDatabaseOwner,
-  isHtmlPage,
-  lintPageHtml,
   matchesWhere,
   mintSealedIdentity,
   nullifyRefsToTarget,
@@ -114,7 +98,6 @@ import {
   processIdentityFieldsForWrite,
   refreshIdentityParticipants,
   resolveInlineServerTimestamps,
-  type RulesDocument,
   type SealedIdentityPayload,
   selectRecordFields,
   sha256Hex,
@@ -128,7 +111,6 @@ import { assertGuestGrant } from "../auth.ts";
 import { jsonError } from "../http.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
-import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { DatabaseKeyring, KEY_TABLES_SQL } from "./database-keyring.ts";
 import { IndexRebuild } from "./index-rebuild.ts";
@@ -143,13 +125,10 @@ import { DatabaseRulesStore, isLegacyExtPath, RULES_TABLES_SQL } from "./databas
 import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
-import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
 import { DatabaseCopyStore, type StarterImportPayload } from "./database-copy.ts";
 import { PageViews, VIEW_SQL } from "./page-views.ts";
 import {
   DatabasePageSlugsStore,
-  isRootRoute,
-  normalizePageRoute,
   PAGE_SLUG_TABLES_SQL,
   type PageAliasChange,
   type PageSlugBatchState,
@@ -167,7 +146,7 @@ import {
   DatabaseCheckpointsStore,
   type RollbackResult,
 } from "./database-checkpoints.ts";
-import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
+import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
 import {
@@ -177,7 +156,6 @@ import {
   type NewObject,
 } from "./database-objects.ts";
 import { ASSET_TABLES_SQL, DatabaseAssetsStore } from "./database-assets.ts";
-import { contentCacheControl } from "../content-cache.ts";
 import type { AssetTarget } from "../asset-urls.ts";
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
 import { RECORD_TABLES_SQL, RecordStore } from "./record-store.ts";
@@ -185,38 +163,19 @@ import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
 import {
   apiBinding,
-  INSTALLER_PRINCIPAL,
   PAGE_API_COLUMN_MIGRATIONS,
   PAGE_API_TABLES_SQL,
   PageApiStore,
   parsePageApi,
-  notConnected,
-  type ApiCallPlan,
-  type ApiCallStep,
   type ApiOAuthClient,
   type ApiOAuthStart,
   type ApiTokens,
-  type InstalledApi,
 } from "./page-apis.ts";
+import { DatabaseApisRuntimeStore, type SecretRequestInfo } from "./database-apis-runtime.ts";
+import { DatabaseSitesStore, type DatabaseSiteSummary, type ResolvedSitePage } from "./database-sites.ts";
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
-
-/** A one-time request for a person to enter a `$secret` value. */
-export interface SecretRequestInfo {
-  id: string;
-  path: string;
-  field: string;
-  label: string | null;
-  expiresAt: number;
-  fulfilledAt: number | null;
-}
-
-const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
-
-function bearerPlan(apiId: string, accessToken: string): ApiCallPlan {
-  return { apiId, headers: { Authorization: `Bearer ${accessToken}` }, query: {} };
-}
 
 interface PreparedDocumentWrite {
   data: Record<string, unknown>;
@@ -259,32 +218,7 @@ interface QueryPage {
   indexUsed: string;
 }
 
-export interface ResolvedSitePage {
-  pageId: string;
-  route: string;
-  title?: string;
-  /** When matched via a prior page slug alias, the current canonical route (e.g. `"/new-slug"`) to 308 redirect to. */
-  redirectTo?: string;
-  databaseName: string;
-  contentType: string;
-  /** Revalidated on every use, or not stored where the page asks (see `contentCacheControl`). */
-  cacheControl: string;
-  /** Changes whenever the page's content can (a hash of its document's data). */
-  etag: string;
-  hideChrome?: boolean;
-  comments?: boolean;
-  themeMode?: PageThemeMode;
-  body?: string;
-  /** The page's file, and the key to read it with (for the Worker serving the page only). */
-  object?: StoredObjectRef;
-}
-
-export interface DatabaseSiteSummary {
-  hasSite: boolean;
-  siteRoute: string | null;
-  siteUpdatedAt: string | null;
-  siteRevision: string | null;
-}
+export type { DatabaseSiteSummary, ResolvedSitePage, SecretRequestInfo };
 
 export interface DatabaseInspectorOverview {
   database: {
@@ -453,10 +387,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly columns: {
     idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
-    secretRequestLabel: ColumnCodec;
   };
-  private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
+  private readonly apisRuntime: DatabaseApisRuntimeStore;
+  private readonly sitesStore: DatabaseSitesStore;
   private readonly lastActivityReportAt = new Map<string, number>();
   private readonly copyStore: DatabaseCopyStore;
   private readonly pageSlugs: DatabasePageSlugsStore;
@@ -524,7 +458,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
       validatePageHtmlIfNeeded: (collectionPath, data, opts) =>
-        this.validatePageHtmlIfNeeded(collectionPath, data, opts),
+        this.sitesStore.validatePageHtmlIfNeeded(collectionPath, data, opts),
     });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
     const indexDeps = {
@@ -554,7 +488,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.columns = {
       idempotencyRequest: column("_idempotency", "request_hash"),
       idempotencyResponse: column("_idempotency", "response_json"),
-      secretRequestLabel: column("_secret_requests", "label"),
     };
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.views = new PageViews(ctx);
@@ -634,7 +567,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       canAccessCommentsPageSync: (auth, docPath, recordData, batchState) =>
-        this.canAccessCommentsPageSync(auth, this.resolveCommentRouteSync(docPath, recordData, batchState)),
+        this.sitesStore.canAccessCommentsPageSync(
+          auth,
+          this.sitesStore.resolveCommentRouteSync(docPath, recordData, batchState),
+        ),
       checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
       saveIdempotencySync: (auth, key, requestHash, response) =>
         this.saveIdempotencySync(auth, key, requestHash, response),
@@ -667,7 +603,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
       clearConnectionGrants: (dbMeta) =>
         this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId)).clearConnectionGrants(dbMeta.databaseId),
-      syncSiteSummaryToOrg: (dbMeta) => this.syncSiteSummaryToOrg(dbMeta),
+      syncSiteSummaryToOrg: (dbMeta) => this.sitesStore.syncSiteSummaryToOrg(dbMeta),
       resetDatabaseSiteInfo: (dbMeta) =>
         this.env.ORG_DO.getByName(doNames.org(dbMeta.orgId))
           .resetDatabaseSiteInfo(dbMeta.databaseId)
@@ -694,13 +630,47 @@ export class DatabaseDO extends FlamingoDurableObject {
       },
       createRecord: (auth, rawCollection, rawData, opts) => this.createRecord(auth, rawCollection, rawData, opts),
       batch: (auth, operations) => this.batch(auth, operations),
-      syncSiteSummaryToOrg: (dbMeta) => this.syncSiteSummaryToOrg(dbMeta),
+      syncSiteSummaryToOrg: (dbMeta) => this.sitesStore.syncSiteSummaryToOrg(dbMeta),
     });
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
         .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
         .map((record) => this.hydrateLiveParticipants(record)),
     );
+    this.apisRuntime = new DatabaseApisRuntimeStore({
+      sql: ctx.storage.sql,
+      env: this.env,
+      pageApis: this.pageApis,
+      rolesStore: this.rolesStore,
+      rulesStore: this.rulesStore,
+      secretRequestLabel: column("_secret_requests", "label"),
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
+    });
+    this.sitesStore = new DatabaseSitesStore({
+      env: this.env,
+      records: this.records,
+      assetsStore: this.assetsStore,
+      pageSlugs: this.pageSlugs,
+      rulesStore: this.rulesStore,
+      logs: this.logs,
+      getMetaValue: (key) => this.getMetaValue(key),
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      actorFromAuth: (auth) => this.actorFromAuth(auth),
+      hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    });
     setUpDurableObject(ctx, async () => {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
@@ -1601,7 +1571,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     const activePresence = this.liveQuery.listPresenceSync();
 
-    const siteSummary = this.computeSiteSummarySync();
+    const siteSummary = this.sitesStore.computeSiteSummarySync();
     const base: DatabaseInspectorOverview = {
       database: {
         id: meta.databaseId,
@@ -1922,51 +1892,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.assetsStore.verifyStagingAssetsInR2(ids);
   }
 
-  /**
-   * Lint and validate HTML pages written to `flamingo:pages` (inline `body` or `$asset`-backed HTML).
-   * Rejects with structured diagnostics unless `ignoreHtmlErrors` is explicitly set.
-   */
-  private async validatePageHtmlIfNeeded(
-    collectionPath: string,
-    data: Record<string, unknown>,
-    opts?: { ignoreHtmlErrors?: boolean; assetText?: string; mimeType?: string },
-  ): Promise<void> {
-    if (opts?.ignoreHtmlErrors || collectionPath !== RESERVED_PAGES_COLLECTION) return;
-
-    const route = typeof data.route === "string" ? data.route : undefined;
-    const contentType = typeof data.contentType === "string" ? data.contentType : undefined;
-    if (!isHtmlPage({ contentType, route, mimeType: opts?.mimeType })) return;
-
-    let html: string | null = null;
-    if (opts?.assetText !== undefined) {
-      html = opts.assetText;
-    } else if (typeof data.body === "string") {
-      html = data.body;
-    } else if (data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)) {
-      const assetId = (data.asset as Record<string, unknown>).$asset;
-      if (typeof assetId === "string") {
-        html = await this.assetsStore.readTextIfEditable(assetId);
-      }
-    }
-
-    if (html === null) return;
-    const lint = lintPageHtml(html);
-    if (!lint.valid) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `HTML validation failed for page '${route ?? "(unknown)"}':\n${formatHtmlLintSummary(lint.errors, route)}`,
-        {
-          details: {
-            route: route ?? null,
-            errors: lint.errors,
-            warnings: lint.warnings,
-          },
-          hint: "Fix the HTML lint errors above, or pass ignoreHtmlErrors: true (CLI: --no-lint) to override and publish anyway.",
-        },
-      );
-    }
-  }
-
   /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
 
   /**
@@ -2051,7 +1976,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
       this.rolesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
-      await this.assertBindingLoads(parseDocumentPath(docPath).id, data);
+      await this.sitesStore.assertBindingLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
       // Deleting another document must never change a built-in one (pages delete data as viewers).
@@ -2132,119 +2057,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     return nextSeq;
   }
 
-  /* ----------------------------- `flamingo:comments` Page-Access Gate ----------------------------- */
-
-  private findSitePageForRouteSync(
-    pages: readonly RecordEnvelope[],
-    rawRoute: string,
-  ): RecordEnvelope | null {
-    const cleanRoute = normalizePageRoute(rawRoute);
-    const candidates = cleanRoute === "/" ? ["/", "/index.html"] : [cleanRoute, `${cleanRoute}/index.html`];
-    for (const targetRoute of candidates) {
-      const hit = pages.find(
-        (page) => typeof page.data.route === "string" && normalizePageRoute(page.data.route) === targetRoute,
-      );
-      if (hit) return hit;
-    }
-    return pages.find((page) => page.data.spaFallback === true) ?? null;
-  }
-
-  private resolveCommentRouteSync(
-    docPath: string,
-    recordData?: Record<string, unknown> | null,
-    batchState?: ReadonlyMap<string, RulesDocument | null>,
-    threadRouteCache?: Map<string, string | null>,
-  ): string | null {
-    const segs = docPath.replace(/^\/+|\/+$/g, "").split("/");
-    if (segs.length < 2 || segs[0] !== RESERVED_COMMENTS_COLLECTION) return null;
-    const threadId = segs[1]!;
-    if (segs.length === 2) {
-      const route = typeof recordData?.route === "string" ? recordData.route : null;
-      threadRouteCache?.set(threadId, route);
-      return route;
-    }
-    if (threadRouteCache?.has(threadId)) return threadRouteCache.get(threadId)!;
-    const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${threadId}`;
-    const thread = batchState?.has(threadPath)
-      ? batchState.get(threadPath)
-      : this.getRecordSync(threadPath);
-    const route = typeof thread?.data?.route === "string" ? thread.data.route : null;
-    threadRouteCache?.set(threadId, route);
-    return route;
-  }
-
-  private canAccessCommentsPageSync(
-    hydrated: AuthContext,
-    route?: string | null,
-    opts?: { cachedPages?: readonly RecordEnvelope[]; onRead?: (docPath: string) => void },
-  ): boolean {
-    if (!isAuthenticatedOrgMember(hydrated)) return false;
-    if (isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId)) return true;
-
-    const pages = opts?.cachedPages ?? this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-    const rules = this.rulesStore.rules();
-    const canGetPage = (page: RecordEnvelope): boolean => {
-      opts?.onRead?.(page.path);
-      return rules.authorize({
-        method: "get",
-        path: page.path,
-        auth: hydrated,
-        resource: this.hydrateLiveParticipants(page),
-        ...(opts?.onRead ? { onRead: opts.onRead } : {}),
-      }).allowed;
-    };
-    const canListPages = (): boolean => {
-      try {
-        rules.assertQueryAllowed({
-          auth: hydrated,
-          scope: RESERVED_PAGES_COLLECTION,
-          collectionPath: RESERVED_PAGES_COLLECTION,
-          documents: [],
-          query: {},
-          ...(opts?.onRead ? { onRead: opts.onRead } : {}),
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    if (route) {
-      const matched = this.findSitePageForRouteSync(pages, route);
-      if (matched) return canGetPage(matched);
-    }
-    if (pages.length > 0) return pages.some(canGetPage);
-    return canListPages();
-  }
-
-  private assertCommentsPageAccessSync(
-    hydrated: AuthContext,
-    route?: string | null,
-    opts?: {
-      path?: string;
-      method?: string;
-      cachedPages?: readonly RecordEnvelope[];
-      onRead?: (docPath: string) => void;
-      hint?: string;
-    },
-  ): void {
-    if (this.canAccessCommentsPageSync(hydrated, route, opts)) return;
-    const targetPath = opts?.path ?? RESERVED_COMMENTS_COLLECTION;
-    const method = opts?.method ?? "read";
-    throw new FlamingoError(
-      "RULE_DENIED",
-      `Operation '${method}' on '${targetPath}' denied: caller cannot read the corresponding page in '${RESERVED_PAGES_COLLECTION}'.`,
-      {
-        details: {
-          path: targetPath,
-          method,
-          ...(route ? { route } : {}),
-        },
-        ...(opts?.hint ? { hint: opts.hint } : {}),
-      },
-    );
-  }
-
   async getRecord(auth: AuthContext, rawPath: string): Promise<RecordEnvelope | null> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -2254,8 +2066,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     const rec = this.getRecordSync(parsed.documentPath);
     this.chargeUsageSync(hydrated, "op.read", 1);
     if (isCommentsPath(parsed.documentPath)) {
-      const route = rec ? this.resolveCommentRouteSync(parsed.documentPath, rec.data) : null;
-      this.assertCommentsPageAccessSync(hydrated, route, { path: parsed.documentPath, method: "get" });
+      const route = rec ? this.sitesStore.resolveCommentRouteSync(parsed.documentPath, rec.data) : null;
+      this.sitesStore.assertCommentsPageAccessSync(hydrated, route, { path: parsed.documentPath, method: "get" });
     }
     if (!rec) return null;
 
@@ -2352,7 +2164,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     const assetIds = extractAssetIds(prepared.data);
     await this.verifyStagingAssetsInR2(assetIds);
-    await this.validatePageHtmlIfNeeded(collectionPath, prepared.data, {
+    await this.sitesStore.validatePageHtmlIfNeeded(collectionPath, prepared.data, {
       ignoreHtmlErrors: opts?.ignoreHtmlErrors || (!existing && opts?._copy),
     });
     const [updatedBy, createdBy] = await Promise.all([
@@ -2645,9 +2457,14 @@ export class DatabaseDO extends FlamingoDurableObject {
         const colSegs = req.collection.replace(/^\/+|\/+$/g, "").split("/");
         const scopedThreadRoute =
           colSegs.length >= 2
-            ? this.resolveCommentRouteSync(`${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`, null, undefined, threadRouteCache)
+            ? this.sitesStore.resolveCommentRouteSync(
+                `${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`,
+                null,
+                undefined,
+                threadRouteCache,
+              )
             : null;
-        this.assertCommentsPageAccessSync(hydrated, scopedThreadRoute, {
+        this.sitesStore.assertCommentsPageAccessSync(hydrated, scopedThreadRoute, {
           path: req.collection,
           method: "list",
           cachedPages: pages,
@@ -2655,8 +2472,8 @@ export class DatabaseDO extends FlamingoDurableObject {
         });
         for (const rec of matched) {
           if (!isCommentsPath(rec.path)) continue;
-          const route = this.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
-          this.assertCommentsPageAccessSync(hydrated, route, {
+          const route = this.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
+          this.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
             path: req.collection,
             method: "list",
             cachedPages: pages,
@@ -2690,8 +2507,8 @@ export class DatabaseDO extends FlamingoDurableObject {
           if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
             cachedPages ??= this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
             threadRouteCache ??= new Map<string, string | null>();
-            const route = this.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
-            this.assertCommentsPageAccessSync(hydrated, route, {
+            const route = this.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
+            this.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
               path: req.collection,
               method: "list",
               cachedPages,
@@ -3097,15 +2914,23 @@ export class DatabaseDO extends FlamingoDurableObject {
       for (const staged of stagedOps) {
         if (isCommentsPath(staged.op.path)) {
           if (staged.before) {
-            const beforeRoute = this.resolveCommentRouteSync(staged.op.path, staged.before.data, batchBefore);
-            this.assertCommentsPageAccessSync(hydrated, beforeRoute, {
+            const beforeRoute = this.sitesStore.resolveCommentRouteSync(
+              staged.op.path,
+              staged.before.data,
+              batchBefore,
+            );
+            this.sitesStore.assertCommentsPageAccessSync(hydrated, beforeRoute, {
               path: staged.op.path,
               method: staged.op.op,
             });
           }
           if (staged.after) {
-            const afterRoute = this.resolveCommentRouteSync(staged.op.path, staged.after.data, batchAfter);
-            this.assertCommentsPageAccessSync(hydrated, afterRoute, {
+            const afterRoute = this.sitesStore.resolveCommentRouteSync(
+              staged.op.path,
+              staged.after.data,
+              batchAfter,
+            );
+            this.sitesStore.assertCommentsPageAccessSync(hydrated, afterRoute, {
               path: staged.op.path,
               method: staged.op.op,
             });
@@ -3139,8 +2964,8 @@ export class DatabaseDO extends FlamingoDurableObject {
         const parsedTarget = parseDocumentPath(docPath);
         if (!alreadyAuthorized) {
           if (isCommentsPath(docPath)) {
-            const route = this.resolveCommentRouteSync(docPath, existing.data, batchBefore);
-            this.assertCommentsPageAccessSync(hydrated, route, { path: docPath, method: "delete" });
+            const route = this.sitesStore.resolveCommentRouteSync(docPath, existing.data, batchBefore);
+            this.sitesStore.assertCommentsPageAccessSync(hydrated, route, { path: docPath, method: "delete" });
           }
           this.rulesStore.rulesForPath(docPath).assertAllowed({
             method: "delete",
@@ -3278,7 +3103,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       !opts?._deferSiteSync &&
       (touchedPages || txOut.changes.some((ch) => ch.collectionPath === RESERVED_PAGES_COLLECTION))
     ) {
-      await this.syncSiteSummaryToOrg(meta);
+      await this.sitesStore.syncSiteSummaryToOrg(meta);
     }
     if (!opts?._deferSiteSync && txOut.changes.length > 0) {
       const grouped = new Map<
@@ -3313,51 +3138,9 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */
 
-  /** Refuse (`INVALID_QUERY`) a `flamingo:bindings` document that is not a binding, or whose module does not load as one. */
-  private async assertBindingLoads(name: string, data: Record<string, unknown>): Promise<void> {
-    const definition = parseBindingDefinition(name, data);
-    const meta = this.getMetaOrThrow();
-    const runtime = new WorkerLoaderCodeRuntime(this.env.LOADER, `${meta.orgId}/${meta.databaseId}`);
-    // Keyed like every load of it, so what compiling it produced is there for its runs.
-    const inspected = await runtime.inspect(await bindingModule(definition.source));
-    if ("thrown" in inspected) {
-      throw new FlamingoError("INVALID_QUERY", `Binding '${name}' does not load: ${inspected.thrown.name}: ${inspected.thrown.message}`, {
-        details: { binding: name, ...(inspected.thrown.stack ? { stack: inspected.thrown.stack } : {}) },
-        hint: "A binding's source is one TypeScript (or JavaScript) module whose default export is a class with at least one method; it can import cloudflare:workers, nothing else.",
-      });
-    }
-  }
-
-  /** The binding stored at `record`, or `null` when the document is not a valid binding (written before validation, or by a restore). */
-  private storedBindingSync(record: RecordEnvelope): BindingDefinition | null {
-    try {
-      return parseBindingDefinition(record.id, record.data);
-    } catch {
-      return null;
-    }
-  }
-
-  /** Every valid stored binding, in name order, with its document. */
-  private storedBindingsSync(): Array<{ binding: StoredBinding; record: RecordEnvelope }> {
-    return this.records
-      .whereSync("collection_path = ?", [RESERVED_BINDINGS_COLLECTION], { orderBy: "path" })
-      .flatMap((record) => {
-        const definition = this.storedBindingSync(record);
-        return definition ? [{ binding: { name: record.id, definition }, record }] : [];
-      });
-  }
-
   /** The stored bindings this caller may use from `code_execute` code (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
   async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
-    this.assertOrg(auth);
-    return this.listCodeBindingsSync(this.hydrateAuth({ ...auth, bindingId: null }));
-  }
-
-  private listCodeBindingsSync(hydrated: AuthContext): StoredBinding[] {
-    const rules = this.rulesStore.rules();
-    return this.storedBindingsSync()
-      .filter(({ record }) => rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed)
-      .map(({ binding }) => binding);
+    return this.sitesStore.listCodeBindings(auth);
   }
 
   /**
@@ -3366,12 +3149,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * and every binding (what bindings themselves may use: they are trusted server code).
    */
   async prepareCodeExecution(auth: AuthContext): Promise<CodeEnvGrant> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth({ ...auth, bindingId: null });
-    const grant = this.codeEnvGrantSync(hydrated);
-    await this.ensureQuota(meta, 1);
-    this.chargeUsageSync(hydrated, "code.execute", 1);
-    return grant;
+    return this.sitesStore.prepareCodeExecution(auth);
   }
 
   /**
@@ -3379,22 +3157,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * authorized, without counting one: each binding it starts counts (`prepareBinding`).
    */
   async prepareCodeConnection(auth: AuthContext): Promise<CodeEnvGrant> {
-    this.assertOrg(auth);
-    return this.codeEnvGrantSync(this.hydrateAuth({ ...auth, bindingId: null }));
-  }
-
-  /** `env` for `hydrated`, which must read (`data:read`): who it is, its bindings (`allow invoke`), and every binding. */
-  private codeEnvGrantSync(hydrated: AuthContext): CodeEnvGrant {
-    if (!hasScope(hydrated, "data:read")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "Using a database's env (code, bindings) needs the 'data:read' scope.", {
-        details: { requiredScope: "data:read" },
-      });
-    }
-    return {
-      caller: codeCallerOf(hydrated),
-      bindings: this.listCodeBindingsSync(hydrated).map((b) => b.name),
-      allBindings: this.storedBindingsSync().map(({ binding }) => binding.name),
-    };
+    return this.sitesStore.prepareCodeConnection(auth);
   }
 
   /**
@@ -3403,114 +3166,27 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `binding.open`.
    */
   async prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding> {
-    const meta = this.assertOrg(auth);
-    const record =
-      BINDING_NAME_RE.test(name) && !RESERVED_ENV_NAMES.has(name) ? this.getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${name}`) : null;
-    const definition = record ? this.storedBindingSync(record) : null;
-    if (!record || !definition) {
-      throw new FlamingoError("NOT_FOUND", `This database has no binding '${name}'.`, {
-        details: { binding: name },
-        hint: "List what env holds with code_describe({ databaseId }).",
-      });
-    }
-    await this.ensureQuota(meta, 1);
-    this.chargeUsageSync(this.hydrateAuth(auth), "binding.open", 1);
-    return { name, definition };
+    return this.sitesStore.prepareBinding(auth, name);
   }
 
   /** Add a finished run (of `code_execute` code, or of one binding instance) to the log: its console output, and its failure. */
   async recordCodeRun(auth: AuthContext, run: CodeRunRecord): Promise<void> {
-    this.assertOrg(auth);
-    const actor = this.actorFromAuth(this.hydrateAuth(auth));
-    const route = run.binding ?? "code_execute";
-    const details = { durationMs: run.durationMs };
-    const entries: NewLogEntry[] = run.logs.map((line) => ({
-      level: line.level,
-      source: "code",
-      message: line.message.slice(0, MAX_LOG_MESSAGE_LENGTH),
-      route,
-      actor,
-      details,
-    }));
-    if (run.droppedLogs > 0) {
-      entries.push({
-        level: "warn",
-        source: "code",
-        message: `${run.droppedLogs} more console ${run.droppedLogs === 1 ? "line was" : "lines were"} not kept (a run keeps ${run.logs.length}).`,
-        route,
-        actor,
-        details,
-      });
-    }
-    if (!run.ok && run.error) {
-      entries.push({
-        level: "error",
-        source: "code",
-        message: `${run.binding ? `Starting ${run.binding}` : "code_execute"} failed: ${run.error.message}`.slice(0, MAX_LOG_MESSAGE_LENGTH),
-        code: run.error.code,
-        route,
-        actor,
-        details,
-      });
-    }
-    this.logs.append(entries);
+    return this.sitesStore.recordCodeRun(auth, run);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
 
-  private assertInvokeAllowedSync(hydrated: AuthContext, installed: InstalledApi): void {
-    this.rulesStore.rules().assertAllowed({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record });
-  }
-
-  /** Whether `hydrated` may inspect/invoke an installed API (`allow invoke` on `flamingo:apis/{apiId}`). */
-  private canInspectPageApi(hydrated: AuthContext, installed: InstalledApi): boolean {
-    return this.rulesStore
-      .rules()
-      .authorize({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record }).allowed;
-  }
-
-  /** Whose OAuth connection `hydrated` uses for an API, enforcing who may manage the shared one. */
-  private connectionPrincipalSync(hydrated: AuthContext, installed: InstalledApi, manage: boolean): string {
-    const principal = this.pageApis.principalFor(installed, hydrated);
-    if (principal === null) {
-      throw new FlamingoError("UNAUTHENTICATED", `Sign in to connect outside API '${installed.id}'.`);
-    }
-    if (manage && principal === INSTALLER_PRINCIPAL && !isDatabaseOwner(hydrated)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Only a database owner can connect or disconnect the shared account of outside API '${installed.id}'.`,
-      );
-    }
-    return principal;
-  }
-
   async connectionRequests(auth: AuthContext, maintained: string[]): Promise<Consumer[]> {
-    this.assertOrg(auth);
-    const owner = isDatabaseOwner(this.hydrateAuth(auth));
-    return this.pageApis.listSync()
-      .filter(({ api }) => api.auth.type === "connection" && (owner || maintained.includes(api.auth.name)))
-      .map((installed) => this.consumer(installed));
+    return this.apisRuntime.connectionRequests(auth, maintained);
   }
 
   /** Internal grant review sees only a credential-free declaration. */
   async connectionRequest(alias: string, orgId: string): Promise<Consumer> {
-    if (this.getMetaOrThrow().orgId !== orgId) denied();
-    const installed = this.pageApis.getSync(alias);
-    if (installed.api.auth.type !== "connection") denied("Install a connection declaration first.");
-    return this.consumer(installed);
-  }
-
-  private consumer(installed: InstalledApi): Consumer {
-    return { db: this.getMetaOrThrow().databaseId, alias: installed.id, api: installed.api,
-      generation: this.pageApis.generation(installed.id) };
+    return this.apisRuntime.connectionRequest(alias, orgId);
   }
 
   async viewerConnection(auth: AuthContext, alias: string): Promise<Consumer | null> {
-    this.assertOrg(auth);
-    const installed = this.pageApis.getSync(alias);
-    if (installed.api.auth.type !== "connection") return null;
-    this.assertInvokeAllowedSync(this.hydrateAuth(auth), installed);
-    return this.consumer(installed);
+    return this.apisRuntime.viewerConnection(auth, alias);
   }
 
   /** Inspect one installed API that this caller is authorized to invoke. */
@@ -3523,93 +3199,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     status: Omit<PageApiStatus, "connectUrl">;
     consumer: Consumer | null;
   }> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const installed = this.pageApis.getSync(apiId);
-    this.assertInvokeAllowedSync(hydrated, installed);
-    return {
-      id: installed.id,
-      api: installed.api,
-      status: this.pageApis.status(installed, hydrated),
-      consumer: installed.api.auth.type === "connection" ? this.consumer(installed) : null,
-    };
+    return this.apisRuntime.inspectPageApi(auth, apiId);
   }
 
   /** APIs this caller may invoke, with OAuth connection status. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const allowed = this.pageApis.listSync()
-      .filter((a) => this.canInspectPageApi(hydrated, a));
-    const consumers = allowed
-      .filter((a) => a.api.auth.type === "connection")
-      .map((a) => this.consumer(a));
-    const inspected = consumers.length
-      ? await this.env.ORG_DO.getByName(doNames.org(hydrated.orgId)).inspectConnectionsForConsumers(consumers, hydrated)
-      : [];
-    const inspectedByAlias = new Map(inspected.map((item) => [item.alias, item]));
-
-    return Promise.all(allowed.map(async (a) => {
-      const baseStatus = this.pageApis.status(a, hydrated);
-      if (a.api.auth.type !== "connection") {
-        const providerEntry = matchProviderByHosts(a.api.hosts);
-        const grantState: PageApiGrantState =
-          baseStatus.auth === "oauth2" && baseStatus.connected === false ? "needs_connect" : "ready";
-        return {
-          ...baseStatus,
-          ...(providerEntry ? { provider: providerEntry.id } : {}),
-          connectionName: null,
-          grantState,
-        };
-      }
-      const info = inspectedByAlias.get(a.id);
-      const providerEntry =
-        (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(a.api.hosts);
-      const common = {
-        ...baseStatus,
-        ...(providerEntry ? { provider: providerEntry.id } : {}),
-        connectionName: a.api.auth.name,
-      };
-      if (!info || !info.exists || info.suspended) {
-        return { ...common, needsGrant: true, grantState: "needs_setup" as const };
-      }
-      if (!info.hasGrant) {
-        return { ...common, needsGrant: true, grantState: "needs_grant" as const };
-      }
-      if (!info.canResolve) {
-        return {
-          ...common,
-          needsGrant: true,
-          grantState: info.isUserOAuth ? ("needs_connect" as const) : ("needs_grant" as const),
-        };
-      }
-      if (info.isUserOAuth && info.registration && info.grantKey) {
-        const settings = oauthSettings(info.registration);
-        const account = {
-          app: info.connectionName,
-          grant: info.grantKey,
-          ...(info.instance ? { instance: info.instance } : {}),
-          scopes: a.api.auth.scopes,
-          scopesHandledByProvider: settings.scopesHandledByProvider,
-          scopeImplications: settings.scopeImplications,
-        };
-        const { connected } = await accountOwner(this.env, hydrated).accountStatus(account);
-        return {
-          ...common,
-          auth: "oauth2" as const,
-          tokens: "viewer" as const,
-          connected,
-          grantState: connected ? ("ready" as const) : ("needs_connect" as const),
-        };
-      }
-      return {
-        ...common,
-        auth: "headers" as const,
-        tokens: null,
-        connected: null,
-        grantState: "ready" as const,
-      };
-    }));
+    return this.apisRuntime.listPageApis(auth);
   }
 
   /** Authorize a request to an installed API and say how to send it (credentials included). */
@@ -3617,110 +3212,17 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     input: { host: string; path: string; method: string; api?: string; forceRefresh?: boolean },
   ): Promise<SharedApiCallPlan> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    await this.ensureQuota(meta, 1);
-    for (let attempt = 0; ; attempt++) {
-      // Authorize against the installation as it is now (again after a lost refresh race).
-      const installed = this.authorizeApiCallSync(hydrated, input);
-      if (attempt === 0 && !input.forceRefresh) this.chargeUsageSync(hydrated, "api.call", 1);
-      if (installed.api.auth.type === "connection") {
-        const consumer = this.consumer(installed);
-        const connection = await sharedApi(this.env, hydrated, consumer);
-        const plan = await connection.plan({
-          ...(input.forceRefresh ? { forceRefresh: true } : {}),
-        });
-        const current = this.authorizeApiCallSync(this.hydrateAuth(auth), input);
-        if (current.id !== consumer.alias || this.pageApis.generation(current.id) !== consumer.generation) denied();
-        return plan;
-      }
-      const step = await this.pageApis.planCall(installed, hydrated);
-      if (step.kind === "send") return { apiId: step.apiId, headers: step.headers, query: step.query };
-      const refreshed = await this.refreshApiConnection(step);
-      if (refreshed) return refreshed;
-      if (attempt >= 1) {
-        throw new FlamingoError("API_NOT_CONNECTED", `Outside API '${step.apiId}' keeps changing; retry.`, {
-          retryable: true,
-          details: { apiId: step.apiId },
-        });
-      }
-    }
-  }
-
-  /** The installed API serving `input.host`, if the caller may send this request to it. */
-  private authorizeApiCallSync(
-    hydrated: AuthContext,
-    input: { host: string; path: string; method: string; api?: string },
-  ): InstalledApi {
-    const installed = input.api === undefined ? this.pageApis.findByHostSync(input.host) : this.pageApis.getSync(input.api);
-    if (installed && !installed.api.hosts.includes(input.host)) denied("The selected API does not serve this host.");
-    if (!installed) {
-      throw new FlamingoError("NOT_FOUND", `No outside API is installed for host '${input.host}'.`, {
-        details: { host: input.host },
-        hint: `A database owner can install one in ${RESERVED_APIS_COLLECTION} (MCP: apis_manage({ action: 'install' })).`,
-      });
-    }
-    if (!(installed.api.methods as readonly string[]).includes(input.method)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Outside API '${installed.id}' does not allow ${input.method} requests (allowed: ${installed.api.methods.join(", ")}).`,
-      );
-    }
-    if (!installed.api.paths.some((pattern) => matchApiPath(pattern, input.path))) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Outside API '${installed.id}' does not allow path '${input.path}' (allowed paths: ${installed.api.paths.join(", ")}).`,
-      );
-    }
-    this.assertInvokeAllowedSync(hydrated, installed);
-    return installed;
-  }
-
-  /**
-   * Refresh an OAuth connection, once at a time per connection: concurrent calls share the
-   * refresh (providers may accept each refresh token only once). The result is stored and used
-   * only if the connection is still the one refreshed; otherwise `null` (a disconnect throws):
-   * the caller re-plans against the current installation, never reusing this plan's destination.
-   */
-  private refreshApiConnection(step: Extract<ApiCallStep, { kind: "refresh" }>): Promise<ApiCallPlan | null> {
-    const key = `${step.apiId}\u0000${step.principal}\u0000${step.revision}`;
-    let pending = this.apiRefreshes.get(key);
-    if (!pending) {
-      pending = (async () => {
-        const tokens = await refreshTokens(step.client, step.refreshToken);
-        const sealed = await this.pageApis.sealConnection(step.apiId, step.principal, tokens);
-        const row = this.pageApis.connectionRowSync(step.apiId, step.principal);
-        if (row?.ct === step.revision) {
-          this.pageApis.writeConnectionSync(step.apiId, step.principal, sealed);
-          return bearerPlan(step.apiId, tokens.accessToken);
-        }
-        if (!row) throw notConnected(step.apiId);
-        return null;
-      })().finally(() => this.apiRefreshes.delete(key));
-      this.apiRefreshes.set(key, pending);
-    }
-    return pending;
+    return this.apisRuntime.planApiCall(auth, input);
   }
 
   /** Start connecting an OAuth API: where to send the viewer, and whose connection it becomes. */
   async apiOAuthStart(auth: AuthContext, apiId: string): Promise<ApiOAuthStart> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const installed = this.pageApis.getSync(apiId);
-    this.assertInvokeAllowedSync(hydrated, installed);
-    return this.pageApis.oauthStart(installed, this.connectionPrincipalSync(hydrated, installed, true));
+    return this.apisRuntime.apiOAuthStart(auth, apiId);
   }
 
   /** The OAuth client (with its secret) for exchanging a code for `principal`'s connection. */
   async apiOAuthClient(auth: AuthContext, apiId: string, principal: string): Promise<ApiOAuthClient> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const installed = this.pageApis.getSync(apiId);
-    this.assertInvokeAllowedSync(hydrated, installed);
-    if (this.connectionPrincipalSync(hydrated, installed, true) !== principal) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `This sign-in was started for a different account of outside API '${apiId}'.`);
-    }
-    return this.pageApis.oauthClient(installed, principal);
+    return this.apisRuntime.apiOAuthClient(auth, apiId, principal);
   }
 
   /**
@@ -3735,32 +3237,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     tokens: ApiTokens,
     binding: string,
   ): Promise<void> {
-    this.assertOrg(auth);
-    const sealed = await this.pageApis.sealConnection(apiId, principal, tokens);
-    const hydrated = this.hydrateAuth(auth);
-    const installed = this.pageApis.getSync(apiId);
-    this.assertInvokeAllowedSync(hydrated, installed);
-    if (this.connectionPrincipalSync(hydrated, installed, true) !== principal) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `Cannot store a connection of outside API '${apiId}' for another account.`);
-    }
-    if (binding !== apiBinding(installed.api)) {
-      throw new FlamingoError("UNAUTHENTICATED", `Outside API '${apiId}' changed while you were signing in. Connect it again.`);
-    }
-    this.pageApis.writeConnectionSync(apiId, principal, sealed);
+    return this.apisRuntime.storeApiConnection(auth, apiId, principal, tokens, binding);
   }
 
-
   async disconnectApi(auth: AuthContext, apiId: string): Promise<{ disconnected: true; apiId: string }> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const installed = this.pageApis.getSync(apiId);
-    if (installed.api.auth.type === "connection") {
-      const { account } = await sharedApi(this.env, hydrated, this.consumer(installed));
-      await accountOwner(this.env, hydrated).disconnectAccount(account.app, account.grant);
-    } else {
-      this.pageApis.deleteConnectionSync(apiId, this.connectionPrincipalSync(hydrated, installed, true));
-    }
-    return { disconnected: true, apiId };
+    return this.apisRuntime.disconnectApi(auth, apiId);
   }
 
   /* ----------------------------- Human-entered secrets ----------------------------- */
@@ -3773,196 +3254,27 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
-    this.assertOrg(auth);
-    const hydrated = this.rolesStore.assertOwner(auth, "request secrets");
-    const docPath = parseDocumentPath(input.path).documentPath;
-    const record = this.getRecordSync(docPath);
-    if (!record) {
-      throw new FlamingoError("NOT_FOUND", `Document '${docPath}' not found; create it before requesting a secret for it.`);
-    }
-    if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+|\[\d+\])*$/.test(input.field)) {
-      throw new FlamingoError("INVALID_QUERY", `Invalid field path '${input.field}' (use e.g. auth.clientSecret).`);
-    }
-    getAtFieldPath({}, input.field); // rejects segments such as __proto__
-    const id = createId("secretRequest");
-    const now = Date.now();
-    const expiresAt = now + SECRET_REQUEST_TTL_MS;
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _secret_requests (id, record_path, field_path, label, requested_by, created_at, expires_at, fulfilled_at, binding)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-      id,
-      docPath,
-      input.field,
-      this.columns.secretRequestLabel.encodeText(id, input.label ?? null),
-      hydrated.uid,
-      now,
-      expiresAt,
-      this.secretRequestBindingSync(record),
-    );
-    return { id, path: docPath, field: input.field, label: input.label ?? null, expiresAt, fulfilledAt: null };
+    return this.apisRuntime.createSecretRequest(auth, input);
   }
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
-    this.assertOrg(auth);
-    this.rolesStore.assertOwner(auth, "view secret requests");
-    return this.secretRequestSync(id);
+    return this.apisRuntime.getSecretRequest(auth, id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
-    this.assertOrg(auth);
-    this.rolesStore.assertOwner(auth, "set secrets");
-    const request = this.secretRequestSync(id);
-    if (request.fulfilledAt !== null) {
-      throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
-    }
-    if (request.expiresAt <= Date.now()) {
-      throw new FlamingoError("INVALID_QUERY", "This secret request has expired; ask the agent for a new link.");
-    }
-    const record = this.getRecordSync(request.path);
-    if (!record) throw new FlamingoError("NOT_FOUND", `Document '${request.path}' no longer exists.`);
-    const binding = this.secretRequestBindingRowSync(id);
-    const next = structuredClone(record.data);
-    setAtFieldPath(next, request.field, { $secret: value });
-    const fulfilledAt = Date.now();
-    await this.updateRecord(auth, request.path, next, {
-      ifVersion: record.version,
-      // Consume the link in the same transaction that stores the secret, and only for the
-      // document (and, for an outside API, the destinations) the link was issued for.
-      _inTransaction: (current) => {
-        if (this.secretRequestBindingSync(current) !== binding) {
-          throw new FlamingoError(
-            "INVALID_QUERY",
-            `'${request.path}' changed since this link was issued (replaced, or new hosts / OAuth client); ask the agent for a new link.`,
-          );
-        }
-        const claimed = this.ctx.storage.sql.exec(
-          "UPDATE _secret_requests SET fulfilled_at = ? WHERE id = ? AND fulfilled_at IS NULL AND expires_at > ?",
-          fulfilledAt,
-          id,
-          fulfilledAt,
-        ).rowsWritten;
-        if (claimed !== 1) throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
-      },
-    });
-    return { ...request, fulfilledAt };
-  }
-
-  /** What a secret request is bound to: the document's identity, plus an outside API's destinations. */
-  private secretRequestBindingSync(record: RecordEnvelope): string {
-    const api = record.collection === RESERVED_APIS_COLLECTION ? apiBinding(parsePageApi(record.data)) : "";
-    return `${record.createdAt}\u0000${api}`;
-  }
-
-  private secretRequestBindingRowSync(id: string): string | null {
-    return (
-      this.ctx.storage.sql.exec<{ binding: string | null }>("SELECT binding FROM _secret_requests WHERE id = ?", id).toArray()[0]
-        ?.binding ?? null
-    );
-  }
-
-  private secretRequestSync(id: string): SecretRequestInfo {
-    const row = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        record_path: string;
-        field_path: string;
-        label: SqlStorageValue;
-        expires_at: number;
-        fulfilled_at: number | null;
-      }>("SELECT id, record_path, field_path, label, expires_at, fulfilled_at FROM _secret_requests WHERE id = ?", id)
-      .toArray()[0];
-    if (!row) throw new FlamingoError("NOT_FOUND", `Secret request '${id}' not found.`);
-    return {
-      id: row.id,
-      path: row.record_path,
-      field: row.field_path,
-      label: this.columns.secretRequestLabel.decodeText(row.id, row.label),
-      expiresAt: Number(row.expires_at),
-      fulfilledAt: row.fulfilled_at === null ? null : Number(row.fulfilled_at),
-    };
+    return this.apisRuntime.fulfillSecretRequest(auth, id, value);
   }
 
   /* ----------------------------- `flamingo:pages` Static Site Resolution ----------------------------- */
 
-  private computeSiteSummarySync(): DatabaseSiteSummary {
-    const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION], { orderBy: "id ASC" });
-
-    if (pages.length === 0) {
-      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-    }
-
-    let hasRootHtml = false;
-    const otherHtmlRoutes: string[] = [];
-    let maxUpdatedAt: string | null = null;
-    const fingerprintParts: string[] = [];
-
-    for (const page of pages) {
-      if (!maxUpdatedAt || page.updatedAt > maxUpdatedAt) {
-        maxUpdatedAt = page.updatedAt;
-      }
-      fingerprintParts.push(`${page.id}@${page.version}:${page.updatedAt}`);
-      const data = page.data;
-
-      const assetObj = data.asset as { $asset?: string } | undefined;
-      let assetMimeType: string | null = null;
-      if (assetObj && typeof assetObj.$asset === "string") {
-        assetMimeType = this.assetsStore.getAssetMimeTypeSync(assetObj.$asset);
-        if (assetMimeType === null) continue;
-      }
-
-      const contentType =
-        typeof data.contentType === "string"
-          ? data.contentType
-          : (assetMimeType ?? "text/html; charset=utf-8");
-      if (!contentType.toLowerCase().includes("text/html")) continue;
-
-      const rawRoute = typeof data.route === "string" ? data.route.trim() : "";
-      if (rawRoute === "/" || rawRoute === "/index.html" || data.spaFallback === true) {
-        hasRootHtml = true;
-      } else if (rawRoute.startsWith("/")) {
-        otherHtmlRoutes.push(rawRoute);
-      }
-    }
-
-    if (!hasRootHtml && otherHtmlRoutes.length === 0) {
-      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-    }
-
-    otherHtmlRoutes.sort();
-    const siteRoute = hasRootHtml ? "/" : otherHtmlRoutes[0]!;
-    const siteRevision = fnv1aHex(fingerprintParts.join("|"));
-    return {
-      hasSite: true,
-      siteRoute,
-      siteUpdatedAt: maxUpdatedAt,
-      siteRevision,
-    };
-  }
-
-  /**
-   * What the organization keeps about this database's hosted site (its database list, the
-   * console's site link and preview). It holds nothing derived from its pages' content (which the
-   * database's key protects): its entry route only when that is `/`, otherwise none (`null`; the
-   * console opens the site at `/`, and the preview asks for the route with {@link siteEntryRoute}).
-   * The revision is a fingerprint of page ids, versions and update times, which stay readable anyway.
-   */
-  private siteSummaryForOrgSync(): DatabaseSiteSummary {
-    const summary = this.computeSiteSummarySync();
-    return summary.siteRoute === "/" ? summary : { ...summary, siteRoute: null };
-  }
-
-  /** The site summary for the organization (see {@link siteSummaryForOrgSync}). */
+  /** The site summary for the organization. */
   async getSiteSummary(): Promise<DatabaseSiteSummary> {
-    if (!this.getMetaValue("database_id")) {
-      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-    }
-    return this.siteSummaryForOrgSync();
+    return this.sitesStore.getSiteSummary();
   }
 
   /** The route the site opens at (for the Worker rendering its preview; never stored outside this database). */
   async siteEntryRoute(): Promise<string | null> {
-    if (!this.getMetaValue("database_id")) return null;
-    return this.computeSiteSummarySync().siteRoute;
+    return this.sitesStore.siteEntryRoute();
   }
 
   private async emitActivity(
@@ -4076,163 +3388,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  private async syncSiteSummaryToOrg(meta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void> {
-    const summary = this.siteSummaryForOrgSync();
-    try {
-      await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).setDatabaseSiteInfo({
-        databaseId: meta.databaseId,
-        hasSite: summary.hasSite,
-        siteRoute: summary.siteRoute,
-        siteUpdatedAt: summary.siteUpdatedAt,
-        siteRevision: summary.siteRevision,
-      });
-    } catch (err) {
-      if (toFlamingoError(err).code !== "NOT_FOUND") {
-        throw err;
-      }
-    }
-  }
-
   async resolveSitePage(
     auth: AuthContext,
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    await this.ensureQuota(meta, 1);
-
-    const cleanRoute = normalizePageRoute(rawRoute);
-    const candidates =
-      cleanRoute === "/"
-        ? ["/", "/index.html"]
-        : [cleanRoute, `${cleanRoute}/index.html`];
-
-    const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-
-    let matched: RecordEnvelope | null = null;
-    for (const targetRoute of candidates) {
-      matched =
-        pages.find(
-          (page) => typeof page.data.route === "string" && normalizePageRoute(page.data.route) === targetRoute,
-        ) ?? null;
-      if (matched) break;
-    }
-
-    // Check permanent prior-link aliases before SPA fallback; enforce Security Rules on the target
-    // page before disclosing its current canonical route so private pages are never leaked.
-    if (!matched && !isRootRoute(cleanRoute)) {
-      let aliasPageId: string | null = null;
-      for (const candidate of candidates) {
-        aliasPageId = this.pageSlugs.resolveAliasSync(candidate);
-        if (aliasPageId) break;
-      }
-      if (aliasPageId) {
-        const aliasTarget = pages.find((page) => page.id === aliasPageId) ?? null;
-        if (aliasTarget) {
-          const targetRec = this.hydrateLiveParticipants(aliasTarget);
-          const targetData = targetRec.data;
-          const targetRoute =
-            typeof targetData.route === "string" && targetData.route.trim()
-              ? normalizePageRoute(targetData.route)
-              : "/";
-          if (candidates.includes(targetRoute)) {
-            matched = aliasTarget;
-          } else {
-            this.chargeUsageSync(hydrated, "op.read", 1);
-            const rules = this.rulesStore.rules();
-            rules.assertAllowed({ method: "get", path: targetRec.path, auth: hydrated, resource: targetRec });
-            const title =
-              typeof targetData.title === "string" && targetData.title.trim()
-                ? targetData.title.trim()
-                : undefined;
-            const assetObj = targetData.asset as { $asset?: string } | undefined;
-            const assetMimeType =
-              assetObj && typeof assetObj.$asset === "string"
-                ? this.assetsStore.getAssetMimeTypeSync(assetObj.$asset)
-                : null;
-            const contentType =
-              typeof targetData.contentType === "string"
-                ? targetData.contentType
-                : (assetMimeType ?? inferContentType(targetRoute));
-            return {
-              pageId: targetRec.id,
-              route: targetRoute,
-              ...(title ? { title } : {}),
-              redirectTo: targetRoute,
-              databaseName: meta.name,
-              contentType,
-              cacheControl: "no-store",
-              etag: "",
-            };
-          }
-        }
-      }
-    }
-
-    // SPA fallback if any page sets `spaFallback: true`
-    matched ??= pages.find((page) => page.data.spaFallback === true) ?? null;
-    const matchedRec = matched ? this.hydrateLiveParticipants(matched) : null;
-
-    this.chargeUsageSync(hydrated, "op.read", 1);
-    if (!matchedRec) return null;
-
-    const rules = this.rulesStore.rules();
-    rules.assertAllowed({ method: "get", path: matchedRec.path, auth: hydrated, resource: matchedRec });
-
-    const data = matchedRec.data;
-    const route = typeof data.route === "string" ? data.route : cleanRoute;
-    const title =
-      typeof data.title === "string" && data.title.trim()
-        ? data.title.trim()
-        : undefined;
-    // A page that does not say how it may be cached is not stored.
-    const cacheControl = contentCacheControl(typeof data.cacheControl === "string" && data.cacheControl.trim() ? data.cacheControl : "no-store");
-    // From everything the response is made of (a page backed by a file names it, and a file's
-    // bytes never change): a version number would not do, since a rollback can reuse one.
-    const etag = `"p-${(await sha256Hex(JSON.stringify(data))).slice(0, 32)}"`;
-
-    const hideChrome = data.hideChrome === true;
-    const commentsDisabled = data.comments === false;
-    const themeMode: PageThemeMode | undefined =
-      data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
-
-    // Serve R2-backed $asset if present
-    const assetObj = data.asset as { $asset?: string } | undefined;
-    if (assetObj && typeof assetObj.$asset === "string") {
-      const resolved = await this.assetsStore.resolveAssetForPage(assetObj.$asset);
-      if (!resolved) return null;
-      return {
-        pageId: matchedRec.id,
-        route,
-        ...(title ? { title } : {}),
-        databaseName: meta.name,
-        contentType:
-          typeof data.contentType === "string" ? data.contentType : resolved.mimeType,
-        cacheControl,
-        etag,
-        ...(hideChrome ? { hideChrome: true } : {}),
-        ...(commentsDisabled ? { comments: false } : {}),
-        ...(themeMode ? { themeMode } : {}),
-        object: resolved.object,
-      };
-    }
-
-    return {
-      pageId: matchedRec.id,
-      route,
-      ...(title ? { title } : {}),
-      databaseName: meta.name,
-      contentType:
-        typeof data.contentType === "string"
-          ? data.contentType
-          : inferContentType(route),
-      cacheControl,
-      etag,
-      ...(hideChrome ? { hideChrome: true } : {}),
-      ...(commentsDisabled ? { comments: false } : {}),
-      ...(themeMode ? { themeMode } : {}),
-      body: typeof data.body === "string" ? data.body : "",
-    };
+    return this.sitesStore.resolveSitePage(auth, rawRoute);
   }
 
   /**
@@ -4240,27 +3400,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * the caller is allowed to `get` under Security Rules (never leaks aliases of private pages).
    */
   async listPageSlugAliases(auth: AuthContext, pageId?: string): Promise<Record<string, string[]>> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const rules = this.rulesStore.rules();
-    const raw: Record<string, string[]> = pageId
-      ? { [pageId]: this.pageSlugs.listAliasesForPageSync(pageId) }
-      : this.pageSlugs.listAllAliasesSync();
-
-    const filtered: Record<string, string[]> = {};
-    for (const [id, aliases] of Object.entries(raw)) {
-      if (aliases.length === 0) continue;
-      const docPath = `${RESERVED_PAGES_COLLECTION}/${id}`;
-      const rec = this.getRecordSync(docPath);
-      if (!rec) continue;
-      try {
-        rules.assertAllowed({ method: "get", path: docPath, auth: hydrated, resource: rec });
-        filtered[id] = aliases;
-      } catch {
-        // Omit aliases for pages this caller is not allowed to read.
-      }
-    }
-    return filtered;
+    return this.sitesStore.listPageSlugAliases(auth, pageId);
   }
 
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
@@ -4617,20 +3757,6 @@ defineEntryPoints(DatabaseDO, {
   },
 });
 
-function inferContentType(route: string): string {
-  const lower = route.toLowerCase();
-  if (lower.endsWith(".html") || lower === "/") return "text/html; charset=utf-8";
-  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
-  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
-  if (lower.endsWith(".json")) return "application/json; charset=utf-8";
-  if (lower.endsWith(".svg")) return "image/svg+xml";
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
-  return "application/octet-stream";
-}
-
 function matchesFreeTextRecord(record: RecordEnvelope, needleLower: string): boolean {
   if (record.id.toLowerCase().includes(needleLower)) return true;
   if (record.path.toLowerCase().includes(needleLower)) return true;
@@ -4675,16 +3801,4 @@ function resolveCallerDisplayName(auth: AuthContext): string | null {
   if (claimName) return claimName;
   if (auth.actorAgent?.name) return auth.actorAgent.name;
   return auth.uid;
-}
-
-/** Deterministic 64-bit FNV-1a hex fingerprint for synchronous site-revision tracking. */
-function fnv1aHex(input: string): string {
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= BigInt(input.charCodeAt(i));
-    hash = (hash * prime) & mask;
-  }
-  return hash.toString(16).padStart(16, "0");
 }
