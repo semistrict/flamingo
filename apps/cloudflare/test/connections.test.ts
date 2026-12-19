@@ -999,7 +999,6 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
         preset: "aws",
         roleArn,
         region: "us-east-1",
-        services: ["s3", "logs"],
         durationSeconds: 900,
       },
     });
@@ -1055,8 +1054,6 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     recreateForm.set("preset", "aws");
     recreateForm.set("roleArn", roleArn);
     recreateForm.set("region", "us-east-1");
-    recreateForm.append("services", "s3");
-    recreateForm.append("services", "logs");
     const recreateRes = await SELF.fetch(owner.base + "/connections", {
       method: "POST",
       headers: { ...owner.headers, Accept: "application/json" },
@@ -1070,27 +1067,27 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     expect(conn2.awsOidc?.subject).toBe(`org:${owner.auth.orgId}:connection:${conn2.instanceId}`);
     expect(conn2.awsOidc?.subject).not.toBe(conn1.awsOidc?.subject);
 
-    // 3. Cross-service and cross-region database requests are rejected at grant time
+    // 3. Cross-partition and non-AWS SSRF database requests are rejected at grant time
     await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["ec2.us-east-1.amazonaws.com"], paths: ["/"], methods: ["POST"],
+      hosts: ["s3.us-gov-west-1.amazonaws.com"], paths: ["/"], methods: ["GET"],
       auth: { type: "connection", name: "aws-prod" },
-    }, { id: "bad-ec2" });
+    }, { id: "bad-partition" });
     await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["s3.eu-west-1.amazonaws.com"], paths: ["/"], methods: ["GET"],
+      hosts: ["evil.example.org"], paths: ["/"], methods: ["GET"],
       auth: { type: "connection", name: "aws-prod" },
-    }, { id: "bad-region" });
-    const badReqEc2 = (await owner.dashboard()).requests.find(r => r.alias === "bad-ec2")!;
+    }, { id: "bad-ssrf" });
+    const badReqPartition = (await owner.dashboard()).requests.find(r => r.alias === "bad-partition")!;
     expect(await connectionTool(token, "connections_manage", {
       action: "grant", name: "aws-prod", revision: conn2.revision,
-      databaseId: badReqEc2.db, api: "bad-ec2", generation: badReqEc2.generation, automated: true,
+      databaseId: badReqPartition.db, api: "bad-partition", generation: badReqPartition.generation, automated: true,
     })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
-    const badReqRegion = (await owner.dashboard()).requests.find(r => r.alias === "bad-region")!;
+    const badReqSsrf = (await owner.dashboard()).requests.find(r => r.alias === "bad-ssrf")!;
     expect(await connectionTool(token, "connections_manage", {
       action: "grant", name: "aws-prod", revision: conn2.revision,
-      databaseId: badReqRegion.db, api: "bad-region", generation: badReqRegion.generation, automated: true,
+      databaseId: badReqSsrf.db, api: "bad-ssrf", generation: badReqSsrf.generation, automated: true,
     })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
 
-    // Install & grant valid S3 + CloudWatch Logs endpoints in us-east-1 (including virtual-hosted S3 bucket)
+    // Install & grant valid AWS service endpoints in the same partition (no per-connection service allowlist required)
     await db.createRecord(owner.auth, "flamingo:apis", {
       hosts: ["s3.us-east-1.amazonaws.com", "my-ops-bucket.s3.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com"],
       paths: ["/"],

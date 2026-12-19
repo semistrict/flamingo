@@ -1,7 +1,6 @@
 import {
   findProviderById,
   matchProviderByHosts,
-  type AwsOidcServiceId,
   type ConnectionRegistration as Registration,
   type Provider,
 } from "@flamingo/protocol";
@@ -40,50 +39,12 @@ export const AWS_REGION_OPTIONS: ReadonlyArray<{ value: string; label: string }>
   { value: "cn-northwest-1", label: "cn-northwest-1 (Ningxia)" },
 ];
 
-export const AWS_PICKER_SERVICES: readonly AwsOidcServiceId[] = [
-  "s3",
-  "monitoring",
-  "logs",
-  "ce",
-  "lambda",
-  "dynamodb",
-  "ec2",
-  "ecs",
-  "sqs",
-  "sts",
-];
-
-export const DEFAULT_AWS_OIDC_SERVICES: readonly AwsOidcServiceId[] = [
-  "s3",
-  "monitoring",
-  "logs",
-  "ce",
-  "lambda",
-  "ec2",
-];
-
 export function inferAwsRegionFromHosts(hosts?: readonly string[]): string {
   for (const host of hosts ?? []) {
     const match = /\.([a-z]{2}(?:-[a-z]+)+-\d+)\.amazonaws\.com(?:\.cn)?$/i.exec(host);
     if (match?.[1]) return match[1].toLowerCase();
   }
   return "us-east-1";
-}
-
-export function inferAwsServicesFromHosts(hosts?: readonly string[]): AwsOidcServiceId[] {
-  const found = new Set<AwsOidcServiceId>();
-  for (const host of hosts ?? []) {
-    const lower = host.toLowerCase();
-    if (lower === "s3.amazonaws.com" || /(?:^|\.)s3\.(?:dualstack\.)?[a-z]{2}-/.test(lower)) {
-      found.add("s3");
-      continue;
-    }
-    const prefix = lower.split(".")[0];
-    if (prefix && (AWS_PICKER_SERVICES as readonly string[]).includes(prefix)) {
-      found.add(prefix as AwsOidcServiceId);
-    }
-  }
-  return found.size > 0 ? [...found] : [...DEFAULT_AWS_OIDC_SERVICES];
 }
 
 export const oauth = (kind: Registration["kind"]) => kind === "oauth2";

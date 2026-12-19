@@ -8,7 +8,7 @@ import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
 
-export interface AssetMarker {
+interface AssetMarker {
   $asset: string;
 }
 
@@ -28,11 +28,6 @@ export interface ExpandedAsset extends AssetMarker {
 
 export type RefOnDelete = "none" | "cascade" | "restrict" | "nullify";
 
-export interface RefMarker {
-  $ref: string;
-  $onDelete?: RefOnDelete;
-}
-
 /**
  * Cross-database reference marker.
  * Write `{ $dbRef: "db_...", path?: "col/rec" }`.
@@ -51,12 +46,8 @@ export interface DbRefMarker {
   linkedAt?: string;
 }
 
-export interface TimestampMarker {
-  $ts: string;
-}
-
 /** Write-only sentinel instructing DatabaseDO to mint a cryptographically sealed+signed IdentityValue. */
-export interface IdentityWriteOp {
+interface IdentityWriteOp {
   $identity: true;
 }
 
@@ -230,13 +221,12 @@ export type BatchOperation = z.infer<typeof BatchOperationSchema>;
 export const BatchRequestSchema = z.object({
   operations: z.array(BatchOperationSchema).min(1).max(MAX_BATCH_OPS),
 });
-export type BatchRequest = z.infer<typeof BatchRequestSchema>;
 
 /* ----------------------------- Auth, Agents & Sessions ----------------------------- */
 
 export type PrincipalType = "user" | "agent" | "service";
 
-export interface AgentContext {
+interface AgentContext {
   id: string;
   kind: "coding" | "runtime";
   scopes: string[];
@@ -359,7 +349,7 @@ export const OidcProviderConfigSchema = z.object({
 });
 export type OidcProviderConfig = z.infer<typeof OidcProviderConfigSchema>;
 
-export const CreateSessionSchema = z.object({
+const CreateSessionSchema = z.object({
   id: z.string().min(1).optional(),
   agentId: z.string().min(1),
   participants: z.array(z.string().min(1)).default([]),
@@ -370,9 +360,9 @@ export type CreateSessionInput = z.infer<typeof CreateSessionSchema>;
 /* ----------------------------- Rules, Indexes & Audit ----------------------------- */
 
 /** Maximum size of a rules source file. */
-export const MAX_RULES_SOURCE_BYTES = 256 * 1024;
+const MAX_RULES_SOURCE_BYTES = 256 * 1024;
 
-export const CompositeIndexFieldSchema = z.object({
+const CompositeIndexFieldSchema = z.object({
   field: z.string().min(1),
   dir: z.enum(["asc", "desc"]).default("asc"),
 });
@@ -385,10 +375,10 @@ export const CompositeIndexSpecSchema = z.object({
 });
 export type CompositeIndexSpec = z.infer<typeof CompositeIndexSpecSchema>;
 
-export const VectorMetricSchema = z.enum(["cosine", "dot", "l2"]);
+const VectorMetricSchema = z.enum(["cosine", "dot", "l2"]);
 export type VectorMetric = z.infer<typeof VectorMetricSchema>;
 
-export const VectorFieldSpecSchema = z.object({
+const VectorFieldSpecSchema = z.object({
   dimensions: z.number().int().min(1).max(4096),
   metric: VectorMetricSchema.default("cosine"),
 });
@@ -461,7 +451,7 @@ export interface RulesDiagnostic {
 }
 
 /** Actor agent metadata simulated in `rules_test` (`request.auth.token.flamingo.actor_agent`). */
-export const SimulatedActorAgentSchema = z.union([
+const SimulatedActorAgentSchema = z.union([
   z.string().min(1),
   z.object({
     id: z.string().min(1).optional(),
@@ -470,10 +460,9 @@ export const SimulatedActorAgentSchema = z.union([
     kind: z.enum(["coding", "runtime"]).default("coding"),
   }),
 ]);
-export type SimulatedActorAgent = z.input<typeof SimulatedActorAgentSchema>;
 
 /** Caller to simulate in `rules_test` (maps onto `request.auth`; always a signed-in org member). */
-export const SimulatedAuthSchema = z.object({
+const SimulatedAuthSchema = z.object({
   principalType: z.enum(["user", "agent", "service"]).default("user"),
   uid: z.string().min(1),
   /** Effective org + database roles (`request.auth.token.flamingo.roles`). */
@@ -500,7 +489,6 @@ export const SimulatedAuthSchema = z.object({
     .nullable()
     .default(null),
 });
-export type SimulatedAuth = z.input<typeof SimulatedAuthSchema>;
 
 export const RulesTestInputSchema = z.object({
   method: RuleMethodSchema,
@@ -591,8 +579,6 @@ export interface SecurityAuditReport {
 
 /* ----------------------------- Assets ----------------------------- */
 
-export type AssetStatus = "staging" | "staged_verified" | "committed" | "orphan";
-
 export const AssetIntentRequestSchema = z.object({
   filename: z.string().min(1).max(255),
   mimeType: z.string().min(1).max(128),
@@ -628,7 +614,7 @@ export interface AssetMultipartUpload {
   abort: { method: "DELETE"; url: string };
 }
 
-export interface AssetUploadPart {
+interface AssetUploadPart {
   /** 1-based. */
   partNumber: number;
   /** The part's exact size: a body of any other size is refused. */
@@ -651,26 +637,6 @@ export interface ObjectEncryption {
 export interface StoredObjectRef {
   objectKey: string;
   encryption: ObjectEncryption | null;
-}
-
-export interface AssetRecord {
-  id: string;
-  objectKey: string;
-  status: AssetStatus;
-  filename: string;
-  mimeType: string;
-  sizeBytes: number;
-  /**
-   * The SHA-256 (hex) of the file's bytes, computed by Flamingo from the bytes it stored (a
-   * single-request upload, a text edit, a copy); `null` when Flamingo never had the whole file pass
-   * through it in one piece (an upload in parts, or straight to object storage). Never a value a
-   * client declared.
-   */
-  sha256: string | null;
-  refCount: number;
-  expiresAt: number | null;
-  orphanSince: number | null;
-  createdAt: number;
 }
 
 export const AssetTextEditSchema = z.object({
@@ -730,7 +696,7 @@ export interface ReadRecordAssetResult {
 
 /* ----------------------------- Realtime LiveQuery ----------------------------- */
 
-export const LIVE_QUERY_EVENT_TYPES = ["create", "update", "delete", "enter", "leave"] as const;
+const LIVE_QUERY_EVENT_TYPES = ["create", "update", "delete", "enter", "leave"] as const;
 export const LiveQueryEventTypeSchema = z.enum(LIVE_QUERY_EVENT_TYPES);
 export type LiveQueryEventType = z.infer<typeof LiveQueryEventTypeSchema>;
 
@@ -761,7 +727,7 @@ export interface RecordsWatchEvent<TData extends Record<string, unknown> = Recor
   previous?: RecordEnvelope<TData>;
 }
 
-export interface RecordsWatchOverflow {
+interface RecordsWatchOverflow {
   seq: number;
   skipped: number;
   reason: LiveQueryOverflowReason;
@@ -807,8 +773,6 @@ export const LiveQuerySchema = z.object({
   limit: z.number().int().min(1).max(MAX_LIVE_QUERY_LIMIT).default(DEFAULT_LIVE_QUERY_LIMIT),
 });
 export type LiveQuery = z.output<typeof LiveQuerySchema>;
-/** A live query as callers write it (defaults filled in by {@link LiveQuerySchema}). */
-export type LiveQueryInput = z.input<typeof LiveQuerySchema>;
 
 export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
   z.object({
@@ -931,7 +895,7 @@ export interface UsageReport {
  * index settings, documents and assets are copied. `org` templates are visible inside their
  * organization; `public` templates (set by superadmins) are visible to every signed-in user.
  */
-export const TemplateVisibilitySchema = z.enum(["org", "public"]);
+const TemplateVisibilitySchema = z.enum(["org", "public"]);
 export type TemplateVisibility = z.infer<typeof TemplateVisibilitySchema>;
 
 export const DatabaseTemplateInputSchema = z.object({
@@ -945,7 +909,7 @@ export const DatabaseNameSchema = z.string().trim().min(1).max(64);
 
 /* ----------------------------- Audit Log ----------------------------- */
 
-export const AUDIT_ACTIONS = [
+const AUDIT_ACTIONS = [
   "database.create",
   "database.rename",
   "database.slug",
@@ -977,10 +941,10 @@ export const AUDIT_ACTIONS = [
   "bindings.remove",
 ] as const;
 
-export const AuditActionSchema = z.enum(AUDIT_ACTIONS);
+const AuditActionSchema = z.enum(AUDIT_ACTIONS);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 
-export const AUDIT_RESOURCE_TYPES = [
+const AUDIT_RESOURCE_TYPES = [
   "database",
   "folder",
   "org",
@@ -994,11 +958,11 @@ export const AUDIT_RESOURCE_TYPES = [
   "api",
   "binding",
 ] as const;
-export const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
+const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
 export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;
 
-export const AUDIT_SOURCES = ["console", "mcp", "rpc", "api", "system"] as const;
-export const AuditSourceSchema = z.enum(AUDIT_SOURCES);
+const AUDIT_SOURCES = ["console", "mcp", "rpc", "api", "system"] as const;
+const AuditSourceSchema = z.enum(AUDIT_SOURCES);
 export type AuditSource = z.infer<typeof AuditSourceSchema>;
 
 export interface AuditActor {

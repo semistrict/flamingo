@@ -294,7 +294,6 @@ export async function callInstalledApi(
       const validated = validateAwsServiceHost(
         outgoingTarget.hostname,
         credentials.awsSigV4.region,
-        credentials.awsSigV4.services,
       );
       headers.delete("authorization");
       headers.delete("x-amz-date");
@@ -305,7 +304,7 @@ export async function callInstalledApi(
         url: outgoingTarget,
         headers,
         body,
-        service: validated.signingName,
+        service: validated.service,
         region: validated.signingRegion,
         credentials: credentials.awsSigV4.credentials,
       });

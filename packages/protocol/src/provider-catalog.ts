@@ -1,4 +1,4 @@
-import { isAwsServiceEndpointHost, type AwsOidcServiceId, type ResolvedOAuthConfig } from "./apis.ts";
+import { isAwsServiceEndpointHost, type ResolvedOAuthConfig } from "./apis.ts";
 
 export interface ProviderRequest {
   url: string;
@@ -17,7 +17,6 @@ export interface ProviderOAuth extends ResolvedOAuthConfig {
 export interface ProviderAwsOidc {
   defaultRegion: string;
   defaultAudience: string;
-  services: readonly AwsOidcServiceId[];
 }
 
 export interface ApiProvider {
@@ -191,7 +190,6 @@ const providers = [
     awsOidc: {
       defaultRegion: "us-east-1",
       defaultAudience: "sts.amazonaws.com",
-      services: ["s3", "monitoring", "logs", "ce", "lambda", "dynamodb", "ec2", "ecs", "sqs", "sts"],
     },
     setup: {
       awsOidc: "https://console.aws.amazon.com/iam/home#/roles",

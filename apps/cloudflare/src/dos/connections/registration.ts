@@ -186,7 +186,7 @@ export function checkConsumer(name: string, registration: Registration, consumer
   if (isAwsOidc(registration)) {
     for (const host of hosts) {
       try {
-        validateAwsServiceHost(host, registration.region, registration.services);
+        validateAwsServiceHost(host, registration.region);
       } catch (err) {
         denied(err instanceof FlamingoError ? err.message : undefined);
       }

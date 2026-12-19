@@ -377,13 +377,11 @@ function formChange(form: FormData, uid: string) {
       ...(kind !== "aws_oidc" && probePath && { probePath }),
     };
     if (kind === "aws_oidc") {
-      const services = form.getAll("services").flatMap(v => String(v).split(/[\s,]+/)).filter(Boolean);
       const durationRaw = value("durationSeconds");
       const audience = value("audience");
       Object.assign(baseReg, {
         roleArn: value("roleArn"),
         region: value("region"),
-        services,
         ...(durationRaw ? { durationSeconds: Number(durationRaw) } : {}),
         ...(audience ? { audience } : {}),
       });

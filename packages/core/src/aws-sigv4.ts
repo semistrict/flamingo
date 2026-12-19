@@ -4,7 +4,7 @@ import { utf8Bytes } from "./encoding.ts";
 
 /**
  * Pure Web Crypto AWS Signature Version 4 signer, STS `AssumeRoleWithWebIdentity` exchange,
- * curated AWS service host validator, and IAM OIDC trust policy builder.
+ * SSRF-safe AWS service host validator, and IAM OIDC trust policy builder.
  *
  * Workers-safe: relies only on Web Crypto (`crypto.subtle`), `fetch`, `URL`, and `Headers` —
  * zero Node-only crypto or XML parser dependencies.
@@ -88,121 +88,55 @@ function assertValidRegion(region: string): void {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Curated AWS Service Descriptor Registry & Host Validation                 */
+/*  SSRF-Safe AWS Service Host Validation & SigV4 Target Resolution           */
 /* -------------------------------------------------------------------------- */
 
-export interface AwsServiceDescriptor {
-  /** Logical service identifier in Flamingo's AWS service catalog. */
-  readonly id: AwsServiceId;
-  /** Human-readable service name. */
-  readonly name: string;
-  /** Service name placed in the SigV4 credential scope. */
-  readonly signingName: string;
-  /** Whether the service uses regional endpoints or a partition-wide global endpoint. */
-  readonly scope: "regional" | "global";
-  /**
-   * Whether SigV4 double-encodes canonical URI segments (`false` for S3, `true` for all others).
-   */
-  readonly doubleEncodePath: boolean;
-  /**
-   * Fixed signing region for global services (per partition), if applicable.
-   */
-  readonly globalRegion?: Partial<Record<AwsPartition, string>>;
-}
+const AWS_HOST_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const AWS_SERVICE_LABEL_PATTERN = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const S3_LEGACY_DASH_REGION_PATTERN = /^s3(?:-fips)?-([a-z]{2}(?:-[a-z]+)+-\d+)$/;
 
-export const AWS_SERVICES = {
-  sts: {
-    id: "sts",
-    name: "AWS STS",
-    signingName: "sts",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  s3: {
-    id: "s3",
-    name: "Amazon S3",
-    signingName: "s3",
-    scope: "regional",
-    doubleEncodePath: false,
-  },
-  monitoring: {
-    id: "monitoring",
-    name: "Amazon CloudWatch",
-    signingName: "monitoring",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  logs: {
-    id: "logs",
-    name: "Amazon CloudWatch Logs",
-    signingName: "logs",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  ce: {
-    id: "ce",
-    name: "AWS Cost Explorer",
-    signingName: "ce",
-    scope: "global",
-    doubleEncodePath: true,
-    globalRegion: {
-      aws: "us-east-1",
-      "aws-cn": "cn-northwest-1",
-    },
-  },
-  dynamodb: {
-    id: "dynamodb",
-    name: "Amazon DynamoDB",
-    signingName: "dynamodb",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  ec2: {
-    id: "ec2",
-    name: "Amazon EC2",
-    signingName: "ec2",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  lambda: {
-    id: "lambda",
-    name: "AWS Lambda",
-    signingName: "lambda",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  sqs: {
-    id: "sqs",
-    name: "Amazon SQS",
-    signingName: "sqs",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-  ecs: {
-    id: "ecs",
-    name: "Amazon ECS",
-    signingName: "ecs",
-    scope: "regional",
-    doubleEncodePath: true,
-  },
-} as const satisfies Record<string, Omit<AwsServiceDescriptor, "id"> & { id: string }>;
+/** Global AWS service endpoints in the commercial (`aws`) partition, signed against `us-east-1`. */
+const AWS_GLOBAL_SERVICES: Readonly<Record<string, { service: string; signingRegion: string }>> = {
+  iam: { service: "iam", signingRegion: "us-east-1" },
+  sts: { service: "sts", signingRegion: "us-east-1" },
+  ce: { service: "ce", signingRegion: "us-east-1" },
+  cloudfront: { service: "cloudfront", signingRegion: "us-east-1" },
+  route53: { service: "route53", signingRegion: "us-east-1" },
+  waf: { service: "waf", signingRegion: "us-east-1" },
+  organizations: { service: "organizations", signingRegion: "us-east-1" },
+  support: { service: "support", signingRegion: "us-east-1" },
+  globalaccelerator: { service: "globalaccelerator", signingRegion: "us-east-1" },
+  budgets: { service: "budgets", signingRegion: "us-east-1" },
+  shield: { service: "shield", signingRegion: "us-east-1" },
+  chime: { service: "chime", signingRegion: "us-east-1" },
+};
 
-export type AwsServiceId = keyof typeof AWS_SERVICES;
+/** Endpoint prefix to SigV4 signing name overrides when they differ. */
+const AWS_SIGNING_SERVICE_ALIASES: Readonly<Record<string, string>> = {
+  email: "ses",
+  "bedrock-runtime": "bedrock",
+  "bedrock-agent": "bedrock",
+  "bedrock-agent-runtime": "bedrock",
+};
 
-export const AWS_SERVICE_IDS = Object.keys(AWS_SERVICES) as readonly AwsServiceId[];
+/** Known two-label AWS regional endpoint prefixes (`<subservice>.<service>.<region>`). */
+const AWS_SUBSERVICE_PREFIX_ALIASES: Readonly<Record<string, string>> = {
+  "api.ecr": "ecr",
+  "streams.dynamodb": "dynamodb",
+  "runtime.sagemaker": "sagemaker",
+};
 
-export function isAwsServiceId(value: string): value is AwsServiceId {
-  return Object.prototype.hasOwnProperty.call(AWS_SERVICES, value);
-}
+const DISALLOWED_SERVICE_LABELS = new Set(["dualstack", "fips", "compute", "elb", "s3-website"]);
 
 export interface ValidatedAwsServiceHost {
-  serviceId: AwsServiceId;
-  descriptor: AwsServiceDescriptor;
   host: string;
-  /** Region to use in the SigV4 credential scope (e.g. `us-east-1` for Cost Explorer). */
+  /** Service name placed in the SigV4 credential scope (e.g. `s3`, `ec2`, `logs`, `monitoring`). */
+  service: string;
+  /** Region placed in the SigV4 credential scope (e.g. `us-east-1` for commercial global endpoints). */
   signingRegion: string;
-  /** Service name to use in the SigV4 credential scope. */
-  signingName: string;
+  /** AWS partition matching both the connection region and the validated endpoint. */
+  partition: AwsPartition;
 }
 
 function isValidS3BucketName(name: string): boolean {
@@ -215,112 +149,37 @@ function isValidS3BucketName(name: string): boolean {
   );
 }
 
-function matchAwsServiceHost(
-  serviceId: AwsServiceId,
-  normalizedHost: string,
-  region: string,
-  partition: AwsPartition,
-  suffix: string,
-): ValidatedAwsServiceHost | null {
-  const descriptor: AwsServiceDescriptor = AWS_SERVICES[serviceId];
-
-  if (serviceId === "ce") {
-    const globalRegion = descriptor.globalRegion?.[partition];
-    if (!globalRegion) return null;
-    if (normalizedHost === `ce.${globalRegion}.${suffix}`) {
-      return {
-        serviceId,
-        descriptor,
-        host: normalizedHost,
-        signingRegion: globalRegion,
-        signingName: descriptor.signingName,
-      };
-    }
-    return null;
-  }
-
-  if (serviceId === "s3") {
-    const regionalSuffixes = [
-      `s3.${region}.${suffix}`,
-      `s3.dualstack.${region}.${suffix}`,
-      ...(partition === "aws" && region === "us-east-1" ? ["s3.amazonaws.com"] : []),
-    ];
-    for (const base of regionalSuffixes) {
-      if (normalizedHost === base) {
-        return {
-          serviceId,
-          descriptor,
-          host: normalizedHost,
-          signingRegion: region,
-          signingName: descriptor.signingName,
-        };
-      }
-      const dotBase = `.${base}`;
-      if (normalizedHost.endsWith(dotBase)) {
-        const bucket = normalizedHost.slice(0, -dotBase.length);
-        if (isValidS3BucketName(bucket)) {
-          return {
-            serviceId,
-            descriptor,
-            host: normalizedHost,
-            signingRegion: region,
-            signingName: descriptor.signingName,
-          };
-        }
-      }
-    }
-    return null;
-  }
-
-  if (serviceId === "sts") {
-    const expected = `sts.${region}.${suffix}`;
-    const legacyUsEast1 = partition === "aws" && region === "us-east-1" ? "sts.amazonaws.com" : null;
-    if (normalizedHost === expected || (legacyUsEast1 !== null && normalizedHost === legacyUsEast1)) {
-      return {
-        serviceId,
-        descriptor,
-        host: normalizedHost,
-        signingRegion: region,
-        signingName: descriptor.signingName,
-      };
-    }
-    return null;
-  }
-
-  // Standard regional AWS service endpoint: `<service>.<region>.<suffix>`
-  const expected = `${serviceId}.${region}.${suffix}`;
-  if (normalizedHost === expected) {
-    return {
-      serviceId,
-      descriptor,
-      host: normalizedHost,
-      signingRegion: region,
-      signingName: descriptor.signingName,
-    };
-  }
-  return null;
+function rejectAwsHost(host: string, connectionRegion: string, partition: AwsPartition): never {
+  throw new FlamingoError(
+    "FORBIDDEN_SCOPE",
+    `Host '${host}' is not a valid AWS service endpoint for partition '${partition}' (connection region '${connectionRegion}').`,
+    {
+      details: { host, region: connectionRegion, partition },
+      hint: "Target a standard AWS service hostname (for example, 's3.us-east-1.amazonaws.com') in the same AWS partition as the connection.",
+    },
+  );
 }
 
 /**
- * Strictly validate that `host` belongs to one of `allowedServices` in `region`.
+ * Strictly validate that `host` is a standard AWS service endpoint in `connectionRegion`'s
+ * partition and derive its SigV4 `{ service, signingRegion, partition }` signing target.
  *
- * Prevents SSRF (arbitrary domains, IP literals, ports, userinfo, cross-region endpoints) and
- * cross-service abuse (e.g. using an S3-only connection to call STS or EC2).
+ * Prevents SSRF (non-AWS domains, IP literals, ports, userinfo, cross-partition endpoints,
+ * and customer-controlled EC2/ELB/S3-website hostnames). Service-level authorization is
+ * enforced by the assumed AWS IAM role's policy.
  */
 export function validateAwsServiceHost(
   host: string,
-  region: string,
-  allowedServices: readonly AwsServiceId[],
+  connectionRegion: string,
 ): ValidatedAwsServiceHost {
-  assertValidRegion(region);
+  assertValidRegion(connectionRegion);
 
   const normalizedHost = host.toLowerCase();
   if (
     !normalizedHost ||
+    normalizedHost.length > 253 ||
     normalizedHost !== host.trim().toLowerCase() ||
-    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
-      normalizedHost,
-    )
+    !AWS_HOST_PATTERN.test(normalizedHost)
   ) {
     throw new FlamingoError("INVALID_QUERY", `'${host}' is not a valid AWS service hostname.`, {
       details: { host },
@@ -328,36 +187,136 @@ export function validateAwsServiceHost(
     });
   }
 
-  if (allowedServices.length === 0) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", "No AWS services are allowed for this connection.", {
-      details: { host: normalizedHost, region, allowedServices: [] },
-    });
+  const partition = partitionForAwsRegion(connectionRegion);
+  const suffix = awsEndpointSuffix(partition);
+  const dotSuffix = `.${suffix}`;
+  if (!normalizedHost.endsWith(dotSuffix)) {
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
   }
 
-  for (const svc of allowedServices) {
-    if (!isAwsServiceId(svc)) {
-      throw new FlamingoError("INVALID_QUERY", `Unknown AWS service '${String(svc)}'.`, {
-        details: { service: svc, supportedServices: [...AWS_SERVICE_IDS] },
-      });
+  const prefix = normalizedHost.slice(0, -dotSuffix.length);
+  const labels = prefix.split(".");
+
+  // GovCloud global IAM endpoint: iam.us-gov.amazonaws.com / iam-fips.us-gov.amazonaws.com
+  if (
+    partition === "aws-us-gov" &&
+    labels.length === 2 &&
+    labels[1] === "us-gov" &&
+    (labels[0] === "iam" || labels[0] === "iam-fips")
+  ) {
+    return { host: normalizedHost, service: "iam", signingRegion: "us-gov-west-1", partition };
+  }
+
+  // Single-label endpoints: legacy dash S3 (`s3-<region>.amazonaws.com`) or commercial global services
+  if (labels.length === 1) {
+    const label = labels[0]!;
+    const s3Dash = S3_LEGACY_DASH_REGION_PATTERN.exec(label);
+    if (s3Dash) {
+      const hostRegion = s3Dash[1]!;
+      if (partitionForAwsRegion(hostRegion) !== partition) {
+        rejectAwsHost(normalizedHost, connectionRegion, partition);
+      }
+      return { host: normalizedHost, service: "s3", signingRegion: hostRegion, partition };
+    }
+    if (partition === "aws") {
+      if (label === "s3" || label === "s3-fips") {
+        return { host: normalizedHost, service: "s3", signingRegion: connectionRegion, partition };
+      }
+      const baseGlobal = label.endsWith("-fips") ? label.slice(0, -"-fips".length) : label;
+      const globalEntry = AWS_GLOBAL_SERVICES[baseGlobal];
+      if (globalEntry) {
+        return {
+          host: normalizedHost,
+          service: globalEntry.service,
+          signingRegion: globalEntry.signingRegion,
+          partition,
+        };
+      }
+    }
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+
+  const lastLabel = labels.at(-1)!;
+
+  // Virtual-hosted S3 bucket on legacy commercial endpoint: <bucket>.s3.amazonaws.com
+  if (partition === "aws" && lastLabel === "s3") {
+    const bucket = labels.slice(0, -1).join(".");
+    if (isValidS3BucketName(bucket)) {
+      return { host: normalizedHost, service: "s3", signingRegion: connectionRegion, partition };
+    }
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+
+  // Virtual-hosted S3 bucket with legacy dash region: <bucket>.s3-<region>.amazonaws.com(.cn)
+  const s3Dash = S3_LEGACY_DASH_REGION_PATTERN.exec(lastLabel);
+  if (s3Dash) {
+    const hostRegion = s3Dash[1]!;
+    const bucket = labels.slice(0, -1).join(".");
+    if (partitionForAwsRegion(hostRegion) === partition && isValidS3BucketName(bucket)) {
+      return { host: normalizedHost, service: "s3", signingRegion: hostRegion, partition };
+    }
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+
+  // Remaining valid endpoints must end in a regional label matching the connection's partition
+  if (!AWS_REGION_PATTERN.test(lastLabel) || partitionForAwsRegion(lastLabel) !== partition) {
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+  const hostRegion = lastLabel;
+  const serviceLabels = labels.slice(0, -1);
+
+  // S3 dualstack (bare or virtual-hosted bucket): [bucket.]s3[-fips].dualstack.<region>
+  if (
+    serviceLabels.length >= 2 &&
+    serviceLabels.at(-1) === "dualstack" &&
+    (serviceLabels.at(-2) === "s3" || serviceLabels.at(-2) === "s3-fips")
+  ) {
+    if (serviceLabels.length === 2 || isValidS3BucketName(serviceLabels.slice(0, -2).join("."))) {
+      return { host: normalizedHost, service: "s3", signingRegion: hostRegion, partition };
+    }
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+
+  // S3 regional (bare or virtual-hosted bucket): [bucket.]s3[-fips].<region>
+  if (serviceLabels.at(-1) === "s3" || serviceLabels.at(-1) === "s3-fips") {
+    if (serviceLabels.length === 1 || isValidS3BucketName(serviceLabels.slice(0, -1).join("."))) {
+      return { host: normalizedHost, service: "s3", signingRegion: hostRegion, partition };
+    }
+    rejectAwsHost(normalizedHost, connectionRegion, partition);
+  }
+
+  // Known two-label regional subservice endpoints (e.g. api.ecr.<region>, streams.dynamodb.<region>)
+  if (serviceLabels.length === 2) {
+    const subservice = AWS_SUBSERVICE_PREFIX_ALIASES[`${serviceLabels[0]}.${serviceLabels[1]}`];
+    if (subservice) {
+      return { host: normalizedHost, service: subservice, signingRegion: hostRegion, partition };
     }
   }
 
-  const partition = partitionForAwsRegion(region);
-  const suffix = awsEndpointSuffix(partition);
-
-  for (const serviceId of allowedServices) {
-    const matched = matchAwsServiceHost(serviceId, normalizedHost, region, partition, suffix);
-    if (matched) return matched;
+  // Standard regional or dualstack endpoint: <service>[-fips][.dualstack].<region>
+  let rawService: string | null = null;
+  if (serviceLabels.length === 1) {
+    rawService = serviceLabels[0]!;
+  } else if (serviceLabels.length === 2 && serviceLabels[1] === "dualstack") {
+    rawService = serviceLabels[0]!;
   }
 
-  throw new FlamingoError(
-    "FORBIDDEN_SCOPE",
-    `Host '${normalizedHost}' is not an allowed AWS endpoint for region '${region}' and services [${allowedServices.join(", ")}].`,
-    {
-      details: { host: normalizedHost, region, allowedServices: [...allowedServices] },
-      hint: "Check that the request targets an allowed AWS service endpoint in the configured region.",
-    },
-  );
+  if (rawService) {
+    const baseService = rawService.endsWith("-fips")
+      ? rawService.slice(0, -"-fips".length)
+      : rawService;
+    if (
+      AWS_SERVICE_LABEL_PATTERN.test(baseService) &&
+      !baseService.includes("--") &&
+      !DISALLOWED_SERVICE_LABELS.has(baseService) &&
+      !baseService.startsWith("s3-website")
+    ) {
+      const service = AWS_SIGNING_SERVICE_ALIASES[baseService] ?? baseService;
+      return { host: normalizedHost, service, signingRegion: hostRegion, partition };
+    }
+  }
+
+  rejectAwsHost(normalizedHost, connectionRegion, partition);
 }
 
 /* -------------------------------------------------------------------------- */

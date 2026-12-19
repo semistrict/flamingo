@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Globe, ShieldCheck, Terminal } from "lucide-react";
-import { matchProviderByHosts, type AwsOidcServiceId } from "@flamingo/protocol";
+import { matchProviderByHosts } from "@flamingo/protocol";
 import { Badge } from "../ui/badge";
 import { CopyButton } from "../copy-button";
 import { ProviderIcon } from "../provider-picker";
@@ -75,7 +75,6 @@ export function AwsTrustPolicyPanel({
   roleArn,
   connectionName,
   region,
-  services,
   isPreview = false,
 }: {
   issuer: string;
@@ -85,7 +84,6 @@ export function AwsTrustPolicyPanel({
   roleArn?: string;
   connectionName?: string;
   region?: string;
-  services?: readonly AwsOidcServiceId[];
   isPreview?: boolean;
 }) {
   const agentInstructions = useMemo(
@@ -97,10 +95,9 @@ export function AwsTrustPolicyPanel({
         roleArn,
         connectionName,
         region,
-        services,
         isPreview,
       }),
-    [audience, connectionName, isPreview, issuer, region, roleArn, services, subject],
+    [audience, connectionName, isPreview, issuer, region, roleArn, subject],
   );
 
   return (

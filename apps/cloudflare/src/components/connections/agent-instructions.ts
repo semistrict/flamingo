@@ -1,13 +1,9 @@
-import {
-  AWS_OIDC_DEFAULT_AUDIENCE,
-  type AwsOidcServiceId,
-} from "@flamingo/protocol";
+import { AWS_OIDC_DEFAULT_AUDIENCE } from "@flamingo/protocol";
 import {
   buildAwsOidcTrustPolicy,
   parseAwsIamRoleArn,
   partitionForAwsRegion,
 } from "@flamingo/core";
-import { DEFAULT_AWS_OIDC_SERVICES } from "./connection-helpers";
 
 export interface AwsCliAgentInstructionsInput {
   issuer: string;
@@ -16,7 +12,6 @@ export interface AwsCliAgentInstructionsInput {
   roleArn?: string;
   connectionName?: string;
   region?: string;
-  services?: readonly AwsOidcServiceId[];
   isPreview?: boolean;
 }
 
@@ -83,7 +78,6 @@ export function buildAwsCliAgentInstructions(input: AwsCliAgentInstructionsInput
       : "";
   const connectionName = input.connectionName?.trim() || "aws";
   const region = input.region?.trim() || "us-east-1";
-  const services = input.services?.length ? input.services : DEFAULT_AWS_OIDC_SERVICES;
   const isPreview = Boolean(input.isPreview);
 
   const createRolePathFlag = rolePath ? ` \\\n    --path ${shSingleQuote(rolePath)}` : "";
@@ -170,9 +164,9 @@ export function buildAwsCliAgentInstructions(input: AwsCliAgentInstructionsInput
     return [
       `# Flamingo AWS Keyless OIDC Setup (Step 1 of 2 — Bootstrap Role)`,
       ``,
-      `Run these AWS CLI commands to register Flamingo's OIDC Identity Provider and create the IAM role \`${roleName}\` for connection \`${connectionName}\` (region \`${region}\`, services: \`${services.join(", ")}\`).`,
+      `Run these AWS CLI commands to register Flamingo's OIDC Identity Provider and create the IAM role \`${roleName}\` for connection \`${connectionName}\` (region \`${region}\`).`,
       ``,
-      `> Note: This attaches AWS managed \`ReadOnlyAccess\` so you can get started quickly. Operators can narrow permissions to only \`${services.join(", ")}\`.`,
+      `> Note: This attaches AWS managed \`ReadOnlyAccess\` so you can get started quickly. Your IAM role policy controls which AWS services and resources this connection can access.`,
       ``,
       "```bash",
       script,
@@ -234,9 +228,9 @@ export function buildAwsCliAgentInstructions(input: AwsCliAgentInstructionsInput
   return [
     `# Flamingo AWS Keyless OIDC Setup — Pin Trust Policy (\`${connectionName}\`)`,
     ``,
-    `Run this idempotent AWS CLI script${accountHint} to ensure Flamingo's OIDC provider exists and pin \`${roleName}\` to this connection's finalized immutable subject \`${subject}\` (region \`${region}\`, services: \`${services.join(", ")}\`).`,
+    `Run this idempotent AWS CLI script${accountHint} to ensure Flamingo's OIDC provider exists and pin \`${roleName}\` to this connection's finalized immutable subject \`${subject}\` (region \`${region}\`).`,
     ``,
-    `> Note: If the role does not exist yet, it is created with AWS managed \`ReadOnlyAccess\` (operators can narrow permissions to only \`${services.join(", ")}\`). If it already exists, only its trust policy is updated.`,
+    `> Note: If the role does not exist yet, it is created with AWS managed \`ReadOnlyAccess\` (narrow its IAM policy to the services and resources you need). If it already exists, only its trust policy is updated.`,
     ``,
     "```bash",
     script,

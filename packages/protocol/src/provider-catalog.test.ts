@@ -38,7 +38,9 @@ describe("provider-catalog & simplified API access contracts", () => {
     expect(matchProviderByHosts(["api.github.com"])?.id).toBe("github");
     expect(matchProviderByHosts(["api.cloudflare.com"])?.id).toBe("cloudflare");
     expect(matchProviderByHosts(["s3.us-east-1.amazonaws.com", "ce.us-east-1.amazonaws.com"])?.id).toBe("aws");
+    expect(matchProviderByHosts(["secretsmanager.eu-west-1.amazonaws.com", "iam.amazonaws.com"])?.id).toBe("aws");
     expect(matchProviderByHosts(["api.unknown.example"])).toBeUndefined();
+    expect("services" in (findProviderById("aws")?.awsOidc ?? {})).toBe(false);
   });
 
   it("uses the simplified grant states and access request / approval schemas", () => {

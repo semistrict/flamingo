@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FlamingoError } from "@flamingo/protocol";
 import {
-  AWS_SERVICE_IDS,
-  AWS_SERVICES,
   assumeRoleWithWebIdentity,
   awsUriEncode,
   buildAwsOidcTrustPolicy,
@@ -602,96 +600,160 @@ describe("STS AssumeRoleWithWebIdentity and GetCallerIdentity", () => {
   });
 });
 
-describe("Curated AWS service registry and host validation", () => {
-  it("exposes all 10 curated AWS services with signing names", () => {
-    expect(AWS_SERVICE_IDS).toEqual([
-      "sts",
-      "s3",
-      "monitoring",
-      "logs",
-      "ce",
-      "dynamodb",
-      "ec2",
-      "lambda",
-      "sqs",
-      "ecs",
-    ]);
-    expect(AWS_SERVICES.s3.doubleEncodePath).toBe(false);
-    expect(AWS_SERVICES.ce.scope).toBe("global");
-    expect(AWS_SERVICES.monitoring.signingName).toBe("monitoring");
-  });
-
-  it("validates regional, virtual-hosted S3, and global Cost Explorer hosts", () => {
-    expect(validateAwsServiceHost("s3.us-west-2.amazonaws.com", "us-west-2", ["s3"])).toMatchObject({
-      serviceId: "s3",
-      signingName: "s3",
+describe("SSRF-safe AWS host validation and SigV4 target resolution", () => {
+  it("resolves regional, dualstack, FIPS, S3 virtual-hosted, subservice, and global endpoints generically", () => {
+    // Standard regional endpoints (including services outside any old hardcoded catalog)
+    expect(validateAwsServiceHost("s3.us-west-2.amazonaws.com", "us-west-2")).toEqual({
+      host: "s3.us-west-2.amazonaws.com",
+      service: "s3",
       signingRegion: "us-west-2",
+      partition: "aws",
     });
-
-    expect(
-      validateAwsServiceHost("my-data-bucket.s3.us-west-2.amazonaws.com", "us-west-2", ["s3"]),
-    ).toMatchObject({
-      serviceId: "s3",
-      signingName: "s3",
-      signingRegion: "us-west-2",
-    });
-
-    expect(
-      validateAwsServiceHost("my-bucket.s3.dualstack.eu-west-1.amazonaws.com", "eu-west-1", ["s3"]),
-    ).toMatchObject({
-      serviceId: "s3",
-      signingRegion: "eu-west-1",
-    });
-
-    // Global Cost Explorer always resolves to us-east-1 signingRegion in commercial partition
-    expect(
-      validateAwsServiceHost("ce.us-east-1.amazonaws.com", "eu-west-1", ["ce"]),
-    ).toMatchObject({
-      serviceId: "ce",
-      signingName: "ce",
-      signingRegion: "us-east-1",
-    });
-
-    expect(
-      validateAwsServiceHost("logs.ap-southeast-1.amazonaws.com", "ap-southeast-1", ["logs", "monitoring"]),
-    ).toMatchObject({
-      serviceId: "logs",
-      signingName: "logs",
+    expect(validateAwsServiceHost("logs.ap-southeast-1.amazonaws.com", "ap-southeast-1")).toEqual({
+      host: "logs.ap-southeast-1.amazonaws.com",
+      service: "logs",
       signingRegion: "ap-southeast-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("secretsmanager.eu-west-1.amazonaws.com", "us-east-1")).toEqual({
+      host: "secretsmanager.eu-west-1.amazonaws.com",
+      service: "secretsmanager",
+      signingRegion: "eu-west-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("bedrock-runtime.us-east-1.amazonaws.com", "us-east-1")).toEqual({
+      host: "bedrock-runtime.us-east-1.amazonaws.com",
+      service: "bedrock",
+      signingRegion: "us-east-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("api.ecr.us-west-2.amazonaws.com", "us-west-2")).toEqual({
+      host: "api.ecr.us-west-2.amazonaws.com",
+      service: "ecr",
+      signingRegion: "us-west-2",
+      partition: "aws",
+    });
+
+    // Dualstack & FIPS regional endpoints
+    expect(validateAwsServiceHost("ec2-fips.us-east-1.amazonaws.com", "us-east-1")).toEqual({
+      host: "ec2-fips.us-east-1.amazonaws.com",
+      service: "ec2",
+      signingRegion: "us-east-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("s3.dualstack.eu-west-1.amazonaws.com", "eu-west-1")).toEqual({
+      host: "s3.dualstack.eu-west-1.amazonaws.com",
+      service: "s3",
+      signingRegion: "eu-west-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("ec2.dualstack.us-west-2.amazonaws.com", "us-west-2")).toEqual({
+      host: "ec2.dualstack.us-west-2.amazonaws.com",
+      service: "ec2",
+      signingRegion: "us-west-2",
+      partition: "aws",
+    });
+
+    // S3 virtual-hosted bucket endpoints (regional, dash-region, dualstack, legacy global)
+    expect(validateAwsServiceHost("my-data-bucket.s3.us-west-2.amazonaws.com", "us-west-2")).toEqual({
+      host: "my-data-bucket.s3.us-west-2.amazonaws.com",
+      service: "s3",
+      signingRegion: "us-west-2",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("my-bucket.s3-eu-west-1.amazonaws.com", "us-east-1")).toEqual({
+      host: "my-bucket.s3-eu-west-1.amazonaws.com",
+      service: "s3",
+      signingRegion: "eu-west-1",
+      partition: "aws",
+    });
+    expect(
+      validateAwsServiceHost("my-bucket.s3.dualstack.eu-west-1.amazonaws.com", "eu-west-1"),
+    ).toEqual({
+      host: "my-bucket.s3.dualstack.eu-west-1.amazonaws.com",
+      service: "s3",
+      signingRegion: "eu-west-1",
+      partition: "aws",
+    });
+    expect(validateAwsServiceHost("my-bucket.s3.amazonaws.com", "us-west-2")).toEqual({
+      host: "my-bucket.s3.amazonaws.com",
+      service: "s3",
+      signingRegion: "us-west-2",
+      partition: "aws",
+    });
+
+    // Global AWS services in commercial partition sign with us-east-1
+    for (const [host, service] of [
+      ["iam.amazonaws.com", "iam"],
+      ["sts.amazonaws.com", "sts"],
+      ["ce.us-east-1.amazonaws.com", "ce"],
+      ["cloudfront.amazonaws.com", "cloudfront"],
+      ["route53.amazonaws.com", "route53"],
+      ["waf.amazonaws.com", "waf"],
+      ["organizations.amazonaws.com", "organizations"],
+      ["support.amazonaws.com", "support"],
+      ["globalaccelerator.amazonaws.com", "globalaccelerator"],
+      ["budgets.amazonaws.com", "budgets"],
+    ] as const) {
+      expect(validateAwsServiceHost(host, "eu-west-1")).toEqual({
+        host,
+        service,
+        signingRegion: "us-east-1",
+        partition: "aws",
+      });
+    }
+
+    // GovCloud and China partitions
+    expect(validateAwsServiceHost("s3.us-gov-west-1.amazonaws.com", "us-gov-west-1")).toEqual({
+      host: "s3.us-gov-west-1.amazonaws.com",
+      service: "s3",
+      signingRegion: "us-gov-west-1",
+      partition: "aws-us-gov",
+    });
+    expect(validateAwsServiceHost("iam.us-gov.amazonaws.com", "us-gov-east-1")).toEqual({
+      host: "iam.us-gov.amazonaws.com",
+      service: "iam",
+      signingRegion: "us-gov-west-1",
+      partition: "aws-us-gov",
+    });
+    expect(validateAwsServiceHost("s3.cn-north-1.amazonaws.com.cn", "cn-north-1")).toEqual({
+      host: "s3.cn-north-1.amazonaws.com.cn",
+      service: "s3",
+      signingRegion: "cn-north-1",
+      partition: "aws-cn",
     });
   });
 
-  it("blocks cross-service, cross-region, SSRF, and malformed hostnames", () => {
-    // Cross-service (ec2 requested when only s3 allowed)
-    expect(() =>
-      validateAwsServiceHost("ec2.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
-    ).toThrowError(FlamingoError);
-
-    // Cross-region
-    expect(() =>
-      validateAwsServiceHost("dynamodb.eu-west-1.amazonaws.com", "us-east-1", ["dynamodb"]),
-    ).toThrowError(FlamingoError);
-
-    // Non-AWS SSRF host and lookalike suffix
-    expect(() =>
-      validateAwsServiceHost("s3.us-east-1.amazonaws.com.evil.example", "us-east-1", ["s3"]),
-    ).toThrowError(FlamingoError);
-
-    // Metadata IP / localhost / port smuggling
-    expect(() =>
-      validateAwsServiceHost("169.254.169.254", "us-east-1", ["ec2"]),
-    ).toThrowError(FlamingoError);
-    expect(() =>
-      validateAwsServiceHost("s3.us-east-1.amazonaws.com:443", "us-east-1", ["s3"]),
-    ).toThrowError(FlamingoError);
-    expect(() =>
-      validateAwsServiceHost("user@s3.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
-    ).toThrowError(FlamingoError);
-
-    // IP-formatted S3 bucket name rejected
-    expect(() =>
-      validateAwsServiceHost("169.254.169.254.s3.us-east-1.amazonaws.com", "us-east-1", ["s3"]),
-    ).toThrowError(FlamingoError);
+  it("blocks cross-partition, SSRF, customer-controlled AWS DNS, and malformed hostnames", () => {
+    const blocked: Array<[string, string]> = [
+      // Cross-partition commercial vs GovCloud vs China
+      ["s3.us-east-1.amazonaws.com", "us-gov-west-1"],
+      ["iam.amazonaws.com", "us-gov-west-1"],
+      ["my-bucket.s3.amazonaws.com", "us-gov-west-1"],
+      ["ce.us-east-1.amazonaws.com", "us-gov-west-1"],
+      ["s3.us-gov-west-1.amazonaws.com", "us-east-1"],
+      ["iam.us-gov.amazonaws.com", "us-east-1"],
+      ["s3.cn-north-1.amazonaws.com.cn", "us-east-1"],
+      ["s3.us-east-1.amazonaws.com", "cn-north-1"],
+      // Non-AWS SSRF host and lookalike suffix
+      ["s3.us-east-1.amazonaws.com.evil.example", "us-east-1"],
+      ["amazonaws.com", "us-east-1"],
+      ["attacker.amazonaws.com", "us-east-1"],
+      // Customer-controlled AWS hostnames (EC2, ELB, S3 website, arbitrary subdomains)
+      ["ec2-1-2-3-4.compute-1.amazonaws.com", "us-east-1"],
+      ["my-lb.us-east-1.elb.amazonaws.com", "us-east-1"],
+      ["evil.ec2.us-east-1.amazonaws.com", "us-east-1"],
+      ["my-bucket.s3-website-us-east-1.amazonaws.com", "us-east-1"],
+      // Metadata IP / localhost / port smuggling / userinfo
+      ["169.254.169.254", "us-east-1"],
+      ["s3.us-east-1.amazonaws.com:443", "us-east-1"],
+      ["user@s3.us-east-1.amazonaws.com", "us-east-1"],
+      // IP-formatted S3 bucket name rejected
+      ["169.254.169.254.s3.us-east-1.amazonaws.com", "us-east-1"],
+    ];
+    for (const [host, region] of blocked) {
+      expect(() => validateAwsServiceHost(host, region), `${host} (${region})`).toThrowError(FlamingoError);
+    }
   });
 });
 

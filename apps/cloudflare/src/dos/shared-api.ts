@@ -1,6 +1,6 @@
 import {
   doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
+  type AuthContext, type PageApiStatus, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
@@ -11,7 +11,6 @@ import type { ApiCallPlan, ApiOAuthClient } from "./page-apis.ts";
 
 export interface AwsSigV4Plan {
   region: string;
-  services: AwsOidcServiceId[];
   credentials: {
     accessKeyId: string;
     secretAccessKey: string;
@@ -152,7 +151,6 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           headers,
           awsSigV4: {
             region: registration.region,
-            services: registration.services,
             credentials: {
               accessKeyId: creds.accessKeyId,
               secretAccessKey: creds.secretAccessKey,

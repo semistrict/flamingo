@@ -145,11 +145,6 @@ export function ConnectionCard({
               <Badge variant="outline" className="font-mono text-[10px]">
                 {c.registration.region}
               </Badge>
-              {c.registration.services.map((svc) => (
-                <Badge key={svc} variant="secondary" className="font-mono text-[10px]">
-                  {svc}
-                </Badge>
-              ))}
               <code className="break-all rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                 {c.registration.roleArn}
               </code>
@@ -168,7 +163,6 @@ export function ConnectionCard({
                     roleArn={c.registration.roleArn}
                     connectionName={c.name}
                     region={c.registration.region}
-                    services={c.registration.services}
                   />
                 </div>
               </details>

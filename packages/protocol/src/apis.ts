@@ -25,20 +25,25 @@ const AWS_IAM_ROLE_ARN_RE = /^arn:(aws|aws-cn|aws-us-gov):iam::(\d{12}):role\/([
 const AWS_S3_BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const AWS_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
-export const AWS_OIDC_SERVICE_IDS = [
+const AWS_SERVICE_LABEL_RE = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const AWS_S3_DASH_REGION_RE = /^s3(?:-fips)?-([a-z]{2}(?:-[a-z]+)+-\d+)$/;
+const AWS_GLOBAL_ENDPOINTS = new Set([
+  "iam",
   "sts",
-  "s3",
-  "monitoring",
-  "logs",
   "ce",
-  "dynamodb",
-  "ec2",
-  "lambda",
-  "sqs",
-  "ecs",
-] as const;
-export type AwsOidcServiceId = (typeof AWS_OIDC_SERVICE_IDS)[number];
-export const AwsOidcServiceIdSchema = z.enum(AWS_OIDC_SERVICE_IDS);
+  "cloudfront",
+  "route53",
+  "waf",
+  "organizations",
+  "support",
+  "globalaccelerator",
+  "budgets",
+  "shield",
+  "chime",
+]);
+const AWS_SUBSERVICE_PREFIXES = new Set(["api.ecr", "streams.dynamodb", "runtime.sagemaker"]);
+const AWS_DISALLOWED_SERVICE_LABELS = new Set(["dualstack", "fips", "compute", "elb", "s3-website"]);
+
 export const AWS_OIDC_DEFAULT_AUDIENCE = "sts.amazonaws.com";
 export const AWS_OIDC_DEFAULT_DURATION_SECONDS = 900;
 export const AWS_OIDC_MIN_DURATION_SECONDS = 900;
@@ -72,29 +77,6 @@ export function isValidAwsRegion(region: string): boolean {
   return AWS_REGION_RE.test(region);
 }
 
-/** Default canonical AWS endpoint hostname for a curated service in a validated region. */
-export function awsOidcServiceHost(service: AwsOidcServiceId, region: string): string | null {
-  if (!AWS_REGION_RE.test(region)) return null;
-  const partition = awsOidcPartitionForRegion(region);
-  const suffix = awsOidcEndpointSuffix(partition);
-  if (service === "ce") {
-    if (partition === "aws") return `ce.us-east-1.${suffix}`;
-    if (partition === "aws-cn") return `ce.cn-northwest-1.${suffix}`;
-    return null;
-  }
-  return `${service}.${region}.${suffix}`;
-}
-
-/** Derive deduplicated canonical AWS hostnames for a region and allowed service list. */
-export function awsOidcDerivedHosts(region: string, services: readonly AwsOidcServiceId[]): string[] {
-  const hosts: string[] = [];
-  for (const service of services) {
-    const host = awsOidcServiceHost(service, region);
-    if (host && !hosts.includes(host)) hosts.push(host);
-  }
-  return hosts;
-}
-
 function isS3BucketHostLabel(name: string): boolean {
   return (
     AWS_S3_BUCKET_RE.test(name) &&
@@ -105,69 +87,98 @@ function isS3BucketHostLabel(name: string): boolean {
   );
 }
 
-/** Check whether `host` is strictly permitted for `(region, services)` under AWS OIDC rules. */
-export function isAllowedAwsOidcHost(
-  host: string,
-  region: string,
-  services: readonly AwsOidcServiceId[],
-): boolean {
+/** Check whether `host` is a valid AWS service endpoint in `region`'s partition (SSRF-safe). */
+export function isAllowedAwsOidcHost(host: string, region: string): boolean {
   const normalized = host.toLowerCase();
-  if (!HOST_RE.test(normalized) || !AWS_REGION_RE.test(region) || services.length === 0) return false;
+  if (!HOST_RE.test(normalized) || !AWS_REGION_RE.test(region)) return false;
   const partition = awsOidcPartitionForRegion(region);
   const suffix = awsOidcEndpointSuffix(partition);
-  for (const service of services) {
-    if (service === "ce") {
-      const expected = awsOidcServiceHost("ce", region);
-      if (expected && normalized === expected) return true;
-      continue;
-    }
-    if (service === "s3") {
-      const bases = [
-        `s3.${region}.${suffix}`,
-        `s3.dualstack.${region}.${suffix}`,
-        ...(partition === "aws" && region === "us-east-1" ? ["s3.amazonaws.com"] : []),
-      ];
-      for (const base of bases) {
-        if (normalized === base) return true;
-        const dotBase = `.${base}`;
-        if (normalized.endsWith(dotBase) && isS3BucketHostLabel(normalized.slice(0, -dotBase.length))) {
-          return true;
-        }
-      }
-      continue;
-    }
-    if (service === "sts") {
-      if (normalized === `sts.${region}.${suffix}`) return true;
-      if (partition === "aws" && region === "us-east-1" && normalized === "sts.amazonaws.com") return true;
-      continue;
-    }
-    if (normalized === `${service}.${region}.${suffix}`) return true;
+  const dotSuffix = `.${suffix}`;
+  if (!normalized.endsWith(dotSuffix)) return false;
+
+  const labels = normalized.slice(0, -dotSuffix.length).split(".");
+  if (
+    partition === "aws-us-gov" &&
+    labels.length === 2 &&
+    labels[1] === "us-gov" &&
+    (labels[0] === "iam" || labels[0] === "iam-fips")
+  ) {
+    return true;
   }
-  return false;
+
+  if (labels.length === 1) {
+    const label = labels[0]!;
+    const s3Dash = AWS_S3_DASH_REGION_RE.exec(label);
+    if (s3Dash) return awsOidcPartitionForRegion(s3Dash[1]!) === partition;
+    if (partition !== "aws") return false;
+    if (label === "s3" || label === "s3-fips") return true;
+    const baseGlobal = label.endsWith("-fips") ? label.slice(0, -"-fips".length) : label;
+    return AWS_GLOBAL_ENDPOINTS.has(baseGlobal);
+  }
+
+  const lastLabel = labels.at(-1)!;
+  if (partition === "aws" && lastLabel === "s3") {
+    return isS3BucketHostLabel(labels.slice(0, -1).join("."));
+  }
+
+  const s3Dash = AWS_S3_DASH_REGION_RE.exec(lastLabel);
+  if (s3Dash) {
+    return (
+      awsOidcPartitionForRegion(s3Dash[1]!) === partition &&
+      isS3BucketHostLabel(labels.slice(0, -1).join("."))
+    );
+  }
+
+  if (!AWS_REGION_RE.test(lastLabel) || awsOidcPartitionForRegion(lastLabel) !== partition) {
+    return false;
+  }
+
+  const serviceLabels = labels.slice(0, -1);
+  if (
+    serviceLabels.length >= 2 &&
+    serviceLabels.at(-1) === "dualstack" &&
+    (serviceLabels.at(-2) === "s3" || serviceLabels.at(-2) === "s3-fips")
+  ) {
+    return serviceLabels.length === 2 || isS3BucketHostLabel(serviceLabels.slice(0, -2).join("."));
+  }
+  if (serviceLabels.at(-1) === "s3" || serviceLabels.at(-1) === "s3-fips") {
+    return serviceLabels.length === 1 || isS3BucketHostLabel(serviceLabels.slice(0, -1).join("."));
+  }
+  if (serviceLabels.length === 2 && AWS_SUBSERVICE_PREFIXES.has(`${serviceLabels[0]}.${serviceLabels[1]}`)) {
+    return true;
+  }
+
+  const rawService =
+    serviceLabels.length === 1
+      ? serviceLabels[0]!
+      : serviceLabels.length === 2 && serviceLabels[1] === "dualstack"
+        ? serviceLabels[0]!
+        : null;
+  if (!rawService) return false;
+  const baseService = rawService.endsWith("-fips")
+    ? rawService.slice(0, -"-fips".length)
+    : rawService;
+  return (
+    AWS_SERVICE_LABEL_RE.test(baseService) &&
+    !baseService.includes("--") &&
+    !AWS_DISALLOWED_SERVICE_LABELS.has(baseService) &&
+    !baseService.startsWith("s3-website")
+  );
 }
 
-/** Check whether a hostname is a valid endpoint for any curated AWS service in any AWS region. */
+/** Check whether a hostname is a valid AWS service endpoint in any AWS partition. */
 export function isAwsServiceEndpointHost(host: string): boolean {
   const normalized = host.toLowerCase();
-  if (!HOST_RE.test(normalized)) return false;
-  if (normalized === "s3.amazonaws.com" || normalized === "sts.amazonaws.com") return true;
-  if (normalized.endsWith(".s3.amazonaws.com")) {
-    return isS3BucketHostLabel(normalized.slice(0, -".s3.amazonaws.com".length));
+  if (normalized.endsWith(".amazonaws.com.cn")) {
+    return isAllowedAwsOidcHost(normalized, "cn-north-1");
   }
-  const suffix = normalized.endsWith(".amazonaws.com.cn")
-    ? "amazonaws.com.cn"
-    : normalized.endsWith(".amazonaws.com")
-      ? "amazonaws.com"
-      : null;
-  if (!suffix) return false;
-  const rest = normalized.slice(0, -(suffix.length + 1));
-  const parts = rest.split(".");
-  if (parts.length < 2) return false;
-  const region = parts.at(-1)!;
-  if (!AWS_REGION_RE.test(region)) return false;
-  const partition = awsOidcPartitionForRegion(region);
-  if (awsOidcEndpointSuffix(partition) !== suffix) return false;
-  return isAllowedAwsOidcHost(normalized, region, AWS_OIDC_SERVICE_IDS);
+  if (normalized.endsWith(".amazonaws.com")) {
+    return (
+      isAllowedAwsOidcHost(normalized, "us-east-1") ||
+      isAllowedAwsOidcHost(normalized, "us-gov-west-1")
+    );
+  }
+  return false;
 }
 const PRIVATE_HOST_SUFFIXES = [
   ".localhost",
@@ -388,7 +399,8 @@ const awsOidcRegistration = z.object({
   preset: z.literal("aws").optional(),
   roleArn: z.string().trim().min(1).max(1024).describe("AWS IAM Role ARN (arn:aws:iam::<account-id>:role/<name>)."),
   region: z.string().trim().regex(AWS_REGION_RE, "Supply a valid AWS region (e.g. us-east-1)."),
-  services: z.array(AwsOidcServiceIdSchema).min(1).max(AWS_OIDC_SERVICE_IDS.length),
+  /** Ignored legacy field accepted and stripped so existing OrgDO rows deserialize safely. */
+  services: z.array(z.string()).optional(),
   durationSeconds: z.number().int().min(AWS_OIDC_MIN_DURATION_SECONDS).max(AWS_OIDC_MAX_DURATION_SECONDS).default(AWS_OIDC_DEFAULT_DURATION_SECONDS),
   audience: z.string().trim().min(1).max(256).regex(/^[^\s]+$/).default(AWS_OIDC_DEFAULT_AUDIENCE),
 }).strict();
@@ -397,19 +409,12 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration, awsOidcRegistration,
 ]).transform((input, ctx) => {
   if (input.kind === "aws_oidc") {
-    const services = [...new Set(input.services)];
-    const derived = awsOidcDerivedHosts(input.region, services);
-    const rawHosts = input.hosts ?? (input.host ? [input.host] : derived);
-    const host = input.host ?? rawHosts[0];
-    if (!host) {
-      ctx.addIssue({
-        code: "custom",
-        message: `Selected AWS services [${services.join(", ")}] have no supported endpoints in region '${input.region}'.`,
-      });
-      return z.NEVER;
-    }
+    const { services: _legacyServices, ...rest } = input;
+    const defaultHost = `sts.${rest.region}.${awsOidcEndpointSuffix(awsOidcPartitionForRegion(rest.region))}`;
+    const rawHosts = rest.hosts ?? (rest.host ? [rest.host] : [defaultHost]);
+    const host = rest.host ?? rawHosts[0] ?? defaultHost;
     const hosts = [...new Set([host, ...rawHosts])];
-    return { ...input, services, host, hosts };
+    return { ...rest, host, hosts };
   }
   // Preserve single-host documents verbatim. Older consumers still use the primary host.
   const host = input.host ?? input.hosts?.[0];
@@ -434,14 +439,9 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
         error(`IAM role partition '${parsedRole.partition}' does not match AWS region '${r.region}' (${regionPartition}).`);
       }
     }
-    for (const svc of r.services) {
-      if (!awsOidcServiceHost(svc, r.region)) {
-        error(`AWS service '${svc}' is not supported in region '${r.region}'.`);
-      }
-    }
     for (const host of hosts) {
-      if (!isAllowedAwsOidcHost(host, r.region, r.services)) {
-        error(`Host '${host}' is not an allowed AWS endpoint for region '${r.region}' and services [${r.services.join(", ")}].`);
+      if (!isAllowedAwsOidcHost(host, r.region)) {
+        error(`Host '${host}' is not a valid AWS service endpoint for region '${r.region}'.`);
       }
     }
     const awsReserved = new Set(["authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"]);

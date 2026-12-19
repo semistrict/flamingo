@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import {
-  awsOidcDerivedHosts,
   matchProviderByHosts,
-  type AwsOidcServiceId,
   type ConnectionChange,
   type ConnectionRegistration as Registration,
   type DiscoveredOAuthMetadata,
@@ -26,7 +24,6 @@ import {
   defaultKindForProvider,
   deriveConnectionSetupFields,
   inferAwsRegionFromHosts,
-  inferAwsServicesFromHosts,
   isInteractiveOAuth,
   kinds,
   oauth,
@@ -150,9 +147,6 @@ export function ConnectionSetup({
   const [awsRegion, setAwsRegion] = useState(
     () => awsDraft?.region ?? inferAwsRegionFromHosts(request?.api.hosts),
   );
-  const [awsServices, setAwsServices] = useState<AwsOidcServiceId[]>(
-    () => (awsDraft ? [...awsDraft.services] : inferAwsServicesFromHosts(request?.api.hosts)),
-  );
   const [customPrefix, setCustomPrefix] = useState("");
   const [grantType, setGrantType] = useState<OAuthGrantType>(
     () => oauthApp?.grantType ?? "authorization_code",
@@ -172,7 +166,6 @@ export function ConnectionSetup({
         setGrantType(registration.grantType ?? "authorization_code");
       } else if (registration.kind === "aws_oidc") {
         setAwsRegion(registration.region);
-        setAwsServices([...registration.services]);
       }
       return;
     }
@@ -180,7 +173,6 @@ export function ConnectionSetup({
       setKind(defaultKindForProvider(matchedProvider, requiresOAuth));
     }
     setAwsRegion(inferAwsRegionFromHosts(request?.api.hosts));
-    setAwsServices(inferAwsServicesFromHosts(request?.api.hosts));
     setCustomPrefix("");
     setGrantType("authorization_code");
     setResetToken((prev) => prev + 1);
@@ -200,9 +192,8 @@ export function ConnectionSetup({
       ? matchedProvider.id
       : "";
 
-  const derivedAwsHosts = isAwsOidcKind ? awsOidcDerivedHosts(awsRegion, awsServices) : [];
   const effectiveHosts = isAwsOidcKind
-    ? fixedHosts ?? derivedAwsHosts
+    ? fixedHosts ?? []
     : fixedHosts ?? (matchedProvider && !isCustomProvider ? [...matchedProvider.hosts] : []);
   const callbackUrl = `${origin}/oauth/apis/callback`;
 
@@ -414,9 +405,6 @@ export function ConnectionSetup({
           readOnly={Boolean(registration)}
           region={awsRegion}
           onRegionChange={setAwsRegion}
-          services={awsServices}
-          onServicesChange={setAwsServices}
-          derivedAwsHosts={derivedAwsHosts}
           effectiveWorkloadIssuer={effectiveWorkloadIssuer}
           orgId={orgId}
           connectionName={draft?.name ?? request?.name ?? connectionName}
