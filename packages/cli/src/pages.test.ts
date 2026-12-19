@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DatabaseProjectManifestSchema,
+  FlamingoError,
   parseJsonc,
   RESERVED_PAGES_COLLECTION,
   type BatchOperation,
@@ -164,22 +165,48 @@ describe("CLI pages title & slug support", () => {
     expect(records.get(pageId)?.data.title).toBe("Agent Board");
   });
 
-  it("pushes slug on non-root pages, ignores slug on root pages, and surfaces title & slug in listPages", async () => {
+  it("sets route to '/<slug>' on non-root pages, rejects slug on root pages, and surfaces title & slug in listPages", async () => {
     await writeFile(join(workDir, "index.html"), htmlV1, "utf8");
     await writeFile(join(workDir, "about.html"), htmlV1, "utf8");
-    const { connection, records } = createMockPagesConnection();
+    const { connection, records, calls } = createMockPagesConnection();
+
+    await expect(
+      pushPagesDirectory(connection, "db_1", workDir, {
+        routes: {
+          "/": { title: "Home", slug: "custom-root-slug" },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+    } satisfies Partial<FlamingoError>);
+
+    await expect(
+      pushPagesDirectory(connection, "db_1", workDir, {
+        routes: {
+          "/index.html": { title: "Home", slug: "custom-index-slug" },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+    } satisfies Partial<FlamingoError>);
 
     await pushPagesDirectory(connection, "db_1", workDir, {
       routes: {
-        "/": { title: "Home", slug: "ignored-root-slug" },
+        "/": { title: "Home" },
         "/about.html": { title: "About Team", slug: "about-team" },
       },
     });
 
+    const mutateCall = calls.find((c) => c.tool === "records_mutate");
+    const ops = (mutateCall?.args.operations ?? []) as BatchOperation[];
+    const aboutOp = ops.find((op) => op.op === "create" && op.data.slug === "about-team");
+    expect(aboutOp && aboutOp.op === "create" ? aboutOp.data.route : undefined).toBe("/about-team");
+    expect(aboutOp && aboutOp.op === "create" ? aboutOp.data.slug : undefined).toBe("about-team");
+
     const pages = await listPages(connection, "db_1");
     expect(pages).toHaveLength(2);
 
-    const about = pages.find((p) => p.route === "/about.html");
+    const about = pages.find((p) => p.route === "/about-team");
     expect(about?.title).toBe("About Team");
     expect(about?.slug).toBe("about-team");
 
@@ -197,6 +224,57 @@ describe("CLI pages title & slug support", () => {
     });
     expect(rerun.uploaded).toBe(0);
     expect(rerun.unchanged).toBe(2);
+  });
+
+  it("preserves an externally renamed page's route and slug on plain re-push", async () => {
+    await writeFile(join(workDir, "about.html"), htmlV1, "utf8");
+    const { connection, records, calls } = createMockPagesConnection();
+
+    // First push creates deterministic ID for /about.html
+    await pushPagesDirectory(connection, "db_1", workDir);
+    const defaultId = [...records.keys()][0]!;
+    expect(records.get(defaultId)?.data.route).toBe("/about.html");
+
+    // Simulate external rename in Console or pages_manage to /team
+    const existing = records.get(defaultId)!;
+    records.set(defaultId, {
+      ...existing,
+      version: existing.version + 1,
+      data: { ...existing.data, route: "/team", slug: "team" },
+    });
+
+    // Plain re-push with unchanged body skips cleanly
+    const unchanged = await pushPagesDirectory(connection, "db_1", workDir);
+    expect(unchanged.uploaded).toBe(0);
+    expect(unchanged.unchanged).toBe(1);
+    expect(records.get(defaultId)?.data.route).toBe("/team");
+    expect(records.get(defaultId)?.data.slug).toBe("team");
+
+    // Plain re-push after body edit updates in place preserving route & slug
+    await writeFile(join(workDir, "about.html"), htmlV2, "utf8");
+    calls.length = 0;
+    const updated = await pushPagesDirectory(connection, "db_1", workDir);
+    expect(updated.uploaded).toBe(1);
+    expect(updated.routes).toEqual(["/team"]);
+    expect(records.size).toBe(1);
+    expect(records.get(defaultId)?.data.body).toBe(htmlV2);
+    expect(records.get(defaultId)?.data.route).toBe("/team");
+    expect(records.get(defaultId)?.data.slug).toBe("team");
+
+    const mutateCall = calls.find((c) => c.tool === "records_mutate");
+    const ops = (mutateCall?.args.operations ?? []) as BatchOperation[];
+    expect(ops).toHaveLength(1);
+    expect(ops[0]?.op).toBe("update");
+    if (ops[0]?.op === "update") {
+      expect(ops[0].data.route).toBe("/team");
+      expect(ops[0].data.slug).toBeUndefined();
+    }
+
+    // Explicit route match takes precedence over deterministic ID fallback
+    await writeFile(join(workDir, "team"), htmlV1, "utf8");
+    await expect(pushPagesDirectory(connection, "db_1", workDir)).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+    } satisfies Partial<FlamingoError>);
   });
 
   it("round-trips page titles and slugs cleanly through pullProject -> syncProject", async () => {

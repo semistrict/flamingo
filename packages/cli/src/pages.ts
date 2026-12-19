@@ -135,6 +135,34 @@ function pickActivePageRecord(
   })[0]!;
 }
 
+function selectRouteMatch(
+  routeMatches: readonly RecordEnvelope[],
+  displayRoute: string,
+  matchRoute: string,
+  defaultId: string,
+  prune: boolean | undefined,
+): RecordEnvelope | undefined {
+  if (routeMatches.length > 1 && !prune) {
+    const conflictList = routeMatches
+      .map((r) => `'${String(r.data?.route)}' (${r.id})`)
+      .join(", ");
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Cannot push '${displayRoute}': multiple existing flamingo:pages records match this route: ${conflictList}.`,
+      {
+        details: {
+          route: displayRoute,
+          conflicts: routeMatches.map((r) => ({ id: r.id, route: r.data?.route })),
+        },
+        hint: "Delete the duplicate page record(s) (e.g. 'npx @semistrict/flamingo records delete flamingo:pages/<id>') or re-run 'pages push' with '--prune' to keep the active route and remove duplicates.",
+      },
+    );
+  }
+  return routeMatches.length > 1
+    ? pickActivePageRecord(routeMatches, matchRoute, defaultId)
+    : routeMatches[0];
+}
+
 async function listPageRecords(connection: FlamingoConnection, databaseId: string): Promise<RecordEnvelope[]> {
   const records: RecordEnvelope[] = [];
   let cursor: string | null = null;
@@ -267,6 +295,116 @@ export async function pushPagesDirectory(
   const pushed = new Map<string, string>();
   const defaultCacheControl = options.cacheControl ?? "private, no-store";
 
+  interface FileMatchCandidate {
+    file: CollectedSiteFile;
+    defaultId: string;
+    fileCanonicalKey: string;
+    initialOverride: ProjectPageRouteOverride | undefined;
+    explicitSlug: string | undefined;
+    effectiveTargetRoute: string;
+    effectiveCanonicalKey: string;
+    matched?: RecordEnvelope;
+    matchedByDefaultId: boolean;
+  }
+
+  const throwRootSlugError = (route: string, slug: string): never => {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Cannot push '${route}': root pages ('/' or '/index.html') cannot set a custom slug ('${slug}').`,
+      {
+        details: { route, slug },
+        hint: "Remove 'slug' from the root route entry in flamingo.jsonc (or move the page to a non-root file).",
+      },
+    );
+  };
+
+  const throwIdConflictError = (route: string, id: string, conflict: unknown): never => {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Cannot push '${route}': page ID '${id}' is already used by '${String(conflict ?? "another page")}'.`,
+      {
+        details: { route, id, conflict },
+        hint: "Rename the local file or move the conflicting remote page to a different ID before pushing.",
+      },
+    );
+  };
+
+  const candidates: FileMatchCandidate[] = [];
+  for (const file of files) {
+    const defaultId = await pageIdForRoute(file.route);
+    const fileCanonicalKey = canonicalPageRouteKey(file.route);
+    const initialOverride =
+      options.routes?.[file.route] ?? (file.route === "/index.html" ? options.routes?.["/"] : undefined);
+    const explicitSlug = initialOverride?.slug?.trim().toLowerCase() || undefined;
+    if (explicitSlug && fileCanonicalKey === "/index.html") {
+      throwRootSlugError(file.route, explicitSlug);
+    }
+    const effectiveTargetRoute = explicitSlug ? `/${explicitSlug}` : file.route;
+    const effectiveCanonicalKey = canonicalPageRouteKey(effectiveTargetRoute);
+    candidates.push({
+      file,
+      defaultId,
+      fileCanonicalKey,
+      initialOverride,
+      explicitSlug,
+      effectiveTargetRoute,
+      effectiveCanonicalKey,
+      matchedByDefaultId: false,
+    });
+  }
+
+  const claimedIds = new Map<string, string>();
+  const claimMatch = (candidate: FileMatchCandidate, matched: RecordEnvelope, byDefaultId: boolean) => {
+    if (claimedIds.has(matched.id)) {
+      throwIdConflictError(candidate.file.route, matched.id, claimedIds.get(matched.id));
+    }
+    claimedIds.set(matched.id, candidate.file.route);
+    candidate.matched = matched;
+    candidate.matchedByDefaultId = byDefaultId;
+  };
+
+  // Pass 1a: match by effective target route (`/${slug}` when explicitly set, else local file route).
+  for (const candidate of candidates) {
+    const routeMatches = existingByCanonicalRoute.get(candidate.effectiveCanonicalKey) ?? [];
+    const matched = selectRouteMatch(
+      routeMatches,
+      candidate.file.route,
+      candidate.effectiveTargetRoute,
+      candidate.defaultId,
+      options.prune,
+    );
+    if (matched) claimMatch(candidate, matched, false);
+  }
+
+  // Pass 1b: when an explicit slug didn't match its new route yet, fall back to the local file's prior route.
+  for (const candidate of candidates) {
+    if (candidate.matched || !candidate.explicitSlug) continue;
+    const unclaimed = (existingByCanonicalRoute.get(candidate.fileCanonicalKey) ?? []).filter(
+      (rec) => !claimedIds.has(rec.id),
+    );
+    const matched = selectRouteMatch(
+      unclaimed,
+      candidate.file.route,
+      candidate.file.route,
+      candidate.defaultId,
+      options.prune,
+    );
+    if (matched) claimMatch(candidate, matched, false);
+  }
+
+  // Pass 2: preserve pages externally renamed via slug by matching unclaimed deterministic IDs.
+  for (const candidate of candidates) {
+    if (candidate.matched) continue;
+    const byId = existingById.get(candidate.defaultId);
+    const byIdSlug =
+      typeof byId?.data?.slug === "string" && byId.data.slug.trim().length > 0
+        ? byId.data.slug.trim().toLowerCase()
+        : undefined;
+    if (byId && !claimedIds.has(byId.id) && byIdSlug && byId.data?.route === `/${byIdSlug}`) {
+      claimMatch(candidate, byId, true);
+    }
+  }
+
   interface PlannedFile {
     file: CollectedSiteFile;
     id: string;
@@ -285,56 +423,33 @@ export async function pushPagesDirectory(
   }
 
   const planned: PlannedFile[] = [];
-  for (const file of files) {
-    const defaultId = await pageIdForRoute(file.route);
-    const canonicalKey = canonicalPageRouteKey(file.route);
-    const routeMatches = existingByCanonicalRoute.get(canonicalKey) ?? [];
-    if (routeMatches.length > 1 && !options.prune) {
-      const conflictList = routeMatches
-        .map((r) => `'${String(r.data?.route)}' (${r.id})`)
-        .join(", ");
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Cannot push '${file.route}': multiple existing flamingo:pages records match this route: ${conflictList}.`,
-        {
-          details: {
-            route: file.route,
-            conflicts: routeMatches.map((r) => ({ id: r.id, route: r.data?.route })),
-          },
-          hint: "Delete the duplicate page record(s) (e.g. 'npx @semistrict/flamingo records delete flamingo:pages/<id>') or re-run 'pages push' with '--prune' to keep the active route and remove duplicates.",
-        },
-      );
-    }
-    const matched = routeMatches.length > 1
-      ? pickActivePageRecord(routeMatches, file.route, defaultId)
-      : routeMatches[0];
+  for (const candidate of candidates) {
+    const { file, defaultId, fileCanonicalKey, matched, matchedByDefaultId } = candidate;
     const id = matched?.id ?? defaultId;
-    // A page may have been renamed without changing its deterministic ID.
     if ((!matched && existingById.has(id)) || pushed.has(id)) {
-      const conflict = pushed.get(id) ?? existingById.get(id)?.data?.route;
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Cannot push '${file.route}': page ID '${id}' is already used by '${String(conflict ?? "another page")}'.`,
-        {
-          details: { route: file.route, id, conflict },
-          hint: "Rename the local file or move the conflicting remote page to a different ID before pushing.",
-        },
-      );
+      throwIdConflictError(file.route, id, pushed.get(id) ?? existingById.get(id)?.data?.route);
     }
     pushed.set(id, file.route);
-    const previousRoute = matched?.data.route;
-    const targetRoute = previousRoute === "/" ? "/" : file.route;
+    const previousRoute = typeof matched?.data?.route === "string" ? matched.data.route : undefined;
     const override =
-      (typeof previousRoute === "string" ? options.routes?.[previousRoute] : undefined) ??
-      options.routes?.[file.route] ??
-      (file.route === "/index.html" ? options.routes?.["/"] : undefined);
+      (previousRoute !== undefined ? options.routes?.[previousRoute] : undefined) ?? candidate.initialOverride;
+    const isRootRoute = previousRoute === "/" || fileCanonicalKey === "/index.html";
+    const explicitSlug = override?.slug?.trim().toLowerCase() || undefined;
+    if (explicitSlug && isRootRoute) {
+      throwRootSlugError(file.route, explicitSlug);
+    }
+    const targetRoute = isRootRoute
+      ? previousRoute === "/" ? "/" : file.route
+      : explicitSlug
+        ? `/${explicitSlug}`
+        : matchedByDefaultId && previousRoute !== undefined
+          ? previousRoute
+          : file.route;
     const existingTitle =
       typeof matched?.data?.title === "string" && matched.data.title.trim().length > 0 ? matched.data.title : undefined;
     const existingSlug =
       typeof matched?.data?.slug === "string" && matched.data.slug.trim().length > 0 ? matched.data.slug : undefined;
-    const isRootRoute = targetRoute === "/" || canonicalKey === "/index.html";
     const explicitTitle = override?.title?.trim() || undefined;
-    const explicitSlug = !isRootRoute ? override?.slug?.trim().toLowerCase() || undefined : undefined;
     const desiredTitle = explicitTitle ?? existingTitle;
     const desiredSlug = explicitSlug ?? existingSlug;
     const contentType = override?.contentType ?? file.contentType;
@@ -344,7 +459,7 @@ export async function pushPagesDirectory(
     const inline = !options.alwaysAsset && isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
     const body = inline ? new TextDecoder().decode(file.bytes) : undefined;
     const sha256 = await sha256Hex(file.bytes);
-    const spaFallback = override?.spaFallback ?? Boolean(options.spa && canonicalKey === "/index.html");
+    const spaFallback = override?.spaFallback ?? Boolean(options.spa && fileCanonicalKey === "/index.html");
     const hideChrome = override?.hideChrome ?? Boolean(options.hideChrome && html);
     const theme: PageThemeMode = override?.theme ?? (html ? (options.theme ?? "inherit") : "inherit");
     const unchanged =

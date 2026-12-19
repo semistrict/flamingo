@@ -21,6 +21,22 @@ export interface PageCodeDialogProps {
 
 const textEncoder = new TextEncoder();
 
+const PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">`;
+
+function withPreviewCsp(html: string): string {
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, insertAt)}${PREVIEW_CSP_META}${html.slice(insertAt)}`;
+  }
+  const doctypeMatch = /^\s*<!doctype\b[^>]*>/i.exec(html);
+  if (doctypeMatch) {
+    const insertAt = doctypeMatch.index + doctypeMatch[0].length;
+    return `${html.slice(0, insertAt)}${PREVIEW_CSP_META}${html.slice(insertAt)}`;
+  }
+  return `${PREVIEW_CSP_META}${html}`;
+}
+
 function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -83,6 +99,11 @@ export function PageCodeDialog({
   const stats = useMemo(
     () => ({ lines: body.length === 0 ? 0 : body.split("\n").length, bytes: textEncoder.encode(body).length }),
     [body],
+  );
+
+  const previewSrcDoc = useMemo(
+    () => (isHtml && showPreview ? withPreviewCsp(body) : ""),
+    [body, isHtml, showPreview],
   );
 
   const loadPageSource = useCallback(async () => {
@@ -263,7 +284,7 @@ export function PageCodeDialog({
                   <iframe
                     title={`Preview of ${displayTitle}`}
                     sandbox=""
-                    srcDoc={body}
+                    srcDoc={previewSrcDoc}
                     className="min-h-0 w-full flex-1 bg-white"
                   />
                 </div>
