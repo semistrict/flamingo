@@ -3,22 +3,19 @@ import {
   BindingScheduleCreateSchema,
   BindingScheduleUpdateSchema,
   FlamingoError,
-  MAX_CODE_SOURCE_BYTES,
   MAX_QUERY_LIMIT,
   MAX_SCHEDULE_RUN_HISTORY,
   RESERVED_BINDINGS_COLLECTION,
-  parseBindingDefinition,
   parseInput,
   type BindingSchedule,
   type BindingScheduleRun,
   type CodeExecuteResult,
   type QueryResponse,
-  type RecordEnvelope,
 } from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
 import { jsonError } from "../../http.ts";
-import { databaseCodeRunner, databaseCodeRuntime } from "../../code/service.ts";
+import { databaseCodeRuntime } from "../../code/service.ts";
 import { methodNotAllowed, requireConsoleDbOwner } from "./auth.ts";
 
 export interface ConsoleBindingInfo {
@@ -36,16 +33,12 @@ export interface ConsoleDatabaseBindingsResponse {
   bindings: ConsoleBindingInfo[];
 }
 
-export interface ConsoleBindingMutationResponse {
-  binding: ConsoleBindingInfo;
-  created: boolean;
-}
-
 export interface ConsoleBindingDeleteResponse {
   deleted: boolean;
   name: string;
 }
 
+/** @deprecated Console interactive code execution endpoint was removed; kept for re-export compatibility. */
 export interface ConsoleCodeExecuteResponse {
   result: CodeExecuteResult;
   durationMs: number;
@@ -73,14 +66,10 @@ export interface ConsoleScheduleRunsResponse {
   runs: BindingScheduleRun[];
 }
 
-const MAX_CONSOLE_CODE_BYTES = 64 * 1024;
-const MAX_CONSOLE_CODE_REQUEST_BYTES = 128 * 1024;
-const MAX_CONSOLE_BINDING_REQUEST_BYTES = MAX_CODE_SOURCE_BYTES * 2 + 16 * 1024;
 const MAX_CONSOLE_SCHEDULE_REQUEST_BYTES = 32 * 1024;
 
 const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
 const CONSOLE_DATABASE_BINDING_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/bindings\/([^/]+)$/;
-const CONSOLE_DATABASE_CODE_EXECUTE_RE = /^\/api\/console\/databases\/([^/]+)\/code\/execute$/;
 const CONSOLE_DATABASE_SCHEDULES_RE = /^\/api\/console\/databases\/([^/]+)\/schedules$/;
 const CONSOLE_DATABASE_SCHEDULE_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)$/;
 const CONSOLE_DATABASE_SCHEDULE_RUN_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)\/run$/;
@@ -119,27 +108,6 @@ function parseBindingNameParam(raw: string): string {
   return checked.data;
 }
 
-function parseIfMatchVersion(raw: string | null): number | undefined {
-  if (raw === null) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const unquoted = trimmed.replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim();
-  if (!/^\d+$/.test(unquoted)) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid If-Match header '${raw}'.`, {
-      details: { ifMatch: raw },
-      hint: "Send the binding's numeric version (e.g. If-Match: 2).",
-    });
-  }
-  const version = Number(unquoted);
-  if (!Number.isSafeInteger(version) || version < 1) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid If-Match version '${raw}'.`, {
-      details: { ifMatch: raw },
-      hint: "Send a positive integer version from GET /bindings or the previous PUT response.",
-    });
-  }
-  return version;
-}
-
 async function loadBindingVersions(
   db: ReturnType<Env["DATABASE_DO"]["getByName"]>,
   auth: Parameters<ReturnType<Env["DATABASE_DO"]["getByName"]>["queryRecords"]>[0],
@@ -161,7 +129,7 @@ async function loadBindingVersions(
       cursor = page.nextCursor;
     } while (cursor);
   } catch {
-    // Non-fatal: version metadata enables optimistic concurrency (If-Match) in Bindings Studio.
+    // Non-fatal: version metadata is optional in read-only binding inspection.
   }
   return versions;
 }
@@ -169,7 +137,7 @@ async function loadBindingVersions(
 async function readBoundedJsonObject(
   request: Request,
   maxBytes: number,
-  hint = "Keep interactive runner requests under 128 KiB (and code under 64 KiB).",
+  hint = "Keep request bodies within the allowed size limit.",
 ): Promise<Record<string, unknown> | null> {
   const rawContentLength = request.headers.get("Content-Length");
   if (rawContentLength !== null) {
@@ -280,51 +248,6 @@ export async function handleConsoleBindingsAndCodeRequest(
   env: Env,
   url: URL,
 ): Promise<Response | null> {
-  const dbCodeExecuteMatch = CONSOLE_DATABASE_CODE_EXECUTE_RE.exec(url.pathname);
-  if (dbCodeExecuteMatch) {
-    if (request.method !== "POST") {
-      return methodNotAllowed("POST", request.method);
-    }
-    try {
-      const databaseId = decodePathSegment(dbCodeExecuteMatch[1]!, "database ID");
-      const { session, auth } = await requireConsoleDbOwner(
-        request,
-        env,
-        databaseId,
-        "execute code",
-      );
-      const body = (await readBoundedJsonObject(request, MAX_CONSOLE_CODE_REQUEST_BYTES)) as {
-        code?: unknown;
-      } | null;
-      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.code !== "string") {
-        throw new FlamingoError("INVALID_QUERY", "Request body must include string 'code'.", {
-          hint: "Pass TypeScript or JavaScript module source: export default async function (env) { ... }",
-        });
-      }
-      if (!body.code.trim()) {
-        throw new FlamingoError("INVALID_QUERY", "Code must not be empty.", {
-          hint: "Export a default async function accepting env, e.g. export default async function (env) { return env.CALLER; }",
-        });
-      }
-      if (new TextEncoder().encode(body.code).byteLength > MAX_CONSOLE_CODE_BYTES) {
-        throw new FlamingoError("INVALID_QUERY", "Code exceeds the 64 KiB runner limit.", {
-          details: { maxBytes: MAX_CONSOLE_CODE_BYTES },
-          hint: "Keep interactive runner scripts under 64 KiB, or move larger logic into a stored binding.",
-        });
-      }
-      const startedAt = Date.now();
-      const result = await databaseCodeRunner(env, url.origin, {
-        orgId: session.orgId,
-        databaseId,
-      }).execute(auth, body.code);
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      const payload: ConsoleCodeExecuteResponse = { result, durationMs };
-      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
-    } catch (err) {
-      return jsonError(err, { "Cache-Control": "no-store" });
-    }
-  }
-
   const dbBindingsMatch = CONSOLE_DATABASE_BINDINGS_RE.exec(url.pathname);
   if (dbBindingsMatch) {
     if (request.method !== "GET") {
@@ -360,12 +283,12 @@ export async function handleConsoleBindingsAndCodeRequest(
 
   const dbBindingItemMatch = CONSOLE_DATABASE_BINDING_ITEM_RE.exec(url.pathname);
   if (dbBindingItemMatch) {
-    if (request.method !== "PUT" && request.method !== "DELETE") {
-      return methodNotAllowed("PUT, DELETE", request.method);
+    if (request.method !== "DELETE") {
+      return methodNotAllowed("DELETE", request.method);
     }
     try {
       const databaseId = decodePathSegment(dbBindingItemMatch[1]!, "database ID");
-      const { session, auth, db } = await requireConsoleDbOwner(
+      const { auth, db } = await requireConsoleDbOwner(
         request,
         env,
         databaseId,
@@ -374,82 +297,9 @@ export async function handleConsoleBindingsAndCodeRequest(
       const name = parseBindingNameParam(dbBindingItemMatch[2]!);
       const path = `${RESERVED_BINDINGS_COLLECTION}/${name}`;
 
-      if (request.method === "DELETE") {
-        const res = await db.deleteRecord(auth, path);
-        const payload: ConsoleBindingDeleteResponse = { deleted: res.deleted, name };
-        return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
-      }
-
-      const ifNoneMatch = request.headers.get("If-None-Match")?.trim();
-      const ifMatchVersion = parseIfMatchVersion(request.headers.get("If-Match"));
-
-      const body = await readBoundedJsonObject(
-        request,
-        MAX_CONSOLE_BINDING_REQUEST_BYTES,
-        "Keep stored binding source under 256 KiB.",
-      );
-      if (!body) {
-        throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.", {
-          hint: "Send JSON with string 'description' and TypeScript 'source' fields.",
-        });
-      }
-      const definition = parseBindingDefinition(name, {
-        description: body.description,
-        source: body.source,
-      });
-      if (!definition.source.trim()) {
-        throw new FlamingoError("INVALID_QUERY", `Binding '${name}' source must not be empty.`, {
-          details: { binding: name },
-          hint: "Export a default class with at least one public method.",
-        });
-      }
-
-      const data: Record<string, unknown> = { ...definition };
-      const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
-      if (ifNoneMatch === "*" && existing) {
-        throw new FlamingoError("VERSION_CONFLICT", `Binding '${name}' already exists.`, {
-          details: { name },
-          hint: "Choose a different binding name or edit the existing binding instead.",
-        });
-      }
-      if (!existing && ifMatchVersion !== undefined) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `Binding '${name}' no longer exists (expected v${ifMatchVersion}).`,
-          {
-            details: { name, expectedVersion: ifMatchVersion },
-            hint: "Refresh the Bindings list before saving or create the binding again.",
-          },
-        );
-      }
-
-      const savedRecord = existing
-        ? ((await db.updateRecord(
-            auth,
-            path,
-            {
-              // Replace the definition: drop fields the new one omits.
-              ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
-              ...data,
-            },
-            ifMatchVersion !== undefined ? { ifVersion: ifMatchVersion } : undefined,
-          )) as RecordEnvelope)
-        : ((await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
-            id: name,
-          })) as RecordEnvelope);
-
-      const runtime = databaseCodeRuntime(env, { orgId: session.orgId, databaseId });
-      const inspected = await inspectStoredBindings([{ name, definition }], (mod) =>
-        runtime.inspect(mod),
-      );
-      const payload: ConsoleBindingMutationResponse = {
-        binding: { ...inspected[0]!, version: savedRecord.version },
-        created: !existing,
-      };
-      return Response.json(payload, {
-        status: existing ? 200 : 201,
-        headers: { "Cache-Control": "no-store" },
-      });
+      const res = await db.deleteRecord(auth, path);
+      const payload: ConsoleBindingDeleteResponse = { deleted: res.deleted, name };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
     } catch (err) {
       return jsonError(err, { "Cache-Control": "no-store" });
     }

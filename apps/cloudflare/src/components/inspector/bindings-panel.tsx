@@ -1,20 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Blocks, Plus, RefreshCw } from "lucide-react";
-import type { ConsoleBindingInfo } from "@/api/console-databases-api.ts";
-import { BindingEditorDialog } from "@/components/inspector/binding-editor-dialog";
-import {
-  CodeRunnerPanel,
-  DEFAULT_CODE_RUNNER_SNIPPET,
-} from "@/components/inspector/code-runner-panel";
+import { Blocks, Terminal } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { BindingDetailCard } from "./bindings/binding-detail-card";
 import {
   BindingSidebar,
-  BindingsEmptyState,
   BindingsLoadingSkeleton,
   DeleteBindingDialog,
 } from "./bindings/binding-sidebar";
@@ -32,50 +25,18 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
     selectedName,
     setSelectedName,
     loading,
-    refreshing,
     error,
     deleteTarget,
     setDeleteTarget,
     deleting,
     load,
-    handleBindingSaved,
     handleConfirmDelete,
     handleDeleteDialogOpenChange,
   } = useBindings({ databaseId, sessionId });
 
-  const [runnerCode, setRunnerCode] = useState(DEFAULT_CODE_RUNNER_SNIPPET);
-  const [editorOpen, setEditorOpen] = useState(false);
-  const [editingBinding, setEditingBinding] = useState<ConsoleBindingInfo | null>(null);
-  const runnerSectionRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setEditorOpen(false);
-    setEditingBinding(null);
-    setRunnerCode(DEFAULT_CODE_RUNNER_SNIPPET);
-  }, [databaseId, sessionId]);
-
   const bindings = data?.bindings ?? [];
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
-  const bindingNames = useMemo(() => bindings.map((b) => b.name), [bindings]);
-  const bindingMethods = useMemo(
-    () => Object.fromEntries(bindings.map((b) => [b.name, b.methods])),
-    [bindings],
-  );
-
-  const handleTryInRunner = useCallback((snippet: string) => {
-    setRunnerCode(snippet);
-    runnerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, []);
-
-  const handleOpenCreate = useCallback(() => {
-    setEditingBinding(null);
-    setEditorOpen(true);
-  }, []);
-
-  const handleOpenEdit = useCallback((binding: ConsoleBindingInfo) => {
-    setEditingBinding(binding);
-    setEditorOpen(true);
-  }, []);
+  const emptyCliSnippet = `npx @semistrict/flamingo bindings push MY_BINDING ./binding.ts --db ${databaseId}`;
 
   return (
     <div className="space-y-4">
@@ -92,26 +53,11 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
               )}
             </CardTitle>
             <CardDescription>
-              Create, edit, and inspect <code className="font-mono text-xs">flamingo:bindings</code>{" "}
-              modules, extracted <code className="font-mono text-xs">oxc</code> TypeScript
-              declarations, and public methods.
+              Inspect installed <code className="font-mono text-xs">flamingo:bindings</code> modules,
+              extracted TypeScript declarations, and scheduled automations. Author and deploy
+              bindings with your agent or the CLI (
+              <code className="font-mono text-xs">npx @semistrict/flamingo bindings push</code>).
             </CardDescription>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <Button type="button" size="sm" onClick={handleOpenCreate}>
-              <Plus className="size-3.5" />
-              <span>New binding</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={loading || refreshing}
-              onClick={() => void load({ isRefresh: true })}
-            >
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </Button>
           </div>
         </CardHeader>
       </Card>
@@ -136,7 +82,28 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
       {loading ? (
         <BindingsLoadingSkeleton />
       ) : bindings.length === 0 ? (
-        <BindingsEmptyState onCreate={handleOpenCreate} />
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3 py-4">
+            <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+              <Terminal className="size-4 text-primary" />
+              <span>No stored bindings installed yet</span>
+            </div>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Stored bindings live in <code className="font-mono text-xs">flamingo:bindings</code>{" "}
+              and run as trusted TypeScript classes exposed on{" "}
+              <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (
+              <code className="font-mono text-xs">code_execute</code>) and pages (
+              <code className="font-mono text-xs">db.env()</code>). Author and deploy bindings with
+              your agent or the Flamingo CLI.
+            </p>
+            <div className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5">
+              <code className="min-w-0 break-all font-mono text-xs text-foreground">
+                {emptyCliSnippet}
+              </code>
+              <CopyButton value={emptyCliSnippet} label="Copy" />
+            </div>
+          </CardContent>
+        </Card>
       ) : (
         <Tabs
           orientation="vertical"
@@ -151,8 +118,7 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
             <TabsContent key={binding.name} value={binding.name} className="min-w-0">
               <BindingDetailCard
                 binding={binding}
-                onTryInRunner={handleTryInRunner}
-                onEdit={handleOpenEdit}
+                databaseId={databaseId}
                 onDelete={setDeleteTarget}
               />
             </TabsContent>
@@ -165,26 +131,6 @@ export function BindingsPanel({ databaseId, sessionId }: BindingsPanelProps) {
         sessionId={sessionId}
         bindings={bindings}
         bindingsLoading={loading}
-      />
-
-      <div ref={runnerSectionRef} className="scroll-mt-4">
-        <CodeRunnerPanel
-          databaseId={databaseId}
-          sessionId={sessionId}
-          code={runnerCode}
-          bindingNames={bindingNames}
-          bindingMethods={bindingMethods}
-          onCodeChange={setRunnerCode}
-        />
-      </div>
-
-      <BindingEditorDialog
-        open={editorOpen}
-        onOpenChange={setEditorOpen}
-        databaseId={databaseId}
-        binding={editingBinding}
-        sessionId={sessionId}
-        onSaved={handleBindingSaved}
       />
 
       <DeleteBindingDialog

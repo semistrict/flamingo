@@ -4,15 +4,12 @@ import {
   ChevronRight,
   Code2,
   FileCode2,
-  Play,
   ShieldAlert,
   Terminal,
   Trash2,
-  Pencil,
 } from "lucide-react";
 import type { ConsoleBindingInfo } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
-import { buildBindingRunnerSnippet } from "@/components/inspector/code-runner-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,20 +65,25 @@ export function buildUsageSnippet(binding: ConsoleBindingInfo): string {
     : `const { ${binding.name} } = await db.env();`;
 }
 
+function buildCliRunSnippet(binding: ConsoleBindingInfo, databaseId: string): string {
+  const method = binding.methods[0];
+  const callExpr = method ? `env.${binding.name}.${method}()` : `env.${binding.name}`;
+  return `npx @semistrict/flamingo code run 'export default async (env) => ${callExpr}' --db ${databaseId}`;
+}
+
 export function BindingDetailCard({
   binding,
-  onTryInRunner,
-  onEdit,
+  databaseId,
   onDelete,
 }: {
   binding: ConsoleBindingInfo;
-  onTryInRunner: (snippet: string) => void;
-  onEdit: (binding: ConsoleBindingInfo) => void;
+  databaseId: string;
   onDelete: (binding: ConsoleBindingInfo) => void;
 }) {
   const sourceLines = binding.source ? binding.source.split("\n").length : 0;
   const usageSnippet = buildUsageSnippet(binding);
-  const runnerSnippet = buildBindingRunnerSnippet(binding.name, binding.methods[0]);
+  const cliRunSnippet = buildCliRunSnippet(binding, databaseId);
+  const cliPushSnippet = `npx @semistrict/flamingo bindings push ${binding.name} ./binding.ts --db ${databaseId}`;
 
   return (
     <Card className="min-w-0">
@@ -92,25 +94,6 @@ export function BindingDetailCard({
             <TypeHealthBadge binding={binding} />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={Boolean(binding.inspectError)}
-              onClick={() => onTryInRunner(runnerSnippet)}
-            >
-              <Play className="size-3" />
-              <span>Try in Runner</span>
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => onEdit(binding)}
-            >
-              <Pencil className="size-3" />
-              <span>Edit</span>
-            </Button>
             <Button
               type="button"
               size="xs"
@@ -159,22 +142,38 @@ export function BindingDetailCard({
           {binding.methods.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {binding.methods.map((method) => (
-                <button
+                <code
                   key={method}
-                  type="button"
-                  disabled={Boolean(binding.inspectError)}
-                  title={`Try env.${binding.name}.${method}() in Runner`}
-                  onClick={() => onTryInRunner(buildBindingRunnerSnippet(binding.name, method))}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-primary/45 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-55"
+                  className="inline-flex items-center rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground"
                 >
-                  <span>{method}()</span>
-                  <Play className="size-2.5 text-muted-foreground" />
-                </button>
+                  {method}()
+                </code>
               ))}
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">No public class methods detected.</p>
           )}
+        </div>
+
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <Terminal className="size-3.5 text-primary" />
+              <span>CLI</span>
+            </div>
+            <CopyButton value={cliRunSnippet} label="Copy run command" copiedLabel="Copied" />
+          </div>
+          <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/40">
+            <pre className="overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground">
+              <code>{cliRunSnippet}</code>
+            </pre>
+          </div>
+          <div className="flex max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-1.5">
+            <code className="min-w-0 break-all font-mono text-[11px] text-muted-foreground">
+              {cliPushSnippet}
+            </code>
+            <CopyButton value={cliPushSnippet} label="Copy update" copiedLabel="Copied" />
+          </div>
         </div>
 
         <div className="min-w-0 space-y-2">

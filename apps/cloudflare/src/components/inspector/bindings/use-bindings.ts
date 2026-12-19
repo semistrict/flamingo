@@ -86,24 +86,6 @@ export function useBindings({
     };
   }, [load]);
 
-  const handleBindingSaved = useCallback(
-    (saved: ConsoleBindingInfo) => {
-      const targetDatabaseId = databaseId;
-      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
-      setData((prev) => {
-        const list = prev?.bindings ?? [];
-        const nextBindings = [
-          ...list.filter((b) => b.name !== saved.name),
-          saved,
-        ].sort((a, b) => a.name.localeCompare(b.name));
-        return { bindings: nextBindings };
-      });
-      setSelectedName(saved.name);
-      void load({ isRefresh: true });
-    },
-    [databaseId, load],
-  );
-
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget || deletingRef.current) return;
     const target = deleteTarget;
@@ -172,7 +154,6 @@ export function useBindings({
     setDeleteTarget,
     deleting,
     load,
-    handleBindingSaved,
     handleConfirmDelete,
     handleDeleteDialogOpenChange,
   };

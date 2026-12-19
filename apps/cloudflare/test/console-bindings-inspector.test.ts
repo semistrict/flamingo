@@ -240,6 +240,23 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       expect(broken.typeWarnings).toEqual([]);
       expect(broken.source).toBe(brokenSource);
       expect(broken.inspectError).toBeTruthy();
+
+      // 6. Console editor PUT endpoint is removed (405 Allow: DELETE), while DELETE remains available
+      const putRes = await SELF.fetch(`${bindingsUrl}/BROKEN_BINDING`, {
+        method: "PUT",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ description: "Edit blocked", source: CLEAN_BINDING_SOURCE }),
+      });
+      expect(putRes.status).toBe(405);
+      expect(putRes.headers.get("Allow")).toBe("DELETE");
+      expect(await putRes.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+      const deleteRes = await SELF.fetch(`${bindingsUrl}/BROKEN_BINDING`, {
+        method: "DELETE",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(await deleteRes.json()).toEqual({ deleted: true, name: "BROKEN_BINDING" });
     } finally {
       restore();
     }
