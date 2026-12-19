@@ -7,20 +7,10 @@ import {
   databaseCopyAuditDetails,
   doNames,
   FlamingoError,
-  MAX_QUERY_SCAN_BYTES,
-  MAX_QUERY_SCAN_DOCUMENTS,
-  orderedRecords,
-  queryOrder,
-  type QueryKey,
-  type QueryOrder,
-  parseDocumentPath,
-  isCommentsPath,
   RESERVED_APIS_COLLECTION,
-  RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   slugifyMentionHandle,
   toFlamingoError,
-  validateQueryLimit,
   type ActorAgentContext,
   type AgentSessionRecord,
   type AgentSessionInfo,
@@ -42,7 +32,6 @@ import {
   type IdentityValue,
   type InboxDetailValue,
   type InboxEventKind,
-  type OperationCounts,
   type PageApi,
   type PageApiStatus,
   type PageLogInput,
@@ -80,14 +69,7 @@ import {
   type StoredBinding,
   isAuthenticatedOrgMember,
   isDatabaseOwner,
-  matchesWhere,
-  mintSealedIdentity,
-  refreshIdentityParticipants,
   type SealedIdentityPayload,
-  selectRecordFields,
-  fromBase64Url,
-  toBase64Url,
-  verifySealedIdentity,
 } from "@flamingo/core";
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
@@ -105,8 +87,10 @@ import {
   VECTOR_TABLES_SQL,
 } from "./database-indexes.ts";
 import { DatabaseRolesStore, ROLES_TABLE_SQL } from "./database-roles.ts";
-import { DatabaseRulesStore, isLegacyExtPath, RULES_TABLES_SQL } from "./database-rules.ts";
-import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
+import { DatabaseRulesStore, RULES_TABLES_SQL } from "./database-rules.ts";
+import { DatabaseQuery } from "./database-query.ts";
+import { DatabaseQueryRunner } from "./database-query-runner.ts";
+import { DatabaseIdentityStore } from "./database-identity.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { DatabaseCopyStore, type StarterImportPayload } from "./database-copy.ts";
@@ -172,16 +156,6 @@ interface DbMeta {
   quotaHardLimit: boolean;
   quotaResetsAt: string;
   rulesVersion: number;
-}
-
-/** A query's authorized page, before asset expansion. */
-interface QueryPage {
-  pageSlice: RecordEnvelope[];
-  nextCursor: string | null;
-  rulesChecked: number;
-  rowsScanned: number;
-  bytesScanned: number;
-  indexUsed: string;
 }
 
 export type { DatabaseSiteSummary, ResolvedSitePage, SecretRequestInfo };
@@ -294,6 +268,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly indexes: DatabaseIndexes;
   private readonly indexRebuild: IndexRebuild;
   private readonly query: DatabaseQuery;
+  private readonly queryRunner: DatabaseQueryRunner;
+  private readonly identity: DatabaseIdentityStore;
   private readonly changeLog: ChangeLog;
   /** Background work (usage flushes, garbage collection, index rebuilds) run from the alarm. */
   private readonly tasks: ScheduledTasks;
@@ -427,12 +403,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       rules: () => this.rulesStore.rules(),
       rulesForPath: (path) => this.rulesStore.rulesForPath(path),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
-      hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
+      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
       expandRecordAssets: (record, auth, origin) => this.assetsStore.expandRecordAssets(record, auth, origin),
-      queryPageSync: (hydrated, req, onRead) => this.queryPageSync(hydrated, req, onRead),
-      finishQueryPage: (hydrated, req, page, origin) => this.finishQueryPage(hydrated, req, page, origin),
+      queryPageSync: (hydrated, req, onRead) => this.queryRunner.queryPageSync(hydrated, req, onRead),
+      finishQueryPage: (hydrated, req, page, origin) => this.queryRunner.finishQueryPage(hydrated, req, page, origin),
       findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
-        this.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
+        this.queryRunner.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
     });
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
@@ -448,6 +424,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    });
+    this.identity = new DatabaseIdentityStore({
+      keyMaterial: this.keyMaterial,
+      sessions: this.sessions,
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
     });
     this.rolesStore = new DatabaseRolesStore({
       sql: ctx.storage.sql,
@@ -549,7 +531,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
         .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
-        .map((record) => this.hydrateLiveParticipants(record)),
+        .map((record) => this.identity.hydrateLiveParticipants(record)),
     );
     this.apisRuntime = new DatabaseApisRuntimeStore({
       sql: ctx.storage.sql,
@@ -579,7 +561,22 @@ export class DatabaseDO extends FlamingoDurableObject {
       assertOrg: (auth) => this.assertOrg(auth),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
-      hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
+      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
+      chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
+        this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    });
+    this.queryRunner = new DatabaseQueryRunner({
+      records: this.records,
+      query: this.query,
+      assetsStore: this.assetsStore,
+      rulesStore: this.rulesStore,
+      sitesStore: this.sitesStore,
+      liveQuery: this.liveQuery,
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
@@ -614,9 +611,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       verifyStagingAssetsInR2: (ids) => this.verifyStagingAssetsInR2(ids),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       mintIdentityForCaller: (dbMeta, auth, recordPath, fieldPath, requireActiveSession) =>
-        this.mintIdentityForCaller(dbMeta, auth, recordPath, fieldPath, requireActiveSession),
+        this.identity.mintIdentityForCaller(dbMeta, auth, recordPath, fieldPath, requireActiveSession),
       verifyIdentityCandidate: (dbMeta, identity, recordPath, fieldPath) =>
-        this.verifyIdentityCandidate(dbMeta, identity, recordPath, fieldPath),
+        this.identity.verifyIdentityCandidate(dbMeta, identity, recordPath, fieldPath),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
@@ -1480,136 +1477,12 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Cryptographic `$identity` Sealing & Verification ----------------------------- */
 
-  private resolveIdentityPublicKeySync(keyId: string): JsonWebKey | null {
-    const meta = this.getMetaOrThrow();
-    if (keyId === meta.databaseId) {
-      return this.keyMaterial.signingPublicKeySync();
-    }
-    return this.sessions.getSessionPublicKeySync(keyId);
-  }
-
-  private async mintIdentityForCaller(
-    meta: Pick<DbMeta, "orgId" | "databaseId">,
-    auth: AuthContext,
-    recordPath: string,
-    fieldPath: string,
-    requireActiveSession: boolean,
-  ): Promise<IdentityValue> {
-    const { sealKeyJwk, dbPrivJwk } = await this.keyMaterial.identityKeys();
-
-    if (auth.session) {
-      const sesRow = this.sessions.getSessionSigningRowSync(auth.session.id);
-      if (!sesRow || sesRow.status === "closed") {
-        throw new FlamingoError(
-          "SESSION_FORBIDDEN",
-          `AgentSession '${auth.session.id}' is closed or does not exist.`,
-        );
-      }
-      return mintSealedIdentity({
-        orgId: meta.orgId,
-        databaseId: meta.databaseId,
-        recordPath,
-        fieldPath,
-        sessionId: sesRow.id,
-        agentId: sesRow.agentId,
-        actorId: auth.uid,
-        actorType: auth.principalType,
-        ...(auth.roleSimulation ? { simulatedBy: auth.roleSimulation.authorizedByUid } : {}),
-        participants: sesRow.participants,
-        keyId: sesRow.id,
-        signingPrivateKeyJwk: await this.keyMaterial.sessionPrivateKey(sesRow.id, sesRow),
-        sealKeyJwk,
-      });
-    }
-
-    if (requireActiveSession) {
-      throw new FlamingoError(
-        "SESSION_FORBIDDEN",
-        `Writing a cryptographic $identity field ('${fieldPath}') requires an active AgentSession.`,
-        {
-          hint: "Pass sessionId / X-Flamingo-Session for an active AgentSession before writing { \"$identity\": true }.",
-        },
-      );
-    }
-
-    // Non-session provenance fallback for automatic `createdBy`/`updatedBy`
-    return mintSealedIdentity({
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      recordPath,
-      fieldPath,
-      sessionId: null,
-      agentId: auth.agent?.id ?? null,
-      actorId: auth.uid,
-      actorType: auth.principalType,
-      ...(auth.roleSimulation ? { simulatedBy: auth.roleSimulation.authorizedByUid } : {}),
-      participants: auth.principalType === "user" && auth.uid ? [auth.uid] : [],
-      keyId: meta.databaseId,
-      signingPrivateKeyJwk: dbPrivJwk,
-      sealKeyJwk,
-    });
-  }
-
-  private async verifyIdentityCandidate(
-    meta: Pick<DbMeta, "orgId" | "databaseId">,
-    identity: IdentityValue,
-    recordPath: string,
-    fieldPath: string,
-  ): Promise<{ valid: boolean; reason?: string; payload?: SealedIdentityPayload }> {
-    const { sealKeyJwk } = await this.keyMaterial.identityKeys();
-    const res = await verifySealedIdentity({
-      identity,
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      recordPath,
-      fieldPath,
-      sealKeyJwk,
-      resolvePublicKey: (keyId) => this.resolveIdentityPublicKeySync(keyId),
-    });
-    if (!res.valid) return { valid: false, reason: res.reason };
-    return { valid: true, payload: res.payload };
-  }
-
   async verifyIdentity(
     auth: AuthContext,
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): Promise<{ valid: boolean; reason?: string; payload?: SealedIdentityPayload }> {
-    const meta = this.assertOrg(auth);
-    const recordPath = expected?.path ?? "";
-    const fieldPath = expected?.field ?? "";
-    if (!recordPath || !fieldPath) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        "verifyIdentity requires expected.path and expected.field to verify AAD record/field binding.",
-      );
-    }
-    const res = await this.verifyIdentityCandidate(meta, identity, recordPath, fieldPath);
-    if (!res.valid) {
-      return { valid: false, reason: res.reason };
-    }
-    return {
-      valid: true,
-      payload: res.payload,
-    };
-  }
-
-  private hydrateLiveParticipants(record: RecordEnvelope): RecordEnvelope {
-    const resolveParticipants = (sessionId: string): string[] | null => {
-      const ses = this.sessions.getSessionSync(sessionId);
-      return ses ? ses.participants : null;
-    };
-    const hydrateId = (idVal: IdentityValue | null): IdentityValue | null => {
-      if (!idVal || !idVal.sessionId) return idVal;
-      const live = resolveParticipants(idVal.sessionId);
-      return live ? { ...idVal, participants: live } : idVal;
-    };
-    return {
-      ...record,
-      createdBy: hydrateId(record.createdBy),
-      updatedBy: hydrateId(record.updatedBy),
-      data: refreshIdentityParticipants(record.data, resolveParticipants),
-    };
+    return this.identity.verifyIdentity(auth, identity, expected);
   }
 
   async getSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
@@ -1782,7 +1655,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** A document as callers see it: its AgentSession participants as of now. */
   private getRecordSync(docPath: string): RecordEnvelope | null {
     const record = this.records.getSync(docPath);
-    return record ? this.hydrateLiveParticipants(record) : null;
+    return record ? this.identity.hydrateLiveParticipants(record) : null;
   }
 
   private scheduleReindexUnless(current: boolean): boolean {
@@ -1812,26 +1685,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async getRecord(auth: AuthContext, rawPath: string): Promise<RecordEnvelope | null> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const parsed = parseDocumentPath(rawPath);
-    await this.ensureQuota(meta, 1);
-
-    const rec = this.getRecordSync(parsed.documentPath);
-    this.chargeUsageSync(hydrated, "op.read", 1);
-    if (isCommentsPath(parsed.documentPath)) {
-      const route = rec ? this.sitesStore.resolveCommentRouteSync(parsed.documentPath, rec.data) : null;
-      this.sitesStore.assertCommentsPageAccessSync(hydrated, route, { path: parsed.documentPath, method: "get" });
-    }
-    if (!rec) return null;
-
-    this.rulesStore.rulesForPath(parsed.documentPath).assertAllowed({
-      method: "get",
-      path: parsed.documentPath,
-      auth: hydrated,
-      resource: rec,
-    });
-    return this.assetsStore.expandRecordAssets(rec, hydrated);
+    return this.queryRunner.getRecord(auth, rawPath);
   }
 
   async createRecord(
@@ -1861,11 +1715,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const query = { ...req, limit: validateQueryLimit(req.limit) };
-    await this.ensureQuota(meta, 1);
-    return this.finishQueryPage(hydrated, query, this.queryPageSync(hydrated, query));
+    return this.queryRunner.queryRecords(auth, req);
   }
 
   /**
@@ -1883,208 +1733,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       explain?: boolean;
     },
   ): Promise<QueryResponse> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const limit = validateQueryLimit(input.limit, 50);
-    const needle = input.query.trim().toLowerCase();
-    if (!needle) {
-      throw new FlamingoError("INVALID_QUERY", "Search query must be non-empty.");
-    }
-    const queryReq: QueryRequest = {
-      collection: input.collection,
-      collectionGroup: false,
-      recursive: false,
-      limit,
-      ...(input.cursor ? { cursor: input.cursor } : {}),
-      explain: input.explain ?? true,
-    };
-    await this.ensureQuota(meta, 1);
-
-    const order = queryOrder(queryReq);
-    const boundary = queryReq.cursor == null ? null : decodeQueryCursor(queryReq.cursor, order);
-    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
-      hydrated,
-      queryReq,
-    );
-    const scored = matched.map((rec) => {
-      const score = scoreByPath.get(rec.path);
-      return score !== undefined ? { ...rec, score } : rec;
-    });
-    const ordered = orderedRecords(scored, order, boundary);
-    const filtered = ordered.filter(({ record }) => matchesFreeTextRecord(record, needle));
-    const pageSlice = filtered.slice(0, limit).map(({ record }) => record);
-    const nextCursor = filtered.length > limit ? encodeQueryCursor(filtered[limit - 1]!.key, order) : null;
-    return this.finishQueryPage(hydrated, queryReq, {
-      pageSlice,
-      nextCursor,
-      rulesChecked: matched.length,
-      rowsScanned,
-      bytesScanned,
-      indexUsed,
-    });
-  }
-
-  /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
-  private queryPageSync(
-    hydrated: AuthContext,
-    req: QueryRequest,
-    onRead?: (docPath: string) => void,
-  ): QueryPage {
-    const { limit } = req;
-    const order = queryOrder(req);
-    const boundary = req.cursor == null ? null : decodeQueryCursor(req.cursor, order);
-    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
-      hydrated,
-      req,
-      onRead,
-    );
-    const scored = matched.map((rec) => {
-      const score = scoreByPath.get(rec.path);
-      return score !== undefined ? { ...rec, score } : rec;
-    });
-    const ordered = orderedRecords(scored, order, boundary);
-    const pageSlice = ordered.slice(0, limit).map(({ record }) => record);
-    const nextCursor = ordered.length > limit ? encodeQueryCursor(ordered[limit - 1]!.key, order) : null;
-    return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
-  }
-
-  /** Expand a page's assets for the caller and charge the read. */
-  private async finishQueryPage(
-    hydrated: AuthContext,
-    req: QueryRequest,
-    page: QueryPage,
-    origin?: string,
-  ): Promise<QueryResponse> {
-    const { pageSlice, nextCursor, rulesChecked, rowsScanned, bytesScanned, indexUsed } = page;
-    const expanded = await Promise.all(
-      pageSlice.map((rec) => this.assetsStore.expandRecordAssets(selectRecordFields(rec, req.select), hydrated, origin)),
-    );
-
-    const opsCharged = Math.max(1, expanded.length);
-    const quotaRemaining = this.chargeUsageSync(hydrated, "op.read", opsCharged);
-    const ops: OperationCounts = {
-      read: opsCharged,
-      write: 0,
-      delete: 0,
-      quotaRemaining,
-    };
-
-    return {
-      records: expanded,
-      nextCursor,
-      ops,
-      ...(req.explain
-        ? {
-            explain: {
-              indexUsed,
-              rowsScanned,
-              scanLimit: MAX_QUERY_SCAN_DOCUMENTS,
-              bytesScanned,
-              scanLimitBytes: MAX_QUERY_SCAN_BYTES,
-              rulesChecked,
-              opsCharged,
-            },
-          }
-        : {}),
-    };
-  }
-
-  /**
-   * Find every document a query matches (collection, collection group, subtree, full-text or
-   * vector candidates narrowed by `where`) and require `allow list` to hold for all of them
-   * (rules are not filters; throws `RULE_DENIED` otherwise).
-   */
-  private findAuthorizedQueryMatchesSync(
-    hydrated: AuthContext,
-    req: Pick<
-      QueryRequest,
-      "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit"
-    >,
-    onRead?: (docPath: string) => void,
-  ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string } {
-    const scope = queryScopeOf(req);
-    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.query.candidatesSync(scope, req);
-    const matched = candidates.map((rec) => this.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
-    const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
-    this.rulesStore.rulesForPath(req.collection).assertQueryAllowed({
-      auth: hydrated,
-      scope: scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix,
-      collectionPath,
-      ...(scope.kind === "collection" ? {} : { span: scope }),
-      documents: matched,
-      query: { limit: req.limit, orderBy: req.orderBy },
-      ...(onRead ? { onRead } : {}),
-    });
-    if (isCommentsPath(req.collection)) {
-      if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
-        const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-        const threadRouteCache = new Map<string, string | null>();
-        const colSegs = req.collection.replace(/^\/+|\/+$/g, "").split("/");
-        const scopedThreadRoute =
-          colSegs.length >= 2
-            ? this.sitesStore.resolveCommentRouteSync(
-                `${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`,
-                null,
-                undefined,
-                threadRouteCache,
-              )
-            : null;
-        this.sitesStore.assertCommentsPageAccessSync(hydrated, scopedThreadRoute, {
-          path: req.collection,
-          method: "list",
-          cachedPages: pages,
-          onRead,
-        });
-        for (const rec of matched) {
-          if (!isCommentsPath(rec.path)) continue;
-          const route = this.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
-          this.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
-            path: req.collection,
-            method: "list",
-            cachedPages: pages,
-            onRead,
-            hint: "Rules are not filters: constrain the query (e.g. with a `where` filter on `route`) so every matching comment belongs to a page you may read, then retry.",
-          });
-        }
-      }
-    } else if (scope.kind !== "collection") {
-      let cachedPages: RecordEnvelope[] | null = null;
-      let threadRouteCache: Map<string, string | null> | null = null;
-      for (const rec of matched) {
-        if (isLegacyExtPath(rec.path)) {
-          this.rulesStore.rulesForPath(rec.path).assertAllowed({
-            method: "list",
-            path: rec.path,
-            auth: hydrated,
-            resource: rec,
-            query: { limit: req.limit, orderBy: req.orderBy },
-            ...(onRead ? { onRead } : {}),
-          });
-        } else if (isCommentsPath(rec.path)) {
-          this.rulesStore.rulesForPath(rec.path).assertAllowed({
-            method: "list",
-            path: rec.path,
-            auth: hydrated,
-            resource: rec,
-            query: { limit: req.limit, orderBy: req.orderBy },
-            ...(onRead ? { onRead } : {}),
-          });
-          if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
-            cachedPages ??= this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-            threadRouteCache ??= new Map<string, string | null>();
-            const route = this.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
-            this.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
-              path: req.collection,
-              method: "list",
-              cachedPages,
-              onRead,
-              hint: "Rules are not filters: constrain the query so every matching comment belongs to a page you may read, then retry.",
-            });
-          }
-        }
-      }
-    }
-    return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
+    return this.queryRunner.searchRecords(auth, input);
   }
 
   async batch(
@@ -2443,7 +2092,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- LiveQuery & Long-Poll Watch ----------------------------- */
 
   async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {
-    return this.liveQuery.watchRecords(auth, req);
+    return this.queryRunner.watchRecords(auth, req);
   }
 
   override fetch(request: Request): Promise<Response> {
@@ -2554,31 +2203,3 @@ defineEntryPoints(DatabaseDO, {
     alarm: (db, _args, err) => DatabaseDO.alarmWithoutKeys(db, err),
   },
 });
-
-function matchesFreeTextRecord(record: RecordEnvelope, needleLower: string): boolean {
-  if (record.id.toLowerCase().includes(needleLower)) return true;
-  if (record.path.toLowerCase().includes(needleLower)) return true;
-  return JSON.stringify(record.data ?? {}).toLowerCase().includes(needleLower);
-}
-
-function encodeQueryCursor(key: QueryKey, order: QueryOrder): string {
-  return toBase64Url(new TextEncoder().encode(JSON.stringify({ v: 2, order, ...key })));
-}
-
-function decodeQueryCursor(cursor: string, order: QueryOrder): QueryKey {
-  try {
-    const bytes = fromBase64Url(cursor);
-    const key = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    if (
-      key.v === 2 && typeof key.path === "string" && parseDocumentPath(key.path).documentPath === key.path &&
-      Array.isArray(key.values) && key.values.length === order.length &&
-      key.values.every((v: unknown) => v === null || typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) &&
-      JSON.stringify(key.order) === JSON.stringify(order) && toBase64Url(bytes) === cursor
-    ) return key;
-  } catch {
-    // Report malformed encodings, JSON and paths through the same query error.
-  }
-  throw new FlamingoError("INVALID_QUERY", "Invalid cursor for this query order.", {
-    hint: "Use nextCursor from the previous page of this query, or omit cursor to start over.",
-  });
-}
