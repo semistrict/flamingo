@@ -11,6 +11,7 @@ import {
   SCHEDULE_METHOD_RE,
   computeNextRunAt,
   describeScheduleExpression,
+  doNames,
   parseInput,
   toFlamingoError,
   type AuditActor,
@@ -23,10 +24,12 @@ import {
   type BindingScheduleUpdateInput,
   type DatabaseChangeArea,
 } from "@flamingo/protocol";
-import { databaseCodeRunner } from "../code/service.ts";
+import { bindingModule, type StoredBinding } from "@flamingo/core";
+import { databaseCodeRunner, databaseCodeRuntime } from "../code/service.ts";
 import type { Env } from "../env.ts";
 import type { AuditLogStore } from "./audit-log.ts";
 import type { DatabaseActivityInput } from "./database-observability.ts";
+import { addMissingColumns } from "./sql-schema.ts";
 
 export const SCHEDULE_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _binding_schedules (
@@ -42,6 +45,9 @@ export const SCHEDULE_TABLES_SQL = `
     last_status TEXT,
     last_duration_ms INTEGER,
     last_error TEXT,
+    created_by TEXT,
+    created_by_org_admin INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -66,11 +72,20 @@ export const SCHEDULE_TABLES_SQL = `
     ON _binding_schedule_runs (schedule_id, started_at DESC, id DESC);
 `;
 
+export const SCHEDULE_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
+  ["_binding_schedules", "created_by", "TEXT"],
+  ["_binding_schedules", "created_by_org_admin", "INTEGER NOT NULL DEFAULT 0"],
+  ["_binding_schedules", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"],
+];
+
 const MAX_DUE_SCHEDULES_PER_TICK = 5;
+const MAX_CONSECUTIVE_FAILURES = 5;
 const DEFAULT_RUN_HISTORY_LIMIT = 20;
 const MAX_RESULT_PREVIEW_LENGTH = 1_000;
 const MAX_ERROR_MESSAGE_LENGTH = 1_000;
 const CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const DISALLOWED_SCHEDULE_METHODS: ReadonlySet<string> = new Set(["then", "fetch"]);
+const PAUSED_REVOKED_OWNER_ERROR = "Paused: creator is no longer a database owner";
 
 type ScheduleRow = {
   id: string;
@@ -85,6 +100,9 @@ type ScheduleRow = {
   last_status: string | null;
   last_duration_ms: number | null;
   last_error: string | null;
+  created_by: string | null;
+  created_by_org_admin: number;
+  consecutive_failures: number;
   created_at: string;
   updated_at: string;
 };
@@ -229,19 +247,19 @@ export function buildScheduleRunnerSource(
   if (!BINDING_NAME_RE.test(bindingName) || RESERVED_ENV_NAMES.has(bindingName)) {
     throw new FlamingoError("INVALID_QUERY", `Invalid binding name '${bindingName}'.`);
   }
-  if (!SCHEDULE_METHOD_RE.test(method) || FORBIDDEN_SCHEDULE_METHODS.has(method)) {
+  if (!SCHEDULE_METHOD_RE.test(method) || FORBIDDEN_SCHEDULE_METHODS.has(method) || DISALLOWED_SCHEDULE_METHODS.has(method)) {
     throw new FlamingoError("INVALID_QUERY", `Invalid binding method '${method}'.`);
   }
   const bindingLiteral = JSON.stringify(bindingName);
   const methodLiteral = JSON.stringify(method);
-  const argsLiteral = JSON.stringify(args);
+  const argsJson = JSON.stringify(args);
   return [
     "export default async function (env) {",
     `  const binding = env[${bindingLiteral}];`,
     "  if (!binding) {",
     `    throw new Error(\`Stored binding \${${bindingLiteral}} is not available in env.\`);`,
     "  }",
-    `  const args = ${argsLiteral};`,
+    `  const args = JSON.parse(${JSON.stringify(argsJson)});`,
     `  return await binding[${methodLiteral}](...args);`,
     "}",
   ].join("\n");
@@ -275,14 +293,24 @@ function buildScheduleServiceAuth(
  * `databaseCodeRunner`, bounded run history, and failure Inbox notifications.
  */
 export class DatabaseSchedulesStore {
+  private columnsEnsured = false;
+
   constructor(private readonly deps: DatabaseSchedulesDependencies) {}
 
+  private ensureColumnsSync(): void {
+    if (this.columnsEnsured) return;
+    addMissingColumns(this.deps.sql, SCHEDULE_COLUMN_MIGRATIONS);
+    this.columnsEnsured = true;
+  }
+
   purgeSync(): void {
+    this.ensureColumnsSync();
     this.deps.sql.exec("DELETE FROM _binding_schedule_runs");
     this.deps.sql.exec("DELETE FROM _binding_schedules");
   }
 
   private getRowSync(scheduleId: string): ScheduleRow | null {
+    this.ensureColumnsSync();
     return (
       this.deps.sql
         .exec<ScheduleRow>("SELECT * FROM _binding_schedules WHERE id = ?", scheduleId)
@@ -291,6 +319,7 @@ export class DatabaseSchedulesStore {
   }
 
   private syncNextAlarmSync(): void {
+    this.ensureColumnsSync();
     const row = this.deps.sql
       .exec<{ next_at: number | null }>(
         "SELECT MIN(next_run_at) AS next_at FROM _binding_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL",
@@ -299,6 +328,26 @@ export class DatabaseSchedulesStore {
     if (row && row.next_at !== null) {
       this.deps.scheduleBindingAlarmSync(Number(row.next_at));
     }
+  }
+
+  private isStillDirectOrInheritedOwnerSync(principalId: string): boolean {
+    const directRows = this.deps.sql
+      .exec<{ roles_json: string }>("SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId)
+      .toArray();
+    const inheritedRows = this.deps.sql
+      .exec<{ roles_json: string }>("SELECT roles_json FROM _db_inherited_roles WHERE principal_id = ?", principalId)
+      .toArray();
+    for (const row of [...directRows, ...inheritedRows]) {
+      try {
+        const parsed = JSON.parse(row.roles_json) as unknown;
+        if (Array.isArray(parsed) && parsed.some((role) => role === "owner" || role === "admin")) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed role JSON rows.
+      }
+    }
+    return false;
   }
 
   private assertBindingExistsSync(bindingName: string): void {
@@ -314,9 +363,82 @@ export class DatabaseSchedulesStore {
     }
   }
 
+  private async assertBindingMethodExists(
+    meta: DatabaseSchedulesMeta,
+    auth: AuthContext,
+    bindingName: string,
+    method: string,
+  ): Promise<void> {
+    this.assertBindingExistsSync(bindingName);
+
+    if (DISALLOWED_SCHEDULE_METHODS.has(method)) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Method '${method}' cannot be scheduled on binding '${bindingName}'.`,
+        {
+          details: { bindingName, method },
+          hint: "Choose an exported domain method on the binding class (not 'then' or 'fetch').",
+        },
+      );
+    }
+
+    const dbStub = this.deps.env.DATABASE_DO.getByName(doNames.database(meta.orgId, meta.databaseId));
+    const rawBindings = await dbStub.listCodeBindings(auth);
+    let storedBindings: StoredBinding[];
+    try {
+      storedBindings = structuredClone(rawBindings) as StoredBinding[];
+    } finally {
+      (rawBindings as Partial<Disposable> | null)?.[Symbol.dispose]?.();
+    }
+
+    const stored = storedBindings.find((entry) => entry.name === bindingName);
+    if (!stored) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        `Stored binding '${bindingName}' does not exist in this database.`,
+        {
+          details: { bindingName },
+          hint: "Create the binding in flamingo:bindings before scheduling it.",
+        },
+      );
+    }
+
+    const runtime = databaseCodeRuntime(this.deps.env, {
+      orgId: meta.orgId,
+      databaseId: meta.databaseId,
+    });
+    const inspected = await runtime.inspect(await bindingModule(stored.definition.source));
+    if ("thrown" in inspected) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Binding '${bindingName}' does not load: ${inspected.thrown.name}: ${inspected.thrown.message}`,
+        {
+          details: { bindingName, method },
+          hint: "Fix the binding module before scheduling it.",
+        },
+      );
+    }
+
+    const schedulableMethods = inspected.methods.filter((name) => !DISALLOWED_SCHEDULE_METHODS.has(name));
+    if (!schedulableMethods.includes(method)) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Binding '${bindingName}' does not export a schedulable method named '${method}'.`,
+        {
+          details: { bindingName, method, availableMethods: schedulableMethods },
+          hint:
+            schedulableMethods.length > 0
+              ? `Available methods on ${bindingName}: ${schedulableMethods.join(", ")}.`
+              : `Binding '${bindingName}' has no schedulable exported methods.`,
+        },
+      );
+    }
+  }
+
   async listSchedules(auth: AuthContext): Promise<BindingSchedule[]> {
     this.deps.assertOrg(auth);
     this.deps.assertOwner(auth, "list scheduled bindings");
+    this.ensureColumnsSync();
     return this.deps.sql
       .exec<ScheduleRow>("SELECT * FROM _binding_schedules ORDER BY created_at DESC, id DESC")
       .toArray()
@@ -327,15 +449,19 @@ export class DatabaseSchedulesStore {
     auth: AuthContext,
     rawInput: BindingScheduleCreateInput,
   ): Promise<BindingSchedule> {
-    this.deps.assertOrg(auth);
+    const meta = this.deps.assertOrg(auth);
     const hydrated = this.deps.assertOwner(auth, "create scheduled bindings");
     const input = parseInput(BindingScheduleCreateSchema, rawInput, "schedule");
-    this.assertBindingExistsSync(input.bindingName);
+    this.ensureColumnsSync();
+    await this.assertBindingMethodExists(meta, hydrated, input.bindingName, input.method);
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const id = generateSortableId("sch", nowMs);
     const nextRunAt = input.enabled ? computeNextRunAt(input.schedule, nowMs) : null;
+    const actor = this.deps.actorFromAuth(hydrated);
+    const createdBy = actor.id;
+    const createdByOrgAdmin = hydrated.member?.roles.includes("admin") ? 1 : 0;
 
     const created = this.deps.transactionSync(() => {
       const countRow = this.deps.sql
@@ -354,8 +480,8 @@ export class DatabaseSchedulesStore {
 
       this.deps.sql.exec(
         `INSERT INTO _binding_schedules
-          (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+          (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_by, created_by_org_admin, consecutive_failures, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
         id,
         input.name,
         input.bindingName,
@@ -364,6 +490,8 @@ export class DatabaseSchedulesStore {
         input.schedule,
         input.enabled ? 1 : 0,
         nextRunAt,
+        createdBy,
+        createdByOrgAdmin,
         nowIso,
         nowIso,
       );
@@ -377,7 +505,7 @@ export class DatabaseSchedulesStore {
         resourceType: "binding",
         resourceId: id,
         resourceName: input.name,
-        actor: this.deps.actorFromAuth(hydrated),
+        actor,
         details: {
           scheduleOperation: "create",
           scheduleId: id,
@@ -385,6 +513,7 @@ export class DatabaseSchedulesStore {
           method: input.method,
           schedule: input.schedule,
           enabled: input.enabled,
+          createdBy,
         },
         nowIso,
       });
@@ -401,9 +530,27 @@ export class DatabaseSchedulesStore {
     scheduleId: string,
     rawPatch: BindingScheduleUpdateInput,
   ): Promise<BindingSchedule> {
-    this.deps.assertOrg(auth);
+    const meta = this.deps.assertOrg(auth);
     const hydrated = this.deps.assertOwner(auth, "update scheduled bindings");
     const patch = parseInput(BindingScheduleUpdateSchema, rawPatch, "schedule update");
+    this.ensureColumnsSync();
+
+    const preExisting = this.getRowSync(scheduleId);
+    if (!preExisting) {
+      throw new FlamingoError("NOT_FOUND", `Schedule '${scheduleId}' was not found.`, {
+        details: { scheduleId },
+      });
+    }
+
+    const candidateBindingName = patch.bindingName ?? preExisting.binding_name;
+    const candidateMethod = patch.method ?? preExisting.method;
+    if (
+      patch.bindingName !== undefined ||
+      patch.method !== undefined ||
+      (patch.enabled === true && !preExisting.enabled)
+    ) {
+      await this.assertBindingMethodExists(meta, hydrated, candidateBindingName, candidateMethod);
+    }
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -423,10 +570,8 @@ export class DatabaseSchedulesStore {
         patch.args !== undefined ? JSON.stringify(patch.args) : existing.args_json;
       const nextSchedule = patch.schedule ?? existing.schedule_expr;
       const nextEnabled = patch.enabled !== undefined ? patch.enabled : Boolean(existing.enabled);
-
-      if (patch.bindingName !== undefined || (patch.enabled === true && !existing.enabled)) {
-        this.assertBindingExistsSync(nextBindingName);
-      }
+      const reEnabling = patch.enabled === true && !existing.enabled;
+      const nextConsecutiveFailures = reEnabling ? 0 : Number(existing.consecutive_failures ?? 0);
 
       let nextRunAt: number | null;
       if (!nextEnabled) {
@@ -450,6 +595,7 @@ export class DatabaseSchedulesStore {
              schedule_expr = ?,
              enabled = ?,
              next_run_at = ?,
+             consecutive_failures = ?,
              updated_at = ?
          WHERE id = ?`,
         nextName,
@@ -459,6 +605,7 @@ export class DatabaseSchedulesStore {
         nextSchedule,
         nextEnabled ? 1 : 0,
         nextRunAt,
+        nextConsecutiveFailures,
         nowIso,
         scheduleId,
       );
@@ -478,6 +625,7 @@ export class DatabaseSchedulesStore {
           method: nextMethod,
           schedule: nextSchedule,
           enabled: nextEnabled,
+          ...(existing.created_by ? { createdBy: existing.created_by } : {}),
         },
         nowIso,
       });
@@ -577,10 +725,13 @@ export class DatabaseSchedulesStore {
   async runDueSchedules(nowMs = Date.now()): Promise<{ executed: number }> {
     const meta = this.deps.getMetaSync();
     if (!meta) return { executed: 0 };
+    this.ensureColumnsSync();
+    const nowIso = new Date(nowMs).toISOString();
 
     // Claim due schedules and advance next_run_at BEFORE execution so a crash/timeout
     // can never trigger an infinite hot retry loop.
-    const dueRows = this.deps.transactionSync(() => {
+    let pausedForBadExpr = false;
+    const runnableRows = this.deps.transactionSync(() => {
       const rows = this.deps.sql
         .exec<ScheduleRow>(
           `SELECT * FROM _binding_schedules
@@ -592,32 +743,173 @@ export class DatabaseSchedulesStore {
         )
         .toArray();
 
+      const runnable: ScheduleRow[] = [];
       for (const row of rows) {
-        let nextRunAt: number | null;
+        let nextRunAt: number;
         try {
           nextRunAt = computeNextRunAt(row.schedule_expr, nowMs);
-        } catch {
-          nextRunAt = null;
+        } catch (err) {
+          pausedForBadExpr = true;
+          const reason = err instanceof Error ? err.message : "Invalid schedule expression.";
+          this.deps.sql.exec(
+            `UPDATE _binding_schedules
+             SET enabled = 0,
+                 next_run_at = NULL,
+                 last_error = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+            `Paused: could not compute next run time (${reason})`.slice(0, MAX_ERROR_MESSAGE_LENGTH),
+            nowIso,
+            row.id,
+          );
+          continue;
         }
         this.deps.sql.exec(
           "UPDATE _binding_schedules SET next_run_at = ? WHERE id = ?",
           nextRunAt,
           row.id,
         );
+        runnable.push(row);
       }
 
-      return rows;
+      return runnable;
     });
 
+    if (pausedForBadExpr) {
+      this.deps.broadcastInvalidation?.(["schedules", "audit"]);
+    }
+
     try {
-      for (const row of dueRows) {
+      for (const row of runnableRows) {
         await this.executeSchedule(meta, row, "alarm", null);
       }
     } finally {
       this.syncNextAlarmSync();
     }
 
-    return { executed: dueRows.length };
+    return { executed: runnableRows.length };
+  }
+
+  private recordRunSync(
+    row: ScheduleRow,
+    run: BindingScheduleRun,
+    options: { pauseSchedule: boolean; consecutiveFailures?: number },
+  ): ScheduleRow | null {
+    return this.deps.transactionSync(() => {
+      const current = this.getRowSync(row.id);
+      if (!current) return null;
+
+      const nextConsecutiveFailures =
+        options.consecutiveFailures !== undefined
+          ? options.consecutiveFailures
+          : run.status === "ok"
+            ? 0
+            : Number(current.consecutive_failures ?? 0) + 1;
+      const shouldPause =
+        options.pauseSchedule ||
+        (run.status === "error" && nextConsecutiveFailures >= MAX_CONSECUTIVE_FAILURES);
+
+      this.deps.sql.exec(
+        `INSERT INTO _binding_schedule_runs
+          (id, schedule_id, trigger, status, started_at, finished_at, duration_ms, result_preview, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run.id,
+        run.scheduleId,
+        run.trigger,
+        run.status,
+        run.startedAt,
+        run.finishedAt,
+        run.durationMs,
+        run.resultPreview,
+        run.errorMessage,
+      );
+
+      this.deps.sql.exec(
+        `DELETE FROM _binding_schedule_runs
+         WHERE schedule_id = ?
+           AND id NOT IN (
+             SELECT id FROM _binding_schedule_runs
+             WHERE schedule_id = ?
+             ORDER BY started_at DESC, id DESC
+             LIMIT ?
+           )`,
+        row.id,
+        row.id,
+        MAX_SCHEDULE_RUN_HISTORY,
+      );
+
+      if (shouldPause) {
+        this.deps.sql.exec(
+          `UPDATE _binding_schedules
+           SET enabled = 0,
+               next_run_at = NULL,
+               consecutive_failures = ?,
+               last_run_at = ?,
+               last_status = ?,
+               last_duration_ms = ?,
+               last_error = ?,
+               updated_at = ?
+           WHERE id = ?`,
+          nextConsecutiveFailures,
+          run.finishedAt,
+          run.status,
+          run.durationMs,
+          run.errorMessage,
+          run.finishedAt,
+          row.id,
+        );
+      } else {
+        this.deps.sql.exec(
+          `UPDATE _binding_schedules
+           SET consecutive_failures = ?,
+               last_run_at = ?,
+               last_status = ?,
+               last_duration_ms = ?,
+               last_error = ?,
+               updated_at = ?
+           WHERE id = ?`,
+          nextConsecutiveFailures,
+          run.finishedAt,
+          run.status,
+          run.durationMs,
+          run.errorMessage,
+          run.finishedAt,
+          row.id,
+        );
+      }
+
+      return this.getRowSync(row.id);
+    });
+  }
+
+  private async notifyScheduleIssue(
+    meta: DatabaseSchedulesMeta,
+    serviceAuth: AuthContext,
+    row: ScheduleRow,
+    trigger: BindingScheduleTrigger,
+    title: string,
+    bodyText: string,
+    triggeredByUid: string | null,
+    nowIso: string,
+  ): Promise<void> {
+    try {
+      await this.deps.emitActivity(meta, serviceAuth, {
+        kind: "notification",
+        title,
+        body: bodyText.slice(0, MAX_INBOX_BODY_LENGTH),
+        href: `/databases/${encodeURIComponent(meta.databaseId)}/bindings`,
+        details: {
+          scheduleId: row.id,
+          bindingName: row.binding_name,
+          method: row.method,
+          trigger,
+        },
+        ...(triggeredByUid ? { forceUnreadForUserIds: [triggeredByUid] } : {}),
+        nowIso,
+      });
+    } catch {
+      // Notification fanout failure must not mask the recorded schedule run.
+    }
   }
 
   private async executeSchedule(
@@ -629,6 +921,51 @@ export class DatabaseSchedulesStore {
     const startedAtMs = Date.now();
     const startedAt = new Date(startedAtMs).toISOString();
     const serviceAuth = buildScheduleServiceAuth(meta.orgId, { id: row.id, name: row.name });
+
+    if (
+      trigger === "alarm" &&
+      row.created_by &&
+      row.created_by.startsWith("usr_") &&
+      !row.created_by_org_admin &&
+      !this.isStillDirectOrInheritedOwnerSync(row.created_by)
+    ) {
+      const run: BindingScheduleRun = {
+        id: generateSortableId("srun", startedAtMs),
+        scheduleId: row.id,
+        trigger,
+        status: "error",
+        startedAt,
+        finishedAt: startedAt,
+        durationMs: 0,
+        resultPreview: null,
+        errorMessage: PAUSED_REVOKED_OWNER_ERROR,
+      };
+      const updatedRow = this.recordRunSync(row, run, { pauseSchedule: true });
+      this.deps.broadcastInvalidation?.(["schedules", "audit"]);
+      await this.notifyScheduleIssue(
+        meta,
+        serviceAuth,
+        row,
+        trigger,
+        `Scheduled job "${row.name}" paused`,
+        PAUSED_REVOKED_OWNER_ERROR,
+        null,
+        startedAt,
+      );
+      const finalSchedule = updatedRow
+        ? rowToSchedule(updatedRow)
+        : rowToSchedule({
+            ...row,
+            enabled: 0,
+            next_run_at: null,
+            last_run_at: startedAt,
+            last_status: "error",
+            last_duration_ms: 0,
+            last_error: PAUSED_REVOKED_OWNER_ERROR,
+            updated_at: startedAt,
+          });
+      return { schedule: finalSchedule, run };
+    }
 
     let status: BindingScheduleStatus = "ok";
     let resultPreview: string | null = null;
@@ -669,83 +1006,30 @@ export class DatabaseSchedulesStore {
       errorMessage,
     };
 
-    const updatedRow = this.deps.transactionSync(() => {
-      const current = this.getRowSync(row.id);
-      if (!current) return null;
-
-      this.deps.sql.exec(
-        `INSERT INTO _binding_schedule_runs
-          (id, schedule_id, trigger, status, started_at, finished_at, duration_ms, result_preview, error_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        run.id,
-        run.scheduleId,
-        run.trigger,
-        run.status,
-        run.startedAt,
-        run.finishedAt,
-        run.durationMs,
-        run.resultPreview,
-        run.errorMessage,
-      );
-
-      this.deps.sql.exec(
-        `DELETE FROM _binding_schedule_runs
-         WHERE schedule_id = ?
-           AND id NOT IN (
-             SELECT id FROM _binding_schedule_runs
-             WHERE schedule_id = ?
-             ORDER BY started_at DESC, id DESC
-             LIMIT ?
-           )`,
-        row.id,
-        row.id,
-        MAX_SCHEDULE_RUN_HISTORY,
-      );
-
-      this.deps.sql.exec(
-        `UPDATE _binding_schedules
-         SET last_run_at = ?,
-             last_status = ?,
-             last_duration_ms = ?,
-             last_error = ?,
-             updated_at = ?
-         WHERE id = ?`,
-        finishedAt,
-        status,
-        durationMs,
-        errorMessage,
-        finishedAt,
-        row.id,
-      );
-
-      return this.getRowSync(row.id);
-    });
+    const updatedRow = this.recordRunSync(row, run, { pauseSchedule: false });
+    const autoPaused =
+      status === "error" &&
+      updatedRow !== null &&
+      !updatedRow.enabled &&
+      Number(updatedRow.consecutive_failures ?? 0) >= MAX_CONSECUTIVE_FAILURES;
 
     this.deps.broadcastInvalidation?.(["schedules", "audit"]);
 
     if (status === "error") {
-      try {
-        const bodyText = `env.${row.binding_name}.${row.method}() failed: ${errorMessage ?? "Unknown error"}`.slice(
-          0,
-          MAX_INBOX_BODY_LENGTH,
-        );
-        await this.deps.emitActivity(meta, serviceAuth, {
-          kind: "notification",
-          title: `Scheduled job "${row.name}" failed`,
-          body: bodyText,
-          href: `/databases/${encodeURIComponent(meta.databaseId)}/bindings`,
-          details: {
-            scheduleId: row.id,
-            bindingName: row.binding_name,
-            method: row.method,
-            trigger,
-          },
-          ...(triggeredByUid ? { forceUnreadForUserIds: [triggeredByUid] } : {}),
-          nowIso: finishedAt,
-        });
-      } catch {
-        // Notification fanout failure must not mask the recorded schedule run.
-      }
+      const title = autoPaused
+        ? `Scheduled job "${row.name}" paused after ${MAX_CONSECUTIVE_FAILURES} consecutive failures`
+        : `Scheduled job "${row.name}" failed`;
+      const bodyText = `env.${row.binding_name}.${row.method}() failed: ${errorMessage ?? "Unknown error"}`;
+      await this.notifyScheduleIssue(
+        meta,
+        serviceAuth,
+        row,
+        trigger,
+        title,
+        bodyText,
+        triggeredByUid,
+        finishedAt,
+      );
     }
 
     const finalSchedule = updatedRow

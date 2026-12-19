@@ -87,7 +87,7 @@ function parseCronField(
   const upperBound = allowSundaySeven ? 7 : max;
   const result = new Set<number>();
   const parts = trimmed.split(",");
-  const isWildcard = parts.length === 1 && parts[0] === "*";
+  const isWildcard = parts.length === 1 && (parts[0] === "*" || parts[0] === "*/1");
 
   for (const part of parts) {
     if (!part) {

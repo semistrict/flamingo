@@ -142,6 +142,39 @@ describe("schedules protocol & deterministic engine", () => {
       expect(computeNextRunAt("0 9 15 * 1", jan4)).toBe(Date.UTC(2026, 0, 5, 9, 0, 0, 0));
     });
 
+    it("treats */1 in day-of-month or day-of-week as a wildcard (L3)", () => {
+      const domWild = parseScheduleExpression("0 9 */1 * 1");
+      expect(domWild.kind).toBe("cron");
+      if (domWild.kind === "cron") {
+        expect(domWild.domIsWildcard).toBe(true);
+        expect(domWild.dowIsWildcard).toBe(false);
+      }
+
+      const dowWild = parseScheduleExpression("0 9 15 * */1");
+      expect(dowWild.kind).toBe("cron");
+      if (dowWild.kind === "cron") {
+        expect(dowWild.domIsWildcard).toBe(false);
+        expect(dowWild.dowIsWildcard).toBe(true);
+      }
+
+      const bothWild = parseScheduleExpression("0 9 */1 * */1");
+      expect(bothWild.kind).toBe("cron");
+      if (bothWild.kind === "cron") {
+        expect(bothWild.domIsWildcard).toBe(true);
+        expect(bothWild.dowIsWildcard).toBe(true);
+      }
+
+      // 2026-01-04 is Sunday -> "0 9 */1 * 1" must fire only on Monday 2026-01-05 (not Sunday)
+      const jan3 = Date.UTC(2026, 0, 3, 10, 0, 0, 0); // Saturday
+      expect(computeNextRunAt("0 9 */1 * 1", jan3)).toBe(Date.UTC(2026, 0, 5, 9, 0, 0, 0));
+
+      // "0 9 15 * */1" must fire only on the 15th (not Jan 4)
+      expect(computeNextRunAt("0 9 15 * */1", jan3)).toBe(Date.UTC(2026, 0, 15, 9, 0, 0, 0));
+
+      // Impossible calendar date with */1 in DOW must still be rejected
+      expect(() => parseScheduleExpression("0 0 31 2 */1")).toThrow(/never matches/i);
+    });
+
     it("describes common cron schedules clearly", () => {
       expect(describeScheduleExpression("*/15 * * * *")).toBe("Every 15 minutes");
       expect(describeScheduleExpression("0 * * * *")).toBe("Every hour");

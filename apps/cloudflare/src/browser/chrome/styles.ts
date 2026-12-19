@@ -47,14 +47,23 @@ export const CHROME_STYLE = `
     top: 0;
     left: 0;
     right: 0;
-    height: 6px;
+    height: 8px;
     z-index: 2147483001;
     background: transparent;
+    pointer-events: none;
+  }
+  .reveal-strip::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 3px;
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 55%, transparent);
     pointer-events: none;
   }
   .reveal-strip.active {
     display: block;
     pointer-events: auto;
+    cursor: ns-resize;
   }
   .left {
     display: flex;

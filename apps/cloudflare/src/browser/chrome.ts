@@ -20,6 +20,9 @@ import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, CHROME_STYLE } from "./chrome/
 
 export { buildShareableSiteUrl, CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, describeApiConnection, ShellRealtime };
 
+/** Ignore incoming collapse requests briefly after any reveal/expand so hostile page JS cannot snap the bar shut. */
+export const CHROME_EXPAND_COOLDOWN_MS = 1_500;
+
 type PresenceStatus = "connecting" | "live" | "offline";
 
 export interface ChromeHandle {
@@ -108,11 +111,18 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   const popover = el("div", "popover");
 
   let collapsed = false;
+  let expandCooldownUntil = 0;
   const pins = new Set<string>();
+  if (opts.viewAsMember) pins.add("view-as-member");
+
+  const startExpandCooldown = () => {
+    expandCooldownUntil = Math.max(expandCooldownUntil, Date.now() + CHROME_EXPAND_COOLDOWN_MS);
+  };
 
   const applyCollapsed = (next: boolean) => {
     if (next === collapsed) return;
     collapsed = next;
+    if (!collapsed) startExpandCooldown();
     host.classList.toggle("collapsed", collapsed);
     bar.classList.toggle("collapsed", collapsed);
     revealStrip.classList.toggle("active", collapsed);
@@ -124,6 +134,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   };
 
   const setPinned = (reason: string, pinned: boolean) => {
+    if (reason === "view-as-member" && opts.viewAsMember && !pinned) return;
     if (pinned) {
       pins.add(reason);
       applyCollapsed(false);
@@ -133,7 +144,11 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   };
 
   const setCollapsed = (next: boolean) => {
-    applyCollapsed(pins.size > 0 ? false : next);
+    if (next && (pins.size > 0 || Date.now() < expandCooldownUntil)) {
+      applyCollapsed(false);
+      return;
+    }
+    applyCollapsed(next);
   };
 
   let popOpen = false;
@@ -144,6 +159,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
     popover.classList.toggle("open", popOpen);
     presenceBtn.setAttribute("aria-expanded", popOpen ? "true" : "false");
     setPinned("presence", popOpen);
+    if (!popOpen) startExpandCooldown();
   };
 
   const hasMenuSections = Boolean(
@@ -169,6 +185,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
         },
         onOpenChange: (open) => {
           setPinned("menu", open);
+          if (!open) startExpandCooldown();
         },
       })
     : null;
@@ -187,7 +204,10 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   appendNodes(shadow, style, revealStrip, bar);
   document.body.insertBefore(host, document.body.firstChild);
 
-  const reveal = () => setCollapsed(false);
+  const reveal = () => {
+    startExpandCooldown();
+    setCollapsed(false);
+  };
   revealStrip.addEventListener("mouseenter", reveal);
   revealStrip.addEventListener("pointerdown", reveal);
   revealStrip.addEventListener("click", reveal);
@@ -277,6 +297,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
 
   return {
     pageChanged: () => {
+      startExpandCooldown();
       setCollapsed(false);
       opts.realtime.pageChanged();
     },

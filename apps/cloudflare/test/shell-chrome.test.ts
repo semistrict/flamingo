@@ -1,6 +1,12 @@
 import { FlamingoError, type PageApiStatus } from "@flamingo/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, mountChrome, type ShellRealtime } from "../src/browser/chrome.ts";
+import {
+  CHROME_EXPAND_COOLDOWN_MS,
+  CHROME_HEIGHT_PX,
+  CHROME_PILL_HEIGHT_PX,
+  mountChrome,
+  type ShellRealtime,
+} from "../src/browser/chrome.ts";
 import { buildShareableSiteUrl, copyTextToClipboard } from "../src/browser/chrome/dom.ts";
 import { createPageMenuPopover, describeApiConnection } from "../src/browser/chrome/connections-popover.ts";
 import { createScrollCollapseController } from "../src/browser/chrome/scroll-collapse.ts";
@@ -821,7 +827,9 @@ describe("uniform 28px pill styling & mountChrome top bar", () => {
     expect(CHROME_STYLE).toContain("transform: translateY(-100%)");
     expect(CHROME_STYLE).toContain("prefers-reduced-motion: reduce");
     expect(CHROME_STYLE).toContain(".reveal-strip");
-    expect(CHROME_STYLE).toContain("height: 6px;");
+    expect(CHROME_STYLE).toContain("height: 8px;");
+    expect(CHROME_STYLE).toContain(".reveal-strip::before");
+    expect(CHROME_STYLE).toContain("height: 3px;");
     expect(CONTROLS_CSS).toContain("height: 28px;");
     expect(CONTROLS_CSS).toContain("border-radius: 999px;");
   });
@@ -866,101 +874,160 @@ describe("uniform 28px pill styling & mountChrome top bar", () => {
     expect(onToggleViewAsMember).toHaveBeenCalledTimes(1);
   });
 
-  it("honors scroll-to-collapse, hover reveal strip, pin-open guards (popovers/focus/comments/modal), and pageChanged reset", async () => {
+  it("never collapses while viewAsMember is true, even if unpin is attempted (M4)", () => {
     const doc = setupFakeDocument();
-    const pageChanged = vi.fn();
-    const realtime = { pageChanged } as unknown as ShellRealtime;
+    const realtime = { pageChanged: vi.fn() } as unknown as ShellRealtime;
     const onCollapsedChange = vi.fn();
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
 
     const handle = mountChrome({
-      databaseName: "Tracker",
-      databaseId: "db_tracker",
+      databaseName: "Orders",
+      databaseId: "db_orders",
       realtime,
+      viewAsMember: true,
+      onToggleViewAsMember: vi.fn(),
       appearancePreference: "system",
       onSetAppearance: vi.fn(),
-      apisUrl: "/v1/orgs/org_1/dbs/db_tracker/apis",
-      onOpenApiAccess: vi.fn(async () => undefined),
       onCollapsedChange,
-      fetcher: fetcher as unknown as typeof fetch,
     });
 
     const host = doc.body.children[0]!;
-    const shadow = host.shadowRoot!;
-    const bar = shadow.findAll((n) => n.tagName === "HEADER")[0]!;
-    const revealStrip = shadow.findAll((n) => n.className.includes("reveal-strip"))[0]!;
-    const menuBtn = shadow.findAll((n) => n.className.includes("menu-btn"))[0]!;
-    const presenceBtn = shadow.findAll((n) => n.className.includes("presence-btn"))[0]!;
+    const bar = host.shadowRoot!.findAll((n) => n.tagName === "HEADER")[0]!;
 
-    // Collapse slides bar up, zeroes --flamingo-chrome-height, and activates the 6px reveal strip.
     handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
-    expect(bar.classList.contains("collapsed")).toBe(true);
-    expect(revealStrip.classList.contains("active")).toBe(true);
-    expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe("0px");
-    expect(onCollapsedChange).toHaveBeenLastCalledWith(true);
-
-    // Moving cursor to top 6px reveal strip immediately expands the bar.
-    revealStrip.dispatch("mouseenter");
     expect(handle.isCollapsed()).toBe(false);
     expect(bar.classList.contains("collapsed")).toBe(false);
-    expect(revealStrip.classList.contains("active")).toBe(false);
-    expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe(`${CHROME_HEIGHT_PX}px`);
-    expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
 
-    // Opening Page Menu pins chrome open; scroll collapse is ignored while open.
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
-    menuBtn.dispatch("click");
-    await flushAsync();
-    expect(handle.isCollapsed()).toBe(false);
+    handle.setPinned("view-as-member", false);
     handle.setCollapsed(true);
     expect(handle.isCollapsed()).toBe(false);
+    expect(onCollapsedChange).not.toHaveBeenCalledWith(true);
+  });
 
-    // Opening Presence closes Page Menu and keeps chrome pinned open.
-    presenceBtn.dispatch("click");
-    expect(menuBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(presenceBtn.getAttribute("aria-expanded")).toBe("true");
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(false);
+  it("honors scroll-to-collapse, hover reveal strip, expand cooldown, pin-open guards, and pageChanged reset", async () => {
+    vi.useFakeTimers();
+    try {
+      const doc = setupFakeDocument();
+      const pageChanged = vi.fn();
+      const realtime = { pageChanged } as unknown as ShellRealtime;
+      const onCollapsedChange = vi.fn();
+      const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
 
-    // Closing Presence releases the popover pin so scroll collapse works again.
-    presenceBtn.dispatch("click");
-    expect(presenceBtn.getAttribute("aria-expanded")).toBe("false");
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
+      const handle = mountChrome({
+        databaseName: "Tracker",
+        databaseId: "db_tracker",
+        realtime,
+        appearancePreference: "system",
+        onSetAppearance: vi.fn(),
+        apisUrl: "/v1/orgs/org_1/dbs/db_tracker/apis",
+        onOpenApiAccess: vi.fn(async () => undefined),
+        onCollapsedChange,
+        fetcher: fetcher as unknown as typeof fetch,
+      });
 
-    // Focus entering <flamingo-chrome> reveals & pins; focus leaving unpins.
-    host.dispatch("focusin");
-    expect(handle.isCollapsed()).toBe(false);
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(false);
-    host.dispatch("focusout", { relatedTarget: null });
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
+      const host = doc.body.children[0]!;
+      const shadow = host.shadowRoot!;
+      const bar = shadow.findAll((n) => n.tagName === "HEADER")[0]!;
+      const revealStrip = shadow.findAll((n) => n.className.includes("reveal-strip"))[0]!;
+      const menuBtn = shadow.findAll((n) => n.className.includes("menu-btn"))[0]!;
+      const presenceBtn = shadow.findAll((n) => n.className.includes("presence-btn"))[0]!;
 
-    // Comments sidebar pin event reveals & pins open.
-    host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: true } });
-    expect(handle.isCollapsed()).toBe(false);
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(false);
-    host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: false } });
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
+      // Collapse slides bar up, zeroes --flamingo-chrome-height, and activates the 8px reveal strip.
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+      expect(bar.classList.contains("collapsed")).toBe(true);
+      expect(revealStrip.classList.contains("active")).toBe(true);
+      expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe("0px");
+      expect(onCollapsedChange).toHaveBeenLastCalledWith(true);
 
-    // Connection Access modal pin reveals & pins open.
-    handle.setPinned("access-modal", true);
-    expect(handle.isCollapsed()).toBe(false);
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(false);
-    handle.setPinned("access-modal", false);
-    handle.setCollapsed(true);
-    expect(handle.isCollapsed()).toBe(true);
+      // Moving cursor to top reveal strip immediately expands the bar and starts the 1500ms cooldown.
+      revealStrip.dispatch("mouseenter");
+      expect(handle.isCollapsed()).toBe(false);
+      expect(bar.classList.contains("collapsed")).toBe(false);
+      expect(revealStrip.classList.contains("active")).toBe(false);
+      expect(doc.documentElement.style.getPropertyValue("--flamingo-chrome-height")).toBe(`${CHROME_HEIGHT_PX}px`);
+      expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
 
-    // Route change resets collapsed to false and notifies realtime.
-    handle.pageChanged();
-    expect(handle.isCollapsed()).toBe(false);
-    expect(pageChanged).toHaveBeenCalledTimes(1);
+      // Immediate collapse attempt during cooldown is ignored.
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS - 1);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      vi.advanceTimersByTime(1);
+
+      // Opening Page Menu pins chrome open; scroll collapse is ignored while open.
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+      menuBtn.dispatch("click");
+      await vi.runAllTimersAsync();
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+
+      // Opening Presence closes Page Menu and keeps chrome pinned open.
+      presenceBtn.dispatch("click");
+      expect(menuBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(presenceBtn.getAttribute("aria-expanded")).toBe("true");
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+
+      // Closing Presence starts cooldown; collapse is blocked until cooldown elapses.
+      presenceBtn.dispatch("click");
+      expect(presenceBtn.getAttribute("aria-expanded")).toBe("false");
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+
+      // Focus entering <flamingo-chrome> reveals & pins; focus leaving unpins (after cooldown).
+      host.dispatch("focusin");
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      host.dispatch("focusout", { relatedTarget: null });
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+
+      // Comments sidebar pin event reveals & pins open.
+      host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: true } });
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      host.dispatchEvent({ type: "flamingo:chrome-pin", detail: { key: "comments", pinned: false } });
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+
+      // Connection Access modal & shared-view pins reveal & pin open.
+      handle.setPinned("access-modal", true);
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setPinned("access-modal", false);
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+
+      handle.setPinned("shared-view", true);
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+      handle.setPinned("shared-view", false);
+      vi.advanceTimersByTime(CHROME_EXPAND_COOLDOWN_MS);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(true);
+
+      // Route change resets collapsed to false, starts cooldown, and notifies realtime.
+      handle.pageChanged();
+      expect(handle.isCollapsed()).toBe(false);
+      expect(pageChanged).toHaveBeenCalledTimes(1);
+      handle.setCollapsed(true);
+      expect(handle.isCollapsed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

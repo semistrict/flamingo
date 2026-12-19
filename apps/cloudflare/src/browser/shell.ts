@@ -82,6 +82,7 @@ window.addEventListener("hashchange", () => {
   if (!next) return;
   sharedView?.close();
   sharedView = shareView(config.realtimeUrl, next, config.siteBase);
+  chrome?.setPinned("shared-view", Boolean(sharedView?.active));
   if (pageBridge) sharedView.connect(pageBridge);
   else loadPageBridge();
 });
@@ -566,6 +567,8 @@ const chrome: ChromeHandle | null = config.chrome && realtime
     })
   : null;
 
+if (sharedView?.active) chrome?.setPinned("shared-view", true);
+
 const comments: CommentsHandle | null =
   config.chrome && config.comments !== false
     ? mountComments({
@@ -665,14 +668,24 @@ window.addEventListener("message", (event) => {
   switch (message.type) {
     case SITE_READY_MESSAGE:
       frameReady = true;
+      chrome?.setPinned("shared-view", Boolean(sharedView?.active));
       chrome?.setCollapsed(false);
       loadPageBridge();
       pushFrameAppearance(appearancePref);
       shellHistory.handleFrameReady();
       break;
-    case SITE_SCROLL_MESSAGE:
-      chrome?.setCollapsed(Boolean(message.collapsed));
+    case SITE_SCROLL_MESSAGE: {
+      const requestedCollapsed = Boolean(message.collapsed);
+      chrome?.setPinned("shared-view", Boolean(sharedView?.active));
+      chrome?.setCollapsed(requestedCollapsed);
+      if (requestedCollapsed && chrome && !chrome.isCollapsed() && frame.contentWindow) {
+        frame.contentWindow.postMessage(
+          { type: SITE_SCROLL_MESSAGE, sandboxBase: config.sandboxBase, collapsed: false },
+          "*",
+        );
+      }
       break;
+    }
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
       break;

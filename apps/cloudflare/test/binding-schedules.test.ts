@@ -1,6 +1,12 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { doNames, type AuthContext, type BindingSchedule, type RecordEnvelope } from "@flamingo/protocol";
+import {
+  doNames,
+  type AuditLogQueryResponse,
+  type AuthContext,
+  type BindingSchedule,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
 import type {
   ConsoleDatabaseSchedulesResponse,
   ConsoleScheduleDeleteResponse,
@@ -9,6 +15,7 @@ import type {
   ConsoleScheduleRunsResponse,
 } from "../src/api/console-databases/bindings-code.ts";
 import { deriveUserId } from "../src/bouncer.ts";
+import { buildScheduleRunnerSource } from "../src/dos/database-schedules.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
@@ -489,6 +496,236 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         runs: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _binding_schedule_runs").one().n,
       }));
       expect(counts).toEqual({ schedules: 0, runs: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it("verifies binding methods, uses prototype-safe args, records creator attribution, and pauses bad expressions or revoked creators (M2, L2)", { timeout: 30_000 }, async () => {
+    // Prototype-safe args encoding in generated runner source
+    const runnerSrc = buildScheduleRunnerSource("ROLLUPS", "summarize", [
+      JSON.parse('{"__proto__":{"polluted":true},"ok":1}'),
+    ]);
+    expect(runnerSrc).toContain("JSON.parse(");
+    expect(() => buildScheduleRunnerSource("ROLLUPS", "then", [])).toThrow(/Invalid binding method/);
+    expect(() => buildScheduleRunnerSource("ROLLUPS", "fetch", [])).toThrow(/Invalid binding method/);
+
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
+        await setupConsoleDatabase("safety");
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+
+      const bindingWithReservedNames = `export default class Rollups {
+        async summarize(): Promise<{ ok: true }> { return { ok: true }; }
+        async failAlways(reason: string): Promise<never> { throw new Error(reason); }
+        async then(): Promise<string> { return "nope"; }
+        async fetch(): Promise<string> { return "nope"; }
+      }`;
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        { description: "Safety test binding.", source: bindingWithReservedNames },
+        { id: "ROLLUPS" },
+      );
+
+      // Method verification rejects then, fetch, and non-existent methods
+      for (const badMethod of ["then", "fetch", "doesNotExist"]) {
+        const res = await SELF.fetch(baseUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({
+            name: `Bad ${badMethod}`,
+            bindingName: "ROLLUPS",
+            method: badMethod,
+            schedule: "every 15m",
+          }),
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+      }
+
+      // Create a schedule and verify creator attribution + audit details
+      const createRes = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          name: "Creator owned job",
+          bindingName: "ROLLUPS",
+          method: "summarize",
+          schedule: "every 1h",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = ((await createRes.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      // PATCH with invalid method must also be rejected
+      const badPatch = await SELF.fetch(`${baseUrl}/${encodeURIComponent(created.id)}`, {
+        method: "PATCH",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ method: "missingMethod" }),
+      });
+      expect(badPatch.status).toBe(400);
+      expect(await badPatch.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+      const metaRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ created_by: string | null; created_by_org_admin: number; consecutive_failures: number }>(
+            "SELECT created_by, created_by_org_admin, consecutive_failures FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(metaRow).toEqual({
+        created_by: ownerUid,
+        created_by_org_admin: 0,
+        consecutive_failures: 0,
+      });
+
+      const auditPage = (await db.queryAuditLog(ownerAuth, { limit: 10 })) as unknown as AuditLogQueryResponse;
+      const createAudit = auditPage.entries.find(
+        (entry) => entry.resourceId === created.id && entry.details?.scheduleOperation === "create",
+      );
+      expect(createAudit?.details?.createdBy).toBe(ownerUid);
+
+      // Invalid schedule expression during runDueSchedules pauses schedule instead of leaving zombie
+      const badExprCreate = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          name: "Bad expr job",
+          bindingName: "ROLLUPS",
+          method: "summarize",
+          schedule: "every 15m",
+        }),
+      });
+      expect(badExprCreate.status).toBe(201);
+      const badExpr = ((await badExprCreate.json()) as ConsoleScheduleMutationResponse).schedule;
+      const dueNow = Date.parse(badExpr.nextRunAt!);
+      await runInDurableObject(db, (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE _binding_schedules SET schedule_expr = 'not-a-cron' WHERE id = ?",
+          badExpr.id,
+        );
+      });
+      await db.runDueSchedules(dueNow);
+      const badExprRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_error FROM _binding_schedules WHERE id = ?",
+            badExpr.id,
+          )
+          .one(),
+      );
+      expect(badExprRow.enabled).toBe(0);
+      expect(badExprRow.next_run_at).toBeNull();
+      expect(badExprRow.last_error).toContain("Paused: could not compute next run time");
+
+      // Creator ownership revocation pauses alarm runs without executing the binding
+      const ownedDue = Date.parse(created.nextRunAt!);
+      await runInDurableObject(db, (_instance, state) => {
+        state.storage.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", ownerUid);
+      });
+
+      await db.runDueSchedules(ownedDue);
+      const revokedRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(revokedRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("auto-pauses after 5 consecutive failures, alerts owners once, and resets failure count on re-enable (L2)", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
+        await setupConsoleDatabase("autopause");
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        { id: "ROLLUPS" },
+      );
+
+      const failCreateRes = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({
+          name: "Flaky sync",
+          bindingName: "ROLLUPS",
+          method: "failAlways",
+          args: ["boom"],
+          schedule: "every 15m",
+        }),
+      });
+      expect(failCreateRes.status).toBe(201);
+      const flaky = ((await failCreateRes.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      // Seed 3 prior consecutive failures so the 4th stays enabled and the 5th auto-pauses.
+      await runInDurableObject(db, (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE _binding_schedules SET consecutive_failures = 3 WHERE id = ?",
+          flaky.id,
+        );
+      });
+
+      const fourthRes = await SELF.fetch(`${baseUrl}/${encodeURIComponent(flaky.id)}/run`, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(fourthRes.status).toBe(200);
+      const fourthBody = (await fourthRes.json()) as ConsoleScheduleRunNowResponse;
+      expect(fourthBody.schedule.enabled).toBe(true);
+
+      const fifthRes = await SELF.fetch(`${baseUrl}/${encodeURIComponent(flaky.id)}/run`, {
+        method: "POST",
+        headers: sameOriginHeaders(ownerCookie),
+      });
+      expect(fifthRes.status).toBe(200);
+      const fifthBody = (await fifthRes.json()) as ConsoleScheduleRunNowResponse;
+      expect(fifthBody.schedule.enabled).toBe(false);
+      expect(fifthBody.schedule.nextRunAt).toBeNull();
+
+      const ownerMember = env.MEMBER_DO.getByName(doNames.member(dbMeta.orgId, ownerUid));
+      const unreadAfterPause = await ownerMember.queryInbox({ filter: "unread" });
+      expect(
+        unreadAfterPause.events.some(
+          (ev) => ev.title === 'Scheduled job "Flaky sync" paused after 5 consecutive failures',
+        ),
+      ).toBe(true);
+
+      // Re-enabling resets consecutive_failures to 0
+      const reenableRes = await SELF.fetch(`${baseUrl}/${encodeURIComponent(flaky.id)}`, {
+        method: "PATCH",
+        headers: sameOriginHeaders(ownerCookie, true),
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableRes.status).toBe(200);
+      const resetFailures = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ consecutive_failures: number }>(
+            "SELECT consecutive_failures FROM _binding_schedules WHERE id = ?",
+            flaky.id,
+          )
+          .one().consecutive_failures,
+      );
+      expect(resetFailures).toBe(0);
     } finally {
       restore();
     }
