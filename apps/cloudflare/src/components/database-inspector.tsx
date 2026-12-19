@@ -428,6 +428,7 @@ export function DatabaseInspector({
                 onCreateRecord={() => openCreateDialog()}
               />
               <RecordsListPane
+                databaseId={db.id}
                 selectedCollection={selectedCollection}
                 records={recordsState.records}
                 filteredRecords={recordsState.filteredRecords}
@@ -447,6 +448,13 @@ export function DatabaseInspector({
                 flashedPaths={flashedPaths}
                 onSelectCollection={(col, doc) => void recordsState.selectCollection(col, doc)}
                 onSearchQueryChange={recordsState.setSearchQuery}
+                onApplySavedQuery={(col, query) => {
+                  if (col === selectedCollection) {
+                    recordsState.setSearchQuery(query);
+                  } else {
+                    void recordsState.selectCollection(col, undefined, query);
+                  }
+                }}
                 onSelectPath={recordsState.setSelectedPath}
                 onLoadMore={() => void recordsState.handleLoadMore()}
               />

@@ -9,6 +9,7 @@ import {
   inferQuickFilterFacets,
   type QuickFilterFacet,
 } from "@/components/inspector/record-views";
+import { SavedQueriesBar } from "@/components/inspector/saved-queries-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -104,6 +105,7 @@ export function CollectionsPane({
 
 /** Pane 2: Documents list with breadcrumbs, server-side search, quick filter chips, query plan, and pagination. */
 export function RecordsListPane({
+  databaseId,
   selectedCollection,
   records,
   filteredRecords,
@@ -123,9 +125,11 @@ export function RecordsListPane({
   flashedPaths,
   onSelectCollection,
   onSearchQueryChange,
+  onApplySavedQuery,
   onSelectPath,
   onLoadMore,
 }: {
+  databaseId: string;
   selectedCollection: string | null;
   records: InspectorRecordItem[];
   filteredRecords: InspectorRecordItem[];
@@ -145,6 +149,7 @@ export function RecordsListPane({
   flashedPaths: Map<string, "create" | "update">;
   onSelectCollection: (collection: string, document?: string) => void;
   onSearchQueryChange: (value: string) => void;
+  onApplySavedQuery: (collection: string, query: string) => void;
   onSelectPath: (path: string) => void;
   onLoadMore: () => void;
 }) {
@@ -227,6 +232,13 @@ export function RecordsListPane({
             </Button>
           )}
         </div>
+
+        <SavedQueriesBar
+          databaseId={databaseId}
+          selectedCollection={selectedCollection}
+          searchQuery={searchQuery}
+          onApplyQuery={onApplySavedQuery}
+        />
 
         {displayedFacets.length > 0 && !recordsError && !loadingRecords && (
           <div className="space-y-1.5 pt-0.5" aria-label="Quick field filters">

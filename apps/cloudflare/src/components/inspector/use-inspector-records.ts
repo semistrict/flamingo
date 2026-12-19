@@ -58,6 +58,25 @@ export function useInspectorRecords({
   const [searchQuery, setSearchQuery] = useState("");
   const [activeServerSearch, setActiveServerSearch] = useState("");
   const recordsReqSeqRef = useRef(0);
+  const hydratedQueryParamRef = useRef(false);
+
+  // Hydrate initial search filter from ?q= so shared saved-query links open directly to that view.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!hydratedQueryParamRef.current) {
+      hydratedQueryParamRef.current = true;
+      const initialQ = new URLSearchParams(window.location.search).get("q")?.trim();
+      if (initialQ) {
+        setSearchQuery(initialQ);
+      }
+    }
+    const handlePopState = () => {
+      const nextQ = new URLSearchParams(window.location.search).get("q")?.trim() ?? "";
+      setSearchQuery(nextQ);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const collectionIndex = useMemo(() => buildCollectionIndex(collections), [collections]);
 
@@ -136,15 +155,22 @@ export function useInspectorRecords({
     [collectionIndex, selectedDocumentPath],
   );
 
-  async function loadCollection(colPath: string, preferPath?: string) {
+  async function loadCollection(colPath: string, preferPath?: string, initialSearch?: string) {
     const seq = ++recordsReqSeqRef.current;
+    const nextSearch = initialSearch !== undefined ? initialSearch.trim() : "";
     setSelectedCollection(colPath);
-    setSearchQuery("");
-    setActiveServerSearch("");
+    setSearchQuery(nextSearch);
+    setActiveServerSearch(nextSearch);
     setSearchingServer(false);
     setLoadingRecords(true);
     try {
-      const res = await listRecordsFn({ data: { databaseId, collection: colPath } });
+      const res = await listRecordsFn({
+        data: {
+          databaseId,
+          collection: colPath,
+          search: nextSearch || undefined,
+        },
+      });
       if (seq !== recordsReqSeqRef.current) return;
       if (!res.ok) {
         setRecordsError(res.error);
@@ -243,7 +269,7 @@ export function useInspectorRecords({
     }
   }
 
-  async function selectCollection(colPath: string, preferPath?: string) {
+  async function selectCollection(colPath: string, preferPath?: string, initialSearch?: string) {
     if (urlCollection !== colPath) {
       if (isExplicitTabRoute || activeTab !== "records") {
         void navigate({
@@ -261,17 +287,22 @@ export function useInspectorRecords({
         });
       }
     }
-    await loadCollection(colPath, preferPath);
+    await loadCollection(colPath, preferPath, initialSearch);
   }
 
   // Keep selected collection in sync with browser Back/Forward navigation. Going back up from a
-  // subcollection reselects the document it belongs to.
+  // subcollection reselects the document it belongs to, and any ?q= filter in the URL is preserved.
   useEffect(() => {
     const urlCol = urlCollection;
     if (urlCol && urlCol !== selectedCollection) {
+      const urlQ =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("q")?.trim() || undefined
+          : undefined;
       void loadCollection(
         urlCol,
         (selectedCollection && documentLeadingTo(urlCol, selectedCollection)) ?? undefined,
+        urlQ,
       );
     }
   }, [urlCollection]);

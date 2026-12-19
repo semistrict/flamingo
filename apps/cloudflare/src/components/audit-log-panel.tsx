@@ -1,11 +1,32 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Bot, Loader2, RefreshCw, ScrollText, User } from "lucide-react";
+import {
+  Bot,
+  Copy,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  Loader2,
+  RefreshCw,
+  ScrollText,
+  User,
+  X,
+} from "lucide-react";
 import type { AuditAction, AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { SelectField } from "@/components/ui/select";
+import { toastManager } from "@/components/ui/toast";
+import {
+  buildAuditExportFilename,
+  resolveAuditDateRange,
+  serializeAuditEntriesToCsv,
+  serializeAuditEntriesToJson,
+  type AuditDatePreset,
+} from "@/lib/audit-export.ts";
 import {
   Card,
   CardContent,
@@ -203,18 +224,56 @@ function formatTimestamp(iso: string): string {
   return iso.replace("T", " ").slice(0, 19) + "Z";
 }
 
+const DATE_PRESET_OPTIONS: ReadonlyArray<{ value: AuditDatePreset; label: string }> = [
+  { value: "all", label: "All time" },
+  { value: "24h", label: "Last 24 hours" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "custom", label: "Custom range" },
+];
+
+function downloadExportFile(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function AuditLogPanel({ scope, databaseId, title, description }: AuditLogPanelProps) {
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [actionFilter, setActionFilter] = useState<string>("");
+  const [datePreset, setDatePreset] = useState<AuditDatePreset>("all");
+  const [customSince, setCustomSince] = useState<string>("");
+  const [customUntil, setCustomUntil] = useState<string>("");
+  const [actorInput, setActorInput] = useState<string>("");
+  const [actorFilter, setActorFilter] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const filterActions = scope === "org" ? ORG_FILTER_ACTIONS : DB_FILTER_ACTIONS;
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setActorFilter(actorInput.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [actorInput]);
+
   const fetchEntries = useCallback(
     async (opts: { cursor?: string | null; append?: boolean } = {}) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       if (opts.append) setLoadingMore(true);
       else setLoading(true);
       setError(null);
@@ -222,15 +281,25 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
       try {
         const params = new URLSearchParams({ limit: "40" });
         if (actionFilter) params.set("action", actionFilter);
+        if (actorFilter) params.set("actorId", actorFilter);
+        const dateRange = resolveAuditDateRange(datePreset, {
+          sinceDate: customSince,
+          untilDate: customUntil,
+        });
+        if (dateRange.since) params.set("since", dateRange.since);
+        if (dateRange.until) params.set("until", dateRange.until);
         if (opts.cursor) params.set("cursor", opts.cursor);
         const basePath =
           scope === "database" && databaseId
             ? `/api/console/databases/${encodeURIComponent(databaseId)}/audit-log`
             : "/api/console/audit-log";
-        const res = await fetch(`${basePath}?${params.toString()}`);
+        const res = await fetch(`${basePath}?${params.toString()}`, {
+          signal: controller.signal,
+        });
         const data = (await res.json().catch(() => ({}))) as AuditLogQueryResponse & {
           error?: { message?: string };
         };
+        if (controller.signal.aborted) return;
         if (!res.ok) {
           setError(data.error?.message ?? `Failed to load audit log (HTTP ${res.status})`);
           return;
@@ -238,36 +307,145 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
         setEntries((prev) => (opts.append ? [...prev, ...(data.entries ?? [])] : (data.entries ?? [])));
         setNextCursor(data.nextCursor ?? null);
       } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Network error");
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [scope, databaseId, actionFilter],
+    [scope, databaseId, actionFilter, actorFilter, datePreset, customSince, customUntil],
   );
 
   useEffect(() => {
     void fetchEntries();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [fetchEntries]);
+
+  const hasActiveFilters = Boolean(actionFilter || actorFilter || datePreset !== "all");
+  const hasMoreEntries = Boolean(nextCursor);
+
+  function handleExportCsv() {
+    if (entries.length === 0) return;
+    const filename = buildAuditExportFilename(scope, "csv", databaseId);
+    downloadExportFile(serializeAuditEntriesToCsv(entries), filename, "text/csv;charset=utf-8");
+    const noun = entries.length === 1 ? "event" : "events";
+    toastManager.add({
+      title: hasMoreEntries
+        ? `Exported ${entries.length} loaded ${noun} to ${filename} (more exist — click Load older events to include additional rows)`
+        : `Exported ${entries.length} ${noun} to ${filename}`,
+      type: "success",
+    });
+  }
+
+  function handleExportJson() {
+    if (entries.length === 0) return;
+    const filename = buildAuditExportFilename(scope, "json", databaseId);
+    downloadExportFile(
+      serializeAuditEntriesToJson(entries),
+      filename,
+      "application/json;charset=utf-8",
+    );
+    const noun = entries.length === 1 ? "event" : "events";
+    toastManager.add({
+      title: hasMoreEntries
+        ? `Exported ${entries.length} loaded ${noun} to ${filename} (more exist — click Load older events to include additional rows)`
+        : `Exported ${entries.length} ${noun} to ${filename}`,
+      type: "success",
+    });
+  }
+
+  async function handleCopyJson() {
+    if (entries.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(serializeAuditEntriesToJson(entries));
+      const noun = entries.length === 1 ? "event" : "events";
+      toastManager.add({
+        title: hasMoreEntries
+          ? `Copied ${entries.length} loaded ${noun} as JSON (more exist — click Load older events to include additional rows)`
+          : `Copied ${entries.length} ${noun} as JSON`,
+        type: "success",
+      });
+    } catch (err) {
+      toastManager.add({
+        title: "Could not copy JSON",
+        description: err instanceof Error ? err.message : "Clipboard access denied",
+        type: "error",
+      });
+    }
+  }
 
   return (
     <Card>
-      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2">
-            <ScrollText className="size-4 text-primary" />
-            <span>{title ?? (scope === "org" ? "Organization Audit Log" : "Database Audit Log")}</span>
-          </CardTitle>
-          <CardDescription>
-            {description ??
-              (scope === "org"
-                ? "Immutable record of database, folder, template, theme, API key, and agent lifecycle actions across this organization."
-                : "Immutable control-plane log for this database: lifecycle changes, hosted page publishes, API installs, Security Rules, add-ons, roles, and checkpoints.")}
-          </CardDescription>
+      <CardHeader className="flex flex-col gap-3">
+        <div className="flex flex-row flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <ScrollText className="size-4 text-primary" />
+              <span>{title ?? (scope === "org" ? "Organization Audit Log" : "Database Audit Log")}</span>
+            </CardTitle>
+            <CardDescription>
+              {description ??
+                (scope === "org"
+                  ? "Immutable record of database, folder, template, theme, API key, and agent lifecycle actions across this organization."
+                  : "Immutable control-plane log for this database: lifecycle changes, hosted page publishes, API installs, Security Rules, add-ons, roles, and checkpoints.")}
+            </CardDescription>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={entries.length === 0}
+                  />
+                }
+              >
+                <Download className="size-3.5" />
+                <span>
+                  {entries.length > 0
+                    ? hasMoreEntries
+                      ? `Export loaded (${entries.length})`
+                      : `Export (${entries.length})`
+                    : "Export"}
+                </span>
+              </MenuTrigger>
+              <MenuContent align="end">
+                <MenuItem onClick={handleExportCsv}>
+                  <FileSpreadsheet className="size-3.5" />
+                  <span>Export CSV (.csv)</span>
+                </MenuItem>
+                <MenuItem onClick={handleExportJson}>
+                  <FileJson className="size-3.5" />
+                  <span>Export JSON (.json)</span>
+                </MenuItem>
+                <MenuItem onClick={() => void handleCopyJson()}>
+                  <Copy className="size-3.5" />
+                  <span>Copy JSON</span>
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={() => void fetchEntries()}
+            >
+              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <SelectField
             aria-label="Filter by action"
             size="sm"
@@ -279,15 +457,58 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
               ...filterActions.map((act) => ({ value: act, label: ACTION_LABELS[act] })),
             ]}
           />
-          <Button
+          <SelectField
+            aria-label="Filter by date range"
             size="sm"
-            variant="outline"
-            disabled={loading}
-            onClick={() => void fetchEntries()}
-          >
-            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </Button>
+            value={datePreset}
+            onValueChange={(next) => setDatePreset(next)}
+            className="w-36"
+            options={DATE_PRESET_OPTIONS}
+          />
+          {datePreset === "custom" && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                type="date"
+                aria-label="Start date (UTC)"
+                value={customSince}
+                onChange={(e) => setCustomSince(e.target.value)}
+                className="h-8 w-36 text-xs"
+              />
+              <span className="text-xs text-muted-foreground">to</span>
+              <Input
+                type="date"
+                aria-label="End date (UTC)"
+                value={customUntil}
+                onChange={(e) => setCustomUntil(e.target.value)}
+                className="h-8 w-36 text-xs"
+              />
+            </div>
+          )}
+          <div className="relative">
+            <Input
+              type="text"
+              aria-label="Filter by actor ID"
+              placeholder="Actor or agent ID…"
+              value={actorInput}
+              onChange={(e) => setActorInput(e.target.value)}
+              className="h-8 w-44 pr-7 text-xs"
+            />
+            {actorInput.length > 0 && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label="Clear actor filter"
+                onClick={() => {
+                  setActorInput("");
+                  setActorFilter("");
+                }}
+                className="absolute top-1 right-1 size-6 p-0 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" />
+              </Button>
+            )}
+          </div>
         </div>
       </CardHeader>
 
@@ -301,7 +522,7 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
           </div>
         ) : entries.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-card/40 px-5 py-10 text-center text-sm text-muted-foreground">
-            {actionFilter ? "No audit events match this filter." : "No audit events recorded yet."}
+            {hasActiveFilters ? "No audit events match this filter." : "No audit events recorded yet."}
           </div>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-border/80">
