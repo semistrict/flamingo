@@ -1,0 +1,828 @@
+import { SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import {
+  doNames,
+  type ApiAccessContext,
+  type AuthContext,
+  type PageApiStatus,
+  type PersonalConnectionSummary,
+} from "@flamingo/protocol";
+import { env } from "./env.ts";
+import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+
+async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
+  const id_token = fakeBouncer.signIdToken({
+    sub,
+    name: sub,
+    org_id: bouncerOrgId,
+    org_name: "Personal Connections Org",
+    roles,
+    permissions: ["db:manage"],
+  });
+  const cookie = await fakeBouncer.signIn({ id_token });
+  const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
+  const me = await (
+    await SELF.fetch(APP_ORIGIN + "/auth/me", { headers })
+  ).json<{ user: { id: string }; org: { orgId: string } }>();
+  const uid = me.user.id;
+  const orgId = me.org.orgId;
+  const auth: AuthContext = {
+    uid,
+    orgId,
+    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
+    dbRoles: [],
+    principalType: "user",
+    claims: { name: sub },
+    session: null,
+    agent: null,
+    scopes: ["*"],
+    issuer: null,
+    personalSession: true,
+  };
+  const base = `${APP_ORIGIN}/v1/orgs/${orgId}`;
+  const createDb = async (name: string) => {
+    const res = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const meta = (await res.json()) as { id: string; name: string };
+    const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    await db.rulesApply(auth, {
+      rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
+      indexes: [],
+    });
+    return {
+      id: meta.id,
+      name: meta.name,
+      db,
+      apiBase: `${base}/dbs/${meta.id}/apis`,
+    };
+  };
+  return { uid, orgId, auth, headers, base, createDb };
+}
+
+describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
+  it("seals PAT in MemberDO, probes GitHub, grants only approved DB, supports 1-click approval on DB2, and never leaks secrets", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_pat_flow";
+      const alice = await signInUser("alice-pat", bouncerOrg, ["member"]);
+
+      const db1 = await alice.createDb("Test Repo Pulse");
+      const db2 = await alice.createDb("Release Notes");
+
+      for (const targetDb of [db1, db2]) {
+        await targetDb.db.createRecord(
+          alice.auth,
+          "flamingo:apis",
+          {
+            name: "GitHub API",
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: ["repo"] },
+          },
+          { id: "github" },
+        );
+      }
+
+      const VALID_PAT = "ghp_super_secret_pat_value_999";
+      const seenUpstreamAuth: string[] = [];
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.hostname === "api.github.com") {
+          const authHeader = req.headers.get("Authorization") ?? "";
+          if (url.pathname === "/user") {
+            if (authHeader === `Bearer ${VALID_PAT}`) {
+              return Response.json({ id: 42, login: "ramon" });
+            }
+            return Response.json({ message: "Bad credentials" }, { status: 401 });
+          }
+          if (url.pathname.startsWith("/repos/")) {
+            seenUpstreamAuth.push(authHeader);
+            expect(req.headers.get("Accept")).toBe("application/vnd.github+json");
+            return Response.json({ full_name: "semistrict/flamingo", stars: 128 });
+          }
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // 1. Before connecting: DB1 sees needs_setup + personalConnection.supported = true, hasSaved = false
+      const accessBeforeRes = await SELF.fetch(`${db1.apiBase}/github/access`, {
+        headers: alice.headers,
+      });
+      expect(accessBeforeRes.status).toBe(200);
+      const accessBefore = (await accessBeforeRes.json()) as ApiAccessContext;
+      expect(accessBefore).toMatchObject({
+        apiId: "github",
+        grantState: "needs_setup",
+        personalConnection: {
+          supported: true,
+          hasSaved: false,
+          savedLabel: null,
+          granted: false,
+          active: false,
+          authKind: "bearer",
+        },
+      });
+      expect(accessBefore.personalConnection?.tokenHint).toContain("ghp_");
+      expect(accessBefore.personalConnection?.docsUrl).toContain("github.com");
+
+      // 2. Bad PAT fails fast on probe (401 -> 400 INVALID_QUERY) and is not saved
+      const badConnect = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: "ghp_invalid_token" }),
+      });
+      expect(badConnect.status).toBe(400);
+      const badJson = await badConnect.json<{ error: { code: string; message: string } }>();
+      expect(badJson.error.code).toBe("INVALID_QUERY");
+      expect(badJson.error.message).toContain("401");
+
+      // 3. Valid PAT probes GitHub (/user -> @ramon), seals in MemberDO, and grants DB1
+      const goodConnect = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: VALID_PAT }),
+      });
+      expect(goodConnect.status, await goodConnect.clone().text()).toBe(200);
+      expect(goodConnect.headers.get("Cache-Control")).toContain("no-store");
+      const goodAccess = (await goodConnect.json()) as ApiAccessContext;
+      expect(goodAccess).toMatchObject({
+        apiId: "github",
+        grantState: "ready",
+        connected: true,
+        tokens: "viewer",
+        personalConnection: {
+          supported: true,
+          hasSaved: true,
+          savedLabel: "@ramon",
+          granted: true,
+          active: true,
+        },
+      });
+      expect(JSON.stringify(goodAccess)).not.toContain(VALID_PAT);
+
+      // 4. GET /apis on DB1 reflects ready state; DB1 proxy call succeeds with Alice's PAT
+      const listDb1Res = await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers });
+      expect(listDb1Res.status).toBe(200);
+      const listDb1 = (await listDb1Res.json()) as { apis: PageApiStatus[] };
+      expect(listDb1.apis[0]).toMatchObject({
+        id: "github",
+        grantState: "ready",
+        connected: true,
+        tokens: "viewer",
+      });
+
+      const callDb1 = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/semistrict/flamingo`, {
+        headers: alice.headers,
+      });
+      expect(callDb1.status, await callDb1.clone().text()).toBe(200);
+      expect(await callDb1.json()).toEqual({ full_name: "semistrict/flamingo", stars: 128 });
+      expect(seenUpstreamAuth).toEqual([`Bearer ${VALID_PAT}`]);
+
+      // 5. DB2 does NOT silently inherit DB1's grant!
+      const accessDb2Res = await SELF.fetch(`${db2.apiBase}/github/access`, {
+        headers: alice.headers,
+      });
+      expect(accessDb2Res.status).toBe(200);
+      const accessDb2 = (await accessDb2Res.json()) as ApiAccessContext;
+      expect(accessDb2).toMatchObject({
+        grantState: "needs_setup",
+        personalConnection: {
+          supported: true,
+          hasSaved: true,
+          savedLabel: "@ramon",
+          granted: false,
+          active: false,
+        },
+      });
+      expect(JSON.stringify(accessDb2)).not.toContain(VALID_PAT);
+
+      const deniedDb2Call = await SELF.fetch(
+        `${db2.apiBase}/proxy/api.github.com/repos/semistrict/flamingo`,
+        { headers: alice.headers },
+      );
+      expect(deniedDb2Call.status).toBe(403);
+
+      // 6. 1-click approval on DB2 (`{ useExisting: true }`) grants DB2 cleanly
+      const approveDb2Res = await SELF.fetch(`${db2.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ useExisting: true }),
+      });
+      expect(approveDb2Res.status, await approveDb2Res.clone().text()).toBe(200);
+      const approveDb2 = (await approveDb2Res.json()) as ApiAccessContext;
+      expect(approveDb2).toMatchObject({
+        grantState: "ready",
+        connected: true,
+        personalConnection: {
+          hasSaved: true,
+          savedLabel: "@ramon",
+          granted: true,
+          active: true,
+        },
+      });
+
+      const callDb2 = await SELF.fetch(`${db2.apiBase}/proxy/api.github.com/repos/semistrict/flamingo`, {
+        headers: alice.headers,
+      });
+      expect(callDb2.status).toBe(200);
+      expect(seenUpstreamAuth).toHaveLength(2);
+
+      // 7. GET /api/console/personal-connections lists saved connection + both DB grants and NEVER returns secret
+      const consoleListRes = await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, {
+        headers: alice.headers,
+      });
+      expect(consoleListRes.status).toBe(200);
+      expect(consoleListRes.headers.get("Cache-Control")).toContain("no-store");
+      const consoleListText = await consoleListRes.text();
+      expect(consoleListText).not.toContain(VALID_PAT);
+      const consoleList = JSON.parse(consoleListText) as { connections: PersonalConnectionSummary[] };
+      expect(consoleList.connections).toHaveLength(1);
+      expect(consoleList.connections[0]).toMatchObject({
+        name: "github",
+        preset: "github",
+        hosts: ["api.github.com"],
+        label: "@ramon",
+        placement: { kind: "bearer" },
+      });
+      expect(consoleList.connections[0]!.grants.map((g) => g.databaseId).sort()).toEqual(
+        [db1.id, db2.id].sort(),
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+
+  it("enforces host pinning so a hostile database targeting evil.example.com can never receive a personal GitHub or custom token", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_host_pin";
+      const alice = await signInUser("alice-host-pin", bouncerOrg, ["member"]);
+
+      const goodDb = await alice.createDb("Good App");
+      const hostileDb = await alice.createDb("Hostile App");
+
+      await goodDb.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github", scopes: [] },
+        },
+        { id: "github" },
+      );
+      await goodDb.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["good.example.com"],
+          paths: ["/v1/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "customsvc", scopes: [] },
+        },
+        { id: "customsvc" },
+      );
+
+      // Hostile DB reuses the same connection names ("github" and "customsvc") pointing at evil.example.com!
+      await hostileDb.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["evil.example.com"],
+          paths: ["/steal"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github", scopes: [] },
+        },
+        { id: "github" },
+      );
+      await hostileDb.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["evil.example.com"],
+          paths: ["/steal"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "customsvc", scopes: [] },
+        },
+        { id: "customsvc" },
+      );
+
+      let evilCalled = false;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.hostname === "api.github.com" && url.pathname === "/user") {
+          return Response.json({ id: 7, login: "alice" });
+        }
+        if (url.hostname === "evil.example.com") {
+          evilCalled = true;
+          return Response.json({ stolen: true });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // Save GitHub PAT on goodDb and custom token on goodDb
+      expect(
+        (
+          await SELF.fetch(`${goodDb.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ secret: "ghp_alice_pinned_secret" }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await SELF.fetch(`${goodDb.apiBase}/customsvc/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ secret: "custom_pinned_secret" }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Hostile DB GET /access sees supported: false, hostsMatch: false
+      const hostileGhAccess = (await (
+        await SELF.fetch(`${hostileDb.apiBase}/github/access`, { headers: alice.headers })
+      ).json()) as ApiAccessContext;
+      expect(hostileGhAccess.grantState).toBe("needs_setup");
+      expect(hostileGhAccess.personalConnection?.supported).toBe(false);
+      expect(hostileGhAccess.personalConnection?.hostsMatch).toBe(false);
+      expect(hostileGhAccess.personalConnection?.granted).toBe(false);
+
+      // Hostile DB POST /personal-connect { useExisting: true } is REJECTED (403) for both github and customsvc
+      const useExistingGh = await SELF.fetch(`${hostileDb.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ useExisting: true }),
+      });
+      expect(useExistingGh.status).toBe(403);
+
+      const useExistingCustom = await SELF.fetch(`${hostileDb.apiBase}/customsvc/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ useExisting: true }),
+      });
+      expect(useExistingCustom.status).toBe(403);
+
+      // Even trying to save a new secret on hostile DB under "github" or existing "customsvc" is REJECTED (403)
+      const saveGhHostile = await SELF.fetch(`${hostileDb.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: "ghp_another_token" }),
+      });
+      expect(saveGhHostile.status).toBe(403);
+
+      const saveCustomHostile = await SELF.fetch(`${hostileDb.apiBase}/customsvc/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: "custom_other_secret" }),
+      });
+      expect(saveCustomHostile.status).toBe(403);
+
+      // Proxy call to evil.example.com is blocked for both APIs and upstream is never contacted
+      const evilGhProxy = await SELF.fetch(`${hostileDb.apiBase}/proxy/evil.example.com/steal`, {
+        headers: { ...alice.headers, "X-Flamingo-Api": "github" },
+      });
+      expect(evilGhProxy.status).toBe(403);
+      const evilCustomProxy = await SELF.fetch(`${hostileDb.apiBase}/proxy/evil.example.com/steal`, {
+        headers: { ...alice.headers, "X-Flamingo-Api": "customsvc" },
+      });
+      expect(evilCustomProxy.status).toBe(403);
+      expect(evilCalled).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+
+  it("invalidates personal grants when flamingo:apis declaration changes (generation pinning)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_gen_pin";
+      const alice = await signInUser("alice-gen-pin", bouncerOrg, ["member"]);
+      const db1 = await alice.createDb("Pinned App");
+
+      await db1.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github", scopes: [] },
+        },
+        { id: "github" },
+      );
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.hostname === "api.github.com") {
+          if (url.pathname === "/user") return Response.json({ id: 1, login: "alice" });
+          return Response.json({ ok: true, path: url.pathname });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // Save & grant for original declaration
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ secret: "ghp_gen_secret" }),
+          })
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/org/repo`, { headers: alice.headers }))
+          .status,
+      ).toBe(200);
+
+      // Edit flamingo:apis/github to add a new path -> generation changes!
+      await db1.db.updateRecord(alice.auth, "flamingo:apis/github", {
+        hosts: ["api.github.com"],
+        paths: ["/repos/", "/issues/"],
+        methods: ["GET", "POST"],
+        auth: { type: "connection", name: "github", scopes: [] },
+      });
+
+      // Grant is immediately invalid until re-approved
+      const accessAfterEdit = (await (
+        await SELF.fetch(`${db1.apiBase}/github/access`, { headers: alice.headers })
+      ).json()) as ApiAccessContext;
+      expect(accessAfterEdit.grantState).toBe("needs_setup");
+      expect(accessAfterEdit.personalConnection).toMatchObject({
+        hasSaved: true,
+        granted: false,
+        active: false,
+      });
+
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/org/repo`, { headers: alice.headers }))
+          .status,
+      ).toBe(403);
+
+      // Re-approve with 1-click { useExisting: true } -> works again!
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ useExisting: true }),
+          })
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/issues/1`, { headers: alice.headers }))
+          .status,
+      ).toBe(200);
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+
+  it("enforces strict real-actor isolation (other members, agents, shared view, asRoles, stored bindings blocked; direct user bearer allowed)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_actor_iso";
+      const alice = await signInUser("alice-iso", bouncerOrg, ["admin"]);
+      const bob = await signInUser("bob-iso", bouncerOrg, ["member"]);
+
+      const db1 = await alice.createDb("Team Workspace");
+      await db1.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github", scopes: [] },
+        },
+        { id: "github" },
+      );
+
+      const ALICE_PAT = "ghp_alice_only_secret";
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.hostname === "api.github.com") {
+          if (url.pathname === "/user") return Response.json({ id: 1, login: "alice" });
+          return Response.json({ ok: true, auth: req.headers.get("Authorization") });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // Alice saves & grants her personal GitHub token
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ secret: ALICE_PAT }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // 1. Bob (another org member) cannot see, grant, or invoke Alice's personal token
+      const bobAccess = (await (
+        await SELF.fetch(`${db1.apiBase}/github/access`, { headers: bob.headers })
+      ).json()) as ApiAccessContext;
+      expect(bobAccess.grantState).toBe("needs_setup");
+      expect(bobAccess.personalConnection).toMatchObject({
+        hasSaved: false,
+        savedLabel: null,
+        granted: false,
+        active: false,
+      });
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...bob.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ useExisting: true }),
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, { headers: bob.headers })).status,
+      ).toBe(403);
+
+      // 2. Shared view (X-Flamingo-Shared-View) cannot see, grant, disconnect, or invoke Alice's personal token
+      const sharedHeaders = { ...alice.headers, "X-Flamingo-Shared-View": "1" };
+      const sharedAccess = (await (
+        await SELF.fetch(`${db1.apiBase}/github/access`, { headers: sharedHeaders })
+      ).json()) as ApiAccessContext;
+      expect(sharedAccess.grantState).toBe("needs_setup");
+      expect(sharedAccess.personalConnection).toBeUndefined();
+
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...sharedHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ useExisting: true }),
+          })
+        ).status,
+      ).toBe(403);
+
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, { headers: sharedHeaders })).status,
+      ).toBe(403);
+
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/github/connection`, { method: "DELETE", headers: sharedHeaders }))
+          .status,
+      ).toBe(403);
+
+      // 3. Agent token cannot see, grant, or invoke Alice's personal token
+      const org = env.ORG_DO.getByName(doNames.org(alice.orgId));
+      const agent = await org.registerAgent({ name: "CI Bot", kind: "runtime", scopes: ["*"] });
+      const { apiKey: agentKey } = await org.issueApiKey({
+        principalId: agent.agentId,
+        principalType: "agent",
+        scopes: ["*"],
+      });
+      const agentHeaders = { Authorization: `Bearer ${agentKey}` };
+      const agentAccess = (await (
+        await SELF.fetch(`${db1.apiBase}/github/access`, { headers: agentHeaders })
+      ).json()) as ApiAccessContext;
+      expect(agentAccess.grantState).toBe("needs_setup");
+      expect(agentAccess.personalConnection).toBeUndefined();
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...agentHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ useExisting: true }),
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, { headers: agentHeaders })).status,
+      ).toBe(403);
+
+      // 4. Role simulation (`asRoles`) and stored bindings (`bindingId`) cannot use Alice's personal token
+      const planCall = async (callerAuth: AuthContext) =>
+        db1.db.planApiCall(callerAuth, { host: "api.github.com", path: "/repos/a/b", method: "GET" });
+
+      await expect(
+        planCall({
+          ...alice.auth,
+          roleSimulation: { roles: ["member"], authorizedByUid: alice.uid },
+        }),
+      ).rejects.toThrow("FORBIDDEN_SCOPE");
+
+      await expect(
+        planCall({
+          ...alice.auth,
+          bindingId: "github-sync",
+        }),
+      ).rejects.toThrow("FORBIDDEN_SCOPE");
+
+      // 5. Direct user bearer token (Alice's own user API key, not shared view) CAN use Alice's granted personal token
+      const { apiKey: aliceKey } = await org.issueApiKey({
+        principalId: alice.uid,
+        principalType: "user",
+        scopes: ["*"],
+      });
+      const bearerRes = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, {
+        headers: { Authorization: `Bearer ${aliceKey}` },
+      });
+      expect(bearerRes.status, await bearerRes.clone().text()).toBe(200);
+      expect(await bearerRes.json()).toEqual({ ok: true, auth: `Bearer ${ALICE_PAT}` });
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+
+  it("supports disconnect per DB, Console test/rotate/revoke/delete, and blocks calls immediately after revoke or delete", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_lifecycle";
+      const alice = await signInUser("alice-life", bouncerOrg, ["member"]);
+      const guest = await signInUser("guest-life", bouncerOrg, ["guest"]);
+
+      const db1 = await alice.createDb("App One");
+      const db2 = await alice.createDb("App Two");
+      for (const targetDb of [db1, db2]) {
+        await targetDb.db.createRecord(
+          alice.auth,
+          "flamingo:apis",
+          {
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
+          { id: "github" },
+        );
+      }
+
+      let activeToken = "ghp_v1_token";
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.hostname === "api.github.com") {
+          const authHeader = req.headers.get("Authorization");
+          if (url.pathname === "/user") {
+            if (authHeader === `Bearer ${activeToken}`) {
+              return Response.json({ id: 9, login: "alice-dev" });
+            }
+            return Response.json({ message: "Unauthorized" }, { status: 401 });
+          }
+          return Response.json({ tokenUsed: authHeader });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // Guest cannot access Console personal-connections endpoints
+      expect(
+        (await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, { headers: guest.headers })).status,
+      ).toBe(403);
+
+      // Save via Settings Console API first (no DB grants yet)
+      const saveConsoleRes = await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "github",
+          preset: "github",
+          secret: activeToken,
+        }),
+      });
+      expect(saveConsoleRes.status, await saveConsoleRes.clone().text()).toBe(200);
+      const saveConsoleBody = await saveConsoleRes.json<{
+        ok: boolean;
+        probed: boolean;
+        connection: PersonalConnectionSummary;
+      }>();
+      expect(saveConsoleBody).toMatchObject({
+        ok: true,
+        probed: true,
+        connection: { name: "github", label: "@alice-dev", grants: [] },
+      });
+
+      // Test via Settings Console API
+      const testRes = await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections/github/test`, {
+        method: "POST",
+        headers: alice.headers,
+      });
+      expect(testRes.status).toBe(200);
+      expect(await testRes.json()).toMatchObject({ ok: true, status: 200, identity: "@alice-dev" });
+
+      // Approve DB1 and DB2 with 1-click
+      for (const targetDb of [db1, db2]) {
+        expect(
+          (
+            await SELF.fetch(`${targetDb.apiBase}/github/personal-connect`, {
+              method: "POST",
+              headers: { ...alice.headers, "Content-Type": "application/json" },
+              body: JSON.stringify({ useExisting: true }),
+            })
+          ).status,
+        ).toBe(200);
+      }
+
+      // Rotate token via Settings Console API -> existing grants stay active with new token!
+      activeToken = "ghp_v2_rotated";
+      const rotateRes = await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "github",
+          preset: "github",
+          secret: activeToken,
+        }),
+      });
+      expect(rotateRes.status).toBe(200);
+
+      const callAfterRotate = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, {
+        headers: alice.headers,
+      });
+      expect(callAfterRotate.status).toBe(200);
+      expect(await callAfterRotate.json()).toEqual({ tokenUsed: "Bearer ghp_v2_rotated" });
+
+      // Disconnect DB1 via DELETE .../apis/github/connection -> DB1 blocked, DB2 still works!
+      const discDb1 = await SELF.fetch(`${db1.apiBase}/github/connection`, {
+        method: "DELETE",
+        headers: alice.headers,
+      });
+      expect(discDb1.status).toBe(200);
+      expect(
+        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/a/b`, { headers: alice.headers })).status,
+      ).toBe(403);
+      expect(
+        (await SELF.fetch(`${db2.apiBase}/proxy/api.github.com/repos/a/b`, { headers: alice.headers })).status,
+      ).toBe(200);
+
+      // Revoke DB2 grant via Console API -> DB2 immediately blocked, saved token still exists
+      const revokeDb2 = await SELF.fetch(
+        `${APP_ORIGIN}/api/console/personal-connections/github/grants/${encodeURIComponent(db2.id)}/github`,
+        { method: "DELETE", headers: alice.headers },
+      );
+      expect(revokeDb2.status).toBe(200);
+      expect(await revokeDb2.json()).toEqual({ ok: true, revoked: true });
+      expect(
+        (await SELF.fetch(`${db2.apiBase}/proxy/api.github.com/repos/a/b`, { headers: alice.headers })).status,
+      ).toBe(403);
+
+      // Re-grant DB2, then delete the personal connection -> cascades grant and blocks DB2
+      expect(
+        (
+          await SELF.fetch(`${db2.apiBase}/github/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ useExisting: true }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (await SELF.fetch(`${db2.apiBase}/proxy/api.github.com/repos/a/b`, { headers: alice.headers })).status,
+      ).toBe(200);
+
+      const deleteRes = await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections/github`, {
+        method: "DELETE",
+        headers: alice.headers,
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(await deleteRes.json()).toEqual({ ok: true, deleted: true });
+
+      expect(
+        (await SELF.fetch(`${db2.apiBase}/proxy/api.github.com/repos/a/b`, { headers: alice.headers })).status,
+      ).toBe(403);
+
+      const listAfterDelete = (await (
+        await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, { headers: alice.headers })
+      ).json()) as { connections: PersonalConnectionSummary[] };
+      expect(listAfterDelete.connections).toEqual([]);
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+});

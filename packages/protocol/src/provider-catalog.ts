@@ -25,7 +25,7 @@ export interface ApiProvider {
   category?: string;
   hosts: string[];
   oauth?: ProviderOAuth;
-  service?: { label: string; field: string; valuePrefix?: string };
+  service?: { label: string; field: string; valuePrefix?: string; secretPlaceholder?: string };
   awsOidc?: ProviderAwsOidc;
   setup: { oauth?: string; service?: string; awsOidc?: string };
   probe?: ProviderRequest;
@@ -48,14 +48,19 @@ function oauth(
   };
 }
 
-const bearer = (label: string) => ({ label, field: "Authorization", valuePrefix: "Bearer " });
+const bearer = (label: string, secretPlaceholder?: string) => ({
+  label,
+  field: "Authorization",
+  valuePrefix: "Bearer ",
+  ...(secretPlaceholder ? { secretPlaceholder } : {}),
+});
 const get = (url: string): ProviderRequest => ({ url, method: "GET" });
 
 const providers = [
   {
     id: "github", name: "GitHub", hosts: ["api.github.com"],
     setup: { oauth: "https://github.com/settings/applications/new", service: "https://github.com/settings/personal-access-tokens/new" },
-    service: bearer("Personal access token"),
+    service: bearer("Personal access token", "ghp_... or github_pat_..."),
     oauth: oauth("https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token",
       { source: "probe", subjectPath: "id", labelPath: "login" },
       { pkce: true, scopeImplications: { repo: ["public_repo"], user: ["read:user", "user:email"] } }),
@@ -78,7 +83,7 @@ const providers = [
   {
     id: "notion", name: "Notion", hosts: ["api.notion.com"],
     setup: { oauth: "https://www.notion.so/my-integrations", service: "https://www.notion.so/my-integrations" },
-    service: bearer("Internal integration token"),
+    service: bearer("Internal integration token", "ntn_... or secret_..."),
     oauth: oauth("https://api.notion.com/v1/oauth/authorize", "https://api.notion.com/v1/oauth/token",
       { source: "token_response", subjectPath: "owner.user.id", labelPath: "workspace_name" }, {
         tokenAuthMethod: "basic", tokenBodyFormat: "json", pkce: false,
@@ -90,7 +95,7 @@ const providers = [
   {
     id: "slack", name: "Slack", hosts: ["slack.com"],
     setup: { oauth: "https://api.slack.com/apps", service: "https://api.slack.com/apps" },
-    service: bearer("Bot or user token"),
+    service: bearer("Bot or user token", "xoxb-... or xoxp-..."),
     oauth: oauth("https://slack.com/oauth/v2/authorize", "https://slack.com/api/oauth.v2.access",
       { source: "probe", subjectPath: "user_id", labelPath: "user" },
       { scopeParam: "user_scope", scopeSeparator: ",", tokenResponsePath: "authed_user", pkce: false }),
@@ -99,7 +104,7 @@ const providers = [
   {
     id: "linear", name: "Linear", hosts: ["api.linear.app"],
     setup: { oauth: "https://linear.app/settings/api/applications", service: "https://linear.app/settings/account/security" },
-    service: { label: "API key", field: "Authorization" },
+    service: { label: "API key", field: "Authorization", secretPlaceholder: "lin_api_..." },
     oauth: oauth("https://linear.app/oauth/authorize", "https://api.linear.app/oauth/token",
       { source: "probe", subjectPath: "data.viewer.id", labelPath: "data.viewer.email" },
       { pkce: true, authorizeParams: { actor: "user" }, scopeSeparator: "," }),
@@ -108,7 +113,7 @@ const providers = [
   {
     id: "stripe", name: "Stripe", hosts: ["api.stripe.com"],
     setup: { oauth: "https://dashboard.stripe.com/settings/connect", service: "https://dashboard.stripe.com/apikeys" },
-    service: bearer("API key"),
+    service: bearer("API key", "sk_live_... or rk_live_..."),
     oauth: oauth("https://connect.stripe.com/oauth/authorize", "https://connect.stripe.com/oauth/token",
       { source: "token_response", subjectPath: "stripe_user_id" }, { pkce: false }),
     allowedRequestHeaders: ["idempotency-key", "stripe-version"],
@@ -136,7 +141,7 @@ const providers = [
   {
     id: "figma", name: "Figma", hosts: ["api.figma.com"],
     setup: { oauth: "https://www.figma.com/developers/apps", service: "https://www.figma.com/settings" },
-    service: { label: "Personal access token", field: "X-Figma-Token" },
+    service: { label: "Personal access token", field: "X-Figma-Token", secretPlaceholder: "figd_..." },
     oauth: oauth("https://www.figma.com/oauth", "https://api.figma.com/v1/oauth/token",
       { source: "probe", subjectPath: "id", labelPath: "email" }, {
         tokenAuthMethod: "basic", pkce: true, refreshUrl: "https://api.figma.com/v1/oauth/refresh",
@@ -147,14 +152,14 @@ const providers = [
   {
     id: "openai", name: "OpenAI", hosts: ["api.openai.com"],
     setup: { service: "https://platform.openai.com/api-keys" },
-    service: bearer("API key"),
+    service: bearer("API key", "sk-..."),
     allowedRequestHeaders: ["openai-organization", "openai-project"],
     probe: get("https://api.openai.com/v1/models"),
   },
   {
     id: "anthropic", name: "Anthropic", hosts: ["api.anthropic.com"],
     setup: { service: "https://console.anthropic.com/settings/keys" },
-    service: { label: "API key", field: "x-api-key" },
+    service: { label: "API key", field: "x-api-key", secretPlaceholder: "sk-ant-..." },
     defaultHeaders: { "anthropic-version": "2023-06-01" },
     allowedRequestHeaders: ["anthropic-beta"],
     probe: get("https://api.anthropic.com/v1/models"),
@@ -165,7 +170,7 @@ const providers = [
       oauth: "https://dash.cloudflare.com/?to=/:account/manage-account/oauth-apps",
       service: "https://dash.cloudflare.com/profile/api-tokens",
     },
-    service: bearer("API token (Account cfat_ or User cfut_)"),
+    service: bearer("API token (Account cfat_ or User cfut_)", "cfat_... or cfut_..."),
     oauth: oauth("https://dash.cloudflare.com/oauth2/auth", "https://dash.cloudflare.com/oauth2/token",
       { source: "probe", subjectPath: "result.id", labelPath: "result.email" },
       { pkce: true, extraIdentityScopes: ["user:read", "offline_access"] }),

@@ -581,12 +581,120 @@ export const ApiRequestAdminBodySchema = z
   .strict();
 export type ApiRequestAdminBody = z.infer<typeof ApiRequestAdminBodySchema>;
 
+export const PersonalConnectionPlacementSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("bearer") }).strict(),
+  z
+    .object({
+      kind: z.literal("header"),
+      field: z
+        .string()
+        .min(1)
+        .max(128)
+        .regex(/^(authorization|x-[a-z0-9-]+|api-key|apikey)$/i, "Use Authorization, API-Key or an X- header."),
+      valuePrefix: headerValue.optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("basic") }).strict(),
+  z
+    .object({
+      kind: z.literal("query"),
+      field: z.string().min(1).max(128).regex(/^[\w.-]+$/),
+      valuePrefix: headerValue.optional(),
+    })
+    .strict(),
+]);
+export type PersonalConnectionPlacement = z.infer<typeof PersonalConnectionPlacementSchema>;
+
+export const PersonalConnectionSecretSchema = z
+  .string()
+  .trim()
+  .min(1, "Enter a personal token or API key.")
+  .max(8192, "Token must be at most 8192 characters.")
+  .regex(/^[^\r\n\0]+$/, "Token cannot contain newlines or control characters.");
+
+export const ApiPersonalConnectBodySchema = z.union([
+  z.object({ useExisting: z.literal(true) }).strict(),
+  z
+    .object({
+      useExisting: z.literal(false).optional(),
+      secret: PersonalConnectionSecretSchema,
+      label: z.string().trim().max(120).optional(),
+      placement: PersonalConnectionPlacementSchema.optional(),
+    })
+    .strict(),
+]);
+export type ApiPersonalConnectBody = z.infer<typeof ApiPersonalConnectBodySchema>;
+
+export const PersonalConnectionCreateBodySchema = z
+  .object({
+    name: ConnectionNameSchema,
+    preset: ProviderPresetSchema.optional(),
+    hosts: z.array(hostname).min(1).max(16).optional(),
+    placement: PersonalConnectionPlacementSchema.optional(),
+    secret: PersonalConnectionSecretSchema,
+    label: z.string().trim().max(120).optional(),
+  })
+  .strict();
+export type PersonalConnectionCreateBody = z.infer<typeof PersonalConnectionCreateBodySchema>;
+
+export interface PersonalConnectionGrantSummary {
+  databaseId: string;
+  databaseName: string | null;
+  apiAlias: string;
+  generation: string;
+  hosts: string[];
+  paths: string[];
+  methods: string[];
+  grantedAt: string;
+}
+
+export interface PersonalConnectionSummary {
+  name: string;
+  preset: ProviderId | null;
+  hosts: string[];
+  placement: PersonalConnectionPlacement;
+  label: string | null;
+  grants: PersonalConnectionGrantSummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalConnectionAccessState {
+  supported: boolean;
+  hasSaved: boolean;
+  savedLabel: string | null;
+  granted: boolean;
+  active: boolean;
+  hostsMatch?: boolean;
+  tokenHint?: string | null;
+  docsUrl?: string | null;
+  authKind?: PersonalConnectionPlacement["kind"];
+  headerField?: string | null;
+}
+
+export function defaultPersonalPlacementForProvider(
+  provider?: Pick<{ service?: { field: string; valuePrefix?: string } }, "service">,
+): PersonalConnectionPlacement {
+  if (!provider?.service) return { kind: "bearer" };
+  const { field, valuePrefix } = provider.service;
+  if (field.toLowerCase() === "authorization" && valuePrefix === "Bearer ") {
+    return { kind: "bearer" };
+  }
+  return {
+    kind: "header",
+    field,
+    ...(valuePrefix !== undefined ? { valuePrefix } : {}),
+  };
+}
+
 export interface ApiAccessContext {
   apiId: string;
   apiName: string | null;
   provider: ProviderId | null;
   providerName: string | null;
   hosts: string[];
+  paths?: string[];
+  methods?: string[];
   auth: PageApi["auth"]["type"];
   tokens: "viewer" | "installer" | null;
   connectionName: string | null;
@@ -599,6 +707,7 @@ export interface ApiAccessContext {
   databaseTitle: string;
   requestedScopes: string[];
   requestedAutomation: boolean;
+  personalConnection?: PersonalConnectionAccessState | null;
 }
 
 /** What a page sees about an installed API. */

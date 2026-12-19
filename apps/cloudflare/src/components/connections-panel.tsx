@@ -30,6 +30,7 @@ import {
 } from "./connections/panel-shared";
 import { PendingRequestsCard } from "./connections/pending-requests-card";
 import { ViewerAccountsCard } from "./connections/viewer-accounts-card";
+import { PersonalConnectionsCard } from "./settings/personal-connections-card";
 
 export { ConnectionCard } from "./connections/connection-card";
 export {
@@ -362,6 +363,8 @@ export function ConnectionsPanel({
           <ViewerAccountsCard accounts={data.accounts} busy={busy} onAction={open} />
         </div>
       )}
+
+      <PersonalConnectionsCard session={session} />
 
       <ConnectionActionDialog
         edit={edit}

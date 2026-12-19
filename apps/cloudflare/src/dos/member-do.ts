@@ -1,5 +1,15 @@
 import { connectionKeys } from "./connections.ts";
 import { KEY_TABLES_SQL } from "./database-keyring.ts";
+import {
+  PERSONAL_CONNECTION_TABLES,
+  PersonalConnectionsStore,
+  type GrantPersonalConnectionInput,
+  type PersonalConnectionLookupInput,
+  type PersonalConnectionStatusResult,
+  type ResolvedPersonalConnectionCredential,
+  type SavePersonalConnectionInput,
+  type StoredPersonalConnection,
+} from "./personal-connections.ts";
 import { ACCOUNT_TABLES, ProviderAccounts, type AccountRequest, type ProviderIdentity } from "./provider-accounts.ts";
 import { MemberWorkspaceStore, WORKSPACE_TABLES_SQL } from "./member-workspace.ts";
 import {
@@ -76,7 +86,9 @@ export class MemberDO extends FlamingoDurableObject {
     this.workspace = new MemberWorkspaceStore(ctx.storage);
     this.previewSessions = new MemberPreviewSessionsStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
-      ctx.storage.sql.exec(KEY_TABLES_SQL + ACCOUNT_TABLES + WORKSPACE_TABLES_SQL + PREVIEW_SESSIONS_TABLES_SQL);
+      ctx.storage.sql.exec(
+        KEY_TABLES_SQL + ACCOUNT_TABLES + PERSONAL_CONNECTION_TABLES + WORKSPACE_TABLES_SQL + PREVIEW_SESSIONS_TABLES_SQL,
+      );
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
@@ -103,6 +115,7 @@ export class MemberDO extends FlamingoDurableObject {
   }
 
   private accounts?: ProviderAccounts;
+  private personalConns?: PersonalConnectionsStore;
   private readonly workspace: MemberWorkspaceStore;
   private readonly previewSessions: MemberPreviewSessionsStore;
 
@@ -176,6 +189,55 @@ export class MemberDO extends FlamingoDurableObject {
   async disconnectAccount(app: string, grant?: string) { (await this.providerAccounts()).disconnect(app, grant); }
   async accountAccess(req: AccountRequest, client: ApiOAuthClient) {
     return (await this.providerAccounts()).access(req, client);
+  }
+
+  /* ----------------------------- Personal Connections ----------------------------- */
+
+  private async personalConnections(): Promise<PersonalConnectionsStore> {
+    const member = await this.getMember();
+    if (!member || member.principalType !== "user") {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "A user member account is required for personal connections.");
+    }
+    return (this.personalConns ??= new PersonalConnectionsStore({
+      storage: this.ctx.storage,
+      keys: connectionKeys(this.ctx.storage, this.env, member.orgId, member.principalId),
+    }));
+  }
+
+  async listPersonalConnections(): Promise<StoredPersonalConnection[]> {
+    return (await this.personalConnections()).list();
+  }
+
+  async savePersonalConnection(input: SavePersonalConnectionInput): Promise<StoredPersonalConnection> {
+    return (await this.personalConnections()).save(input);
+  }
+
+  async grantPersonalConnection(
+    input: GrantPersonalConnectionInput,
+  ): Promise<{ granted: true; name: string; label: string | null }> {
+    return (await this.personalConnections()).grant(input);
+  }
+
+  async revokePersonalConnectionGrant(name: string, databaseId: string, apiAlias: string): Promise<boolean> {
+    return (await this.personalConnections()).revokeGrant(name, databaseId, apiAlias);
+  }
+
+  async deletePersonalConnection(name: string): Promise<boolean> {
+    return (await this.personalConnections()).delete(name);
+  }
+
+  async getPersonalConnectionStatus(input: PersonalConnectionLookupInput): Promise<PersonalConnectionStatusResult> {
+    return (await this.personalConnections()).getStatus(input);
+  }
+
+  async resolvePersonalConnectionCredential(
+    input: PersonalConnectionLookupInput,
+  ): Promise<ResolvedPersonalConnectionCredential | null> {
+    return (await this.personalConnections()).resolveCredential(input);
+  }
+
+  async testPersonalConnectionCredential(name: string): Promise<ResolvedPersonalConnectionCredential> {
+    return (await this.personalConnections()).testCredential(name);
   }
 
   async upsertMember(input: {

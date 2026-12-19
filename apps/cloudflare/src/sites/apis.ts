@@ -125,8 +125,13 @@ export async function handleApiRequest(request: Request, env: Env, url: URL): Pr
       return await startConnect(request, env, url, scope, apiId);
     }
     if (apiId && action === "connection" && extra.length === 0 && request.method === "DELETE") {
+      if (request.headers.has("X-Flamingo-Shared-View")) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Shared view sessions cannot disconnect API connections.");
+      }
       const auth = await apiCaller(request, env, scope, "data:write");
-      return Response.json(await databaseStub(env, scope).disconnectApi(auth, apiId));
+      return Response.json(await databaseStub(env, scope).disconnectApi(auth, apiId), {
+        headers: { "Cache-Control": "no-store" },
+      });
     }
     if (apiId && extra.length === 0) {
       const resourceResponse = await handleApiResourceRoute(request, env, url, scope, apiId, action);
@@ -149,7 +154,8 @@ async function apiCaller(
   scope: { orgId: string; databaseId: string },
   requiredScope: "data:read" | "data:write",
 ): Promise<AuthContext> {
-  if (!bearerTokenFrom(request) && !request.headers.has(SITE_REQUEST_HEADER)) {
+  const hasBearer = Boolean(bearerTokenFrom(request));
+  if (!hasBearer && !request.headers.has(SITE_REQUEST_HEADER)) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
       `Browser calls to this API must come from a hosted site (send the ${SITE_REQUEST_HEADER} header), or use a bearer token.`,
@@ -161,7 +167,9 @@ async function apiCaller(
       details: { requiredScope },
     });
   }
-  return { ...auth, personalSession: !!session && !request.headers.has("X-Flamingo-Shared-View") };
+  const isSharedView = request.headers.has("X-Flamingo-Shared-View");
+  const personalSession = isSharedView ? false : session ? true : hasBearer ? undefined : false;
+  return { ...auth, ...(personalSession !== undefined ? { personalSession } : {}) };
 }
 
 /** Connecting an account stores credentials others may use: it needs `data:write`. */

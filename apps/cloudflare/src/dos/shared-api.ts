@@ -1,13 +1,17 @@
 import {
   doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AuthContext, type PageApiStatus, type ProviderRequest,
+  type AuthContext, type PageApiStatus, type PersonalConnectionPlacement,
+  type ProviderId, type ProviderRequest,
 } from "@flamingo/protocol";
+import { getAtFieldPath } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import {
-  checkConsumer, denied, encodeBasicSecret, isAwsOidc, isClientCredentials, isUserOAuth,
-  parseHeadersSecret, personalUser, type Consumer, type Registration,
+  checkConsumer, denied, encodeBasicSecret, isAwsOidc, isClientCredentials,
+  isPersonalUserAuth, isUserOAuth, parseHeadersSecret, personalUser,
+  type Consumer, type Registration,
 } from "./connections.ts";
 import type { ApiCallPlan, ApiOAuthClient } from "./page-apis.ts";
+import { hostsCover } from "./personal-connections.ts";
 
 export interface AwsSigV4Plan {
   region: string;
@@ -26,6 +30,95 @@ export type SharedApiCallPlan = ApiCallPlan & {
 
 export function accountOwner(env: Env, auth: AuthContext) {
   return env.MEMBER_DO.getByName(doNames.member(auth.orgId, personalUser(auth)));
+}
+
+/**
+ * Strict actor guard for personal connections:
+ * Only real signed-in human users (interactive browser session or direct user bearer token).
+ * Rejects shared views (`personalSession === false`), temporary accounts, agents, actorAgents,
+ * agent sessions, simulated roles (`asRoles`), stored bindings, and delegated `claims.act`.
+ */
+export function canUsePersonalConnection(auth: AuthContext): boolean {
+  return auth.personalSession !== false && !auth.temporary && isPersonalUserAuth(auth);
+}
+
+/** Build a synthetic service Registration so personal tokens reuse `credentialFields` and `probeProvider`. */
+export function syntheticRegistrationForPersonalConnection(input: {
+  preset: ProviderId | null;
+  hosts: readonly string[];
+  placement: PersonalConnectionPlacement;
+}): Registration {
+  const host = input.hosts[0]!;
+  const base = {
+    host,
+    hosts: [...input.hosts],
+    ...(input.preset && input.preset !== "custom" ? { preset: input.preset } : {}),
+  };
+  switch (input.placement.kind) {
+    case "bearer":
+      return { ...base, kind: "bearer" };
+    case "basic":
+      return { ...base, kind: "basic" };
+    case "header":
+      return {
+        ...base,
+        kind: "header",
+        field: input.placement.field,
+        ...(input.placement.valuePrefix !== undefined ? { valuePrefix: input.placement.valuePrefix } : {}),
+      };
+    case "query":
+      return {
+        ...base,
+        kind: "query",
+        field: input.placement.field,
+        ...(input.placement.valuePrefix !== undefined ? { valuePrefix: input.placement.valuePrefix } : {}),
+      };
+  }
+}
+
+export interface PersonalProbeResult {
+  probed: boolean;
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  label: string | null;
+}
+
+/** Run the trusted host-pinned provider probe for a personal token, extracting an account label if available. */
+export async function probePersonalConnection(input: {
+  preset: ProviderId | null;
+  hosts: readonly string[];
+  placement: PersonalConnectionPlacement;
+  secret: string;
+}): Promise<PersonalProbeResult> {
+  const started = Date.now();
+  const registration = syntheticRegistrationForPersonalConnection(input);
+  const probe = resolveConnectionProbe(registration);
+  if (!probe) {
+    return { probed: false, ok: true, status: 0, latencyMs: 0, label: null };
+  }
+  const probeHost = new URL(probe.url).hostname.toLowerCase();
+  if (!hostsCover(input.hosts, [probeHost])) {
+    return { probed: false, ok: true, status: 0, latencyMs: 0, label: null };
+  }
+  const result = await probeProvider(probe, registration, input.secret).catch(() => null);
+  const latencyMs = Date.now() - started;
+  if (!result) {
+    return { probed: true, ok: false, status: 0, latencyMs, label: null };
+  }
+  let label: string | null = null;
+  if (result.ok && result.data) {
+    const provider = providerFor(registration);
+    const labelPath = provider?.oauth?.identity?.labelPath;
+    if (labelPath) {
+      const raw = getAtFieldPath(result.data, labelPath);
+      if (typeof raw === "string" && raw.trim()) {
+        const trimmed = raw.trim();
+        label = provider?.id === "github" && !trimmed.startsWith("@") ? `@${trimmed}` : trimmed;
+      }
+    }
+  }
+  return { probed: true, ok: result.ok, status: result.status, latencyMs, label };
 }
 
 export function providerFor(registration: Registration) {
@@ -107,7 +200,50 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const grant = await org.resolveConnection(consumer, auth);
   const requested = consumer.api.auth;
-  if (!grant || requested.type !== "connection") denied();
+  if (requested.type !== "connection") denied();
+  if (!grant) {
+    if (!canUsePersonalConnection(auth)) denied();
+    if (requested.tools.length && (consumer.api.methods.length !== 1 || consumer.api.methods[0] !== "POST")) {
+      denied("MCP tools require POST only.");
+    }
+    const personal = await accountOwner(env, auth).resolvePersonalConnectionCredential({
+      name: requested.name,
+      databaseId: consumer.db,
+      apiAlias: consumer.alias,
+      generation: consumer.generation,
+      hosts: consumer.api.hosts,
+      paths: consumer.api.paths,
+      methods: consumer.api.methods,
+    });
+    if (!personal || !hostsCover(personal.hosts, consumer.api.hosts)) denied();
+    const registration = syntheticRegistrationForPersonalConnection(personal);
+    const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
+    const { headers, query } = credentialFields(registration, personal.secret);
+    return {
+      account: { app: personal.name, grant: "", scopes: requested.scopes },
+      binding: "",
+      client: async (): Promise<ApiOAuthClient> => denied(),
+      kind: registration.kind,
+      registration,
+      maintainers: [] as string[],
+      provider: provider?.id ?? null,
+      async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
+        return { auth: "headers", tokens: "viewer", connected: true };
+      },
+      start(): never {
+        denied();
+      },
+      async plan(): Promise<SharedApiCallPlan> {
+        return {
+          apiId: consumer.alias,
+          shared: true,
+          tools: requested.tools,
+          query,
+          headers,
+        };
+      },
+    };
+  }
   const { name, key, revision, registration, instance } = grant;
   checkConsumer(name, registration, consumer);
   const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);

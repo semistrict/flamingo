@@ -2,9 +2,11 @@ import { throwHttpError } from "@flamingo/client";
 import {
   API_CONNECTED_MESSAGE, FlamingoError, isValidApiId, toFlamingoError,
   type ApiAccessContext, type ApiAccessRequestOptions, type ApiApproveBody,
-  type ApiRequestAdminBody, type PageApiStatus, type ThemeAppearance,
+  type ApiPersonalConnectBody, type ApiRequestAdminBody, type PageApiStatus,
+  type ThemeAppearance,
 } from "@flamingo/protocol";
 import { SITE_REQUEST_HEADER } from "../sites/shell-config.ts";
+import { buildPersonalConnectionSection, PERSONAL_SECTION_STYLES } from "./shell-access-personal.ts";
 
 /**
  * Spoof-proof Flamingo Shell Connection Access Modal (`<flamingo-access-modal>`).
@@ -62,7 +64,8 @@ const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#1
 .btn-secondary{background:var(--sf);color:var(--fg);border:1px solid var(--bds)}.btn-secondary:hover:not(:disabled){background:var(--sfh)}
 .btn-ghost{color:var(--mu);padding:7px 10px}.btn-ghost:hover:not(:disabled){background:var(--sfh);color:var(--fg)}
 .close:focus-visible,.btn:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
-@media (max-width:480px){.backdrop{padding:10px}.header,.body,.footer{padding-left:14px;padding-right:14px}}`;
+@media (max-width:480px){.backdrop{padding:10px}.header,.body,.footer{padding-left:14px;padding-right:14px}}
+${PERSONAL_SECTION_STYLES}`;
 
 let activeModal: ActiveModal | null = null;
 const pendingByApi = new Map<string, Promise<PageApiStatus>>();
@@ -290,14 +293,36 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     }
   }
 
-  function askAdminBtn(statusEl: HTMLElement): HTMLButtonElement {
-    const btn = makeBtn("Ask an admin", "primary", () => runAction(btn, "Sending request…", statusEl, async () => {
+  function askAdminBtn(statusEl: HTMLElement, variant: "primary" | "secondary" = "primary"): HTMLButtonElement {
+    const btn = makeBtn("Ask an admin", variant, () => runAction(btn, "Sending request…", statusEl, async () => {
       const body: ApiRequestAdminBody = reason ? { reason } : {};
       await fetchJson(`${apiUrl}/request-admin`, { method: "POST", body: JSON.stringify(body) });
       btn.textContent = "Request sent";
       statusEl.append(el("div", "callout success", "Admins notified in Inbox."));
     }));
     return btn;
+  }
+
+  function appendPersonalSection(ctx: ApiAccessContext, dbTitle: string, statusEl: HTMLElement): HTMLElement | null {
+    const built = buildPersonalConnectionSection(ctx, dbTitle, statusEl, {
+      el,
+      makeBtn,
+      safeUrl,
+      connectionLabel,
+      runAction,
+      postPersonalConnect: (body: ApiPersonalConnectBody) =>
+        fetchJson<ApiAccessContext>(`${apiUrl}/personal-connect`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+      onConnected: async (next) => {
+        lastAccess = next;
+        await route(next, true);
+      },
+    });
+    if (!built) return null;
+    bodyEl.append(built.container);
+    return built.primaryFocus;
   }
 
   async function runConnectPopup(connectUrl: string | null): Promise<void> {
@@ -320,25 +345,40 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   function renderNeedsSetup(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
     const db = ctx.databaseTitle.trim() || databaseName;
-    bodyEl.append(el("p", "copy", `Your organization needs a ${connectionLabel(ctx)} connection before ${db} can use it.`), statusEl);
+    const label = connectionLabel(ctx);
+    const hasPersonal = Boolean(ctx.personalConnection?.supported);
+    if (hasPersonal) {
+      bodyEl.append(el("p", "copy", `${db} needs ${label} access. Connect with your own personal token now, or set up a shared organization connection.`));
+    } else {
+      bodyEl.append(el("p", "copy", `Your organization needs a ${label} connection before ${db} can use it.`));
+    }
+    const personalFocus = appendPersonalSection(ctx, db, statusEl);
+    bodyEl.append(statusEl);
     if (notice) statusEl.append(el("div", "callout", notice));
     const cancel = makeBtn("Cancel", "ghost", closeModal);
-    if (!ctx.canSetup) { const ask = askAdminBtn(statusEl); footerEl.append(cancel, ask); ask.focus(); return; }
+    if (!ctx.canSetup) {
+      const ask = askAdminBtn(statusEl, hasPersonal ? "secondary" : "primary");
+      footerEl.append(cancel, ask);
+      (personalFocus ?? ask).focus();
+      return;
+    }
     const retry = makeBtn("Retry", "secondary", () => runAction(retry, "Checking…", statusEl, async () => {
       const next = await fetchAccess();
       if (next.grantState === "needs_setup") renderNeedsSetup(next, "Still waiting for the connection to be set up. Finish setup in Settings, then retry.");
       else await route(next, true);
     }));
-    const setup = makeBtn("Open Connections in Settings", "primary", () => {
+    const setup = makeBtn("Open Connections in Settings", hasPersonal ? "secondary" : "primary", () => {
       window.open(safeUrl(ctx.setupUrl || "/settings/connections", true) ?? new URL("/settings/connections", location.origin).href, "_blank", "noopener");
       statusEl.replaceChildren(el("div", "callout", "Opened Settings → Connections in a new tab. Return here and click Retry once saved."));
     });
-    footerEl.append(cancel, retry, setup); setup.focus();
+    footerEl.append(cancel, retry, setup);
+    (personalFocus ?? setup).focus();
   }
 
   function renderNeedsGrant(ctx: ApiAccessContext): void {
     const statusEl = resetBody();
     const db = ctx.databaseTitle.trim() || databaseName;
+    const hasPersonal = Boolean(ctx.personalConnection?.supported);
     bodyEl.append(el("p", "copy", `${db} is asking to use your organization's ${connectionLabel(ctx)} connection.`));
     appendMetaCard([["Connection", ctx.connectionName ? [ctx.connectionName] : []], ["Target hosts", ctx.hosts], ["Requested scopes", ctx.requestedScopes]]);
     let autoBox: HTMLInputElement | null = null;
@@ -350,10 +390,20 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
       row.append(autoBox, text);
       bodyEl.append(row);
     }
+    let personalFocus: HTMLElement | null = null;
+    if (hasPersonal) {
+      bodyEl.append(el("div", "personal-divider", "or use a personal token"));
+      personalFocus = appendPersonalSection(ctx, db, statusEl);
+    }
     bodyEl.append(statusEl);
     const cancel = makeBtn("Cancel", "ghost", closeModal);
-    if (!ctx.canApprove) { const ask = askAdminBtn(statusEl); footerEl.append(cancel, ask); ask.focus(); return; }
-    const approve = makeBtn("Approve connection", "primary", () => runAction(approve, "Approving…", statusEl, async () => {
+    if (!ctx.canApprove) {
+      const ask = askAdminBtn(statusEl, hasPersonal ? "secondary" : "primary");
+      footerEl.append(cancel, ask);
+      (personalFocus ?? ask).focus();
+      return;
+    }
+    const approve = makeBtn("Approve org connection", "primary", () => runAction(approve, "Approving…", statusEl, async () => {
       const body: ApiApproveBody = { automation: Boolean(autoBox?.checked) };
       await fetchJson(`${apiUrl}/approve`, { method: "POST", body: JSON.stringify(body) });
       await route(await fetchAccess(), true);
@@ -379,7 +429,11 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
 
   function renderReady(ctx: ApiAccessContext): void {
     const statusEl = resetBody();
-    bodyEl.append(el("div", "callout success", `${connectionLabel(ctx)} is connected and ready for ${ctx.databaseTitle.trim() || databaseName}.`));
+    const db = ctx.databaseTitle.trim() || databaseName;
+    const readyText = ctx.personalConnection?.active
+      ? `${connectionLabel(ctx)} is connected with your personal token${ctx.personalConnection.savedLabel ? ` (${ctx.personalConnection.savedLabel})` : ""} for ${db}.`
+      : `${connectionLabel(ctx)} is connected and ready for ${db}.`;
+    bodyEl.append(el("div", "callout success", readyText));
     appendMetaCard([["Hosts", ctx.hosts]]);
     bodyEl.append(statusEl);
     if (ctx.auth === "oauth2" && ctx.connectUrl) {

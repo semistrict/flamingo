@@ -33,7 +33,14 @@ import {
   type InstalledApi,
   type PageApiStore,
 } from "./page-apis.ts";
-import { accountOwner, oauthSettings, providerFor, sharedApi, type SharedApiCallPlan } from "./shared-api.ts";
+import {
+  accountOwner,
+  canUsePersonalConnection,
+  oauthSettings,
+  providerFor,
+  sharedApi,
+  type SharedApiCallPlan,
+} from "./shared-api.ts";
 
 /** A one-time request for a person to enter a `$secret` value. */
 export interface SecretRequestInfo {
@@ -233,10 +240,31 @@ export class DatabaseApisRuntimeStore {
           ...(providerEntry ? { provider: providerEntry.id } : {}),
           connectionName: a.api.auth.name,
         };
-        if (!info || !info.exists || info.suspended) {
-          return { ...common, needsGrant: true, grantState: "needs_setup" as const };
-        }
-        if (!info.hasGrant) {
+        if (!info || !info.exists || info.suspended || !info.hasGrant) {
+          if (canUsePersonalConnection(hydrated) && hydrated.uid && !providerEntry?.awsOidc && info?.registration?.kind !== "aws_oidc") {
+            const consumer = this.consumer(a);
+            const personal = await accountOwner(this.deps.env, hydrated).getPersonalConnectionStatus({
+              name: a.api.auth.name,
+              databaseId: consumer.db,
+              apiAlias: consumer.alias,
+              generation: consumer.generation,
+              hosts: consumer.api.hosts,
+              paths: consumer.api.paths,
+              methods: consumer.api.methods,
+            });
+            if (personal.granted && personal.hostsMatch) {
+              return {
+                ...common,
+                auth: "headers" as const,
+                tokens: "viewer" as const,
+                connected: true,
+                grantState: "ready" as const,
+              };
+            }
+          }
+          if (!info || !info.exists || info.suspended) {
+            return { ...common, needsGrant: true, grantState: "needs_setup" as const };
+          }
           return { ...common, needsGrant: true, grantState: "needs_grant" as const };
         }
         if (!info.canResolve) {
@@ -428,8 +456,19 @@ export class DatabaseApisRuntimeStore {
     const hydrated = this.deps.hydrateAuth(auth);
     const installed = this.deps.pageApis.getSync(apiId);
     if (installed.api.auth.type === "connection") {
-      const { account } = await sharedApi(this.deps.env, hydrated, this.consumer(installed));
-      await accountOwner(this.deps.env, hydrated).disconnectAccount(account.app, account.grant);
+      if (!canUsePersonalConnection(hydrated)) denied("Use a signed-in personal session to disconnect this API.");
+      const consumer = this.consumer(installed);
+      const member = accountOwner(this.deps.env, hydrated);
+      const org = this.deps.env.ORG_DO.getByName(doNames.org(hydrated.orgId));
+      const [orgGrant, revokedPersonal] = await Promise.all([
+        org.resolveConnection(consumer, hydrated),
+        member.revokePersonalConnectionGrant(installed.api.auth.name, consumer.db, consumer.alias),
+      ]);
+      if (orgGrant) {
+        await member.disconnectAccount(orgGrant.name, orgGrant.key);
+      } else if (!revokedPersonal) {
+        denied();
+      }
     } else {
       this.deps.pageApis.deleteConnectionSync(apiId, this.connectionPrincipalSync(hydrated, installed, true));
     }

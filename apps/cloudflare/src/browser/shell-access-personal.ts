@@ -1,0 +1,192 @@
+import type { ApiAccessContext, ApiPersonalConnectBody } from "@flamingo/protocol";
+
+export interface PersonalSectionHelpers {
+  el: <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    cls?: string,
+    text?: string,
+    attrs?: Record<string, string>,
+  ) => HTMLElementTagNameMap[K];
+  makeBtn: (
+    label: string,
+    variant: "primary" | "secondary" | "ghost",
+    onClick: () => void | Promise<void>,
+  ) => HTMLButtonElement;
+  safeUrl: (raw: string | null, allowHttps: boolean) => string | null;
+  connectionLabel: (ctx: ApiAccessContext) => string;
+  runAction: (
+    btn: HTMLButtonElement,
+    busyText: string,
+    statusEl: HTMLElement,
+    fn: () => Promise<void>,
+  ) => Promise<void>;
+  postPersonalConnect: (body: ApiPersonalConnectBody) => Promise<ApiAccessContext>;
+  onConnected: (next: ApiAccessContext) => Promise<void>;
+}
+
+export const PERSONAL_SECTION_STYLES = `
+.personal-card{padding:13px 14px;border-radius:11px;background:var(--sf);border:1px solid var(--bds);display:flex;flex-direction:column;gap:10px}
+.personal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.personal-title{margin:0;font-size:13.5px;font-weight:650;color:var(--fg)}
+.personal-meta{font-size:12px;color:var(--mu);margin:0;overflow-wrap:anywhere}
+.personal-link{font-size:12px;font-weight:550;color:var(--pr);text-decoration:none;white-space:nowrap}
+.personal-link:hover{text-decoration:underline}
+.personal-form{display:flex;flex-direction:column;gap:8px}
+.personal-input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--bds);background:var(--bg);color:var(--fg);font:13px/1.4 var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);outline:none}
+.personal-input:focus{border-color:var(--pr);box-shadow:0 0 0 2px color-mix(in oklch,var(--pr) 25%,transparent)}
+.personal-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.personal-note{margin:0;font-size:11.5px;line-height:1.4;color:var(--mu)}
+.personal-toggle{all:unset;font-size:12px;color:var(--mu);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.personal-toggle:hover{color:var(--fg)}
+.personal-divider{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--mu)}
+.personal-divider::before,.personal-divider::after{content:"";flex:1;height:1px;background:var(--bd)}
+`;
+
+/**
+ * Render the in-place personal token (PAT / API key) section inside the Shadow DOM
+ * Connection Access modal. Every dynamic value is written strictly via `textContent`.
+ */
+export function buildPersonalConnectionSection(
+  ctx: ApiAccessContext,
+  dbTitle: string,
+  statusEl: HTMLElement,
+  h: PersonalSectionHelpers,
+): { container: HTMLElement; primaryFocus: HTMLElement } | null {
+  const pc = ctx.personalConnection;
+  if (!pc?.supported) return null;
+
+  const label = h.connectionLabel(ctx);
+  const card = h.el("div", "personal-card");
+  let primaryFocus: HTMLElement;
+
+  const appendScopePills = (target: HTMLElement) => {
+    const rows: Array<[string, string[]]> = [
+      ["Hosts", ctx.hosts],
+      ["Paths", ctx.paths ?? []],
+      ["Scopes", ctx.requestedScopes],
+    ];
+    for (const [rowLabel, values] of rows) {
+      if (!values.length) continue;
+      const row = h.el("div", "row");
+      const pills = h.el("div", "pills");
+      for (const v of values) pills.append(h.el("span", "pill", v));
+      row.append(h.el("span", "label", rowLabel), pills);
+      target.append(row);
+    }
+  };
+
+  const renderNewTokenForm = (container: HTMLElement): HTMLElement => {
+    container.replaceChildren();
+    const head = h.el("div", "personal-head");
+    head.append(h.el("h3", "personal-title", `Use a personal ${label} token`));
+    const docsHref = h.safeUrl(pc.docsUrl ?? null, true);
+    if (docsHref) {
+      const link = h.el("a", "personal-link", `Create token ↗`, {
+        href: docsHref,
+        target: "_blank",
+        rel: "noopener noreferrer",
+      });
+      head.append(link);
+    }
+    container.append(head);
+
+    const form = h.el("form", "personal-form");
+    const placeholder = pc.tokenHint?.trim() || "Paste your personal token or API key";
+    const input = h.el("input", "personal-input", undefined, {
+      type: "password",
+      autocomplete: "off",
+      spellcheck: "false",
+      placeholder,
+      "aria-label": `Personal ${label} token`,
+    });
+    const saveBtn = h.el("button", "btn btn-primary", "Save & connect", { type: "submit" });
+
+    async function submitNewToken() {
+      const secret = input.value.trim();
+      if (!secret) {
+        statusEl.replaceChildren(h.el("div", "callout danger", "Enter a personal token or API key first."));
+        input.focus();
+        return;
+      }
+      await h.runAction(saveBtn, "Verifying & saving…", statusEl, async () => {
+        const next = await h.postPersonalConnect({ secret });
+        input.value = "";
+        await h.onConnected(next);
+      });
+    }
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void submitNewToken();
+    });
+
+    form.append(input);
+    appendScopePills(form);
+
+    const actions = h.el("div", "personal-actions");
+    const note = h.el(
+      "p",
+      "personal-note",
+      "Encrypted & private to you — never shared with teammates or readable by this page.",
+    );
+    actions.append(saveBtn);
+    if (pc.hasSaved) {
+      const backBtn = h.el("button", "personal-toggle", "Use saved token instead", { type: "button" });
+      backBtn.addEventListener("click", () => {
+        statusEl.replaceChildren();
+        const focusEl = renderSavedTokenView(container);
+        focusEl.focus();
+      });
+      actions.append(backBtn);
+    }
+    form.append(note, actions);
+    container.append(form);
+    return input;
+  };
+
+  const renderSavedTokenView = (container: HTMLElement): HTMLElement => {
+    container.replaceChildren();
+    const head = h.el("div", "personal-head");
+    head.append(h.el("h3", "personal-title", `Use your personal ${label} token`));
+    if (pc.savedLabel) {
+      head.append(h.el("span", "pill", pc.savedLabel));
+    }
+    container.append(head);
+
+    container.append(
+      h.el(
+        "p",
+        "personal-meta",
+        `Allow ${dbTitle} to use your saved personal ${label} token for these destinations:`,
+      ),
+    );
+    appendScopePills(container);
+    container.append(
+      h.el(
+        "p",
+        "personal-note",
+        "Encrypted & private to you — never shared with teammates or readable by this page.",
+      ),
+    );
+
+    const actions = h.el("div", "personal-actions");
+    const allowBtn = h.makeBtn("Allow for this app", "primary", () =>
+      h.runAction(allowBtn, "Allowing…", statusEl, async () => {
+        const next = await h.postPersonalConnect({ useExisting: true });
+        await h.onConnected(next);
+      }),
+    );
+    const replaceBtn = h.el("button", "personal-toggle", "Replace token", { type: "button" });
+    replaceBtn.addEventListener("click", () => {
+      statusEl.replaceChildren();
+      const inputEl = renderNewTokenForm(container);
+      inputEl.focus();
+    });
+    actions.append(allowBtn, replaceBtn);
+    container.append(actions);
+    return allowBtn;
+  };
+
+  primaryFocus = pc.hasSaved ? renderSavedTokenView(card) : renderNewTokenForm(card);
+  return { container: card, primaryFocus };
+}
