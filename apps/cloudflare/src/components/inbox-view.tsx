@@ -106,13 +106,15 @@ export function InboxView({
     setFocusedEventId(null);
   }
 
-  const canMarkAllRead = computeCanMarkAllRead({
-    databaseFilter,
-    filter,
-    eventsCount: events.length,
-    unreadCount,
-  });
-  const hasReadEvents = events.some((e) => e.readAt !== null);
+  const canMarkAllRead =
+    categoryFilter === "all" &&
+    computeCanMarkAllRead({
+      databaseFilter,
+      filter,
+      eventsCount: events.length,
+      unreadCount,
+    });
+  const hasReadEvents = categoryFilter === "all" && visibleEvents.some((e) => e.readAt !== null);
   const groupedEvents = useMemo(
     () => groupInboxEvents(visibleEvents, nowMs),
     [visibleEvents, nowMs],

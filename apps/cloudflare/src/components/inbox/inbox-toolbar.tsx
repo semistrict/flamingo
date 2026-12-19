@@ -72,7 +72,7 @@ export function InboxToolbar({
               <TabsTrigger key={tab.id} value={tab.id} className="px-2.5 py-1 text-xs">
                 <span>{tab.label}</span>
                 {tab.id === "unread" && unreadCount > 0 && (
-                  <span className="rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary dark:bg-primary/25 dark:text-pink-100">
+                  <span className="rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary dark:bg-primary/20 dark:text-primary">
                     {unreadCount}
                   </span>
                 )}
