@@ -43,6 +43,7 @@ export const ORG_META_TABLE_SQL = `
     app_origin TEXT,
     org_slug TEXT,
     default_db_access TEXT NOT NULL DEFAULT 'none',
+    inherited_access_gen INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
 `;
@@ -54,6 +55,7 @@ export const ORG_META_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: s
   ["_org_meta", "app_origin", "TEXT"],
   ["_org_meta", "org_slug", "TEXT"],
   ["_org_meta", "default_db_access", "TEXT NOT NULL DEFAULT 'none'"],
+  ["_org_meta", "inherited_access_gen", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 export type OrgMetaRow = {
@@ -75,6 +77,7 @@ export type OrgMetaRow = {
   app_origin: string | null;
   org_slug: string | null;
   default_db_access: string;
+  inherited_access_gen: number;
   created_at: string;
 };
 
@@ -116,10 +119,12 @@ export interface OrgLifecycleDependencies {
   rolloverQuotaIfInitializedSync(): void;
   pruneExpiredOAuthSync(now: number): void;
   flushTeams(): Promise<void>;
+  flushInheritedRoles(): Promise<void>;
   deleteDatabase(input: { databaseId: string; confirmDatabaseId: string }): Promise<{ deleted: true; databaseId: string }>;
   recordAuditSync(entry: AuditEntryInput): void;
   fallbackActor(ownerId: string | null): AuditActor;
-  syncAllDatabasesInheritedRoles(): Promise<void>;
+  enqueueAllDatabasesInheritedRoleSyncSync(nowMs: number): number;
+  dispatchInheritedRoleSync(enqueuedCount: number): Promise<void>;
   hasBouncerOriginSeed(): boolean;
   checkBouncerOrgExists(
     origin: string,
@@ -154,6 +159,21 @@ export class OrgLifecycleStore {
     return parseOrgDefaultDbAccess(this.getMetaOrNull()?.default_db_access);
   }
 
+  getInheritedAccessGenSync(): number {
+    return this.getMetaOrNull()?.inherited_access_gen ?? 0;
+  }
+
+  bumpInheritedAccessGenSync(): number {
+    const meta = this.getMetaOrThrow();
+    const nextGen = (meta.inherited_access_gen ?? 0) + 1;
+    this.deps.sql.exec(
+      "UPDATE _org_meta SET inherited_access_gen = ? WHERE org_id = ?",
+      nextGen,
+      meta.org_id,
+    );
+    return nextGen;
+  }
+
   async setDefaultDbAccess(
     level: OrgDefaultDbAccess,
     actor?: AuditActor | null,
@@ -166,13 +186,16 @@ export class OrgLifecycleStore {
       );
     }
     const nextLevel = parsed.data;
-    const nowIso = new Date().toISOString();
-    this.deps.transactionSync(() => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const enqueuedCount = this.deps.transactionSync(() => {
       const meta = this.getMetaOrThrow();
       const previous = parseOrgDefaultDbAccess(meta.default_db_access);
+      const nextGen = (meta.inherited_access_gen ?? 0) + 1;
       this.deps.sql.exec(
-        "UPDATE _org_meta SET default_db_access = ? WHERE org_id = ?",
+        "UPDATE _org_meta SET default_db_access = ?, inherited_access_gen = ? WHERE org_id = ?",
         nextLevel,
+        nextGen,
         meta.org_id,
       );
       this.deps.recordAuditSync({
@@ -184,9 +207,10 @@ export class OrgLifecycleStore {
         details: { previousDefaultDbAccess: previous, defaultDbAccess: nextLevel },
         nowIso,
       });
+      return this.deps.enqueueAllDatabasesInheritedRoleSyncSync(nowMs);
     });
 
-    await this.deps.syncAllDatabasesInheritedRoles();
+    await this.deps.dispatchInheritedRoleSync(enqueuedCount);
     return { defaultDbAccess: nextLevel };
   }
 
@@ -417,6 +441,7 @@ export class OrgLifecycleStore {
       for (const table of [
         "_org_meta",
         "_team_sync_outbox",
+        "_inherited_role_sync_outbox",
         "_team_members",
         "_database_teams",
         "_database_user_grants",
@@ -452,6 +477,7 @@ export class OrgLifecycleStore {
       this.deps.pruneExpiredOAuthSync(now);
     });
     await this.deps.flushTeams();
+    await this.deps.flushInheritedRoles();
     const nextTemp = await this.handleTemporaryExpiry(now);
     if (nextTemp !== null) await this.scheduleAlarm(Math.max(nextTemp, Date.now()));
   }

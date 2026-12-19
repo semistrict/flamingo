@@ -53,6 +53,7 @@ import {
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type FolderRoleGrant,
+  type InheritedRoleGrant,
   type OidcProviderConfig,
   type OrgDefaultDbAccess,
   type OrgThemeInput,
@@ -121,10 +122,16 @@ export class OrgDO extends FlamingoDurableObject {
       rolloverQuotaIfInitializedSync: () => this.quotas.rolloverIfInitializedSync(),
       pruneExpiredOAuthSync: (now) => this.oauth.pruneExpiredSync(now),
       flushTeams: () => this.teams.flush(),
+      flushInheritedRoles: async () => {
+        await this.folders.drainInheritedRoleSyncOutbox();
+      },
       deleteDatabase: (input) => this.deleteDatabase(input),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
-      syncAllDatabasesInheritedRoles: () => this.folders.syncAllDatabasesInheritedRoles(),
+      enqueueAllDatabasesInheritedRoleSyncSync: (nowMs) =>
+        this.folders.enqueueAllDatabasesInheritedRoleSyncSync(nowMs),
+      dispatchInheritedRoleSync: (enqueuedCount) =>
+        this.folders.dispatchInheritedRoleSync(enqueuedCount),
       hasBouncerOriginSeed: () => Boolean(this.env.BOUNCER_ORIGIN_SEED),
       checkBouncerOrgExists: (origin, bouncerOrgId) => checkBouncerOrgExists(this.env, origin, bouncerOrgId),
     });
@@ -135,6 +142,9 @@ export class OrgDO extends FlamingoDurableObject {
         .getByName(doNames.member(this.lifecycle.getMetaOrThrow().org_id, uid)).syncTeams(teams, revision),
       revoke: (db, team) => this.env.DATABASE_DO
         .getByName(doNames.database(this.lifecycle.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
+      onTeamDeletedSync: (teamId) => {
+        this.folders.revokeDeletedTeamSync(teamId);
+      },
     });
     this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
@@ -143,12 +153,15 @@ export class OrgDO extends FlamingoDurableObject {
       transaction: (fn) => ctx.storage.transactionSync(fn),
       getOrgId: () => this.lifecycle.getMetaOrThrow().org_id,
       getDefaultDbAccessSync: () => this.lifecycle.getDefaultDbAccessSync(),
+      getInheritedAccessGenSync: () => this.lifecycle.getInheritedAccessGenSync(),
+      bumpInheritedAccessGenSync: () => this.lifecycle.bumpInheritedAccessGenSync(),
+      scheduleAlarm: (at) => this.lifecycle.scheduleAlarm(at),
       resolveTeamSlugSync: (slug) => this.teams.resolve(slug),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       getDatabaseMetaSync: (databaseId) => this.databases.getDatabaseMetaSync(databaseId),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
-      syncDatabaseInheritedRoles: (orgId, databaseId, grants) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants),
+      syncDatabaseInheritedRoles: (orgId, databaseId, grants, generation) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants, generation),
       recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
       reportDatabaseMoveActivity: (input) =>
@@ -245,8 +258,8 @@ export class OrgDO extends FlamingoDurableObject {
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).cancelImport(token),
       initializeDatabase: (orgId, databaseId, input) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).initialize(input),
-      syncDatabaseInheritedRoles: (orgId, databaseId, grants) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants),
+      syncDatabaseInheritedRoles: (_orgId, databaseId) =>
+        this.folders.syncDatabaseNowOrRetry(databaseId),
       purgeDatabaseData: (orgId, databaseId) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).purgeAllData(),
       setDatabaseName: (orgId, databaseId, name, actor) =>
@@ -285,6 +298,7 @@ export class OrgDO extends FlamingoDurableObject {
         this.slugs.backfillMissingSync();
       });
       if (this.teams.hasPendingSync()) await this.lifecycle.scheduleAlarm(Date.now() + 30_000);
+      if (this.folders.hasPendingInheritedRoleSync()) await this.lifecycle.scheduleAlarm(Date.now());
     });
   }
 
@@ -439,8 +453,17 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async deleteTeam(teamId: string) {
-    const deleted = await this.teams.delete(teamId);
-    await this.folders.revokeDeletedTeam(teamId);
+    let deleted: { deleted: true; teamId: string };
+    try {
+      deleted = await this.teams.delete(teamId);
+    } finally {
+      const pendingCount = this.ctx.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM _inherited_role_sync_outbox")
+        .toArray()[0]?.c ?? 0;
+      if (pendingCount > 0) {
+        await this.folders.dispatchInheritedRoleSync(pendingCount).catch(() => {});
+      }
+    }
     this.events.emit(["teams", "folders", "audit"]);
     return deleted;
   }
@@ -745,6 +768,12 @@ export class OrgDO extends FlamingoDurableObject {
     const res = await this.folders.setFolderRole(input);
     this.events.emit(["folders", "audit"]);
     return res;
+  }
+
+  async getInheritedRolesForDatabase(
+    databaseId: string,
+  ): Promise<{ generation: number; grants: InheritedRoleGrant[] }> {
+    return this.folders.getInheritedRolesForDatabaseSync(databaseId);
   }
 
   async getDefaultDbAccess(): Promise<OrgDefaultDbAccess> {

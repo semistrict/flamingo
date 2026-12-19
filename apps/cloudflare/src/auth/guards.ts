@@ -6,6 +6,9 @@ import {
   type MemberContext,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import { isEligibleForOrgMemberRoles } from "../dos/database-roles.ts";
+
+export { isEligibleForOrgMemberRoles };
 
 /** Read team authority at its source, even while a MemberDO update is pending retry. */
 export async function currentMember(env: Env, orgId: string, uid: string): Promise<MemberContext | null> {
@@ -64,14 +67,16 @@ export async function currentMembership(env: Env, snapshot: AuthContext): Promis
 
 export async function databaseRoles(
   env: Env,
-  auth: Pick<AuthContext, "orgId" | "uid" | "member" | "teams" | "isGuest">,
+  auth: Pick<AuthContext, "orgId" | "uid" | "member" | "teams" | "isGuest"> &
+    Partial<Pick<AuthContext, "principalType" | "temporary">>,
   databaseId: string,
 ): Promise<string[]> {
   assertDatabaseGrant(auth, databaseId);
   const teams = auth.teams ?? auth.member?.teams ?? [];
+  const includeOrgMembers = isEligibleForOrgMemberRoles(auth);
   const roles = auth.uid
     ? await env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
-        .getPrincipalRoles(auth.uid, teams.map((team) => team.id))
+        .getPrincipalRoles(auth.uid, teams.map((team) => team.id), includeOrgMembers)
     : [];
   if (auth.isGuest || auth.member?.isGuest) assertGuestGrant(auth.member, roles, databaseId);
   return roles;

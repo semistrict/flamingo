@@ -210,23 +210,33 @@ export class LiveSocketAuth {
             ),
           };
         }
-        const actorAuth: AuthContext = {
+        const actorIsGuest = Boolean(freshMember.isGuest) || freshMember.roles.includes("guest");
+        const actorAuthBase: AuthContext = {
           orgId: raw.orgId,
           principalType: actorType,
           uid: actorUid,
           issuer: raw.issuer,
+          isGuest: actorIsGuest,
           member: {
             id: freshMember.id,
             roles: [...freshMember.roles],
             dbGrants: [...freshMember.dbGrants],
+            teams: freshMember.teams,
+            isGuest: actorIsGuest,
           },
-          dbRoles: this.deps.getPrincipalRolesSync(actorUid, freshMember.teams?.map((team) => team.id)),
+          teams: freshMember.teams,
+          dbRoles: [],
           agent: null,
           session: null,
           claims: {},
           scopes: raw.scopes,
+          temporary: raw.temporary,
         };
-        if (freshMember.isGuest) {
+        const actorAuth: AuthContext = {
+          ...actorAuthBase,
+          dbRoles: this.deps.rolesForAuth(actorAuthBase),
+        };
+        if (actorIsGuest) {
           try {
             assertGuestGrant(freshMember, actorAuth.dbRoles, databaseId);
           } catch (error) {
@@ -271,7 +281,7 @@ export class LiveSocketAuth {
       try {
         assertGuestGrant(
           freshMember,
-          this.deps.getPrincipalRolesSync(raw.uid, teams.map((team) => team.id)),
+          this.deps.rolesForAuth({ ...raw, ...fresh }),
           databaseId,
         );
       } catch (error) {

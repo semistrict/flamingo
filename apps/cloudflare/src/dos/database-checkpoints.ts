@@ -18,6 +18,7 @@ import type { DatabaseIndexes } from "./database-indexes.ts";
 import { LEGACY_KEY_ID } from "./database-keyring.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
+import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
 import type { PlainRecordRow, RecordStore } from "./record-store.ts";
 
@@ -340,9 +341,14 @@ export class DatabaseCheckpointsStore {
     const meta = this.deps.assertOrg(auth);
     // Only someone who may roll the database back may record a rollback in its audit log.
     const hydrated = this.rollbackCallerSync(auth);
-    this.recordRollbackSync(hydrated, rollback);
-    this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
-    this.deps.scheduleRoleSync(Date.now());
+    this.deps.transactionSync(() => {
+      // Never allow a PITR bookmark rollback to resurrect revoked folder or org-default grants.
+      this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+      this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
+      this.recordRollbackSync(hydrated, rollback);
+      this.deps.scheduleRoleSync(Date.now());
+    });
+    this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "roles", "meta", "audit"]);
     await this.deps.resetDatabaseSiteInfo(meta);
     await this.emitRollbackActivity(meta, hydrated, rollback);
   }
@@ -365,6 +371,8 @@ export class DatabaseCheckpointsStore {
       this.deps.indexes.clearRefsSync();
       this.deps.sql.exec("DELETE FROM _rules");
       this.deps.sql.exec("DELETE FROM _db_roles");
+      this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+      this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
 
       this.deps.records.restoreSync(snap.records);
       // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).

@@ -1,5 +1,10 @@
 import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// `buildMagicNavItems` is a pure helper; avoid loading UI primitives that use `@/lib/utils` under workerd Vitest.
+vi.mock("../src/components/home/folder-share-dialog", () => ({
+  FolderShareDialog: () => null,
+}));
 import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../src/server/console-fns.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";

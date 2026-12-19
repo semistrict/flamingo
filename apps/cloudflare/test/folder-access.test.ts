@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   createId,
@@ -13,6 +13,7 @@ import type {
   DatabaseShareState,
   FolderShareState,
 } from "../src/api/console-databases-api.ts";
+import { databaseRoles } from "../src/auth/guards.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import { isEligibleForOrgMemberRoles } from "../src/dos/database-roles.ts";
 import { failure, setup } from "./code-setup.ts";
@@ -589,5 +590,321 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     } finally {
       restore();
     }
+  }, 30_000);
+
+  it("ignores stale inherited-role generations, drains durable OrgDO outbox via alarm, and pulls fresh roles on PITR checkpoint restore (H1 + M6)", async () => {
+    const orgId = createId("org");
+    const ownerId = createId("user");
+    const bobId = createId("user");
+    const carolId = createId("user");
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "Outbox & PITR Org", opsLimit: 100_000 });
+
+    const authFor = (uid: string, roles: string[] = ["member"]): AuthContext => ({
+      orgId,
+      principalType: "user",
+      uid,
+      issuer: null,
+      member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    });
+
+    const ownerAuth = authFor(ownerId, ["admin"]);
+    const bobAuth = authFor(bobId);
+    const carolAuth = authFor(carolId);
+
+    const folder = await orgStub.createFolder({ name: "Protected Folder" });
+    const db = await orgStub.createDatabase({
+      name: "Gen DB",
+      ownerId,
+      folderId: folder.id,
+    });
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
+    await dbStub.rulesApply(ownerAuth, { rules: ROLE_GATED_RULES });
+    await dbStub.createRecord(ownerAuth, "items", { title: "v1" }, { id: "doc1" });
+
+    // 1. Grant bob editor on folder -> generation bumps & syncs
+    await orgStub.setFolderRole({ folderId: folder.id, principalId: bobId, roles: ["editor"] });
+    const snapAfterGrant = await orgStub.getInheritedRolesForDatabase(db.id);
+    expect(snapAfterGrant.generation).toBeGreaterThanOrEqual(1);
+    expect(snapAfterGrant.grants.some((g) => g.principalId === bobId)).toBe(true);
+    expect(await dbStub.getRecord(bobAuth, "items/doc1")).toBeTruthy();
+
+    // Save a checkpoint while bob STILL holds the folder editor grant
+    const checkpoint = await dbStub.createCheckpoint(ownerAuth, "while-bob-had-access");
+
+    // 2. Revoke bob and grant carol viewer -> generation advances
+    await orgStub.setFolderRole({ folderId: folder.id, principalId: bobId, roles: [] });
+    await orgStub.setFolderRole({ folderId: folder.id, principalId: carolId, roles: ["viewer"] });
+    const snapAfterRevoke = await orgStub.getInheritedRolesForDatabase(db.id);
+    expect(snapAfterRevoke.generation).toBeGreaterThan(snapAfterGrant.generation);
+    expect(snapAfterRevoke.grants.some((g) => g.principalId === bobId)).toBe(false);
+    expect(snapAfterRevoke.grants.some((g) => g.principalId === carolId)).toBe(true);
+    expect((await failure(dbStub.getRecord(bobAuth, "items/doc1"))).code).toBe("RULE_DENIED");
+    expect(await dbStub.getRecord(carolAuth, "items/doc1")).toBeTruthy();
+
+    // 3. Stale generation passed to syncInheritedRoles MUST be ignored (cannot resurrect bob)
+    await dbStub.syncInheritedRoles(snapAfterGrant.grants, snapAfterGrant.generation);
+    const inheritedAfterStale = await dbStub.listInheritedRoles(ownerAuth);
+    expect(inheritedAfterStale.some((g) => g.principalId === bobId)).toBe(false);
+    expect(inheritedAfterStale.some((g) => g.principalId === carolId)).toBe(true);
+    expect((await failure(dbStub.getRecord(bobAuth, "items/doc1"))).code).toBe("RULE_DENIED");
+
+    // 4. Outbox alarm drains pending inherited-role syncs cleanly
+    await runInDurableObject(dbStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _db_inherited_roles");
+      state.storage.sql.exec("DELETE FROM _meta WHERE k = 'inherited_access_gen'");
+    });
+    expect(await dbStub.listInheritedRoles(ownerAuth)).toEqual([]);
+
+    await runInDurableObject(orgStub, (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO _inherited_role_sync_outbox (database_id, enqueued_at) VALUES (?, ?)",
+        db.id,
+        Date.now(),
+      );
+    });
+    await runInDurableObject(orgStub, (instance) => instance.alarm());
+
+    const remainingOutbox = await runInDurableObject(orgStub, (_instance, state) =>
+      state.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _inherited_role_sync_outbox").toArray()[0]!.c,
+    );
+    expect(remainingOutbox).toBe(0);
+    const inheritedAfterAlarm = await dbStub.listInheritedRoles(ownerAuth);
+    expect(inheritedAfterAlarm.some((g) => g.principalId === carolId)).toBe(true);
+    expect(inheritedAfterAlarm.some((g) => g.principalId === bobId)).toBe(false);
+
+    // 5. PITR / checkpoint restore pulls fresh inherited roles from OrgDO and NEVER resurrects bob
+    // Simulate a bookmark restore bringing back the old _db_inherited_roles row and old generation
+    await runInDurableObject(dbStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _db_inherited_roles");
+      state.storage.sql.exec(
+        `INSERT INTO _db_inherited_roles (source, principal_id, roles_json, folder_id, folder_name, updated_at)
+         VALUES ('folder', ?, '["editor"]', ?, 'Protected Folder', ?)`,
+        bobId,
+        folder.id,
+        new Date().toISOString(),
+      );
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO _meta (k, v) VALUES ('inherited_access_gen', ?)",
+        String(snapAfterGrant.generation),
+      );
+    });
+    expect(await dbStub.getRecord(bobAuth, "items/doc1")).toBeTruthy();
+
+    await dbStub.rollbackToCheckpoint(ownerAuth, checkpoint.checkpointId);
+    const inheritedAfterRollback = await dbStub.listInheritedRoles(ownerAuth);
+    expect(inheritedAfterRollback.some((g) => g.principalId === bobId)).toBe(false);
+    expect(inheritedAfterRollback.some((g) => g.principalId === carolId)).toBe(true);
+    expect((await failure(dbStub.getRecord(bobAuth, "items/doc1"))).code).toBe("RULE_DENIED");
+    expect(await dbStub.getRecord(carolAuth, "items/doc1")).toBeTruthy();
+
+    // Also verify recordRestoredRollback (platform PITR bookmark path) clears & pulls fresh grants
+    await runInDurableObject(dbStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _db_inherited_roles");
+      state.storage.sql.exec(
+        `INSERT INTO _db_inherited_roles (source, principal_id, roles_json, folder_id, folder_name, updated_at)
+         VALUES ('folder', ?, '["editor"]', ?, 'Protected Folder', ?)`,
+        bobId,
+        folder.id,
+        new Date().toISOString(),
+      );
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO _meta (k, v) VALUES ('inherited_access_gen', '999999')",
+      );
+    });
+    await dbStub.recordRestoredRollback(ownerAuth, {
+      restored: true,
+      checkpointId: checkpoint.checkpointId,
+      bookmark: checkpoint.bookmark,
+      label: checkpoint.label ?? null,
+    });
+    const inheritedAfterBookmarkRestore = await dbStub.listInheritedRoles(ownerAuth);
+    expect(inheritedAfterBookmarkRestore.some((g) => g.principalId === bobId)).toBe(false);
+    expect(inheritedAfterBookmarkRestore.some((g) => g.principalId === carolId)).toBe(true);
+    expect((await failure(dbStub.getRecord(bobAuth, "items/doc1"))).code).toBe("RULE_DENIED");
+  }, 30_000);
+
+  it("keeps Worker-side databaseRoles() aligned with DatabaseDO on '*', folder, and org-default roles (M3)", async () => {
+    const orgId = createId("org");
+    const ownerId = createId("user");
+    const memberId = createId("user");
+    const guestId = createId("user");
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "M3 Parity Org", opsLimit: 100_000 });
+    const folder = await orgStub.createFolder({ name: "Shared" });
+    const db = await orgStub.createDatabase({ name: "Parity DB", ownerId, folderId: folder.id });
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
+
+    const ownerAuth: AuthContext = {
+      orgId,
+      principalType: "user",
+      uid: ownerId,
+      issuer: null,
+      member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin"], dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    };
+    const memberAuth: AuthContext = {
+      orgId,
+      principalType: "user",
+      uid: memberId,
+      issuer: null,
+      member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    };
+    const tempAuth: AuthContext = {
+      ...memberAuth,
+      temporary: true,
+    };
+    const guestAuth: AuthContext = {
+      orgId,
+      principalType: "user",
+      uid: guestId,
+      issuer: null,
+      isGuest: true,
+      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], dbGrants: [db.id], isGuest: true },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["data:read"],
+    };
+
+    // Org default = viewer, folder '*' = editor, direct '*' = reviewer
+    await orgStub.setDefaultDbAccess("viewer");
+    await orgStub.setFolderRole({
+      folderId: folder.id,
+      principalId: ORG_MEMBERS_PRINCIPAL_ID,
+      roles: ["editor"],
+    });
+    await dbStub.setPrincipalRoles(ownerAuth, ORG_MEMBERS_PRINCIPAL_ID, ["reviewer"]);
+
+    // Worker-side databaseRoles() returns all '*' roles for real org members
+    const workerMemberRoles = await databaseRoles(env, memberAuth, db.id);
+    expect([...workerMemberRoles].sort()).toEqual(["editor", "reviewer", "viewer"]);
+
+    // Temporary account and guest MUST NOT receive any '*' roles from Worker-side databaseRoles()
+    expect(await databaseRoles(env, tempAuth, db.id)).toEqual([]);
+    expect(await databaseRoles(env, guestAuth, db.id)).toEqual([]);
+
+    // Direct DatabaseDO.getPrincipalRoles defaults includeOrgMembers = false (fail-closed)
+    expect(await dbStub.getPrincipalRoles(memberId)).toEqual([]);
+    expect([...(await dbStub.getPrincipalRoles(memberId, [], true))].sort()).toEqual([
+      "editor",
+      "reviewer",
+      "viewer",
+    ]);
+  }, 30_000);
+
+  it("includes folder-granted databases in guest OrgOverview discovery and concrete folder users in stakeholders (M7)", async () => {
+    const orgId = createId("org");
+    const ownerId = createId("user");
+    const guestDirectId = createId("user");
+    const guestTeamId = createId("user");
+    const guestOutsiderId = createId("user");
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "Guest Folder Org", opsLimit: 100_000 });
+    for (const uid of [ownerId, guestDirectId, guestTeamId, guestOutsiderId]) {
+      await env.MEMBER_DO.getByName(doNames.member(orgId, uid)).upsertMember({
+        orgId,
+        principalId: uid,
+        principalType: "user",
+        roles: uid === ownerId ? ["admin"] : ["guest"],
+        dbGrants: ["*"],
+      });
+    }
+
+    const contractorTeam = await orgStub.createTeam({ name: "Contractors", slug: "contractors", external: true });
+    await orgStub.addTeamMember({ teamId: contractorTeam.id, userId: guestTeamId, role: "member" });
+
+    const sharedFolder = await orgStub.createFolder({ name: "Partner Folder" });
+    const orgOnlyFolder = await orgStub.createFolder({ name: "Org Only Folder" });
+
+    const partnerDb = await orgStub.createDatabase({
+      name: "Partner DB",
+      ownerId,
+      folderId: sharedFolder.id,
+    });
+    const orgOnlyDb = await orgStub.createDatabase({
+      name: "Internal DB",
+      ownerId,
+      folderId: orgOnlyFolder.id,
+    });
+
+    // Org-only folder grants '*' -> guests MUST NEVER discover Internal DB
+    await orgStub.setFolderRole({
+      folderId: orgOnlyFolder.id,
+      principalId: ORG_MEMBERS_PRINCIPAL_ID,
+      roles: ["editor"],
+    });
+    await orgStub.setDefaultDbAccess("viewer");
+
+    // Partner folder grants direct guest user + external team
+    await orgStub.setFolderRole({
+      folderId: sharedFolder.id,
+      principalId: guestDirectId,
+      roles: ["viewer"],
+    });
+    await orgStub.setFolderRole({
+      folderId: sharedFolder.id,
+      principalId: contractorTeam.id,
+      roles: ["editor"],
+    });
+
+    const guestCaller = (uid: string) => ({
+      uid,
+      isGuest: true,
+      member: { id: `mem_${orgId}:${uid}`, roles: ["guest"], dbGrants: ["*"], isGuest: true },
+    });
+
+    // Direct folder guest discovers Partner DB + Partner Folder, NOT Internal DB
+    const directOverview = (await orgStub.getOverview(guestCaller(guestDirectId))) as unknown as OrgOverview;
+    expect(directOverview.databases.map((d) => d.id)).toEqual([partnerDb.id]);
+    expect(directOverview.folders.map((f) => f.id)).toEqual([sharedFolder.id]);
+
+    // Team folder guest discovers Partner DB + Partner Folder, NOT Internal DB
+    const teamOverview = (await orgStub.getOverview(guestCaller(guestTeamId))) as unknown as OrgOverview;
+    expect(teamOverview.databases.map((d) => d.id)).toEqual([partnerDb.id]);
+    expect(teamOverview.folders.map((f) => f.id)).toEqual([sharedFolder.id]);
+
+    // Outsider guest sees neither DB (never inherits '*' folder or org default)
+    const outsiderOverview = (await orgStub.getOverview(guestCaller(guestOutsiderId))) as unknown as OrgOverview;
+    expect(outsiderOverview.databases).toEqual([]);
+    expect(outsiderOverview.folders).toEqual([]);
+
+    // Stakeholder resolution includes concrete usr_* folder grant (guestDirectId), never '*' or tm_*
+    const partnerDbStub = env.DATABASE_DO.getByName(doNames.database(orgId, partnerDb.id));
+    const stakeholders = await runInDurableObject(partnerDbStub, (instance) => {
+      // Access the underlying roles store's stakeholder resolution via DatabaseDO's internal stores
+      const stores = (instance as unknown as { stores: { rolesStore: { listStakeholderUserIdsSync(): string[] } } }).stores;
+      return stores.rolesStore.listStakeholderUserIdsSync();
+    });
+    expect(stakeholders).toContain(ownerId);
+    expect(stakeholders).toContain(guestDirectId);
+    expect(stakeholders).not.toContain(ORG_MEMBERS_PRINCIPAL_ID);
+    expect(stakeholders).not.toContain(contractorTeam.id);
+
+    // Org-only DB with '*' folder grant must NOT include '*' as stakeholder
+    const orgOnlyDbStub = env.DATABASE_DO.getByName(doNames.database(orgId, orgOnlyDb.id));
+    const orgOnlyStakeholders = await runInDurableObject(orgOnlyDbStub, (instance) => {
+      const stores = (instance as unknown as { stores: { rolesStore: { listStakeholderUserIdsSync(): string[] } } }).stores;
+      return stores.rolesStore.listStakeholderUserIdsSync();
+    });
+    expect(orgOnlyStakeholders).toEqual([ownerId]);
   }, 30_000);
 });

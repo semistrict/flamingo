@@ -12,6 +12,8 @@ import {
 import { isDatabaseOwner } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
 
+export const INHERITED_ACCESS_GEN_META_KEY = "inherited_access_gen";
+
 export const ROLES_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS _db_roles (
     principal_id TEXT PRIMARY KEY,
@@ -62,6 +64,10 @@ export interface DatabaseRolesDependencies {
     databaseId: string,
     grants: Array<{ principalId: string; roles: string[] }>,
   ): Promise<string[]>;
+  getOrgInheritedRoles(
+    orgId: string,
+    databaseId: string,
+  ): Promise<{ generation: number; grants: InheritedRoleGrant[] }>;
   resolveOrgTeamSlug(orgId: string, slug: string): Promise<string>;
   syncOrgDatabaseTeamRoles(orgId: string, databaseId: string, teamId: string, roles: string[]): Promise<void>;
   syncOrgDatabaseUserGrant(orgId: string, databaseId: string, userId: string, granted: boolean): Promise<void>;
@@ -88,13 +94,18 @@ export function assertAssignableDatabaseRoles(principalId: string, cleanRoles: s
  * True ONLY for real non-guest, non-temporary organization members (human users or org agents).
  * Guests, anonymous/shared-view visitors, and temporary accounts MUST NEVER inherit `"*"` roles.
  */
-export function isEligibleForOrgMemberRoles(auth: AuthContext): boolean {
+export function isEligibleForOrgMemberRoles(
+  auth: Pick<AuthContext, "isGuest" | "member" | "temporary"> &
+    Partial<Pick<AuthContext, "principalType">>,
+): boolean {
   return (
     !auth.isGuest &&
     !auth.member?.isGuest &&
     !auth.member?.roles.includes("guest") &&
     !auth.temporary &&
-    (auth.principalType === "user" || auth.principalType === "agent") &&
+    (auth.principalType === undefined ||
+      auth.principalType === "user" ||
+      auth.principalType === "agent") &&
     Boolean(auth.member)
   );
 }
@@ -123,6 +134,7 @@ export class DatabaseRolesStore {
   purgeSync(): void {
     this.deps.sql.exec("DELETE FROM _db_roles");
     this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+    this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
   }
 
   /**
@@ -223,10 +235,33 @@ export class DatabaseRolesStore {
 
   /* ----------------------------- Inherited Roles Sync ----------------------------- */
 
-  /** Atomically replace all locally cached inherited roles (folder + org default). Called by OrgDO. */
-  syncInheritedRoles(grants: InheritedRoleGrant[]): void {
+  private getStoredInheritedAccessGenSync(): number | null {
+    const row = this.deps.sql
+      .exec<{ v: string }>("SELECT v FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY)
+      .toArray()[0];
+    if (!row) return null;
+    const parsed = Number(row.v);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  /**
+   * Atomically replace all locally cached inherited roles (folder + org default). Called by OrgDO
+   * or during post-restore / role_sync catalog reconciliation. Ignores stale snapshots whose
+   * monotonic `generation` is older than the stored generation unless `opts.force` is set.
+   */
+  syncInheritedRoles(
+    grants: InheritedRoleGrant[],
+    generation?: number,
+    opts?: { force?: boolean },
+  ): void {
     const now = new Date().toISOString();
-    this.deps.transactionSync(() => {
+    const applied = this.deps.transactionSync(() => {
+      if (generation !== undefined && !opts?.force) {
+        const storedGen = this.getStoredInheritedAccessGenSync();
+        if (storedGen !== null && generation < storedGen) {
+          return false;
+        }
+      }
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       for (const grant of grants) {
         const cleanRoles = normalizeDatabaseRoles(grant.roles);
@@ -244,8 +279,18 @@ export class DatabaseRolesStore {
           now,
         );
       }
+      if (generation !== undefined) {
+        this.deps.sql.exec(
+          "INSERT OR REPLACE INTO _meta (k, v) VALUES (?, ?)",
+          INHERITED_ACCESS_GEN_META_KEY,
+          String(generation),
+        );
+      }
+      return true;
     });
-    this.deps.broadcastInvalidation?.(["roles", "audit"]);
+    if (applied) {
+      this.deps.broadcastInvalidation?.(["roles", "audit"]);
+    }
   }
 
   listInheritedRolesSync(): InheritedRoleGrant[] {
@@ -289,15 +334,21 @@ export class DatabaseRolesStore {
     this.deps.broadcastInvalidation?.(["roles", "audit"]);
   }
 
-  async syncRoleCatalog(): Promise<void> {
+  async syncRoleCatalog(opts?: { forceInherited?: boolean }): Promise<void> {
     const meta = this.deps.getMetaOrThrow();
-    const deleted = await this.deps.replaceOrgDatabaseGrants(meta.orgId, meta.databaseId, this.listRolesSync());
+    const [deleted, inherited] = await Promise.all([
+      this.deps.replaceOrgDatabaseGrants(meta.orgId, meta.databaseId, this.listRolesSync()),
+      this.deps.getOrgInheritedRoles(meta.orgId, meta.databaseId),
+    ]);
     if (deleted.length) {
       this.deps.sql.exec(
         "DELETE FROM _db_roles WHERE principal_id IN (SELECT value FROM json_each(?))",
         JSON.stringify(deleted),
       );
     }
+    this.syncInheritedRoles(inherited.grants, inherited.generation, {
+      force: opts?.forceInherited,
+    });
   }
 
   async setPrincipalRoles(
@@ -417,6 +468,16 @@ export class DatabaseRolesStore {
       // An explicit revocation also overrides an old session participant list.
       if (row.role_count > 0) ids.add(row.principal_id);
       else ids.delete(row.principal_id);
+    }
+    const inheritedRows = this.deps.sql
+      .exec<{ principal_id: string }>(
+        `SELECT DISTINCT principal_id FROM _db_inherited_roles
+         WHERE principal_id LIKE 'usr_%' AND principal_id != ? AND json_array_length(roles_json) > 0`,
+        ORG_MEMBERS_PRINCIPAL_ID,
+      )
+      .toArray();
+    for (const row of inheritedRows) {
+      ids.add(row.principal_id);
     }
     return [...ids].filter((id) => !id.startsWith("tm_") && id !== ORG_MEMBERS_PRINCIPAL_ID);
   }

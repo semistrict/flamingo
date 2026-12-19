@@ -53,6 +53,7 @@ export class OrgTeamStore {
       scheduleRetry(): Promise<void>;
       syncMember(userId: string, teams: MemberTeamSummary[], revision: number): Promise<void>;
       revoke(databaseId: string, teamId: string): Promise<void>;
+      onTeamDeletedSync?(teamId: string): void;
     },
   ) {}
 
@@ -126,6 +127,7 @@ export class OrgTeamStore {
       this.sql.exec("DELETE FROM _database_teams WHERE team_id = ?", teamId);
       this.sql.exec("DELETE FROM _team_members WHERE team_id = ?", teamId);
       this.sql.exec("DELETE FROM _teams WHERE id = ?", teamId);
+      this.callbacks.onTeamDeletedSync?.(teamId);
     });
     await this.flush(true);
     return { deleted: true as const, teamId };
@@ -160,13 +162,25 @@ export class OrgTeamStore {
 
   // Catalog visibility only. DatabaseDO checks its own grants before every guest operation.
   guestDatabases(userId: string, grants: string[]): Set<string> {
+    const visible = new Set(grants.filter((id) => id !== "*"));
+    if (!grants.includes("*") || !userId || userId === "*") return visible;
     const rows = this.sql.exec<{ database_id: string }>(`
       SELECT database_id FROM _database_user_grants WHERE user_id = ?
       UNION SELECT d.database_id FROM _database_teams d
-        JOIN _team_members m ON d.team_id = m.team_id WHERE m.user_id = ?`, userId, userId,
+        JOIN _team_members m ON d.team_id = m.team_id WHERE m.user_id = ?
+      UNION SELECT db.id AS database_id FROM _databases db
+        JOIN _folder_roles fr ON fr.folder_id = db.folder_id
+        WHERE fr.principal_id = ? AND fr.principal_id != '*' AND json_array_length(fr.roles_json) > 0
+      UNION SELECT db.id AS database_id FROM _databases db
+        JOIN _folder_roles fr ON fr.folder_id = db.folder_id
+        JOIN _team_members m ON fr.principal_id = m.team_id
+        WHERE m.user_id = ? AND fr.principal_id != '*' AND json_array_length(fr.roles_json) > 0`,
+      userId,
+      userId,
+      userId,
+      userId,
     ).toArray();
-    const visible = new Set(grants.filter((id) => id !== "*"));
-    if (grants.includes("*")) for (const row of rows) visible.add(row.database_id);
+    for (const row of rows) visible.add(row.database_id);
     return visible;
   }
 

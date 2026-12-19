@@ -160,6 +160,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     actorFromAuth,
     scheduleRoleSync: hooks.scheduleRoleSync,
     replaceOrgDatabaseGrants: (orgId, databaseId, grants) => orgDo(orgId).replaceDatabaseGrants(databaseId, grants),
+    getOrgInheritedRoles: (orgId, databaseId) => orgDo(orgId).getInheritedRolesForDatabase(databaseId),
     resolveOrgTeamSlug: (orgId, slug) => orgDo(orgId).resolveTeamSlug(slug),
     syncOrgDatabaseTeamRoles: (orgId, databaseId, teamId, roles) =>
       orgDo(orgId).syncDatabaseTeamRoles(databaseId, teamId, roles),

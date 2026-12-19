@@ -1,5 +1,5 @@
 import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
-import type { ResolvedOrgMember, ResolvedRoleGrant } from "@/api/console-databases-api.ts";
+import type { ResolvedOrgMember, ResolvedRoleGrant } from "../../../api/console-databases-api.ts";
 
 export const STANDARD_ROLE_OPTIONS = [
   { value: "viewer", label: "Viewer" },

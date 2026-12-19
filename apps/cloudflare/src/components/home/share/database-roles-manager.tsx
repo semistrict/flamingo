@@ -5,10 +5,10 @@ import type {
   ResolvedInheritedRoleGrant,
   ResolvedOrgMember,
   ResolvedRoleGrant,
-} from "@/api/console-databases-api.ts";
-import { Alert } from "@/components/ui/alert";
-import { toastManager } from "@/components/ui/toast";
-import { formatApiError } from "@/lib/api-error.ts";
+} from "../../../api/console-databases-api.ts";
+import { Alert } from "../../ui/alert";
+import { toastManager } from "../../ui/toast";
+import { formatApiError } from "../../../lib/api-error.ts";
 import { GrantRoleForm } from "./grant-role-form";
 import { RoleGrantsList } from "./role-grants-list";
 import { sortRoleGrants } from "./share-helpers";

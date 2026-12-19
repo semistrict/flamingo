@@ -14,6 +14,10 @@ import type { AuditEntryInput } from "./audit-log.ts";
 import { assertAssignableDatabaseRoles, normalizeDatabaseRoles } from "./database-roles.ts";
 
 const INHERITED_ROLE_SYNC_CONCURRENCY = 10;
+const INLINE_INHERITED_ROLE_SYNC_LIMIT = 20;
+const INHERITED_ROLE_SYNC_BATCH_LIMIT = 50;
+const INHERITED_ROLE_SYNC_BASE_RETRY_MS = 5_000;
+const INHERITED_ROLE_SYNC_MAX_RETRY_MS = 5 * 60_000;
 
 export const FOLDER_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _folders (
@@ -28,6 +32,10 @@ export const FOLDER_TABLES_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (folder_id, principal_id)
   );
+  CREATE TABLE IF NOT EXISTS _inherited_role_sync_outbox (
+    database_id TEXT PRIMARY KEY,
+    enqueued_at INTEGER NOT NULL
+  );
 `;
 
 export type OrgFolderRow = {
@@ -41,6 +49,9 @@ export interface OrgFoldersDependencies {
   transaction<T>(fn: () => T): T;
   getOrgId(): string;
   getDefaultDbAccessSync(): OrgDefaultDbAccess;
+  getInheritedAccessGenSync(): number;
+  bumpInheritedAccessGenSync(): number;
+  scheduleAlarm(at: number): Promise<void>;
   resolveTeamSlugSync(slug: string): string;
   fallbackActor(ownerId: string | null): AuditActor;
   getDatabaseMetaSync(databaseId: string): DatabaseMeta | null;
@@ -49,6 +60,7 @@ export interface OrgFoldersDependencies {
     orgId: string,
     databaseId: string,
     grants: InheritedRoleGrant[],
+    generation: number,
   ): Promise<void>;
   recordDatabaseExternalAudit(orgId: string, databaseId: string, entry: AuditEntryInput): Promise<void>;
   reportDatabaseMoveActivity(input: {
@@ -68,6 +80,8 @@ export interface OrgFoldersDependencies {
  * notifications only after the SQLite transaction commits.
  */
 export class OrgFoldersStore {
+  private outboxRetryAttempt = 0;
+
   constructor(private readonly deps: OrgFoldersDependencies) {}
 
   private parseFolderName(raw: string): string {
@@ -227,39 +241,180 @@ export class OrgFoldersStore {
     return grants;
   }
 
-  private async fanOutInheritedRoles(
-    orgId: string,
-    targets: Array<{ databaseId: string; grants: InheritedRoleGrant[] }>,
-  ): Promise<void> {
-    for (let i = 0; i < targets.length; i += INHERITED_ROLE_SYNC_CONCURRENCY) {
-      const batch = targets.slice(i, i + INHERITED_ROLE_SYNC_CONCURRENCY);
-      await Promise.all(
-        batch.map(({ databaseId, grants }) =>
-          this.deps.syncDatabaseInheritedRoles(orgId, databaseId, grants).catch(() => {}),
-        ),
+  getInheritedRolesForDatabaseSync(
+    databaseId: string,
+  ): { generation: number; grants: InheritedRoleGrant[] } {
+    const generation = this.deps.getInheritedAccessGenSync();
+    const dbRow = this.deps.sql
+      .exec<{ folder_id: string | null }>("SELECT folder_id FROM _databases WHERE id = ?", databaseId)
+      .toArray()[0];
+    if (!dbRow) {
+      return { generation, grants: [] };
+    }
+    const grants = this.getEffectiveInheritedRolesForDatabaseSync(
+      dbRow.folder_id ?? null,
+      this.deps.getDefaultDbAccessSync(),
+    );
+    return { generation, grants };
+  }
+
+  enqueueInheritedRoleSyncSync(databaseIds: readonly string[], nowMs = Date.now()): number {
+    const uniqueIds = [...new Set(databaseIds.filter(Boolean))];
+    for (const databaseId of uniqueIds) {
+      this.deps.sql.exec(
+        `INSERT INTO _inherited_role_sync_outbox (database_id, enqueued_at)
+         VALUES (?, ?)
+         ON CONFLICT(database_id) DO UPDATE
+         SET enqueued_at = MAX(excluded.enqueued_at, _inherited_role_sync_outbox.enqueued_at + 1)`,
+        databaseId,
+        nowMs,
       );
+    }
+    return uniqueIds.length;
+  }
+
+  enqueueAllDatabasesInheritedRoleSyncSync(nowMs = Date.now()): number {
+    const dbRows = this.deps.sql
+      .exec<{ id: string }>("SELECT id FROM _databases")
+      .toArray();
+    return this.enqueueInheritedRoleSyncSync(
+      dbRows.map((r) => r.id),
+      nowMs,
+    );
+  }
+
+  hasPendingInheritedRoleSync(): boolean {
+    return (
+      this.deps.sql
+        .exec("SELECT 1 FROM _inherited_role_sync_outbox LIMIT 1")
+        .toArray().length > 0
+    );
+  }
+
+  async dispatchInheritedRoleSync(enqueuedCount: number): Promise<void> {
+    if (enqueuedCount <= 0) return;
+    if (enqueuedCount > INLINE_INHERITED_ROLE_SYNC_LIMIT) {
+      await this.deps.scheduleAlarm(Date.now());
+      return;
+    }
+    await this.drainInheritedRoleSyncOutbox(INLINE_INHERITED_ROLE_SYNC_LIMIT);
+  }
+
+  async syncDatabaseNowOrRetry(databaseId: string): Promise<void> {
+    const row = this.deps.sql
+      .exec<{ database_id: string; enqueued_at: number }>(
+        "SELECT database_id, enqueued_at FROM _inherited_role_sync_outbox WHERE database_id = ?",
+        databaseId,
+      )
+      .toArray()[0];
+    const orgId = this.deps.getOrgId();
+    const { generation, grants } = this.getInheritedRolesForDatabaseSync(databaseId);
+    try {
+      await this.deps.syncDatabaseInheritedRoles(orgId, databaseId, grants, generation);
+      if (row) {
+        this.deps.sql.exec(
+          "DELETE FROM _inherited_role_sync_outbox WHERE database_id = ? AND enqueued_at = ?",
+          row.database_id,
+          row.enqueued_at,
+        );
+      }
+    } catch {
+      if (!row) {
+        this.enqueueInheritedRoleSyncSync([databaseId], Date.now());
+      }
+      await this.deps.scheduleAlarm(Date.now() + INHERITED_ROLE_SYNC_BASE_RETRY_MS);
     }
   }
 
-  async syncAllDatabasesInheritedRoles(): Promise<void> {
-    const orgId = this.deps.getOrgId();
-    const defaultDbAccess = this.deps.getDefaultDbAccessSync();
-    const dbRows = this.deps.sql
-      .exec<{ id: string; folder_id: string | null }>("SELECT id, folder_id FROM _databases")
+  async drainInheritedRoleSyncOutbox(
+    batchLimit = INHERITED_ROLE_SYNC_BATCH_LIMIT,
+  ): Promise<{ synced: number; failed: number; remaining: boolean }> {
+    const pending = this.deps.sql
+      .exec<{ database_id: string; enqueued_at: number }>(
+        `SELECT database_id, enqueued_at
+         FROM _inherited_role_sync_outbox
+         ORDER BY enqueued_at ASC, database_id ASC
+         LIMIT ?`,
+        batchLimit,
+      )
       .toArray();
-    if (dbRows.length === 0) return;
+    if (pending.length === 0) {
+      this.outboxRetryAttempt = 0;
+      return { synced: 0, failed: 0, remaining: false };
+    }
 
-    const grantsByFolder = new Map<string | null, InheritedRoleGrant[]>();
-    const targets = dbRows.map((db) => {
-      const key = db.folder_id ?? null;
-      let grants = grantsByFolder.get(key);
-      if (!grants) {
-        grants = this.getEffectiveInheritedRolesForDatabaseSync(key, defaultDbAccess);
-        grantsByFolder.set(key, grants);
+    let orgId: string;
+    try {
+      orgId = this.deps.getOrgId();
+    } catch {
+      this.deps.sql.exec("DELETE FROM _inherited_role_sync_outbox");
+      this.outboxRetryAttempt = 0;
+      return { synced: 0, failed: 0, remaining: false };
+    }
+
+    let synced = 0;
+    let failed = 0;
+
+    for (let i = 0; i < pending.length; i += INHERITED_ROLE_SYNC_CONCURRENCY) {
+      const wave = pending.slice(i, i + INHERITED_ROLE_SYNC_CONCURRENCY);
+      const results = await Promise.all(
+        wave.map(async (row) => {
+          const dbRow = this.deps.sql
+            .exec<{ folder_id: string | null }>(
+              "SELECT folder_id FROM _databases WHERE id = ?",
+              row.database_id,
+            )
+            .toArray()[0];
+          if (!dbRow) {
+            this.deps.sql.exec(
+              "DELETE FROM _inherited_role_sync_outbox WHERE database_id = ? AND enqueued_at = ?",
+              row.database_id,
+              row.enqueued_at,
+            );
+            return true;
+          }
+          const generation = this.deps.getInheritedAccessGenSync();
+          const grants = this.getEffectiveInheritedRolesForDatabaseSync(
+            dbRow.folder_id ?? null,
+            this.deps.getDefaultDbAccessSync(),
+          );
+          try {
+            await this.deps.syncDatabaseInheritedRoles(orgId, row.database_id, grants, generation);
+            this.deps.sql.exec(
+              "DELETE FROM _inherited_role_sync_outbox WHERE database_id = ? AND enqueued_at = ?",
+              row.database_id,
+              row.enqueued_at,
+            );
+            return true;
+          } catch {
+            return false;
+          }
+        }),
+      );
+      for (const ok of results) {
+        if (ok) synced += 1;
+        else failed += 1;
       }
-      return { databaseId: db.id, grants };
-    });
-    await this.fanOutInheritedRoles(orgId, targets);
+    }
+
+    const remaining = this.hasPendingInheritedRoleSync();
+    if (remaining) {
+      if (failed > 0) {
+        const delayMs = Math.min(
+          INHERITED_ROLE_SYNC_BASE_RETRY_MS * 2 ** Math.min(this.outboxRetryAttempt, 6),
+          INHERITED_ROLE_SYNC_MAX_RETRY_MS,
+        );
+        this.outboxRetryAttempt = Math.min(this.outboxRetryAttempt + 1, 6);
+        await this.deps.scheduleAlarm(Date.now() + delayMs);
+      } else {
+        this.outboxRetryAttempt = 0;
+        await this.deps.scheduleAlarm(Date.now());
+      }
+    } else {
+      this.outboxRetryAttempt = 0;
+    }
+
+    return { synced, failed, remaining };
   }
 
   async setFolderRole(input: {
@@ -268,14 +423,14 @@ export class OrgFoldersStore {
     roles: string[];
     actor?: AuditActor | null;
   }): Promise<{ folderId: string; principalId: string; roles: string[] }> {
-    const orgId = this.deps.getOrgId();
     const principalId = this.normalizeFolderPrincipalId(input.principalId);
     const cleanRoles = normalizeDatabaseRoles(input.roles);
     assertAssignableDatabaseRoles(principalId, cleanRoles);
     const resolvedActor = input.actor ?? this.deps.fallbackActor(null);
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
-    const { folderId, dbIds } = this.deps.transaction(() => {
+    const { folderId, enqueuedCount } = this.deps.transaction(() => {
       const folder = this.assertExistsSync(input.folderId);
       if (cleanRoles.length === 0) {
         this.deps.sql.exec(
@@ -293,6 +448,7 @@ export class OrgFoldersStore {
           nowIso,
         );
       }
+      this.deps.bumpInheritedAccessGenSync();
       this.deps.recordAuditSync({
         action: "folder.role.set",
         resourceType: "folder",
@@ -305,54 +461,47 @@ export class OrgFoldersStore {
       const rows = this.deps.sql
         .exec<{ id: string }>("SELECT id FROM _databases WHERE folder_id = ?", folder.id)
         .toArray();
-      return { folderId: folder.id, dbIds: rows.map((r) => r.id) };
+      const count = this.enqueueInheritedRoleSyncSync(
+        rows.map((r) => r.id),
+        nowMs,
+      );
+      return { folderId: folder.id, enqueuedCount: count };
     });
 
-    if (dbIds.length > 0) {
-      const grants = this.getEffectiveInheritedRolesForDatabaseSync(
-        folderId,
-        this.deps.getDefaultDbAccessSync(),
-      );
-      await this.fanOutInheritedRoles(
-        orgId,
-        dbIds.map((databaseId) => ({ databaseId, grants })),
-      );
-    }
+    await this.dispatchInheritedRoleSync(enqueuedCount);
 
     return { folderId, principalId, roles: cleanRoles };
   }
 
+  revokeDeletedTeamSync(teamId: string, nowMs = Date.now()): number {
+    if (!teamId.startsWith("tm_")) return 0;
+    const rows = this.deps.sql
+      .exec<{ folder_id: string }>(
+        "SELECT DISTINCT folder_id FROM _folder_roles WHERE principal_id = ?",
+        teamId,
+      )
+      .toArray();
+    if (rows.length === 0) return 0;
+    this.deps.sql.exec("DELETE FROM _folder_roles WHERE principal_id = ?", teamId);
+    this.deps.bumpInheritedAccessGenSync();
+    const folderIds = rows.map((r) => r.folder_id);
+    const dbRows = this.deps.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM _databases WHERE folder_id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(folderIds),
+      )
+      .toArray();
+    return this.enqueueInheritedRoleSyncSync(
+      dbRows.map((r) => r.id),
+      nowMs,
+    );
+  }
+
   async revokeDeletedTeam(teamId: string): Promise<void> {
     if (!teamId.startsWith("tm_")) return;
-    const orgId = this.deps.getOrgId();
-    const affectedFolderIds = this.deps.transaction(() => {
-      const rows = this.deps.sql
-        .exec<{ folder_id: string }>(
-          "SELECT DISTINCT folder_id FROM _folder_roles WHERE principal_id = ?",
-          teamId,
-        )
-        .toArray();
-      if (rows.length > 0) {
-        this.deps.sql.exec("DELETE FROM _folder_roles WHERE principal_id = ?", teamId);
-      }
-      return rows.map((r) => r.folder_id);
-    });
-
-    if (affectedFolderIds.length === 0) return;
-    const defaultDbAccess = this.deps.getDefaultDbAccessSync();
-    const targets: Array<{ databaseId: string; grants: InheritedRoleGrant[] }> = [];
-    for (const folderId of affectedFolderIds) {
-      const grants = this.getEffectiveInheritedRolesForDatabaseSync(folderId, defaultDbAccess);
-      const dbRows = this.deps.sql
-        .exec<{ id: string }>("SELECT id FROM _databases WHERE folder_id = ?", folderId)
-        .toArray();
-      for (const db of dbRows) {
-        targets.push({ databaseId: db.id, grants });
-      }
-    }
-    if (targets.length > 0) {
-      await this.fanOutInheritedRoles(orgId, targets);
-    }
+    const nowMs = Date.now();
+    const enqueuedCount = this.deps.transaction(() => this.revokeDeletedTeamSync(teamId, nowMs));
+    await this.dispatchInheritedRoleSync(enqueuedCount);
   }
 
   createFolder(input: { name: string; actor?: AuditActor | null }): DatabaseFolder {
@@ -407,8 +556,9 @@ export class OrgFoldersStore {
   }): Promise<DatabaseFolder> {
     const orgId = this.deps.getOrgId();
     const name = this.parseFolderName(input.name);
+    const nowMs = Date.now();
 
-    const { folder, changed, dbIds } = this.deps.transaction(() => {
+    const { folder, enqueuedCount } = this.deps.transaction(() => {
       const existing = this.assertExistsSync(input.folderId);
       const duplicate = this.deps.sql
         .exec<{ id: string; name: string }>(
@@ -437,13 +587,15 @@ export class OrgFoldersStore {
         });
       }
       const roleCount = this.getFolderRoleCountSync(existing.id);
-      const affectedIds =
-        didChange && roleCount > 0
-          ? this.deps.sql
-              .exec<{ id: string }>("SELECT id FROM _databases WHERE folder_id = ?", existing.id)
-              .toArray()
-              .map((r) => r.id)
-          : [];
+      let count = 0;
+      if (didChange && roleCount > 0) {
+        this.deps.bumpInheritedAccessGenSync();
+        const affectedIds = this.deps.sql
+          .exec<{ id: string }>("SELECT id FROM _databases WHERE folder_id = ?", existing.id)
+          .toArray()
+          .map((r) => r.id);
+        count = this.enqueueInheritedRoleSyncSync(affectedIds, nowMs);
+      }
       return {
         folder: {
           id: existing.id,
@@ -452,21 +604,11 @@ export class OrgFoldersStore {
           createdAt: existing.created_at,
           roleCount,
         },
-        changed: didChange,
-        dbIds: affectedIds,
+        enqueuedCount: count,
       };
     });
 
-    if (changed && dbIds.length > 0) {
-      const grants = this.getEffectiveInheritedRolesForDatabaseSync(
-        folder.id,
-        this.deps.getDefaultDbAccessSync(),
-      );
-      await this.fanOutInheritedRoles(
-        orgId,
-        dbIds.map((databaseId) => ({ databaseId, grants })),
-      );
-    }
+    await this.dispatchInheritedRoleSync(enqueuedCount);
 
     return folder;
   }
@@ -477,15 +619,25 @@ export class OrgFoldersStore {
   }): Promise<{ deleted: true; folderId: string }> {
     const orgId = this.deps.getOrgId();
     const resolvedActor = input.actor ?? this.deps.fallbackActor(null);
-    const { folderId, folderName, affected, nowIso } = this.deps.transaction(() => {
+    const nowMs = Date.now();
+    const { folderId, folderName, affected, nowIso, enqueuedCount } = this.deps.transaction(() => {
       const existing = this.assertExistsSync(input.folderId);
       const affectedRows = this.deps.sql
         .exec<{ id: string; name: string }>("SELECT id, name FROM _databases WHERE folder_id = ?", existing.id)
         .toArray();
-      const now = new Date().toISOString();
+      const roleCount = this.getFolderRoleCountSync(existing.id);
+      const now = new Date(nowMs).toISOString();
       this.deps.sql.exec("UPDATE _databases SET folder_id = NULL WHERE folder_id = ?", existing.id);
       this.deps.sql.exec("DELETE FROM _folder_roles WHERE folder_id = ?", existing.id);
       this.deps.sql.exec("DELETE FROM _folders WHERE id = ?", existing.id);
+      let count = 0;
+      if (affectedRows.length > 0 || roleCount > 0) {
+        this.deps.bumpInheritedAccessGenSync();
+        count = this.enqueueInheritedRoleSyncSync(
+          affectedRows.map((r) => r.id),
+          nowMs,
+        );
+      }
       this.deps.recordAuditSync({
         action: "folder.delete",
         resourceType: "folder",
@@ -499,19 +651,18 @@ export class OrgFoldersStore {
         },
         nowIso: now,
       });
-      return { folderId: existing.id, folderName: existing.name, affected: affectedRows, nowIso: now };
+      return {
+        folderId: existing.id,
+        folderName: existing.name,
+        affected: affectedRows,
+        nowIso: now,
+        enqueuedCount: count,
+      };
     });
 
     if (affected.length > 0) {
-      const unfiledGrants = this.getEffectiveInheritedRolesForDatabaseSync(
-        null,
-        this.deps.getDefaultDbAccessSync(),
-      );
       await Promise.all([
-        this.fanOutInheritedRoles(
-          orgId,
-          affected.map((db) => ({ databaseId: db.id, grants: unfiledGrants })),
-        ),
+        this.dispatchInheritedRoleSync(enqueuedCount),
         ...affected.map((db) =>
           this.deps
             .recordDatabaseExternalAudit(orgId, db.id, {
@@ -563,7 +714,8 @@ export class OrgFoldersStore {
     const nextFolderId = input.folderId?.trim() || null;
     const resolvedActor = input.actor ?? this.deps.fallbackActor(null);
 
-    const { moved, mirrorEvents } = this.deps.transaction(() => {
+    const nowMs = Date.now();
+    const { moved, mirrorEvents, enqueuedCount } = this.deps.transaction(() => {
       const targetFolder = nextFolderId ? this.assertExistsSync(nextFolderId) : null;
       const folderNames = new Map(
         this.deps.sql
@@ -580,7 +732,7 @@ export class OrgFoldersStore {
         return db;
       });
 
-      const nowIso = new Date().toISOString();
+      const nowIso = new Date(nowMs).toISOString();
       const movedList: DatabaseMeta[] = [];
       const mirrors: Array<{
         databaseId: string;
@@ -631,19 +783,21 @@ export class OrgFoldersStore {
         }
       }
 
-      return { moved: movedList, mirrorEvents: { mirrors, nowIso } };
+      let count = 0;
+      if (mirrors.length > 0) {
+        this.deps.bumpInheritedAccessGenSync();
+        count = this.enqueueInheritedRoleSyncSync(
+          mirrors.map((m) => m.databaseId),
+          nowMs,
+        );
+      }
+
+      return { moved: movedList, mirrorEvents: { mirrors, nowIso }, enqueuedCount: count };
     });
 
     if (mirrorEvents.mirrors.length > 0) {
-      const movedGrants = this.getEffectiveInheritedRolesForDatabaseSync(
-        nextFolderId,
-        this.deps.getDefaultDbAccessSync(),
-      );
       await Promise.all([
-        this.fanOutInheritedRoles(
-          orgId,
-          mirrorEvents.mirrors.map((m) => ({ databaseId: m.databaseId, grants: movedGrants })),
-        ),
+        this.dispatchInheritedRoleSync(enqueuedCount),
         ...mirrorEvents.mirrors.flatMap((m) => [
           this.deps
             .recordDatabaseExternalAudit(orgId, m.databaseId, {

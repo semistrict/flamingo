@@ -38,15 +38,15 @@ const DEFAULT_DB_ACCESS_OPTIONS: ReadonlyArray<{
   value: OrgDefaultDbAccess;
   label: string;
 }> = [
-  { value: "none", label: "None — explicit grants only" },
-  { value: "viewer", label: "Viewer — all org members can view" },
-  { value: "editor", label: "Editor — all org members can edit" },
+  { value: "none", label: "None — no automatic database role" },
+  { value: "viewer", label: "Viewer — grant 'viewer' role to all org members" },
+  { value: "editor", label: "Editor — grant 'editor' role to all org members" },
 ];
 
 function labelForDefaultDbAccess(level: OrgDefaultDbAccess): string {
   return (
     DEFAULT_DB_ACCESS_OPTIONS.find((opt) => opt.value === level)?.label ??
-    "None — explicit grants only"
+    "None — no automatic database role"
   );
 }
 
@@ -292,7 +292,11 @@ export function GeneralPanel({
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            External guests and temporary accounts never inherit default organization access.
+            Automatic roles appear in{" "}
+            <code className="font-mono text-[11px]">request.auth.token.flamingo.roles</code> for
+            your Security Rules. Database management always requires the{" "}
+            <code className="font-mono text-[11px]">owner</code> role (or org admin). External
+            guests and temporary accounts never inherit default organization access.
           </p>
         </CardContent>
       </Card>

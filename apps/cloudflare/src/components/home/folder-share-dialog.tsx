@@ -5,9 +5,9 @@ import type {
   FolderShareState,
   ResolvedOrgMember,
   ResolvedRoleGrant,
-} from "@/api/console-databases-api.ts";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+} from "../../api/console-databases-api.ts";
+import { Alert } from "../ui/alert";
+import { Button } from "../ui/button";
 import {
   Dialog,
   DialogContent,
@@ -15,9 +15,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { toastManager } from "@/components/ui/toast";
-import { formatApiError } from "@/lib/api-error.ts";
+} from "../ui/dialog";
+import { toastManager } from "../ui/toast";
+import { formatApiError } from "../../lib/api-error.ts";
 import { GrantRoleForm } from "./share/grant-role-form";
 import { RoleGrantsList } from "./share/role-grants-list";
 import { sortRoleGrants } from "./share/share-helpers";
@@ -249,9 +249,22 @@ export function FolderShareDialog({
               readOnly={!canManage}
               emptyMessage="No folder-level grants yet. Databases in this folder use their own roles and the organization default."
               footerNote={
-                canManage
-                  ? "Folder roles sync immediately to all databases in this folder. Guests never inherit 'All org members'."
-                  : "Only organization admins can change folder-level access."
+                canManage ? (
+                  <>
+                    Automatic roles appear in{" "}
+                    <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code>{" "}
+                    for your Security Rules. Database management always requires the{" "}
+                    <code className="font-mono text-[10px]">owner</code> role (or org admin). Guests
+                    never inherit &ldquo;All org members&rdquo;.
+                  </>
+                ) : (
+                  <>
+                    Only organization admins can change folder-level access. Automatic roles appear
+                    in{" "}
+                    <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code>{" "}
+                    for your Security Rules.
+                  </>
+                )
               }
               onUpdateRole={(grant, next) => void handleUpdateRole(grant, next)}
               onRevoke={(grant) => void handleRevoke(grant)}

@@ -1,9 +1,9 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
-import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import type { ResolvedOrgMember } from "../../../api/console-databases-api.ts";
+import { Button } from "../../ui/button";
+import { Input } from "../../ui/input";
 import {
   Select,
   SelectContent,
@@ -14,7 +14,7 @@ import {
   SelectSeparator,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "../../ui/select";
 import {
   formatMemberPickerLabel,
   formatTeamPickerLabel,

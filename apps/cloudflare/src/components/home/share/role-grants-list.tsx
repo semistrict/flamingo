@@ -1,12 +1,13 @@
+import type { ReactNode } from "react";
 import { Bot, Building2, Folder, Globe, Loader2, Shield, Trash2, User, Users } from "lucide-react";
 import { ORG_MEMBERS_PRINCIPAL_ID } from "@flamingo/protocol";
 import type {
   ResolvedInheritedRoleGrant,
   ResolvedRoleGrant,
-} from "@/api/console-databases-api.ts";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select";
+} from "../../../api/console-databases-api.ts";
+import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import { SelectField } from "../../ui/select";
 import { formatRoleLabel, STANDARD_ROLE_OPTIONS } from "./share-helpers";
 
 export interface RoleGrantsListProps {
@@ -21,7 +22,7 @@ export interface RoleGrantsListProps {
   busyPrincipalId: string | null;
   readOnly?: boolean;
   emptyMessage?: string;
-  footerNote?: string;
+  footerNote?: ReactNode;
   onUpdateRole: (grant: ResolvedRoleGrant, nextRole: string) => void;
   onRevoke: (grant: ResolvedRoleGrant) => void;
 }
@@ -57,7 +58,14 @@ export function RoleGrantsList({
   busyPrincipalId,
   readOnly = false,
   emptyMessage = "No explicit database-scoped roles yet. Organization admins automatically act as owners.",
-  footerNote = "Org admins always have owner access to every database.",
+  footerNote = (
+    <>
+      Roles appear in{" "}
+      <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code> for your
+      Security Rules. Database management always requires the{" "}
+      <code className="font-mono text-[10px]">owner</code> role (or org admin).
+    </>
+  ),
   onUpdateRole,
   onRevoke,
 }: RoleGrantsListProps) {

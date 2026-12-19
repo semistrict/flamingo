@@ -46,6 +46,7 @@ export async function deleteDatabase(
     deps.clearConnectionGrantsSync(input.databaseId);
     deps.teams.clearDatabase(input.databaseId);
     deps.slugs.deleteDatabaseSync(input.databaseId);
+    deps.sql.exec("DELETE FROM _inherited_role_sync_outbox WHERE database_id = ?", input.databaseId);
     deps.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
     deps.audit.recordSync({
       action: "database.delete",

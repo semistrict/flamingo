@@ -220,8 +220,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /** Atomically replace inherited folder & org-default role grants. Called by OrgDO. */
-  async syncInheritedRoles(grants: InheritedRoleGrant[]): Promise<void> {
-    this.stores.rolesStore.syncInheritedRoles(grants);
+  async syncInheritedRoles(grants: InheritedRoleGrant[], generation?: number): Promise<void> {
+    this.stores.rolesStore.syncInheritedRoles(grants, generation);
   }
 
   async setPrincipalRoles(
@@ -823,11 +823,16 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async rollbackToCheckpoint(auth: AuthContext, checkpointId: string): Promise<RollbackResult> {
-    return this.stores.checkpoints.rollbackToCheckpoint(auth, checkpointId);
+    const result = await this.stores.checkpoints.rollbackToCheckpoint(auth, checkpointId);
+    if (!result.restart) {
+      await this.stores.rolesStore.syncRoleCatalog({ forceInherited: true }).catch(() => {});
+    }
+    return result;
   }
 
   async recordRestoredRollback(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): Promise<void> {
-    return this.stores.checkpoints.recordRestoredRollback(auth, rollback);
+    await this.stores.checkpoints.recordRestoredRollback(auth, rollback);
+    await this.stores.rolesStore.syncRoleCatalog({ forceInherited: true }).catch(() => {});
   }
 
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */

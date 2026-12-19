@@ -127,7 +127,8 @@ export async function provisionDatabase(
         ? "Created from template"
         : "Created database";
 
-  const assignedSlug = deps.transactionSync(() => {
+  const nowMs = Date.now();
+  const { assignedSlug, hasInheritedGrants } = deps.transactionSync(() => {
     deps.sql.exec(
       "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       dbId,
@@ -139,11 +140,25 @@ export async function provisionDatabase(
       JSON.stringify(resolvedActor),
       createSummary,
       input.importToken ?? null,
-      input.importToken ? Date.now() : null,
+      input.importToken ? nowMs : null,
       input.importToken ? null : 0,
     );
     const slug = deps.slugs.assignForDatabaseSync(dbId, input.name, input.slug, now);
     if (input.ownerId) deps.teams.syncUserGrant(dbId, input.ownerId, true);
+    const inheritedGrants = deps.folders.getEffectiveInheritedRolesForDatabaseSync(
+      finalFolderId,
+      deps.getDefaultDbAccessSync(),
+    );
+    if (inheritedGrants.length > 0) {
+      deps.sql.exec(
+        `INSERT INTO _inherited_role_sync_outbox (database_id, enqueued_at)
+         VALUES (?, ?)
+         ON CONFLICT(database_id) DO UPDATE
+         SET enqueued_at = MAX(excluded.enqueued_at, _inherited_role_sync_outbox.enqueued_at + 1)`,
+        dbId,
+        nowMs,
+      );
+    }
     deps.audit.recordSync({
       action: "database.create",
       resourceType: "database",
@@ -156,17 +171,12 @@ export async function provisionDatabase(
       },
       nowIso: now,
     });
-    return slug;
+    return { assignedSlug: slug, hasInheritedGrants: inheritedGrants.length > 0 };
   });
 
-  const inheritedGrants = deps.folders.getEffectiveInheritedRolesForDatabaseSync(
-    finalFolderId,
-    deps.getDefaultDbAccessSync(),
-  );
-
   await Promise.all([
-    inheritedGrants.length > 0
-      ? deps.syncDatabaseInheritedRoles(meta.org_id, dbId, inheritedGrants).catch(() => {})
+    hasInheritedGrants
+      ? deps.syncDatabaseInheritedRoles(meta.org_id, dbId, []).catch(() => {})
       : Promise.resolve(),
     deps.reportDatabaseActivity({
       orgId: meta.org_id,

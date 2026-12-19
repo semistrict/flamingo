@@ -46,7 +46,9 @@ export function canUserReadCommentPageSync(
       roles: ["member"],
       dbGrants: ["*"],
     },
-    dbRoles: deps.rolesStore.getPrincipalRolesSync(userId),
+    // Fail-closed on '*' org-wide roles because MemberDO guest status is not checked synchronously here;
+    // concrete direct and folder-inherited usr_* roles are still included.
+    dbRoles: deps.rolesStore.getPrincipalRolesSync(userId, [], false),
     teams: [],
     agent: null,
     actorAgent: null,
