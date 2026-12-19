@@ -344,6 +344,7 @@ export function DatabaseInspector({
                 onSelectCollection={(col) => void recordsState.selectCollection(col)}
                 onAddSubcollection={openCreateDialog}
                 onEditAsset={setAssetEditTarget}
+                onQuickFilter={recordsState.setSearchQuery}
               />
             </div>
           </TabsContent>
