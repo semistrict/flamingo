@@ -3350,17 +3350,19 @@ match /approvals/{approvalId} {
       });
       expect(delAgentRes.status).toBe(200);
 
-      // Every management call ran with Flamingo's app token, acting for the signed-in user.
+      // Every user management call ran with Flamingo's app token acting for the signed-in user,
+      // plus the one-time app-level org slug sync (`GET /api/v1/orgs/:id`) on cold provisioning.
       expect(fakeBouncer.apiCalls.map((c) => `${c.method} ${c.path} as ${c.actSub}`).sort()).toEqual(
         [
-          "POST /api/v1/clients",
-          "PATCH /api/v1/clients/cli_pi_console_1",
-          "GET /api/v1/orgs/org_semistrict/clients",
-          "POST /api/v1/orgs/org_semistrict/invitations",
-          "DELETE /api/v1/clients/cli_pi_console_1",
-        ]
-          .map((call) => `${call} as ${userSub}`)
-          .sort(),
+          "GET /api/v1/orgs/org_semistrict as null",
+          ...[
+            "POST /api/v1/clients",
+            "PATCH /api/v1/clients/cli_pi_console_1",
+            "GET /api/v1/orgs/org_semistrict/clients",
+            "POST /api/v1/orgs/org_semistrict/invitations",
+            "DELETE /api/v1/clients/cli_pi_console_1",
+          ].map((call) => `${call} as ${userSub}`),
+        ].sort(),
       );
 
       // 8. Logout revokes the refresh token, clears the cookie, and redirects back to the app root.
