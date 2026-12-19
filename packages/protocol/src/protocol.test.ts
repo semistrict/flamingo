@@ -122,15 +122,18 @@ describe("@flamingo/protocol", () => {
       segments: ["flamingo:pages", "pg_1"],
     });
     expect(() => parseCollectionPath("flamingo:secrets")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:bindings).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:bindings, flamingo:comments).",
     );
     expect(() => parseCollectionPath("users/u1/flamingo:pages")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:bindings).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:bindings, flamingo:comments).",
     );
     expect(parseCollectionPath("flamingo:apis").collectionPath).toBe("flamingo:apis");
-    expect(parseCollectionPath("ext:comments").collectionPath).toBe("ext:comments");
-    expect(parseDocumentPath("ext:comments/thr_1/replies/rep_1").collectionPath).toBe(
-      "ext:comments/thr_1/replies",
+    expect(parseCollectionPath("flamingo:comments").collectionPath).toBe("flamingo:comments");
+    expect(parseDocumentPath("flamingo:comments/thr_1/replies/rep_1").collectionPath).toBe(
+      "flamingo:comments/thr_1/replies",
+    );
+    expect(parseDocumentPath("flamingo:comments/thr_1/reactions/usr_1").collectionPath).toBe(
+      "flamingo:comments/thr_1/reactions",
     );
     expect(() => parseCollectionPath("crm:")).toThrow("Invalid collection segment 'crm:'");
     expect(() => parseCollectionPath("a:b:c")).toThrow("Invalid collection segment 'a:b:c'");
@@ -278,7 +281,6 @@ describe("@flamingo/protocol", () => {
         "name": "agent-board", /* inline block comment */
         "description": "URLs like https://example.com//a/*b*/ stay intact",
         "rules": "flamingo.rules",
-        "extensions": ["comments"],
         "pages": {
           "dir": "pages",
           "spa": true,
@@ -305,7 +307,6 @@ describe("@flamingo/protocol", () => {
     const manifest = DatabaseProjectManifestSchema.parse(parsed);
     expect(manifest.name).toBe("agent-board");
     expect(manifest.description).toBe("URLs like https://example.com//a/*b*/ stay intact");
-    expect(manifest.extensions).toEqual(["comments"]);
     expect(manifest.pages?.routes?.["/embed.html"]?.theme).toBe("none");
     expect(typeof manifest.apis).toBe("object");
 
@@ -370,7 +371,7 @@ describe("@flamingo/protocol", () => {
   });
 
   it("reduces sandbox URLs in log text to the route they name, also through the pattern's source", () => {
-    const stack = "TypeError: boom\n    at render (https://flamingo.test/sandbox/tok_1/app.js:42:10)\n    at main (/sandbox-ext/tok_2/:10:2)";
+    const stack = "TypeError: boom\n    at render (https://flamingo.test/sandbox/tok_1/app.js:42:10)\n    at main (/sandbox/tok_2/:10:2)";
     const stripped = "TypeError: boom\n    at render (/app.js:42:10)\n    at main (/:10:2)";
     expect(stripSandboxUrls(stack)).toBe(stripped);
     expect(stripSandboxUrls("no sandbox here: /sandboxes/x")).toBe("no sandbox here: /sandboxes/x");

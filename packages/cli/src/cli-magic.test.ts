@@ -724,8 +724,6 @@ describe("universal --dry-run & destructive guard", () => {
           fullTextFields: [],
           vectorFields: [],
         }) as unknown as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>,
-      extensionsList: async () =>
-        ({ extensions: [], featured: [], agents: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["extensionsList"]>>,
       apisList: async () => ({ apis: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["apisList"]>>,
       bindingsList: async () => ({ bindings: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["bindingsList"]>>,
       templatesList: async () => [] as unknown as Awaited<ReturnType<FlamingoBackend["templatesList"]>>,

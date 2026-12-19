@@ -1,10 +1,17 @@
-// Security Rules for the Flamingo Comments extension (`ext:comments`).
-// Mutual distrust:
-//  - Hosted page scripts (`extension == null && actor_agent == null`) cannot write here.
-//  - Only the sandboxed `comments` extension OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
-//  - Generic CLI placeholders like `flamingo-cli` (`actor_agent.named == false`) are rejected.
-//  - Replies are limited strictly to one level deep; reactions are per-user keyed by `uid`.
+import { FlamingoError } from "@flamingo/protocol";
+import { compileRules, type CompiledRules } from "./engine.ts";
 
+/**
+ * Built-in Security Rules for Flamingo Comments (`flamingo:comments`).
+ *
+ * Mutual distrust:
+ *  - Hosted page scripts (`surface == null && actor_agent == null`) cannot write here.
+ *  - Only the built-in Flamingo Shell Comments surface (`surface == "comments"`) OR a named
+ *    MCP/CLI agent (`actor_agent.named == true`) may write.
+ *  - Generic CLI placeholders like `flamingo-cli` (`actor_agent.named == false`) are rejected.
+ *  - Replies are limited strictly to one level deep; reactions are per-user keyed by `uid`.
+ */
+export const COMMENTS_RULES_SOURCE = `
 function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
@@ -21,7 +28,7 @@ function isNamedAgent() {
 
 function isAuthorizedWriter() {
   return isOrgMember() && (
-    request.auth.token.flamingo.extension == "comments"
+    request.auth.token.flamingo.surface == "comments"
     || isNamedAgent()
   );
 }
@@ -34,7 +41,7 @@ function validAuthor() {
         || request.resource.data.author.agentName == request.auth.token.flamingo.actor_agent.name);
 }
 
-match /ext:comments/{threadId} {
+match /flamingo:comments/{threadId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor();
   allow update: if isAuthorizedWriter() && (
@@ -48,7 +55,7 @@ match /ext:comments/{threadId} {
   );
 }
 
-match /ext:comments/{threadId}/replies/{replyId} {
+match /flamingo:comments/{threadId}/replies/{replyId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor();
   allow update: if isAuthorizedWriter() && (
@@ -61,12 +68,29 @@ match /ext:comments/{threadId}/replies/{replyId} {
   );
 }
 
-match /ext:comments/{threadId}/reactions/{uid} {
+match /flamingo:comments/{threadId}/reactions/{uid} {
   allow read: if isOrgMember();
   allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
 }
 
-match /ext:comments/{threadId}/replies/{replyId}/reactions/{uid} {
+match /flamingo:comments/{threadId}/replies/{replyId}/reactions/{uid} {
   allow read: if isOrgMember();
   allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
+}
+`.trim();
+
+let cachedCompiledCommentsRules: CompiledRules | null = null;
+
+/** Compiled built-in Security Rules for `flamingo:comments` (cached per isolate). */
+export function compiledCommentsRules(): CompiledRules {
+  if (cachedCompiledCommentsRules) return cachedCompiledCommentsRules;
+  const result = compileRules(COMMENTS_RULES_SOURCE);
+  if (!result.ok) {
+    throw new FlamingoError(
+      "INTERNAL_ERROR",
+      `Built-in flamingo:comments rules failed to compile: ${result.diagnostics.map((d) => d.message).join("; ")}`,
+    );
+  }
+  cachedCompiledCommentsRules = result.rules;
+  return cachedCompiledCommentsRules;
 }

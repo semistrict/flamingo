@@ -10,7 +10,6 @@ import type { Env } from "./env.ts";
  */
 export type SealPurpose =
   | "sandbox-token"
-  | "ext-sandbox-token"
   | "api-oauth-state"
   | "api-consent"
   | "connection-draft"

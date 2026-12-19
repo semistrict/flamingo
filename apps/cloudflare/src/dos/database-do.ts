@@ -50,7 +50,6 @@ import {
   type IdentityValue,
   type InboxDetailValue,
   type InboxEventKind,
-  type InstalledExtensionRecord,
   type OperationCounts,
   matchApiPath,
   matchProviderByHosts,
@@ -124,7 +123,6 @@ import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { assertGuestGrant } from "../auth.ts";
 import { jsonError } from "../http.ts";
-import { listOrgExtensions } from "../extensions.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
@@ -271,6 +269,7 @@ export interface ResolvedSitePage {
   /** Changes whenever the page's content can (a hash of its document's data). */
   etag: string;
   hideChrome?: boolean;
+  comments?: boolean;
   themeMode?: PageThemeMode;
   body?: string;
   /** The page's file, and the key to read it with (for the Worker serving the page only). */
@@ -572,7 +571,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       rolesForAuth: (auth) => this.rolesStore.rolesForAuth(auth),
       getPrincipalRolesSync: (principalId, teamIds) => this.rolesStore.getPrincipalRolesSync(principalId, teamIds),
-      ensureExtensionLoaded: (meta, path) => this.rulesStore.ensureExtensionLoaded(meta, path),
       ensureQuota: (meta, neededOps) => this.ensureQuota(meta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
@@ -632,12 +630,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
-      listAgentsSync: () => this.sessions.listAgentsSync(),
       checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
       saveIdempotencySync: (auth, key, requestHash, response) =>
         this.saveIdempotencySync(auth, key, requestHash, response),
       startIndexRebuildSync: () => this.startIndexRebuildSync(),
-      listOrgExtensions: (orgId) => listOrgExtensions(this.env, orgId),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
     this.pageSlugs = new DatabasePageSlugsStore({
@@ -685,10 +681,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       loadRulesBundleSync: () => this.rulesStore.loadRulesBundleSync(),
-      listInstalledExtensionsSync: () => this.rulesStore.listInstalledExtensionsInternal(),
       installRulesBundle: (auth, bundle) => this.rulesStore.installRulesBundle(auth, bundle),
       rulesApply: (auth, bundle) => this.rulesStore.rulesApply(auth, bundle),
-      installExtension: (auth, record) => this.rulesStore.installExtension(auth, record),
       openCopySource: (orgId, databaseId) => {
         const source = this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
         return { exportCopyPage: (cursor) => source.exportCopyPage(cursor) };
@@ -1009,32 +1003,6 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async touchAgent(auth: AuthContext): Promise<{ recorded: boolean }> {
     return this.sessions.touchAgent(auth);
-  }
-
-  /* ----------------------------- Installed Extensions ----------------------------- */
-
-  async installExtension(
-    auth: AuthContext,
-    record: InstalledExtensionRecord,
-  ): Promise<InstalledExtensionRecord> {
-    return this.rulesStore.installExtension(auth, record);
-  }
-
-  async removeExtension(
-    auth: AuthContext,
-    extensionId: string,
-  ): Promise<{ removed: boolean; extensionId: string }> {
-    return this.rulesStore.removeExtension(auth, extensionId);
-  }
-
-  listInstalledExtensionsInternal(): InstalledExtensionRecord[] {
-    return this.rulesStore.listInstalledExtensionsInternal();
-  }
-
-  async listExtensions(
-    auth: AuthContext,
-  ): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }> {
-    return this.rulesStore.listExtensions(auth);
   }
 
   async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
@@ -1997,7 +1965,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
 
   /**
-   * The row an idempotency key is stored under: one per principal (user, AgentSession, extension,
+   * The row an idempotency key is stored under: one per principal (user, AgentSession, surface,
    * acting agent), so one caller's key never replays another caller's response.
    */
   private scopedIdempotencyKey(auth: AuthContext, key: string): string {
@@ -2005,7 +1973,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       auth.principalType,
       auth.uid ?? "",
       auth.session?.id ?? "",
-      auth.extensionId ?? "",
+      auth.surface ?? "",
       auth.actorAgent?.id ?? "",
     ])}:${key}`;
   }
@@ -2163,7 +2131,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsed = parseDocumentPath(rawPath);
-    await this.rulesStore.ensureExtensionLoaded(meta, parsed.documentPath);
     await this.ensureQuota(meta, 1);
 
     const rec = this.getRecordSync(parsed.documentPath);
@@ -2367,7 +2334,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const query = { ...req, limit: validateQueryLimit(req.limit) };
-    await this.rulesStore.ensureExtensionLoaded(meta, req.collection);
     await this.ensureQuota(meta, 1);
     return this.finishQueryPage(hydrated, query, this.queryPageSync(hydrated, query));
   }
@@ -2402,7 +2368,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       ...(input.cursor ? { cursor: input.cursor } : {}),
       explain: input.explain ?? true,
     };
-    await this.rulesStore.ensureExtensionLoaded(meta, input.collection);
     await this.ensureQuota(meta, 1);
 
     const order = queryOrder(queryReq);
@@ -2605,9 +2570,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (opts?.idempotencyKey && reqHash) {
       const hit = this.checkBatchIdempotencySync(hydrated, opts.idempotencyKey, reqHash);
       if (hit) {
-        for (const { path } of replayedRecordPaths(operations, hit.results)) {
-          await this.rulesStore.ensureExtensionLoaded(meta, path);
-        }
         this.assertBatchReplayAllowedSync(hydrated, operations, hit.results);
         return this.expandWriteResults(hydrated, hit);
       }
@@ -2647,7 +2609,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           ifVersion?: number;
         };
 
-    // Phase 1: Async preparation (extensions, identity minting, $dbRef, $secret encryption, R2/HTML checks).
+    // Phase 1: Async preparation (identity minting, $dbRef, $secret encryption, R2/HTML checks).
     // No SQLite mutations occur until Phase 2's single atomic transactionSync().
     const preparedOps: PreparedBatchOp[] = [];
     const previewState = new Map<string, RecordEnvelope | null>();
@@ -2666,7 +2628,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
         const id = opItem.id ?? createId("record");
         const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
-        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         if (readPreview(parsedDoc.documentPath)) {
           throw new FlamingoError("VERSION_CONFLICT", `Document '${parsedDoc.documentPath}' already exists.`);
         }
@@ -2707,7 +2668,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       } else if (opItem.op === "update") {
         const parsedDoc = parseDocumentPath(opItem.path);
         if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
-        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         const existingBefore = readPreview(parsedDoc.documentPath);
         if (!existingBefore) {
           throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -2743,7 +2703,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       } else {
         const parsedDoc = parseDocumentPath(opItem.path);
         if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
-        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         const existingBefore = readPreview(parsedDoc.documentPath);
         if (!existingBefore) {
           throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -3996,6 +3955,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const etag = `"p-${(await sha256Hex(JSON.stringify(data))).slice(0, 32)}"`;
 
     const hideChrome = data.hideChrome === true;
+    const commentsDisabled = data.comments === false;
     const themeMode: PageThemeMode | undefined =
       data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
 
@@ -4014,6 +3974,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         cacheControl,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
+        ...(commentsDisabled ? { comments: false } : {}),
         ...(themeMode ? { themeMode } : {}),
         object: resolved.object,
       };
@@ -4031,6 +3992,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       cacheControl,
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
+      ...(commentsDisabled ? { comments: false } : {}),
       ...(themeMode ? { themeMode } : {}),
       body: typeof data.body === "string" ? data.body : "",
     };
@@ -4158,11 +4120,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         rulesVersion: meta.rulesVersion,
         isTemplate: catalog.isTemplate,
       },
-      extensions: this.listInstalledExtensionsInternal().map((e) => ({
-        id: e.id,
-        version: e.version,
-        scope: e.scope,
-      })),
       totalRecords: Number(totalRow?.cnt ?? 0),
       collections: collectionRows.map((r) => ({
         path: r.collection_path,

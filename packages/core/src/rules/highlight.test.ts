@@ -68,13 +68,13 @@ describe("tokenizeRules", () => {
   });
 
   it("highlights match paths, namespace segments, wildcards, recursive wildcards, and allow methods", () => {
-    const src = `match /ext:comments/{threadId}/{rest=**} {
+    const src = `match /flamingo:comments/{threadId}/{rest=**} {
   allow read, create, update, delete, invoke: if true;
 }`;
     expect(reconstruct(src)).toBe(src);
     expect(nonPlain(src)).toEqual([
       { kind: "keyword", text: "match" },
-      { kind: "path", text: "/ext:comments/" },
+      { kind: "path", text: "/flamingo:comments/" },
       { kind: "punctuation", text: "{" },
       { kind: "wildcard", text: "threadId" },
       { kind: "punctuation", text: "}" },

@@ -106,7 +106,6 @@ export interface DatabaseLiveQueryDependencies {
   hydrateAuth(auth: AuthContext): AuthContext;
   rolesForAuth(auth: AuthContext): string[];
   getPrincipalRolesSync(principalId: string, teamIds?: string[]): string[];
-  ensureExtensionLoaded(meta: LiveQueryMeta, path: string): Promise<void>;
   ensureQuota(meta: LiveQueryMeta, neededOps: number): Promise<void>;
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   rules(): DatabaseRules;
@@ -400,7 +399,6 @@ export class DatabaseLiveQuery {
     try {
       const meta = this.deps.getMetaOrThrow();
       await this.auth.refreshSocketMemberAuth(attachment, meta.databaseId);
-      await this.deps.ensureExtensionLoaded(meta, normalizedCol);
       if (wantsSnapshot) await this.deps.ensureQuota(meta, 1);
     } catch (err) {
       sendError(err);

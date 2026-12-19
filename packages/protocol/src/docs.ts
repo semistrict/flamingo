@@ -92,13 +92,6 @@ export const DOCS = [
       "Let agents publish org-only apps that run sandboxed as their signed-in viewer, use npm packages, and iterate in place with assets_write(edit).",
   },
   {
-    slug: "extensions",
-    title: "Site Extensions (ext:<id>)",
-    section: "Core Building Blocks",
-    description:
-      "Build, pack, and mount sandboxed site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
-  },
-  {
     slug: "page-apis",
     title: "Outside APIs for Pages (flamingo:apis)",
     section: "Core Building Blocks",

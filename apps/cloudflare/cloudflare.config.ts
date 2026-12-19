@@ -27,29 +27,6 @@ export default defineConfig((ctx) => {
         FEATURED_TEMPLATES: bindings.text(
           JSON.stringify({ "agent-board": "tnt_12e7c31b6181311fe7b8/db_01M93RPM4ZJVW2Z4ZGCZ193TKF" }),
         ),
-        FEATURED_EXTENSIONS: bindings.text(
-          JSON.stringify([
-            {
-              slug: "comments",
-              id: "comments",
-              name: "Comments",
-              description:
-                "Live text highlights, diagram pins, one-level replies, any-emoji reactions, and @mentions.",
-              url: "https://github.com/semistrict/flamingo/releases/download/ext-comments-v1.0.1/flamingo-ext-comments-v1.0.1.tar.gz",
-              sha256: "8b526316118ebe5941e94ddca43c14d5ba61aea85cd1f6511dc11f89097eb10a",
-              default: true,
-            },
-            {
-              slug: "approvals",
-              id: "approvals",
-              name: "Approvals",
-              description:
-                "Live per-page sign-offs and change requests with cryptographically stamped signer identities.",
-              url: "https://github.com/semistrict/flamingo/releases/download/ext-approvals-v1.0.0/flamingo-ext-approvals-v1.0.0.tar.gz",
-              sha256: "33f2d20e2af213fbfebefad37061f459d97783f233c4f336da5d729c3eb4b495",
-            },
-          ]),
-        ),
         SESSION_SECRET: bindings.secret(),
         SECRETS_KEY: bindings.secret(),
         // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.

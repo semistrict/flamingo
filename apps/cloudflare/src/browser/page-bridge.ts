@@ -1,10 +1,10 @@
 /**
  * `/__flamingo/page-bridge.js`: generic, zero-auth Flamingo Page Bridge injected into sandboxed
- * `flamingo:pages` HTML for shared views and extensions with `page:*` permissions.
+ * `flamingo:pages` HTML for shared views and built-in Shell Comments.
  *
  * Exposes a Cap'n Web `PageBridgeRpcApi` over a dedicated `MessagePort` to the trusted Shell:
- *  - Unified Notion-style text selection action toolbar (merges actions across extensions)
- *  - Unified bottom-right diagram/visual hover action bar + diagram-scoped point placement
+ *  - Notion-style text selection action toolbar (Comment)
+ *  - Bottom-right diagram/visual hover action bar + diagram-scoped point placement (Pin)
  *  - Non-destructive CSS Custom Highlight API layers (`::highlight(flamingo-ext-*)`)
  *  - Floating anchored pin markers repositioned on scroll/resize/DOM mutations
  *  - Smooth `scrollTo(anchor)` with focus pulse animation

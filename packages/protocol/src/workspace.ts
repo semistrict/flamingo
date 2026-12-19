@@ -40,8 +40,6 @@ export const INBOX_EVENT_KINDS = [
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
-  "extension.install",
-  "extension.remove",
   "apis.install",
   "apis.remove",
   "bindings.install",

@@ -30,17 +30,17 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (41 core tools + 26 `browser_*` preview tools, 67 total) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (40 core tools + 26 `browser_*` preview tools, 66 total) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `database_inspect`, `extensions_manage` (`list`) |
+| `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `database_inspect` |
 | `billing:read` | `org_inspect` (`usage`) |
 | `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`), `teams_manage` |
-| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
+| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_get`, `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
+| `data:read` | `records_get`, `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `connections_connect`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` and `data:read` | `view_open`, `view_ls`, `view_read`, `view_snapshot`, `view_point`, `view_edit` |
@@ -50,7 +50,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (41 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (40 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization, Workspace, Inbox & Databases
 | Tool | Purpose |
@@ -59,8 +59,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org_manage` | Organization admins (`org:manage`): `set_theme` (`theme` or `null` to reset) |
 | `inbox_read` | Read (`mode: 'list'`, default, with `filter`: `'unread'`/`'all'`/`'archived'`, `databaseId`, `kind`, `beforeSeq`, `limit`) or long-poll (`mode: 'watch'`, `afterSeq`, `unreadOnly`, `timeoutMs`) the signed-in user's personal inbox event stream (`org:read`) |
 | `inbox_manage` | Manage inbox notifications and workspace favorites (`org:read`) by `action`: `notify` (post an unread notification to yourself, or to another member as org admin, with optional `dedupeKey`), `mark_read` (`eventId`, `upToSeq`, or `all: true`), `archive` (`eventId` or `allRead: true`), `star` / `unstar` (database favorites), or `mute` / `unmute` (silence/restore automatic inbox alerts for a database) |
-| `database_inspect` | Inspect a database by `section` (default `summary`): `summary` (collections, document counts, page routes, APIs, assets, folder, extensions) or `audit_log` (per-database control-plane audit log) |
-| `database_manage` | Lifecycle operations (`db:manage`) by `action`: `create` (optional `template`, `folderId`, `extensions`, `id`), `clone` (copy rules, docs, files, extensions; see [Templates](/docs/templates#clone-a-database-in-your-organization)), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint`, `rollback`, and `folder_create` / `folder_rename` / `folder_delete` |
+| `database_inspect` | Inspect a database by `section` (default `summary`): `summary` (collections, document counts, page routes, APIs, assets, folder) or `audit_log` (per-database control-plane audit log) |
+| `database_manage` | Lifecycle operations (`db:manage`) by `action`: `create` (optional `template`, `folderId`, `id`), `clone` (copy rules, docs, files; see [Templates](/docs/templates#clone-a-database-in-your-organization)), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint`, `rollback`, and `folder_create` / `folder_rename` / `folder_delete` |
 
 ### 2. Query, Watch & Mutate Data
 | Tool | Purpose |
@@ -89,7 +89,6 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `connections_manage` | Create or rotate a credential, change maintainers, grant, revoke, suspend, resume, disconnect here or disconnect across databases. Omit the secret for a private entry link. |
 | `connections_connect` | Return a browser link for the viewer to authorize their own provider account. |
 | `apis_fetch` | Call an installed outside API as yourself. Choose a local binding with `api` for ambiguous hosts. Shared service grants must explicitly allow automation. Personal organization OAuth requires a browser session. |
-| `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
 
 ### 5. Code & Stored Bindings
 | Tool | Purpose |
@@ -115,7 +114,7 @@ The [CLI](/docs/cli#agent-sessions) sends thread context automatically. Direct M
 | `view_edit` | Start a [live text preview](/docs/cli#follow-a-live-edit) with `action: "start"` and a `ref` or unique `selector`. Then `set` plain `text` (optional `stream`), `append` chunks, `finish` or `cancel`. Only the shared tab changes |
 | `view_point` | Scroll and briefly highlight a `ref`, `text` or a CSS `selector`, or scroll to a pixel offset with `top`. Choose exactly one target |
 | `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
-| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `http-api`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `llms`, `security`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `extensions`, `page-apis`, `code`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `errors`, `privacy`) |
+| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `http-api`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `llms`, `security`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `page-apis`, `code`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `errors`, `privacy`) |
 
 ## Recommended Agent Skill Snippet
 

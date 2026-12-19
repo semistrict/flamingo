@@ -99,7 +99,6 @@ function createMockPagesConnection(initial: RecordEnvelope[] = []) {
         }
         if (args.action === "plan") return { valid: true, diagnostics: [] };
       }
-      if (tool === "extensions_manage") return { extensions: [] };
       if (tool === "apis_manage") return { apis: [] };
       if (tool === "bindings_manage") return { bindings: [] };
       if (tool === "database_manage") return { checkpointId: "cp_1" };

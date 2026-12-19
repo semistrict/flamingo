@@ -39,7 +39,7 @@ A few things are never copied: who has which database role, agent sessions, hist
 
 ## Clone a Database in Your Organization
 
-To duplicate one of your own databases (a staging copy, an experiment, a fresh start for another team) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, its live app, and its installed extensions. You own the clone; the source is untouched.
+To duplicate one of your own databases (a staging copy, an experiment, a fresh start for another team) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, and its live app. You own the clone; the source is untouched.
 
 - **From the console:** under **Databases**, use **Clone** on the database and name the copy.
 - **From an agent:**

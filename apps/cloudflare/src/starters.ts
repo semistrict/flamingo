@@ -19,7 +19,6 @@ import { auditActorFromAuth } from "./auth.ts";
 import { assertCanOwnCopy, resolveCopyFolder } from "./copies.ts";
 import type { StarterImportPayload } from "./dos/database-do.ts";
 import type { Env } from "./env.ts";
-import { installExtensionFromSource } from "./extensions.ts";
 
 /**
  * Built-in Day-1 interactive starters validated and bundled at build time by `vite-starters.ts`
@@ -135,15 +134,6 @@ export async function materializeBuiltinStarter(
     throw err;
   }
   await org.finishImport(database.id, importToken);
-
-  // Install optional manifest extensions once the database has opened.
-  for (const extSource of starter.extensions) {
-    await installExtensionFromSource(env, ownerAuth, {
-      scope: "database",
-      databaseId: database.id,
-      source: extSource,
-    });
-  }
 
   return (await org.getDatabaseMeta(database.id)) ?? database;
 }

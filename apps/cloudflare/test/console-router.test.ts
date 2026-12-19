@@ -108,12 +108,6 @@ describe("Console path routing — pure helpers", () => {
       search: {},
       hash: undefined,
     });
-    expect(resolveLegacySettingsRedirect("?tab=extensions")).toEqual({
-      to: "/settings/$section",
-      params: { section: "extensions" },
-      search: {},
-      hash: undefined,
-    });
     expect(resolveLegacySettingsRedirect("?tab=organization&foo=bar")).toEqual({
       to: "/settings/$section",
       params: { section: "general" },
@@ -171,7 +165,7 @@ describe("Console path routing — pure helpers", () => {
       fetchTemplates: false,
     });
 
-    for (const fastSection of ["connect", "connections", "extensions", "keys", "audit", "account"] as const) {
+    for (const fastSection of ["connect", "connections", "keys", "audit", "account"] as const) {
       expect(sectionNeedsServerData(fastSection)).toBe(false);
       expect(settingsSectionLoaderPlan(fastSection).fetchTemplates).toBe(false);
     }
@@ -315,7 +309,6 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
         ["/settings?tab=appearance", "/settings/appearance"],
         ["/settings?tab=agents", "/settings/agents"],
         ["/settings?tab=keys", "/settings/keys"],
-        ["/settings?tab=extensions", "/settings/extensions"],
         ["/settings?tab=organization", "/settings/general"],
         ["/settings/organization?setup=1", "/settings/general?setup=1"],
       ];

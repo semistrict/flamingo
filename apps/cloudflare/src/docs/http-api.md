@@ -1,6 +1,6 @@
 # Pure-`curl` HTTP API & Temporary Access
 
-You can use **100% of Flamingo** — creating real databases, writing and querying records, configuring Security Rules, uploading and patching assets, publishing and previewing live web apps (`flamingo:pages`), installing outside APIs and extensions, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no CLI** and **no MCP client**.
+You can use **100% of Flamingo** — creating real databases, writing and querying records, configuring Security Rules, uploading and patching assets, publishing and previewing live web apps (`flamingo:pages`), installing outside APIs, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no CLI** and **no MCP client**.
 
 ---
 

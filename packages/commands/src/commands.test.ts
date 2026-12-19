@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(68);
+    expect(names).toHaveLength(67);
     expect(names).toContain("records_get");
     expect(names).toContain("pages_manage");
     expect(names).toContain("connections_catalog");
@@ -211,8 +211,6 @@ describe("@flamingo/commands", () => {
       assetsEdit: async () => ({ version: 2 }) as never,
       apisList: async () => ({ apis: [] }) as never,
       apisInstall: async () => ({ id: "gh" }) as never,
-      extensionsList: async () => ({ extensions: [], featured: [] }) as never,
-      extensionsInstall: async () => ({ id: "comments" }) as never,
     });
 
     // org_inspect: overview requires org:read, usage requires billing:read
@@ -248,16 +246,6 @@ describe("@flamingo/commands", () => {
     expect(
       await refusal(runCommand(apisManage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "install" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
-
-    // extensions_manage: list needs org:read or data:read, install/remove need db:manage
-    const extManage = commandNamed("extensions_manage");
-    expect(await runCommand(extManage, backend, testAuth(["data:read"]), { action: "list" })).toEqual({
-      extensions: [],
-      featured: [],
-    });
-    expect(await refusal(runCommand(extManage, backend, testAuth(["data:read"]), { action: "install" }))).toMatchObject({
-      code: "FORBIDDEN_SCOPE",
-    });
   });
 
   it("unifies rename, slug, move, and template updates under database_manage(action='update')", async () => {
@@ -418,9 +406,6 @@ describe("@flamingo/commands", () => {
     expect(can("apis_manage", ["data:read"])).toBe(true);
     expect(can("apis_manage", ["db:manage"])).toBe(true);
     expect(can("apis_fetch", ["data:write"])).toBe(true);
-    expect(can("extensions_manage", ["org:read"])).toBe(true);
-    expect(can("extensions_manage", ["data:read"])).toBe(true);
-    expect(can("extensions_manage", ["db:manage"])).toBe(true);
     expect(can("code_execute", ["data:read"])).toBe(true);
     expect(can("code_describe", ["data:read"])).toBe(true);
     expect(can("bindings_manage", ["data:read"])).toBe(true);

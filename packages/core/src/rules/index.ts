@@ -7,5 +7,5 @@ export * from "./flamingo.ts";
 export * from "./audit.ts";
 export * from "./defaults.ts";
 export * from "./field-specs.ts";
-export * from "./extensions.ts";
+export * from "./comments.ts";
 export * from "./highlight.ts";

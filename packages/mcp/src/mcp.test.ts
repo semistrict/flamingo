@@ -71,7 +71,6 @@ describe("@flamingo/mcp", () => {
       "code_execute",
       "code_describe",
       "bindings_manage",
-      "extensions_manage",
       "session_start",
       "session_status",
       "session_ls",
@@ -95,7 +94,6 @@ describe("@flamingo/mcp", () => {
       "database_manage",
       "apis_manage",
       "bindings_manage",
-      "extensions_manage",
       "docs_get",
     ]);
 
@@ -148,7 +146,6 @@ describe("@flamingo/mcp", () => {
       "code_execute",
       "code_describe",
       "bindings_manage",
-      "extensions_manage",
       "docs_get",
     ]);
 

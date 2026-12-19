@@ -85,16 +85,14 @@ match /polls/{poll} {
 
 ## Where Code Runs
 
-Flamingo runs code from agents, owners, pages and extensions separately from the database.
+Flamingo runs code from agents, owners, and pages separately from the database.
 
 | Code | Runs in | Can reach | Can't reach |
 | :--- | :--- | :--- | :--- |
 | Agent code (`code_execute`) | A fresh sandbox per run, with no outbound network, a CPU limit and a 60 s deadline | What a page reaches: its database as the caller (`env.DB`), and the bindings `allow invoke` admits | The network, writes to `flamingo:` collections, administration |
 | Binding | A separate sandbox: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
 | Hosted page (`flamingo:pages`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; installed APIs through `site.fetch()` | Cookies, the network, other databases, writes to `flamingo:` collections, administration |
-| Site extension | An opaque-origin sandbox of its own | Its own `ext:<id>/*` collections, plus the reads it declares | The page's DOM; its rules apply even to owners |
-
-See [Live Apps](hosted-sites.md) and [Site Extensions](extensions.md) for the sandboxes in detail.
+See [Live Apps](hosted-sites.md) for the page sandbox in detail.
 
 ## What Only Flamingo Sets
 

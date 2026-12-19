@@ -54,8 +54,6 @@ export default defineConfig({
           BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
           // Test-only RS256 key: workload identity tokens for customer-managed encryption keys (fake STS/KMS).
           WORKLOAD_IDENTITY_KEY: TEST_WORKLOAD_IDENTITY_KEY,
-          // Keep unit tests hermetic/offline; default-extension seeding is tested explicitly with a local R2 cache.
-          FEATURED_EXTENSIONS: "",
         },
       },
     }),

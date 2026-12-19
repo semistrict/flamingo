@@ -323,7 +323,7 @@ export function CloneDatabaseDialog({
           <DialogTitle>Clone database</DialogTitle>
           <DialogDescription>
             Copy <strong className="text-foreground">{cloningDb?.name}</strong>&rsquo;s rules,
-            documents, files and extensions into a new database you own. Secrets and signed{" "}
+            documents, and files into a new database you own. Secrets and signed{" "}
             <code className="font-mono text-xs">$identity</code> values stay with the original.
           </DialogDescription>
         </DialogHeader>

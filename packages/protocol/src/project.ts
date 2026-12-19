@@ -268,7 +268,7 @@ export const ProjectPageRouteOverrideSchema = z
         SLUG_PATTERN,
         `Slug must be 1-${MAX_SLUG_LENGTH} lowercase letters, digits, or hyphens, starting and ending with a letter or digit.`,
       )
-      .refine((v) => v !== "__flamingo" && v !== "sandbox" && v !== "sandbox-ext", {
+      .refine((v) => v !== "__flamingo" && v !== "sandbox", {
         message: "This page slug is reserved by Flamingo.",
       })
       .optional(),
@@ -359,7 +359,6 @@ export const DatabaseProjectManifestSchema = z
     indexedFields: z.array(IndexedFieldsSpecSchema).optional(),
     fullTextFields: z.array(FullTextFieldsSpecSchema).optional(),
     vectorFields: z.array(VectorFieldsSpecSchema).optional(),
-    extensions: z.array(z.string().min(1)).optional(),
     pages: ProjectPagesConfigSchema.optional(),
     /**
      * Outside APIs (`flamingo:apis`): either a directory path containing `<id>.jsonc` / `<id>.json`

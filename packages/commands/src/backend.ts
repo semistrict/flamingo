@@ -54,20 +54,17 @@ import type {
   CloneDatabaseInput,
   ClonedDatabase,
   CreateDatabaseInput,
-  DatabaseAgentInfo,
   DatabaseFolder,
   DatabaseMeta,
   DatabaseRulesBundle,
   DatabaseSummary,
   DatabaseTemplateInfo,
-  FeaturedExtensionEntry,
   InboxEvent,
   InboxNotifyInput,
   InboxQueryInput,
   InboxQueryResponse,
   InboxWatchInput,
   InboxWatchResponse,
-  InstalledExtensionRecord,
   LogsQueryInput,
   LogsQueryResponse,
   LogsWatchInput,
@@ -242,18 +239,6 @@ export interface FlamingoBackend {
   folderCreate(auth: AuthContext, input: { name: string }): Promise<DatabaseFolder>;
   folderRename(auth: AuthContext, input: { folderId: string; name: string }): Promise<DatabaseFolder>;
   folderDelete(auth: AuthContext, input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
-  extensionsList(
-    auth: AuthContext,
-    input: { databaseId?: string },
-  ): Promise<{ extensions: InstalledExtensionRecord[]; featured: FeaturedExtensionEntry[]; agents?: DatabaseAgentInfo[] }>;
-  extensionsInstall(
-    auth: AuthContext,
-    input: { databaseId?: string; scope?: "database" | "org"; source: string; sha256?: string },
-  ): Promise<InstalledExtensionRecord>;
-  extensionsRemove(
-    auth: AuthContext,
-    input: { databaseId?: string; scope?: "database" | "org"; extensionId: string },
-  ): Promise<{ removed: boolean; extensionId: string }>;
   templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
   databaseTemplateSet(
     auth: AuthContext,

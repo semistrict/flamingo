@@ -2,6 +2,7 @@ import { codeCallerOf } from "../code/runtime.ts";
 import { describe, expect, it } from "vitest";
 import { FlamingoError, type AuthContext, type RulesExpr, type RulesetAst } from "@flamingo/protocol";
 import {
+  compiledCommentsRules,
   compileRules,
   DatabaseRules,
   DEFAULT_RULES_SOURCE,
@@ -894,7 +895,7 @@ describe("default rules", () => {
   });
 
   it("tells rules whether the caller acts as the owner, also under the deprecated is_developer", () => {
-    // Extension rules judge even owners (no bypass), so the claim itself decides here.
+    // Built-in comments rules judge even owners (no bypass), so the claim itself decides here.
     const compiled = compileRules(`
       match /notes/{id} {
         allow create: if request.auth.token.flamingo.is_owner == true;
@@ -1140,5 +1141,111 @@ describe("organization team claims", () => {
   it("accepts a team-restricted write in the rules audit", () => {
     const rules = "match /notes/{id} { allow write: if request.auth.token.flamingo.teams.hasAny(['engineering']); }";
     expect(runSecurityAudit(rules).state).toBe("pass");
+  });
+});
+
+describe("built-in flamingo:comments rules", () => {
+  const commentsRules = new DatabaseRules(compiledCommentsRules(), { get: () => null }, { bypassOwners: false });
+  const shellAlice: AuthContext = { ...member("usr_alice"), surface: "comments" };
+  const shellBob: AuthContext = { ...member("usr_bob"), surface: "comments" };
+  const shellOwner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"], surface: "comments" };
+  const pageAlice: AuthContext = { ...member("usr_alice"), surface: null };
+  const namedAgent: AuthContext = {
+    ...member("usr_alice"),
+    agent: { id: "agt_codex", name: "Codex", kind: "coding", scopes: [] },
+  };
+  const unnamedAgent: AuthContext = {
+    ...member("usr_alice"),
+    agent: { id: "agt_cli", name: "flamingo-cli", kind: "coding", scopes: [] },
+  };
+  const threadDoc = (authorId = "usr_alice", isOwner = false): RulesDocument =>
+    doc(
+      "flamingo:comments/thr_1",
+      {
+        author: { id: authorId, isOwner },
+        body: "Hello",
+        route: "/",
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+      },
+      authorId,
+    );
+
+  it("allows org members to read, blocks page scripts from writing, and permits shell comments & named agents", () => {
+    const humanPayload = { author: { id: "usr_alice", isOwner: false }, body: "Hi", route: "/", status: "open" };
+    const agentPayload = {
+      author: { id: "usr_alice", isOwner: false, agentName: "Codex" },
+      body: "Hi from agent",
+      route: "/",
+      status: "open",
+    };
+    expect(allowed(commentsRules, { method: "list", path: "flamingo:comments/thr_1", auth: pageAlice, resource: null })).toBe(true);
+    expect(allowed(commentsRules, { method: "create", path: "flamingo:comments/thr_1", auth: pageAlice, resource: null, requestData: humanPayload })).toBe(false);
+    expect(allowed(commentsRules, { method: "create", path: "flamingo:comments/thr_1", auth: unnamedAgent, resource: null, requestData: humanPayload })).toBe(false);
+    expect(allowed(commentsRules, { method: "create", path: "flamingo:comments/thr_1", auth: shellAlice, resource: null, requestData: humanPayload })).toBe(true);
+    expect(allowed(commentsRules, { method: "create", path: "flamingo:comments/thr_1", auth: namedAgent, resource: null, requestData: agentPayload })).toBe(true);
+    // Forging another author.id or isOwner fails even from shell comments
+    expect(allowed(commentsRules, { method: "create", path: "flamingo:comments/thr_1", auth: shellBob, resource: null, requestData: humanPayload })).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1",
+        auth: shellAlice,
+        resource: null,
+        requestData: { ...humanPayload, author: { id: "usr_alice", isOwner: true } },
+      }),
+    ).toBe(false);
+  });
+
+  it("enforces author/owner edits, resolve/reopen, replies, and per-user reactions", () => {
+    const existing = threadDoc("usr_alice");
+    // Bob cannot edit Alice's body, but CAN resolve the thread
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: shellBob,
+        resource: existing,
+        requestData: { ...existing.data, body: "Tampered" },
+      }),
+    ).toBe(false);
+    expect(
+      allowed(commentsRules, {
+        method: "update",
+        path: "flamingo:comments/thr_1",
+        auth: shellBob,
+        resource: existing,
+        requestData: { ...existing.data, status: "resolved", resolvedBy: "usr_bob", resolvedAt: "2026-01-02T00:00:00.000Z" },
+      }),
+    ).toBe(true);
+    // Owner can edit and delete Alice's thread
+    expect(
+      allowed(commentsRules, {
+        method: "delete",
+        path: "flamingo:comments/thr_1",
+        auth: shellOwner,
+        resource: existing,
+      }),
+    ).toBe(true);
+    // Per-user reactions only for own uid
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1/reactions/usr_bob",
+        auth: shellBob,
+        resource: null,
+        requestData: { emojis: ["👍"] },
+      }),
+    ).toBe(true);
+    expect(
+      allowed(commentsRules, {
+        method: "create",
+        path: "flamingo:comments/thr_1/reactions/usr_alice",
+        auth: shellBob,
+        resource: null,
+        requestData: { emojis: ["👍"] },
+      }),
+    ).toBe(false);
   });
 });

@@ -28,7 +28,7 @@ export async function validateProjectOffline(
   const { manifest } = project;
   const env = options.env ?? process.env;
 
-  const { wantRules, wantExtensions, wantApis, wantBindings, wantPages, wantTemplate } = resolveActiveSections(
+  const { wantRules, wantApis, wantBindings, wantPages, wantTemplate } = resolveActiveSections(
     project,
     options.only,
   );
@@ -113,7 +113,6 @@ export async function validateProjectOffline(
 
   const hasChanges = Boolean(
     rulesOut ||
-      (wantExtensions && (manifest.extensions?.length ?? 0) > 0) ||
       (apisOut && apisOut.count > 0) ||
       (bindingsOut && bindingsOut.count > 0) ||
       (pagesOut && pagesOut.count > 0) ||
@@ -131,7 +130,6 @@ export async function validateProjectOffline(
     hasChanges,
     ...(options.wouldCreateDatabase ? { wouldCreateDatabase: true } : {}),
     ...(rulesOut ? { rules: rulesOut } : {}),
-    ...(wantExtensions ? { extensions: { count: manifest.extensions?.length ?? 0, items: manifest.extensions ?? [] } } : {}),
     ...(apisOut ? { apis: apisOut } : {}),
     ...(bindingsOut ? { bindings: bindingsOut } : {}),
     ...(pagesOut ? { pages: pagesOut } : {}),

@@ -16,7 +16,6 @@ import {
 import { isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { assertDatabaseGrant, assertOrgAdmin, currentMembership, databaseRoles, requireScope, orgMemberOnly, auditActorFromAuth } from "./auth.ts";
-import { installExtensionFromSource } from "./extensions.ts";
 import { assertCanOwnCopy, createDatabaseCopy, resolveCopyFolder } from "./copies.ts";
 import {
   BUILTIN_STARTER_ORG_ID,
@@ -158,15 +157,6 @@ export async function createDatabase(
           actor: auditActorFromAuth(caller, source),
         });
       })();
-  if (Array.isArray(input.extensions) && input.extensions.length > 0) {
-    for (const extSource of input.extensions) {
-      await installExtensionFromSource(env, caller, {
-        scope: "database",
-        databaseId: created.id,
-        source: extSource,
-      });
-    }
-  }
   return created;
 }
 

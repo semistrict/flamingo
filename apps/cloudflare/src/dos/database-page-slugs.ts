@@ -27,7 +27,6 @@ const MAX_COLLISION_ATTEMPTS = 1000;
 const RESERVED_PAGE_SLUGS: ReadonlySet<string> = new Set([
   "__flamingo",
   "sandbox",
-  "sandbox-ext",
 ]);
 
 export interface DatabasePageSlugsDependencies {
@@ -282,7 +281,7 @@ export function normalizePageRoute(rawRoute: string): string {
  * Validate and normalize a user-supplied page route.
  * Rejects empty routes, path traversal segments (`.` / `..`), backslashes, encoded traversal/separators
  * (`%2e`, `%2f`, `%5c`, `%00`), query strings, hash fragments, control characters, and internal Flamingo
- * system prefixes (`/__flamingo`, `/sandbox`, `/sandbox-ext`).
+ * system prefixes (`/__flamingo`, `/sandbox`).
  */
 export function validateSafePageRoute(rawRoute: string): string {
   if (CONTROL_CHAR_RE.test(rawRoute)) {
@@ -337,7 +336,7 @@ export function validateSafePageRoute(rawRoute: string): string {
       `Invalid page route '${rawRoute}': '/${firstSegment}' is reserved by Flamingo.`,
       {
         details: { route: rawRoute, prefix: `/${firstSegment}` },
-        hint: "Choose a route outside Flamingo's reserved '/__flamingo', '/sandbox', and '/sandbox-ext' prefixes.",
+        hint: "Choose a route outside Flamingo's reserved '/__flamingo' and '/sandbox' prefixes.",
       },
     );
   }

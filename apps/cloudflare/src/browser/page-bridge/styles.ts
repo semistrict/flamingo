@@ -1,9 +1,9 @@
-import type { ExtensionIconName } from "@flamingo/protocol";
+import type { PageBridgeIconName } from "@flamingo/protocol";
 import type { PageBridgeDom } from "./types.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const ICON_PATHS: Readonly<Record<ExtensionIconName, string[]>> = {
+const ICON_PATHS: Readonly<Record<PageBridgeIconName, string[]>> = {
   comment: [
     "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5L3.25 13.75A.5.5 0 0 1 2.5 13.36V3.5Z",
   ],
@@ -11,16 +11,10 @@ const ICON_PATHS: Readonly<Record<ExtensionIconName, string[]>> = {
     "M8 14.25s4.25-3.6 4.25-7.25a4.25 4.25 0 1 0-8.5 0c0 3.65 4.25 7.25 4.25 7.25Z",
     "M8 8.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5Z",
   ],
-  sparkles: [
-    "M8 2.25 9.4 6.6 13.75 8 9.4 9.4 8 13.75 6.6 9.4 2.25 8 6.6 6.6 8 2.25Z",
-  ],
-  check: ["M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Z", "M5.5 8.15 7.2 9.85 10.6 6.4"],
-  layers: ["M8 2.5 13.5 5.5 8 8.5 2.5 5.5 8 2.5Z", "M2.5 8.25 8 11.25 13.5 8.25", "M2.5 10.75 8 13.75 13.5 10.75"],
-  puzzle: ["M6.5 3.25a1.5 1.5 0 1 1 3 0V4.5h2.5v2.5h1.25a1.5 1.5 0 1 1 0 3H12v2.5H9.5v-1.25a1.5 1.5 0 1 0-3 0V12.5H4V4.5h2.5V3.25Z"],
 };
 
-export function svgIcon(name: ExtensionIconName | undefined, size = 13): SVGSVGElement {
-  const paths = ICON_PATHS[name ?? "puzzle"] ?? ICON_PATHS.puzzle;
+export function svgIcon(name: PageBridgeIconName | undefined, size = 13): SVGSVGElement {
+  const paths = ICON_PATHS[name ?? "comment"] ?? ICON_PATHS.comment;
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("width", String(size));

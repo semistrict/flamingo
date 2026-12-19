@@ -21,8 +21,6 @@ const BASE_ENV: Record<string, string> = {
   ...E2E_SECRETS,
   // Test-only origin key seed (32 bytes of 0x07), so `/.well-known/bouncer.json` publishes a key.
   BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
-  // Keep the Worker offline: no default extension downloads.
-  FEATURED_EXTENSIONS: "",
 };
 
 const live = new Set<ChildProcess>();

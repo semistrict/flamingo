@@ -132,10 +132,9 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     roles: getEffectiveRoles(auth),
     ...teamClaims(auth),
     is_owner: isOwner,
-    // Deprecated (undocumented): `is_owner`'s earlier name, kept for rules written before it,
-    // released extensions included.
+    // Deprecated (undocumented): `is_owner`'s earlier name, kept for rules written before it.
     is_developer: isOwner,
-    extension: auth.extensionId ?? null,
+    surface: auth.surface ?? null,
     display_name: claimName,
     agent: auth.agent
       ? RulesMap.of({

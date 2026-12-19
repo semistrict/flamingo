@@ -21,16 +21,26 @@ export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
  */
 export const RESERVED_BINDINGS_COLLECTION = `${RESERVED_NAMESPACE}:bindings`;
 
+/** Built-in collection of native hosted-page comment threads, replies, and reactions. */
+export const RESERVED_COMMENTS_COLLECTION = `${RESERVED_NAMESPACE}:comments`;
+
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
   RESERVED_PAGES_COLLECTION,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
 ]);
 
 /** Whether a collection or document path lives in the reserved `flamingo:` namespace. */
 export function isReservedPath(path: string): boolean {
   return normalizePath(path).startsWith(`${RESERVED_NAMESPACE}:`);
+}
+
+/** Whether a collection or document path belongs to the built-in `flamingo:comments` collection tree. */
+export function isCommentsPath(path: string): boolean {
+  const normalized = normalizePath(path);
+  return normalized === RESERVED_COMMENTS_COLLECTION || normalized.startsWith(`${RESERVED_COMMENTS_COLLECTION}/`);
 }
 
 /** Normalize an agent or user display name into a lowercase `@handle` slug. */

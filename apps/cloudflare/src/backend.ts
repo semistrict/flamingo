@@ -44,12 +44,6 @@ import { assertDatabaseGrant, assertOrgAdmin, orgMemberOnly, auditActorFromAuth 
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { readBoundedText } from "./http.ts";
-import {
-  installExtensionFromSource,
-  listEffectiveExtensions,
-  listOrgExtensions,
-  parseFeaturedExtensions,
-} from "./extensions.ts";
 import { connectLink, inspectConnections, manageConnection, managerUrl } from "./sites/connections.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { PreviewBrowserService } from "./sites/browser-session.ts";
@@ -502,37 +496,6 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       (await authorizedCatalog(env, auth, "db:manage")).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderDelete: async (auth, input) =>
       (await authorizedCatalog(env, auth, "db:manage")).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
-    extensionsList: async (auth, input) => {
-      const extensions = input.databaseId
-        ? await listEffectiveExtensions(env, auth.orgId, input.databaseId)
-        : await listOrgExtensions(env, auth.orgId);
-      const agents = input.databaseId
-        ? await dbStub(auth, input.databaseId).listActors(auth).catch(() => [])
-        : undefined;
-      return {
-        extensions,
-        featured: parseFeaturedExtensions(env),
-        ...(agents ? { agents } : {}),
-      };
-    },
-    extensionsInstall: (auth, input) =>
-      installExtensionFromSource(env, auth, {
-        scope: input.scope ?? (input.databaseId ? "database" : "org"),
-        databaseId: input.databaseId,
-        source: input.source,
-        expectedSha256: input.sha256,
-      }),
-    extensionsRemove: async (auth, input) => {
-      const scope = input.scope ?? (input.databaseId ? "database" : "org");
-      if (scope === "org") {
-        await assertOrgAdmin(env, auth, "remove organization-wide extensions");
-        return orgStub(auth).removeExtension(input.extensionId);
-      }
-      if (!input.databaseId) {
-        throw new FlamingoError("INVALID_QUERY", "databaseId is required when removing a database extension.");
-      }
-      return dbStub(auth, input.databaseId).removeExtension(auth, input.extensionId);
-    },
     templatesList: (auth) => listVisibleTemplates(env, orgMemberOnly(auth).orgId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseOwner(env, orgMemberOnly(auth), input.databaseId);

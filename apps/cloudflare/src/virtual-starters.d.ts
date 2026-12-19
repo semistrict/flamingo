@@ -48,7 +48,6 @@ declare module "virtual:flamingo-starters" {
     indexedFields: IndexedFieldsSpec[];
     fullTextFields: FullTextFieldsSpec[];
     vectorFields: VectorFieldsSpec[];
-    extensions: string[];
     pages: BundledStarterPage[];
     apis: BundledStarterApi[];
     bindings: BundledStarterBinding[];

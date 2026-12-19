@@ -20,7 +20,6 @@ import {
   type DbRefMarker,
   type FullTextFieldsSpec,
   type IndexedFieldsSpec,
-  type InstalledExtensionRecord,
   type PageApi,
   type PageThemeMode,
   type ProjectSeedDocument,
@@ -98,10 +97,8 @@ export interface DatabaseCopyDependencies {
   assertOwner(auth: AuthContext, action: string): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   loadRulesBundleSync(): DatabaseRulesBundle;
-  listInstalledExtensionsSync(): InstalledExtensionRecord[];
   installRulesBundle(auth: AuthContext, bundle: DatabaseRulesBundle): Promise<unknown>;
   rulesApply(auth: AuthContext, bundle: StarterImportPayload["rules"]): Promise<unknown>;
-  installExtension(auth: AuthContext, record: InstalledExtensionRecord): Promise<unknown>;
   openCopySource(
     orgId: string,
     databaseId: string,
@@ -206,7 +203,6 @@ export class DatabaseCopyStore {
       sourceOrgId: meta.orgId,
       sourceDatabaseId: meta.databaseId,
       bundle: this.deps.loadRulesBundleSync(),
-      extensions: kind === "clone" ? this.deps.listInstalledExtensionsSync() : [],
       records,
     };
   }
@@ -257,16 +253,13 @@ export class DatabaseCopyStore {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
     await this.deps.installRulesBundle(auth, manifest.bundle);
-    for (const extension of manifest.extensions) {
-      await this.deps.installExtension(auth, extension);
-    }
 
     const source = this.deps.openCopySource(manifest.sourceOrgId, manifest.sourceDatabaseId);
     // References to the source itself now mean this copy (re-enriched on write).
     const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
       ref.$dbRef === manifest.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
     const copiedAssets = new Set<string>();
-    const result: DatabaseCopyResult = { records: 0, assets: 0, extensions: manifest.extensions.length, clearedIdentities: 0 };
+    const result: DatabaseCopyResult = { records: 0, assets: 0, clearedIdentities: 0 };
     let cursor: string | null = null;
     do {
       const page: DatabaseCopyPage = await source.exportCopyPage(cursor);

@@ -33,8 +33,6 @@ import {
   resolveSessionCookieDomain,
 } from "../lib/site-url.ts";
 import { databaseRoles } from "../auth.ts";
-import { listEffectiveExtensions } from "../extensions.ts";
-import { mintExtSandboxToken } from "./extensions.ts";
 import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "./routing.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
@@ -43,7 +41,6 @@ import {
   SHELL_CONFIG_ELEMENT_ID,
   SITE_FRAME_ELEMENT_ID,
   type ShellConfig,
-  type ShellExtensionMount,
 } from "./shell-config.ts";
 import {
   currentSiteAuth,
@@ -117,10 +114,6 @@ function loadTheme(env: Env, orgId: string, timing: ServerTiming) {
   return timing.measure("theme", () =>
     env.ORG_DO.getByName(doNames.org(orgId)).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
   );
-}
-
-function loadExtensions(env: Env, orgId: string, databaseId: string, timing: ServerTiming) {
-  return timing.measure("extensions", () => listEffectiveExtensions(env, orgId, databaseId)).catch(() => []);
 }
 
 function isHtml(contentType: string): boolean {
@@ -252,15 +245,11 @@ async function serveShell(
     auth.principalType === "user" &&
     Boolean(auth.uid) &&
     Boolean(session);
-  // Only authorized HTML requests need shell metadata or may seed default extensions.
-  const [themeState, viewerName, viewerDbRoles, effectiveExtensions, siteCtx, memberDbState] = await Promise.all([
+  // Only authorized HTML requests need shell metadata.
+  const [themeState, viewerName, viewerDbRoles, memberDbState] = await Promise.all([
     loadTheme(env, site.orgId, timing),
     timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
     auth.roleSimulation ? auth.dbRoles : timing.measure("roles", () => databaseRoles(env, auth, site.databaseId)),
-    previewHideChrome ? [] : loadExtensions(env, site.orgId, site.databaseId, timing),
-    !previewHideChrome
-      ? timing.measure("context", () => db.getSiteContext(auth)).catch(() => null)
-      : null,
     trackMemberOpen || canStar
       ? timing.measure("workspace", () => {
           const member = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!));
@@ -270,25 +259,6 @@ async function serveShell(
         }).catch(() => null)
       : null,
   ]);
-  const mountedExtensions = await Promise.all(
-    effectiveExtensions.map(async (ext): Promise<ShellExtensionMount> => {
-      const extToken = await mintExtSandboxToken(env, {
-        sha256: ext.sha256,
-        extensionId: ext.id,
-        orgId: site.orgId,
-        databaseId: site.databaseId,
-        themeMode,
-        auth,
-      });
-      return {
-        id: ext.id,
-        namespace: ext.namespace,
-        sha256: ext.sha256,
-        sandboxBase: `/sandbox-ext/${extToken}`,
-        manifest: ext.manifest,
-      };
-    }),
-  );
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
   const viewerIsOwner = isDatabaseOwner({ ...auth, dbRoles: viewerDbRoles });
@@ -298,12 +268,11 @@ async function serveShell(
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, viewerName),
-    viewerHandle: mountedExtensions.length ? siteCtx?.currentUser?.handle ?? null : null,
     viewerIsOwner,
     chrome: !page.hideChrome && !previewHideChrome,
+    ...(page.comments === false ? { comments: false } : {}),
     ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
-    ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),
     ...(cachePartition ? { cachePartition } : {}),
     siteBase,
     sandboxBase,
@@ -376,7 +345,7 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 }
 @media (min-width: 820px) {
   #${SITE_FRAME_ELEMENT_ID} {
-    width: calc(100% - var(--flamingo-ext-sidebar-width, 0px));
+    width: calc(100% - var(--flamingo-comments-sidebar-width, 0px));
   }
 }
 </style>
@@ -435,18 +404,15 @@ async function serveSandbox(
   const conditional = request.headers.get("If-None-Match");
   const metadata = await Promise.all([
     inject && themeMode === "inherit" ? loadTheme(env, sandbox.orgId, timing) : { record: null, version: 0 },
-    inject ? loadExtensions(env, sandbox.orgId, sandbox.databaseId, timing) : [],
     object && !conditional ? readAsset() : undefined,
   ]).catch((err) => {
     headers.set("Cache-Control", "no-store");
     return jsonError(err, headers);
   });
   if (metadata instanceof Response) return metadata;
-  const [themeState, effectiveExtensions, asset] = metadata;
+  const [themeState, asset] = metadata;
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const injectPageBridge =
-    inject &&
-    effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
+  const injectPageBridge = inject && !page.hideChrome && page.comments !== false;
   const etag = inject
     ? page.etag.replace(/"$/, `-sandbox6-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;

@@ -4,7 +4,6 @@ import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-as
 
 import { queryWhereIssue } from "./query-where.ts";
 import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_LIVE_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./limits.ts";
-import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
 
@@ -305,8 +304,8 @@ export interface AuthContext {
   agent: AgentContext | null;
   /** Optional active agent metadata (populated for both headless agents and interactive MCP coding agents). */
   actorAgent?: ActorAgentContext | null;
-  /** Non-null when this request originates from an attenuated sandboxed extension capability. */
-  extensionId?: string | null;
+  /** Server-stamped built-in Flamingo Shell surface (e.g. `"comments"`). Never forgeable by hosted pages. */
+  surface?: "comments" | null;
   /**
    * Non-null when a stored binding (`flamingo:bindings/<bindingId>`) makes the request for this
    * caller: trusted server code, like a service key, so Security Rules do not apply (they govern
@@ -927,8 +926,6 @@ const AUDIT_ACTIONS = [
   "api_key.revoke",
   "agent.register",
   "rules.apply",
-  "extension.install",
-  "extension.remove",
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
@@ -951,7 +948,6 @@ const AUDIT_RESOURCE_TYPES = [
   "api_key",
   "agent",
   "rules",
-  "extension",
   "role",
   "checkpoint",
   "page",
@@ -1024,7 +1020,6 @@ export interface DatabaseSummary {
     rulesVersion: number;
     isTemplate: boolean;
   };
-  extensions: Array<{ id: string; version: string; scope: "database" | "org" }>;
   totalRecords: number;
   collections: Array<{
     path: string;
@@ -1054,13 +1049,11 @@ export interface CreateDatabaseInput {
   slug?: string;
   template?: string;
   folderId?: string | null;
-  /** Optional extension slugs or tarball URLs to install when creating the database. */
-  extensions?: string[];
 }
 
 /**
  * Clone a database within its organization: a new database owned by the caller, holding a copy
- * of the source's rules, documents, files and extensions. `name` defaults to `<source> (copy)`;
+ * of the source's rules, documents, and files. `name` defaults to `<source> (copy)`;
  * `folderId` defaults to the source's folder (`null` = Unfiled). An `id` that already exists
  * returns that database unchanged, so retries with the same `id` are idempotent.
  */
@@ -1114,8 +1107,6 @@ export interface DatabaseCopyManifest {
   sourceDatabaseId: string;
   /** Serialized rules bundle (`{ rules, indexes, indexedFields, fullTextFields, vectorFields }`). */
   bundle: DatabaseRulesBundle;
-  /** Installed database extensions (clones only; their files are shared by content hash). */
-  extensions: InstalledExtensionRecord[];
   /** Documents in the source when the manifest was read. */
   records: number;
 }
@@ -1146,7 +1137,6 @@ export interface DatabaseCopyPage {
 export interface DatabaseCopyResult {
   records: number;
   assets: number;
-  extensions: number;
   clearedIdentities: number;
 }
 

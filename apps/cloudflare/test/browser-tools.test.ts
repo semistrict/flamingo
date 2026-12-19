@@ -1272,12 +1272,9 @@ describe("Playwright-MCP preview browser tools", () => {
     });
     expect(await member.getPreviewSession(nav.sessionId)).not.toBeNull();
 
-    // 7. sanitizeDiagnosticUrl redacts both /sandbox/ and /sandbox-ext/ (#5157)
+    // 7. sanitizeDiagnosticUrl redacts /sandbox/ tokens (#5157)
     expect(sanitizeDiagnosticUrl("https://flamingo.test/sandbox/secret_tok/app.js")).toBe(
       "https://flamingo.test/sandbox/<redacted>/app.js",
-    );
-    expect(sanitizeDiagnosticUrl("https://flamingo.test/sandbox-ext/ext_secret_tok/index.js")).toBe(
-      "https://flamingo.test/sandbox-ext/<redacted>/index.js",
     );
 
     await service.close(ownerAuth, { sessionId: nav.sessionId });

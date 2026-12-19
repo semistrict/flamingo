@@ -217,7 +217,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`) and sync bidirectionally:
 
 - \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
-- \`npx @semistrict/flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
+- \`npx @semistrict/flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
 - \`npx @semistrict/flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
 - \`npx @semistrict/flamingo sync [dir]\` — validate, capture an automatic checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).

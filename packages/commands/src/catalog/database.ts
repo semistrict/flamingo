@@ -15,8 +15,8 @@ export const DATABASE_COMMANDS = [
     title: "Inspect Database",
     description: [
       "Read a database's metadata or control-plane audit log (choose `section`, default `'summary'`):",
-      "`summary` — name, folder, collections with document counts and timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, extensions, and template status;",
-      "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, templates, rules, extensions, roles, checkpoints/rollbacks, hosted page publishes, API changes; excludes ordinary record CRUD).",
+      "`summary` — name, folder, collections with document counts and timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, and template status;",
+      "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, templates, rules, roles, checkpoints/rollbacks, hosted page publishes, API changes; excludes ordinary record CRUD).",
     ].join(" "),
     requiredScopes: ["org:read"],
     input: z.object({
@@ -51,7 +51,7 @@ export const DATABASE_COMMANDS = [
     title: "Manage Databases & Folders",
     description: [
       "Create, clone, update, delete, checkpoint/rollback databases, or manage shared organization folders (`db:manage`):",
-      "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`, `extensions`);",
+      "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`);",
       "`clone` — copy a database you own/develop (`databaseId`, optional `name`, `id`, `folderId`; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
       "`update` — rename (`name`), update URL slug (`slug`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
       "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
@@ -103,10 +103,6 @@ export const DATABASE_COMMANDS = [
           .nullable()
           .optional()
           .describe("Shared folder ID (null or empty string unfiles on update/clone; required for folder_rename/folder_delete)."),
-        extensions: z
-          .array(z.string().min(1))
-          .optional()
-          .describe("For create: site extensions to mount (e.g. ['comments'] or release tarball URLs)."),
         confirmDatabaseId: z.string().min(1).optional().describe("For delete: must match databaseId."),
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
         checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
@@ -216,7 +212,6 @@ export const DATABASE_COMMANDS = [
             ...(input.id !== undefined ? { id: input.id } : {}),
             ...(typeof input.template === "string" ? { template: input.template } : {}),
             ...(typeof input.folderId === "string" && input.folderId.trim() ? { folderId: input.folderId } : {}),
-            ...(input.extensions !== undefined ? { extensions: input.extensions } : {}),
           });
           return { ...database, pageAuthoring: await pageAuthoring(backend, auth) };
         }

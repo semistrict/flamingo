@@ -602,7 +602,7 @@ export class FlamingoClient {
     overview: (): Promise<OrgOverview> => this.transport.withOrg((org) => org.overview()),
     /** Create a database; `template` (featured slug or `orgId/databaseId`) copies a template into it. */
     createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> => this.transport.withOrg((org) => org.createDatabase(input)),
-    /** Copy a database you develop into a new one in this organization (rules, documents, files, extensions). */
+    /** Copy a database you develop into a new one in this organization (rules, documents, files). */
     cloneDatabase: (input: CloneDatabaseInput): Promise<ClonedDatabase> =>
       this.transport.withOrg((org) => org.cloneDatabase(input)),
     listTemplates: (): Promise<DatabaseTemplateInfo[]> => this.transport.withOrg((org) => org.listTemplates()),

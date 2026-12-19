@@ -14,10 +14,10 @@ Flamingo delegates human sign-in to [Bouncer](https://bouncer.semistrict.com) (p
 When you or your agents use Flamingo, we store the content you explicitly create or upload:
 
 - Database documents, schemas, indexes, Security Rules, audit logs, and database console/request logs.
-- Binary and text assets, hosted `flamingo:pages` files, and installed site extensions.
+- Binary and text assets and hosted `flamingo:pages` files.
 - Encrypted `$secret` credentials and outside-API OAuth tokens configured in `flamingo:apis` (sealed with authenticated encryption).
 
-`$asset` files, hosted page files, and site previews are encrypted at rest with a separate key for each file. Database documents, indexes, logs, change history, and checkpoints are stored in plain text. Installed extensions are shared code, not database content, and are stored as published.
+`$asset` files, hosted page files, and site previews are encrypted at rest with a separate key for each file. Database documents, indexes, logs, change history, and checkpoints are stored in plain text.
 
 ## 3. Operator (Superadmin) Access & Impersonation
 

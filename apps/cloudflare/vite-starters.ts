@@ -82,7 +82,6 @@ export interface BundledStarter {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
-  extensions: string[];
   pages: BundledStarterPage[];
   apis: BundledStarterApi[];
   bindings: BundledStarterBinding[];
@@ -301,7 +300,6 @@ export function collectStartersFromDisk(examplesDir = DEFAULT_EXAMPLES_DIR): {
       indexedFields: manifest.indexedFields ?? [],
       fullTextFields: manifest.fullTextFields ?? [],
       vectorFields: manifest.vectorFields ?? [],
-      extensions: manifest.extensions ?? [],
       pages,
       apis,
       bindings,

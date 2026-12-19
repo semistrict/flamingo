@@ -23,7 +23,7 @@ For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @se
     -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
   ```
 - **Discover all commands & JSON Schemas:** `curl -s https://flamingo.semistrict.com/v1/commands` and `curl -s https://flamingo.semistrict.com/v1/commands/<command>`
-- **Run any command (databases, workspace favorites & inbox via `org_inspect({ section: "workspace" })`, `inbox_read`, `inbox_manage`, records, rules, assets with `contentText`, hosted pages/previews, logs, APIs, stored bindings, extensions, sessions):**
+- **Run any command (databases, workspace favorites & inbox via `org_inspect({ section: "workspace" })`, `inbox_read`, `inbox_manage`, records, rules, assets with `contentText`, hosted pages/previews, logs, APIs, stored bindings, sessions):**
   ```bash
   curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
     -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \

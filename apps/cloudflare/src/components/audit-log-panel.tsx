@@ -47,8 +47,6 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "api_key.revoke": "Revoked API key",
   "agent.register": "Registered agent",
   "rules.apply": "Applied rules",
-  "extension.install": "Installed extension",
-  "extension.remove": "Removed extension",
   "role.set": "Updated role",
   "checkpoint.create": "Created checkpoint",
   "checkpoint.rollback": "Rolled back DB",
@@ -94,8 +92,6 @@ const DB_FILTER_ACTIONS: AuditAction[] = [
   "bindings.install",
   "bindings.remove",
   "rules.apply",
-  "extension.install",
-  "extension.remove",
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
@@ -110,7 +106,6 @@ function actionTone(action: AuditAction): string {
     action === "pages.publish" ||
     action === "apis.install" ||
     action === "bindings.install" ||
-    action === "extension.install" ||
     action === "agent.register"
   ) {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200";
@@ -184,14 +179,6 @@ function formatDetails(entry: AuditLogEntry): string {
       const v = typeof d.version === "number" ? `v${d.version}` : "";
       const idx = typeof d.indexesCount === "number" && d.indexesCount > 0 ? `${d.indexesCount} indexes` : "";
       return [v, idx].filter(Boolean).join(" · ");
-    }
-    case "extension.install": {
-      const version = typeof d.version === "string" ? `v${d.version}` : "";
-      const scope = typeof d.scope === "string" ? d.scope : "";
-      return [version, scope].filter(Boolean).join(" · ");
-    }
-    case "extension.remove": {
-      return typeof d.scope === "string" ? d.scope : "";
     }
     case "role.set": {
       const roles = Array.isArray(d.roles) ? (d.roles as string[]).join(", ") : "";

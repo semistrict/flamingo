@@ -221,7 +221,6 @@ export const SETTINGS_SECTIONS = [
   "connect",
   "connections",
   "appearance",
-  "extensions",
   "agents",
   "keys",
   "audit",
@@ -291,7 +290,6 @@ export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSec
       };
     case "connect":
     case "connections":
-    case "extensions":
     case "keys":
     case "audit":
     case "account":

@@ -90,7 +90,7 @@ export async function createDatabaseCopy(
 
 /**
  * Clone one of the caller's organization's databases, which they must develop: rules, documents,
- * files and extensions are copied into a new database they own. Secrets and `$identity` values
+ * and files are copied into a new database they own. Secrets and `$identity` values
  * are bound to the source and are not copied; nor are its roles, sessions, checkpoints or audit log.
  */
 export async function cloneDatabase(

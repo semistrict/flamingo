@@ -6,11 +6,10 @@ import type {
 } from "@flamingo/protocol";
 import type { PushPagesResult } from "../pages.ts";
 
-export type SyncSection = "rules" | "extensions" | "apis" | "bindings" | "pages" | "template" | "seed";
+export type SyncSection = "rules" | "apis" | "bindings" | "pages" | "template" | "seed";
 
 export const ALL_SYNC_SECTIONS: readonly SyncSection[] = [
   "rules",
-  "extensions",
   "apis",
   "bindings",
   "pages",
@@ -42,7 +41,6 @@ export interface OfflineProjectValidationResult {
   hasChanges: boolean;
   wouldCreateDatabase?: boolean;
   rules?: { valid: true; indexesCount: number };
-  extensions?: { count: number; items: string[] };
   apis?: { count: number; ids: string[]; unsetSecrets: string[] };
   bindings?: { count: number; names: string[] };
   pages?: { count: number; routes: string[] };
@@ -75,13 +73,6 @@ export interface SyncProjectResult {
     applied: boolean;
     version?: number;
     indexesCount: number;
-  };
-  extensions?: {
-    changed: boolean;
-    applied: boolean;
-    installed: string[];
-    unchanged: string[];
-    removed: string[];
   };
   apis?: {
     installed: string[];
@@ -133,7 +124,6 @@ export interface InitProjectOptions {
   name?: string;
   force?: boolean;
   withPages?: boolean;
-  comments?: boolean;
 }
 
 export interface InitProjectResult {
@@ -169,7 +159,6 @@ export function resolveActiveSections(project: LoadedProject, only: readonly Syn
         manifest.indexedFields !== undefined ||
         manifest.fullTextFields !== undefined ||
         manifest.vectorFields !== undefined),
-    wantExtensions: sectionEnabled(only, "extensions") && manifest.extensions !== undefined,
     wantApis:
       sectionEnabled(only, "apis") &&
       (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined),

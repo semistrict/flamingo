@@ -15,7 +15,6 @@ import {
   KeyRound,
   Palette,
   Plug,
-  Puzzle,
   ScrollText,
   Shield,
   Sparkles,
@@ -32,7 +31,6 @@ import type {
 import { ConnectionsPanel } from "./connections-panel";
 import { ConsoleHeader } from "@/components/console-header";
 import { OrgThemeCard } from "@/components/org-theme-card";
-import { OrgExtensionsCard } from "@/components/org-extensions-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { AccountUsagePanel, ConnectMcpPanel } from "@/components/settings/settings-panels";
 import { TeamsPanel } from "@/components/settings/teams-panel";
@@ -58,7 +56,6 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "connect", label: "Connect & MCP", icon: Terminal },
   { id: "connections", label: "Connections", icon: Plug },
   { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "extensions", label: "Extensions", icon: Puzzle },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "keys", label: "API Keys", icon: KeyRound },
   { id: "audit", label: "Audit Log", icon: ScrollText },
@@ -252,13 +249,6 @@ export function ConsoleSettingsSection({
           isOrgAdmin={session.roles.includes("admin")}
           initialTheme={orgTheme}
           onThemeChange={setOrgTheme}
-        />
-      )}
-      {activeTab === "extensions" && (
-        <OrgExtensionsCard
-          orgId={session.orgId}
-          orgName={orgName}
-          isOrgAdmin={session.roles.includes("admin")}
         />
       )}
       {activeTab === "agents" && (

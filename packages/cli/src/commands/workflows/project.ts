@@ -41,14 +41,12 @@ const initCommand: CliCommand = {
   positionals: [{ name: "dir", optional: true }],
   options: {
     name: { type: "string", valueName: "name", description: "Database name in flamingo.jsonc (default: directory name)" },
-    comments: { type: "boolean", description: "Enable the comments add-on in flamingo.jsonc" },
     "no-pages": { type: "boolean", description: "Skip scaffolding the starter pages/ directory" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const result = await initProject(targetDir, {
       name: typeof options.name === "string" ? options.name : undefined,
-      comments: options.comments === true,
       withPages: options["no-pages"] !== true,
       force: options.force === true,
     });
@@ -59,7 +57,7 @@ const initCommand: CliCommand = {
 const syncCommand: CliCommand = {
   path: ["sync"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Sync a flamingo.jsonc project directory (rules, indexes, extensions, APIs, pages) to a live DB",
+  summary: "Sync a flamingo.jsonc project directory (rules, indexes, APIs, bindings, pages) to a live DB",
   supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT + "\n\nReads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
@@ -125,7 +123,6 @@ const syncCommand: CliCommand = {
       const created = (await connection.call("database_manage", {
         action: "create",
         name: dbName,
-        ...(loaded.manifest.extensions ? { extensions: loaded.manifest.extensions } : {}),
       })) as { id: string };
       databaseId = created.id;
       isNewDatabase = true;
@@ -230,7 +227,7 @@ const diffCommand: CliCommand = {
 const pullCommand: CliCommand = {
   path: ["pull"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Pull a live database's rules, indexes, extensions, APIs, and pages into a project directory",
+  summary: "Pull a live database's rules, indexes, APIs, bindings, and pages into a project directory",
   supportsDryRun: true,
   description:
     "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, apis/*.jsonc (with secrets redacted to null), and bindings/*.ts. Also writes .flamingo.json unless --no-link is passed.",

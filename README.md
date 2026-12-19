@@ -102,8 +102,6 @@ second node with live failover, and running the image without Compose.
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
 | `packages/cli` | `@flamingo/cli` | MCP client and local project tools published as `@semistrict/flamingo` |
-| `packages/extension-sdk` | `@flamingo/extension-sdk` | SDK that extensions are built with |
-| `extensions/*` | `@flamingo/ext-*` | The Comments and Approvals extensions |
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
 | `deploy/workerd` | — | Self-hosting on `workerd` with Docker Compose: image, entrypoint, `init.sh`, cluster overlay |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |

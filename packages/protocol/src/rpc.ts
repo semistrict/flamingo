@@ -14,7 +14,6 @@ import type {
   CloneDatabaseInput,
   CreateDatabaseInput,
   CreateSessionInput,
-  DatabaseAgentInfo,
   DatabaseCopyResult,
   DatabaseRulesBundle,
   EditRecordAssetInput,
@@ -33,10 +32,9 @@ import type {
   SecurityAuditReport,
   UsageReport,
 } from "./types.ts";
-import type { SiteDatabaseRpcApi } from "./site.ts";
+import type { CommentsDatabaseRpcApi, SiteDatabaseRpcApi } from "./site.ts";
 import type { LogsQueryInput, LogsQueryResponse, LogsWatchInput, LogsWatchResponse } from "./logs.ts";
 import type { EnvInfo } from "./code.ts";
-import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extensions.ts";
 
 export interface DatabaseFolder {
   id: string;
@@ -131,8 +129,6 @@ export interface DatabaseAdminRpcApi {
   listRoles(): Promise<Array<{ principalId: string; roles: string[] }>>;
   checkpoint(label?: string): Promise<CheckpointRecord>;
   rollback(checkpointId: string): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
-  listExtensions(): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }>;
-  removeExtension(extensionId: string): Promise<{ removed: boolean; extensionId: string }>;
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   /** This database's log of page console output, failed requests and outside API failures, newest first. */
   logs(input?: LogsQueryInput): Promise<LogsQueryResponse>;
@@ -245,13 +241,12 @@ export interface FlamingoRpcRootApi {
    */
   site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi>;
   /**
-   * An attenuated database capability minted for a mounted site extension.
-   * Scoped to `ext:<extensionId>/*` (plus read-only app data if `db:read` is granted)
-   * and stamped with `request.auth.token.flamingo.extension = extensionId`.
+   * An attenuated database capability minted for the built-in Shell Comments UI.
+   * Scoped strictly to `flamingo:comments` (and its `replies`/`reactions` subcollections) plus `actors()`,
+   * and stamped with `request.auth.token.flamingo.surface == "comments"`.
    */
-  extension(input: {
+  comments(input: {
     orgId: string;
     databaseId: string;
-    extensionId: string;
-  }): Promise<ExtensionDatabaseRpcApi>;
+  }): Promise<CommentsDatabaseRpcApi>;
 }

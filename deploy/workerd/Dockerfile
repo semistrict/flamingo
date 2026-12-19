@@ -32,16 +32,12 @@ COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY packages/cli/package.json packages/cli/package.json
 COPY packages/code-compiler/package.json packages/code-compiler/package.json
-COPY packages/extension-sdk/package.json packages/extension-sdk/package.json
-COPY extensions/approvals/package.json extensions/approvals/package.json
-COPY extensions/comments/package.json extensions/comments/package.json
 COPY apps/cloudflare/package.json apps/cloudflare/package.json
 COPY tests/e2e/package.json tests/e2e/package.json
 
 RUN pnpm install --frozen-lockfile
 
 COPY packages packages
-COPY extensions extensions
 COPY apps/cloudflare apps/cloudflare
 
 RUN pnpm --filter @flamingo/cloudflare build

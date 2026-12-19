@@ -10,7 +10,6 @@ import {
   type FullTextFieldsSpec,
   type IndexedFieldsSpec,
   type InstalledBinding,
-  type InstalledExtensionRecord,
   type PageApi,
   type ProjectSeedDocument,
   type RulesApplyResult,
@@ -51,7 +50,6 @@ interface DesiredRulesBundle {
 interface SyncPlan {
   hasChanges: boolean;
   rules?: { changed: boolean; bundle: DesiredRulesBundle };
-  extensions?: { installed: string[]; unchanged: string[]; removed: string[] };
   apis?: {
     toInstall: Array<{ id: string; api: PageApi }>;
     unchanged: string[];
@@ -93,17 +91,6 @@ function buildSyncResult(params: {
             applied: applied && plan.rules.changed,
             ...(params.appliedRulesVersion !== undefined ? { version: params.appliedRulesVersion } : {}),
             indexesCount: plan.rules.bundle.indexes.length,
-          },
-        }
-      : {}),
-    ...(plan.extensions
-      ? {
-          extensions: {
-            changed: plan.extensions.installed.length > 0 || plan.extensions.removed.length > 0,
-            applied: applied && (plan.extensions.installed.length > 0 || plan.extensions.removed.length > 0),
-            installed: plan.extensions.installed,
-            unchanged: plan.extensions.unchanged,
-            removed: plan.extensions.removed,
           },
         }
       : {}),
@@ -155,21 +142,16 @@ export async function syncProject(
   const force = Boolean(options.force);
   const env = options.env ?? process.env;
 
-  const { wantRules, wantExtensions, wantApis, wantBindings, wantPages, wantTemplate } = resolveActiveSections(
+  const { wantRules, wantApis, wantBindings, wantPages, wantTemplate } = resolveActiveSections(
     project,
     options.only,
   );
   const wantSeed = Boolean(options.seed) && sectionEnabled(options.only, "seed");
 
   // 1. Inspect live state in parallel for all enabled sections
-  const [liveRules, liveExtensionsRes, liveApisRes, liveBindingsRes, liveTemplates] = await Promise.all([
+  const [liveRules, liveApisRes, liveBindingsRes, liveTemplates] = await Promise.all([
     wantRules
       ? (connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>)
-      : Promise.resolve(null),
-    wantExtensions
-      ? (connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{
-          extensions: InstalledExtensionRecord[];
-        }>)
       : Promise.resolve(null),
     wantApis
       ? (connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>)
@@ -228,38 +210,7 @@ export async function syncProject(
     plan.rules = { changed, bundle };
   }
 
-  // 2b. Extensions plan
-  if (wantExtensions && liveExtensionsRes) {
-    const installed: string[] = [];
-    const unchanged: string[] = [];
-    const removed: string[] = [];
-    const desired = manifest.extensions ?? [];
-    const liveDbExts = liveExtensionsRes.extensions.filter((e) => e.scope === "database");
-    const liveIds = new Set(liveExtensionsRes.extensions.map((e) => e.id));
-    const liveSources = new Set(
-      liveExtensionsRes.extensions.map((e) => e.sourceUrl).filter((s): s is string => typeof s === "string"),
-    );
-    for (const src of desired) {
-      const already = liveIds.has(src) || liveSources.has(src);
-      if (force || !already) {
-        installed.push(src);
-      } else {
-        unchanged.push(src);
-      }
-    }
-    if (prune) {
-      const desiredSet = new Set(desired);
-      for (const live of liveDbExts) {
-        if (!desiredSet.has(live.id) && (!live.sourceUrl || !desiredSet.has(live.sourceUrl))) {
-          removed.push(live.id);
-        }
-      }
-    }
-    if (installed.length > 0 || removed.length > 0) plan.hasChanges = true;
-    plan.extensions = { installed, unchanged, removed };
-  }
-
-  // 2c. APIs plan
+  // 2b. APIs plan
   if (wantApis && liveApisRes) {
     const toInstall: Array<{ id: string; api: PageApi }> = [];
     const unchanged: string[] = [];
@@ -427,25 +378,6 @@ export async function syncProject(
       bundle: plan.rules.bundle,
     })) as RulesApplyResult;
     appliedRulesVersion = res.version;
-  }
-
-  if (plan.extensions) {
-    for (const source of plan.extensions.installed) {
-      await connection.call("extensions_manage", {
-        action: "install",
-        databaseId,
-        scope: "database",
-        source,
-      });
-    }
-    for (const extensionId of plan.extensions.removed) {
-      await connection.call("extensions_manage", {
-        action: "remove",
-        databaseId,
-        scope: "database",
-        extensionId,
-      });
-    }
   }
 
   if (plan.apis) {

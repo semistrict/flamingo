@@ -37,7 +37,7 @@ import {
 } from "../sites/shell-config.ts";
 import { shareView, takeViewInvitation } from "./shared-view.ts";
 import { mountChrome, ShellRealtime, type ChromeHandle } from "./chrome.ts";
-import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
+import { mountComments, type CommentsHandle } from "./comments/index.ts";
 import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 import { dismissAccessModal, openAccessModal, setAccessModalAppearance } from "./shell-access-modal.ts";
@@ -515,7 +515,6 @@ const chrome: ChromeHandle | null = config.chrome && realtime
               applyShellAppearance(appearancePref);
               pushFrameAppearance(appearancePref);
               setAccessModalAppearance(appearancePref);
-              extensionsHost?.setAppearance(appearancePref);
               chrome?.setAppearance?.(appearancePref);
             },
           }
@@ -523,14 +522,13 @@ const chrome: ChromeHandle | null = config.chrome && realtime
     })
   : null;
 
-const extensionsHost: ExtensionsHostHandle | null =
-  config.extensions && config.extensions.length > 0
-    ? mountExtensionsHost({
+const comments: CommentsHandle | null =
+  config.chrome && config.comments !== false
+    ? mountComments({
         config,
         frame,
         http,
         serverRoot: () => server.root(),
-        initialAppearance: appearancePref,
       })
     : null;
 
@@ -561,14 +559,12 @@ function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknow
     history.replaceState(null, "", next);
     chrome?.pageChanged();
     sharedView?.routeChanged();
-    extensionsHost?.routeChanged(path);
+    comments?.routeChanged(path);
   }
   document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
 }
 
 window.addEventListener("message", (event) => {
-  // First let mounted sandboxed extensions claim their own Cap'n Web MessagePort handshakes.
-  if (extensionsHost?.handleWindowMessage(event)) return;
   if (event.source !== frame.contentWindow || !frame.contentWindow) return;
   const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown } | null;
   // Only documents of this site (served under its sandbox token) talk to this shell: a document
@@ -584,7 +580,7 @@ window.addEventListener("message", (event) => {
       break;
     case SITE_PAGE_BRIDGE_CONNECT_MESSAGE:
       if (event.ports[0]) {
-        pageBridge = extensionsHost?.connectPageBridge(event.ports[0]) ?? newMessagePortRpcSession<PageBridgeRpcApi>(event.ports[0]);
+        pageBridge = comments?.connectPageBridge(event.ports[0]) ?? newMessagePortRpcSession<PageBridgeRpcApi>(event.ports[0]);
         sharedView?.connect(pageBridge);
       }
       break;
@@ -598,7 +594,7 @@ window.addEventListener("message", (event) => {
       bridges = [];
       pageBridge = null;
       sharedView?.connect(null);
-      extensionsHost?.pageUnloaded();
+      comments?.pageUnloaded();
       break;
     case SITE_LOCATION_MESSAGE:
       syncLocation(message as Parameters<typeof syncLocation>[0]);

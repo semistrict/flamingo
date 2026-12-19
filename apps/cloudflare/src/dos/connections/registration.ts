@@ -17,7 +17,7 @@ export function isManagementUserAuth(auth: AuthContext): boolean {
   if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) return false;
   return Boolean(
     auth.uid && auth.member && auth.principalType === "user" && !auth.agent && !auth.bindingId &&
-    !auth.roleSimulation && !auth.claims?.act && !auth.extensionId && !auth.session &&
+    !auth.roleSimulation && !auth.claims?.act && !auth.surface && !auth.session &&
     (!auth.actorAgent || auth.scopes.includes("connections:manage")),
   );
 }
@@ -36,7 +36,7 @@ export function managementUser(auth: AuthContext): string {
 /** Personal account cleanup also permits explicitly authorized delegated logins. */
 export function accountUser(auth: AuthContext): string {
   if (!auth.uid || !auth.member || auth.principalType !== "user" || auth.agent || auth.bindingId ||
-      auth.roleSimulation || auth.claims?.act || auth.extensionId || auth.session ||
+      auth.roleSimulation || auth.claims?.act || auth.surface || auth.session ||
       (auth.actorAgent && !auth.scopes.includes("connections:manage"))) {
     return denied("Use a user login authorized to manage connections.");
   }

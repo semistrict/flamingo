@@ -164,7 +164,7 @@ The viewer can toggle **Follow edits** to control automatic scrolling. A shimmer
 
 `finish` leaves the preview in this tab until the page reloads or renders new content. `cancel`, navigation and disconnecting discard an unfinished edit. Use the usual page publishing workflow to save changes.
 
-For a lasting discussion, use the Comments extension. Its agent guide describes how to read threads in `ext:comments` and post replies. View sharing works independently of installed extensions.
+For a lasting discussion, use built-in Comments (`flamingo:comments`). Agents can read threads in `flamingo:comments` and post replies with standard record commands. View sharing works independently of comments.
 
 ## Offline Docs & Agent Skills
 
@@ -217,7 +217,6 @@ Example `flamingo.jsonc`:
   "fullTextFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title"] },
   ],
-  "extensions": ["comments"],
   "pages": {
     "dir": "pages",
     "spa": true,
@@ -255,7 +254,7 @@ npx @semistrict/flamingo sync my-app --create --seed
 npx @semistrict/flamingo sync my-app --prune --watch
 npx @semistrict/flamingo sync my-app --only rules,pages --no-checkpoint
 
-# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), bindings, and pages onto disk
+# Pull a live database's rules, indexes, APIs (secrets redacted), bindings, and pages onto disk
 npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 ```
 
@@ -456,7 +455,7 @@ npx @semistrict/flamingo inbox manage mark-read --all                           
 npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
 npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
 npx @semistrict/flamingo database manage create --name "billing" --folder-id fld_...       # Create a DB inside a folder
-npx @semistrict/flamingo database manage clone --db db_... --name "billing-staging"        # Clone a DB (rules, docs, files, extensions)
+npx @semistrict/flamingo database manage clone --db db_... --name "billing-staging"        # Clone a DB (rules, docs, files)
 npx @semistrict/flamingo database manage update --db db_... --name "billing-prod"          # Rename a database
 npx @semistrict/flamingo database manage update --db db_... --folder-id fld_...            # Move one DB into a folder
 npx @semistrict/flamingo database manage update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs

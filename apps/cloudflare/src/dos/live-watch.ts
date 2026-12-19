@@ -43,7 +43,6 @@ export type LiveWatchDependencies = Pick<
   | "assertOrg"
   | "assertNotImportingSync"
   | "hydrateAuth"
-  | "ensureExtensionLoaded"
   | "ensureQuota"
   | "chargeUsageSync"
   | "rules"
@@ -112,7 +111,6 @@ export class LiveWatch {
     const meta = this.deps.assertOrg(auth);
     this.deps.assertNotImportingSync(auth);
     const hydrated = this.deps.hydrateAuth(auth);
-    await this.deps.ensureExtensionLoaded(meta, normalizedCol);
     if (wantsSnapshot) {
       await this.deps.ensureQuota(meta, 1);
     }

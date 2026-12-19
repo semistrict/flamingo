@@ -50,7 +50,6 @@ import {
   type DatabaseCopyOrigin,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
-  type InstalledExtensionRecord,
   type OidcProviderConfig,
   type OrgThemeInput,
   type OrgThemeRecord,
@@ -238,16 +237,6 @@ export class OrgDO extends FlamingoDurableObject {
           );
 
           ${ORG_AUDIT_SQL}
-
-          CREATE TABLE IF NOT EXISTS _org_extensions (
-            extension_id TEXT PRIMARY KEY,
-            record_json TEXT NOT NULL,
-            installed_at TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS _org_default_extensions (
-            extension_id TEXT PRIMARY KEY,
-            seeded_at TEXT NOT NULL
-          );
 
           CREATE TABLE IF NOT EXISTS _conn_access_requests (
             requester_uid TEXT NOT NULL,
@@ -1319,107 +1308,6 @@ export class OrgDO extends FlamingoDurableObject {
     });
   }
 
-  /* ----------------------------- Org-Wide Extensions ----------------------------- */
-
-  async installExtension(record: InstalledExtensionRecord): Promise<InstalledExtensionRecord> {
-    const normalized: InstalledExtensionRecord = { ...record, scope: "org" };
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _org_extensions (extension_id, record_json, installed_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(extension_id) DO UPDATE SET
-           record_json = excluded.record_json,
-           installed_at = excluded.installed_at`,
-        normalized.id,
-        JSON.stringify(normalized),
-        normalized.installedAt,
-      );
-      this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO _org_default_extensions (extension_id, seeded_at) VALUES (?, ?)`,
-        normalized.id,
-        normalized.installedAt,
-      );
-    });
-    return normalized;
-  }
-
-  /**
-   * Idempotently auto-install a default featured extension once per organization.
-   * No-op if the extension was already seeded (including if an org admin later removed it).
-   */
-  async seedDefaultExtension(record: InstalledExtensionRecord): Promise<{ seeded: boolean }> {
-    const normalized: InstalledExtensionRecord = { ...record, scope: "org" };
-    return this.ctx.storage.transactionSync(() => {
-      const seen = this.ctx.storage.sql
-        .exec<{ extension_id: string }>(
-          "SELECT extension_id FROM _org_default_extensions WHERE extension_id = ?",
-          normalized.id,
-        )
-        .toArray();
-      if (seen.length > 0) return { seeded: false };
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _org_default_extensions (extension_id, seeded_at) VALUES (?, ?)`,
-        normalized.id,
-        normalized.installedAt,
-      );
-      this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO _org_extensions (extension_id, record_json, installed_at)
-         VALUES (?, ?, ?)`,
-        normalized.id,
-        JSON.stringify(normalized),
-        normalized.installedAt,
-      );
-      return { seeded: true };
-    });
-  }
-
-  async removeExtension(extensionId: string): Promise<{ removed: boolean; extensionId: string }> {
-    const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      // Record as seeded so default auto-seeding never re-installs an explicitly removed extension.
-      this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO _org_default_extensions (extension_id, seeded_at) VALUES (?, ?)`,
-        extensionId,
-        now,
-      );
-      const existing = this.ctx.storage.sql
-        .exec<{ extension_id: string }>(
-          "SELECT extension_id FROM _org_extensions WHERE extension_id = ?",
-          extensionId,
-        )
-        .toArray();
-      if (existing.length === 0) return { removed: false, extensionId };
-      this.ctx.storage.sql.exec("DELETE FROM _org_extensions WHERE extension_id = ?", extensionId);
-      return { removed: true, extensionId };
-    });
-  }
-
-  async listExtensions(): Promise<InstalledExtensionRecord[]> {
-    return this.ctx.storage.sql
-      .exec<{ record_json: string }>(
-        "SELECT record_json FROM _org_extensions ORDER BY installed_at ASC",
-      )
-      .toArray()
-      .map((row) => JSON.parse(row.record_json) as InstalledExtensionRecord);
-  }
-
-  async listExtensionsWithSeededDefaults(): Promise<{
-    extensions: InstalledExtensionRecord[];
-    seededDefaults: string[];
-  }> {
-    const extensions = this.ctx.storage.sql
-      .exec<{ record_json: string }>(
-        "SELECT record_json FROM _org_extensions ORDER BY installed_at ASC",
-      )
-      .toArray()
-      .map((row) => JSON.parse(row.record_json) as InstalledExtensionRecord);
-    const seededDefaults = this.ctx.storage.sql
-      .exec<{ extension_id: string }>("SELECT extension_id FROM _org_default_extensions")
-      .toArray()
-      .map((row) => row.extension_id);
-    return { extensions, seededDefaults };
-  }
-
   /** Set the alarm for `at` unless it is already set earlier. */
   private async scheduleAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
@@ -1499,8 +1387,6 @@ export class OrgDO extends FlamingoDurableObject {
         "_oauth_clients",
         "_oidc_providers",
         "_org_theme",
-        "_org_extensions",
-        "_org_default_extensions",
         "_audit_log",
         "_usage_events",
         "_usage_rollups",

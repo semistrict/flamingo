@@ -82,7 +82,7 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes, name, handle, named }` for headless `agent` principals |
 | `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |
 | `request.auth.token.flamingo.session` | `null`, or the bound session `{ id, agent_id, participants, status }` |
-| `request.auth.token.flamingo.extension` | `null`, or the extension ID when the request comes from a sandboxed site extension |
+| `request.auth.token.flamingo.surface` | `null`, or `"comments"` when the request comes from Flamingo's built-in Shell Comments surface |
 | `resource.data` | The stored document (`resource` is `null` if it does not exist) |
 | `resource.flamingo` | Server-stamped, unforgeable metadata: `owner_id` (creator), `session_id`, `version`, `create_time`, `update_time` |
 | `request.resource.data` | The document as it will be after a `create` / `update` |

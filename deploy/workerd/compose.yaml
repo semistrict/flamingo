@@ -84,7 +84,6 @@ services:
       BOUNCER_PRIVATE_APP: ${BOUNCER_PRIVATE_APP:-}
       BOUNCER_INSECURE_HTTP: ${BOUNCER_INSECURE_HTTP:-}
       FEATURED_TEMPLATES: ${FEATURED_TEMPLATES:-}
-      FEATURED_EXTENSIONS: ${FEATURED_EXTENSIONS:-}
       WORKLOAD_IDENTITY_KEY: ${WORKLOAD_IDENTITY_KEY:-}
       # Unset unless the `preview` profile's browser (or one of your own) is in use.
       BROWSER_CDP_URL: ${BROWSER_CDP_URL:-}

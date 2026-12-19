@@ -73,9 +73,7 @@ export function normalizePreviewRoute(rawRoute: string | undefined): {
 
 /** Redact sealed sandbox tokens before echoing URLs in preview diagnostics. */
 export function sanitizeDiagnosticUrl(rawUrl: string): string {
-  return rawUrl.replace(/\/sandbox(?:-ext)?\/[^/?#]+/g, (match) =>
-    match.startsWith("/sandbox-ext/") ? "/sandbox-ext/<redacted>" : "/sandbox/<redacted>",
-  );
+  return rawUrl.replace(/\/sandbox\/[^/?#]+/g, "/sandbox/<redacted>");
 }
 
 export function isAllowedRequestUrl(rawUrl: string, originUrl: URL): boolean {

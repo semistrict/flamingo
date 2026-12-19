@@ -76,7 +76,6 @@ export const RESERVED_SUBDOMAINS: ReadonlySet<string> = new Set([
   "rpc",
   "sites",
   "sandbox",
-  "sandbox-ext",
   "s",
   "v1",
   "oauth",

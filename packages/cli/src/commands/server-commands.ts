@@ -39,7 +39,6 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   code: "Code & Bindings",
   bindings: "Code & Bindings",
   pages: "Hosted Sites (flamingo:pages)",
-  extensions: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
   browser: "Preview Browser",

@@ -11,9 +11,6 @@ import type { Env } from "./env.ts";
  *
  * R2's `head()` takes no customer key, so the metadata of an encrypted object is read with a keyed
  * `get()` whose body is discarded.
- *
- * Extension bundles (content-addressed code shared by installations, `extensions/...`) are not
- * database content and are read and written by `extensions.ts` directly.
  */
 export class R2AssetStore implements AssetStore {
   readonly #bucket: R2Bucket;

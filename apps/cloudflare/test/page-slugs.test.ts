@@ -29,7 +29,6 @@ describe("page slug helpers (database-page-slugs.ts)", () => {
     expect(slugifyPageTitle("  Café & Über Notes  ")).toBe("cafe-uber-notes");
     expect(slugifyPageTitle("🎉🚀")).toBe("page");
     expect(slugifyPageTitle("Sandbox")).toBe("sandbox-page");
-    expect(slugifyPageTitle("sandbox-ext")).toBe("sandbox-ext-page");
 
     const veryLong = slugifyPageTitle(`${"a".repeat(47)} bbb`);
     expect(veryLong.length).toBeLessThanOrEqual(MAX_SLUG_LENGTH);
@@ -44,7 +43,7 @@ describe("page slug helpers (database-page-slugs.ts)", () => {
     }
 
     // Internal site/sandbox prefixes are blocked
-    for (const blocked of ["__flamingo", "sandbox", "sandbox-ext"]) {
+    for (const blocked of ["__flamingo", "sandbox"]) {
       expect(isReservedPageSlug(blocked)).toBe(true);
       expect(isValidPageSlug(blocked)).toBe(false);
     }
@@ -73,7 +72,6 @@ describe("page slug helpers (database-page-slugs.ts)", () => {
       "/__flamingo/ui.js",
       "/sandbox",
       "/sandbox/foo",
-      "/sandbox-ext/bar",
       "/../etc/passwd",
       "/./here",
       "/foo\\bar",
@@ -184,7 +182,6 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     const invalidPayloads: Array<Record<string, unknown>> = [
       { slug: "__flamingo" },
       { slug: "sandbox" },
-      { slug: "sandbox-ext" },
       { slug: "-leading" },
       { slug: "trailing-" },
       { slug: "has_underscore" },
@@ -756,7 +753,6 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
       "/__flamingo/ui.js",
       "/../etc/passwd",
       "/sandbox/foo",
-      "/sandbox-ext/widget",
       "/%2e%2e/etc/passwd",
       "/docs\\secret",
       "/about?foo=1",

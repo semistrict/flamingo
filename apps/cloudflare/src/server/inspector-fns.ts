@@ -15,8 +15,6 @@ import {
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type EditRecordAssetResult,
-  type FeaturedExtensionEntry,
-  type InstalledExtensionRecord,
   type ReadRecordAssetResult,
   type RecordEnvelope,
   type RulesDiagnostic,
@@ -26,11 +24,6 @@ import {
 } from "@flamingo/protocol";
 import { auditActorFromAuth, resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
-import {
-  installExtensionFromSource,
-  listEffectiveExtensions,
-  parseFeaturedExtensions,
-} from "@/extensions.ts";
 import { assertDatabaseOwner, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
 import { serverFnEnv } from "./env.server.ts";
@@ -78,8 +71,6 @@ export interface InspectorOverviewDto {
     starred: boolean;
     muted: boolean;
   };
-  extensions: InstalledExtensionRecord[];
-  featuredExtensions: FeaturedExtensionEntry[];
   agents: DatabaseAgentInfo[];
   totalRecords: number;
   collections: Array<{
@@ -225,13 +216,12 @@ export const getInspectorState = createServerFn({ method: "GET" })
           return { selectedCollection, records: EMPTY_RECORDS_PAGE, recordsError: formatErr(err) };
         }
       };
-      const [rawOverview, sortedCollections, memberDbState, extensions, slugContext, recordPage] = await Promise.all([
+      const [rawOverview, sortedCollections, memberDbState, slugContext, recordPage] = await Promise.all([
         overview,
         collections,
         session.impersonating
           ? memberStub.getDatabaseWorkspaceState(data.databaseId).catch(() => null)
           : memberStub.recordDatabaseOpen({ databaseId: data.databaseId, surface: "inspector" }).catch(() => null),
-        listEffectiveExtensions(env, session.orgId, data.databaseId).catch(() => []),
         orgStub
           .getDatabaseSlugContext(data.databaseId)
           .catch(() => ({ orgSlug: null, databaseSlug: null, template: null })),
@@ -252,7 +242,6 @@ export const getInspectorState = createServerFn({ method: "GET" })
         hasSite: true,
       });
       const { selectedCollection, records, recordsError } = recordPage;
-      const featuredExtensions = parseFeaturedExtensions(env);
 
       return {
         authenticated: true,
@@ -275,8 +264,6 @@ export const getInspectorState = createServerFn({ method: "GET" })
             starred: Boolean(memberDbState?.starred),
             muted: Boolean(memberDbState?.muted),
           },
-          extensions,
-          featuredExtensions,
           agents: rawOverview.agents ?? [],
           totalRecords: rawOverview.totalRecords,
           collections: sortedCollections,
@@ -691,51 +678,6 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
           sizeBytes: res.sizeBytes,
           replacements: res.replacements,
         };
-      } catch (err) {
-        return { ok: false, error: formatErr(err) };
-      }
-    },
-  );
-
-export const installInspectorExtension = createServerFn({ method: "POST" })
-  .validator((input: { databaseId: string; source: string; sha256?: string }) => input)
-  .handler(
-    async ({
-      data,
-    }): Promise<
-      { ok: true; extension: InstalledExtensionRecord } | { ok: false; error: string }
-    > => {
-      try {
-        const { env, auth, dbStub } = await requireInspectorContext(data.databaseId);
-        if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to install extensions." };
-        }
-        const extension = await installExtensionFromSource(env, auth, {
-          scope: "database",
-          databaseId: data.databaseId,
-          source: data.source,
-          expectedSha256: data.sha256,
-        });
-        return { ok: true, extension };
-      } catch (err) {
-        return { ok: false, error: formatErr(err) };
-      }
-    },
-  );
-
-export const removeInspectorExtension = createServerFn({ method: "POST" })
-  .validator((input: { databaseId: string; extensionId: string }) => input)
-  .handler(
-    async ({
-      data,
-    }): Promise<{ ok: true; removed: boolean; extensionId: string } | { ok: false; error: string }> => {
-      try {
-        const { auth, dbStub } = await requireInspectorContext(data.databaseId);
-        if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to remove extensions." };
-        }
-        const res = await dbStub.removeExtension(auth, data.extensionId);
-        return { ok: true, removed: res.removed, extensionId: res.extensionId };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }

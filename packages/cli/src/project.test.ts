@@ -12,7 +12,6 @@ import {
   type ActiveRulesBundle,
   type DatabaseTemplateInfo,
   type InstalledBinding,
-  type InstalledExtensionRecord,
   type RecordEnvelope,
   type RulesDiagnostic,
 } from "@flamingo/protocol";
@@ -38,7 +37,6 @@ interface MockDbState {
   id: string;
   name: string;
   rules: ActiveRulesBundle;
-  extensions: Map<string, InstalledExtensionRecord>;
   apis: Map<string, Record<string, unknown>>;
   bindings: Map<string, InstalledBinding>;
   records: Map<string, RecordEnvelope>;
@@ -56,37 +54,7 @@ function makeMockBackend() {
   let cpCounter = 1;
   const dbs = new Map<string, MockDbState>();
 
-  const makeExtensionRecord = (src: string): InstalledExtensionRecord => {
-    const id = src.includes("/") ? "custom-ext" : src;
-    return {
-      id,
-      name: id,
-      version: "1.0.0",
-      description: null,
-      sha256: "a".repeat(64),
-      namespace: `ext:${id}`,
-      scope: "database",
-      sourceUrl: src.startsWith("http") ? src : null,
-      installedAt: "2026-01-01T00:00:00.000Z",
-      installedBy: "usr_owner",
-      manifest: {
-        id,
-        name: id,
-        version: "1.0.0",
-        permissions: ["db:namespace"],
-        surfaces: {},
-      },
-      rules: null,
-      agentGuide: null,
-    };
-  };
-
-  const createMockDb = (id: string, name: string, extensions?: string[]): MockDbState => {
-    const extMap = new Map<string, InstalledExtensionRecord>();
-    for (const src of extensions ?? []) {
-      const rec = makeExtensionRecord(src);
-      extMap.set(rec.id, rec);
-    }
+  const createMockDb = (id: string, name: string): MockDbState => {
     const state: MockDbState = {
       id,
       name,
@@ -99,7 +67,6 @@ function makeMockBackend() {
         fullTextFields: [],
         vectorFields: [],
       },
-      extensions: extMap,
       apis: new Map(),
       bindings: new Map(),
       records: new Map(),
@@ -167,7 +134,7 @@ function makeMockBackend() {
     }),
     databaseCreate: async (_auth, input) => {
       const id = `db_created_${dbCounter++}`;
-      const db = createMockDb(id, input.name ?? "unnamed", input.extensions);
+      const db = createMockDb(id, input.name ?? "unnamed");
       db.calls.push("database_create");
       return {
         id,
@@ -189,22 +156,6 @@ function makeMockBackend() {
         ...(cp.label ? { label: cp.label } : {}),
         createdAt: "2026-01-01T00:00:00.000Z",
       };
-    },
-    extensionsList: async (_auth, input) => {
-      const db = getDb(input.databaseId!);
-      return { extensions: [...db.extensions.values()], featured: [], agents: [] };
-    },
-    extensionsInstall: async (_auth, input) => {
-      const db = getDb(input.databaseId!);
-      db.calls.push("extensions_install");
-      const rec = makeExtensionRecord(input.source);
-      db.extensions.set(rec.id, rec);
-      return rec;
-    },
-    extensionsRemove: async (_auth, input) => {
-      const db = getDb(input.databaseId!);
-      db.calls.push("extensions_remove");
-      return { removed: db.extensions.delete(input.extensionId), extensionId: input.extensionId };
     },
     rulesGet: async (_auth, input) => {
       const db = getDb(input.databaseId);
@@ -444,7 +395,7 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     const projectDir = join(tmpDir, "my-board");
 
     // 1. Scaffold with `flamingo init`
-    const initRes = await run(["init", projectDir, "--comments"]);
+    const initRes = await run(["init", projectDir]);
     expect(initRes.code).toBe(0);
     const initJson = JSON.parse(initRes.stdout) as { files: string[] };
     expect(initJson.files).toContain("flamingo.jsonc");
@@ -453,9 +404,8 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
 
     const rawManifest = await readFile(join(projectDir, "flamingo.jsonc"), "utf8");
     expect(rawManifest).toContain("// Flamingo database project manifest");
-    expect(parseJsonc<{ schemaVersion: number; extensions: string[] }>(rawManifest)).toMatchObject({
+    expect(parseJsonc<{ schemaVersion: number }>(rawManifest)).toMatchObject({
       schemaVersion: 1,
-      extensions: ["comments"],
     });
 
     // Add a binary asset, an embed page with per-route override, and an API with $secretEnv
@@ -487,7 +437,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
   "indexedFields": [
     { "match": "tasks/{taskId}", "fields": ["status"] },
   ],
-  "extensions": ["comments"],
   "pages": {
     "dir": "pages",
     "spa": true,
@@ -525,15 +474,12 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
       hasChanges: boolean;
       checkpointId?: string;
       rules: { applied: boolean; version: number };
-      extensions: { applied: boolean; installed: string[] };
       apis: { installed: string[] };
       pages: { uploaded: number };
     };
     expect(sync1Json.hasChanges).toBe(true);
     expect(sync1Json.checkpointId).toBe("cp_1");
     expect(sync1Json.rules.applied).toBe(true);
-    expect(sync1Json.extensions.applied).toBe(true);
-    expect(sync1Json.extensions.installed).toEqual(["comments"]);
     expect(sync1Json.apis.installed).toEqual(["github"]);
     expect(sync1Json.pages.uploaded).toBe(4);
 

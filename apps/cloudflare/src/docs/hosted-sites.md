@@ -255,22 +255,21 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_write(edit)`). |
 | `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
-| `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
+| `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence, comments) above HTML pages. |
+| `comments` | `boolean` | Set `false` to disable built-in Comments on this HTML page (enabled by default whenever `hideChrome` is not `true`). |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 
-## Site Extensions
+## Built-In Comments (`flamingo:comments`)
 
-Hosted sites support **capability-isolated site extensions** packaged as deployable `.tar.gz` artifacts (`manifest.json`, optional `rules.flg`, optional `agent-guide.md`, and static `dist/` UI). There is no built-in vs. user-built distinction — Flamingo's own `comments` extension (`extensions/comments/`) uses the exact same SDK, package format, and sandbox as any org-built or third-party extension.
+Hosted pages come with **native built-in Comments** rendered directly inside the trusted Flamingo shell (zero setup, zero third-party bundles):
 
-- **Extension isolation:** Each extension runs in its own opaque-origin sandbox iframe (`/sandbox-ext/<token>/...`, `connect-src 'none'`), inherits the org's custom `:root` theme CSS variables and Google Fonts, and receives limited capabilities from the shell:
-  - `ext.database()` scoped strictly to `ext:<id>/*` (stamping `request.auth.token.flamingo.extension = "<id>"`, while hosted pages are blocked from writing to `ext:*`).
-  - `ext.page()` mediated through Flamingo's frozen Page Bridge (`page:selection`, `page:visual-pin`, `page:highlights`, `page:markers`, `page:scroll`).
-  - `ext.ui()` for topbar badges, docked push-aside desktop sidebars, and anchored floating popovers.
-- **Install & manage:**
-  - From a GitHub Release `.tar.gz` URL or featured slug: `extensions_manage({ action: "install" })` (MCP), `npx @semistrict/flamingo extensions manage install --source <slug-or-url> --db <id>`, or the **Extensions** button in the Database Inspector.
-  - From a local repo directory: `npx @semistrict/flamingo extensions pack ./extensions/comments` (produces a release `.tar.gz`) or `npx @semistrict/flamingo extensions push ./extensions/comments --db <id>` (or `--org-wide` for org admins).
-  - Inspect installed extensions and their `agentGuide` docs via `extensions_manage({ action: "list" })` (`npx @semistrict/flamingo extensions manage list --db <id>`).
-- **Agent interoperability:** Every extension's data lives inside the target database under `ext:<id>/*` and is governed by the extension's own `rules.flg`, so coding agents can query, mutate, and `records_watch` it directly (passing `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when an extension's rules require a named agent, and using `{ "$actor": "caller" }` for server-stamped author fields).
+- **Rich page anchors:** Viewers can highlight any text on a page to drop a text-anchored comment, hover diagrams/charts/images to drop a visual pin, or post general page comments — with one-level replies, emoji reactions, `@mentions`, and live updates.
+- **Mutual distrust:** Comment data lives in the reserved `flamingo:comments` collection (`flamingo:comments/{threadId}`, `.../replies/{replyId}`, `.../reactions/{uid}`) governed by Flamingo's built-in Security Rules:
+  - Hosted page scripts (`createSiteClient()`) cannot write to `flamingo:comments` (or any `flamingo:*` collection).
+  - Only the trusted Flamingo Shell Comments surface (`request.auth.token.flamingo.surface == "comments"`) OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
+  - Org members can read threads; authors and database owners can edit/delete their comments; any authorized writer can resolve/reopen threads and toggle their own per-user reaction (`reactions/{uid}`).
+- **Agent interoperability:** Coding agents can query, watch (`records_watch` with `recursive: true`), reply to, and resolve comments in `flamingo:comments` directly using standard record tools (passing `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` and `{ "$actor": "caller" }` for server-stamped author fields).
+- **Opt-out:** Set `comments: false` (or `hideChrome: true`) on a `flamingo:pages` document to turn off the Comments UI for that page.
 
 ## Browser Details
 

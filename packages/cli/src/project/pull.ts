@@ -12,7 +12,6 @@ import {
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type InstalledBinding,
-  type InstalledExtensionRecord,
   type PageThemeMode,
   type ProjectBindingSpec,
   type ProjectPageRouteOverride,
@@ -125,10 +124,9 @@ export async function pullProject(
   const root = resolve(dir);
   const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
 
-  const [overview, rulesBundle, extensionsRes, apisRes, bindingsRes, pagesList, templatesList] = await Promise.all([
+  const [overview, rulesBundle, apisRes, bindingsRes, pagesList, templatesList] = await Promise.all([
     connection.call("org_inspect", { section: "overview" }) as Promise<{ databases: Array<{ id: string; name: string }> }>,
     connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>,
-    connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
     connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>,
     connection.call("bindings_manage", { databaseId, action: "list" }) as Promise<{ bindings: InstalledBinding[] }>,
     listPages(connection, databaseId),
@@ -148,10 +146,6 @@ export async function pullProject(
   if (rulesBundle.indexedFields?.length) manifestObj.indexedFields = rulesBundle.indexedFields;
   if (rulesBundle.fullTextFields?.length) manifestObj.fullTextFields = rulesBundle.fullTextFields;
   if (rulesBundle.vectorFields?.length) manifestObj.vectorFields = rulesBundle.vectorFields;
-  const dbExts = extensionsRes.extensions
-    .filter((e) => e.scope === "database")
-    .map((e) => e.sourceUrl ?? e.id);
-  if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
   const bindingFiles = bindingsRes.bindings.map((b) => ({ binding: b, source: bindingSourceFile(b.name) }));

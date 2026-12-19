@@ -14,7 +14,7 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | `packages/client` | Zero-dependency universal TypeScript SDK (`FlamingoClient`, `live()`, `liveTree()`, Cap'n Web RPC) | `src/` |
 | `packages/cli` | `npx @semistrict/flamingo` CLI: MCP client, dynamic command discovery, offline embedded docs/skills, and local project/site workflows | `src/cli.ts`, `src/project/`, `src/commands/workflows/`, `src/auth/` |
 | `apps/cloudflare` | Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 asset store, Dynamic Worker Loader runtime, and Console UI | `src/server.ts`, `src/api/`, `src/dos/`, `src/sites/`, `src/components/`, `src/browser/` |
-| `extensions/` & `examples/` | First-party deployable site extensions (`comments`) and sample `flamingo.jsonc` apps (`agent-board`, `charts`, `issue-tracker`, `workspace-calendar`, …) | `extensions/comments/`, `examples/` |
+| `examples/` | Sample `flamingo.jsonc` apps (`agent-board`, `charts`, `issue-tracker`, `workspace-calendar`, …) | `examples/` |
 
 ## Cloudflare Worker & Durable Objects (`apps/cloudflare/src/`)
 
@@ -26,7 +26,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | :--- | :--- |
 | `durable-object.ts`, `sql-schema.ts`, `entry-points.ts`, `shared-api.ts` | Base `FlamingoDurableObject` setup (`setUpDurableObject` one-time schema bootstrap in `blockConcurrencyWhile`), shared SQLite helpers, and RPC entrypoints |
 | `audit-log.ts` | Shared append-only control-plane audit log store used by both `OrgDO` and `DatabaseDO` |
-| `org-do.ts`, `org-teams.ts` | Organization metadata, database/folder catalog, teams & inherited database roles, quotas/accounting, OIDC IdPs, org theme, templates, extensions, and org audit log |
+| `org-do.ts`, `org-teams.ts` | Organization metadata, database/folder catalog, teams & inherited database roles, quotas/accounting, OIDC IdPs, org theme, templates, and org audit log |
 | `connections.ts` | Organization-level **Connections Hub** registrations, sealed credentials, maintainer lists, grant policies, safe probes (`test`), and retirement (`delete`) inside `OrgDO` |
 | `user-do.ts` | Global user identity and cross-org membership index |
 | `member-do.ts`, `member-workspace.ts`, `provider-accounts.ts`, `session-threads.ts` | Per-org member state: personal inbox & starred/recent workspace state, encrypted personal OAuth provider accounts & consents, and active agent thread sessions |
@@ -50,7 +50,6 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `oauth-api.ts` | OAuth 2.1 authorization server metadata, token issuance, dynamic client registration, and external provider OAuth callbacks |
 | `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
 | `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
-| `extensions-api.ts` | Deployable site extension `.tar.gz` bundle uploads, sandbox serving (`/sandbox-ext/`), and asset delivery |
 | `docs-api.ts` | Markdown docs (`/docs/*`), `/llms.txt`, and public command catalog endpoints (`/v1/commands/*`) |
 | `console-databases-api.ts`, `console-identity-api.ts`, `console-inbox-api.ts` | Console data APIs for databases/folders/Inspector, org/member identity & themes, and personal inbox/workspace state |
 | `superadmin-api.ts` | Superadmin org administration endpoints |
@@ -67,7 +66,7 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - **`components/ui/`:** Reusable Base UI React primitives (`alert.tsx`, `alert-dialog.tsx`, `badge.tsx`, `button.tsx`, `card.tsx`, `checkbox.tsx`, `dialog.tsx`, `input.tsx`, `menu.tsx`, `popover.tsx`, `select.tsx`, `separator.tsx`, `switch.tsx`, `table.tsx`, `tabs.tsx`, `textarea.tsx`, `toast.tsx`, `tooltip.tsx`) sharing unified dark/light tokens.
 - **Feature views:** Modularized Console surfaces including `provider-picker.tsx` / `connections-panel.tsx` / `connection-setup.tsx` (curated Connections Hub including Cloudflare & keyless `aws_oidc`), `command-palette.tsx` (`Cmd+K` switcher), `console-ux-helpers.ts`, `inbox-view.tsx`, `console-home.tsx` + `home/` (`database-card.tsx`, `share-database-popover.tsx`, `home-dialogs.tsx`), `database-inspector.tsx` + `inspector/`, and `console-settings.tsx` + `settings/` (`settings-panels.tsx`, `teams-panel.tsx`).
 - **`browser/` & `browser/ui-kit/`:** Client scripts bundled into the Worker for hosted sites:
-  - `shell.ts`, `chrome.ts`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `extensions-host.ts`, `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
+  - `shell.ts`, `chrome.ts`, `comments/`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
   - `ui-kit.css` (`/__flamingo/ui.css`) and `ui-kit.ts` (`/__flamingo/ui.js`), composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
 
 ## Command Registry (`packages/commands/src/catalog/`)
@@ -80,7 +79,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | `org-inbox.ts` | `org_inspect`, `org_manage`, `inbox_read`, `inbox_manage` |
 | `database.ts` | `database_inspect`, `database_manage` |
 | `data-rules-assets.ts` | `records_query`, `records_mutate`, `records_watch`, `rules_inspect`, `rules_manage`, `assets_read`, `assets_write`, `logs_read` |
-| `integrations-code.ts` | `connections_catalog`, `connections_inspect`, `connections_manage`, `connections_connect`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage`, `extensions_manage` |
+| `integrations-code.ts` | `connections_catalog`, `connections_inspect`, `connections_manage`, `connections_connect`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage` |
 | `pages-browser.ts` | `pages_preview` and the full `browser_*` headless preview automation suite |
 | `sessions-views.ts` | `session_*` and `view_*` shared live page viewing/editing/control tools |
 | `project-docs.ts` | `docs_get` |
@@ -105,7 +104,6 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
   - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)
   - `pages.ts` (`pages push`, `pages pull`, `pages list`)
   - `sites.ts` (`sites check` and alias `pages check` — live site health verifier combining `pages_preview` + `logs_read`)
-  - `extensions.ts` (`extensions pack`, `extensions push`)
   - `watch.ts` (`watch` — LiveQuery WebSocket streaming & `--once` long-polling)
   - `logs.ts` (`logs` — query & `-f` live follow)
   - `assets.ts` (`assets put`, `assets download`, `assets edit`)

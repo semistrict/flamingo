@@ -21,15 +21,11 @@ function siteFixture(contentType: string) {
   };
   const db = {
     resolveSitePage: vi.fn(async () => page),
-    listInstalledExtensionsInternal: vi.fn(async () => []),
     getPrincipalRoles: vi.fn(async () => []),
-    getSiteContext: vi.fn(async () => ({ currentUser: { handle: "ada" } })),
   };
   const org = {
     memberTeams: vi.fn(async () => []),
     getOrgThemeState: vi.fn(async () => ({ record: null, version: 3 })),
-    listExtensions: vi.fn(async () => []),
-    listExtensionsWithSeededDefaults: vi.fn(async () => ({ extensions: [], seededDefaults: ["comments"] })),
   };
   const member = {
     getMemberContext: vi.fn(async () => auth.member),
@@ -70,72 +66,49 @@ describe("hosted site request stages", () => {
     expect((await serve(path, { "If-None-Match": '"v1"' })).status).toBe(403);
     expect(db.resolveSitePage).toHaveBeenCalledTimes(2);
     expect(org.getOrgThemeState).not.toHaveBeenCalled();
-    expect(org.listExtensions).not.toHaveBeenCalled();
-    expect(db.listInstalledExtensionsInternal).not.toHaveBeenCalled();
   });
 
   it("redirects direct site assets without fetching shell metadata", async () => {
-    const { db, org, env, serve } = siteFixture("application/javascript");
+    const { org, env, serve } = siteFixture("application/javascript");
     const token = await mintSitePreviewToken(env, { auth, orgId: "org", databaseId: "db", hideChrome: false });
     const response = await serve("/sites/org/db/app", { Cookie: `${SITE_PREVIEW_COOKIE}=${token}` });
     expect(response.status).toBe(302);
     expect(org.getOrgThemeState).not.toHaveBeenCalled();
-    expect(org.listExtensions).not.toHaveBeenCalled();
-    expect(db.listInstalledExtensionsInternal).not.toHaveBeenCalled();
   });
 
-  it("loads theme and extensions together for HTML even at a script-like SPA route", async () => {
-    const { org, db, env, serve } = siteFixture("text/html");
+  it("loads theme for HTML even at a script-like SPA route with zero extension RPCs", async () => {
+    const { org, env, serve } = siteFixture("text/html");
     const theme = Promise.withResolvers<{ record: null; version: number }>();
     org.getOrgThemeState.mockReturnValueOnce(theme.promise);
     const pending = serve(`/sandbox/${await mintSandboxToken(env, auth, "db")}/fallback.js`);
-    await vi.waitFor(() => expect(db.listInstalledExtensionsInternal).toHaveBeenCalled());
-    expect(org.listExtensions).toHaveBeenCalled();
     theme.resolve({ record: null, version: 3 });
     const response = await pending;
-    expect(response.headers.get("ETag")).toContain("-t3");
+    expect(response.headers.get("ETag")).toContain("-t3-pb1");
     expect(response.headers.get("Server-Timing")).toContain("theme;dur=");
+    expect(response.headers.get("Server-Timing")).not.toContain("extensions;");
     expect(response.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
   });
 
-  it("gates default seeding on page access and overlaps it with the workspace and context reads", async () => {
-    const { db, org, env, member, serve } = siteFixture("text/html");
-    env.FEATURED_EXTENSIONS = JSON.stringify([
-      { id: "comments", slug: "comments", name: "Comments", url: "https://example.test/comments", default: true },
-    ]);
+  it("gates shell metadata on page authorization and skips all extension/context RPCs", async () => {
+    const { db, org, env, member, serve, page } = siteFixture("text/html");
     const token = await mintSitePreviewToken(env, { auth, orgId: "org", databaseId: "db", hideChrome: false });
     const headers = { Cookie: `${SITE_PREVIEW_COOKIE}=${token}` };
     db.resolveSitePage.mockRejectedValueOnce(new FlamingoError("RULE_DENIED", "Denied"));
     await expect(serve("/sites/org/db/", headers)).rejects.toMatchObject({ code: "RULE_DENIED" });
-    expect(org.listExtensionsWithSeededDefaults).not.toHaveBeenCalled();
+    expect(org.getOrgThemeState).not.toHaveBeenCalled();
     expect(member.recordDatabaseOpen).not.toHaveBeenCalled();
 
-    const gate = Promise.withResolvers<{ extensions: never[]; seededDefaults: string[] }>();
-    org.listExtensionsWithSeededDefaults.mockReturnValueOnce(gate.promise);
-    const pending = serve("/sites/org/db/", headers);
-    await vi.waitFor(() => expect(org.listExtensionsWithSeededDefaults).toHaveBeenCalledOnce());
-    expect(db.getSiteContext).toHaveBeenCalledOnce();
-    expect(member.recordDatabaseOpen).toHaveBeenCalledOnce();
-    gate.resolve({ extensions: [], seededDefaults: ["comments"] });
-    expect((await pending).status).toBe(200);
-  });
-
-  it("loads shell metadata only after authorizing HTML", async () => {
-    const { db, org, env, member, serve, page } = siteFixture("text/html");
-    const token = await mintSitePreviewToken(env, { auth, orgId: "org", databaseId: "db", hideChrome: false });
-    const headers = { Cookie: `${SITE_PREVIEW_COOKIE}=${token}` };
     const gate = Promise.withResolvers<typeof page>();
     db.resolveSitePage.mockReturnValueOnce(gate.promise);
     const pending = serve("/sites/org/db/", headers);
-    await vi.waitFor(() => expect(db.resolveSitePage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(db.resolveSitePage).toHaveBeenCalledTimes(2));
     expect(org.getOrgThemeState).not.toHaveBeenCalled();
-    expect(org.listExtensions).not.toHaveBeenCalled();
     expect(member.recordDatabaseOpen).not.toHaveBeenCalled();
     gate.resolve(page);
     const response = await pending;
     expect(org.getOrgThemeState).toHaveBeenCalledOnce();
-    expect(org.listExtensions).toHaveBeenCalledOnce();
     expect(response.headers.get("Server-Timing")).toContain("workspace;dur=");
+    expect(response.headers.get("Server-Timing")).not.toContain("extensions;");
     expect(await response.text()).toContain('rel="preload" as="script"');
     expect(member.recordDatabaseOpen).toHaveBeenCalledOnce();
   });

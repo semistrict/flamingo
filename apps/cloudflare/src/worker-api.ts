@@ -14,7 +14,6 @@ import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
-import { handleExtensionSandboxRequest } from "./sites/extensions.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import { sitePreviewCookieFrom } from "./sites/preview-token.ts";
 
@@ -27,7 +26,6 @@ import { handleConsoleInboxRequest } from "./api/console-inbox-api.ts";
 import { handleConsoleIdentityRequest } from "./api/console-identity-api.ts";
 import { handleOAuthRequest } from "./api/oauth-api.ts";
 import { handleDocsRequest } from "./api/docs-api.ts";
-import { handleExtensionsRequest } from "./api/extensions-api.ts";
 import { handleAssetsRequest } from "./api/assets-api.ts";
 import { handleRealtimeRequest } from "./api/realtime-api.ts";
 
@@ -91,11 +89,9 @@ export async function handleWorkerApiRequest(
       handleBundleRequest(request, url) ??
       (await handleNpmRequest(request, url)) ??
       (await handleFontsRequest(request, url)) ??
-      (await handleExtensionSandboxRequest(request, env, url)) ??
       (await handleSitePageRequest(request, env, url)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??
-      (await handleExtensionsRequest(request, env, url)) ??
       (await handleAssetsRequest(request, env, url)) ??
       (await handleRealtimeRequest(request, env, url));
     if (response) return response;

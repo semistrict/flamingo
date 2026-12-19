@@ -1,6 +1,6 @@
 import {
-  extensionIdFromPath,
   FlamingoError,
+  isCommentsPath,
   parseDocumentPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
@@ -10,11 +10,9 @@ import {
   type ActorAgentContext,
   type AuditActor,
   type AuthContext,
-  type DatabaseAgentInfo,
   type DatabaseRulesBundle,
   type InboxDetailValue,
   type InboxEventKind,
-  type InstalledExtensionRecord,
   type RecordEnvelope,
   type RulesApplyResult,
   type RulesPlanResult,
@@ -23,7 +21,7 @@ import {
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import {
-  compileExtensionRules,
+  compiledCommentsRules,
   DatabaseRules,
   defaultRulesBundle,
   prepareRulesBundle,
@@ -37,12 +35,6 @@ import { indexSignature } from "./database-indexes.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
 
 export const RULES_TABLES_SQL = `
-  CREATE TABLE IF NOT EXISTS _db_extensions (
-    extension_id TEXT PRIMARY KEY,
-    record_json TEXT NOT NULL,
-    installed_at TEXT NOT NULL
-  );
-
   CREATE TABLE IF NOT EXISTS _rules (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     bundle_json TEXT NOT NULL,
@@ -118,22 +110,18 @@ export interface DatabaseRulesDependencies {
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   getRecordSync(docPath: string): RecordEnvelope | null;
-  listAgentsSync(): DatabaseAgentInfo[];
   checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null;
   saveIdempotencySync(auth: AuthContext, key: string, requestHash: string, response: unknown): void;
   startIndexRebuildSync(): void;
-  listOrgExtensions(orgId: string): Promise<InstalledExtensionRecord[]>;
   emitActivity(meta: DatabaseRulesMeta, auth: AuthContext, input: DatabaseRulesActivityInput): Promise<void>;
 }
 
 /**
- * Security Rules (`_rules`), installed extensions (`_db_extensions`), rule evaluation helpers,
+ * Security Rules (`_rules`), built-in `flamingo:comments` rules routing, rule evaluation helpers,
  * rules plan/apply/test, and security audit sub-store for `DatabaseDO`.
  */
 export class DatabaseRulesStore {
   private cachedRules: { version: number; bundle: PreparedRulesBundle } | null = null;
-  private cachedExtensionRules = new Map<string, { sha256: string; compiled: CompiledRules }>();
-  private orgExtensionsCache: { loadedAt: number; records: InstalledExtensionRecord[] } | null = null;
 
   constructor(private readonly deps: DatabaseRulesDependencies) {}
 
@@ -162,107 +150,9 @@ export class DatabaseRulesStore {
     return new DatabaseRules(compiled, { get: (p) => this.deps.getRecordSync(p) }, bypassOwners === undefined ? undefined : { bypassOwners });
   }
 
-  private async emitIfInitialized(auth: AuthContext, input: DatabaseRulesActivityInput): Promise<void> {
-    const meta = this.deps.getMetaSync();
-    if (meta) await this.deps.emitActivity(meta, auth, input);
-  }
-
-  /* ----------------------------- Installed Extensions ----------------------------- */
-
-  async installExtension(auth: AuthContext, record: InstalledExtensionRecord): Promise<InstalledExtensionRecord> {
-    this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "install database extensions");
-    const normalized: InstalledExtensionRecord = { ...record, scope: "database" };
-    if (normalized.rules) compileExtensionRules(normalized.id, normalized.rules);
-    this.deps.transactionSync(() => {
-      this.deps.sql.exec(
-        `INSERT INTO _db_extensions (extension_id, record_json, installed_at) VALUES (?, ?, ?)
-         ON CONFLICT(extension_id) DO UPDATE SET record_json = excluded.record_json, installed_at = excluded.installed_at`,
-        normalized.id, JSON.stringify(normalized), normalized.installedAt,
-      );
-      this.deps.audit.recordSync({
-        action: "extension.install", resourceType: "extension", resourceId: normalized.id, resourceName: normalized.manifest.name,
-        actor: this.deps.actorFromAuth(auth), details: { version: normalized.version, sha256: normalized.sha256, scope: "database" },
-        nowIso: normalized.installedAt,
-      });
-    });
-    this.cachedExtensionRules.delete(normalized.id);
-    await this.emitIfInitialized(this.deps.hydrateAuth(auth), {
-      kind: "extension.install", title: `Installed extension "${normalized.manifest.name}"`,
-      details: { extensionId: normalized.id, version: normalized.version }, nowIso: normalized.installedAt,
-    });
-    return normalized;
-  }
-
-  async removeExtension(auth: AuthContext, extensionId: string): Promise<{ removed: boolean; extensionId: string }> {
-    this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "remove database extensions");
-    const existing = this.deps.sql
-      .exec<{ extension_id: string }>("SELECT extension_id FROM _db_extensions WHERE extension_id = ?", extensionId)
-      .toArray();
-    if (existing.length === 0) return { removed: false, extensionId };
-    const now = new Date().toISOString();
-    this.deps.transactionSync(() => {
-      this.deps.sql.exec("DELETE FROM _db_extensions WHERE extension_id = ?", extensionId);
-      this.deps.audit.recordSync({
-        action: "extension.remove", resourceType: "extension", resourceId: extensionId, resourceName: extensionId,
-        actor: this.deps.actorFromAuth(auth), details: { scope: "database" }, nowIso: now,
-      });
-    });
-    this.cachedExtensionRules.delete(extensionId);
-    await this.emitIfInitialized(this.deps.hydrateAuth(auth), {
-      kind: "extension.remove", title: `Removed extension "${extensionId}"`, details: { extensionId }, nowIso: now,
-    });
-    return { removed: true, extensionId };
-  }
-
-  listInstalledExtensionsInternal(): InstalledExtensionRecord[] {
-    return this.deps.sql
-      .exec<{ record_json: string }>("SELECT record_json FROM _db_extensions ORDER BY installed_at ASC")
-      .toArray()
-      .map((row) => JSON.parse(row.record_json) as InstalledExtensionRecord);
-  }
-
-  async listExtensions(
-    auth: AuthContext,
-  ): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }> {
-    this.deps.assertOrg(auth);
-    return { extensions: this.listInstalledExtensionsInternal(), agents: this.deps.listAgentsSync() };
-  }
-
-  async ensureExtensionLoaded(meta: Pick<DatabaseRulesMeta, "orgId">, path: string): Promise<void> {
-    const extId = extensionIdFromPath(path);
-    if (!extId) return;
-    const local = this.deps.sql
-      .exec<{ extension_id: string }>("SELECT extension_id FROM _db_extensions WHERE extension_id = ?", extId)
-      .toArray();
-    if (local.length > 0) return;
-    const now = Date.now();
-    if (!this.orgExtensionsCache || now - this.orgExtensionsCache.loadedAt > 5_000) {
-      this.orgExtensionsCache = { loadedAt: now, records: await this.deps.listOrgExtensions(meta.orgId) };
-    }
-  }
-
-  private getInstalledExtensionSync(extensionId: string): InstalledExtensionRecord | null {
-    const orgMatch = this.orgExtensionsCache?.records.find((e) => e.id === extensionId);
-    if (orgMatch) return orgMatch;
-    const row = this.deps.sql
-      .exec<{ record_json: string }>("SELECT record_json FROM _db_extensions WHERE extension_id = ?", extensionId)
-      .toArray()[0];
-    return row ? (JSON.parse(row.record_json) as InstalledExtensionRecord) : null;
-  }
-
   rulesForPath(path: string): DatabaseRules {
-    const extId = extensionIdFromPath(path);
-    if (!extId) return this.rules();
-    const ext = this.getInstalledExtensionSync(extId);
-    if (!ext) return this.bindRules(compileExtensionRules(extId, "").compiled, false); // Uninstalled: deny all.
-    if (!ext.rules) return this.rules(); // Installed without custom rules.flg: fall back to DB rules.
-    const cached = this.cachedExtensionRules.get(extId);
-    if (cached && cached.sha256 === ext.sha256) return this.bindRules(cached.compiled, false);
-    const compiled = compileExtensionRules(extId, ext.rules).compiled;
-    this.cachedExtensionRules.set(extId, { sha256: ext.sha256, compiled });
-    return this.bindRules(compiled, false);
+    if (isCommentsPath(path)) return this.bindRules(compiledCommentsRules(), false);
+    return this.rules();
   }
 
   /* ----------------------------- Rules & Security Audit ----------------------------- */

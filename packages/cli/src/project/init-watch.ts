@@ -156,9 +156,6 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     '  // "indexedFields": [{ "match": "tasks/{taskId}", "fields": ["status"] }],',
     "  // Composite, full-text, or vector index specs:",
     '  // "indexes": [],',
-    ...(options.comments
-      ? ['  "extensions": ["comments"],']
-      : ['  // "extensions": ["comments"],']),
     ...(withPages
       ? [
           '  "pages": {',

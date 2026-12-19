@@ -15,13 +15,9 @@ import {
   type LogsWatchResponse,
   RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE, packTarGz } from "@flamingo/core";
-import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
-import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
-import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
+import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import { FLAMINGO_BOUNCER_APPEARANCE, getBouncerClient } from "../src/bouncer.ts";
 import { dueTasks, holdAlarms, runAlarm, statementsDuring } from "./encryption-helpers.ts";
-import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
@@ -1002,7 +998,7 @@ match /channels/{channelId}/threads/{threadId} {
     }
   });
 
-  it("clones a database within its organization: rules, documents, files and extensions, but not secrets, identities or roles", async () => {
+  it("clones a database within its organization: rules, documents, and files, but not secrets, identities or roles", async () => {
     const ctx = await bootstrapOrgAndDb("clone-source", { opsLimit: 50_000, admin: true, userScopes: ["db:manage"] });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -1017,7 +1013,7 @@ match /channels/{channelId}/threads/{threadId} {
 
     try {
       // 1. The source: rules and settings, references within it, to another database of the org and to a
-      //    deleted one, a file served by its site, an API secret, a signed $identity, an extension, a role,
+      //    deleted one, a file served by its site, an API secret, a signed $identity, a role,
       //    and more documents than one copy page holds.
       const rules = `match /{document=**} {
   allow read, create, update, delete: if request.auth.token.flamingo.org_member == true;
@@ -1063,20 +1059,6 @@ match /channels/{channelId}/threads/{threadId} {
         .database(ctx.databaseId, { sessionId: session.id })
         .create("approvals", { title: "Ship", signedBy: { $identity: true } }, { id: "a_1" });
 
-      const enc = new TextEncoder();
-      const extRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/extensions`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${ctx.ownerKey}`, "Content-Type": "application/gzip" },
-        body: (await packTarGz([
-          { path: "manifest.json", bytes: enc.encode(COMMENTS_EXT_MANIFEST) },
-          { path: "rules.flg", bytes: enc.encode(COMMENTS_EXT_RULES) },
-          { path: "agent-guide.md", bytes: enc.encode(COMMENTS_EXT_GUIDE) },
-          { path: "dist/sidebar.html", bytes: enc.encode("<!doctype html><html><head><title>C</title></head><body>S</body></html>") },
-          { path: "dist/composer.html", bytes: enc.encode("<!doctype html><html><head><title>C</title></head><body>C</body></html>") },
-        ])) as unknown as BodyInit,
-      });
-      expect(extRes.status).toBe(201);
-
       await sourceDb().admin().setRole(ctx.endUserId, ["owner"]);
       for (let start = 0; start < 520; start += 100) {
         await sourceDb().batch(
@@ -1103,7 +1085,7 @@ match /channels/{channelId}/threads/{threadId} {
       await org(ctx.ownerKey).moveDatabase({ databaseId: ctx.databaseId, folderId: folder.id });
       const { database: clone, copied } = await org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId });
       expect(clone).toMatchObject({ orgId: ctx.orgId, name: "app-clone-source (copy)", ownerId: ctx.ownerUserId, folderId: folder.id });
-      expect(copied).toEqual({ records: sourceRecords, assets: 1, extensions: 1, clearedIdentities: 1 });
+      expect(copied).toEqual({ records: sourceRecords, assets: 1, clearedIdentities: 1 });
       expect(await recordCount(clone.id)).toBe(sourceRecords);
 
       const cloneDb = () => org(ctx.ownerKey).database(clone.id);
@@ -1130,7 +1112,6 @@ match /channels/{channelId}/threads/{threadId} {
         headers: { Authorization: `Bearer ${ctx.ownerKey}` },
       });
       expect([jsRes.status, await jsRes.text()]).toEqual([200, "console.log('cloned');"]);
-      expect((await cloneDb().admin().listExtensions()).extensions.map((e) => e.id)).toEqual(["comments"]);
       // Roles are not copied: the caller owns the clone alone.
       expect(await cloneDb().admin().listRoles()).toEqual([{ principalId: ctx.ownerUserId, roles: ["owner"] }]);
 
@@ -5479,9 +5460,9 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("supports generic capability-based site extensions (tarball install, R2 opaque-origin sandbox, Cap'n Web mutual distrust, rules.flg isolation, and standalone comments extension)", async () => {
-    const ctx = await bootstrapOrgAndDb("comments-addon");
-    const { orgId, databaseId: dbId, ownerUserId, endUserId, ownerKey, endUserKey } = ctx;
+  it("supports built-in native shell comments (flamingo:comments, Cap'n Web mutual distrust, built-in rules, and named MCP agent interop)", async () => {
+    const ctx = await bootstrapOrgAndDb("comments-native");
+    const { orgId, databaseId: dbId, ownerUserId, endUserId, ownerKey } = ctx;
     const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
     const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbId));
 
@@ -5510,75 +5491,14 @@ match /approvals/{approvalId} {
       body: "<!doctype html><html><body><h1>Clean</h1></body></html>",
     });
 
-    const shellOffRes = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/`, {
-      headers: { Authorization: `Bearer ${ownerKey}` },
-    });
-    expect(shellOffRes.status).toBe(200);
-    expect(await shellOffRes.text()).not.toContain('"extensions":');
-
-    // Verify generic browser bundles serve cleanly
+    // 1. Verify generic page-bridge bundle serves cleanly (and retired extension-sdk bundle is gone)
     const pageBridgeRes = await SELF.fetch("https://flamingo.test/__flamingo/page-bridge.js");
     expect(pageBridgeRes.status).toBe(200);
     expect(pageBridgeRes.headers.get("Content-Type")).toContain("javascript");
     const extSdkRes = await SELF.fetch("https://flamingo.test/__flamingo/extension-sdk.js");
-    expect(extSdkRes.status).toBe(200);
-    expect(extSdkRes.headers.get("Content-Type")).toContain("javascript");
+    expect(extSdkRes.status).toBe(404);
 
-    const enc = new TextEncoder();
-
-    // 1. Reject an extension tarball whose rules.flg tries to match outside `ext:<id>`
-    const maliciousTarball = await packTarGz([
-      { path: "manifest.json", bytes: enc.encode(COMMENTS_EXT_MANIFEST) },
-      { path: "rules.flg", bytes: enc.encode("match /tasks/{id} { allow write: if true; }\n") },
-      { path: "dist/sidebar.html", bytes: enc.encode("<!doctype html><html><body>bad</body></html>") },
-      { path: "dist/composer.html", bytes: enc.encode("<!doctype html><html><body>bad</body></html>") },
-    ]);
-    const badUploadRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${orgId}/dbs/${dbId}/extensions`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/gzip" },
-        body: maliciousTarball as unknown as BodyInit,
-      },
-    );
-    expect(badUploadRes.status).toBe(400);
-    expect(await badUploadRes.text()).toContain("ext:comments");
-
-    // 2. Pack & install the real `extensions/comments` tarball into the database (stored in R2 by sha256)
-    const commentsTarball = await packTarGz([
-      { path: "manifest.json", bytes: enc.encode(COMMENTS_EXT_MANIFEST) },
-      { path: "rules.flg", bytes: enc.encode(COMMENTS_EXT_RULES) },
-      { path: "agent-guide.md", bytes: enc.encode(COMMENTS_EXT_GUIDE) },
-      {
-        path: "dist/sidebar.html",
-        bytes: enc.encode("<!doctype html><html><head><title>Comments</title></head><body>Sidebar</body></html>"),
-      },
-      {
-        path: "dist/composer.html",
-        bytes: enc.encode("<!doctype html><html><head><title>Composer</title></head><body>Composer</body></html>"),
-      },
-    ]);
-    const uploadRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${orgId}/dbs/${dbId}/extensions`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/gzip" },
-        body: commentsTarball as unknown as BodyInit,
-      },
-    );
-    expect(uploadRes.status).toBe(201);
-    const installedExt = (await uploadRes.json()) as {
-      id: string;
-      namespace: string;
-      sha256: string;
-      agentGuide: string | null;
-    };
-    expect(installedExt.id).toBe("comments");
-    expect(installedExt.namespace).toBe("ext:comments");
-    expect(installedExt.sha256).toHaveLength(64);
-    expect(installedExt.agentGuide).toContain("ext:comments");
-
-    // 3. Register a named coding agent (`Claude Code`) and verify `extensions_list` surfaces `agentGuide`
+    // 2. Register a named coding agent (`Claude Code`)
     const codingAgent = await orgStub.registerAgent({
       name: "Claude Code",
       kind: "coding",
@@ -5620,22 +5540,7 @@ match /approvals/{approvalId} {
     expect(initRes.status).toBe(200);
     await initRes.text();
 
-    const listExtRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: mcpHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: { name: "extensions_manage", arguments: { action: "list", databaseId: dbId } },
-      }),
-    });
-    expect(listExtRes.status).toBe(200);
-    const listExtText = await listExtRes.text();
-    expect(listExtText).toContain('\\"namespace\\": \\"ext:comments\\"');
-    expect(listExtText).toContain("ext:comments/{threadId}");
-
-    // 4. Set a custom org theme and verify shell, sandboxed page bridge, AND extension sandbox iframe inherit it
+    // 3. Set a custom org theme and verify shell + sandboxed page bridge inherit it (and `comments: false` opts out)
     await orgStub.setOrgTheme(
       {
         appearance: "light",
@@ -5653,35 +5558,33 @@ match /approvals/{approvalId} {
     expect(shellOnRes.status).toBe(200);
     expect(shellOnRes.headers.get("Content-Security-Policy")).toContain("font-src 'self' data:");
     const shellOnHtml = await shellOnRes.text();
-    expect(shellOnHtml).toContain('"extensions":[{');
-    expect(shellOnHtml).toContain('"namespace":"ext:comments"');
+    expect(shellOnHtml).not.toContain('"comments":false');
     expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
     expect(shellOnHtml).toContain("--primary:#0f766e;");
     expect(shellOnHtml).toContain("--radius:10px;");
     expect(shellOnHtml).toContain("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;600&display=swap");
     expect(shellOnHtml).not.toContain(".only-in-sandbox");
-    expect(shellOnHtml).toContain("--flamingo-ext-sidebar-width");
+    expect(shellOnHtml).toContain("--flamingo-comments-sidebar-width");
 
-    // Verify sandboxed page injects generic `/__flamingo/page-bridge.js`
     const sandboxMatch = /data-src="([^"]+)"/.exec(shellOnHtml);
     expect(sandboxMatch).toBeTruthy();
     const sandboxHtmlRes = await SELF.fetch(`https://flamingo.test${sandboxMatch![1]!}`);
     expect(sandboxHtmlRes.status).toBe(200);
     expect(await sandboxHtmlRes.text()).toContain("/__flamingo/page-bridge.js");
 
-    // Verify extension sidebar iframe is served from R2 at `/sandbox-ext/<token>/sidebar.html` with strict sandbox CSP + org theme
-    const extBaseMatch = /"sandboxBase":"(\/sandbox-ext\/[^"]+)"/.exec(shellOnHtml);
-    expect(extBaseMatch).toBeTruthy();
-    const extHtmlRes = await SELF.fetch(`https://flamingo.test${extBaseMatch![1]!}/sidebar.html`);
-    expect(extHtmlRes.status).toBe(200);
-    expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
-    expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
-    const extHtml = await extHtmlRes.text();
-    expect(extHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
-    expect(extHtml).toContain("--primary:#0f766e;");
-    expect(extHtml).toContain("Sidebar");
+    const cleanShellRes = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/clean`, {
+      headers: { Authorization: `Bearer ${ownerKey}` },
+    });
+    expect(cleanShellRes.status).toBe(200);
+    const cleanShellHtml = await cleanShellRes.text();
+    expect(cleanShellHtml).toContain('"comments":false');
+    const cleanSandboxMatch = /data-src="([^"]+)"/.exec(cleanShellHtml);
+    expect(cleanSandboxMatch).toBeTruthy();
+    const cleanSandboxRes = await SELF.fetch(`https://flamingo.test${cleanSandboxMatch![1]!}`);
+    expect(cleanSandboxRes.status).toBe(200);
+    expect(await cleanSandboxRes.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
 
-    // 5. Mutual distrust over Cap'n Web (`site()` vs `extension()` capabilities)
+    // 4. Mutual distrust over Cap'n Web (`site()` vs `comments()` capabilities)
     const origFetch = globalThis.fetch;
     const ownerPreviewToken = await mintSitePreviewToken(env, {
       orgId,
@@ -5718,24 +5621,24 @@ match /approvals/{approvalId} {
     };
 
     try {
-      // 5a. Hosted page (`site()`) CANNOT write to `ext:comments` (mutual distrust!)
+      // 4a. Hosted page (`site()`) CANNOT write to `flamingo:comments` (mutual distrust!)
       await expect(
         rpcWithPreview(ownerPreviewToken)
           .site({ orgId, databaseId: dbId })
-          .create("ext:comments", { route: "/", body: "Spoofed by page", author: { $actor: "caller" } }),
-      ).rejects.toThrow(/FORBIDDEN_SCOPE|extension namespaces/);
+          .create("flamingo:comments", { route: "/", body: "Spoofed by page", author: { $actor: "caller" } }),
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|flamingo:/);
 
-      // 5b. Comments extension (`extension({ extensionId: "comments" })`) CANNOT write to app collections
+      // 4b. Built-in Comments capability (`comments()`) CANNOT write to app collections
       await expect(
         rpcWithPreview(ownerPreviewToken)
-          .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+          .comments({ orgId, databaseId: dbId })
           .create("tasks", { title: "Escalated write" }),
-      ).rejects.toThrow(/FORBIDDEN_SCOPE|can only write inside 'ext:comments/);
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|can only write inside 'flamingo:comments/);
 
-      // 5c. Peer org member posts a diagram pin comment through the `comments` extension capability
+      // 4c. Peer org member posts a diagram pin comment through `comments()`
       const peerThread = await rpcWithPreview(peerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
-        .create("ext:comments", {
+        .comments({ orgId, databaseId: dbId })
+        .create("flamingo:comments", {
           route: "/",
           status: "open",
           anchor: {
@@ -5755,10 +5658,10 @@ match /approvals/{approvalId} {
       expect((peerThread.data.author as { id: string; isOwner: boolean }).id).toBe(endUserId);
       expect((peerThread.data.author as { id: string; isOwner: boolean }).isOwner).toBe(false);
 
-      // 5d. Owner posts a text comment through the `comments` extension capability
+      // 4d. Owner posts a text comment through `comments()`
       const ownerThread = await rpcWithPreview(ownerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
-        .create("ext:comments", {
+        .comments({ orgId, databaseId: dbId })
+        .create("flamingo:comments", {
           route: "/",
           status: "open",
           anchor: { type: "text", exact: "Architecture", prefix: "", suffix: "", selector: "h1" },
@@ -5769,16 +5672,16 @@ match /approvals/{approvalId} {
           resolvedAt: null,
         });
 
-      // 5e. Peer CANNOT edit owner's comment body (enforced purely by `extensions/comments/rules.flg`)
+      // 4e. Peer CANNOT edit owner's comment body (enforced by built-in `flamingo:comments` rules)
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+          .comments({ orgId, databaseId: dbId })
           .update(ownerThread.path, { body: "Tampered" }),
       ).rejects.toThrow(/RULE_DENIED/);
 
-      // 5f. Peer CAN resolve owner's thread (`affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])`)
+      // 4f. Peer CAN resolve owner's thread (`affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])`)
       const resolvedByPeer = await rpcWithPreview(peerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+        .comments({ orgId, databaseId: dbId })
         .update(ownerThread.path, {
           status: "resolved",
           resolvedBy: { $actor: "caller" },
@@ -5786,21 +5689,21 @@ match /approvals/{approvalId} {
         });
       expect(resolvedByPeer.data.status).toBe("resolved");
 
-      // 5g. Per-user reactions: peer can write own `reactions/{endUserId}`, CANNOT write `reactions/{ownerUserId}`
+      // 4g. Per-user reactions: peer can write own `reactions/{endUserId}`, CANNOT write `reactions/{ownerUserId}`
       const peerReaction = await rpcWithPreview(peerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+        .comments({ orgId, databaseId: dbId })
         .create(`${ownerThread.path}/reactions`, { emojis: ["🦕"] }, { id: endUserId });
       expect(peerReaction.data.emojis).toEqual(["🦕"]);
 
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+          .comments({ orgId, databaseId: dbId })
           .create(`${ownerThread.path}/reactions`, { emojis: ["😈"] }, { id: ownerUserId }),
       ).rejects.toThrow(/RULE_DENIED/);
 
-      // 5h. Enforced 1-level replies via `rules.flg` (2nd-level nested replies denied!)
+      // 4h. Enforced 1-level replies via built-in rules (2nd-level nested replies denied!)
       const firstReply = await rpcWithPreview(peerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+        .comments({ orgId, databaseId: dbId })
         .create(`${peerThread.path}/replies`, {
           body: "First-level reply",
           mentions: [],
@@ -5808,14 +5711,14 @@ match /approvals/{approvalId} {
         });
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+          .comments({ orgId, databaseId: dbId })
           .create(`${firstReply.path}/replies`, {
             body: "Illegal 2nd-level reply",
             author: { $actor: "caller" },
           }),
       ).rejects.toThrow(/RULE_DENIED/);
 
-      // 6. Named MCP agent (`Claude Code`) replies & resolves via standard `records_mutate`
+      // 5. Named MCP agent (`Claude Code`) replies & resolves via standard `records_mutate`
       globalThis.fetch = origFetch;
       const mutateRes = await SELF.fetch("https://flamingo.test/mcp", {
         method: "POST",
@@ -5831,7 +5734,7 @@ match /approvals/{approvalId} {
               operations: [
                 {
                   op: "create",
-                  collection: `ext:comments/${peerThread.id}/replies`,
+                  collection: `flamingo:comments/${peerThread.id}/replies`,
                   data: { body: "Updated the diagram arrow!", author: { $actor: "caller" } },
                 },
                 {
@@ -5849,7 +5752,7 @@ match /approvals/{approvalId} {
       expect(mutateText).toContain("Claude Code");
       expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
 
-      // 7. Generic CLI caller (`flamingo-cli`) is REJECTED by `rules.flg` unless a real display name is passed!
+      // 6. Generic CLI caller (`flamingo-cli`) is REJECTED by built-in rules unless a real display name is passed!
       const cliAgent = await orgStub.registerAgent({
         name: "flamingo-cli",
         kind: "coding",
@@ -5905,7 +5808,7 @@ match /approvals/{approvalId} {
               operations: [
                 {
                   op: "create",
-                  collection: "ext:comments",
+                  collection: "flamingo:comments",
                   data: { route: "/", anchor: { type: "page" }, body: "Anonymous CLI comment", author: { $actor: "caller" } },
                 },
               ],
@@ -5931,7 +5834,7 @@ match /approvals/{approvalId} {
               operations: [
                 {
                   op: "create",
-                  collection: "ext:comments",
+                  collection: "flamingo:comments",
                   data: { route: "/", anchor: { type: "page" }, body: "Named via header", author: { $actor: "caller" } },
                 },
               ],
@@ -5942,39 +5845,14 @@ match /approvals/{approvalId} {
       expect(namedCommentRes.status).toBe(200);
       expect(await namedCommentRes.text()).toContain('\\"agentName\\": \\"Codex\\"');
 
-      // 8. `actors()` on the Cap'n Web extension capability lists real named agents, never `flamingo-cli`
+      // 7. `actors()` on the Cap'n Web comments capability lists real named agents, never `flamingo-cli`
       const actors = await rpcWithPreview(ownerPreviewToken)
-        .extension({ orgId, databaseId: dbId, extensionId: "comments" })
+        .comments({ orgId, databaseId: dbId })
         .actors();
       const actorNames = actors.map((a) => a.name);
       expect(actorNames).toContain("Claude Code");
       expect(actorNames).toContain("Codex");
       expect(actorNames).not.toContain("flamingo-cli");
-
-      // 9. `default: true` featured extensions auto-install org-wide once per org (from R2 cache)
-      //    and stay removed when an org admin explicitly uninstalls them.
-      const freshOrg = await bootstrapOrgAndDb("default-ext-org");
-      const envWithDefault = {
-        ...env,
-        FEATURED_EXTENSIONS: JSON.stringify([
-          {
-            slug: "comments",
-            id: "comments",
-            name: "Comments",
-            description: "Default org comments",
-            url: "https://example.invalid/comments.tar.gz",
-            sha256: installedExt.sha256,
-            default: true,
-          },
-        ]),
-      };
-      const seeded = await listOrgExtensions(envWithDefault, freshOrg.orgId);
-      expect(seeded.map((e) => ({ id: e.id, scope: e.scope }))).toEqual([
-        { id: "comments", scope: "org" },
-      ]);
-      await env.ORG_DO.getByName(doNames.org(freshOrg.orgId)).removeExtension("comments");
-      const afterRemove = await listOrgExtensions(envWithDefault, freshOrg.orgId);
-      expect(afterRemove).toEqual([]);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -6417,51 +6295,20 @@ match /approvals/{approvalId} {
       });
       expect(renamed.name).toBe("customer-portal");
 
-      // 3. Populate data-plane records, hosted page, extension, and checkpoint
+      // 3. Populate data-plane records, hosted page, and checkpoint
       await openDb().create("tasks", { title: "ordinary data plane record" });
       await openDb().create("flamingo:pages", {
         route: "/",
         contentType: "text/html; charset=utf-8",
         body: "<!doctype html><html><body><h1>Portal</h1></body></html>",
       });
-      const tinyExtTar = await packTarGz([
-        {
-          path: "manifest.json",
-          bytes: new TextEncoder().encode(
-            JSON.stringify({
-              id: "audit-ext",
-              name: "Audit Ext",
-              version: "1.0.0",
-              permissions: ["db:namespace"],
-              surfaces: {},
-              rulesFile: "rules.flg",
-            }),
-          ),
-        },
-        {
-          path: "rules.flg",
-          bytes: new TextEncoder().encode(
-            "match /ext:audit-ext/{id} { allow read, write: if request.auth != null; }\n",
-          ),
-        },
-      ]);
-      const extInstallRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/extensions`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${ctx.ownerKey}`, "Content-Type": "application/gzip" },
-          body: tinyExtTar as unknown as BodyInit,
-        },
-      );
-      expect(extInstallRes.status).toBe(201);
       await openDb().admin().checkpoint("pre-launch");
 
-      // 4. database_summary inspects collections, pages, extensions, and folder in one call
+      // 4. database_summary inspects collections, pages, and folder in one call
       const summary = await openOrg().databaseSummary({ databaseId: ctx.databaseId });
       expect(summary.database.name).toBe("customer-portal");
       expect(summary.database.folderId).toBe(folder.id);
       expect(summary.database.folderName).toBe("Apps");
-      expect(summary.extensions.map((e) => e.id)).toContain("audit-ext");
       expect(summary.totalRecords).toBe(2);
       expect(summary.collections.map((c) => c.path)).toContain("tasks");
       expect(summary.pages).toEqual([{ route: "/", contentType: "text/html; charset=utf-8" }]);
@@ -6474,7 +6321,6 @@ match /approvals/{approvalId} {
       expect(dbActions).toContain("database.move");
       expect(dbActions).toContain("database.rename");
       expect(dbActions).toContain("pages.publish");
-      expect(dbActions).toContain("extension.install");
       expect(dbActions).toContain("checkpoint.create");
       expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
 

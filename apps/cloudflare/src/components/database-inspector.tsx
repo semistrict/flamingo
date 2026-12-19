@@ -20,7 +20,6 @@ import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { BindingsPanel } from "@/components/inspector/bindings-panel";
 import { CheckpointsPanel, type InspectorCheckpoint } from "@/components/inspector/checkpoints-panel";
-import { ExtensionsDialog } from "@/components/inspector/extensions-dialog";
 import {
   CreateRecordDialog,
   DeleteRecordDialog,
@@ -99,8 +98,6 @@ export function DatabaseInspector({
       ? siteUrl.slice(0, -(cleanSiteRoute.length + 1))
       : siteUrl.replace(/\/+$/, "");
 
-  const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
-  const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
   const [importOpen, setImportOpen] = useState(false);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
   const [refreshing, setRefreshing] = useState(false);
@@ -129,7 +126,6 @@ export function DatabaseInspector({
   const [rollbackTarget, setRollbackTarget] = useState<InspectorCheckpoint | null>(null);
 
   useEffect(() => { setCheckpoints(overview.checkpoints ?? []); }, [overview.checkpoints]);
-  useEffect(() => { setInstalledExtensions(overview.extensions ?? []); }, [overview.extensions]);
 
   const recordsState = useInspectorRecords({
     databaseId: db.id,
@@ -243,10 +239,8 @@ export function DatabaseInspector({
         liveStatus={liveStatus}
         liveSeq={liveSeq}
         livePresence={livePresence}
-        installedExtensionsCount={installedExtensions.length}
         refreshing={refreshing}
         onRolesChanged={() => void router.invalidate()}
-        onOpenExtensions={() => setExtensionsDialogOpen(true)}
         onRefresh={() => void refreshAll()}
         onRequestEditSlug={() => setEditSlugOpen(true)}
         onRequestDeleteDb={() => setDeleteDbOpen(true)}
@@ -451,10 +445,6 @@ export function DatabaseInspector({
         />
       )}
       <RollbackCheckpointDialog databaseId={db.id} databaseName={db.name} target={rollbackTarget} onClose={() => setRollbackTarget(null)} onRolledBack={refreshAll} />
-      <ExtensionsDialog
-        open={extensionsDialogOpen} databaseId={db.id} installedExtensions={installedExtensions} featuredExtensions={overview.featuredExtensions}
-        onOpenChange={setExtensionsDialogOpen} onExtensionsChange={setInstalledExtensions} onInvalidate={() => router.invalidate()}
-      />
       <EditSlugDialog
         open={editSlugOpen} databaseId={db.id} databaseName={db.name} orgId={db.orgId} orgSlug={overview.orgSlug}
         siteSubdomainBase={overview.siteSubdomainBase} origin={overview.origin} currentSlug={dbSlug} siteRoute={db.siteRoute}

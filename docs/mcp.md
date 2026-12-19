@@ -23,8 +23,8 @@ Flamingo avoids 1:1 REST wrapping. It exposes **67 cohesive, resource-oriented t
 | `org_manage` | `idempotent` | Org admin (`org:manage` + fresh `admin` role check) updates org settings by `action`: `set_theme` (`theme` object or `null` to reset to Flamingo defaults). |
 | `inbox_read` | `readOnly` | Read (`mode: 'list'`, default, with `filter`: `'unread'`/`'all'`/`'archived'`, `databaseId`, `kind`, `beforeSeq`, `limit`) or long-poll (`mode: 'watch'`, `afterSeq`, `unreadOnly`, `timeoutMs`) the signed-in user's personal inbox event stream (`org:read`). |
 | `inbox_manage` | `readOnly: false` | Send inbox notifications (`notify`), mark events read/unread (`mark_read`), archive/restore events (`archive`), or star/mute databases (`star`, `unstar`, `mute`, `unmute`) for the signed-in user (`org:read`). |
-| `database_inspect` | `readOnly` | Read a database's `section`: `summary` (default — name, folder, collections, page routes, APIs, assets, rules version, extensions, template status) or `audit_log` (sharded control-plane audit log). `org:read`. |
-| `database_manage` | `destructive: true` | Database & folder lifecycle (`db:manage`) by `action`: `create` (optional `id`, `template`, `folderId`, `extensions`), `clone` (copy rules, docs, assets, extensions; omits secrets/identities/roles), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint` (SQLite PITR bookmark `chk_...`), `rollback` (restore to checkpoint), and `folder_create` / `folder_rename` / `folder_delete`. |
+| `database_inspect` | `readOnly` | Read a database's `section`: `summary` (default — name, folder, collections, page routes, APIs, assets, rules version, template status) or `audit_log` (sharded control-plane audit log). `org:read`. |
+| `database_manage` | `destructive: true` | Database & folder lifecycle (`db:manage`) by `action`: `create` (optional `id`, `template`, `folderId`), `clone` (copy rules, docs, assets; omits secrets/identities/roles), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint` (SQLite PITR bookmark `chk_...`), `rollback` (restore to checkpoint), and `folder_create` / `folder_rename` / `folder_delete`. |
 
 ### 2. Rules, Indexes, Roles & Security Verification
 | Tool | Annotations | Purpose |
@@ -43,7 +43,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **67 cohesive, resource-oriented t
 | `view_open` / `view_ls` / `view_read` / `view_snapshot` / `view_click` / `view_eval` / `view_edit` / `view_point` | `ls`/`read`/`snapshot`: `readOnly`; `click`/`eval`: `destructive, openWorld`; others: `readOnly: false` | Open a single-use shared browser view link and inspect, point, live-preview text edits, or (with `control: true` + owner + `data:write`) click and run JavaScript in that tab (`sessions:write` + `data:read`). |
 | `sessions_manage` | `readOnly: false` | Create, inspect, close, or add/remove human participants (`0..N`) on a first-class `AgentSession` (`ses_...`). `sessions:write`. |
 
-### 4. Assets, Hosted Sites, Preview Browser, Outside APIs, Extensions & Docs
+### 4. Assets, Hosted Sites, Preview Browser, Outside APIs & Docs
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
 | `assets_read` | `readOnly` | Read a line range or search substring matches inside a text `$asset` field on a record (HTML/JS/CSS/JSON/Markdown) without downloading the whole file. `data:read`. |
@@ -54,7 +54,6 @@ Flamingo avoids 1:1 REST wrapping. It exposes **67 cohesive, resource-oriented t
 | `connections_catalog` | `readOnly` | Browse provider presets, supported hosts, authorization methods, scope bundles, and setup links. `org:read`. |
 | `connections_inspect` / `connections_manage` / `connections_connect` | `inspect`/`connect`: `readOnly`; `manage`: `destructive: true` | Inspect and manage shared organization API connections (`connections:manage`), and mint personal OAuth viewer consent links (`connections_connect`, `data:write`). |
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
-| `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug directly over MCP when offline from `/llms.txt`. |
 
 ### 5. Code & Stored Bindings (`flamingo:bindings`)

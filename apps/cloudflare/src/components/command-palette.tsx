@@ -22,7 +22,6 @@ import {
   PenLine,
   Plug,
   Plus,
-  Puzzle,
   Search,
   ShieldCheck,
   Star,
@@ -419,15 +418,6 @@ export function CommandPalette({
         keywords: "settings connections oauth apis external",
         icon: Plug,
         onSelect: () => void navigate({ to: "/settings/$section", params: { section: "connections" } }),
-      },
-      {
-        id: "settings:extensions",
-        group: "Settings",
-        label: "Settings — Extensions",
-        subtitle: "Organization-wide hosted site extensions",
-        keywords: "settings extensions plugins widgets",
-        icon: Puzzle,
-        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "extensions" } }),
       },
       {
         id: "settings:agents",

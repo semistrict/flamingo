@@ -57,7 +57,7 @@ test("single-use links connect only the intended tab and isolate views until sto
   expect(await site.locator("body").evaluate(() => location.hash)).toBe("");
   expect(await cli("view", "ls")).toEqual([{ name: "Left", route: "/details" }]);
   expect(await cli("view", "read")).toMatchObject({ route: "/details", heading: "Welcome", top: 0, selection: null });
-  // The title must stay readable next to the extension controls in a side panel and on mobile.
+  // The title must stay readable next to the Comments control in a side panel and on mobile.
   const title = page.getByRole("link", { name: "Shared view walkthrough" });
   for (const width of [390, 539]) {
     await page.setViewportSize({ width, height: 857 });
@@ -80,14 +80,19 @@ test("single-use links connect only the intended tab and isolate views until sto
   await expect(comment).toBeHidden();
   await site.locator("h1").click();
   await site.locator("body").evaluate(() => window.scrollTo(0, 0));
-  // The second view must work even without the Comments extension or any extension bridge.
-  const { extensions } = await org.mcp.call<{ extensions: Array<{ id: string }> }>("extensions_manage", { action: "list" });
-  for (const extension of extensions) {
-    await org.mcp.call("extensions_manage", { action: "remove", scope: "org", extensionId: extension.id });
-  }
+  // The second view must work even when Comments (and eager page-bridge injection) are disabled on the page.
+  const detailsPages = await org.mcp.call<{ records: Array<{ path: string }> }>("records_query", {
+    databaseId,
+    collection: "flamingo:pages",
+    where: [{ field: "route", op: "==", value: "/details" }],
+  });
+  await org.mcp.call("records_mutate", {
+    databaseId,
+    operations: [{ op: "update", path: detailsPages.records[0]!.path, data: { comments: false } }],
+  });
   const second = await page.context().newPage();
   await second.goto(link.url);
-  await expect(second.locator("flamingo-ext-controls")).toHaveCount(0);
+  await expect(second.locator("flamingo-comments-control")).toHaveCount(0);
   await expect(second.getByText(/already opened/)).toBeVisible();
   const right = await cli("view", "open", "--route", "/details", "--name", "Right", "--control", "--print");
   await second.goto(right.url);

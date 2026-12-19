@@ -5,7 +5,6 @@ import {
   History,
   KeyRound,
   Plug,
-  Puzzle,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -63,13 +62,6 @@ export function eventAppearance(kind: InboxEventKind): InboxEventAppearance {
         icon: History,
         tone: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
         label: "Checkpoint",
-      };
-    case "extension.install":
-    case "extension.remove":
-      return {
-        icon: Puzzle,
-        tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-        label: "Extension",
       };
     case "apis.install":
     case "apis.remove":

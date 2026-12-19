@@ -2,7 +2,8 @@ import type { PageApiStatus } from "./apis.ts";
 import type { BrowserRoleInfo, PreviewRoleUserInput } from "./browser.ts";
 import type { DatabaseRpcApi } from "./rpc.ts";
 import type { PageLogInput } from "./logs.ts";
-import type { LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
+import type { DatabaseAgentInfo, LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
+import type { ViewAction, ViewResult } from "./views.ts";
 
 /**
  * Hosted pages (`flamingo:pages`) run in a sandboxed iframe with no network access and no
@@ -26,6 +27,8 @@ export const SITE_READY_MESSAGE = "flamingo:ready";
 export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
 /** Sent by a sandboxed page's head bootstrap with one console call or uncaught error (`PageLogInput`) for the database log. */
 export const SITE_LOG_MESSAGE = "flamingo:log";
+/** Sent by the Flamingo Page Bridge inside the page iframe with its Cap'n Web MessagePort. */
+export const SITE_PAGE_BRIDGE_CONNECT_MESSAGE = "flamingo:page-bridge-connect";
 
 /**
  * Every message a sandboxed page sends its shell carries the page's sandbox base
@@ -43,12 +46,11 @@ export function sandboxBaseOf(pathname: string): string | null {
 }
 
 /**
- * A sandbox URL in log text (`https://host/sandbox/<token>/app.js:42:10`, or an extension frame's
- * `/sandbox-ext/<token>/`), up to and including the token: logs keep only the route after it
- * (the token is a capability, and noise). The page's injected script builds its own from
- * `.source`, so this is the only place the pattern is written.
+ * A sandbox URL in log text (`https://host/sandbox/<token>/app.js:42:10`), up to and including the
+ * token: logs keep only the route after it (the token is a capability, and noise). The page's
+ * injected script builds its own from `.source`, so this is the only place the pattern is written.
  */
-export const SANDBOX_URL_IN_TEXT = /(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g;
+export const SANDBOX_URL_IN_TEXT = /(?:https?:\/\/[^/\s)'"]+)?\/sandbox\/[^/\s):'"]+(\/?)/g;
 
 /** `text` with every sandbox URL reduced to the route it names (`/app.js:42:10`, `/`). */
 export function stripSandboxUrls(text: string): string {
@@ -76,6 +78,108 @@ export type SiteDatabaseRpcApi = Pick<
   /** Add the page's console output and errors to the database log, as its viewer (rate-limited). */
   reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }>;
 };
+
+/**
+ * Attenuated database capability minted by the Worker for the built-in Shell Comments UI.
+ * Scoped strictly to `flamingo:comments` (and its `replies`/`reactions` subcollections) plus `actors()`,
+ * and stamped with `request.auth.token.flamingo.surface == "comments"`.
+ */
+export interface CommentsDatabaseRpcApi
+  extends Pick<
+    SiteDatabaseRpcApi,
+    "get" | "create" | "update" | "delete" | "query" | "batch" | "verifyIdentity"
+  > {
+  /** Active named agents recorded on this database for `@mention` autocomplete. */
+  actors(): Promise<DatabaseAgentInfo[]>;
+}
+
+/* ----------------------------- Page Bridge Cap'n Web API ----------------------------- */
+
+export const PAGE_BRIDGE_ICONS = ["comment", "pin"] as const;
+export type PageBridgeIconName = (typeof PAGE_BRIDGE_ICONS)[number];
+
+export interface PageTextAnchor {
+  type: "text";
+  exact: string;
+  prefix: string;
+  suffix: string;
+  selector: string;
+}
+
+export interface PagePointAnchor {
+  type: "point";
+  selector: string;
+  xRatio: number;
+  yRatio: number;
+  tagName: string;
+  label: string;
+}
+
+export interface PageRootAnchor {
+  type: "page";
+}
+
+export type PageAnchor = PageTextAnchor | PagePointAnchor | PageRootAnchor;
+
+export interface PageSelectionActionSpec {
+  id: string;
+  label: string;
+  icon?: PageBridgeIconName;
+}
+
+export interface PageVisualActionSpec {
+  id: string;
+  label: string;
+  icon?: PageBridgeIconName;
+  placingHint?: string;
+}
+
+export interface PageHighlightRangeSpec {
+  id: string;
+  anchor: PageTextAnchor;
+  variant?: "default" | "active" | "draft";
+}
+
+export interface PageMarkerSpec {
+  id: string;
+  anchor: PagePointAnchor;
+  label: string;
+  title?: string;
+  color?: string;
+  active?: boolean;
+  dot?: boolean;
+}
+
+export interface PageAnchorTriggerEvent {
+  actionId: string;
+  anchor: PageAnchor;
+  /** Viewport coordinates relative to the page iframe. */
+  x: number;
+  y: number;
+}
+
+/** Callbacks the Shell passes to the Page Bridge for selection/visual actions, highlights, and markers. */
+export interface PageBridgeListenerApi {
+  onSelectionAction(event: PageAnchorTriggerEvent): void;
+  onVisualAction(event: PageAnchorTriggerEvent): void;
+  onHighlightClick(itemId: string): void;
+  onMarkerClick(markerId: string): void;
+  onMarkerHover(markerId: string | null): void;
+  onDetachedChange(detachedIds: string[]): void;
+}
+
+/** Cap'n Web RPC target hosted inside the sandboxed page by Flamingo's frozen Page Bridge. */
+export interface PageBridgeRpcApi {
+  view(request: ViewAction): Promise<ViewResult>;
+  clearView(): Promise<void>;
+  followEdits(enabled: boolean): Promise<void>;
+  setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void>;
+  setVisualActions(ownerId: string, actions: PageVisualActionSpec[]): Promise<void>;
+  setHighlights(ownerId: string, items: PageHighlightRangeSpec[], draft?: PageTextAnchor | null): Promise<void>;
+  setMarkers(ownerId: string, markers: PageMarkerSpec[], draft?: PagePointAnchor | null): Promise<void>;
+  scrollTo(anchor: PageAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void>;
+  clearOwner(ownerId: string): Promise<void>;
+}
 
 export interface SiteViewer {
   /** Verified principal ID (always a signed-in member of the site's organization). */

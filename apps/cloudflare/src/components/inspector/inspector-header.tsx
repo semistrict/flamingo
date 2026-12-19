@@ -12,7 +12,6 @@ import {
   LayoutTemplate,
   Layers,
   Link2,
-  MessageSquare,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -44,10 +43,8 @@ export function InspectorHeader({
   liveStatus,
   liveSeq,
   livePresence,
-  installedExtensionsCount,
   refreshing,
   onRolesChanged,
-  onOpenExtensions,
   onRefresh,
   onRequestEditSlug,
   onRequestDeleteDb,
@@ -58,10 +55,8 @@ export function InspectorHeader({
   liveStatus: LiveConnectionStatus;
   liveSeq: number;
   livePresence: PresenceViewer[];
-  installedExtensionsCount: number;
   refreshing: boolean;
   onRolesChanged: () => void;
-  onOpenExtensions: () => void;
   onRefresh: () => void;
   onRequestEditSlug: () => void;
   onRequestDeleteDb: () => void;
@@ -239,20 +234,6 @@ export function InspectorHeader({
               triggerSize="sm"
               onRolesChanged={onRolesChanged}
             />
-          )}
-
-          {overview.isOwner && (
-            <Button
-              variant={installedExtensionsCount > 0 ? "secondary" : "outline"}
-              size="sm"
-              onClick={onOpenExtensions}
-              title="Manage capability-isolated site extensions installed on this database"
-            >
-              <MessageSquare className="size-3.5" />
-              <span>
-                Extensions{installedExtensionsCount > 0 ? ` (${installedExtensionsCount})` : ""}
-              </span>
-            </Button>
           )}
 
           <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh}>
