@@ -6,6 +6,7 @@ import { STARTERS_COMMANDS } from "./workflows/starters.ts";
 import { CLI_META_COMMANDS } from "./workflows/cli-meta.ts";
 import { DOCS_COMMANDS } from "./workflows/docs.ts";
 import { PAGES_COMMANDS } from "./workflows/pages.ts";
+import { COMMENTS_COMMANDS } from "./workflows/comments.ts";
 import { SITES_COMMANDS } from "./workflows/sites.ts";
 import { WATCH_COMMANDS } from "./workflows/watch.ts";
 import { LOGS_COMMANDS } from "./workflows/logs.ts";
@@ -51,6 +52,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,
   ...PAGES_COMMANDS,
+  ...COMMENTS_COMMANDS,
   ...SITES_COMMANDS,
   ...WATCH_COMMANDS,
   ...LOGS_COMMANDS,
