@@ -7,8 +7,9 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(67);
+    expect(names).toHaveLength(68);
     expect(names).toContain("records_get");
+    expect(names).toContain("pages_manage");
     expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
@@ -411,6 +412,9 @@ describe("@flamingo/commands", () => {
     expect(can("logs_read", ["data:read"])).toBe(true);
     expect(can("assets_read", ["data:read"])).toBe(true);
     expect(can("assets_write", ["assets:write"])).toBe(true);
+    expect(can("pages_manage", ["data:read"])).toBe(true);
+    expect(can("pages_manage", ["data:write"])).toBe(true);
+    expect(can("pages_manage", ["org:read"])).toBe(false);
     expect(can("apis_manage", ["data:read"])).toBe(true);
     expect(can("apis_manage", ["db:manage"])).toBe(true);
     expect(can("apis_fetch", ["data:write"])).toBe(true);
@@ -444,6 +448,7 @@ describe("@flamingo/commands", () => {
     for (const name of [
       "records_mutate",
       "rules_manage",
+      "pages_manage",
       "apis_manage",
       "sessions_manage",
       "database_manage",
@@ -510,5 +515,141 @@ describe("organization teams", () => {
     })).toMatchObject({ auth });
     const grant = { action: "set_roles", databaseId: "db_1", principalId: "team:engineering", roles: ["editor"] };
     expect(commandNamed("rules_manage").input.parse(grant)).toEqual(grant);
+  });
+});
+
+describe("pages_manage", () => {
+  const manage = commandNamed("pages_manage");
+  const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
+
+  it("enforces data:read for list/get and data:write for create/update/delete before input validation", async () => {
+    const pagesManage = vi.fn(async (_auth, input) => ({ action: input.action, databaseId: input.databaseId }) as never);
+    const backend = stubBackend({ pagesManage });
+
+    expect(
+      await runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "list" }),
+    ).toEqual({ action: "list", databaseId: "db_1" });
+    expect(
+      await runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "get", route: "/" }),
+    ).toEqual({ action: "get", databaseId: "db_1" });
+
+    // data:read cannot run write actions, even with incomplete input
+    for (const action of ["create", "update", "delete"] as const) {
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action }))).toMatchObject({
+        code: "FORBIDDEN_SCOPE",
+      });
+    }
+
+    // data:write cannot run read actions
+    for (const action of ["list", "get"] as const) {
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:write"]), { databaseId: "db_1", action }))).toMatchObject({
+        code: "FORBIDDEN_SCOPE",
+      });
+    }
+
+    expect(
+      await runCommand(manage, backend, testAuth(["data:write"]), {
+        databaseId: "db_1",
+        action: "delete",
+        id: "pg_1",
+      }),
+    ).toEqual({ action: "delete", databaseId: "db_1" });
+    expect(pagesManage).toHaveBeenCalledTimes(3);
+  });
+
+  it("validates locators, content constraints, and update patches across all 5 actions", () => {
+    const valid = (input: object) => manage.input.safeParse({ databaseId: "db_1", ...input }).success;
+
+    // list
+    expect(valid({ action: "list" })).toBe(true);
+
+    // get & delete require at least one locator and reject null slug / slash in id
+    for (const action of ["get", "delete"] as const) {
+      expect(valid({ action })).toBe(false);
+      expect(valid({ action, slug: null })).toBe(false);
+      expect(valid({ action, id: "pg_1/nested" })).toBe(false);
+      expect(valid({ action, id: "pg_1" })).toBe(true);
+      expect(valid({ action, route: "/dashboard" })).toBe(true);
+      expect(valid({ action, slug: "dashboard" })).toBe(true);
+    }
+
+    // create requires (body XOR assetId) and at least one of (title | slug | route)
+    expect(valid({ action: "create", title: "Home", body: "<h1>Hi</h1>" })).toBe(true);
+    expect(valid({ action: "create", slug: "pricing", body: "<h1>Pricing</h1>" })).toBe(true);
+    expect(valid({ action: "create", route: "/", assetId: "ast_1" })).toBe(true);
+    expect(valid({ action: "create", route: "/empty.css", body: "" })).toBe(true);
+    expect(valid({ action: "create", route: "/" })).toBe(false); // missing body & assetId
+    expect(valid({ action: "create", route: "/", body: "<h1>Hi</h1>", assetId: "ast_1" })).toBe(false); // both
+    expect(valid({ action: "create", body: "<h1>Hi</h1>" })).toBe(false); // missing title/slug/route
+    expect(valid({ action: "create", title: null, route: "/", body: "<h1>Hi</h1>" })).toBe(false);
+    expect(valid({ action: "create", slug: null, route: "/", body: "<h1>Hi</h1>" })).toBe(false);
+
+    // update requires a locator (id | targetRoute | targetSlug), at least one field, and body XOR assetId
+    expect(valid({ action: "update", title: "New Title" })).toBe(false); // missing locator
+    expect(valid({ action: "update", id: "pg_1" })).toBe(false); // no fields to update
+    expect(valid({ action: "update", id: "pg_1", body: "<p>a</p>", assetId: "ast_1" })).toBe(false); // both
+    expect(valid({ action: "update", id: "pg_1", title: "Renamed", slug: "new-slug" })).toBe(true);
+    expect(valid({ action: "update", targetRoute: "/old", title: null, slug: null })).toBe(true);
+    expect(valid({ action: "update", targetSlug: "old-slug", assetId: "ast_2", theme: "flamingo", hideChrome: true })).toBe(true);
+  });
+
+  it("forwards normalized action payloads to backend.pagesManage", async () => {
+    const calls: unknown[] = [];
+    const pagesManage = vi.fn(async (_auth, input) => {
+      calls.push(input);
+      return { ok: true } as never;
+    });
+    const backend = stubBackend({ pagesManage });
+    const auth = testAuth(["data:read", "data:write"]);
+
+    await runCommand(manage, backend, auth, { databaseId: "db_1", action: "list" });
+    await runCommand(manage, backend, auth, { databaseId: "db_1", action: "get", slug: "sales" });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "create",
+      title: "Sales Board",
+      body: "<h1>Sales</h1>",
+      spaFallback: true,
+      hideChrome: false,
+      theme: "inherit",
+      ignoreHtmlErrors: true,
+    });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "update",
+      targetSlug: "sales-board",
+      title: "Revenue Board",
+      slug: "revenue-board",
+      ifVersion: 2,
+    });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "delete",
+      route: "/revenue-board",
+    });
+
+    expect(calls).toEqual([
+      { databaseId: "db_1", action: "list" },
+      { databaseId: "db_1", action: "get", slug: "sales" },
+      {
+        databaseId: "db_1",
+        action: "create",
+        title: "Sales Board",
+        body: "<h1>Sales</h1>",
+        spaFallback: true,
+        hideChrome: false,
+        theme: "inherit",
+        ignoreHtmlErrors: true,
+      },
+      {
+        databaseId: "db_1",
+        action: "update",
+        targetSlug: "sales-board",
+        title: "Revenue Board",
+        slug: "revenue-board",
+        ifVersion: 2,
+      },
+      { databaseId: "db_1", action: "delete", route: "/revenue-board" },
+    ]);
   });
 });

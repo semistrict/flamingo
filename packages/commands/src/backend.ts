@@ -78,6 +78,7 @@ import type {
   PageApi,
   PagePreviewInput,
   PagePreviewResult,
+  PageThemeMode,
   QueryRequest,
   QueryResponse,
   RecordEnvelope,
@@ -105,6 +106,76 @@ export interface StagedAsset {
   sizeBytes: number;
   sha256: string;
 }
+
+/** A hosted page record in `flamingo:pages` returned by `pages_manage`. */
+export interface PageManageItem {
+  id: string;
+  route: string;
+  title?: string;
+  slug?: string;
+  aliases?: string[];
+  url?: string | null;
+  contentType: string;
+  storage: "inline" | "asset";
+  sizeBytes: number | null;
+  assetId?: string;
+  spaFallback: boolean;
+  hideChrome: boolean;
+  theme: PageThemeMode;
+  cacheControl?: string;
+  version: number;
+  updatedAt: string;
+  body?: string;
+}
+
+/** Input to `pages_manage` across list, get, create, update, and delete actions. */
+export type PagesManageInput =
+  | { databaseId: string; action: "list" }
+  | { databaseId: string; action: "get"; id?: string; route?: string; slug?: string }
+  | {
+      databaseId: string;
+      action: "create";
+      id?: string;
+      title?: string;
+      slug?: string;
+      route?: string;
+      body?: string;
+      assetId?: string;
+      contentType?: string;
+      cacheControl?: string;
+      spaFallback?: boolean;
+      hideChrome?: boolean;
+      theme?: PageThemeMode;
+      ignoreHtmlErrors?: boolean;
+    }
+  | {
+      databaseId: string;
+      action: "update";
+      id?: string;
+      targetRoute?: string;
+      targetSlug?: string;
+      title?: string | null;
+      slug?: string | null;
+      route?: string;
+      body?: string;
+      assetId?: string;
+      contentType?: string;
+      cacheControl?: string;
+      spaFallback?: boolean;
+      hideChrome?: boolean;
+      theme?: PageThemeMode;
+      ifVersion?: number;
+      ignoreHtmlErrors?: boolean;
+    }
+  | { databaseId: string; action: "delete"; id?: string; route?: string; slug?: string };
+
+/** Output returned by `pages_manage`. */
+export type PagesManageResult =
+  | { action: "list"; databaseId: string; siteUrl: string | null; pages: PageManageItem[] }
+  | { action: "get"; databaseId: string; page: PageManageItem; url: string | null }
+  | { action: "create"; databaseId: string; page: PageManageItem; url: string | null }
+  | { action: "update"; databaseId: string; page: PageManageItem; url: string | null }
+  | { action: "delete"; databaseId: string; deleted: true; id: string; route: string };
 
 /**
  * What the runtime provides to run Flamingo commands: one method per operation, each acting as
@@ -312,6 +383,7 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },
   ): Promise<unknown>;
+  pagesManage(auth: AuthContext, input: PagesManageInput): Promise<PagesManageResult>;
   pagesPreview(auth: AuthContext, input: PagePreviewInput): Promise<PagePreviewResult>;
   browserNavigate(auth: AuthContext, input: BrowserNavigateInput): Promise<BrowserSnapshotResult>;
   browserNavigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;
