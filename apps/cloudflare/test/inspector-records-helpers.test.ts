@@ -5,6 +5,7 @@ import {
   formatFieldFilter,
   inferQuickFilterFacets,
   isFlamingoMarkerObject,
+  sanitizeRecordDataForDuplicate,
   type InspectorRecordItem,
 } from "../src/lib/inspector-records.ts";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
@@ -397,5 +398,84 @@ describe("extractRefCollection", () => {
     expect(extractRefCollection("/")).toBeNull();
     expect(extractRefCollection("users")).toBeNull();
     expect(extractRefCollection("users/u1/posts")).toBeNull();
+  });
+});
+
+describe("sanitizeRecordDataForDuplicate", () => {
+  it("replaces top-level, nested, and array $secret and $identity markers with null and records paths", () => {
+    const original = {
+      title: "Webhook config",
+      apiKey: { $secret: true, hint: "…f3a9", setAt: "2026-12-19T00:00:00.000Z" },
+      inlineToken: { $secret: "sk_live_plaintext" },
+      approvedBy: {
+        $identity: "idn_abc",
+        sealed: "v1.aa.bb",
+        sig: "cc",
+        keyId: "ses_1",
+      },
+      auth: {
+        clientId: "cli_123",
+        clientSecret: { $secret: true, hint: "…1234", setAt: "2026-12-19T00:00:00.000Z" },
+      },
+      items: [
+        { name: "first", sig: { $identity: "idn_item_0", sealed: "s0" } },
+        { name: "second", token: { $secret: "tok_2" } },
+        { $secret: true, hint: "…9999" },
+      ],
+    };
+    const snapshot = structuredClone(original);
+
+    const result = sanitizeRecordDataForDuplicate(original);
+
+    expect(result.data).toEqual({
+      title: "Webhook config",
+      apiKey: null,
+      inlineToken: null,
+      approvedBy: null,
+      auth: {
+        clientId: "cli_123",
+        clientSecret: null,
+      },
+      items: [
+        { name: "first", sig: null },
+        { name: "second", token: null },
+        null,
+      ],
+    });
+    expect(result.clearedFields).toEqual([
+      "apiKey",
+      "inlineToken",
+      "approvedBy",
+      "auth.clientSecret",
+      "items[0].sig",
+      "items[1].token",
+      "items[2]",
+    ]);
+    expect(original).toEqual(snapshot);
+  });
+
+  it("preserves $ref, $asset, $ts, $dbRef, regular fields, and non-marker shapes intact", () => {
+    const original = {
+      name: "Project",
+      count: 7,
+      active: true,
+      note: null,
+      owner: { $ref: "users/u1" },
+      cover: { $asset: "ast_123" },
+      createdAt: { $ts: "2026-12-19T00:00:00.000Z" },
+      linkedDb: { $dbRef: "db_123", name: "Main" },
+      notSecret: { $secret: false },
+      notIdentity: { $identity: true },
+      tags: ["alpha", "beta"],
+      nested: { ok: 1 },
+    };
+
+    const result = sanitizeRecordDataForDuplicate(original);
+
+    expect(result.clearedFields).toEqual([]);
+    expect(result.data).toEqual(original);
+    expect(result.data).not.toBe(original);
+    expect(result.data.nested).not.toBe(original.nested);
+    expect(result.data.tags).not.toBe(original.tags);
   });
 });

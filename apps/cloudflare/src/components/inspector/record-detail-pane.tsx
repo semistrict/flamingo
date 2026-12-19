@@ -13,7 +13,10 @@ import {
 } from "lucide-react";
 import { isReservedPath, RESERVED_PAGES_COLLECTION } from "@flamingo/protocol";
 import type { CollectionNode } from "@/lib/collection-tree.ts";
-import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
+import {
+  sanitizeRecordDataForDuplicate,
+  type InspectorRecordItem,
+} from "@/lib/inspector-records.ts";
 import { SubcollectionList } from "@/components/collection-navigation";
 import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
@@ -130,11 +133,18 @@ export function RecordDetailPane({
         return;
       }
       if (!resolvedDatabaseId) return;
+      const sanitized = selectedParsedData
+        ? sanitizeRecordDataForDuplicate(selectedParsedData)
+        : null;
+      const duplicateJson = sanitized
+        ? JSON.stringify(sanitized.data, null, 2)
+        : formattedRecordJson;
+      const clearedFields = sanitized?.clearedFields ?? [];
       const res = await createRecordFn({
         data: {
           databaseId: resolvedDatabaseId,
           collection: selectedRecord.collection,
-          dataJson: formattedRecordJson,
+          dataJson: duplicateJson,
         },
       });
       if (!res.ok) {
@@ -147,6 +157,9 @@ export function RecordDetailPane({
       }
       toastManager.add({
         title: `Duplicated to ${res.record.path}`,
+        ...(clearedFields.length > 0
+          ? { description: `Cleared secret/identity fields: ${clearedFields.join(", ")}` }
+          : {}),
         type: "success",
       });
       await router.invalidate();

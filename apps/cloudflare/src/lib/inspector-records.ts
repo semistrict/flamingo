@@ -225,3 +225,51 @@ export function extractRefCollection(refPath: string): string | null {
   if (parts.length < 2 || parts.length % 2 !== 0) return null;
   return parts.slice(0, -1).join("/");
 }
+
+export interface SanitizedDuplicateResult {
+  data: Record<string, unknown>;
+  clearedFields: string[];
+}
+
+function isSecretOrIdentityMarker(obj: Record<string, unknown>): boolean {
+  return (
+    obj.$secret === true ||
+    typeof obj.$secret === "string" ||
+    typeof obj.$identity === "string"
+  );
+}
+
+/**
+ * Recursively clone record data for duplication, replacing `$secret` and `$identity` markers
+ * with `null` and returning their dot/bracket field paths so callers can inform the user.
+ */
+export function sanitizeRecordDataForDuplicate(
+  data: Record<string, unknown>,
+): SanitizedDuplicateResult {
+  const clearedFields: string[] = [];
+
+  const visit = (node: unknown, path: string): unknown => {
+    if (Array.isArray(node)) {
+      return node.map((item, idx) => visit(item, `${path}[${idx}]`));
+    }
+    if (!node || typeof node !== "object") {
+      return node;
+    }
+    const obj = node as Record<string, unknown>;
+    if (path && isSecretOrIdentityMarker(obj)) {
+      clearedFields.push(path);
+      return null;
+    }
+    const next: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(obj)) {
+      const childPath = path ? `${path}.${key}` : key;
+      next[key] = visit(val, childPath);
+    }
+    return next;
+  };
+
+  return {
+    data: visit(data, "") as Record<string, unknown>,
+    clearedFields,
+  };
+}

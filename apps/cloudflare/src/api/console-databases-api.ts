@@ -28,7 +28,6 @@ import {
   type ConsolePageSummary,
 } from "./console-pages-api.ts";
 import {
-  handleConsoleTeamsRequest,
   resolveOrgMembersForSession,
   resolveUserProfilesMap,
   type ResolvedOrgMember,
@@ -646,9 +645,6 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     ).recordDatabaseOpen({ databaseId, surface: parsedSurface.data });
     return Response.json(state, { headers: { "Cache-Control": "no-store" } });
   }
-
-  const teamsResponse = await handleConsoleTeamsRequest(request, env, url);
-  if (teamsResponse) return teamsResponse;
 
   return null;
 }
