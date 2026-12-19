@@ -466,6 +466,9 @@ describe("universal --dry-run & destructive guard", () => {
       "rules push",
       "records import",
       "org theme push",
+      "bindings push",
+      "bindings delete",
+      "code run",
     ]);
 
     for (const cmd of WORKFLOW_COMMANDS) {

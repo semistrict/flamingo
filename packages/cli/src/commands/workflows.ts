@@ -15,6 +15,7 @@ import { ASSETS_COMMANDS } from "./workflows/assets.ts";
 import { RECORDS_COMMANDS } from "./workflows/records.ts";
 import { RULES_COMMANDS } from "./workflows/rules.ts";
 import { THEME_COMMANDS } from "./workflows/theme.ts";
+import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
 
 export { formatPagesPushOutput } from "./workflows/pages.ts";
 export {
@@ -62,4 +63,5 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...RECORDS_COMMANDS,
   ...RULES_COMMANDS,
   ...THEME_COMMANDS,
+  ...CODE_BINDINGS_COMMANDS,
 ];
