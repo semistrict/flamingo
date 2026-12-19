@@ -5,7 +5,44 @@ import { printJson, type CliCommand, type CliContext } from "../../cli-command.t
 import { findManifestPath, validateProjectOffline } from "../../project.ts";
 import { extractStoredScopes } from "./setup.ts";
 
-const SERVER_PROBE_TIMEOUT_MS = 8_000;
+export const SERVER_PROBE_TIMEOUT_MS = 8_000;
+
+class ProbeTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Timed out after ${timeoutMs}ms`);
+    this.name = "ProbeTimeoutError";
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ProbeTimeoutError(timeoutMs)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function sanitizeServerUrlForDisplay(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.username && !parsed.password) {
+      return rawUrl;
+    }
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
 
 export type DoctorCheckStatus = "pass" | "warn" | "fail";
 
@@ -50,23 +87,28 @@ function parseExpiresAtMs(value: unknown): number | undefined {
   return undefined;
 }
 
-function resolveTokenExpiryMs(stored: ServerCredentials, explicitToken?: string): number | undefined {
+function resolveTokenExpiry(
+  stored: ServerCredentials,
+  explicitToken?: string,
+): { expiresAtMs?: number; fromTemporary: boolean } {
   if (explicitToken) {
-    return decodeJwtExpiryMs(explicitToken);
+    return { expiresAtMs: decodeJwtExpiryMs(explicitToken), fromTemporary: false };
   }
   const fromTemp = parseExpiresAtMs(stored.temporary?.expiresAt);
-  if (fromTemp !== undefined) return fromTemp;
+  if (fromTemp !== undefined) return { expiresAtMs: fromTemp, fromTemporary: true };
 
   const rawTokens = stored.tokens as (Record<string, unknown> | undefined);
   const fromStoredField = parseExpiresAtMs(rawTokens?.expiresAt);
-  if (fromStoredField !== undefined) return fromStoredField;
+  if (fromStoredField !== undefined) return { expiresAtMs: fromStoredField, fromTemporary: false };
 
   const accessToken = typeof stored.tokens?.access_token === "string" ? stored.tokens.access_token : undefined;
-  return accessToken ? decodeJwtExpiryMs(accessToken) : undefined;
+  return { expiresAtMs: accessToken ? decodeJwtExpiryMs(accessToken) : undefined, fromTemporary: false };
 }
 
 function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlValid: boolean } {
   const { server, profile, db, org, projectConfigPath, userConfigPath } = ctx.resolvedConfig;
+  const displayServerValue = sanitizeServerUrlForDisplay(server.value);
+  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
   let serverUrlValid = false;
   try {
     const parsed = new URL(ctx.serverUrl);
@@ -76,7 +118,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
   }
 
   const details: Record<string, unknown> = {
-    server: server,
+    server: { ...server, value: displayServerValue },
     profile: profile,
     db: db.value ? db : null,
     org: org.value ? org : null,
@@ -90,7 +132,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
       check: {
         id: "config",
         status: "fail",
-        message: `Invalid server URL '${ctx.serverUrl}'. Expected an http:// or https:// URL.`,
+        message: `Invalid server URL '${displayServerUrl}'. Expected an http:// or https:// URL.`,
         details,
         hint: "Set a valid URL via --server, FLAMINGO_URL, or 'npx @semistrict/flamingo use --server https://...'.",
       },
@@ -102,7 +144,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
     check: {
       id: "config",
       status: "pass",
-      message: `Config resolved (server: ${server.value} [${server.source}], profile: ${profile.value} [${profile.source}]${db.value ? `, db: ${db.value} [${db.source}]` : ""}${org.value ? `, org: ${org.value} [${org.source}]` : ""}).`,
+      message: `Config resolved (server: ${displayServerValue} [${server.source}], profile: ${profile.value} [${profile.source}]${db.value ? `, db: ${db.value} [${db.source}]` : ""}${org.value ? `, org: ${org.value} [${org.source}]` : ""}).`,
       details,
     },
   };
@@ -110,6 +152,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
 
 async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; signedIn: boolean }> {
   const stored = await ctx.store.get(ctx.mcpUrl);
+  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
   const source: "flag" | "env" | "credentials.json" | "none" = ctx.token
     ? ctx.io.env.FLAMINGO_TOKEN === ctx.token
       ? "env"
@@ -124,7 +167,7 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
       check: {
         id: "auth",
         status: "warn",
-        message: `Not signed in for profile '${ctx.profile}' on ${ctx.serverUrl}.`,
+        message: `Not signed in for profile '${ctx.profile}' on ${displayServerUrl}.`,
         details: {
           source,
           signedIn: false,
@@ -137,9 +180,14 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
   }
 
   const extracted = extractStoredScopes(stored, ctx.token);
-  const expiresAtMs = resolveTokenExpiryMs(stored, ctx.token);
+  const { expiresAtMs, fromTemporary } = resolveTokenExpiry(stored, ctx.token);
   const expiresAt = expiresAtMs !== undefined ? new Date(expiresAtMs).toISOString() : null;
   const expired = expiresAtMs !== undefined && expiresAtMs <= Date.now();
+  const hasRefreshToken =
+    !ctx.token &&
+    typeof stored.tokens?.refresh_token === "string" &&
+    stored.tokens.refresh_token.trim().length > 0;
+  const refreshable = expired && !fromTemporary && hasRefreshToken;
   const hasWildcard = extracted.scopes?.includes("*") ?? false;
   const missingScopes =
     extracted.scopes !== null && !hasWildcard
@@ -153,11 +201,23 @@ async function checkAuth(ctx: CliContext): Promise<{ check: DoctorCheckResult; s
     scopeSource: extracted.source,
     scopes: extracted.scopes,
     ...(expiresAt ? { expiresAt, expired } : { expired: false }),
+    ...(hasRefreshToken ? { hasRefreshToken: true } : {}),
     ...(missingScopes.length > 0 ? { missingScopes } : {}),
     ...(stored.temporary && !ctx.token ? { temporary: true } : {}),
   };
 
   if (expired) {
+    if (refreshable) {
+      return {
+        signedIn: true,
+        check: {
+          id: "auth",
+          status: "pass",
+          message: `Access token expired at ${expiresAt}; refresh token available (will refresh automatically).`,
+          details,
+        },
+      };
+    }
     return {
       signedIn: true,
       check: {
@@ -306,6 +366,8 @@ async function checkServer(
   }
 
   const target = new URL("/llms.txt", ctx.serverUrl).toString();
+  const displayServerUrl = sanitizeServerUrlForDisplay(ctx.serverUrl);
+  const displayTarget = sanitizeServerUrlForDisplay(target);
   const fetchFn = ctx.fetch ?? globalThis.fetch;
   const timeoutSignal = AbortSignal.timeout(SERVER_PROBE_TIMEOUT_MS);
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutSignal]) : timeoutSignal;
@@ -320,8 +382,8 @@ async function checkServer(
         check: {
           id: "server",
           status: "fail",
-          message: `Server returned HTTP ${res.status} for ${target} (${latencyMs}ms).`,
-          details: { url: target, httpStatus: res.status, latencyMs },
+          message: `Server returned HTTP ${res.status} for ${displayTarget} (${latencyMs}ms).`,
+          details: { url: displayTarget, httpStatus: res.status, latencyMs },
           hint: "Verify --server / FLAMINGO_URL points to a healthy Flamingo server.",
         },
       };
@@ -331,19 +393,24 @@ async function checkServer(
       check: {
         id: "server",
         status: "pass",
-        message: `Server reachable at ${ctx.serverUrl} (${latencyMs}ms).`,
-        details: { url: target, httpStatus: res.status, latencyMs },
+        message: `Server reachable at ${displayServerUrl} (${latencyMs}ms).`,
+        details: { url: displayTarget, httpStatus: res.status, latencyMs },
       },
     };
   } catch (err) {
     const latencyMs = Math.round(performance.now() - startedAt);
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    const safeMessage =
+      displayTarget !== target || displayServerUrl !== ctx.serverUrl
+        ? rawMessage.replaceAll(target, displayTarget).replaceAll(ctx.serverUrl, displayServerUrl)
+        : rawMessage;
     return {
       reachable: false,
       check: {
         id: "server",
         status: "fail",
-        message: `Unable to reach ${target}: ${err instanceof Error ? err.message : String(err)}`,
-        details: { url: target, latencyMs },
+        message: `Unable to reach ${displayTarget}: ${safeMessage}`,
+        details: { url: displayTarget, latencyMs },
         hint: "Check your network connection and --server URL, or pass --offline for local checks only.",
       },
     };
@@ -395,12 +462,20 @@ async function checkDatabase(
     };
   }
 
+  const requestedDb = ctx.defaultDatabaseId;
   try {
-    const databaseId = await ctx.resolveDatabaseId(ctx.defaultDatabaseId);
-    const raw = (await (await ctx.connect()).call("database_inspect", {
-      databaseId,
-      section: "summary",
-    })) as DatabaseSummaryLike;
+    const { databaseId, raw } = await withTimeout(
+      (async () => {
+        const resolvedId = await ctx.resolveDatabaseId(requestedDb);
+        const connection = await ctx.connect();
+        const summary = (await connection.call("database_inspect", {
+          databaseId: resolvedId,
+          section: "summary",
+        })) as DatabaseSummaryLike;
+        return { databaseId: resolvedId, raw: summary };
+      })(),
+      SERVER_PROBE_TIMEOUT_MS,
+    );
     const name = raw.database?.name ?? raw.name ?? null;
     const slug = raw.database?.slug ?? raw.slug ?? null;
     const siteUrl = raw.siteUrl ?? raw.database?.siteUrl ?? null;
@@ -417,17 +492,22 @@ async function checkDatabase(
       },
     };
   } catch (err) {
+    const isTimeout = err instanceof ProbeTimeoutError;
     return {
       id: "database",
       status: "fail",
-      message: `Default database '${ctx.defaultDatabaseId}' check failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: isTimeout
+        ? `Default database '${ctx.defaultDatabaseId}' check timed out after ${SERVER_PROBE_TIMEOUT_MS}ms.`
+        : `Default database '${ctx.defaultDatabaseId}' check failed: ${err instanceof Error ? err.message : String(err)}`,
       details: {
         database: ctx.defaultDatabaseId,
+        ...(isTimeout ? { timedOut: true, timeoutMs: SERVER_PROBE_TIMEOUT_MS } : {}),
         ...(err instanceof FlamingoError ? { code: err.code } : {}),
       },
-      hint:
-        (err instanceof FlamingoError && err.hint) ||
-        "Verify --db / .flamingo.json and your access permissions, or run 'npx @semistrict/flamingo login'.",
+      hint: isTimeout
+        ? "The MCP server or token refresh stalled. Check server health, or run 'npx @semistrict/flamingo login' and try again."
+        : (err instanceof FlamingoError && err.hint) ||
+          "Verify --db / .flamingo.json and your access permissions, or run 'npx @semistrict/flamingo login'.",
     };
   }
 }

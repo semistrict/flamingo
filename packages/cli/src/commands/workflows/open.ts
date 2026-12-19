@@ -22,10 +22,24 @@ interface DatabaseSummaryLike {
   database?: { siteUrl?: string | null };
 }
 
-function assertSameOriginHttpUrl(url: URL, serverOrigin: string, label: string): void {
+const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isIpLiteral(hostname: string): boolean {
+  return hostname.startsWith("[") || IPV4_RE.test(hostname);
+}
+
+function assertSafeHttpUrlBase(url: URL, label: string): void {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new FlamingoError("INVALID_QUERY", `Refusing to open non-HTTP(S) ${label}: ${url.href}`);
   }
+  if (url.username || url.password) {
+    throw new FlamingoError("INVALID_QUERY", `Refusing to open ${label} with embedded credentials.`);
+  }
+}
+
+function assertSameOriginHttpUrl(url: URL, serverOrigin: string, label: string): void {
+  assertSafeHttpUrlBase(url, label);
   if (url.origin !== serverOrigin) {
     throw new FlamingoError(
       "INVALID_QUERY",
@@ -34,14 +48,64 @@ function assertSameOriginHttpUrl(url: URL, serverOrigin: string, label: string):
   }
 }
 
-function appendSiteRoute(baseSiteUrl: string, rawRoute: string, serverOrigin: string): URL {
+function assertAllowedSiteUrl(url: URL, serverUrl: URL, label: string): void {
+  assertSafeHttpUrlBase(url, label);
+  if (serverUrl.protocol !== "http:" && url.protocol !== "https:") {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to open non-HTTPS ${label} for HTTPS server '${serverUrl.origin}': ${url.href}`,
+    );
+  }
+  if (url.port !== serverUrl.port) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to open ${label} outside server port '${serverUrl.port || "default"}': ${url.href}`,
+    );
+  }
+
+  const serverHost = serverUrl.hostname.toLowerCase();
+  const targetHost = url.hostname.toLowerCase();
+  if (targetHost === serverHost) {
+    return;
+  }
+
+  if (!isIpLiteral(serverHost)) {
+    const suffix = `.${serverHost}`;
+    if (targetHost.endsWith(suffix)) {
+      const labelPrefix = targetHost.slice(0, -suffix.length);
+      if (SUBDOMAIN_LABEL_RE.test(labelPrefix)) {
+        return;
+      }
+    }
+  }
+
+  throw new FlamingoError(
+    "INVALID_QUERY",
+    `Refusing to open ${label} outside server host '${serverHost}' or its org subdomains: ${url.href}`,
+  );
+}
+
+function appendSiteRoute(
+  baseSiteUrl: string,
+  rawRoute: string,
+  serverUrl: URL,
+  opts: { allowSubdomain: boolean },
+): URL {
+  const validateUrl = (url: URL, label: string) => {
+    if (opts.allowSubdomain) {
+      assertAllowedSiteUrl(url, serverUrl, label);
+    } else {
+      assertSameOriginHttpUrl(url, serverUrl.origin, label);
+    }
+  };
+
   let baseUrl: URL;
   try {
     baseUrl = new URL(baseSiteUrl);
   } catch {
     throw new FlamingoError("INVALID_QUERY", `Server returned an invalid site URL: '${baseSiteUrl}'.`);
   }
-  assertSameOriginHttpUrl(baseUrl, serverOrigin, "site URL");
+  validateUrl(baseUrl, "site URL");
 
   const trimmed = rawRoute.trim();
   if (!trimmed) return baseUrl;
@@ -86,7 +150,7 @@ function appendSiteRoute(baseSiteUrl: string, rawRoute: string, serverOrigin: st
   if (!joined.pathname.startsWith(basePath)) {
     throw new FlamingoError("INVALID_QUERY", `Invalid route '${trimmed}': escapes site root '${basePath}'.`);
   }
-  assertSameOriginHttpUrl(joined, serverOrigin, "site URL");
+  validateUrl(joined, "site URL");
   return joined;
 }
 
@@ -139,6 +203,7 @@ const openCommand: CliCommand = {
 
     const databaseId = await ctx.resolveDatabaseId();
 
+    let hasCanonicalSiteUrl = false;
     let finalUrl: URL;
     if (isConsole) {
       const path = rawTab
@@ -156,19 +221,24 @@ const openCommand: CliCommand = {
         (typeof summary.database?.siteUrl === "string" && summary.database.siteUrl.trim()) ||
         undefined;
 
-      let baseSiteUrl = canonical;
-      if (!baseSiteUrl) {
+      if (canonical) {
+        hasCanonicalSiteUrl = true;
+        finalUrl = appendSiteRoute(canonical, route ?? "", serverUrl, { allowSubdomain: true });
+      } else {
         const orgId = await ctx.resolveOrgId();
-        baseSiteUrl = new URL(
+        const fallbackSiteUrl = new URL(
           `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`,
           serverOrigin,
         ).href;
+        finalUrl = appendSiteRoute(fallbackSiteUrl, route ?? "", serverUrl, { allowSubdomain: false });
       }
-
-      finalUrl = appendSiteRoute(baseSiteUrl, route ?? "", serverOrigin);
     }
 
-    assertSameOriginHttpUrl(finalUrl, serverOrigin, isConsole ? "console URL" : "site URL");
+    if (isConsole || !hasCanonicalSiteUrl) {
+      assertSameOriginHttpUrl(finalUrl, serverOrigin, isConsole ? "console URL" : "site URL");
+    } else {
+      assertAllowedSiteUrl(finalUrl, serverUrl, "site URL");
+    }
 
     let opened = false;
     if (options.print !== true && ctx.io.openUrl) {

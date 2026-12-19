@@ -10,6 +10,7 @@ import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { CredentialStore } from "./auth/credential-store.ts";
 import { runCli } from "./cli.ts";
 import { INSPECTOR_TABS, searchCliCommands, WORKFLOW_COMMANDS, type DoctorReport } from "./commands/workflows.ts";
+import { sanitizeServerUrlForDisplay, SERVER_PROBE_TIMEOUT_MS } from "./commands/workflows/doctor.ts";
 
 const SERVER_URL = "http://127.0.0.1:8787";
 const MCP_URL = `${SERVER_URL}/mcp`;
@@ -315,6 +316,158 @@ describe("flamingo doctor", () => {
     expect(report.checks.find((c) => c.id === "server")?.status).toBe("fail");
     expect(report.checks.find((c) => c.id === "database")?.details?.skipped).toBe(true);
   });
+
+  it("reports pass when an expired OAuth access token has a non-empty refresh token (L1)", async () => {
+    const expiredJwt = makeJwt({
+      scope: FLAMINGO_MCP_SCOPES.join(" "),
+      exp: Math.floor(Date.now() / 1000) - 300,
+    });
+    const refreshSecret = "rt_refreshable_secret_value_7777";
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: expiredJwt,
+        token_type: "Bearer",
+        refresh_token: refreshSecret,
+        scope: FLAMINGO_MCP_SCOPES.join(" "),
+      },
+    });
+
+    const passRes = await runTestCli(["doctor", "--offline"], { failOnConnect: true });
+    expect(passRes.code).toBe(0);
+    expect(passRes.stdout).not.toContain(expiredJwt);
+    expect(passRes.stdout).not.toContain(refreshSecret);
+    const passReport = JSON.parse(passRes.stdout) as DoctorReport;
+    const passAuth = passReport.checks.find((c) => c.id === "auth");
+    expect(passAuth?.status).toBe("pass");
+    expect(passAuth?.details?.expired).toBe(true);
+    expect(passAuth?.details?.hasRefreshToken).toBe(true);
+    expect(passAuth?.message.toLowerCase()).toContain("refresh token");
+
+    // Empty/whitespace refresh token still warns as expired
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: expiredJwt,
+        token_type: "Bearer",
+        refresh_token: "   ",
+        scope: FLAMINGO_MCP_SCOPES.join(" "),
+      },
+    });
+
+    const warnRes = await runTestCli(["doctor", "--offline"], { failOnConnect: true });
+    expect(warnRes.code).toBe(0);
+    const warnReport = JSON.parse(warnRes.stdout) as DoctorReport;
+    const warnAuth = warnReport.checks.find((c) => c.id === "auth");
+    expect(warnAuth?.status).toBe("warn");
+    expect(warnAuth?.details?.expired).toBe(true);
+    expect(warnAuth?.hint).toContain("npx @semistrict/flamingo login");
+  });
+
+  it("redacts username and password from server URLs in doctor output (L2)", async () => {
+    expect(sanitizeServerUrlForDisplay("https://alice:top_secret_pw@flamingo.example.com")).toBe(
+      "https://flamingo.example.com/",
+    );
+    expect(sanitizeServerUrlForDisplay("https://:only_pw@flamingo.example.com/api")).toBe(
+      "https://flamingo.example.com/api",
+    );
+    expect(sanitizeServerUrlForDisplay("https://only_user@flamingo.example.com/api")).toBe(
+      "https://flamingo.example.com/api",
+    );
+    expect(sanitizeServerUrlForDisplay("http://127.0.0.1:8787")).toBe("http://127.0.0.1:8787");
+    expect(sanitizeServerUrlForDisplay("not-a-url")).toBe("not-a-url");
+
+    const credServerUrl = "https://alice:top_secret_pass_42@flamingo.example.com";
+    const offlineRes = await runTestCli(["doctor", "--offline"], {
+      env: { FLAMINGO_URL: credServerUrl },
+      failOnConnect: true,
+    });
+    expect(offlineRes.code).toBe(0);
+    expect(offlineRes.stdout).not.toContain("alice");
+    expect(offlineRes.stdout).not.toContain("top_secret_pass_42");
+    const offlineReport = JSON.parse(offlineRes.stdout) as DoctorReport;
+    const configCheck = offlineReport.checks.find((c) => c.id === "config");
+    const authCheck = offlineReport.checks.find((c) => c.id === "auth");
+    expect(configCheck?.details?.server).toEqual({
+      value: "https://flamingo.example.com/",
+      source: "env",
+    });
+    expect(configCheck?.message).toContain("https://flamingo.example.com/");
+    expect(authCheck?.message).toContain("https://flamingo.example.com/");
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      throw new Error(`connect failed for ${String(input)}`);
+    });
+    const onlineRes = await runTestCli(["doctor"], {
+      env: { FLAMINGO_URL: credServerUrl },
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+      failOnConnect: true,
+    });
+    expect(onlineRes.code).toBe(1);
+    expect(onlineRes.stdout).not.toContain("alice");
+    expect(onlineRes.stdout).not.toContain("top_secret_pass_42");
+    const onlineReport = JSON.parse(onlineRes.stdout) as DoctorReport;
+    const serverCheck = onlineReport.checks.find((c) => c.id === "server");
+    expect(serverCheck?.status).toBe("fail");
+    expect(serverCheck?.details?.url).toBe("https://flamingo.example.com/llms.txt");
+    expect(serverCheck?.message).toContain("https://flamingo.example.com/llms.txt");
+  });
+
+  it("fails the database check cleanly when MCP connect/inspect stalls past the timeout (M4)", async () => {
+    await seedCredentials(MCP_URL, {
+      tokens: {
+        access_token: "stored_tok",
+        token_type: "Bearer",
+        scope: FLAMINGO_MCP_SCOPES.join(" "),
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response("# Flamingo\n", { status: 200 }));
+
+    let signalTransportStarted!: () => void;
+    const transportStarted = new Promise<void>((resolve) => {
+      signalTransportStarted = resolve;
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const hangingTransport = vi.fn(
+      () =>
+        new Promise<InMemoryTransport>(() => {
+          signalTransportStarted();
+        }),
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const cliPromise = runCli(["doctor", "--db", "db_app"], {
+        io: {
+          stdout: (m) => stdout.push(m),
+          stderr: (m) => stderr.push(m),
+          env: {
+            FLAMINGO_CONFIG_DIR: configDir,
+            FLAMINGO_URL: SERVER_URL,
+          },
+          cwd: workDir,
+        },
+        transport: hangingTransport,
+        fetch: fetchMock as unknown as typeof globalThis.fetch,
+      });
+
+      await transportStarted;
+      await vi.advanceTimersByTimeAsync(SERVER_PROBE_TIMEOUT_MS + 1);
+      const code = await cliPromise;
+
+      expect(code).toBe(1);
+      expect(hangingTransport).toHaveBeenCalledTimes(1);
+      const report = JSON.parse(stdout.join("\n")) as DoctorReport;
+      expect(report.ok).toBe(false);
+      const dbCheck = report.checks.find((c) => c.id === "database");
+      expect(dbCheck?.status).toBe("fail");
+      expect(dbCheck?.details?.timedOut).toBe(true);
+      expect(dbCheck?.details?.timeoutMs).toBe(SERVER_PROBE_TIMEOUT_MS);
+      expect(dbCheck?.message).toContain("timed out");
+      expect(dbCheck?.hint).toContain("stalled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("flamingo open", () => {
@@ -417,6 +570,79 @@ describe("flamingo open", () => {
       },
     });
     expect(crossOriginRes.code).toBe(1);
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("allows org subdomain canonical siteUrl with safe route and rejects lookalike/external/unsafe URLs (H1)", async () => {
+    const prodServerUrl = "https://flamingo.semistrict.com";
+    const openUrl = vi.fn();
+
+    const okRes = await runTestCli(["open", "/issues/42?tab=open", "--db", "db_repo"], {
+      env: { FLAMINGO_URL: prodServerUrl },
+      openUrl,
+      backend: {
+        databaseSummary: async () =>
+          makeSummary({
+            id: "db_repo",
+            name: "Repo Pulse",
+            slug: "repo-pulse",
+            siteUrl: "https://acme.flamingo.semistrict.com/repo-pulse/",
+          }),
+      },
+    });
+    expect(okRes.code).toBe(0);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(
+      "https://acme.flamingo.semistrict.com/repo-pulse/issues/42?tab=open",
+    );
+    expect(JSON.parse(okRes.stdout)).toEqual({
+      url: "https://acme.flamingo.semistrict.com/repo-pulse/issues/42?tab=open",
+      databaseId: "db_repo",
+      target: "site",
+      opened: true,
+    });
+
+    openUrl.mockClear();
+
+    for (const badSiteUrl of [
+      "https://evilflamingo.semistrict.com/repo-pulse/",
+      "https://evil.example/repo-pulse/",
+      "https://sub.acme.flamingo.semistrict.com/repo-pulse/",
+      "https://user:pass@acme.flamingo.semistrict.com/repo-pulse/",
+      "http://acme.flamingo.semistrict.com/repo-pulse/",
+      "https://acme.flamingo.semistrict.com:8443/repo-pulse/",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+    ]) {
+      const badRes = await runTestCli(["open", "--db", "db_repo"], {
+        env: { FLAMINGO_URL: prodServerUrl },
+        openUrl,
+        backend: {
+          databaseSummary: async () =>
+            makeSummary({
+              id: "db_repo",
+              siteUrl: badSiteUrl,
+            }),
+        },
+      });
+      expect(badRes.code, `expected rejection for siteUrl ${badSiteUrl}`).toBe(1);
+    }
+
+    // Route traversal and external origins stay blocked on valid org subdomains
+    for (const badRoute of ["https://evil.example/x", "/%2e%2e/admin", "/../admin", "\\evil"]) {
+      const badRes = await runTestCli(["open", badRoute, "--db", "db_repo"], {
+        env: { FLAMINGO_URL: prodServerUrl },
+        openUrl,
+        backend: {
+          databaseSummary: async () =>
+            makeSummary({
+              id: "db_repo",
+              siteUrl: "https://acme.flamingo.semistrict.com/repo-pulse/",
+            }),
+        },
+      });
+      expect(badRes.code, `expected rejection for route ${badRoute}`).toBe(1);
+    }
+
     expect(openUrl).not.toHaveBeenCalled();
   });
 
