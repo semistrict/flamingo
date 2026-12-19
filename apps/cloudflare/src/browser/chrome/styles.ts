@@ -487,17 +487,21 @@ export const CHROME_STYLE = `
   }
   @media (max-width: 520px) {
     .bar {
-      padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
-      gap: 8px;
+      padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+      gap: 6px;
     }
+    .right { gap: 4px; }
     .brand {
-      padding: 4px 6px;
+      padding: 4px 5px;
     }
     .sep, .member-prefix { display: none; }
     .member-btn { text-transform: capitalize; }
-    .db-pill { padding: 4px 6px; }
-    .theme-btn, .member-btn, .copy-btn, .conn-btn { padding: 4px 6px; }
+    .db-pill { padding: 4px 5px; }
+    .theme-btn, .member-btn, .copy-btn, .conn-btn { padding: 4px 5px; }
     .left { flex: 1; container-type: inline-size; }
+  }
+  @media (max-width: 470px) {
+    .copy-btn { display: none; }
   }
   @container (max-width: 94px) {
     .sep, .db-pill { display: none; }
