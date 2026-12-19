@@ -140,45 +140,45 @@ export function ConsoleSettingsShell({
         />
 
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 sm:px-5 sm:pt-8">
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <Link
-                to="/"
-                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
+            <aside className="space-y-4 md:sticky md:top-20">
+              <div className="space-y-1 md:px-1">
+                <Link
+                  to="/"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <ArrowLeft className="size-3.5" />
+                  <span>Databases</span>
+                </Link>
+                <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
+              </div>
+
+              <nav
+                aria-label="Settings sections"
+                className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
               >
-                <ArrowLeft className="size-3.5" />
-                <span>Databases</span>
-              </Link>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
-            </div>
-          </div>
+                {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+                  const isActive = effectiveTab === id;
+                  return (
+                    <Link
+                      key={id}
+                      to="/settings/$section"
+                      params={{ section: id }}
+                      className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
+                        isActive
+                          ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
+                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                      }`}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span>{label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </aside>
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
-            <nav
-              aria-label="Settings sections"
-              className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
-            >
-              {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
-                const isActive = effectiveTab === id;
-                return (
-                  <Link
-                    key={id}
-                    to="/settings/$section"
-                    params={{ section: id }}
-                    className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
-                      isActive
-                        ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
-                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                    }`}
-                  >
-                    <Icon className="size-4 shrink-0" />
-                    <span>{label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-
-            <div className="min-w-0 space-y-5">{children}</div>
+            <div className="min-w-0 space-y-5 pt-0">{children}</div>
           </div>
         </main>
       </div>

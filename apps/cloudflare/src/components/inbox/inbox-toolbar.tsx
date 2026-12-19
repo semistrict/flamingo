@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import { Archive, CheckCheck, RefreshCw } from "lucide-react";
-import type { InboxEventKind, InboxFilter } from "@flamingo/protocol";
+import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
 import {
   INBOX_CATEGORY_OPTIONS,
   unreadCountForInboxCategory,
+  visibleInboxCategoryOptions,
   type InboxCategory,
 } from "@/lib/inbox-categories.ts";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
@@ -13,19 +14,16 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const INBOX_FILTER_TABS: readonly { id: InboxFilter; label: string }[] = [
   { id: "unread", label: "Unread" },
-  { id: "all", label: "All activity" },
+  { id: "all", label: "All" },
   { id: "archived", label: "Archived" },
 ];
-
-const INBOX_CATEGORY_SELECT_OPTIONS = INBOX_CATEGORY_OPTIONS.map((opt) =>
-  opt.value === "all" ? { ...opt, label: "All types" } : opt,
-);
 
 export interface InboxToolbarProps {
   filter: InboxFilter;
   onFilterChange: (filter: InboxFilter) => void;
   categoryFilter: InboxCategory;
   onCategoryFilterChange: (category: InboxCategory) => void;
+  events: readonly InboxEvent[];
   unreadCount: number;
   unreadByKind?: Partial<Record<InboxEventKind, number>> | null;
   databases: ConsoleDatabaseItem[];
@@ -47,6 +45,7 @@ export function InboxToolbar({
   onFilterChange,
   categoryFilter,
   onCategoryFilterChange,
+  events,
   unreadCount,
   unreadByKind,
   databases,
@@ -64,11 +63,15 @@ export function InboxToolbar({
 }: InboxToolbarProps) {
   const categorySelectOptions = useMemo(
     () =>
-      INBOX_CATEGORY_SELECT_OPTIONS.map((opt) => {
+      visibleInboxCategoryOptions({
+        events,
+        unreadByKind,
+        activeCategory: categoryFilter,
+      }).map((opt) => {
         const count = unreadCountForInboxCategory(unreadByKind, opt.value);
         return count > 0 ? { ...opt, label: `${opt.label} (${count})` } : opt;
       }),
-    [unreadByKind],
+    [events, unreadByKind, categoryFilter],
   );
   const dbName = selectedDatabase?.name ?? "selected database";
   const isCategoryScoped = categoryFilter !== "all";
@@ -152,7 +155,7 @@ export function InboxToolbar({
       <div className="flex flex-wrap items-center gap-2">
         <span
           className="inline-flex items-center gap-1.5 rounded-full border border-border/75 bg-card/60 px-2.5 py-1 text-[11px] text-muted-foreground"
-          title="Inbox streams new workspace and agent events live"
+          title="Inbox streams comments, @mentions, access requests, and direct notifications live"
         >
           <span
             className={`size-1.5 rounded-full ${

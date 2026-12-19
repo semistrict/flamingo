@@ -159,10 +159,19 @@ describe("Inbox database-scoped bulk mark-read and archive", () => {
     const dbA = "db_alpha_app";
     const dbB = "db_beta_app";
 
-    // setup() seeds pre-existing read inbox events for t.databaseId; capture them so we can
-    // verify archiving dbA leaves both dbB and t.databaseId completely untouched.
+    // setup() database creation no longer emits low-level inbox noise; seed an explicit baseline
+    // read notification for t.databaseId so we can verify archiving dbA leaves both dbB and
+    // t.databaseId completely untouched.
+    expect((await memberStub.queryInbox({ filter: "all" })).events).toHaveLength(0);
+    await memberStub.appendInboxEvent({
+      kind: "notification",
+      databaseId: t.databaseId,
+      databaseName: "Baseline",
+      title: "Baseline notification",
+      markRead: true,
+    });
     const baselineSetup = await memberStub.queryInbox({ filter: "all" });
-    expect(baselineSetup.events.length).toBeGreaterThan(0);
+    expect(baselineSetup.events).toHaveLength(1);
     expect(baselineSetup.events.every((e) => e.databaseId === t.databaseId && e.readAt !== null)).toBe(true);
 
     await memberStub.appendInboxEvent({

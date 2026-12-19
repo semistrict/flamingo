@@ -9,6 +9,7 @@ import {
   type AuthContext,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
+import { INBOX_NOTIFICATION_KINDS, reportDatabaseActivity } from "../src/activity.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
 import {
   INBOX_CATEGORIES,
@@ -83,7 +84,13 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       readAt: null,
     });
 
-    // Agent acting on behalf of owner publishes a page -> arrives UNREAD in owner's inbox!
+    // Low-level writes (`records.write` & `pages.publish`, even from an agent) update OrgDO
+    // freshness ("Recently edited") and MemberDO ("Edited by me"), and create ZERO Inbox events.
+    const ownerSeqBeforeWrites = (await ownerMember.getWorkspaceState()).inboxLastSeq;
+    const memberSeqBeforeWrites = (await otherMember.getWorkspaceState()).inboxLastSeq;
+
+    await t.dbStub.createRecord(t.owner, "tasks", { title: "Quiet write" });
+
     const agentAuth: AuthContext = {
       ...t.owner,
       actorAgent: { id: createId("agent"), name: "Claude", handle: "claude", kind: "coding" },
@@ -94,12 +101,81 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       html: "<!doctype html><html><body>Hello</body></html>",
     });
 
-    const ownerUnread = await ownerMember.queryInbox({ filter: "unread" });
-    const publishEv = ownerUnread.events.find((e) => e.kind === "pages.publish");
-    expect(publishEv).toBeDefined();
-    expect(publishEv?.title).toContain("/");
-    expect(publishEv?.actor?.agentName).toBe("Claude");
-    expect(publishEv?.href).toContain(`/sites/${orgId}/${t.databaseId}/`);
+    const orgMetaAfterPublish = await env.ORG_DO.getByName(doNames.org(orgId)).getDatabaseMeta(
+      t.databaseId,
+    );
+    expect(orgMetaAfterPublish?.updatedAt).toBeTruthy();
+    expect(orgMetaAfterPublish?.lastEditSummary).toContain("/");
+
+    const ownerDbStateAfterWrites = await ownerMember.getDatabaseWorkspaceState(t.databaseId);
+    expect(ownerDbStateAfterWrites?.lastEditedAt).toBeTruthy();
+
+    expect((await ownerMember.getWorkspaceState()).inboxLastSeq).toBe(ownerSeqBeforeWrites);
+    expect((await otherMember.getWorkspaceState()).inboxLastSeq).toBe(memberSeqBeforeWrites);
+
+    // Human-worthy events (connection.manage, comment.mention, comment.reply) DO create Inbox events
+    await reportDatabaseActivity(env, {
+      orgId,
+      databaseId: t.databaseId,
+      databaseName: "Demo",
+      kind: "connection.manage",
+      title: "Approved GitHub connection",
+      actor: { type: "user", id: t.member.uid!, name: "Member", source: "console" },
+      recipientUserIds: [t.owner.uid!],
+    });
+    const ownerUnreadAfterConn = await ownerMember.queryInbox({ filter: "unread" });
+    expect(ownerUnreadAfterConn.events.some((e) => e.kind === "connection.manage")).toBe(true);
+
+    // Destructive / rollback events (`database.delete`, `checkpoint.rollback`) ONLY notify OTHER
+    // stakeholders (never the acting user's own delete/rollback unless forceUnreadForUserIds includes them).
+    await ownerMember.markInboxRead({ all: true });
+    await otherMember.markInboxRead({ all: true });
+    const ownerSeqBeforeRollback = (await ownerMember.getWorkspaceState()).inboxLastSeq;
+
+    await reportDatabaseActivity(env, {
+      orgId,
+      databaseId: t.databaseId,
+      databaseName: "Demo",
+      kind: "checkpoint.rollback",
+      title: "Rolled back to v1",
+      actor: { type: "user", id: t.owner.uid!, name: "Owner", source: "console" },
+      recipientUserIds: [t.owner.uid!, t.member.uid!],
+    });
+    expect((await ownerMember.getWorkspaceState()).inboxLastSeq).toBe(ownerSeqBeforeRollback);
+    const memberUnreadAfterRollback = await otherMember.queryInbox({ filter: "unread" });
+    expect(memberUnreadAfterRollback.events.some((e) => e.kind === "checkpoint.rollback")).toBe(
+      true,
+    );
+
+    await reportDatabaseActivity(env, {
+      orgId,
+      databaseId: t.databaseId,
+      databaseName: "Demo",
+      kind: "database.delete",
+      title: "Deleted Demo",
+      actor: { type: "user", id: t.owner.uid!, name: "Owner", source: "console" },
+      recipientUserIds: [t.owner.uid!, t.member.uid!],
+      touchOrg: false,
+      recordMemberEdit: false,
+    });
+    expect((await ownerMember.getWorkspaceState()).inboxLastSeq).toBe(ownerSeqBeforeRollback);
+    const memberUnreadAfterDelete = await otherMember.queryInbox({ filter: "unread" });
+    expect(memberUnreadAfterDelete.events.some((e) => e.kind === "database.delete")).toBe(true);
+
+    // Verify exported INBOX_NOTIFICATION_KINDS matches the exact human-worthy allowlist
+    expect([...INBOX_NOTIFICATION_KINDS].sort()).toEqual(
+      [
+        "checkpoint.rollback",
+        "comment.create",
+        "comment.mention",
+        "comment.reply",
+        "comment.resolve",
+        "connection.manage",
+        "database.delete",
+        "notification",
+        "role.set",
+      ].sort(),
+    );
 
     // Coalescing repeated notifications with the same dedupeKey increments repeatCount and keeps 1 row
     const first = await ownerMember.appendInboxEvent({
@@ -430,7 +506,8 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     expect(unreadCountForInboxCategory(orgWide.unreadByKind, "comments")).toBe(3);
     expect(unreadCountForInboxCategory(orgWide.unreadByKind, "sites")).toBe(1);
     expect(unreadCountForInboxCategory(orgWide.unreadByKind, "data")).toBe(0);
-    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "access")).toBe(1);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "access")).toBe(0);
+    expect(unreadCountForInboxCategory(orgWide.unreadByKind, "notifications")).toBe(1);
     expect(unreadCountForInboxCategory(scopedA.unreadByKind, "all")).toBe(3);
     expect(unreadCountForInboxCategory(scopedA.unreadByKind, "comments")).toBe(2);
     expect(unreadCountForInboxCategory(null, "all")).toBe(0);

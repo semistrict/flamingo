@@ -349,6 +349,25 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       const starredHtml = await starredRes.text();
       expect(starredHtml).not.toContain("match the selected filters");
       expect(starredHtml).not.toContain("Clear filters");
+
+      // `/templates` renders inline inside ConsoleHome with the persistent left sidebar (no duplicate header or Back to workspace)
+      const templatesRes = await SELF.fetch(`${APP_ORIGIN}/templates`, { headers });
+      expect(templatesRes.status).toBe(200);
+      const templatesHtml = await templatesRes.text();
+      expect(templatesHtml).toContain("Templates — Flamingo Console");
+      expect(templatesHtml).toContain('aria-label="Database organization"');
+      expect(templatesHtml).toContain("Search starters");
+      expect(templatesHtml).toContain("Install &amp; Open");
+      expect(templatesHtml).toContain("Customize");
+      expect(templatesHtml).not.toContain("Back to workspace");
+      expect(templatesHtml).not.toContain("Your databases");
+      expect(templatesHtml.match(/<header\b/g)?.length ?? 0).toBe(1);
+
+      // `/settings/connections` places `← Databases` + `Settings` inside the left `<aside>` above the section nav
+      const settingsRes = await SELF.fetch(`${APP_ORIGIN}/settings/connections`, { headers });
+      expect(settingsRes.status).toBe(200);
+      const settingsHtml = await settingsRes.text();
+      expect(settingsHtml).toMatch(/<aside[^>]*>[\s\S]*Databases[\s\S]*<h1[^>]*>Settings<\/h1>[\s\S]*aria-label="Settings sections"[\s\S]*<\/aside>/);
     } finally {
       restore();
     }

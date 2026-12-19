@@ -145,6 +145,7 @@ export function InboxView({
         onFilterChange={setFilter}
         categoryFilter={categoryFilter}
         onCategoryFilterChange={handleCategoryFilterChange}
+        events={events}
         unreadCount={unreadCount}
         unreadByKind={effectiveUnreadByKind}
         databases={databases}
@@ -268,18 +269,18 @@ function InboxEmptyState({
           ? "You're all caught up"
           : filter === "archived"
             ? "No archived items"
-            : "No inbox activity yet"}
+            : "No notifications yet"}
       </h2>
       <p className="mt-1 max-w-md text-sm text-muted-foreground">
         {filter === "unread"
-          ? "Agent updates, collaborator edits, page publishes, role changes, and notifications will stream here live."
+          ? "Comments, @mentions, access requests, role changes, and direct notifications will stream here live."
           : filter === "archived"
-            ? "Events you archive from your inbox appear here."
-            : "Updates across your databases, hosted sites, and agents appear here in real time."}
+            ? "Notifications you archive from your inbox appear here."
+            : "Comments, @mentions, access requests, and direct notifications appear here in real time."}
       </p>
       {filter === "unread" && (
         <Button size="sm" variant="outline" className="mt-4" onClick={onViewAll}>
-          View all activity
+          View all notifications
         </Button>
       )}
     </div>

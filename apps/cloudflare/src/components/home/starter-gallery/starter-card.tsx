@@ -1,4 +1,4 @@
-import { Check, ExternalLink, KeyRound, Loader2, Sparkles } from "lucide-react";
+import { Check, ExternalLink, KeyRound, Loader2, SlidersHorizontal, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CATEGORY_META, connectionLabel, type StarterCatalogEntry } from "./helpers";
@@ -9,12 +9,14 @@ export function StarterCard({
   disabled,
   compact = false,
   onInstall,
+  onCustomize,
 }: {
   starter: StarterCatalogEntry;
   installing: boolean;
   disabled: boolean;
   compact?: boolean;
   onInstall: (starter: StarterCatalogEntry) => void;
+  onCustomize?: (starter: StarterCatalogEntry) => void;
 }) {
   const meta = CATEGORY_META[starter.category];
   const CategoryIcon = meta.icon;
@@ -101,13 +103,26 @@ export function StarterCard({
           )}
         </Button>
 
-        <a
-          href={`/templates/${encodeURIComponent(starter.slug)}/use`}
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-        >
-          <span>Customize</span>
-          <ExternalLink className="size-3" />
-        </a>
+        {onCustomize ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => onCustomize(starter)}
+            className="text-xs text-muted-foreground hover:text-primary"
+          >
+            <SlidersHorizontal className="size-3" />
+            <span>Customize</span>
+          </Button>
+        ) : (
+          <a
+            href={`/templates/${encodeURIComponent(starter.slug)}/use`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
+          >
+            <span>Customize</span>
+            <ExternalLink className="size-3" />
+          </a>
+        )}
       </div>
     </article>
   );

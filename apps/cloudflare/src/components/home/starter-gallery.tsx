@@ -1,15 +1,12 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, Search, Sparkles } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { Search } from "lucide-react";
 import {
   STARTER_CATEGORIES,
+  type DatabaseMeta,
   type DatabaseTemplateInfo,
   type StarterCategory,
 } from "@flamingo/protocol";
-import type { FlamingoImpersonation } from "@/bouncer.ts";
-import type { ConsoleOverview } from "@/server/console-fns.ts";
-import { ConsoleHeader } from "@/components/console-header";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -27,28 +24,50 @@ export { STARTER_CATALOG, type StarterCatalogEntry };
 export { StarterCard } from "./starter-gallery/starter-card";
 export { StarterEmptyStateStrip } from "./starter-gallery/empty-state-strip";
 
+export interface StarterGalleryProps {
+  orgId: string;
+  templates: DatabaseTemplateInfo[];
+  sessionId?: string | null;
+  query?: string;
+  onQueryChange?: (next: string) => void;
+  onInstalled?: (created: DatabaseMeta) => void;
+  onCustomize?: (templateRef: string) => void;
+}
+
 /**
- * Full-page Base UI Starter Gallery rendered at `/templates`.
+ * Inline Base UI Starter Gallery rendered inside the Console Home layout at `/templates`.
  */
 export function StarterGallery({
-  overview,
+  orgId,
+  templates,
   sessionId,
-  impersonating,
-  initialQuery = "",
-}: {
-  overview: ConsoleOverview;
-  sessionId?: string | null;
-  impersonating?: FlamingoImpersonation | null;
-  initialQuery?: string;
-}) {
+  query: controlledQuery,
+  onQueryChange,
+  onInstalled,
+  onCustomize,
+}: StarterGalleryProps) {
   const navigate = useNavigate();
   const [category, setCategory] = useState<"all" | StarterCategory>("all");
-  const [query, setQuery] = useState(initialQuery);
+  const [uncontrolledQuery, setUncontrolledQuery] = useState(controlledQuery ?? "");
   const [installingRef, setInstallingRef] = useState<string | null>(null);
 
-  const customTemplates = useMemo<DatabaseTemplateInfo[]>(
-    () => overview.templates.filter((t) => t.orgId !== BUILTIN_STARTER_ORG_ID),
-    [overview.templates],
+  const query = onQueryChange ? (controlledQuery ?? "") : uncontrolledQuery;
+  function setQuery(next: string) {
+    if (onQueryChange) {
+      onQueryChange(next);
+    } else {
+      setUncontrolledQuery(next);
+    }
+  }
+
+  const orgTemplates = useMemo<DatabaseTemplateInfo[]>(
+    () => templates.filter((t) => t.orgId === orgId),
+    [templates, orgId],
+  );
+
+  const featuredTemplates = useMemo<DatabaseTemplateInfo[]>(
+    () => templates.filter((t) => t.orgId !== orgId && t.orgId !== BUILTIN_STARTER_ORG_ID),
+    [templates, orgId],
   );
 
   const countsByCategory = useMemo(() => {
@@ -80,16 +99,27 @@ export function StarterGallery({
     });
   }, [category, query]);
 
-  const filteredCustomTemplates = useMemo(() => {
+  const filterTemplateList = (list: DatabaseTemplateInfo[]) => {
     const q = query.trim().toLowerCase();
-    if (!q) return customTemplates;
-    return customTemplates.filter(
+    if (!q) return list;
+    return list.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
         `${t.orgId}/${t.databaseId}`.toLowerCase().includes(q),
     );
-  }, [customTemplates, query]);
+  };
+
+  const filteredOrgTemplates = useMemo(
+    () => filterTemplateList(orgTemplates),
+    [orgTemplates, query],
+  );
+  const filteredFeaturedTemplates = useMemo(
+    () => filterTemplateList(featuredTemplates),
+    [featuredTemplates, query],
+  );
+  const hasMatchingCustomTemplates =
+    filteredOrgTemplates.length > 0 || filteredFeaturedTemplates.length > 0;
 
   async function handleInstallRef(templateRef: string) {
     if (installingRef) return;
@@ -97,8 +127,9 @@ export function StarterGallery({
     try {
       await installStarterTemplate({
         templateRef,
-        orgId: overview.orgId,
+        orgId,
         sessionId,
+        onInstalled,
         navigateToInspector: (databaseId) =>
           void navigate({ to: "/databases/$databaseId", params: { databaseId } }),
       });
@@ -107,90 +138,64 @@ export function StarterGallery({
     }
   }
 
+  function handleCustomizeStarter(starter: StarterCatalogEntry) {
+    if (!onCustomize) return;
+    const matched =
+      templates.find((t) => t.orgId === BUILTIN_STARTER_ORG_ID && t.databaseId === starter.slug) ??
+      templates.find((t) => t.databaseId === starter.slug);
+    onCustomize(
+      matched ? `${matched.orgId}/${matched.databaseId}` : `${BUILTIN_STARTER_ORG_ID}/${starter.slug}`,
+    );
+  }
+
   return (
-    <div className="flex min-h-screen flex-col">
-      {installingRef && <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />}
+    <div className="space-y-6">
+      {installingRef && (
+        <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
+      )}
 
-      <ConsoleHeader
-        orgName={overview.name}
-        orgId={overview.orgId}
-        active="databases"
-        unreadInboxCount={overview.unreadInboxCount}
-        impersonating={impersonating}
-        databases={overview.databases}
-      />
+      {/* Category tabs + search */}
+      <Tabs
+        value={category}
+        onValueChange={(next) => setCategory((next as "all" | StarterCategory) || "all")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList className="overflow-x-auto">
+            <TabsTrigger value="all">
+              <span>All</span>
+              <span className="font-mono text-[11px] opacity-75">{countsByCategory.all}</span>
+            </TabsTrigger>
+            {STARTER_CATEGORIES.map((cat) => {
+              const Icon = CATEGORY_META[cat].icon;
+              return (
+                <TabsTrigger key={cat} value={cat}>
+                  <Icon className="size-3.5" />
+                  <span>{CATEGORY_META[cat].label}</span>
+                  <span className="font-mono text-[11px] opacity-75">{countsByCategory[cat]}</span>
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
-        {/* Top bar */}
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1.5">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ArrowLeft className="size-3.5" />
-              <span>Back to workspace</span>
-            </Link>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-                Starter Gallery
-              </h1>
-              <Badge variant="default" className="text-xs">
-                <Sparkles className="size-3" />
-                <span>{STARTER_CATALOG.length} built-in apps</span>
-              </Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Install any interactive app into{" "}
-              <strong className="font-medium text-foreground">{overview.name}</strong> in one
-              click. Every starter includes Security Rules, sample data, and a live hosted site.
-            </p>
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search starters…"
+              aria-label="Search starters"
+              className="pl-9"
+            />
           </div>
-          <Button variant="outline" size="sm" render={<Link to="/" />}>
-            <span>Your databases</span>
-            <ArrowRight className="size-3.5" />
-          </Button>
         </div>
 
-        {/* Category tabs + search */}
-        <Tabs
-          value={category}
-          onValueChange={(next) => setCategory((next as "all" | StarterCategory) || "all")}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <TabsList className="overflow-x-auto">
-              <TabsTrigger value="all">
-                <span>All</span>
-                <span className="font-mono text-[11px] opacity-75">{countsByCategory.all}</span>
-              </TabsTrigger>
-              {STARTER_CATEGORIES.map((cat) => {
-                const Icon = CATEGORY_META[cat].icon;
-                return (
-                  <TabsTrigger key={cat} value={cat}>
-                    <Icon className="size-3.5" />
-                    <span>{CATEGORY_META[cat].label}</span>
-                    <span className="font-mono text-[11px] opacity-75">
-                      {countsByCategory[cat]}
-                    </span>
-                  </TabsTrigger>
-                );
-              })}
-            </TabsList>
-
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search starters…"
-                aria-label="Search starters"
-                className="pl-9"
-              />
-            </div>
-          </div>
-
-          <TabsContent value={category} className="mt-2">
-            {filteredStarters.length === 0 ? (
+        <TabsContent value={category} className="mt-4">
+          {filteredStarters.length === 0 ? (
+            hasMatchingCustomTemplates ? (
+              <p className="rounded-xl border border-border/70 bg-card/40 px-4 py-3 text-xs text-muted-foreground">
+                No built-in starters match &ldquo;{query}&rdquo;. Showing matching templates below.
+              </p>
+            ) : (
               <div className="rounded-xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
                 <p className="text-sm font-medium text-foreground">
                   No starters match &ldquo;{query}&rdquo;.
@@ -207,29 +212,41 @@ export function StarterGallery({
                   Clear filters
                 </Button>
               </div>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredStarters.map((starter) => (
-                  <StarterCard
-                    key={starter.slug}
-                    starter={starter}
-                    installing={installingRef === starter.slug}
-                    disabled={installingRef !== null}
-                    onInstall={(item) => void handleInstallRef(item.slug)}
-                  />
-                ))}
-              </div>
-            )}
-          </TabsContent>
-        </Tabs>
+            )
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {filteredStarters.map((starter) => (
+                <StarterCard
+                  key={starter.slug}
+                  starter={starter}
+                  installing={installingRef === starter.slug}
+                  disabled={installingRef !== null}
+                  onInstall={(item) => void handleInstallRef(item.slug)}
+                  onCustomize={onCustomize ? handleCustomizeStarter : undefined}
+                />
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
 
-        <CustomTemplatesSection
-          orgId={overview.orgId}
-          templates={filteredCustomTemplates}
-          installingRef={installingRef}
-          onInstall={(ref) => void handleInstallRef(ref)}
-        />
-      </main>
+      <CustomTemplatesSection
+        title="Organization templates"
+        orgId={orgId}
+        templates={filteredOrgTemplates}
+        installingRef={installingRef}
+        onInstall={(ref) => void handleInstallRef(ref)}
+        onCustomize={onCustomize}
+      />
+
+      <CustomTemplatesSection
+        title="Featured templates"
+        orgId={orgId}
+        templates={filteredFeaturedTemplates}
+        installingRef={installingRef}
+        onInstall={(ref) => void handleInstallRef(ref)}
+        onCustomize={onCustomize}
+      />
     </div>
   );
 }

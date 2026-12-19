@@ -47,6 +47,7 @@ import {
   HomeMobileNav,
   HomeSidebar,
 } from "@/components/home/home-sidebar";
+import { StarterGallery } from "@/components/home/starter-gallery";
 import { useDatabaseActions } from "@/components/home/use-database-actions";
 import { useHomeDialogs } from "@/components/home/use-home-dialogs";
 import { useInboxWatcher } from "@/components/home/use-inbox-watcher";
@@ -357,11 +358,10 @@ export function ConsoleHome({
   });
 
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
-
-  // `/templates` is rendered directly by the `_console.templates.tsx` child route (`StarterGallery`).
-  if (isSelectedMagic("templates")) {
-    return null;
-  }
+  const pageSubtitle =
+    isSelectedMagic("inbox") && unreadInboxCount === 0
+      ? `Comments, @mentions, access requests, and direct notifications in ${initialOverview.name}`
+      : viewHeader.subtitle;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -446,7 +446,7 @@ export function ConsoleHome({
                     </div>
                   )}
                 </div>
-                <p className="text-sm text-muted-foreground">{viewHeader.subtitle}</p>
+                <p className="text-sm text-muted-foreground">{pageSubtitle}</p>
               </div>
               <Button onClick={() => dialogs.openCreateModal()}>
                 <Plus className="size-4" />
@@ -454,7 +454,7 @@ export function ConsoleHome({
               </Button>
             </div>
 
-            {/* Inbox Event Stream or Database Views */}
+            {/* Inbox Event Stream, Inline Templates Gallery, or Database Views */}
             {isSelectedMagic("inbox") ? (
               <InboxView
                 currentUserId={currentUserId}
@@ -465,6 +465,20 @@ export function ConsoleHome({
                 liveVersion={inboxLiveVersion}
                 onUnreadCountChange={setUnreadInboxCount}
                 onToggleMute={actions.handleToggleMute}
+              />
+            ) : isSelectedMagic("templates") ? (
+              <StarterGallery
+                orgId={initialOverview.orgId}
+                templates={templates}
+                sessionId={sessionId}
+                query={filter}
+                onQueryChange={handleFilterChange}
+                onInstalled={(created) => {
+                  setReferenceNowMs(Date.now());
+                  setDatabases((prev) => [toConsoleItem(created), ...prev]);
+                  setNewDbIds((prev) => new Set(prev).add(created.id));
+                }}
+                onCustomize={(templateRef) => dialogs.openCreateModal(templateRef)}
               />
             ) : (
               <DatabaseList

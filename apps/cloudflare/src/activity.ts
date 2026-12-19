@@ -9,6 +9,33 @@ import type { Env } from "./env.ts";
 
 const MAX_INBOX_RECIPIENTS = 25;
 
+/**
+ * Only human-worthy events fan out into personal `MemberDO` Inbox streams.
+ * Low-level writes (`records.write`, `pages.publish`, `rules.apply`, etc.) still
+ * update `OrgDO` freshness ("Recently edited") and `MemberDO` ("Edited by me"),
+ * and control-plane mutations continue logging to the Audit Log.
+ */
+export const INBOX_NOTIFICATION_KINDS: ReadonlySet<InboxEventKind> = new Set([
+  "comment.create",
+  "comment.reply",
+  "comment.mention",
+  "comment.resolve",
+  "connection.manage",
+  "role.set",
+  "notification",
+  "database.delete",
+  "checkpoint.rollback",
+]);
+
+/**
+ * Destructive/rollback events that should only notify OTHER stakeholders — never the
+ * acting human user's own delete/rollback unless `forceUnreadForUserIds` explicitly includes them.
+ */
+const OTHER_STAKEHOLDERS_ONLY_KINDS: ReadonlySet<InboxEventKind> = new Set([
+  "database.delete",
+  "checkpoint.rollback",
+]);
+
 /** True when `id` identifies a human user principal (not an agent or service key). */
 export function isHumanPrincipalId(id: string | null | undefined): id is string {
   if (!id) return false;
@@ -101,48 +128,55 @@ export async function reportDatabaseActivity(
     );
   }
 
-  const recipients = new Set<string>();
-  const forcedUnread = new Set<string>();
-  for (const uid of input.forceUnreadForUserIds ?? []) {
-    if (isHumanPrincipalId(uid)) {
-      forcedUnread.add(uid);
+  if (INBOX_NOTIFICATION_KINDS.has(input.kind)) {
+    const recipients = new Set<string>();
+    const forcedUnread = new Set<string>();
+    for (const uid of input.forceUnreadForUserIds ?? []) {
+      if (isHumanPrincipalId(uid)) {
+        forcedUnread.add(uid);
+        recipients.add(uid);
+      }
+    }
+    const excludeSelf = OTHER_STAKEHOLDERS_ONLY_KINDS.has(input.kind);
+    for (const uid of input.recipientUserIds ?? []) {
+      if (!isHumanPrincipalId(uid)) continue;
+      if (excludeSelf && actingUserId && uid === actingUserId && !forcedUnread.has(uid)) {
+        continue;
+      }
       recipients.add(uid);
     }
-  }
-  for (const uid of input.recipientUserIds ?? []) {
-    if (isHumanPrincipalId(uid)) recipients.add(uid);
-  }
-  if (actingUserId && input.includeActorAsRecipient !== false) {
-    recipients.add(actingUserId);
-  }
+    if (actingUserId && input.includeActorAsRecipient !== false && !excludeSelf) {
+      recipients.add(actingUserId);
+    }
 
-  const isAgentAction = Boolean(
-    input.actor?.agentId || input.actor?.type === "agent" || input.actor?.source === "mcp",
-  );
-
-  let delivered = 0;
-  for (const uid of recipients) {
-    if (delivered >= MAX_INBOX_RECIPIENTS) break;
-    delivered += 1;
-
-    const isOtherActor = Boolean(input.actor?.id && input.actor.id !== uid);
-    const shouldBeUnread = forcedUnread.has(uid) || isAgentAction || isOtherActor;
-
-    tasks.push(
-      env.MEMBER_DO.getByName(doNames.member(input.orgId, uid)).appendInboxEvent({
-        kind: input.kind,
-        databaseId: input.databaseId,
-        databaseName: input.databaseName,
-        title: input.title,
-        body: input.body ?? null,
-        href: input.href ?? `/databases/${encodeURIComponent(input.databaseId)}`,
-        actor: input.actor,
-        details: input.details ?? {},
-        dedupeKey: input.dedupeKey ?? null,
-        markRead: !shouldBeUnread,
-        nowIso,
-      }),
+    const isAgentAction = Boolean(
+      input.actor?.agentId || input.actor?.type === "agent" || input.actor?.source === "mcp",
     );
+
+    let delivered = 0;
+    for (const uid of recipients) {
+      if (delivered >= MAX_INBOX_RECIPIENTS) break;
+      delivered += 1;
+
+      const isOtherActor = Boolean(input.actor?.id && input.actor.id !== uid);
+      const shouldBeUnread = forcedUnread.has(uid) || isAgentAction || isOtherActor;
+
+      tasks.push(
+        env.MEMBER_DO.getByName(doNames.member(input.orgId, uid)).appendInboxEvent({
+          kind: input.kind,
+          databaseId: input.databaseId,
+          databaseName: input.databaseName,
+          title: input.title,
+          body: input.body ?? null,
+          href: input.href ?? `/databases/${encodeURIComponent(input.databaseId)}`,
+          actor: input.actor,
+          details: input.details ?? {},
+          dedupeKey: input.dedupeKey ?? null,
+          markRead: !shouldBeUnread,
+          nowIso,
+        }),
+      );
+    }
   }
 
   if (tasks.length > 0) {

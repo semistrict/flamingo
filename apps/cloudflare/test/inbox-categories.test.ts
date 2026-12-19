@@ -4,6 +4,7 @@ import {
   INBOX_CATEGORIES,
   INBOX_CATEGORY_OPTIONS,
   matchesInboxCategory,
+  visibleInboxCategoryOptions,
   type SpecificInboxCategory,
 } from "../src/lib/inbox-categories.ts";
 
@@ -13,7 +14,16 @@ const SPECIFIC_CATEGORIES = INBOX_CATEGORIES.filter(
 
 const EXPECTED_BY_CATEGORY: Record<SpecificInboxCategory, readonly InboxEventKind[]> = {
   comments: ["comment.mention", "comment.reply", "comment.create", "comment.resolve"],
-  sites: ["pages.publish", "pages.delete"],
+  access: [
+    "role.set",
+    "apis.install",
+    "apis.remove",
+    "bindings.install",
+    "bindings.remove",
+    "connection.manage",
+    "session.start",
+  ],
+  notifications: ["notification"],
   data: [
     "database.create",
     "database.clone",
@@ -25,28 +35,51 @@ const EXPECTED_BY_CATEGORY: Record<SpecificInboxCategory, readonly InboxEventKin
     "checkpoint.create",
     "checkpoint.rollback",
   ],
-  access: [
-    "role.set",
-    "apis.install",
-    "apis.remove",
-    "bindings.install",
-    "bindings.remove",
-    "connection.manage",
-    "session.start",
-    "notification",
-  ],
+  sites: ["pages.publish", "pages.delete"],
 };
 
 describe("inbox-categories", () => {
   it("exposes ordered categories and matching select options", () => {
-    expect(INBOX_CATEGORIES).toEqual(["all", "comments", "sites", "data", "access"]);
-    expect(INBOX_CATEGORY_OPTIONS).toEqual([
-      { value: "all", label: "All activity" },
-      { value: "comments", label: "Comments & Mentions" },
-      { value: "sites", label: "Sites & Pages" },
-      { value: "data", label: "Data & Rules" },
-      { value: "access", label: "Access & Integrations" },
+    expect(INBOX_CATEGORIES).toEqual([
+      "all",
+      "comments",
+      "access",
+      "notifications",
+      "data",
+      "sites",
     ]);
+    expect(INBOX_CATEGORY_OPTIONS).toEqual([
+      { value: "all", label: "All notifications" },
+      { value: "comments", label: "Comments & Mentions" },
+      { value: "access", label: "Access & Approvals" },
+      { value: "notifications", label: "Notifications" },
+      { value: "data", label: "Database & Rollbacks" },
+      { value: "sites", label: "Sites & Pages" },
+    ]);
+  });
+
+  it("hides legacy Sites & Data categories unless matching events or unread counts exist", () => {
+    expect(visibleInboxCategoryOptions().map((o) => o.value)).toEqual([
+      "all",
+      "comments",
+      "access",
+      "notifications",
+    ]);
+    expect(
+      visibleInboxCategoryOptions({
+        events: [{ kind: "pages.publish" }],
+      }).map((o) => o.value),
+    ).toEqual(["all", "comments", "access", "notifications", "sites"]);
+    expect(
+      visibleInboxCategoryOptions({
+        unreadByKind: { "checkpoint.rollback": 1 },
+      }).map((o) => o.value),
+    ).toEqual(["all", "comments", "access", "notifications", "data"]);
+    expect(
+      visibleInboxCategoryOptions({
+        activeCategory: "sites",
+      }).map((o) => o.value),
+    ).toEqual(["all", "comments", "access", "notifications", "sites"]);
   });
 
   it("matches every INBOX_EVENT_KINDS entry under 'all' and exactly one specific category", () => {
