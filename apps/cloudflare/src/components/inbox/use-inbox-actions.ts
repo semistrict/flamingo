@@ -1,5 +1,6 @@
 import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
+import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
+import { kindsForInboxCategory, type InboxCategory } from "@/lib/inbox-categories.ts";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import {
   reconcileInboxEventRollback,
@@ -10,6 +11,7 @@ import { toastManager } from "@/components/ui/toast";
 interface UseInboxActionsOptions {
   filter: InboxFilter;
   databaseFilter: string;
+  categoryFilter: InboxCategory;
   selectedDatabase: ConsoleDatabaseItem | null;
   unreadCount: number;
   filterRef: MutableRefObject<InboxFilter>;
@@ -22,6 +24,7 @@ interface UseInboxActionsOptions {
 export function useInboxActions({
   filter,
   databaseFilter,
+  categoryFilter,
   selectedDatabase,
   unreadCount,
   filterRef,
@@ -93,8 +96,11 @@ export function useInboxActions({
     if (busyAction) return;
     const activeFilter = filter;
     const activeDbFilter = databaseFilter;
+    const activeCategory = categoryFilter;
+    const activeKinds = kindsForInboxCategory(activeCategory);
+    const activeKindSet = activeKinds ? new Set<InboxEventKind>(activeKinds) : null;
     const dbLabel = selectedDatabase?.name ?? activeDbFilter;
-    if (!activeDbFilter && unreadCount === 0) return;
+    if (!activeDbFilter && !activeKinds && unreadCount === 0) return;
     setBusyAction(true);
     setError(null);
     try {
@@ -104,6 +110,7 @@ export function useInboxActions({
         body: JSON.stringify({
           all: true,
           ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeKinds ? { kinds: activeKinds } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -120,31 +127,45 @@ export function useInboxActions({
       const nowIso = new Date().toISOString();
       if (typeof data.unreadCount === "number") {
         onUnreadCountChangeRef.current(data.unreadCount);
-      } else if (!activeDbFilter) {
+      } else if (!activeDbFilter && !activeKinds) {
         onUnreadCountChangeRef.current(0);
       }
       if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
+        const matchesScope = (item: InboxEvent) =>
+          (!activeDbFilter || item.databaseId === activeDbFilter) &&
+          (!activeKindSet || activeKindSet.has(item.kind));
         setListState((prev) => ({
           ...prev,
           events:
             activeFilter === "unread"
-              ? activeDbFilter
-                ? prev.events.filter((item) => item.databaseId !== activeDbFilter)
-                : []
+              ? !activeDbFilter && !activeKindSet
+                ? []
+                : prev.events.filter((item) => !matchesScope(item))
               : prev.events.map((item) =>
-                  item.readAt || (activeDbFilter && item.databaseId !== activeDbFilter)
-                    ? item
-                    : { ...item, readAt: nowIso },
+                  item.readAt || !matchesScope(item) ? item : { ...item, readAt: nowIso },
                 ),
-          ...(activeFilter === "unread" ? { nextBeforeSeq: null, hasLoadedMore: false } : {}),
+          ...(activeFilter === "unread" && !activeKindSet
+            ? { nextBeforeSeq: null, hasLoadedMore: false }
+            : {}),
         }));
       }
+      const hasUpdated = Boolean(data.updated && data.updated > 0);
+      const toastTitle =
+        activeCategory !== "all"
+          ? activeDbFilter
+            ? hasUpdated
+              ? `Marked ${activeCategory} in "${dbLabel}" as read`
+              : `No unread ${activeCategory} in "${dbLabel}"`
+            : hasUpdated
+              ? `Marked ${activeCategory} as read`
+              : `No unread ${activeCategory}`
+          : activeDbFilter
+            ? hasUpdated
+              ? `Marked items in "${dbLabel}" as read`
+              : `No unread items in "${dbLabel}"`
+            : "Marked all inbox items as read";
       toastManager.add({
-        title: activeDbFilter
-          ? data.updated && data.updated > 0
-            ? `Marked items in "${dbLabel}" as read`
-            : `No unread items in "${dbLabel}"`
-          : "Marked all inbox items as read",
+        title: toastTitle,
         type: "success",
       });
     } catch (err) {
@@ -210,6 +231,9 @@ export function useInboxActions({
     if (busyAction) return;
     const activeFilter = filter;
     const activeDbFilter = databaseFilter;
+    const activeCategory = categoryFilter;
+    const activeKinds = kindsForInboxCategory(activeCategory);
+    const activeKindSet = activeKinds ? new Set<InboxEventKind>(activeKinds) : null;
     const dbLabel = selectedDatabase?.name ?? activeDbFilter;
     setBusyAction(true);
     setError(null);
@@ -220,6 +244,7 @@ export function useInboxActions({
         body: JSON.stringify({
           allRead: true,
           ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeKinds ? { kinds: activeKinds } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -245,23 +270,27 @@ export function useInboxActions({
         filterRef.current === activeFilter &&
         databaseFilterRef.current === activeDbFilter
       ) {
+        const matchesScope = (item: InboxEvent) =>
+          (!activeDbFilter || item.databaseId === activeDbFilter) &&
+          (!activeKindSet || activeKindSet.has(item.kind));
         setListState((prev) => ({
           ...prev,
-          events: prev.events.filter(
-            (item) =>
-              item.readAt === null || (activeDbFilter !== "" && item.databaseId !== activeDbFilter),
-          ),
+          events: prev.events.filter((item) => item.readAt === null || !matchesScope(item)),
         }));
       }
+      const updatedCount = data.updated ?? 0;
+      const eventNoun = updatedCount === 1 ? "event" : "events";
+      const scopeNoun = activeCategory !== "all" ? `${activeCategory} ` : "";
+      const toastTitle =
+        updatedCount > 0
+          ? activeDbFilter
+            ? `Archived ${updatedCount} read ${scopeNoun}${eventNoun} in "${dbLabel}"`
+            : `Archived ${updatedCount} read ${scopeNoun}${eventNoun}`
+          : activeDbFilter
+            ? `No read ${scopeNoun}events to archive in "${dbLabel}"`
+            : `No read ${scopeNoun}events to archive`;
       toastManager.add({
-        title:
-          data.updated && data.updated > 0
-            ? activeDbFilter
-              ? `Archived ${data.updated} read ${data.updated === 1 ? "event" : "events"} in "${dbLabel}"`
-              : `Archived ${data.updated} read ${data.updated === 1 ? "event" : "events"}`
-            : activeDbFilter
-              ? `No read events to archive in "${dbLabel}"`
-              : "No read events to archive",
+        title: toastTitle,
         type: "success",
       });
     } catch (err) {

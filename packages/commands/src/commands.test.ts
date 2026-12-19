@@ -418,7 +418,7 @@ describe("@flamingo/commands", () => {
     expect(can("docs_get", [])).toBe(true);
   });
 
-  it("validates inbox_manage action payloads and href safety", () => {
+  it("validates inbox_manage action payloads, kinds bounds, and href safety", () => {
     const manage = commandNamed("inbox_manage").input;
     expect(manage.safeParse({ action: "notify", title: "Review PR" }).success).toBe(true);
     expect(manage.safeParse({ action: "notify", title: "Bad link", href: "https://evil.example" }).success).toBe(false);
@@ -429,8 +429,83 @@ describe("@flamingo/commands", () => {
     expect(manage.safeParse({ action: "star", databaseId: "db_1" }).success).toBe(true);
     expect(manage.safeParse({ action: "mark_read" }).success).toBe(false);
     expect(manage.safeParse({ action: "mark_read", all: true }).success).toBe(true);
+    expect(
+      manage.safeParse({
+        action: "mark_read",
+        all: true,
+        databaseId: "db_1",
+        kinds: ["comment.mention", "comment.reply"],
+      }).success,
+    ).toBe(true);
+    expect(manage.safeParse({ action: "mark_read", all: true, kinds: [] }).success).toBe(false);
+    expect(manage.safeParse({ action: "mark_read", all: true, kinds: ["not.a.kind"] }).success).toBe(false);
+    expect(
+      manage.safeParse({
+        action: "mark_read",
+        all: true,
+        kinds: Array.from({ length: 33 }, () => "notification"),
+      }).success,
+    ).toBe(false);
     expect(manage.safeParse({ action: "archive" }).success).toBe(false);
     expect(manage.safeParse({ action: "archive", allRead: true }).success).toBe(true);
+    expect(
+      manage.safeParse({
+        action: "archive",
+        allRead: true,
+        databaseId: "db_1",
+        kinds: ["pages.publish"],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("forwards databaseId and kinds on inbox_manage mark_read and archive", async () => {
+    const inboxMarkRead = vi.fn(async () => ({ updated: 3, unreadCount: 1 }));
+    const inboxArchive = vi.fn(async () => ({ updated: 2, unreadCount: 1 }));
+    const backend = stubBackend({ inboxMarkRead, inboxArchive });
+    const manage = commandNamed("inbox_manage");
+    const auth = testAuth(["org:read"]);
+
+    await expect(
+      runCommand(manage, backend, auth, {
+        action: "mark_read",
+        all: true,
+        databaseId: "db_1",
+        kinds: ["comment.mention", "comment.reply"],
+      }),
+    ).resolves.toEqual({ updated: 3, unreadCount: 1 });
+    expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
+      all: true,
+      databaseId: "db_1",
+      kinds: ["comment.mention", "comment.reply"],
+    });
+
+    await expect(
+      runCommand(manage, backend, auth, {
+        action: "mark_read",
+        upToSeq: 42,
+        databaseId: "db_2",
+        kinds: ["pages.publish"],
+      }),
+    ).resolves.toEqual({ updated: 3, unreadCount: 1 });
+    expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
+      upToSeq: 42,
+      databaseId: "db_2",
+      kinds: ["pages.publish"],
+    });
+
+    await expect(
+      runCommand(manage, backend, auth, {
+        action: "archive",
+        allRead: true,
+        databaseId: "db_1",
+        kinds: ["comment.mention", "comment.resolve"],
+      }),
+    ).resolves.toEqual({ updated: 2, unreadCount: 1 });
+    expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), {
+      allRead: true,
+      databaseId: "db_1",
+      kinds: ["comment.mention", "comment.resolve"],
+    });
   });
 
   it("marks non-idempotent write commands with idempotentHint: false and documents idempotencyKey retry safety", () => {

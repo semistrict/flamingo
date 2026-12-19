@@ -227,8 +227,9 @@ describe("flamingo inbox CLI workflows", () => {
     expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), { filter: "all", limit: 5 });
   });
 
-  it("marks a single event or all unread events as read", async () => {
+  it("marks a single event or all unread events as read (including --db and --kind scoping)", async () => {
     const inboxMarkRead = vi.fn<FlamingoBackend["inboxMarkRead"]>(async () => ({ updated: 1, unreadCount: 0 }));
+    const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => sampleOverview);
 
     const single = await runTestCli(["inbox", "mark-read", "evt_42"], { backend: { inboxMarkRead } });
     expect(single.code, single.stderr).toBe(0);
@@ -238,10 +239,32 @@ describe("flamingo inbox CLI workflows", () => {
     const all = await runTestCli(["inbox", "mark-read", "--all"], { backend: { inboxMarkRead } });
     expect(all.code, all.stderr).toBe(0);
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { all: true });
+
+    const scopedByDbAndKind = await runTestCli(
+      ["inbox", "mark-read", "--all", "--db", "Notes", "--kind", "comment.mention,comment.reply,comment.mention"],
+      { backend: { inboxMarkRead, orgOverview } },
+    );
+    expect(scopedByDbAndKind.code, scopedByDbAndKind.stderr).toBe(0);
+    expect(orgOverview).toHaveBeenCalledTimes(1);
+    expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
+      all: true,
+      databaseId: "db_notes",
+      kinds: ["comment.mention", "comment.reply"],
+    });
+
+    // Ambient .flamingo.json / FLAMINGO_DATABASE_ID must NOT silently scope mark-read --all
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ db: "db_from_project" }));
+    const ambientAll = await runTestCli(["inbox", "mark-read", "--all"], {
+      backend: { inboxMarkRead },
+      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+    });
+    expect(ambientAll.code, ambientAll.stderr).toBe(0);
+    expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { all: true });
   });
 
-  it("archives a single event or all read events", async () => {
+  it("archives a single event or all read events (including --db and --kind scoping)", async () => {
     const inboxArchive = vi.fn<FlamingoBackend["inboxArchive"]>(async () => ({ updated: 2, unreadCount: 0 }));
+    const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => sampleOverview);
 
     const single = await runTestCli(["inbox", "archive", "evt_42"], { backend: { inboxArchive } });
     expect(single.code, single.stderr).toBe(0);
@@ -250,6 +273,27 @@ describe("flamingo inbox CLI workflows", () => {
 
     const allRead = await runTestCli(["inbox", "archive", "--read"], { backend: { inboxArchive } });
     expect(allRead.code, allRead.stderr).toBe(0);
+    expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), { allRead: true });
+
+    const scopedByDbAndKind = await runTestCli(
+      ["inbox", "archive", "--read", "--db", "Notes", "--kind", "pages.publish"],
+      { backend: { inboxArchive, orgOverview } },
+    );
+    expect(scopedByDbAndKind.code, scopedByDbAndKind.stderr).toBe(0);
+    expect(orgOverview).toHaveBeenCalledTimes(1);
+    expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), {
+      allRead: true,
+      databaseId: "db_notes",
+      kinds: ["pages.publish"],
+    });
+
+    // Ambient .flamingo.json / FLAMINGO_DATABASE_ID must NOT silently scope archive --read
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ db: "db_from_project" }));
+    const ambientRead = await runTestCli(["inbox", "archive", "--read"], {
+      backend: { inboxArchive },
+      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+    });
+    expect(ambientRead.code, ambientRead.stderr).toBe(0);
     expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), { allRead: true });
   });
 
@@ -331,6 +375,25 @@ describe("flamingo inbox CLI workflows", () => {
         expectedInput: { action: "mark_read", all: true },
       },
       {
+        argv: [
+          "inbox",
+          "mark-read",
+          "--all",
+          "--db",
+          "Notes",
+          "--kind",
+          "comment.mention,comment.reply",
+          "--dry-run",
+        ],
+        expectedCommand: "inbox mark-read",
+        expectedInput: {
+          action: "mark_read",
+          all: true,
+          databaseId: "Notes",
+          kinds: ["comment.mention", "comment.reply"],
+        },
+      },
+      {
         argv: ["inbox", "archive", "evt_42", "--dry-run"],
         expectedCommand: "inbox archive",
         expectedInput: { action: "archive", eventId: "evt_42" },
@@ -339,6 +402,16 @@ describe("flamingo inbox CLI workflows", () => {
         argv: ["inbox", "archive", "--read", "--dry-run"],
         expectedCommand: "inbox archive",
         expectedInput: { action: "archive", allRead: true },
+      },
+      {
+        argv: ["inbox", "archive", "--read", "--db", "Notes", "--kind", "pages.publish", "--dry-run"],
+        expectedCommand: "inbox archive",
+        expectedInput: {
+          action: "archive",
+          allRead: true,
+          databaseId: "Notes",
+          kinds: ["pages.publish"],
+        },
       },
       {
         argv: [
@@ -384,7 +457,7 @@ describe("flamingo inbox CLI workflows", () => {
     }
   });
 
-  it("enforces mutual exclusion, rejects unsupported --db on bulk read/archive, and validates options with INVALID_QUERY", async () => {
+  it("enforces mutual exclusion, rejects bulk-only --db/--kind on single event mutations, and validates options with INVALID_QUERY", async () => {
     const cases: string[][] = [
       // Mutual exclusion / missing selector
       ["inbox", "mark-read", "--json-errors"],
@@ -393,11 +466,17 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "archive", "--json-errors"],
       ["inbox", "archive", "evt_42", "--read", "--json-errors"],
       ["inbox", "archive", "   ", "--json-errors"],
-      // Fail-closed --db on actions where inbox_manage does not forward databaseId
-      ["inbox", "mark-read", "--all", "--db", "db_1", "--json-errors"],
+      // Bulk-only flags rejected on single-event mutations & invalid bulk flag values
       ["inbox", "mark-read", "evt_42", "--db", "db_1", "--json-errors"],
-      ["inbox", "archive", "--read", "--db", "db_1", "--json-errors"],
+      ["inbox", "mark-read", "evt_42", "--kind", "notification", "--json-errors"],
+      ["inbox", "mark-read", "--all", "--db", "   ", "--json-errors"],
+      ["inbox", "mark-read", "--all", "--kind", "unknown.kind", "--json-errors"],
+      ["inbox", "mark-read", "--all", "--kind", "comment.mention,", "--json-errors"],
       ["inbox", "archive", "evt_42", "--db", "db_1", "--json-errors"],
+      ["inbox", "archive", "evt_42", "--kind", "notification", "--json-errors"],
+      ["inbox", "archive", "--read", "--db", "   ", "--json-errors"],
+      ["inbox", "archive", "--read", "--kind", "unknown.kind", "--json-errors"],
+      ["inbox", "archive", "--read", "--kind", " ", "--json-errors"],
       // list option validation
       ["inbox", "list", "--filter", "pending", "--json-errors"],
       ["inbox", "list", "--kind", "unknown.kind", "--json-errors"],

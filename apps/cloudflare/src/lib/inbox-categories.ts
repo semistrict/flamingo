@@ -1,4 +1,4 @@
-import type { InboxEventKind } from "@flamingo/protocol";
+import { INBOX_EVENT_KINDS, type InboxEventKind } from "@flamingo/protocol";
 
 export const INBOX_CATEGORIES = ["all", "comments", "sites", "data", "access"] as const;
 export type InboxCategory = (typeof INBOX_CATEGORIES)[number];
@@ -52,6 +52,18 @@ export function inboxEventCategory(kind: InboxEventKind): SpecificInboxCategory 
       return exhaustive;
     }
   }
+}
+
+const KINDS_BY_CATEGORY: Record<SpecificInboxCategory, readonly InboxEventKind[]> = {
+  comments: INBOX_EVENT_KINDS.filter((kind) => inboxEventCategory(kind) === "comments"),
+  sites: INBOX_EVENT_KINDS.filter((kind) => inboxEventCategory(kind) === "sites"),
+  data: INBOX_EVENT_KINDS.filter((kind) => inboxEventCategory(kind) === "data"),
+  access: INBOX_EVENT_KINDS.filter((kind) => inboxEventCategory(kind) === "access"),
+};
+
+export function kindsForInboxCategory(category: InboxCategory): InboxEventKind[] | undefined {
+  if (category === "all") return undefined;
+  return [...KINDS_BY_CATEGORY[category]];
 }
 
 export function matchesInboxCategory(kind: InboxEventKind, category: InboxCategory): boolean {

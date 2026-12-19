@@ -63,6 +63,33 @@ function parseInboxKind(raw: string | boolean | undefined): InboxEventKind | und
   });
 }
 
+function parseInboxKindsFlag(raw: string | boolean | undefined): InboxEventKind[] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.length === 0 || parts.length > 32 || parts.some((part) => part.length === 0)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid --kind '${raw}'.`, {
+      details: { kind: raw, validKinds: [...INBOX_EVENT_KINDS] },
+      hint: `Choose one or more comma-separated kinds from: ${INBOX_EVENT_KINDS.join(", ")}.`,
+    });
+  }
+  const unique: InboxEventKind[] = [];
+  const seen = new Set<InboxEventKind>();
+  for (const part of parts) {
+    if (!(INBOX_EVENT_KINDS as readonly string[]).includes(part)) {
+      throw new FlamingoError("INVALID_QUERY", `Invalid --kind '${part}'.`, {
+        details: { kind: part, validKinds: [...INBOX_EVENT_KINDS] },
+        hint: `Choose one of: ${INBOX_EVENT_KINDS.join(", ")}.`,
+      });
+    }
+    const kind = part as InboxEventKind;
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      unique.push(kind);
+    }
+  }
+  return unique;
+}
+
 function parseEventId(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
@@ -85,16 +112,17 @@ function parseExplicitDatabaseFlag(raw: string | boolean | undefined): string | 
   return trimmed;
 }
 
-function rejectDatabaseFlagForBulkMutation(raw: string | boolean | undefined, command: string): void {
-  if (typeof raw !== "string") return;
-  throw new FlamingoError(
-    "INVALID_QUERY",
-    `'${command}' does not support --db scoping because inbox_manage does not forward databaseId for this action.`,
-    {
-      details: { command, flag: "db" },
-      hint: `Run 'flamingo inbox list --db <id>' to inspect events for one database, then pass an <eventId> to 'flamingo ${command} <eventId>'.`,
-    },
-  );
+function rejectBulkScopeFlagForSingleEvent(
+  raw: string | boolean | undefined,
+  flag: "db" | "kind",
+  bulkFlag: "--all" | "--read",
+  command: string,
+): void {
+  if (raw === undefined) return;
+  throw new FlamingoError("INVALID_QUERY", `--${flag} can only be used with ${bulkFlag} on '${command}'.`, {
+    details: { command, flag },
+    hint: `Pass '${bulkFlag}' with '--${flag}', or omit '--${flag}' when targeting a single <eventId>.`,
+  });
 }
 
 function parseRequiredTitle(raw: string | undefined): string {
@@ -239,12 +267,17 @@ const inboxMarkReadCommand: CliCommand = {
   summary: "Mark one inbox event or all unread events as read",
   supportsDryRun: true,
   description:
-    "Shortcut for inbox_manage({ action: 'mark_read' }). Pass either <eventId> or --all; pass --dry-run to preview offline.",
+    "Shortcut for inbox_manage({ action: 'mark_read' }). Pass <eventId> or --all (optionally scoped with --db <id> and/or --kind <kind>); pass --dry-run to preview offline.",
   positionals: [{ name: "eventId", optional: true }],
   options: {
     all: {
       type: "boolean",
-      description: "Mark all unread inbox events as read",
+      description: "Mark all unread inbox events as read (optionally scoped with --db and/or --kind)",
+    },
+    kind: {
+      type: "string",
+      valueName: "kind[,kind...]",
+      description: "With --all: limit to one or more comma-separated event kinds (e.g. 'comment.mention,comment.reply')",
     },
   },
   async run(ctx, { positionals: [rawEventId], options }) {
@@ -261,12 +294,29 @@ const inboxMarkReadCommand: CliCommand = {
         hint: "Use 'flamingo inbox mark-read <eventId>' or 'flamingo inbox mark-read --all'.",
       });
     }
-    rejectDatabaseFlagForBulkMutation(options.db, "inbox mark-read");
-    const eventId = parseEventId(rawEventId);
-    const payload = markAll
-      ? { action: "mark_read" as const, all: true }
-      : { action: "mark_read" as const, eventId: eventId! };
-    if (options["dry-run"] === true) {
+    const isDryRun = options["dry-run"] === true;
+    const payload:
+      | { action: "mark_read"; all: true; databaseId?: string; kinds?: InboxEventKind[] }
+      | { action: "mark_read"; eventId: string } = markAll
+      ? (() => {
+          const dbFlag = parseExplicitDatabaseFlag(options.db);
+          const kinds = parseInboxKindsFlag(options.kind);
+          return {
+            action: "mark_read" as const,
+            all: true as const,
+            ...(dbFlag !== undefined ? { databaseId: dbFlag } : {}),
+            ...(kinds !== undefined ? { kinds } : {}),
+          };
+        })()
+      : (() => {
+          rejectBulkScopeFlagForSingleEvent(options.db, "db", "--all", "inbox mark-read");
+          rejectBulkScopeFlagForSingleEvent(options.kind, "kind", "--all", "inbox mark-read");
+          return { action: "mark_read" as const, eventId: parseEventId(rawEventId)! };
+        })();
+    if ("all" in payload && payload.databaseId !== undefined && !isDryRun) {
+      payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
+    }
+    if (isDryRun) {
       printDryRun(ctx, "inbox mark-read", payload);
       return;
     }
@@ -281,12 +331,17 @@ const inboxArchiveCommand: CliCommand = {
   summary: "Archive one inbox event or all read events",
   supportsDryRun: true,
   description:
-    "Shortcut for inbox_manage({ action: 'archive' }). Pass either <eventId> or --read; pass --dry-run to preview offline.",
+    "Shortcut for inbox_manage({ action: 'archive' }). Pass <eventId> or --read (optionally scoped with --db <id> and/or --kind <kind>); pass --dry-run to preview offline.",
   positionals: [{ name: "eventId", optional: true }],
   options: {
     read: {
       type: "boolean",
-      description: "Archive all read inbox events",
+      description: "Archive all read inbox events (optionally scoped with --db and/or --kind)",
+    },
+    kind: {
+      type: "string",
+      valueName: "kind[,kind...]",
+      description: "With --read: limit to one or more comma-separated event kinds (e.g. 'comment.mention,comment.reply')",
     },
   },
   async run(ctx, { positionals: [rawEventId], options }) {
@@ -303,12 +358,29 @@ const inboxArchiveCommand: CliCommand = {
         hint: "Use 'flamingo inbox archive <eventId>' or 'flamingo inbox archive --read'.",
       });
     }
-    rejectDatabaseFlagForBulkMutation(options.db, "inbox archive");
-    const eventId = parseEventId(rawEventId);
-    const payload = archiveRead
-      ? { action: "archive" as const, allRead: true }
-      : { action: "archive" as const, eventId: eventId! };
-    if (options["dry-run"] === true) {
+    const isDryRun = options["dry-run"] === true;
+    const payload:
+      | { action: "archive"; allRead: true; databaseId?: string; kinds?: InboxEventKind[] }
+      | { action: "archive"; eventId: string } = archiveRead
+      ? (() => {
+          const dbFlag = parseExplicitDatabaseFlag(options.db);
+          const kinds = parseInboxKindsFlag(options.kind);
+          return {
+            action: "archive" as const,
+            allRead: true as const,
+            ...(dbFlag !== undefined ? { databaseId: dbFlag } : {}),
+            ...(kinds !== undefined ? { kinds } : {}),
+          };
+        })()
+      : (() => {
+          rejectBulkScopeFlagForSingleEvent(options.db, "db", "--read", "inbox archive");
+          rejectBulkScopeFlagForSingleEvent(options.kind, "kind", "--read", "inbox archive");
+          return { action: "archive" as const, eventId: parseEventId(rawEventId)! };
+        })();
+    if ("allRead" in payload && payload.databaseId !== undefined && !isDryRun) {
+      payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
+    }
+    if (isDryRun) {
       printDryRun(ctx, "inbox archive", payload);
       return;
     }

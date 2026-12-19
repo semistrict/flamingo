@@ -8,6 +8,7 @@ import {
   type AppendInboxEventInput,
   type DatabaseSurface,
   type InboxEvent,
+  type InboxEventKind,
   type InboxQueryInput,
   type InboxQueryResponse,
   type InboxWatchInput,
@@ -180,6 +181,7 @@ export class MemberDO extends FlamingoDurableObject {
     all?: boolean;
     unread?: boolean;
     databaseId?: string;
+    kinds?: InboxEventKind[];
   }): Promise<{ updated: number; unreadCount: number }> {
     return this.workspace.markInboxRead(input);
   }
@@ -189,6 +191,7 @@ export class MemberDO extends FlamingoDurableObject {
     archived?: boolean;
     allRead?: boolean;
     databaseId?: string;
+    kinds?: InboxEventKind[];
   }): Promise<{ updated: number; unreadCount: number }> {
     return this.workspace.archiveInbox(input);
   }

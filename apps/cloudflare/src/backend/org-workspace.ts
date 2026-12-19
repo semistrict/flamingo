@@ -194,8 +194,23 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         markRead: false,
       });
     },
-    inboxMarkRead: (auth, input) => memberStub(auth).markInboxRead(input),
-    inboxArchive: (auth, input) => memberStub(auth).archiveInbox(input),
+    inboxMarkRead: (auth, input) =>
+      memberStub(auth).markInboxRead({
+        ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
+        ...(input.upToSeq !== undefined ? { upToSeq: input.upToSeq } : {}),
+        ...(input.all !== undefined ? { all: input.all } : {}),
+        ...(input.unread !== undefined ? { unread: input.unread } : {}),
+        ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+        ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
+      }),
+    inboxArchive: (auth, input) =>
+      memberStub(auth).archiveInbox({
+        ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
+        ...(input.archived !== undefined ? { archived: input.archived } : {}),
+        ...(input.allRead !== undefined ? { allRead: input.allRead } : {}),
+        ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+        ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
+      }),
     workspaceSetStarred: (auth, input) =>
       memberStub(auth).setDatabaseStarred(input.databaseId, input.starred),
     workspaceSetMuted: (auth, input) =>

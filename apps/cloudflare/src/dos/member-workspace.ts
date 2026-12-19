@@ -1,8 +1,10 @@
 import { z } from "zod";
 import {
   FlamingoError,
+  INBOX_EVENT_KINDS,
   INBOX_RETENTION_EVENTS,
   INBOX_RETENTION_MS,
+  InboxEventKindSchema,
   InboxQuerySchema,
   InboxWatchSchema,
   MAX_INBOX_BODY_LENGTH,
@@ -25,6 +27,8 @@ import {
 
 const createEventId = monotonicIdFactory("event");
 const DEFAULT_COALESCE_WINDOW_MS = 60_000;
+const MAX_BULK_INBOX_KINDS = Math.max(32, INBOX_EVENT_KINDS.length);
+const BulkInboxKindsSchema = z.array(InboxEventKindSchema).min(1).max(MAX_BULK_INBOX_KINDS);
 
 export const WORKSPACE_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _member_databases (
@@ -106,6 +110,12 @@ function parseInput<T extends z.ZodType>(schema: T, input: unknown): z.output<T>
     throw new FlamingoError("INVALID_QUERY", `Invalid inbox query: ${z.prettifyError(parsed.error)}`);
   }
   return parsed.data;
+}
+
+function normalizeBulkKinds(kinds?: readonly InboxEventKind[]): InboxEventKind[] | undefined {
+  if (kinds === undefined) return undefined;
+  const parsed = parseInput(BulkInboxKindsSchema, kinds);
+  return [...new Set(parsed)];
 }
 
 function truncate(text: string, max: number): string {
@@ -529,9 +539,11 @@ export class MemberWorkspaceStore {
     all?: boolean;
     unread?: boolean;
     databaseId?: string;
+    kinds?: InboxEventKind[];
   }): { updated: number; unreadCount: number } {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
+    const kinds = normalizeBulkKinds(input.kinds);
     return this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
@@ -542,31 +554,25 @@ export class MemberWorkspaceStore {
             input.eventId,
           )
           .toArray().length;
-      } else if (input.upToSeq !== undefined) {
-        const res = databaseId
-          ? this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? AND database_id = ? RETURNING 1",
-              now,
-              input.upToSeq,
-              databaseId,
-            )
-          : this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? RETURNING 1",
-              now,
-              input.upToSeq,
-            );
-        updated = res.toArray().length;
-      } else if (input.all) {
-        const res = databaseId
-          ? this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND database_id = ? RETURNING 1",
-              now,
-              databaseId,
-            )
-          : this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL RETURNING 1",
-              now,
-            );
+      } else if (input.upToSeq !== undefined || input.all) {
+        const where: string[] = ["archived_at IS NULL", "read_at IS NULL"];
+        const params: SqlStorageValue[] = [now];
+        if (input.upToSeq !== undefined) {
+          where.push("seq <= ?");
+          params.push(input.upToSeq);
+        }
+        if (databaseId) {
+          where.push("database_id = ?");
+          params.push(databaseId);
+        }
+        if (kinds) {
+          where.push(`kind IN (${kinds.map(() => "?").join(", ")})`);
+          params.push(...kinds);
+        }
+        const res = this.sql.exec(
+          `UPDATE _inbox_events SET read_at = ? WHERE ${where.join(" AND ")} RETURNING 1`,
+          ...params,
+        );
         updated = res.toArray().length;
       }
       return { updated, unreadCount: this.unreadCount() };
@@ -578,9 +584,11 @@ export class MemberWorkspaceStore {
     archived?: boolean;
     allRead?: boolean;
     databaseId?: string;
+    kinds?: InboxEventKind[];
   }): { updated: number; unreadCount: number } {
     const now = new Date().toISOString();
     const databaseId = input.databaseId?.trim() || undefined;
+    const kinds = normalizeBulkKinds(input.kinds);
     return this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
@@ -594,16 +602,20 @@ export class MemberWorkspaceStore {
           )
           .toArray().length;
       } else if (input.allRead) {
-        const res = databaseId
-          ? this.sql.exec(
-              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL AND database_id = ? RETURNING 1",
-              now,
-              databaseId,
-            )
-          : this.sql.exec(
-              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL RETURNING 1",
-              now,
-            );
+        const where: string[] = ["archived_at IS NULL", "read_at IS NOT NULL"];
+        const params: SqlStorageValue[] = [now];
+        if (databaseId) {
+          where.push("database_id = ?");
+          params.push(databaseId);
+        }
+        if (kinds) {
+          where.push(`kind IN (${kinds.map(() => "?").join(", ")})`);
+          params.push(...kinds);
+        }
+        const res = this.sql.exec(
+          `UPDATE _inbox_events SET archived_at = ? WHERE ${where.join(" AND ")} RETURNING 1`,
+          ...params,
+        );
         updated = res.toArray().length;
       }
       return { updated, unreadCount: this.unreadCount() };

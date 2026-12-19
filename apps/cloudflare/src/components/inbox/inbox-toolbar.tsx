@@ -55,6 +55,33 @@ export function InboxToolbar({
   onArchiveRead,
   onRefresh,
 }: InboxToolbarProps) {
+  const dbName = selectedDatabase?.name ?? "selected database";
+  const isCategoryScoped = categoryFilter !== "all";
+  const markAllLabel = isCategoryScoped
+    ? `Mark ${categoryFilter} read`
+    : databaseFilter
+      ? "Mark database read"
+      : "Mark all read";
+  const markAllTitle = isCategoryScoped
+    ? databaseFilter
+      ? `Mark all unread ${categoryFilter} items in ${dbName} as read`
+      : `Mark all unread ${categoryFilter} items as read`
+    : databaseFilter
+      ? `Mark all unread items in ${dbName} as read`
+      : "Mark all unread inbox items as read";
+  const archiveReadLabel = isCategoryScoped
+    ? `Archive read ${categoryFilter}`
+    : databaseFilter
+      ? "Archive database read"
+      : "Archive read";
+  const archiveReadTitle = isCategoryScoped
+    ? databaseFilter
+      ? `Archive all read ${categoryFilter} items in ${dbName}`
+      : `Archive all read ${categoryFilter} items`
+    : databaseFilter
+      ? `Archive all read items in ${dbName}`
+      : "Archive all read inbox items";
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -124,14 +151,10 @@ export function InboxToolbar({
             variant="outline"
             disabled={busyAction}
             onClick={onMarkAllRead}
-            title={
-              databaseFilter
-                ? `Mark all unread items in ${selectedDatabase?.name ?? "selected database"} as read`
-                : "Mark all unread inbox items as read"
-            }
+            title={markAllTitle}
           >
             <CheckCheck className="size-3.5" />
-            <span>{databaseFilter ? "Mark database read" : "Mark all read"}</span>
+            <span>{markAllLabel}</span>
           </Button>
         )}
         {filter === "all" && hasReadEvents && (
@@ -140,14 +163,10 @@ export function InboxToolbar({
             variant="ghost"
             disabled={busyAction}
             onClick={onArchiveRead}
-            title={
-              databaseFilter
-                ? `Archive all read items in ${selectedDatabase?.name ?? "selected database"}`
-                : "Archive all read inbox items"
-            }
+            title={archiveReadTitle}
           >
             <Archive className="size-3.5" />
-            <span>{databaseFilter ? "Archive database read" : "Archive read"}</span>
+            <span>{archiveReadLabel}</span>
           </Button>
         )}
         <Button

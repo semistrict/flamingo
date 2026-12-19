@@ -70,6 +70,7 @@ export function InboxView({
     useInboxActions({
       filter,
       databaseFilter,
+      categoryFilter,
       selectedDatabase,
       unreadCount,
       filterRef,
@@ -106,15 +107,17 @@ export function InboxView({
     setFocusedEventId(null);
   }
 
+  const hasUnreadVisible = visibleEvents.some((e) => e.readAt === null);
   const canMarkAllRead =
-    categoryFilter === "all" &&
-    computeCanMarkAllRead({
-      databaseFilter,
-      filter,
-      eventsCount: events.length,
-      unreadCount,
-    });
-  const hasReadEvents = categoryFilter === "all" && visibleEvents.some((e) => e.readAt !== null);
+    categoryFilter === "all"
+      ? computeCanMarkAllRead({
+          databaseFilter,
+          filter,
+          eventsCount: events.length,
+          unreadCount,
+        })
+      : hasUnreadVisible || (unreadCount > 0 && nextBeforeSeq !== null);
+  const hasReadEvents = visibleEvents.some((e) => e.readAt !== null);
   const groupedEvents = useMemo(
     () => groupInboxEvents(visibleEvents, nowMs),
     [visibleEvents, nowMs],

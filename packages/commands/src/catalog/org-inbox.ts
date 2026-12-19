@@ -230,8 +230,8 @@ export const ORG_INBOX_COMMANDS = [
     description: [
       "Send inbox notifications, mark/archive inbox events, or star/mute databases for the signed-in user (`org:read`):",
       "`notify` — post an unread notification to your inbox (or another org member's `recipientUserId` if org admin) with `title`, optional `body`, `databaseId`, `href`, `dedupeKey`;",
-      "`mark_read` — mark one `eventId`, everything up to `upToSeq`, or `all: true` as read (pass `unread: true` with `eventId` to mark unread);",
-      "`archive` — archive/unarchive an `eventId` (`archived: false` restores) or `allRead: true` to clear read events;",
+      "`mark_read` — mark one `eventId`, everything up to `upToSeq`, or `all: true` as read (pass `unread: true` with `eventId` to mark unread; optionally scope bulk `upToSeq`/`all` with `databaseId` and/or `kinds`);",
+      "`archive` — archive/unarchive an `eventId` (`archived: false` restores) or `allRead: true` to clear read events (optionally scope `allRead` with `databaseId` and/or `kinds`);",
       "`star` / `unstar` — add or remove a `databaseId` from the user's Starred favorites;",
       "`mute` / `unmute` — silence or restore unread inbox alerts for automatic events on a `databaseId`.",
     ].join(" "),
@@ -239,7 +239,13 @@ export const ORG_INBOX_COMMANDS = [
     input: z
       .object({
         action: z.enum(["notify", "mark_read", "archive", "star", "unstar", "mute", "unmute"]),
-        databaseId: z.string().min(1).optional().describe("Target database ID (required for star/unstar/mute/unmute; optional for notify)."),
+        databaseId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Target database ID (required for star/unstar/mute/unmute; optional for notify and bulk mark_read/archive scoping).",
+          ),
         title: InboxNotifySchema.shape.title.optional().describe("For action='notify': short notification headline."),
         body: InboxNotifySchema.shape.body.describe("For action='notify': optional details."),
         href: InboxNotifySchema.shape.href.describe("For action='notify': optional relative app link starting with '/'."),
@@ -251,6 +257,12 @@ export const ORG_INBOX_COMMANDS = [
         unread: z.boolean().optional().describe("For action='mark_read' with eventId: mark the event unread again."),
         archived: z.boolean().optional().describe("For action='archive' with eventId: false to unarchive (default true)."),
         allRead: z.boolean().optional().describe("For action='archive': archive all read events."),
+        kinds: z
+          .array(InboxEventKindSchema)
+          .min(1)
+          .max(32)
+          .optional()
+          .describe("For bulk action='mark_read' or 'archive': limit to matching event kinds."),
       })
       .superRefine((input, ctx) => {
         if (input.action === "notify" && !input.title) {
@@ -307,12 +319,16 @@ export const ORG_INBOX_COMMANDS = [
             ...(input.upToSeq !== undefined ? { upToSeq: input.upToSeq } : {}),
             ...(input.all !== undefined ? { all: input.all } : {}),
             ...(input.unread !== undefined ? { unread: input.unread } : {}),
+            ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+            ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
           });
         case "archive":
           return backend.inboxArchive(auth, {
             ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
             ...(input.archived !== undefined ? { archived: input.archived } : {}),
             ...(input.allRead !== undefined ? { allRead: input.allRead } : {}),
+            ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+            ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
           });
         case "star":
           return backend.workspaceSetStarred(auth, { databaseId: input.databaseId!, starred: true });

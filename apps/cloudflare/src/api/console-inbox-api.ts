@@ -1,7 +1,26 @@
-import { doNames, FlamingoError, InboxNotifySchema, type InboxEventKind, type InboxFilter } from "@flamingo/protocol";
+import { z } from "zod";
+import {
+  doNames,
+  FlamingoError,
+  InboxEventKindSchema,
+  InboxNotifySchema,
+  type InboxEventKind,
+  type InboxFilter,
+} from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { assertOrgAdmin, auditActorFromSession, resolveAuthFromBouncerSession } from "../auth.ts";
 import { requireApiSession } from "./shared.ts";
+
+const BulkInboxKindsSchema = z.array(InboxEventKindSchema).min(1).max(32);
+
+function parseOptionalInboxKinds(raw: unknown): InboxEventKind[] | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = BulkInboxKindsSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new FlamingoError("INVALID_QUERY", "Invalid 'kinds' filter for inbox bulk action.");
+  }
+  return [...new Set(parsed.data)];
+}
 
 export async function handleConsoleInboxRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === "/api/console/inbox" && request.method === "GET") {
@@ -47,8 +66,10 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       all?: boolean;
       unread?: boolean;
       databaseId?: string;
+      kinds?: unknown;
     };
     const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
+    const kinds = parseOptionalInboxKinds(body.kinds);
     const result = await env.MEMBER_DO.getByName(
       doNames.member(session.orgId, session.userId),
     ).markInboxRead({
@@ -57,6 +78,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       ...(body.all === true ? { all: true } : {}),
       ...(body.unread === true ? { unread: true } : {}),
       ...(databaseId ? { databaseId } : {}),
+      ...(kinds ? { kinds } : {}),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   }
@@ -68,8 +90,10 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       archived?: boolean;
       allRead?: boolean;
       databaseId?: string;
+      kinds?: unknown;
     };
     const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
+    const kinds = parseOptionalInboxKinds(body.kinds);
     const result = await env.MEMBER_DO.getByName(
       doNames.member(session.orgId, session.userId),
     ).archiveInbox({
@@ -77,6 +101,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
       ...(body.allRead === true ? { allRead: true } : {}),
       ...(databaseId ? { databaseId } : {}),
+      ...(kinds ? { kinds } : {}),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   }

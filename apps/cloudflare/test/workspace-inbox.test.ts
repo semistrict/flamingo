@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createId, doNames, RESERVED_PAGES_COLLECTION, type AuthContext } from "@flamingo/protocol";
+import { createId, doNames, INBOX_EVENT_KINDS, RESERVED_PAGES_COLLECTION, type AuthContext } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
+import { INBOX_CATEGORIES, kindsForInboxCategory } from "../src/lib/inbox-categories.ts";
 import { failure, setup } from "./code-setup.ts";
 
 describe("Notion-style workspace views (starred, recents) and per-user inbox stream", () => {
@@ -165,5 +166,153 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       ),
     );
     expect(err.code).toBe("FORBIDDEN_SCOPE");
+  });
+
+  it("scopes markInboxRead and archiveInbox by kinds[] and databaseId without touching other categories or databases", async () => {
+    const t = await setup("workspace-inbox-scoped-kinds");
+    const orgId = t.owner.orgId;
+    const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
+
+    const dbA = "db_scoped_a";
+    const dbB = "db_scoped_b";
+
+    // Seed unread events across multiple categories and databases
+    const aMention = await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbA,
+      databaseName: "Alpha",
+      title: "Mention in Alpha",
+      markRead: false,
+    });
+    const aReply = await ownerMember.appendInboxEvent({
+      kind: "comment.reply",
+      databaseId: dbA,
+      databaseName: "Alpha",
+      title: "Reply in Alpha",
+      markRead: false,
+    });
+    const aPublish = await ownerMember.appendInboxEvent({
+      kind: "pages.publish",
+      databaseId: dbA,
+      databaseName: "Alpha",
+      title: "Publish in Alpha",
+      markRead: false,
+    });
+    const bMention = await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbB,
+      databaseName: "Beta",
+      title: "Mention in Beta",
+      markRead: false,
+    });
+    const bPublish = await ownerMember.appendInboxEvent({
+      kind: "pages.publish",
+      databaseId: dbB,
+      databaseName: "Beta",
+      title: "Publish in Beta",
+      markRead: false,
+    });
+
+    // 1. Mark read scoped by kinds + databaseId (also verify deduplication of kinds)
+    const markedCommentsA = await ownerMember.markInboxRead({
+      all: true,
+      databaseId: dbA,
+      kinds: ["comment.mention", "comment.reply", "comment.mention"],
+    });
+    expect(markedCommentsA).toEqual({ updated: 2, unreadCount: 3 });
+
+    const unreadAfterStep1 = await ownerMember.queryInbox({ filter: "unread" });
+    expect(unreadAfterStep1.events.map((e) => e.id).sort()).toEqual(
+      [aPublish.id, bMention.id, bPublish.id].sort(),
+    );
+
+    // 2. upToSeq with kinds (without databaseId) marks only matching kind <= upToSeq
+    const markedUpToPublish = await ownerMember.markInboxRead({
+      upToSeq: aPublish.seq,
+      kinds: ["pages.publish"],
+    });
+    expect(markedUpToPublish).toEqual({ updated: 1, unreadCount: 2 });
+
+    const unreadAfterStep2 = await ownerMember.queryInbox({ filter: "unread" });
+    expect(unreadAfterStep2.events.map((e) => e.id).sort()).toEqual([bMention.id, bPublish.id].sort());
+
+    // 3. Seed a read comment.mention in dbB too so archiving dbA comments proves dbB stays untouched
+    const bReadMention = await ownerMember.appendInboxEvent({
+      kind: "comment.mention",
+      databaseId: dbB,
+      databaseName: "Beta",
+      title: "Already read mention in Beta",
+      markRead: true,
+    });
+
+    // Archive read events scoped to comment.mention + comment.reply in dbA
+    const archivedCommentsA = await ownerMember.archiveInbox({
+      allRead: true,
+      databaseId: dbA,
+      kinds: ["comment.mention", "comment.reply"],
+    });
+    expect(archivedCommentsA).toEqual({ updated: 2, unreadCount: 2 });
+
+    const archivedList = await ownerMember.queryInbox({ filter: "archived" });
+    expect(archivedList.events.map((e) => e.id).sort()).toEqual([aMention.id, aReply.id].sort());
+
+    // aPublish (read, dbA, pages.publish) and bReadMention (read, dbB, comment.mention) stay active
+    const activeAll = await ownerMember.queryInbox({ filter: "all" });
+    const activeIds = new Set(activeAll.events.map((e) => e.id));
+    expect(activeIds.has(aMention.id)).toBe(false);
+    expect(activeIds.has(aReply.id)).toBe(false);
+    expect(activeIds.has(aPublish.id)).toBe(true);
+    expect(activeIds.has(bMention.id)).toBe(true);
+    expect(activeIds.has(bPublish.id)).toBe(true);
+    expect(activeIds.has(bReadMention.id)).toBe(true);
+
+    // 4. Verify backend forwarding of databaseId + kinds
+    const backendMarkedB = await t.backend.inboxMarkRead(t.owner, {
+      all: true,
+      databaseId: dbB,
+      kinds: ["comment.mention"],
+    });
+    expect(backendMarkedB).toEqual({ updated: 1, unreadCount: 1 });
+
+    const backendArchivedB = await t.backend.inboxArchive(t.owner, {
+      allRead: true,
+      databaseId: dbB,
+      kinds: ["comment.mention"],
+    });
+    expect(backendArchivedB).toEqual({ updated: 2, unreadCount: 1 });
+
+    // 5. Reject invalid / empty kinds with INVALID_QUERY
+    const emptyErr = await failure(ownerMember.markInboxRead({ all: true, kinds: [] }));
+    expect(emptyErr.code).toBe("INVALID_QUERY");
+    const badKindErr = await failure(
+      ownerMember.archiveInbox({ allRead: true, kinds: ["not.valid" as never] }),
+    );
+    expect(badKindErr.code).toBe("INVALID_QUERY");
+  });
+
+  it("maps every inbox category to its exact event kinds via kindsForInboxCategory", () => {
+    expect(kindsForInboxCategory("all")).toBeUndefined();
+    expect(kindsForInboxCategory("comments")).toEqual([
+      "comment.create",
+      "comment.reply",
+      "comment.mention",
+      "comment.resolve",
+    ]);
+    expect(kindsForInboxCategory("sites")).toEqual(["pages.publish", "pages.delete"]);
+
+    const covered = new Set<string>();
+    for (const category of INBOX_CATEGORIES) {
+      const kinds = kindsForInboxCategory(category);
+      if (category === "all") {
+        expect(kinds).toBeUndefined();
+      } else {
+        expect(kinds && kinds.length > 0).toBe(true);
+        for (const k of kinds!) {
+          expect(covered.has(k)).toBe(false);
+          covered.add(k);
+        }
+      }
+    }
+    expect(covered.size).toBe(INBOX_EVENT_KINDS.length);
   });
 });

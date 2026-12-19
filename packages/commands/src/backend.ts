@@ -60,6 +60,7 @@ import type {
   DatabaseSummary,
   DatabaseTemplateInfo,
   InboxEvent,
+  InboxEventKind,
   InboxNotifyInput,
   InboxQueryInput,
   InboxQueryResponse,
@@ -279,11 +280,24 @@ export interface FlamingoBackend {
   inboxNotify(auth: AuthContext, input: InboxNotifyInput): Promise<InboxEvent>;
   inboxMarkRead(
     auth: AuthContext,
-    input: { eventId?: string; upToSeq?: number; all?: boolean; unread?: boolean },
+    input: {
+      eventId?: string;
+      upToSeq?: number;
+      all?: boolean;
+      unread?: boolean;
+      databaseId?: string;
+      kinds?: InboxEventKind[];
+    },
   ): Promise<{ updated: number; unreadCount: number }>;
   inboxArchive(
     auth: AuthContext,
-    input: { eventId?: string; archived?: boolean; allRead?: boolean },
+    input: {
+      eventId?: string;
+      archived?: boolean;
+      allRead?: boolean;
+      databaseId?: string;
+      kinds?: InboxEventKind[];
+    },
   ): Promise<{ updated: number; unreadCount: number }>;
   workspaceSetStarred(
     auth: AuthContext,
