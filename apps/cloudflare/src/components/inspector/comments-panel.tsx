@@ -16,12 +16,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
 export interface CommentsPanelProps { databaseId: string; sessionId?: string | null; }
 type StatusFilter = "open" | "resolved" | "all";
+type CommentsResponse = ConsoleDatabaseCommentsResponse & { truncated?: boolean };
 type DeleteTarget =
   | { kind: "thread"; thread: ConsoleCommentThread }
   | { kind: "reply"; thread: ConsoleCommentThread; reply: ConsoleCommentReply };
@@ -151,7 +153,7 @@ function ThreadCard({
 }
 
 export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
-  const [data, setData] = useState<ConsoleDatabaseCommentsResponse | null>(null);
+  const [data, setData] = useState<CommentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -181,7 +183,7 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
         const parsed = consoleApiError(body, res.status);
         throw new Error(parsed.hint ? `${parsed.message} (${parsed.hint})` : parsed.message);
       }
-      setData(body as ConsoleDatabaseCommentsResponse);
+      setData(body as CommentsResponse);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -230,6 +232,12 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
       }
       toastManager.add({ title: nextStatus === "resolved" ? "Comment thread resolved" : "Comment thread reopened", type: "success" });
       await load({ isRefresh: true });
+    } catch (err) {
+      toastManager.add({
+        title: "Could not update comment",
+        description: err instanceof Error ? err.message : "Request failed",
+        type: "error",
+      });
     } finally { setTogglingId(null); }
   }
 
@@ -248,6 +256,12 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
       setDeleteTarget(null);
       toastManager.add({ title: deleteTarget.kind === "thread" ? "Comment thread deleted" : "Reply deleted", type: "success" });
       await load({ isRefresh: true });
+    } catch (err) {
+      toastManager.add({
+        title: "Delete failed",
+        description: err instanceof Error ? err.message : "Request failed",
+        type: "error",
+      });
     } finally { setDeleting(false); }
   }
 
@@ -269,21 +283,22 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
           </Button>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-2.5 pt-0">
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card/70 p-1">
-            {([["open", "Open", openCount], ["resolved", "Resolved", resolvedCount], ["all", "All", totalCount]] as const).map(([key, label, count]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setStatusFilter(key)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  statusFilter === key ? "bg-primary/15 text-primary dark:text-pink-100" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                }`}
-              >
-                <span>{label}</span>
-                <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">{count}</span>
-              </button>
-            ))}
-          </div>
+          <Tabs
+            value={statusFilter}
+            onValueChange={(value) => {
+              if (value === "open" || value === "resolved" || value === "all") setStatusFilter(value);
+            }}
+            className="gap-0"
+          >
+            <TabsList aria-label="Filter comments by status" className="flex-wrap bg-card/70">
+              {([["open", "Open", openCount], ["resolved", "Resolved", resolvedCount], ["all", "All", totalCount]] as const).map(([key, label, count]) => (
+                <TabsTrigger key={key} value={key} className="px-2.5 py-1 text-xs">
+                  <span>{label}</span>
+                  <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">{count}</span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
           <div className="relative w-full sm:w-80">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search by route, author, quote, or body…" className="h-8 pl-8 text-xs" />
@@ -295,6 +310,12 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
         <Alert variant="destructive">
           <div className="min-w-0 space-y-1"><p className="font-medium">Could not load comments</p><p className="text-xs opacity-90">{error}</p></div>
           <Button type="button" size="xs" variant="outline" onClick={() => void load({ isRefresh: true })}>Retry</Button>
+        </Alert>
+      )}
+
+      {!loading && data?.truncated && (
+        <Alert variant="default" className="text-xs text-muted-foreground">
+          <span>Showing only the first batch of comment records. Older threads or replies may be omitted.</span>
         </Alert>
       )}
 
