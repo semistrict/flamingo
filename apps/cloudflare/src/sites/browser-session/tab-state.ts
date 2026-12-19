@@ -14,7 +14,7 @@ import type {
   PreviewBrowserSessionState,
   PreviewBrowserTabState,
 } from "../browser-session-types.ts";
-import { normalizePreviewRoute, sanitizeDiagnosticUrl } from "../preview.ts";
+import { normalizePreviewRoute, sanitizeDiagnosticUrl } from "./prepare.ts";
 import {
   MAX_MESSAGE_CHARS,
   MAX_STORED_CONSOLE,

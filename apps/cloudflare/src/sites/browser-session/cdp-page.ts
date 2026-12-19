@@ -1,7 +1,7 @@
 import type { Browser, BrowserContext, Dialog, HTTPRequest, Page } from "@cloudflare/puppeteer";
 import { FlamingoError, type BrowserDialogEvent, type PreviewDeviceProfile } from "@flamingo/protocol";
 import type { PreviewBrowserSessionState, PreviewBrowserTabState } from "../browser-session-types.ts";
-import { isAllowedRequestUrl } from "../preview.ts";
+import { isAllowedRequestUrl } from "./prepare.ts";
 import { TAB_NAME_PREFIX } from "./connector.ts";
 import { appendConsole, appendNetwork, appendPageError, consoleTypeToLevel } from "./tab-state.ts";
 
@@ -12,23 +12,6 @@ export function getPageTargetId(page: Page): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-export async function createIsolatedTabPage(
-  browser: Browser,
-): Promise<{ page: Page; context: BrowserContext | null; browserContextId?: string }> {
-  if (typeof browser.createBrowserContext === "function") {
-    const context = await browser.createBrowserContext();
-    try {
-      const page = await context.newPage();
-      return { page, context, browserContextId: context.id };
-    } catch (err) {
-      await context.close().catch(() => {});
-      throw err;
-    }
-  }
-  const page = await browser.newPage();
-  return { page, context: null };
 }
 
 export async function resolveTabContextAndPage(

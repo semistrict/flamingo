@@ -15,24 +15,22 @@ export const MAX_MESSAGE_CHARS = 1000;
 export const EXPECTED_PREVIEW_RUNTIME_VERSION = 3;
 export const TAB_NAME_PREFIX = "__flgp:";
 
-/** Connector seam so tests can drive stateful preview sessions without live Chromium. */
+/** Low-level Puppeteer transport seam so unit tests can drive stateful preview sessions without live Chromium. */
 export interface PreviewBrowserConnector {
+  /** Launch a browser connection (used for external CDP daemons). */
+  launch(binding: BrowserWorker): Promise<Browser>;
+  /** Acquire a managed keep-alive remote session and connect to it. */
   acquireAndConnect(
     binding: BrowserWorker,
-    options: { keepAliveMs: number; isExternalCdp: boolean; allowedDomains?: string[] },
-  ): Promise<{ browser: Browser; cdpSessionId?: string }>;
-  reconnect(
-    binding: BrowserWorker,
-    options: { cdpSessionId?: string; isExternalCdp: boolean },
-  ): Promise<Browser>;
+    options: { keepAliveMs: number; allowedDomains?: string[] },
+  ): Promise<{ browser: Browser; cdpSessionId: string }>;
+  /** Reconnect to an existing managed remote session by ID. */
+  connect(binding: BrowserWorker, sessionId: string): Promise<Browser>;
 }
 
 export const defaultConnector: PreviewBrowserConnector = {
+  launch: (binding) => puppeteer.launch(binding),
   async acquireAndConnect(binding, options) {
-    if (options.isExternalCdp) {
-      const browser = await puppeteer.launch(binding);
-      return { browser };
-    }
     const acquired = await puppeteer.acquire(binding, {
       keep_alive: options.keepAliveMs,
       ...(options.allowedDomains && options.allowedDomains.length > 0
@@ -42,17 +40,7 @@ export const defaultConnector: PreviewBrowserConnector = {
     const browser = await puppeteer.connect(binding, acquired.sessionId);
     return { browser, cdpSessionId: acquired.sessionId };
   },
-  async reconnect(binding, options) {
-    if (options.isExternalCdp) {
-      return puppeteer.launch(binding);
-    }
-    if (!options.cdpSessionId) {
-      throw new FlamingoError("NOT_FOUND", "Preview browser session has no remote session ID.", {
-        hint: "Call browser_navigate to start a new preview browser session.",
-      });
-    }
-    return puppeteer.connect(binding, options.cdpSessionId);
-  },
+  connect: (binding, sessionId) => puppeteer.connect(binding, sessionId),
 };
 
 export function sleep(ms: number): Promise<void> {
@@ -80,7 +68,9 @@ export function isPermanentSessionGoneError(err: unknown): boolean {
   );
 }
 
-export async function disconnectBrowser(browser: Browser | undefined): Promise<void> {
+export async function disconnectBrowser(
+  browser: { disconnect?: () => Promise<void> } | undefined,
+): Promise<void> {
   if (!browser) return;
   if (typeof browser.disconnect === "function") {
     await browser.disconnect().catch(() => {});

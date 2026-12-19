@@ -13,7 +13,7 @@ import {
   type BrowserWaitForInput,
 } from "@flamingo/protocol";
 import type { FlamingoPreviewRuntimeContract as FlamingoPreviewRuntime } from "../browser-session-types.ts";
-import { MAX_CAPTURE_HEIGHT, settleFrame } from "../preview.ts";
+import { MAX_CAPTURE_HEIGHT, settleFrame } from "./prepare.ts";
 import { ACTION_SETTLE_MS, sleep, WAIT_FOR_TIMEOUT_MS } from "./connector.ts";
 import {
   captureTabSnapshot,

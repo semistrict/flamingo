@@ -482,15 +482,23 @@ function createFakeStatefulConnector(opts?: {
     }) as unknown as Browser;
 
   const connector: PreviewBrowserConnector = {
+    launch: async () => {
+      if (nextReconnectError) {
+        const err = nextReconnectError;
+        nextReconnectError = null;
+        throw err;
+      }
+      return makeBrowser();
+    },
     acquireAndConnect: async (_binding, options) => {
       acquireCount += 1;
       acquiredAllowedDomains.push(options.allowedDomains);
       return {
         browser: makeBrowser(),
-        ...(options.isExternalCdp ? {} : { cdpSessionId: `cf_sess_${acquireCount}` }),
+        cdpSessionId: `cf_sess_${acquireCount}`,
       };
     },
-    reconnect: async () => {
+    connect: async () => {
       reconnectCount += 1;
       if (nextReconnectError) {
         const err = nextReconnectError;

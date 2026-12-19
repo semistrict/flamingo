@@ -12,19 +12,10 @@ import type {
   PreviewBrowserRoleOverride,
   PreviewBrowserSessionState,
 } from "../browser-session-types.ts";
-import {
-  isNavigationTimeout,
-  mapBrowserError,
-  NAVIGATION_TIMEOUT_MS,
-  preparePreview,
-  resolveBrowserBinding,
-  settleFrame,
-  type PreparedPreview,
-} from "../preview.ts";
+import type { BrowserBackendAdapter } from "./backend.ts";
 import {
   applyPageEmulation,
   attachTurnHooks,
-  createIsolatedTabPage,
   getPageTargetId,
   resolveTabContextAndPage,
 } from "./cdp-page.ts";
@@ -37,6 +28,14 @@ import {
 } from "./connector.ts";
 import { captureTabSnapshot, navigatePageToPrepared, requireTargetFrame } from "./frame-runtime.ts";
 import type { PreviewSessionRunner } from "./lease-runner.ts";
+import {
+  isNavigationTimeout,
+  mapBrowserError,
+  NAVIGATION_TIMEOUT_MS,
+  preparePreview,
+  settleFrame,
+  type PreparedPreview,
+} from "./prepare.ts";
 import { parseNavigateTarget, recordTabHistory, validateDraftHtmlSize } from "./tab-state.ts";
 
 export async function navigate(
@@ -51,8 +50,8 @@ export async function navigate(
   const existingTab = existing ? existing.tabs[existing.activeTabIndex] : undefined;
 
   let browser: Browser | undefined;
+  let backend: BrowserBackendAdapter | undefined;
   let newlyAcquiredBrowser = false;
-  let resolvedIsExternalCdp = false;
   let newlyCreatedContext: BrowserContext | null = null;
   try {
     const target = parseNavigateTarget(runner.origin, auth, input, existingTab);
@@ -95,17 +94,14 @@ export async function navigate(
       { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
     );
 
-    const { binding, isExternalCdp } = resolveBrowserBinding(runner.env);
-    resolvedIsExternalCdp = isExternalCdp;
     let state: PreviewBrowserSessionState | null = existing;
     let page: Page | null = null;
 
     if (state) {
+      const existingBackend = runner.backendFor(state);
+      backend = existingBackend;
       try {
-        browser = await runner.connector.reconnect(binding, {
-          cdpSessionId: state.cdpSessionId,
-          isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-        });
+        browser = await existingBackend.connectExisting(state.cdpSessionId);
         const tab = state.tabs[state.activeTabIndex];
         if (tab) {
           const resolved = await resolveTabContextAndPage(browser, state, tab);
@@ -114,7 +110,7 @@ export async function navigate(
             if (resolved.context) {
               page = await resolved.context.newPage();
             } else {
-              const created = await createIsolatedTabPage(browser);
+              const created = await existingBackend.openContext(browser);
               page = created.page;
               newlyCreatedContext = created.context;
               if (created.browserContextId) tab.browserContextId = created.browserContextId;
@@ -126,7 +122,7 @@ export async function navigate(
           throw err;
         }
         // Permanently gone remote session — cleanly spin up a fresh one while queuing surviving handles for disposal.
-        await disconnectBrowser(browser);
+        await existingBackend.disconnect(browser);
         browser = undefined;
         await member
           .deletePreviewSession(state.sessionId, {
@@ -141,15 +137,12 @@ export async function navigate(
     }
 
     if (!state || !browser) {
+      backend = runner.backendFor();
       const originUrl = new URL(runner.origin);
-      const acquired = await runner.connector.acquireAndConnect(binding, {
-        keepAliveMs: PREVIEW_SESSION_KEEP_ALIVE_MS,
-        isExternalCdp,
-        allowedDomains: [originUrl.hostname],
-      });
+      const acquired = await backend.connect({ allowedDomains: [originUrl.hostname] });
       browser = acquired.browser;
       newlyAcquiredBrowser = true;
-      const created = await createIsolatedTabPage(browser);
+      const created = await backend.openContext(browser);
       page = created.page;
       newlyCreatedContext = created.context;
       const now = Date.now();
@@ -158,7 +151,7 @@ export async function navigate(
         sessionId: input.sessionId?.trim() || createId("session"),
         orgId: auth.orgId,
         ownerUid: auth.uid!,
-        backendKind: isExternalCdp ? "external_cdp" : "cf_browser",
+        backendKind: backend.kind,
         ...(acquired.cdpSessionId ? { cdpSessionId: acquired.cdpSessionId } : {}),
         activeTabIndex: 0,
         tabs: [
@@ -187,7 +180,7 @@ export async function navigate(
         ],
         createdAt: now,
         updatedAt: now,
-        expiresAt: now + PREVIEW_SESSION_KEEP_ALIVE_MS,
+        expiresAt: now + backend.keepAliveMs,
       };
     }
 
@@ -231,19 +224,19 @@ export async function navigate(
       hooks.detach();
     }
   } catch (err) {
-    if (newlyCreatedContext) {
-      await newlyCreatedContext.close().catch(() => {});
-    }
-    if (newlyAcquiredBrowser && browser && !resolvedIsExternalCdp) {
-      await browser.close().catch(() => {});
-      browser = undefined;
+    if (backend) {
+      await backend.closeContext(newlyCreatedContext);
+      if (newlyAcquiredBrowser && browser) {
+        await backend.closeBrowser(browser);
+        browser = undefined;
+      }
     }
     throw mapBrowserError(err);
   } finally {
     if (leaseHeld && leasedSessionId) {
       await member.releasePreviewSessionLease(leasedSessionId, leaseId).catch(() => {});
     }
-    await disconnectBrowser(browser);
+    await (backend ? backend.disconnect(browser) : disconnectBrowser(browser));
   }
 }
 

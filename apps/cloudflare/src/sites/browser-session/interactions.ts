@@ -24,7 +24,7 @@ import type {
   FlamingoPreviewRuntimeContract as FlamingoPreviewRuntime,
   PreviewBrowserRoleOverride,
 } from "../browser-session-types.ts";
-import { preparePreview, settleFrame, type PreparedPreview } from "../preview.ts";
+import { preparePreview, settleFrame, type PreparedPreview } from "./prepare.ts";
 import { applyPageEmulation, restoreEmulationViaCdp } from "./cdp-page.ts";
 import {
   ACTION_SETTLE_MS,

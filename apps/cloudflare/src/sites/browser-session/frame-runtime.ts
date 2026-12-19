@@ -24,7 +24,7 @@ import {
   settleFrame,
   STANDALONE_PREVIEW_PATH,
   type PreparedPreview,
-} from "../preview.ts";
+} from "./prepare.ts";
 import { PREVIEW_RUNTIME_JS } from "../preview-runtime-bundle.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../preview-token.ts";
 import { SITE_FRAME_ELEMENT_ID } from "../shell-config.ts";

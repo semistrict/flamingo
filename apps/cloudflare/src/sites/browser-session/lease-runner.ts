@@ -1,4 +1,4 @@
-import type { Browser, BrowserWorker, Frame, Page } from "@cloudflare/puppeteer";
+import type { Browser, Frame, Page } from "@cloudflare/puppeteer";
 import {
   createId,
   FlamingoError,
@@ -13,7 +13,11 @@ import type {
   PreviewBrowserSessionState,
   PreviewBrowserTabState,
 } from "../browser-session-types.ts";
-import { mapBrowserError, resolveBrowserBinding } from "../preview.ts";
+import {
+  resolveBrowserBackend,
+  type BrowserBackendAdapter,
+  type BrowserBackendKind,
+} from "./backend.ts";
 import {
   attachTurnHooks,
   getPageTargetId,
@@ -31,6 +35,7 @@ import {
   type PreviewBrowserConnector,
 } from "./connector.ts";
 import { refreshPreviewCookieIfNeeded, requireTargetFrame } from "./frame-runtime.ts";
+import { mapBrowserError } from "./prepare.ts";
 import { defaultRoleInfo } from "./tab-state.ts";
 
 export interface ActiveTabContext<P = undefined> {
@@ -70,51 +75,31 @@ export class PreviewSessionRunner {
     this.connector = connector;
   }
 
+  backendFor(session?: { backendKind?: BrowserBackendKind }): BrowserBackendAdapter {
+    return resolveBrowserBackend(this.env, this.connector, session?.backendKind);
+  }
+
   async disposeRemoteHandles(
     auth: AuthContext,
     handles: readonly PreviewBrowserDisposableHandle[],
   ): Promise<void> {
     if (handles.length === 0) return;
-    let binding: BrowserWorker;
-    let isExternalCdp: boolean;
-    try {
-      ({ binding, isExternalCdp } = resolveBrowserBinding(this.env));
-    } catch {
-      return;
-    }
     const acked: string[] = [];
     for (const handle of handles) {
+      let backend: BrowserBackendAdapter;
+      try {
+        backend = this.backendFor(handle);
+      } catch {
+        return;
+      }
       let browser: Browser | undefined;
       try {
-        browser = await this.connector.reconnect(binding, {
-          cdpSessionId: handle.cdpSessionId,
-          isExternalCdp: handle.backendKind === "external_cdp" || isExternalCdp,
-        });
-        if (handle.backendKind === "external_cdp") {
-          const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
-          for (const ctxId of handle.browserContextIds) {
-            const ctx = contexts.find((c) => c.id === ctxId);
-            if (ctx) {
-              try {
-                await ctx.close();
-              } catch (err) {
-                if (!isPermanentSessionGoneError(err)) throw err;
-              }
-            }
-          }
-          await disconnectBrowser(browser);
-          browser = undefined;
-        } else {
-          try {
-            await browser.close();
-          } catch (err) {
-            if (!isPermanentSessionGoneError(err)) throw err;
-          }
-          browser = undefined;
-        }
+        browser = await backend.connectExisting(handle.cdpSessionId);
+        await backend.disposeSession(browser, handle.browserContextIds);
+        browser = undefined;
         acked.push(handle.sessionId);
       } catch (err) {
-        await disconnectBrowser(browser);
+        await backend.disconnect(browser);
         if (isPermanentSessionGoneError(err)) {
           acked.push(handle.sessionId);
         }
@@ -196,6 +181,7 @@ export class PreviewSessionRunner {
     const member = memberStub(this.env, auth);
     let leaseHeld = true;
     let browser: Browser | undefined;
+    let backend: BrowserBackendAdapter | undefined;
     try {
       const tabIndex = Math.min(Math.max(state.activeTabIndex, 0), state.tabs.length - 1);
       state.activeTabIndex = tabIndex;
@@ -213,12 +199,9 @@ export class PreviewSessionRunner {
         preparedData = prep.data;
       }
 
-      const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
+      backend = this.backendFor(state);
       try {
-        browser = await this.connector.reconnect(binding, {
-          cdpSessionId: state.cdpSessionId,
-          isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-        });
+        browser = await backend.connectExisting(state.cdpSessionId);
       } catch (err) {
         if (isPermanentSessionGoneError(err)) {
           await member
@@ -295,7 +278,7 @@ export class PreviewSessionRunner {
       if (leaseHeld) {
         await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       }
-      await disconnectBrowser(browser);
+      await (backend ? backend.disconnect(browser) : disconnectBrowser(browser));
     }
   }
 
@@ -307,40 +290,18 @@ export class PreviewSessionRunner {
     const member = memberStub(this.env, auth);
     let leaseHeld = true;
     let browser: Browser | undefined;
+    let backend: BrowserBackendAdapter | undefined;
     try {
-      const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
+      backend = this.backendFor(state);
       try {
-        browser = await this.connector.reconnect(binding, {
-          cdpSessionId: state.cdpSessionId,
-          isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-        });
+        browser = await backend.connectExisting(state.cdpSessionId);
         const contextIds = new Set<string>();
         if (state.browserContextId) contextIds.add(state.browserContextId);
         for (const tab of state.tabs) {
           if (tab.browserContextId) contextIds.add(tab.browserContextId);
         }
-        if (state.backendKind === "external_cdp") {
-          const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
-          for (const ctxId of contextIds) {
-            const ctx = contexts.find((c) => c.id === ctxId);
-            if (ctx) {
-              try {
-                await ctx.close();
-              } catch (err) {
-                if (!isPermanentSessionGoneError(err)) throw err;
-              }
-            }
-          }
-          await disconnectBrowser(browser);
-          browser = undefined;
-        } else {
-          try {
-            await browser.close();
-          } catch (err) {
-            if (!isPermanentSessionGoneError(err)) throw err;
-          }
-          browser = undefined;
-        }
+        await backend.disposeSession(browser, contextIds);
+        browser = undefined;
       } catch (err) {
         if (!isPermanentSessionGoneError(err)) {
           throw mapBrowserError(err);
@@ -353,7 +314,7 @@ export class PreviewSessionRunner {
       if (leaseHeld) {
         await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       }
-      await disconnectBrowser(browser);
+      await (backend ? backend.disconnect(browser) : disconnectBrowser(browser));
     }
   }
 

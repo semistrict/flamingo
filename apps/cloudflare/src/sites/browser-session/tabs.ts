@@ -8,11 +8,10 @@ import {
 } from "@flamingo/protocol";
 import { MAX_TABS_PER_PREVIEW_SESSION } from "../../dos/member-do.ts";
 import type { PreviewBrowserRoleOverride, PreviewBrowserTabState } from "../browser-session-types.ts";
-import { mapBrowserError, preparePreview, resolveBrowserBinding, type PreparedPreview } from "../preview.ts";
+import type { BrowserBackendAdapter } from "./backend.ts";
 import {
   applyPageEmulation,
   attachTurnHooks,
-  createIsolatedTabPage,
   getPageTargetId,
   resolveTabContextAndPage,
 } from "./cdp-page.ts";
@@ -26,6 +25,7 @@ import {
 } from "./connector.ts";
 import { captureTabSnapshot, navigatePageToPrepared, requireTargetFrame } from "./frame-runtime.ts";
 import type { PreviewSessionRunner } from "./lease-runner.ts";
+import { mapBrowserError, preparePreview, type PreparedPreview } from "./prepare.ts";
 import {
   buildTabSummaries,
   defaultRoleInfo,
@@ -106,6 +106,7 @@ async function openNewTab(
   }
   let leaseHeld = true;
   let browser: Browser | undefined;
+  let backend: BrowserBackendAdapter | undefined;
   let createdContext: BrowserContext | null = null;
   let createdPage: Page | null = null;
   try {
@@ -147,12 +148,9 @@ async function openNewTab(
       );
     }
 
-    const { binding, isExternalCdp } = resolveBrowserBinding(runner.env);
-    browser = await runner.connector.reconnect(binding, {
-      cdpSessionId: state.cdpSessionId,
-      isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-    });
-    const created = await createIsolatedTabPage(browser);
+    backend = runner.backendFor(state);
+    browser = await backend.connectExisting(state.cdpSessionId);
+    const created = await backend.openContext(browser);
     const page = created.page;
     createdContext = created.context;
     createdPage = page;
@@ -226,8 +224,8 @@ async function openNewTab(
       role: newTab.roleInfo,
     };
   } catch (err) {
-    if (createdContext) {
-      await createdContext.close().catch(() => {});
+    if (createdContext && backend) {
+      await backend.closeContext(createdContext);
     } else if (createdPage && typeof createdPage.close === "function") {
       await createdPage.close().catch(() => {});
     }
@@ -236,7 +234,7 @@ async function openNewTab(
     if (leaseHeld) {
       await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
     }
-    await disconnectBrowser(browser);
+    await (backend ? backend.disconnect(browser) : disconnectBrowser(browser));
   }
 }
 
@@ -266,13 +264,10 @@ async function closeTab(
     return { sessionId: state.sessionId, activeTabIndex: -1, tabs: [] };
   }
 
-  const { binding, isExternalCdp } = resolveBrowserBinding(runner.env);
+  const backend = runner.backendFor(state);
   let browser: Browser | undefined;
   try {
-    browser = await runner.connector.reconnect(binding, {
-      cdpSessionId: state.cdpSessionId,
-      isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-    });
+    browser = await backend.connectExisting(state.cdpSessionId);
     const targetTab = state.tabs[idx]!;
     const resolved = await resolveTabContextAndPage(browser, state, targetTab).catch((err) => {
       if (isPermanentSessionGoneError(err)) return { context: null, page: null };
@@ -282,11 +277,7 @@ async function closeTab(
       targetTab.browserContextId !== undefined &&
       state.tabs.some((t, i) => i !== idx && t.browserContextId === targetTab.browserContextId);
     if (resolved.context && targetTab.browserContextId && !remainingShareContext) {
-      try {
-        await resolved.context.close();
-      } catch (err) {
-        if (!isPermanentSessionGoneError(err)) throw err;
-      }
+      await backend.closeContext(resolved.context, { throwOnTransient: true });
     } else if (resolved.page && typeof resolved.page.close === "function") {
       try {
         await resolved.page.close();
@@ -317,7 +308,7 @@ async function closeTab(
     if (leaseHeld) {
       await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
     }
-    await disconnectBrowser(browser);
+    await backend.disconnect(browser);
   }
 }
 
