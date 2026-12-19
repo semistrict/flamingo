@@ -12,7 +12,7 @@ import {
   type MemberContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { classifyMembershipChange, matchesWhere } from "@flamingo/core";
+import { classifyMembershipChange, isDatabaseOwner, matchesWhere } from "@flamingo/core";
 import { isAuthExpired, sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import {
   isListAllowed,
@@ -406,6 +406,13 @@ export function broadcastInvalidationNow(
     if (!raw) continue;
     if (raw.isGuest || raw.member?.isGuest || raw.roleSimulation || raw.temporary || raw.enforceRules) continue;
     if (isAuthExpired(raw, nowMs)) continue;
+    let hydrated: AuthContext;
+    try {
+      hydrated = ctx.deps.hydrateAuth(raw);
+    } catch {
+      continue;
+    }
+    if (!isDatabaseOwner(hydrated)) continue;
     try {
       ws.send(payload);
     } catch {

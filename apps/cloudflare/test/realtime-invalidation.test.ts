@@ -336,4 +336,86 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
       guestWs.close();
     }
   });
+
+  it("downgrades non-owner org members requesting ?mode=inspector to site mode (no invalidate frames, LiveQuery still works)", async () => {
+    const ctx = await bootstrapDatabase("invalidation-non-owner");
+    await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: "match /tasks/{id} { allow read: if request.auth != null; }",
+    });
+
+    const ownerInspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
+    const nonOwnerAttempt = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey, "?mode=inspector");
+
+    try {
+      // Non-owner can still use normal LiveQuery subscriptions governed by Security Rules
+      nonOwnerAttempt.ws.send(
+        JSON.stringify({ op: "subscribe", subId: "sub_tasks", collection: "tasks", includeInitial: false }),
+      );
+      const subAck = await nonOwnerAttempt.reader.next();
+      expect(subAck).toMatchObject({ op: "subscribed", subId: "sub_tasks" });
+
+      // Record mutation delivers a normal LiveQuery `event` to the non-owner, and `invalidate` ONLY to the owner
+      await ctx.dbStub.createRecord(ctx.ownerAuth, "tasks", { title: "Visible task" }, { id: "t1" });
+      const liveEvent = await nonOwnerAttempt.reader.next();
+      expect(liveEvent).toMatchObject({ op: "event", subId: "sub_tasks", event: "create" });
+
+      const ownerRecFrame = await ownerInspector.reader.nextInvalidation();
+      expect(ownerRecFrame.areas).toEqual(expect.arrayContaining(["records", "meta"]));
+
+      // Control-plane mutations push invalidate ONLY to owner, never to non-owner
+      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+        rules: "match /tasks/{id} { allow read, write: if request.auth != null; }",
+      });
+      await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["viewer"]);
+      const ownerRulesFrame = await ownerInspector.reader.nextInvalidation();
+      expect(ownerRulesFrame.areas).toEqual(expect.arrayContaining(["rules", "audit"]));
+      const ownerRolesFrame = await ownerInspector.reader.nextInvalidation();
+      expect(ownerRolesFrame.areas).toEqual(expect.arrayContaining(["roles", "audit"]));
+
+      await nonOwnerAttempt.reader.expectNoInvalidation(150);
+    } finally {
+      ownerInspector.ws.close();
+      nonOwnerAttempt.ws.close();
+    }
+  });
+
+  it("stops sending invalidate frames immediately when an owner's database owner role is revoked mid-connection", async () => {
+    const ctx = await bootstrapDatabase("invalidation-owner-revoked");
+    // Grant database `owner` role to non-admin org member
+    await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["owner"]);
+
+    const adminInspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
+    const coOwnerInspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey, "?mode=inspector");
+
+    try {
+      // While holding `owner`, co-owner receives control-plane invalidations
+      await ctx.dbStub.createRecord(ctx.ownerAuth, "items", { name: "before-revoke" }, { id: "i1" });
+      const adminBefore = await adminInspector.reader.nextInvalidation();
+      expect(adminBefore.areas).toEqual(expect.arrayContaining(["records", "meta"]));
+      const coOwnerBefore = await coOwnerInspector.reader.nextInvalidation();
+      expect(coOwnerBefore.areas).toEqual(expect.arrayContaining(["records", "meta"]));
+
+      // Revoke co-owner's `owner` role mid-connection
+      await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
+      const adminRoleChange = await adminInspector.reader.nextInvalidation();
+      expect(adminRoleChange.areas).toEqual(expect.arrayContaining(["roles", "audit"]));
+
+      // Subsequent control-plane and data mutations still reach admin, but NEVER reach the demoted user
+      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+        rules: "match /items/{id} { allow read: if request.auth != null; }",
+      });
+      const adminRules = await adminInspector.reader.nextInvalidation();
+      expect(adminRules.areas).toEqual(expect.arrayContaining(["rules", "audit"]));
+
+      await ctx.dbStub.createRecord(ctx.ownerAuth, "items", { name: "after-revoke" }, { id: "i2" });
+      const adminAfter = await adminInspector.reader.nextInvalidation();
+      expect(adminAfter.areas).toEqual(expect.arrayContaining(["records", "meta"]));
+
+      await coOwnerInspector.reader.expectNoInvalidation(150);
+    } finally {
+      adminInspector.ws.close();
+      coOwnerInspector.ws.close();
+    }
+  });
 });

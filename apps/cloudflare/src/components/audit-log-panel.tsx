@@ -262,6 +262,7 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
   const hasPaginatedRef = useRef(false);
   const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
@@ -276,9 +277,10 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
 
   const fetchEntries = useCallback(
     async (opts: { cursor?: string | null; append?: boolean; silent?: boolean } = {}) => {
-      abortControllerRef.current?.abort();
+      const targetAbortRef = opts.append ? loadMoreAbortRef : abortControllerRef;
+      targetAbortRef.current?.abort();
       const controller = new AbortController();
-      abortControllerRef.current = controller;
+      targetAbortRef.current = controller;
 
       if (opts.append) setLoadingMore(true);
       else if (!opts.silent) setLoading(true);
@@ -313,7 +315,10 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
         const incoming = data.entries ?? [];
         if (opts.append) {
           hasPaginatedRef.current = true;
-          setEntries((prev) => [...prev, ...incoming]);
+          setEntries((prev) => {
+            const seen = new Set(prev.map((e) => e.id));
+            return [...prev, ...incoming.filter((e) => !seen.has(e.id))];
+          });
           setNextCursor(data.nextCursor ?? null);
         } else if (opts.silent && hasPaginatedRef.current) {
           setEntries((prev) => {
@@ -330,9 +335,12 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Network error");
       } finally {
+        if (targetAbortRef.current === controller) {
+          targetAbortRef.current = null;
+        }
         if (!controller.signal.aborted) {
-          setLoading(false);
-          setLoadingMore(false);
+          if (opts.append) setLoadingMore(false);
+          else setLoading(false);
         }
       }
     },
@@ -341,9 +349,13 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
 
   useEffect(() => {
     hasPaginatedRef.current = false;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    setLoadingMore(false);
     void fetchEntries();
     return () => {
       abortControllerRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [fetchEntries]);
 
@@ -364,7 +376,9 @@ export function AuditLogPanel({ scope, databaseId, title, description, liveVersi
   useEffect(() => {
     if (scope !== "org" || typeof window === "undefined") return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const onOrgChanged = () => {
+    const onOrgChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ areas?: string[] }>).detail;
+      if (Array.isArray(detail?.areas) && !detail.areas.includes("audit")) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;

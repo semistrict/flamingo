@@ -33,14 +33,17 @@ export function useOrgWatcher(params?: {
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const epochRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!enabled) {
+      epochRef.current = null;
       setOrgLiveConnected(false);
       return;
     }
 
     let disposed = false;
+    epochRef.current = null;
     let activeFetch: AbortController | null = null;
     let wakeWaiter: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -136,6 +139,7 @@ export function useOrgWatcher(params?: {
         try {
           const search = new URLSearchParams({ timeoutMs: String(LONG_POLL_TIMEOUT_MS) });
           if (lastSeq !== null) search.set("afterSeq", String(lastSeq));
+          if (epochRef.current !== null) search.set("epoch", epochRef.current);
           setOrgLiveConnected(true);
           const res = await fetch(`/api/console/org/watch?${search.toString()}`, {
             signal: controller.signal,
@@ -153,10 +157,16 @@ export function useOrgWatcher(params?: {
           if (disposed) return;
           backoffIndex = 0;
           setOrgLiveConnected(true);
-          const isNewer = lastSeq === null ? true : data.seq !== lastSeq;
+          const epochChanged =
+            epochRef.current !== null && Boolean(data.epoch) && data.epoch !== epochRef.current;
+          if (data.epoch) epochRef.current = data.epoch;
+          const isNewer = lastSeq === null ? true : data.seq !== lastSeq || epochChanged;
           lastSeq = data.seq;
           if (!data.timedOut && isNewer) {
             emitOrgChange(data.seq, data.areas);
+          }
+          if (data.evicted) {
+            await waitDelay(3_000 + Math.random() * 5_000);
           }
         } catch {
           if (disposed) return;

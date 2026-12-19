@@ -5,7 +5,7 @@ import {
   type AuthContext,
   type LiveQueryClientFrame,
 } from "@flamingo/protocol";
-import { isAuthenticatedOrgMember } from "@flamingo/core";
+import { isAuthenticatedOrgMember, isDatabaseOwner } from "@flamingo/core";
 import { jsonError } from "../../http.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../../realtime-headers.ts";
 import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
@@ -67,16 +67,24 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
 
   const url = new URL(request.url);
   const requestedMode = url.searchParams.get("mode");
-  const mode: LiveSocketMode =
+  const wantInspector =
     requestedMode === "inspector" &&
     !bindingSocket &&
     !preAuth.isGuest &&
     !preAuth.member?.isGuest &&
     !preAuth.roleSimulation &&
     !preAuth.temporary &&
-    !preAuth.enforceRules
-      ? "inspector"
-      : "site";
+    !preAuth.enforceRules;
+  let mode: LiveSocketMode = "site";
+  if (wantInspector) {
+    try {
+      if (isDatabaseOwner(ctx.deps.hydrateAuth(preAuth))) {
+        mode = "inspector";
+      }
+    } catch {
+      mode = "site";
+    }
+  }
 
   ctx.auth.pruneDeadSocketsSync();
   ctx.deps.acceptWebSocket(server, [socketId]);

@@ -93,6 +93,7 @@ export function useInspectorRealtime({
     const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const markLive = () => {
+      backoffMs = 1000;
       setLiveStatus("live");
       if (wasEverLive && awaitingReconnectLive) {
         awaitingReconnectLive = false;
@@ -168,7 +169,6 @@ export function useInspectorRealtime({
           }
           return;
         }
-        backoffMs = 1000;
         ws.send(JSON.stringify({ op: "presence", page: "/inspector" }));
         sendSubscribe(ws, selectedCollectionRef.current);
         if (pingTimer) clearInterval(pingTimer);

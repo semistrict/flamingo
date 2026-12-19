@@ -70,6 +70,8 @@ interface ConsoleHomeProps {
 }
 
 const EMPTY_FILTERS: readonly DatabaseFilterKey[] = [];
+const ORG_INVALIDATE_DEBOUNCE_MS = 250;
+const ORG_INVALIDATE_COOLDOWN_MS = 1_500;
 
 export function ConsoleHome({
   initialOverview,
@@ -93,6 +95,7 @@ export function ConsoleHome({
   const [sort, setSort] = useState<DatabaseSortKey>(routeSort);
   const [activeFilters, setActiveFilters] = useState<DatabaseFilterKey[]>(() => [...routeFilters]);
   const invalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastInvalidateAtRef = useRef(0);
 
   const routeFilterKey = serializeDatabaseFilters(routeFilters) ?? "";
 
@@ -112,6 +115,7 @@ export function ConsoleHome({
     return () => {
       if (invalidateTimerRef.current !== null) {
         clearTimeout(invalidateTimerRef.current);
+        invalidateTimerRef.current = null;
       }
     };
   }, []);
@@ -123,18 +127,22 @@ export function ConsoleHome({
           area === "databases" || area === "folders" || area === "theme" || area === "access",
       );
       if (!relevant) return;
-      if (invalidateTimerRef.current !== null) {
-        clearTimeout(invalidateTimerRef.current);
-      }
+      if (invalidateTimerRef.current !== null) return;
+      const elapsed = Date.now() - lastInvalidateAtRef.current;
+      const delayMs =
+        elapsed >= ORG_INVALIDATE_COOLDOWN_MS
+          ? ORG_INVALIDATE_DEBOUNCE_MS
+          : ORG_INVALIDATE_COOLDOWN_MS - elapsed;
       invalidateTimerRef.current = setTimeout(() => {
         invalidateTimerRef.current = null;
+        lastInvalidateAtRef.current = Date.now();
         void router.invalidate();
-      }, 250);
+      }, delayMs);
     },
     [router],
   );
 
-  useOrgWatcher({ onChange: handleOrgChange });
+  useOrgWatcher({ enabled: !initialOverview.isGuest, onChange: handleOrgChange });
 
   useEffect(() => {
     setFilter(searchQuery);
