@@ -1,12 +1,62 @@
-import { Clock, Loader2, Plus, Search, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Clock, Filter, Layers, Loader2, Plus, Search, X, Zap } from "lucide-react";
 import type { CollectionNode } from "@/lib/collection-tree.ts";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import type { InspectorQueryExplain } from "@/server/inspector-fns.ts";
 import { CollectionBreadcrumbs, CollectionSidebar } from "@/components/collection-navigation";
-import { DocumentRow } from "@/components/inspector/record-views";
+import {
+  DocumentRow,
+  inferQuickFilterFacets,
+  type QuickFilterFacet,
+} from "@/components/inspector/record-views";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+function QueryPlanPill({ explain }: { explain: InspectorQueryExplain }) {
+  const isIndexed = explain.mode === "indexed";
+  const tooltipText = [
+    `Plan: ${explain.indexUsed}`,
+    `Scanned: ${explain.rowsScanned} ${explain.rowsScanned === 1 ? "row" : "rows"}`,
+    explain.scanLimit !== undefined ? `Scan limit: ${explain.scanLimit}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <div
+            tabIndex={0}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2 py-0.5 text-[10px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            <Badge
+              variant={isIndexed ? "success" : "outline"}
+              className="gap-1 border-0 bg-transparent px-0 py-0 text-[10px] font-semibold"
+            >
+              {isIndexed ? (
+                <Zap className="size-2.5 shrink-0" />
+              ) : (
+                <Layers className="size-2.5 shrink-0" />
+              )}
+              <span>{isIndexed ? "Index" : "Scan"}</span>
+            </Badge>
+            <span className="text-border" aria-hidden="true">
+              ·
+            </span>
+            <span className="truncate font-mono">
+              {explain.rowsScanned}
+              {!isIndexed && explain.scanLimit !== undefined ? `/${explain.scanLimit}` : ""} scanned
+            </span>
+          </div>
+        }
+      />
+      <TooltipContent>{tooltipText}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** Pane 1: Root collections sidebar with record-count badges and empty state. */
 export function CollectionsPane({
@@ -52,7 +102,7 @@ export function CollectionsPane({
   );
 }
 
-/** Pane 2: Documents list with breadcrumbs, server-side search, query plan, and cursor pagination. */
+/** Pane 2: Documents list with breadcrumbs, server-side search, quick filter chips, query plan, and pagination. */
 export function RecordsListPane({
   selectedCollection,
   records,
@@ -98,6 +148,37 @@ export function RecordsListPane({
   onSelectPath: (path: string) => void;
   onLoadMore: () => void;
 }) {
+  const liveFacets = useMemo(() => inferQuickFilterFacets(records), [records]);
+  const [cachedFacets, setCachedFacets] = useState<{
+    collection: string;
+    facets: QuickFilterFacet[];
+  } | null>(null);
+
+  // Preserve facet chips discovered on the unfiltered collection page while toggling a chip filter.
+  useEffect(() => {
+    if (!selectedCollection) {
+      setCachedFacets(null);
+      return;
+    }
+    if (loadingRecords) return;
+    if (!activeServerSearch) {
+      setCachedFacets({ collection: selectedCollection, facets: liveFacets });
+      return;
+    }
+    setCachedFacets((prev) => (prev && prev.collection !== selectedCollection ? null : prev));
+  }, [selectedCollection, activeServerSearch, loadingRecords, liveFacets]);
+
+  const displayedFacets =
+    selectedCollection && cachedFacets?.collection === selectedCollection
+      ? cachedFacets.facets
+      : liveFacets;
+
+  const trimmedSearch = searchQuery.trim();
+
+  function handleToggleChip(expr: string) {
+    onSearchQueryChange(trimmedSearch === expr ? "" : expr);
+  }
+
   return (
     <section className="flex max-h-72 flex-col border-b border-border bg-background/20 lg:max-h-none lg:border-r lg:border-b-0">
       <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
@@ -118,6 +199,7 @@ export function RecordsListPane({
             {recordsTruncated ? "+" : ""}
           </span>
         </div>
+
         <div className="relative">
           {searchingServer ? (
             <Loader2 className="pointer-events-none absolute top-2 left-2.5 size-3.5 animate-spin text-primary" />
@@ -129,32 +211,61 @@ export function RecordsListPane({
             onChange={(e) => onSearchQueryChange(e.target.value)}
             placeholder="Search records or field==value…"
             aria-label="Search collection records"
-            className="h-9 pr-7 pl-8 sm:h-7.5 sm:text-xs"
+            className="h-9 pr-8 pl-8 sm:h-7.5 sm:text-xs"
           />
           {searchQuery.length > 0 && (
-            <button
+            <Button
               type="button"
+              size="xs"
+              variant="ghost"
               onClick={() => onSearchQueryChange("")}
               aria-label="Clear search"
               title="Clear search"
-              className="absolute top-1.5 right-1.5 inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="absolute top-1.5 right-1 size-5 p-0 text-muted-foreground hover:text-foreground sm:top-1"
             >
               <X className="size-3" />
-            </button>
+            </Button>
           )}
         </div>
+
+        {displayedFacets.length > 0 && !recordsError && !loadingRecords && (
+          <div className="space-y-1.5 pt-0.5" aria-label="Quick field filters">
+            {displayedFacets.map((facet) => (
+              <div key={facet.field} className="flex flex-wrap items-center gap-1">
+                <span className="inline-flex items-center gap-1 pr-0.5 font-mono text-[10px] text-muted-foreground">
+                  <Filter className="size-2.5 opacity-70" />
+                  <span>{facet.field}:</span>
+                </span>
+                {facet.chips.map((chip) => {
+                  const isActive = trimmedSearch === chip.expr;
+                  return (
+                    <Button
+                      key={chip.expr}
+                      type="button"
+                      size="xs"
+                      variant={isActive ? "default" : "outline"}
+                      aria-pressed={isActive}
+                      onClick={() => handleToggleChip(chip.expr)}
+                      title={isActive ? `Clear filter ${chip.expr}` : `Filter by ${chip.expr}`}
+                      className={`h-5 gap-1 rounded-full px-2 font-mono text-[10px] ${
+                        isActive
+                          ? "border border-primary/40 bg-primary/18 text-primary shadow-none hover:bg-primary/25 dark:text-pink-100"
+                          : "border-border/80 bg-card/60 text-muted-foreground hover:border-primary/35 hover:text-foreground"
+                      }`}
+                    >
+                      <span className="max-w-28 truncate">{chip.label}</span>
+                      <span className="opacity-65">{chip.count}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+
         {queryExplain && !recordsError && (
-          <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-            <Badge
-              variant={queryExplain.mode === "indexed" ? "success" : "outline"}
-              className="px-1.5 py-0 text-[10px] font-medium"
-              title={`Query plan: ${queryExplain.indexUsed}`}
-            >
-              {queryExplain.mode === "indexed" ? "Indexed" : "Scan"}
-            </Badge>
-            <span className="truncate font-mono" title={queryExplain.indexUsed}>
-              {queryExplain.rowsScanned} scanned
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <QueryPlanPill explain={queryExplain} />
           </div>
         )}
       </div>

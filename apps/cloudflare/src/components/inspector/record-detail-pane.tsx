@@ -1,18 +1,41 @@
-import { useMemo, type FormEvent } from "react";
-import { Braces, Database, ExternalLink, ListTree, Loader2, Save, Trash2 } from "lucide-react";
-import { RESERVED_PAGES_COLLECTION } from "@flamingo/protocol";
+import { useMemo, useState, type FormEvent } from "react";
+import { useParams, useRouter } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  Braces,
+  CopyPlus,
+  Database,
+  ExternalLink,
+  ListTree,
+  Loader2,
+  Save,
+  Trash2,
+} from "lucide-react";
+import { isReservedPath, RESERVED_PAGES_COLLECTION } from "@flamingo/protocol";
 import type { CollectionNode } from "@/lib/collection-tree.ts";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { SubcollectionList } from "@/components/collection-navigation";
+import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
-import { FieldValueRenderer } from "@/components/inspector/record-views";
+import { FieldInspector } from "@/components/inspector/field-inspector";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { toastManager } from "@/components/ui/toast";
+import { createInspectorRecord } from "@/server/inspector-fns.ts";
 import { formatJsonEditor, parseJsonSafe, shortId } from "./inspector-types";
 
-/** Pane 3: Document Inspector (Fields table + Subcollections + Metadata) & Live JSON Editor. */
+function formatTwoSpaceJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+/** Pane 3: Document Inspector (Structured Fields + Subcollections + Metadata) & Live JSON Editor. */
 export function RecordDetailPane({
   selectedRecord,
   selectedDocumentPath,
@@ -26,6 +49,7 @@ export function RecordDetailPane({
   savingEdit,
   editError,
   externalConflictVersion,
+  databaseId,
   onDetailModeChange,
   onEditJsonChange,
   onEditErrorChange,
@@ -36,6 +60,9 @@ export function RecordDetailPane({
   onSelectCollection,
   onAddSubcollection,
   onEditAsset,
+  onQuickFilter,
+  onDuplicateRecord,
+  onSelectRef,
 }: {
   selectedRecord: InspectorRecordItem | null;
   selectedDocumentPath: string | null;
@@ -49,6 +76,7 @@ export function RecordDetailPane({
   savingEdit: boolean;
   editError: string | null;
   externalConflictVersion: number | null;
+  databaseId?: string;
   onDetailModeChange: (mode: "fields" | "json") => void;
   onEditJsonChange: (json: string) => void;
   onEditErrorChange: (error: string | null) => void;
@@ -59,25 +87,102 @@ export function RecordDetailPane({
   onSelectCollection: (collection: string) => void;
   onAddSubcollection: (collectionPrefix: string) => void;
   onEditAsset: (target: { record: InspectorRecordItem; field: string; assetId: string }) => void;
+  onQuickFilter?: (expr: string) => void;
+  onDuplicateRecord?: (record: InspectorRecordItem) => void | Promise<void>;
+  onSelectRef?: (refPath: string) => void;
 }) {
+  const router = useRouter();
+  const routeParams = useParams({ strict: false }) as { databaseId?: string };
+  const createRecordFn = useServerFn(createInspectorRecord);
+  const [duplicating, setDuplicating] = useState(false);
+
+  const resolvedDatabaseId = databaseId ?? routeParams.databaseId;
+
   const selectedParsedData = useMemo(
     () => (selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null),
     [selectedRecord],
   );
 
+  const formattedRecordJson = useMemo(
+    () => (selectedRecord ? formatTwoSpaceJson(selectedRecord.dataJson) : ""),
+    [selectedRecord],
+  );
+
+  const copyJsonValue = useMemo(() => {
+    if (!selectedRecord) return "";
+    if (detailMode === "json" && isDirty) {
+      return formatTwoSpaceJson(editJson);
+    }
+    return formattedRecordJson;
+  }, [selectedRecord, detailMode, isDirty, editJson, formattedRecordJson]);
+
+  const canDuplicate =
+    selectedRecord !== null &&
+    !isReservedPath(selectedRecord.collection) &&
+    Boolean(onDuplicateRecord || resolvedDatabaseId);
+
+  async function handleDuplicate() {
+    if (!selectedRecord || duplicating) return;
+    setDuplicating(true);
+    try {
+      if (onDuplicateRecord) {
+        await onDuplicateRecord(selectedRecord);
+        return;
+      }
+      if (!resolvedDatabaseId) return;
+      const res = await createRecordFn({
+        data: {
+          databaseId: resolvedDatabaseId,
+          collection: selectedRecord.collection,
+          dataJson: formattedRecordJson,
+        },
+      });
+      if (!res.ok) {
+        toastManager.add({
+          title: "Could not duplicate record",
+          description: res.error,
+          type: "error",
+        });
+        return;
+      }
+      toastManager.add({
+        title: `Duplicated to ${res.record.path}`,
+        type: "success",
+      });
+      await router.invalidate();
+      onSelectCollection(res.record.collection);
+    } catch (err) {
+      toastManager.add({
+        title: "Could not duplicate record",
+        description: err instanceof Error ? err.message : String(err),
+        type: "error",
+      });
+    } finally {
+      setDuplicating(false);
+    }
+  }
+
   return (
     <section className="flex min-w-0 flex-col bg-card/60">
       {!selectedRecord && selectedDocumentPath ? (
         <>
-          <div className="flex flex-wrap items-center gap-2 border-b border-border/80 px-4 py-2.5">
-            <CopyableId
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <CopyableId
+                value={selectedDocumentPath}
+                label="document path"
+                className="font-semibold text-foreground"
+              />
+              <Badge variant="outline" className="text-[10px] italic">
+                {recordsTruncated ? "not listed" : "no data"}
+              </Badge>
+            </div>
+            <CopyButton
               value={selectedDocumentPath}
-              label="document path"
-              className="font-semibold text-foreground"
+              label="Copy Path"
+              copiedLabel="Copied"
+              aria-label="Copy document path"
             />
-            <Badge variant="outline" className="text-[10px] italic">
-              {recordsTruncated ? "not listed" : "no data"}
-            </Badge>
           </div>
           <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
             <p className="text-xs text-muted-foreground">
@@ -129,34 +234,62 @@ export function RecordDetailPane({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-md border border-border bg-background/70 p-0.5">
-                <button
+            <div className="flex flex-wrap items-center gap-1.5">
+              <CopyButton
+                value={selectedRecord.path}
+                label="Copy Path"
+                copiedLabel="Copied"
+                aria-label="Copy record path"
+              />
+              <CopyButton
+                value={copyJsonValue}
+                label="Copy JSON"
+                copiedLabel="Copied"
+                aria-label="Copy formatted JSON"
+              />
+              {canDuplicate && (
+                <Button
                   type="button"
-                  onClick={() => onDetailModeChange("fields")}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
-                    detailMode === "fields"
-                      ? "bg-primary/15 text-primary dark:text-pink-100"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+                  size="xs"
+                  variant="outline"
+                  disabled={duplicating}
+                  onClick={() => void handleDuplicate()}
                 >
-                  <ListTree className="size-3" />
-                  Fields
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDetailModeChange("json")}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
-                    detailMode === "json"
-                      ? "bg-primary/15 text-primary dark:text-pink-100"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <Braces className="size-3" />
-                  Edit JSON
-                  {isDirty && <span className="size-1.5 rounded-full bg-amber-400" />}
-                </button>
-              </div>
+                  {duplicating ? (
+                    <>
+                      <Loader2 className="size-3 animate-spin" />
+                      <span>Duplicating…</span>
+                    </>
+                  ) : (
+                    <>
+                      <CopyPlus className="size-3" />
+                      <span>Duplicate</span>
+                    </>
+                  )}
+                </Button>
+              )}
+
+              <Tabs
+                value={detailMode}
+                onValueChange={(next) => {
+                  if (next === "fields" || next === "json") {
+                    onDetailModeChange(next);
+                  }
+                }}
+                className="gap-0"
+              >
+                <TabsList className="h-7 rounded-md p-0.5">
+                  <TabsTrigger value="fields" className="h-6 gap-1 px-2 py-0 text-xs">
+                    <ListTree className="size-3" />
+                    <span>Fields</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="json" className="h-6 gap-1 px-2 py-0 text-xs">
+                    <Braces className="size-3" />
+                    <span>JSON</span>
+                    {isDirty && <span className="size-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
 
               <Button
                 size="xs"
@@ -173,38 +306,19 @@ export function RecordDetailPane({
           {detailMode === "fields" ? (
             <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
               {selectedParsedData ? (
-                <div className="overflow-x-auto rounded-lg border border-border/80 bg-background/50">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-border/80 bg-background/80 text-left text-[11px] text-muted-foreground uppercase">
-                        <th className="w-28 px-3 py-2 font-medium sm:w-44">Field</th>
-                        <th className="px-3 py-2 font-medium">Value</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/60">
-                      {Object.entries(selectedParsedData).map(([field, value]) => (
-                        <tr key={field} className="align-top hover:bg-muted/25">
-                          <td className="px-3 py-2.5 font-mono font-medium break-words text-primary dark:text-pink-200">
-                            {field}
-                          </td>
-                          <td className="min-w-0 px-3 py-2.5">
-                            <FieldValueRenderer
-                              value={value}
-                              fieldPath={field}
-                              onEditAsset={(fieldPath, assetId) =>
-                                onEditAsset({
-                                  record: selectedRecord,
-                                  field: fieldPath,
-                                  assetId,
-                                })
-                              }
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <FieldInspector
+                  data={selectedParsedData}
+                  onQuickFilter={onQuickFilter}
+                  onSelectRef={onSelectRef}
+                  onSelectCollection={onSelectCollection}
+                  onEditAsset={(fieldPath, assetId) =>
+                    onEditAsset({
+                      record: selectedRecord,
+                      field: fieldPath,
+                      assetId,
+                    })
+                  }
+                />
               ) : (
                 <pre className="overflow-x-auto rounded-lg border border-border bg-background/70 p-3 font-mono text-xs">
                   {selectedRecord.dataJson}
