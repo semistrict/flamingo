@@ -60,7 +60,7 @@ describe("sanitizeValueForExport", () => {
         },
         list: ["ok", "[REDACTED]", ["[REDACTED]", 7]],
       },
-      nonSecretFlag: { $secret: false, label: "visible" },
+      nonSecretFlag: "[REDACTED]",
     });
 
     // Original object is not mutated.
@@ -76,6 +76,12 @@ describe("sanitizeValueForExport", () => {
     expect(sanitizeValueForExport(false)).toBe(false);
     expect(sanitizeValueForExport(null)).toBeNull();
     expect(sanitizeValueForExport(undefined)).toBeUndefined();
+  });
+
+  it("fails closed for any object containing a $secret key", () => {
+    expect(sanitizeValueForExport({ $secret: 123 })).toBe("[REDACTED]");
+    expect(sanitizeValueForExport({ $secret: null })).toBe("[REDACTED]");
+    expect(sanitizeValueForExport({ $secret: false, label: "hidden" })).toBe("[REDACTED]");
   });
 });
 
@@ -108,6 +114,9 @@ describe("escapeCsvCell", () => {
     expect(escapeCsvCell("\t=1+1")).toBe("'\t=1+1");
     expect(escapeCsvCell("\r=1+1")).toBe('"\'\r=1+1"');
     expect(escapeCsvCell("  =SUM(A1)")).toBe("'  =SUM(A1)");
+    expect(escapeCsvCell("\n=SUM(A1)")).toBe('"\'\n=SUM(A1)"');
+    expect(escapeCsvCell("\u00a0=CMD()")).toBe("'\u00a0=CMD()");
+    expect(escapeCsvCell("\u3000=CMD()")).toBe("'\u3000=CMD()");
     expect(escapeCsvCell('=HYPERLINK("https://evil.example","click")')).toBe(
       '"\'=HYPERLINK(""https://evil.example"",""click"")"',
     );
@@ -181,6 +190,28 @@ describe("serializeRecordsToCsv", () => {
       "id,data.createdAt,data.id,title,data.updatedAt,data.version,version,createdAt,updatedAt",
       "doc_1,custom-created,external-id-99,Item,custom-updated,v2.0,5,2026-03-01T00:00:00.000Z,2026-03-02T00:00:00.000Z",
     ]);
+  });
+
+  it("disambiguates simultaneous id and data.id keys with zero duplicate headers", () => {
+    const records = [
+      makeRecord({
+        id: "doc_1",
+        version: 1,
+        data: {
+          id: "external-id",
+          "data.id": "nested-external-id",
+        },
+      }),
+    ];
+
+    const lines = serializeRecordsToCsv(records).split("\r\n");
+    const headers = lines[0]?.split(",") ?? [];
+
+    expect(headers).toEqual(["id", "data.id", "data.data.id", "version", "createdAt", "updatedAt"]);
+    expect(new Set(headers).size).toBe(headers.length);
+    expect(lines[1]).toBe(
+      "doc_1,nested-external-id,external-id,1,2026-01-01T00:00:00.000Z,2026-01-02T00:00:00.000Z",
+    );
   });
 
   it("supports inspector records supplying dataJson", () => {

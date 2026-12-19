@@ -264,13 +264,20 @@ export function DatabaseInspector({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  const hasMoreRecords = Boolean(recordsState.nextCursor);
+
   function handleExportCsv() {
     const records = recordsState.filteredRecords;
     if (records.length === 0) return;
     const filename = buildExportFilename(selectedCollection ?? "", "csv");
     downloadExportFile(serializeRecordsToCsv(records), filename, "text/csv;charset=utf-8");
     const noun = records.length === 1 ? "record" : "records";
-    toastManager.add({ title: `Exported ${records.length} ${noun} to ${filename}`, type: "success" });
+    toastManager.add({
+      title: hasMoreRecords
+        ? `Exported ${records.length} loaded ${noun} to ${filename} (more exist — click Load more to include additional records)`
+        : `Exported ${records.length} ${noun} to ${filename}`,
+      type: "success",
+    });
   }
 
   function handleExportJson() {
@@ -279,7 +286,12 @@ export function DatabaseInspector({
     const filename = buildExportFilename(selectedCollection ?? "", "json");
     downloadExportFile(serializeRecordsToJson(records), filename, "application/json;charset=utf-8");
     const noun = records.length === 1 ? "record" : "records";
-    toastManager.add({ title: `Exported ${records.length} ${noun} to ${filename}`, type: "success" });
+    toastManager.add({
+      title: hasMoreRecords
+        ? `Exported ${records.length} loaded ${noun} to ${filename} (more exist — click Load more to include additional records)`
+        : `Exported ${records.length} ${noun} to ${filename}`,
+      type: "success",
+    });
   }
 
   async function handleCopyJson() {
@@ -288,7 +300,12 @@ export function DatabaseInspector({
     try {
       await navigator.clipboard.writeText(serializeRecordsToJson(records));
       const noun = records.length === 1 ? "record" : "records";
-      toastManager.add({ title: `Copied ${records.length} ${noun} as JSON`, type: "success" });
+      toastManager.add({
+        title: hasMoreRecords
+          ? `Copied ${records.length} loaded ${noun} as JSON (more exist — click Load more to include additional records)`
+          : `Copied ${records.length} ${noun} as JSON`,
+        type: "success",
+      });
     } catch (err) {
       toastManager.add({
         title: "Could not copy JSON",
@@ -360,7 +377,6 @@ export function DatabaseInspector({
                   </Button>
                   <Menu>
                     <MenuTrigger
-                      disabled={recordsState.filteredRecords.length === 0}
                       render={
                         <Button
                           type="button"
@@ -373,7 +389,9 @@ export function DatabaseInspector({
                       <Download className="size-3.5" />
                       <span>
                         {recordsState.filteredRecords.length > 0
-                          ? `Export (${recordsState.filteredRecords.length})`
+                          ? hasMoreRecords
+                            ? `Export loaded (${recordsState.filteredRecords.length})`
+                            : `Export (${recordsState.filteredRecords.length})`
                           : "Export"}
                       </span>
                     </MenuTrigger>

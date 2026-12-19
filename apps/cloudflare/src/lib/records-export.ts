@@ -1,4 +1,4 @@
-import type { RecordEnvelope } from "@flamingo/protocol";
+import { isSecretMarker, type RecordEnvelope } from "@flamingo/protocol";
 
 export type ExportableRecord =
   | Pick<RecordEnvelope, "id" | "path" | "version" | "createdAt" | "updatedAt" | "data">
@@ -8,12 +8,8 @@ export type ExportableRecord =
     });
 
 const RESERVED_CSV_METADATA_HEADERS = new Set(["id", "version", "createdAt", "updatedAt"]);
-const FORMULA_PREFIX_RE = /^(?:[\t\r]| *[=+\-@])/;
+const FORMULA_PREFIX_RE = /^(?:[\s\u00a0\u3000]*[=+\-@]|[\t\r])/;
 const CSV_NEEDS_QUOTES_RE = /[",\n\r]/;
-
-function isSecretMarker(obj: Record<string, unknown>): boolean {
-  return obj.$secret === true || typeof obj.$secret === "string";
-}
 
 function extractRecordData(record: ExportableRecord): Record<string, unknown> {
   if ("data" in record && record.data !== undefined) {
@@ -33,7 +29,7 @@ function extractRecordData(record: ExportableRecord): Record<string, unknown> {
 
 /**
  * Recursively clone a value for export, replacing Flamingo `$secret` marker
- * objects (`$secret === true` or `typeof $secret === "string"`) with `"[REDACTED]"`.
+ * objects (`isSecretMarker`, fail-closed for any object containing `$secret`) with `"[REDACTED]"`.
  */
 export function sanitizeValueForExport(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -97,13 +93,17 @@ export function serializeRecordsToCsv(records: readonly ExportableRecord[]): str
   }
   const dataKeys = [...dataKeySet].sort();
 
-  const headers = [
-    "id",
-    ...dataKeys.map((key) => (RESERVED_CSV_METADATA_HEADERS.has(key) ? `data.${key}` : key)),
-    "version",
-    "createdAt",
-    "updatedAt",
-  ];
+  const usedHeaders = new Set<string>(RESERVED_CSV_METADATA_HEADERS);
+  const dataHeaders = dataKeys.map((key) => {
+    let header = key;
+    while (usedHeaders.has(header)) {
+      header = `data.${header}`;
+    }
+    usedHeaders.add(header);
+    return header;
+  });
+
+  const headers = ["id", ...dataHeaders, "version", "createdAt", "updatedAt"];
 
   const lines: string[] = [headers.map((header) => escapeCsvCell(header)).join(",")];
   for (const { record, data } of sanitizedRows) {
