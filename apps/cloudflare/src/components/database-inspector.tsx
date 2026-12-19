@@ -1,6 +1,19 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+import {
+  Blocks,
+  Database,
+  Globe,
+  History,
+  Layers,
+  LayoutTemplate,
+  Plus,
+  ScrollText,
+  ShieldCheck,
+  Terminal,
+  Upload,
+} from "lucide-react";
 import { isReservedPath } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
@@ -15,14 +28,10 @@ import {
   InspectorDeleteDbDialog,
   RollbackCheckpointDialog,
 } from "@/components/inspector/inspector-dialogs";
-import { InspectorHeader, InspectorTabBar } from "@/components/inspector/inspector-header";
-import {
-  INSPECTOR_TABS,
-  OWNER_ONLY_TABS,
-  type InspectorSearch,
-  type InspectorTab,
-} from "@/components/inspector/inspector-types";
+import { InspectorHeader } from "@/components/inspector/inspector-header";
+import { INSPECTOR_TABS, OWNER_ONLY_TABS, type InspectorSearch, type InspectorTab } from "@/components/inspector/inspector-types";
 import { InternalsPanel } from "@/components/inspector/internals-panel";
+import { PagesPanel } from "@/components/inspector/pages-panel";
 import { RecordDetailPane } from "@/components/inspector/record-detail-pane";
 import { CollectionsPane, RecordsListPane } from "@/components/inspector/records-list-pane";
 import { useInspectorRealtime } from "@/components/inspector/use-inspector-realtime";
@@ -30,7 +39,8 @@ import { useInspectorRecords } from "@/components/inspector/use-inspector-record
 import { LogsPanel } from "@/components/logs-panel";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import {
@@ -73,18 +83,15 @@ export function DatabaseInspector({
   const db = overview.database;
   const activeTab: InspectorTab =
     overview.isOwner || !OWNER_ONLY_TABS.has(requestedTab) ? requestedTab : "records";
+  const defaultSiteUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}/`;
   const [dbSlug, setDbSlug] = useState<string | null>(db.slug ?? null);
-  const [siteUrl, setSiteUrl] = useState<string>(
-    db.siteUrl || `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}/`,
-  );
+  const [siteUrl, setSiteUrl] = useState<string>(db.siteUrl || defaultSiteUrl);
   const [editSlugOpen, setEditSlugOpen] = useState(false);
 
   useEffect(() => {
     setDbSlug(db.slug ?? null);
-    setSiteUrl(
-      db.siteUrl || `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}/`,
-    );
-  }, [db.slug, db.siteUrl, db.orgId, db.id]);
+    setSiteUrl(db.siteUrl || defaultSiteUrl);
+  }, [db.slug, db.siteUrl, defaultSiteUrl]);
 
   const cleanSiteRoute = (db.siteRoute ?? "").replace(/^\/+/, "");
   const siteBaseUrl =
@@ -98,13 +105,10 @@ export function DatabaseInspector({
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
   const [refreshing, setRefreshing] = useState(false);
 
-  // Dialog open/target state and busy flags
   const [deleteDbOpen, setDeleteDbOpen] = useState(false);
   const [deletingDb, setDeletingDb] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createInitialCollection, setCreateInitialCollection] = useState(
-    initialCollection ?? "items",
-  );
+  const [createInitialCollection, setCreateInitialCollection] = useState(initialCollection ?? "items");
   const [savingNew, setSavingNew] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectorRecordItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -114,26 +118,18 @@ export function DatabaseInspector({
     assetId: string;
   } | null>(null);
 
-  // Unsaved JSON edit, tied to the record it edits so it never carries over to another record.
   const [editDraft, setEditDraft] = useState<{ path: string; json: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [externalConflictVersion, setExternalConflictVersion] = useState<number | null>(null);
 
-  // Checkpoints (PITR)
   const [checkpoints, setCheckpoints] = useState<InspectorCheckpoint[]>(overview.checkpoints ?? []);
   const [checkpointLabel, setCheckpointLabel] = useState("");
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<InspectorCheckpoint | null>(null);
 
-  // Keep checkpoints and installed extensions synced when loader data refreshes.
-  useEffect(() => {
-    setCheckpoints(overview.checkpoints ?? []);
-  }, [overview.checkpoints]);
-
-  useEffect(() => {
-    setInstalledExtensions(overview.extensions ?? []);
-  }, [overview.extensions]);
+  useEffect(() => { setCheckpoints(overview.checkpoints ?? []); }, [overview.checkpoints]);
+  useEffect(() => { setInstalledExtensions(overview.extensions ?? []); }, [overview.extensions]);
 
   const recordsState = useInspectorRecords({
     databaseId: db.id,
@@ -147,7 +143,6 @@ export function DatabaseInspector({
   });
 
   const { selectedCollection, selectedRecord } = recordsState;
-
   const editJson =
     selectedRecord && editDraft?.path === selectedRecord.path
       ? editDraft.json
@@ -157,7 +152,6 @@ export function DatabaseInspector({
   };
   const isDirty = selectedRecord !== null && editJson !== selectedRecord.dataJson;
 
-  // Selecting another record discards the previous record's draft and its editor messages.
   useEffect(() => {
     setEditDraft(null);
     setEditError(null);
@@ -172,13 +166,9 @@ export function DatabaseInspector({
     selectedCollection,
     onRecordUpsert: (item) => {
       recordsState.upsertRecord(item);
-      if (item.path === selectedRecord?.path && isDirty) {
-        setExternalConflictVersion(item.version);
-      }
+      if (item.path === selectedRecord?.path && isDirty) setExternalConflictVersion(item.version);
     },
-    onRecordDelete: (path) => {
-      recordsState.removeRecord(path);
-    },
+    onRecordDelete: (path) => recordsState.removeRecord(path),
   });
 
   async function refreshAll() {
@@ -202,23 +192,12 @@ export function DatabaseInspector({
     setEditError(null);
     try {
       const res = await updateRecordFn({
-        data: {
-          databaseId: db.id,
-          path: selectedRecord.path,
-          dataJson: editJson,
-          ifVersion: selectedRecord.version,
-        },
+        data: { databaseId: db.id, path: selectedRecord.path, dataJson: editJson, ifVersion: selectedRecord.version },
       });
-      if (!res.ok) {
-        setEditError(res.error);
-        return;
-      }
+      if (!res.ok) { setEditError(res.error); return; }
       recordsState.replaceRecord(res.record);
       setEditDraft(null);
-      toastManager.add({
-        title: `Saved ${res.record.path} (v${res.record.version})`,
-        type: "success",
-      });
+      toastManager.add({ title: `Saved ${res.record.path} (v${res.record.version})`, type: "success" });
       await router.invalidate();
     } finally {
       setSavingEdit(false);
@@ -230,20 +209,14 @@ export function DatabaseInspector({
     if (creatingCheckpoint) return;
     setCreatingCheckpoint(true);
     try {
-      const res = await createCheckpointFn({
-        data: { databaseId: db.id, label: checkpointLabel.trim() || undefined },
-      });
+      const res = await createCheckpointFn({ data: { databaseId: db.id, label: checkpointLabel.trim() || undefined } });
       if (!res.ok) {
         toastManager.add({ title: "Checkpoint failed", description: res.error, type: "error" });
         return;
       }
       setCheckpoints((prev) => [res.checkpoint, ...prev]);
       setCheckpointLabel("");
-      toastManager.add({
-        title: "Created checkpoint",
-        description: res.checkpoint.checkpointId,
-        type: "success",
-      });
+      toastManager.add({ title: "Created checkpoint", description: res.checkpoint.checkpointId, type: "success" });
     } finally {
       setCreatingCheckpoint(false);
     }
@@ -261,9 +234,7 @@ export function DatabaseInspector({
 
   return (
     <div className="flex min-h-screen flex-col">
-      {busyBar && (
-        <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
-      )}
+      {busyBar && <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />}
 
       <InspectorHeader
         overview={overview}
@@ -281,7 +252,6 @@ export function DatabaseInspector({
         onRequestDeleteDb={() => setDeleteDbOpen(true)}
       />
 
-      {/* Main Content */}
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-4 sm:px-5">
         <Tabs
           value={activeTab}
@@ -296,15 +266,36 @@ export function DatabaseInspector({
           }}
           className="flex flex-1 flex-col gap-4"
         >
-          <InspectorTabBar
-            isOwner={overview.isOwner}
-            activeTab={activeTab}
-            checkpointsCount={checkpoints.length}
-            onOpenImport={() => setImportOpen(true)}
-            onCreateRecord={() => openCreateDialog()}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList className="flex-wrap">
+              <TabsTrigger value="records"><Database className="size-3.5" />Records</TabsTrigger>
+              {overview.isOwner && (
+                <>
+                  <TabsTrigger value="pages"><Globe className="size-3.5" />Pages</TabsTrigger>
+                  <TabsTrigger value="rules"><ShieldCheck className="size-3.5" />Security Rules</TabsTrigger>
+                  <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
+                  <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
+                  <TabsTrigger value="internals"><Layers className="size-3.5" />Assets, Roles &amp; Indexes</TabsTrigger>
+                  <TabsTrigger value="template"><LayoutTemplate className="size-3.5" />Template</TabsTrigger>
+                  <TabsTrigger value="logs"><Terminal className="size-3.5" />Logs</TabsTrigger>
+                </>
+              )}
+              <TabsTrigger value="audit"><ScrollText className="size-3.5" />Audit Log</TabsTrigger>
+            </TabsList>
 
-          {/* TAB 1: Full-Height 3-Pane Studio Records Inspector */}
+            <div className="flex items-center gap-2">
+              {activeTab === "records" && (
+                <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                  <Upload /> Import CSV
+                </Button>
+              )}
+              <Button size="sm" onClick={() => openCreateDialog()}>
+                <Plus className="size-3.5" />
+                <span>New Record</span>
+              </Button>
+            </div>
+          </div>
+
           <TabsContent value="records" className="flex flex-1 flex-col">
             <div className="grid flex-1 overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm lg:min-h-[calc(100vh-170px)] lg:grid-cols-[220px_320px_1fr]">
               <CollectionsPane
@@ -313,7 +304,6 @@ export function DatabaseInspector({
                 onSelectCollection={(col) => void recordsState.selectCollection(col)}
                 onCreateRecord={() => openCreateDialog()}
               />
-
               <RecordsListPane
                 selectedCollection={selectedCollection}
                 records={recordsState.records}
@@ -337,7 +327,6 @@ export function DatabaseInspector({
                 onSelectPath={recordsState.setSelectedPath}
                 onLoadMore={() => void recordsState.handleLoadMore()}
               />
-
               <RecordDetailPane
                 selectedRecord={selectedRecord}
                 selectedDocumentPath={recordsState.selectedDocumentPath}
@@ -354,15 +343,8 @@ export function DatabaseInspector({
                 onDetailModeChange={setDetailMode}
                 onEditJsonChange={setEditJson}
                 onEditErrorChange={setEditError}
-                onResetEdit={() => {
-                  setEditDraft(null);
-                  setEditError(null);
-                }}
-                onReloadConflict={() => {
-                  setEditDraft(null);
-                  setExternalConflictVersion(null);
-                  setEditError(null);
-                }}
+                onResetEdit={() => { setEditDraft(null); setEditError(null); }}
+                onReloadConflict={() => { setEditDraft(null); setExternalConflictVersion(null); setEditError(null); }}
                 onSaveEdit={handleSaveInlineEdit}
                 onRequestDelete={setDeleteTarget}
                 onSelectCollection={(col) => void recordsState.selectCollection(col)}
@@ -372,37 +354,40 @@ export function DatabaseInspector({
             </div>
           </TabsContent>
 
-          {/* TAB 2: Security Rules, Rules Playground & Security Audit */}
-          {overview.rules && (
-            <TabsContent value="rules">
-              <RulesEditor
+          {overview.isOwner && (
+            <TabsContent value="pages">
+              <PagesPanel
                 databaseId={db.id}
-                initialRules={overview.rules}
-                onPublished={() => router.invalidate()}
+                databaseName={db.name}
+                orgId={db.orgId}
+                orgSlug={overview.orgSlug}
+                databaseSlug={dbSlug}
+                siteSubdomainBase={overview.siteSubdomainBase}
+                origin={overview.origin}
+                sessionId={overview.sessionId}
+                onPagesChanged={() => void router.invalidate()}
               />
             </TabsContent>
           )}
 
-          {/* Stored Bindings & Installed APIs */}
+          {overview.rules && (
+            <TabsContent value="rules">
+              <RulesEditor databaseId={db.id} initialRules={overview.rules} onPublished={() => router.invalidate()} />
+            </TabsContent>
+          )}
+
           {overview.isOwner && (
             <TabsContent value="bindings">
               <BindingsPanel databaseId={overview.database.id} />
             </TabsContent>
           )}
 
-          {/* Template sharing */}
           {overview.template !== undefined && (
             <TabsContent value="template">
-              <TemplateSettings
-                databaseId={db.id}
-                databaseName={db.name}
-                totalRecords={overview.totalRecords}
-                initialTemplate={overview.template}
-              />
+              <TemplateSettings databaseId={db.id} databaseName={db.name} totalRecords={overview.totalRecords} initialTemplate={overview.template} />
             </TabsContent>
           )}
 
-          {/* TAB 3: PITR Checkpoints */}
           {overview.isOwner && (
             <TabsContent value="checkpoints">
               <CheckpointsPanel
@@ -416,22 +401,18 @@ export function DatabaseInspector({
             </TabsContent>
           )}
 
-          {/* TAB 4: Assets, Roles, Sessions & Indexes */}
           {overview.isOwner && (
             <TabsContent value="internals">
-              <InternalsPanel
-                overview={overview}
-                livePresence={livePresence}
-                siteBaseUrl={siteBaseUrl}
-                onRolesChanged={() => void router.invalidate()}
-              />
+              <InternalsPanel overview={overview} livePresence={livePresence} siteBaseUrl={siteBaseUrl} onRolesChanged={() => void router.invalidate()} />
             </TabsContent>
           )}
+
           {overview.isOwner && (
             <TabsContent value="logs">
               <LogsPanel databaseId={overview.database.id} />
             </TabsContent>
           )}
+
           <TabsContent value="audit">
             <AuditLogPanel scope="database" databaseId={overview.database.id} />
           </TabsContent>
@@ -442,111 +423,47 @@ export function DatabaseInspector({
         <Suspense fallback={null}>
           <ImportCsvDialog
             databaseId={db.id}
-            initialCollection={
-              selectedCollection && !isReservedPath(selectedCollection) ? selectedCollection : ""
-            }
+            initialCollection={selectedCollection && !isReservedPath(selectedCollection) ? selectedCollection : ""}
             close={() => setImportOpen(false)}
             onImported={async (importedCollection, count) => {
               setImportOpen(false);
-              toastManager.add({
-                title: `Imported ${count} records into ${importedCollection}`,
-                type: "success",
-              });
+              toastManager.add({ title: `Imported ${count} records into ${importedCollection}`, type: "success" });
               await router.invalidate();
               await recordsState.selectCollection(importedCollection);
             }}
           />
         </Suspense>
       )}
-
       <CreateRecordDialog
-        open={createOpen}
-        databaseId={db.id}
-        initialCollection={createInitialCollection}
-        onOpenChange={setCreateOpen}
-        onBusyChange={setSavingNew}
-        onCreated={async (record) => {
-          await router.invalidate();
-          await recordsState.selectCollection(record.collection, record.path);
-        }}
+        open={createOpen} databaseId={db.id} initialCollection={createInitialCollection}
+        onOpenChange={setCreateOpen} onBusyChange={setSavingNew}
+        onCreated={async (record) => { await router.invalidate(); await recordsState.selectCollection(record.collection, record.path); }}
       />
-
       <DeleteRecordDialog
-        databaseId={db.id}
-        target={deleteTarget}
-        onClose={() => setDeleteTarget(null)}
-        onBusyChange={setDeleting}
-        onDeleted={async (path) => {
-          recordsState.removeRecord(path);
-          await router.invalidate();
-        }}
+        databaseId={db.id} target={deleteTarget} onClose={() => setDeleteTarget(null)} onBusyChange={setDeleting}
+        onDeleted={async (path) => { recordsState.removeRecord(path); await router.invalidate(); }}
       />
-
       {assetEditTarget && (
         <AssetPartialEditDialog
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setAssetEditTarget(null);
-          }}
-          databaseId={db.id}
-          record={assetEditTarget.record}
-          field={assetEditTarget.field}
-          assetId={assetEditTarget.assetId}
-          onApplied={(updated) => {
-            recordsState.replaceRecord(updated);
-            setEditDraft(null);
-            void router.invalidate();
-          }}
+          open={true} onOpenChange={(open) => { if (!open) setAssetEditTarget(null); }}
+          databaseId={db.id} record={assetEditTarget.record} field={assetEditTarget.field} assetId={assetEditTarget.assetId}
+          onApplied={(updated) => { recordsState.replaceRecord(updated); setEditDraft(null); void router.invalidate(); }}
         />
       )}
-
-      <RollbackCheckpointDialog
-        databaseId={db.id}
-        databaseName={db.name}
-        target={rollbackTarget}
-        onClose={() => setRollbackTarget(null)}
-        onRolledBack={refreshAll}
-      />
-
+      <RollbackCheckpointDialog databaseId={db.id} databaseName={db.name} target={rollbackTarget} onClose={() => setRollbackTarget(null)} onRolledBack={refreshAll} />
       <ExtensionsDialog
-        open={extensionsDialogOpen}
-        databaseId={db.id}
-        installedExtensions={installedExtensions}
-        featuredExtensions={overview.featuredExtensions}
-        onOpenChange={setExtensionsDialogOpen}
-        onExtensionsChange={setInstalledExtensions}
-        onInvalidate={() => router.invalidate()}
+        open={extensionsDialogOpen} databaseId={db.id} installedExtensions={installedExtensions} featuredExtensions={overview.featuredExtensions}
+        onOpenChange={setExtensionsDialogOpen} onExtensionsChange={setInstalledExtensions} onInvalidate={() => router.invalidate()}
       />
-
       <EditSlugDialog
-        open={editSlugOpen}
-        databaseId={db.id}
-        databaseName={db.name}
-        orgId={db.orgId}
-        orgSlug={overview.orgSlug}
-        siteSubdomainBase={overview.siteSubdomainBase}
-        origin={overview.origin}
-        currentSlug={dbSlug}
-        siteRoute={db.siteRoute}
-        sessionId={overview.sessionId}
-        onOpenChange={setEditSlugOpen}
-        onSaved={(updated) => {
-          setDbSlug(updated.slug);
-          if (updated.siteUrl) {
-            setSiteUrl(updated.siteUrl);
-          }
-          void router.invalidate();
-        }}
+        open={editSlugOpen} databaseId={db.id} databaseName={db.name} orgId={db.orgId} orgSlug={overview.orgSlug}
+        siteSubdomainBase={overview.siteSubdomainBase} origin={overview.origin} currentSlug={dbSlug} siteRoute={db.siteRoute}
+        sessionId={overview.sessionId} onOpenChange={setEditSlugOpen}
+        onSaved={(updated) => { setDbSlug(updated.slug); if (updated.siteUrl) setSiteUrl(updated.siteUrl); void router.invalidate(); }}
       />
-
       <InspectorDeleteDbDialog
-        open={deleteDbOpen}
-        databaseId={db.id}
-        databaseName={db.name}
-        sessionId={overview.sessionId}
-        onClose={() => setDeleteDbOpen(false)}
-        onBusyChange={setDeletingDb}
-        onDeleted={() => void navigate({ to: "/" })}
+        open={deleteDbOpen} databaseId={db.id} databaseName={db.name} sessionId={overview.sessionId}
+        onClose={() => setDeleteDbOpen(false)} onBusyChange={setDeletingDb} onDeleted={() => void navigate({ to: "/" })}
       />
     </div>
   );
