@@ -214,10 +214,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
             name: requested.name,
             databaseId: consumer.db,
             apiAlias: consumer.alias,
-            generation: consumer.generation,
             hosts: consumer.api.hosts,
-            paths: consumer.api.paths,
-            methods: consumer.api.methods,
           })
           .catch(() => null)
       : Promise.resolve(null),

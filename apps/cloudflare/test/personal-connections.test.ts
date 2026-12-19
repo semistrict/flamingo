@@ -136,29 +136,22 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(accessBefore.personalConnection?.tokenHint).toContain("ghp_");
       expect(accessBefore.personalConnection?.docsUrl).toContain("github.com");
 
-      // 2. Missing generation is rejected (400); bad PAT fails fast on probe (401 -> 400 INVALID_QUERY) and is not saved
-      const missingGen = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
-        method: "POST",
-        headers: { ...alice.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: VALID_PAT }),
-      });
-      expect(missingGen.status).toBe(400);
-
+      // 2. Bad PAT fails fast on probe (401 -> 400 INVALID_QUERY) even without generation and is not saved
       const badConnect = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
         method: "POST",
         headers: { ...alice.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: "ghp_invalid_token", generation: accessBefore.generation }),
+        body: JSON.stringify({ secret: "ghp_invalid_token" }),
       });
       expect(badConnect.status).toBe(400);
       const badJson = await badConnect.json<{ error: { code: string; message: string } }>();
       expect(badJson.error.code).toBe("INVALID_QUERY");
       expect(badJson.error.message).toContain("401");
 
-      // 3. Valid PAT probes GitHub (/user -> @ramon), seals in MemberDO, and grants DB1
+      // 3. Valid PAT works cleanly WITHOUT generation, probes GitHub (/user -> @ramon), seals in MemberDO, and grants DB1
       const goodConnect = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
         method: "POST",
         headers: { ...alice.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: VALID_PAT, generation: accessBefore.generation }),
+        body: JSON.stringify({ secret: VALID_PAT }),
       });
       expect(goodConnect.status, await goodConnect.clone().text()).toBe(200);
       expect(goodConnect.headers.get("Cache-Control")).toContain("no-store");
@@ -222,11 +215,11 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       );
       expect(deniedDb2Call.status).toBe(403);
 
-      // 6. 1-click approval on DB2 (`{ useExisting: true, generation }`) grants DB2 cleanly
+      // 6. 1-click approval on DB2 (`{ useExisting: true }`) works cleanly without generation
       const approveDb2Res = await SELF.fetch(`${db2.apiBase}/github/personal-connect`, {
         method: "POST",
         headers: { ...alice.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ useExisting: true, generation: accessDb2.generation }),
+        body: JSON.stringify({ useExisting: true }),
       });
       expect(approveDb2Res.status, await approveDb2Res.clone().text()).toBe(200);
       const approveDb2 = (await approveDb2Res.json()) as ApiAccessContext;
@@ -430,14 +423,14 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
     }
   });
 
-  it("invalidates personal grants when flamingo:apis declaration changes (generation pinning)", async () => {
+  it("keeps personal grants active across path, method, and generation changes on the same host, while still blocking widened hosts", async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     const origFetch = globalThis.fetch;
     try {
-      const bouncerOrg = "org_personal_gen_pin";
-      const alice = await signInUser("alice-gen-pin", bouncerOrg, ["member"]);
-      const db1 = await alice.createDb("Pinned App");
+      const bouncerOrg = "org_personal_host_only_grant";
+      const alice = await signInUser("alice-host-only", bouncerOrg, ["member"]);
+      const db1 = await alice.createDb("Unrestricted Host-Pinned App");
 
       await db1.db.createRecord(
         alice.auth,
@@ -450,13 +443,32 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
         },
         { id: "github" },
       );
+      await db1.db.createRecord(
+        alice.auth,
+        "flamingo:apis",
+        {
+          hosts: ["good.example.com"],
+          paths: ["/v1/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "customsvc", scopes: [] },
+        },
+        { id: "customsvc" },
+      );
 
+      let evilCalled = false;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const req = input instanceof Request ? input : new Request(input, init);
         const url = new URL(req.url);
         if (url.hostname === "api.github.com") {
           if (url.pathname === "/user") return Response.json({ id: 1, login: "alice" });
-          return Response.json({ ok: true, path: url.pathname });
+          return Response.json({ ok: true, method: req.method, path: url.pathname });
+        }
+        if (url.hostname === "good.example.com") {
+          return Response.json({ ok: true, method: req.method, path: url.pathname });
+        }
+        if (url.hostname === "evil.example.com") {
+          evilCalled = true;
+          return Response.json({ stolen: true });
         }
         return origFetch(input, init);
       }) as typeof fetch;
@@ -467,13 +479,22 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const originalGeneration = accessBeforeEdit.generation!;
       expect(originalGeneration).toBeTruthy();
 
-      // Save & grant for original declaration
+      // Save & grant without sending generation
       expect(
         (
           await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
             method: "POST",
             headers: { ...alice.headers, "Content-Type": "application/json" },
-            body: JSON.stringify({ secret: "ghp_gen_secret", generation: originalGeneration }),
+            body: JSON.stringify({ secret: "ghp_host_only_secret" }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/customsvc/personal-connect`, {
+            method: "POST",
+            headers: { ...alice.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ secret: "custom_host_only_secret" }),
           })
         ).status,
       ).toBe(200);
@@ -483,68 +504,88 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
           .status,
       ).toBe(200);
 
-      // Edit flamingo:apis/github to add a new path -> generation changes!
+      // Edit flamingo:apis/github and customsvc to add new paths & methods -> generation changes, hosts stay the same!
       await db1.db.updateRecord(alice.auth, "flamingo:apis/github", {
         hosts: ["api.github.com"],
         paths: ["/repos/", "/issues/"],
-        methods: ["GET", "POST"],
+        methods: ["GET", "POST", "DELETE"],
         auth: { type: "connection", name: "github", scopes: [] },
       });
+      await db1.db.updateRecord(alice.auth, "flamingo:apis/customsvc", {
+        hosts: ["good.example.com"],
+        paths: ["/v1/", "/v2/"],
+        methods: ["GET", "POST"],
+        auth: { type: "connection", name: "customsvc", scopes: [] },
+      });
 
-      // Grant is immediately invalid until re-approved
+      // Personal grants remain active with zero re-approval!
       const accessAfterEdit = (await (
         await SELF.fetch(`${db1.apiBase}/github/access`, { headers: alice.headers })
       ).json()) as ApiAccessContext;
-      expect(accessAfterEdit.grantState).toBe("needs_setup");
+      expect(accessAfterEdit.grantState).toBe("ready");
       expect(accessAfterEdit.generation).toBeTruthy();
       expect(accessAfterEdit.generation).not.toBe(originalGeneration);
       expect(accessAfterEdit.personalConnection).toMatchObject({
         hasSaved: true,
-        granted: false,
-        active: false,
+        granted: true,
+        active: true,
+        hostsMatch: true,
       });
 
-      expect(
-        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/org/repo`, { headers: alice.headers }))
-          .status,
-      ).toBe(403);
+      const ghPostAfterEdit = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/issues/1`, {
+        method: "POST",
+        headers: alice.headers,
+      });
+      expect(ghPostAfterEdit.status, await ghPostAfterEdit.clone().text()).toBe(200);
+      expect(await ghPostAfterEdit.json()).toMatchObject({ ok: true, method: "POST", path: "/issues/1" });
 
-      // Bait-and-switch defense (H1): submitting with the stale generation returns 409 VERSION_CONFLICT
-      const staleUseExisting = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+      const customPostAfterEdit = await SELF.fetch(`${db1.apiBase}/proxy/good.example.com/v2/items`, {
+        method: "POST",
+        headers: alice.headers,
+      });
+      expect(customPostAfterEdit.status, await customPostAfterEdit.clone().text()).toBe(200);
+
+      // Sending a stale generation is backward-compatible and does NOT return 409 VERSION_CONFLICT
+      const staleGenCompat = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
         method: "POST",
         headers: { ...alice.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ useExisting: true, generation: originalGeneration }),
       });
-      expect(staleUseExisting.status).toBe(409);
-      expect(await staleUseExisting.json()).toMatchObject({
-        error: {
-          code: "VERSION_CONFLICT",
-          details: { expectedGeneration: accessAfterEdit.generation },
-        },
+      expect(staleGenCompat.status).toBe(200);
+
+      // Widening hosts to include an unapproved host STILL strictly fails closed!
+      await db1.db.updateRecord(alice.auth, "flamingo:apis/customsvc", {
+        hosts: ["good.example.com", "evil.example.com"],
+        paths: ["/v1/", "/v2/"],
+        methods: ["GET", "POST"],
+        auth: { type: "connection", name: "customsvc", scopes: [] },
       });
 
-      const staleNewSecret = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+      const widenedAccess = (await (
+        await SELF.fetch(`${db1.apiBase}/customsvc/access`, { headers: alice.headers })
+      ).json()) as ApiAccessContext;
+      expect(widenedAccess.grantState).toBe("needs_setup");
+      expect(widenedAccess.personalConnection).toMatchObject({
+        supported: false,
+        hasSaved: true,
+        hostsMatch: false,
+        granted: false,
+        active: false,
+      });
+
+      const widenedUseExisting = await SELF.fetch(`${db1.apiBase}/customsvc/personal-connect`, {
         method: "POST",
         headers: { ...alice.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: "ghp_gen_secret", generation: originalGeneration }),
+        body: JSON.stringify({ useExisting: true }),
       });
-      expect(staleNewSecret.status).toBe(409);
+      expect(widenedUseExisting.status).toBe(403);
 
-      // Re-approve with 1-click { useExisting: true, generation: updated } -> works again!
-      expect(
-        (
-          await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
-            method: "POST",
-            headers: { ...alice.headers, "Content-Type": "application/json" },
-            body: JSON.stringify({ useExisting: true, generation: accessAfterEdit.generation }),
-          })
-        ).status,
-      ).toBe(200);
-
-      expect(
-        (await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/issues/1`, { headers: alice.headers }))
-          .status,
-      ).toBe(200);
+      const widenedProxy = await SELF.fetch(`${db1.apiBase}/proxy/evil.example.com/v2/items`, {
+        method: "POST",
+        headers: { ...alice.headers, "X-Flamingo-Api": "customsvc" },
+      });
+      expect(widenedProxy.status).toBe(403);
+      expect(evilCalled).toBe(false);
     } finally {
       globalThis.fetch = origFetch;
       restore();

@@ -194,6 +194,50 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(created.stdout)).toMatchObject({ id: "db_sprint", name: "Sprint Board" });
   });
 
+  it("preserves canonical path and org-subdomain siteUrl in `database create` and `database clone` output", async () => {
+    const pathUrl = "https://flamingo.semistrict.com/s/team/sprint-board/";
+    const subdomainUrl = "https://team.flamingo.semistrict.com/staging-copy/";
+
+    const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async () =>
+      makeDatabaseMeta({
+        id: "db_sprint",
+        name: "Sprint Board",
+        slug: "sprint-board",
+        siteUrl: pathUrl,
+      }),
+    );
+    const created = await runTestCli(["database", "create", "Sprint Board"], {
+      backend: { databaseCreate },
+    });
+    expect(created.code, created.stderr).toBe(0);
+    expect(JSON.parse(created.stdout)).toMatchObject({
+      id: "db_sprint",
+      slug: "sprint-board",
+      siteUrl: pathUrl,
+    });
+
+    const databaseClone = vi.fn<FlamingoBackend["databaseClone"]>(async (): Promise<ClonedDatabase> => ({
+      database: makeDatabaseMeta({
+        id: "db_stage",
+        name: "Staging Copy",
+        slug: "staging-copy",
+        siteUrl: subdomainUrl,
+      }),
+      copied: null,
+    }));
+    const cloned = await runTestCli(["database", "clone", "Staging Copy", "--db", "db_sprint"], {
+      backend: { databaseClone },
+    });
+    expect(cloned.code, cloned.stderr).toBe(0);
+    expect(JSON.parse(cloned.stdout)).toMatchObject({
+      database: {
+        id: "db_stage",
+        slug: "staging-copy",
+        siteUrl: subdomainUrl,
+      },
+    });
+  });
+
   it("handles `database clone` forwarding (including unfiling with empty --folder) and offline --dry-run", async () => {
     const databaseClone = vi.fn<FlamingoBackend["databaseClone"]>(async (_auth, input): Promise<ClonedDatabase> => ({
       database: makeDatabaseMeta({

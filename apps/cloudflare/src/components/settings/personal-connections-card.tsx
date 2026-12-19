@@ -550,8 +550,11 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
                                       </>
                                     )}
                                   </div>
-                                  <div className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-                                    {grant.hosts.join(", ")}
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    <span>Host-pinned:</span>
+                                    <span className="font-mono [overflow-wrap:anywhere]">
+                                      {grant.hosts.join(", ")}
+                                    </span>
                                   </div>
                                 </div>
                                 <Button

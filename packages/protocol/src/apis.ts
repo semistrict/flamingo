@@ -616,14 +616,14 @@ export const ApiPersonalConnectBodySchema = z.union([
   z
     .object({
       useExisting: z.literal(true),
-      generation: z.string().min(1).max(256),
+      generation: z.string().min(1).max(256).optional(),
     })
     .strict(),
   z
     .object({
       useExisting: z.literal(false).optional(),
       secret: PersonalConnectionSecretSchema,
-      generation: z.string().min(1).max(256),
+      generation: z.string().min(1).max(256).optional(),
       label: z.string().trim().max(120).optional(),
       placement: PersonalConnectionPlacementSchema.optional(),
     })

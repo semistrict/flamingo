@@ -1,4 +1,4 @@
-import { toFlamingoError, type ApiAccessContext, type ApiPersonalConnectBody } from "@flamingo/protocol";
+import { type ApiAccessContext, type ApiPersonalConnectBody } from "@flamingo/protocol";
 
 export interface PersonalSectionHelpers {
   el: <K extends keyof HTMLElementTagNameMap>(
@@ -84,37 +84,25 @@ export function buildPersonalConnectionSection(
     );
   };
 
-  const appendScopePills = (target: HTMLElement) => {
-    const rows: Array<[string, string[]]> = [
-      ["Target hosts", ctx.hosts],
-      ["Requested scopes", ctx.requestedScopes],
-    ];
-    for (const [rowLabel, values] of rows) {
-      if (!values.length) continue;
-      const row = h.el("div", "row");
-      const pills = h.el("div", "pills");
-      for (const v of values) pills.append(h.el("span", "pill", v));
-      row.append(h.el("span", "label", rowLabel), pills);
-      target.append(row);
-    }
+  const appendHostPills = (target: HTMLElement) => {
+    if (!ctx.hosts.length) return;
+    const row = h.el("div", "row");
+    const pills = h.el("div", "pills");
+    for (const v of ctx.hosts) pills.append(h.el("span", "pill", v));
+    row.append(h.el("span", "label", "Target hosts"), pills);
+    target.append(row);
   };
+
+  const hostSummary = ctx.hosts.join(", ") || "this host";
+  const accessSummary = `This app can use your personal token with ${hostSummary}. Paste a fine-grained or scoped token if you want narrower permissions.`;
 
   const submitPersonalConnect = async (
     body: ApiPersonalConnectBody,
     afterConnect?: () => void,
   ): Promise<void> => {
-    try {
-      const next = await h.postPersonalConnect(body);
-      afterConnect?.();
-      await h.onConnected(next);
-    } catch (err) {
-      const flg = toFlamingoError(err);
-      if (flg.code === "VERSION_CONFLICT" || flg.status === 409) {
-        await h.onConflict(flg.message);
-        return;
-      }
-      throw err;
-    }
+    const next = await h.postPersonalConnect(body);
+    afterConnect?.();
+    await h.onConnected(next);
   };
 
   const renderNewTokenForm = (container: HTMLElement): HTMLElement => {
@@ -132,6 +120,7 @@ export function buildPersonalConnectionSection(
     }
     container.append(head);
     appendCustomHostWarning(container);
+    container.append(h.el("p", "personal-meta", accessSummary));
 
     const form = h.el("form", "personal-form");
     const placeholder = pc.tokenHint?.trim() || "Paste your personal token or API key";
@@ -151,13 +140,8 @@ export function buildPersonalConnectionSection(
         input.focus();
         return;
       }
-      const generation = ctx.generation?.trim();
-      if (!generation) {
-        await h.onConflict("Could not verify this app's API permissions. Review the updated scope and try again.");
-        return;
-      }
       await h.runAction(saveBtn, "Verifying & saving…", statusEl, () =>
-        submitPersonalConnect({ secret, generation }, () => {
+        submitPersonalConnect({ secret }, () => {
           input.value = "";
         }),
       );
@@ -169,7 +153,7 @@ export function buildPersonalConnectionSection(
     });
 
     form.append(input);
-    appendScopePills(form);
+    appendHostPills(form);
 
     const actions = h.el("div", "personal-actions");
     const note = h.el("p", "personal-note", privacyNote);
@@ -199,24 +183,15 @@ export function buildPersonalConnectionSection(
     appendCustomHostWarning(container);
 
     container.append(
-      h.el(
-        "p",
-        "personal-meta",
-        `Allow ${dbTitle} to use your saved personal ${label} token for these destinations:`,
-      ),
+      h.el("p", "personal-meta", accessSummary),
     );
-    appendScopePills(container);
+    appendHostPills(container);
     container.append(h.el("p", "personal-note", privacyNote));
 
     const actions = h.el("div", "personal-actions");
     const allowBtn = h.makeBtn("Allow for this app", btnVariant, () =>
       h.runAction(allowBtn, "Allowing…", statusEl, async () => {
-        const generation = ctx.generation?.trim();
-        if (!generation) {
-          await h.onConflict("Could not verify this app's API permissions. Review the updated scope and try again.");
-          return;
-        }
-        await submitPersonalConnect({ useExisting: true, generation });
+        await submitPersonalConnect({ useExisting: true });
       }),
     );
     const replaceBtn = h.el("button", "personal-toggle", "Replace token", { type: "button" });

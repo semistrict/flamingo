@@ -125,10 +125,7 @@ async function buildAccessState(
           name: connectionAuth.name,
           databaseId: scope.databaseId,
           apiAlias: inspected.id,
-          generation: inspected.consumer.generation,
           hosts: inspected.api.hosts,
-          paths: inspected.api.paths,
-          methods: inspected.api.methods,
         }
       : null;
 
@@ -434,23 +431,13 @@ async function handlePersonalConnect(
   if (!inspected.consumer || inspected.api.auth.type !== "connection") {
     throw new FlamingoError("INVALID_QUERY", `Outside API '${apiId}' does not use a named connection.`);
   }
-  if (parsed.data.generation !== inspected.consumer.generation) {
-    throw new FlamingoError(
-      "VERSION_CONFLICT",
-      "This app's API permissions changed while the dialog was open. Review the updated scope and try again.",
-      { details: { expectedGeneration: inspected.consumer.generation } },
-    );
-  }
   const connectionName = inspected.api.auth.name.toLowerCase();
   const requestedHosts = normalizePersonalHosts(inspected.api.hosts);
   const member = env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid));
   const grantTarget = {
     databaseId: scope.databaseId,
     apiAlias: inspected.id,
-    generation: inspected.consumer.generation,
     hosts: requestedHosts,
-    paths: inspected.api.paths,
-    methods: inspected.api.methods,
   };
   const [info, existingStatus] = await Promise.all([
     org.inspectConnectionsForConsumers([inspected.consumer], auth).then((items) => items[0] ?? null),
@@ -473,6 +460,7 @@ async function handlePersonalConnect(
     );
   }
 
+  let finalInspected = inspected;
   if (parsed.data.useExisting) {
     await member.grantPersonalConnection({ name: connectionName, ...grantTarget });
   } else {
@@ -511,15 +499,24 @@ async function handlePersonalConnect(
       throw new FlamingoError("INVALID_QUERY", `Provider verification failed (HTTP ${probe.status}).`);
     }
 
-    // Re-check declaration generation after external probe to prevent TOCTOU bait-and-switch.
+    // Re-check connection target and host pinning after the external probe so a concurrent edit cannot redirect the token to another host.
     const latest = await db.inspectPageApi(auth, apiId);
-    if (!latest.consumer || latest.consumer.generation !== parsed.data.generation) {
+    if (!latest.consumer || latest.api.auth.type !== "connection") {
+      throw new FlamingoError("INVALID_QUERY", `Outside API '${apiId}' does not use a named connection.`);
+    }
+    const latestConnectionName = latest.api.auth.name.toLowerCase();
+    const latestHosts = normalizePersonalHosts(latest.api.hosts);
+    if (
+      latestConnectionName !== connectionName ||
+      !hostsCover(hosts, latestHosts) ||
+      !hostsCover(requestedHosts, latestHosts)
+    ) {
       throw new FlamingoError(
-        "VERSION_CONFLICT",
-        "This app's API permissions changed while the dialog was open. Review the updated scope and try again.",
-        { details: { expectedGeneration: latest.consumer?.generation ?? null } },
+        "FORBIDDEN_SCOPE",
+        `This app's target host(s) changed while verifying your token. Review the updated hosts (${latestHosts.join(", ")}) and try again.`,
       );
     }
+    finalInspected = latest;
 
     const label = parsed.data.label?.trim() || probe.label || null;
     await member.savePersonalConnection({
@@ -533,7 +530,7 @@ async function handlePersonalConnect(
     });
   }
 
-  const updated = await buildAccessState(env, url, scope, auth, inspected, dbMeta, info, {
+  const updated = await buildAccessState(env, url, scope, auth, finalInspected, dbMeta, info, {
     isSharedView,
     hasBearer,
   });

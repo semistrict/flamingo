@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { FlamingoError, type DatabaseSummary, type QueryResponse } from "@flamingo/protocol";
 import type { FlamingoBackend, PagesManageInput, PagesManageResult } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
@@ -30,6 +31,7 @@ async function runTestCli(
     isInteractive?: boolean;
     confirm?: (prompt: string) => Promise<boolean>;
     failOnConnect?: boolean;
+    signal?: AbortSignal;
   } = {},
 ) {
   const stdout: string[] = [];
@@ -56,6 +58,7 @@ async function runTestCli(
       confirm: opts.confirm,
     },
     transport,
+    signal: opts.signal,
   });
 
   return {
@@ -364,5 +367,138 @@ describe("flamingo pages single-page CLI workflows", () => {
       expect(res.transport).not.toHaveBeenCalled();
       expect(JSON.parse(res.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
     }
+  });
+
+  it("uses canonical /s/<org>/<db>/ and org-subdomain siteUrl after push, and falls back safely when missing, forbidden, or unsafe", async () => {
+    const serverUrl = "https://flamingo.semistrict.com";
+    const emptyPage: QueryResponse = {
+      records: [],
+      nextCursor: null,
+      ops: { read: 0, write: 0, delete: 0, quotaRemaining: 1 },
+    };
+    const makeSummary = (siteUrl: string | null) =>
+      ({
+        database: {
+          id: "db_1",
+          orgId: "org_1",
+          name: "My App",
+          slug: "my-app",
+          ownerId: "usr_1",
+          folderId: null,
+          folderName: null,
+          createdAt: "2026-06-01T00:00:00.000Z",
+          rulesVersion: 1,
+          isTemplate: false,
+          siteUrl,
+        },
+        totalRecords: 0,
+        collections: [],
+        pages: [],
+        apis: [],
+        assets: { count: 0, totalBytes: 0 },
+        siteUrl,
+      }) as unknown as DatabaseSummary;
+
+    const siteDir = join(workDir, "site");
+    await mkdir(siteDir, { recursive: true });
+    await writeFile(join(siteDir, "index.html"), "<h1>Hello</h1>", "utf8");
+
+    // 1. First push to a brand-new DB resolves siteUrl AFTER recordsMutate so it immediately returns canonical /s/<org>/<db>/ URL
+    let published = false;
+    const pathUrl = `${serverUrl}/s/team/my-app/`;
+    const pushRes = await runTestCli(["pages", "push", siteDir, "--db", "db_1", "--org", "org_1"], {
+      env: { FLAMINGO_URL: serverUrl },
+      backend: {
+        recordsQuery: async () => emptyPage,
+        recordsMutate: async () => {
+          published = true;
+          return { results: [] };
+        },
+        databaseSummary: async () => makeSummary(published ? pathUrl : null),
+      },
+    });
+    expect(pushRes.code, pushRes.stderr).toBe(0);
+    const pushJson = JSON.parse(pushRes.stdout) as { uploaded: number; siteUrl: string; next: string };
+    expect(pushJson.uploaded).toBe(1);
+    expect(pushJson.siteUrl).toBe(pathUrl);
+    expect(pushJson.next).toContain(pathUrl);
+
+    // 2. `pages list` accepts canonical org-subdomain siteUrl
+    const subdomainUrl = "https://team.flamingo.semistrict.com/my-app/";
+    const listSubdomain = await runTestCli(["pages", "list", "--db", "db_1", "--org", "org_1"], {
+      env: { FLAMINGO_URL: serverUrl },
+      backend: {
+        recordsQuery: async () => emptyPage,
+        databaseSummary: async () => makeSummary(subdomainUrl),
+      },
+    });
+    expect(listSubdomain.code, listSubdomain.stderr).toBe(0);
+    expect(JSON.parse(listSubdomain.stdout)).toMatchObject({ databaseId: "db_1", siteUrl: subdomainUrl });
+
+    // 3. `pages push --dry-run` returns canonical siteUrl without failing
+    const dryRes = await runTestCli(["pages", "push", siteDir, "--dry-run", "--db", "db_1", "--org", "org_1"], {
+      env: { FLAMINGO_URL: serverUrl },
+      backend: {
+        recordsQuery: async () => emptyPage,
+        databaseSummary: async () => makeSummary(pathUrl),
+      },
+    });
+    expect(dryRes.code, dryRes.stderr).toBe(0);
+    expect(JSON.parse(dryRes.stdout)).toMatchObject({ dryRun: true, siteUrl: pathUrl });
+
+    // 4. Unsafe cross-origin or javascript: URLs fall back to /sites/<orgId>/<databaseId>/
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "https://evil.example.com/s/team/my-app/",
+      "https://user:pass@flamingo.semistrict.com/s/team/my-app/",
+    ]) {
+      const listUnsafe = await runTestCli(["pages", "list", "--db", "db_1", "--org", "org_1"], {
+        env: { FLAMINGO_URL: serverUrl },
+        backend: {
+          recordsQuery: async () => emptyPage,
+          databaseSummary: async () => makeSummary(badUrl),
+        },
+      });
+      expect(listUnsafe.code, listUnsafe.stderr).toBe(0);
+      expect(JSON.parse(listUnsafe.stdout)).toMatchObject({
+        databaseId: "db_1",
+        siteUrl: `${serverUrl}/sites/org_1/db_1/`,
+      });
+    }
+
+    // 5. FORBIDDEN_SCOPE from database_inspect falls back gracefully to /sites/<orgId>/<databaseId>/
+    const listForbidden = await runTestCli(["pages", "list", "--db", "db_1", "--org", "org_1"], {
+      env: { FLAMINGO_URL: serverUrl },
+      backend: {
+        recordsQuery: async () => emptyPage,
+        databaseSummary: async () => {
+          throw new FlamingoError("FORBIDDEN_SCOPE", "Missing org:read");
+        },
+      },
+    });
+    expect(listForbidden.code, listForbidden.stderr).toBe(0);
+    expect(JSON.parse(listForbidden.stdout)).toMatchObject({
+      databaseId: "db_1",
+      siteUrl: `${serverUrl}/sites/org_1/db_1/`,
+    });
+
+    // 6. --watch resolves canonical siteUrl after first push
+    const ac = new AbortController();
+    let watchPublished = false;
+    const watchRes = await runTestCli(["pages", "push", siteDir, "--watch", "--db", "db_1", "--org", "org_1"], {
+      env: { FLAMINGO_URL: serverUrl },
+      signal: ac.signal,
+      backend: {
+        recordsQuery: async () => emptyPage,
+        recordsMutate: async () => {
+          watchPublished = true;
+          queueMicrotask(() => ac.abort());
+          return { results: [] };
+        },
+        databaseSummary: async () => makeSummary(watchPublished ? subdomainUrl : null),
+      },
+    });
+    expect(watchRes.code, watchRes.stderr).toBe(0);
+    expect(JSON.parse(watchRes.stdout)).toMatchObject({ uploaded: 1, siteUrl: subdomainUrl });
   });
 });

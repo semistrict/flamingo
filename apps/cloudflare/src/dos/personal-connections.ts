@@ -62,10 +62,10 @@ export interface StoredPersonalConnection {
 export interface PersonalConnectionGrantTarget {
   databaseId: string;
   apiAlias: string;
-  generation: string;
+  generation?: string;
   hosts: string[];
-  paths: string[];
-  methods: string[];
+  paths?: string[];
+  methods?: string[];
 }
 
 export interface SavePersonalConnectionInput {
@@ -187,20 +187,14 @@ function parseStringArray(raw: string): string[] {
 }
 
 function grantMatchesTarget(grant: GrantRow, target: PersonalConnectionGrantTarget): boolean {
-  const reqHosts = canonicalStrings(target.hosts.map((h) => h.trim().toLowerCase()));
-  const reqPaths = canonicalStrings(target.paths);
-  const reqMethods = canonicalStrings(target.methods);
-  return (
-    grant.generation === target.generation &&
-    grant.hosts_json === JSON.stringify(reqHosts) &&
-    grant.paths_json === JSON.stringify(reqPaths) &&
-    grant.methods_json === JSON.stringify(reqMethods)
-  );
+  return hostsCover(parseStringArray(grant.hosts_json), target.hosts);
 }
 
 /**
  * Per-user encrypted personal connections (PATs / API keys) sub-store inside `MemberDO`.
- * Every database grant is explicitly approved and pinned to `(databaseId, apiAlias, generation, hosts, paths, methods)`.
+ * Every database grant is explicitly approved and pinned to `(databaseId, apiAlias, hosts)`.
+ * Paths, methods, and declaration generation are intentionally not pinned so personal tokens
+ * remain unrestricted for the approved hosts inside that database.
  */
 export class PersonalConnectionsStore {
   private readonly storage: DurableObjectStorage;
@@ -362,8 +356,9 @@ export class PersonalConnectionsStore {
 
       if (input.grant) {
         const grantHosts = canonicalStrings(normalizePersonalHosts(input.grant.hosts));
-        const grantPaths = canonicalStrings(input.grant.paths);
-        const grantMethods = canonicalStrings(input.grant.methods);
+        const grantPaths = canonicalStrings(input.grant.paths ?? []);
+        const grantMethods = canonicalStrings(input.grant.methods ?? []);
+        const grantGeneration = input.grant.generation ?? "";
         sql.exec(
           `INSERT OR REPLACE INTO _personal_connection_grants
            (name, database_id, api_alias, generation, hosts_json, paths_json, methods_json, granted_at)
@@ -371,7 +366,7 @@ export class PersonalConnectionsStore {
           name,
           input.grant.databaseId,
           input.grant.apiAlias,
-          input.grant.generation,
+          grantGeneration,
           JSON.stringify(grantHosts),
           JSON.stringify(grantPaths),
           JSON.stringify(grantMethods),
@@ -387,8 +382,9 @@ export class PersonalConnectionsStore {
   grant(input: GrantPersonalConnectionInput): { granted: true; name: string; label: string | null } {
     const name = normalizePersonalConnectionName(input.name);
     const reqHosts = canonicalStrings(normalizePersonalHosts(input.hosts));
-    const reqPaths = canonicalStrings(input.paths);
-    const reqMethods = canonicalStrings(input.methods);
+    const reqPaths = canonicalStrings(input.paths ?? []);
+    const reqMethods = canonicalStrings(input.methods ?? []);
+    const reqGeneration = input.generation ?? "";
     const now = new Date().toISOString();
 
     return this.storage.transactionSync(() => {
@@ -412,7 +408,7 @@ export class PersonalConnectionsStore {
         name,
         input.databaseId,
         input.apiAlias,
-        input.generation,
+        reqGeneration,
         JSON.stringify(reqHosts),
         JSON.stringify(reqPaths),
         JSON.stringify(reqMethods),

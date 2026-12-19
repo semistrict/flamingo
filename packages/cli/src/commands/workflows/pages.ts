@@ -128,18 +128,80 @@ function printPagesDryRun(ctx: CliContext, command: string, payload: Record<stri
   });
 }
 
-/** The live site's URL, when the credential may read the org (to learn its ID). */
-async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | undefined> {
+interface DatabaseSummaryLike {
+  siteUrl?: string | null;
+  database?: { siteUrl?: string | null };
+}
+
+const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function parseSafeSiteUrl(raw: unknown, serverUrlRaw: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let candidate: URL;
+  let serverUrl: URL;
+  try {
+    serverUrl = new URL(serverUrlRaw);
+    candidate = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (candidate.protocol !== "http:" && candidate.protocol !== "https:") return undefined;
+  if (candidate.username || candidate.password) return undefined;
+  if (serverUrl.protocol !== "http:" && candidate.protocol !== "https:") return undefined;
+  if (candidate.port !== serverUrl.port) return undefined;
+  const serverHost = serverUrl.hostname.toLowerCase();
+  const targetHost = candidate.hostname.toLowerCase();
+  if (targetHost !== serverHost) {
+    const isIp = serverHost.startsWith("[") || IPV4_RE.test(serverHost);
+    const suffix = `.${serverHost}`;
+    if (isIp || !targetHost.endsWith(suffix)) return undefined;
+    const labelPrefix = targetHost.slice(0, -suffix.length);
+    if (!SUBDOMAIN_LABEL_RE.test(labelPrefix)) return undefined;
+  }
+  return candidate.toString();
+}
+
+/** The live site's canonical URL, falling back to `/sites/<orgId>/<databaseId>/` when unavailable. */
+async function resolveSiteUrl(
+  ctx: CliContext,
+  databaseId: string,
+): Promise<{ url: string | undefined; canonical: boolean }> {
+  try {
+    const summary = (await (await ctx.connect()).call("database_inspect", {
+      databaseId,
+      section: "summary",
+    })) as DatabaseSummaryLike;
+    const raw = summary?.siteUrl ?? summary?.database?.siteUrl;
+    const canonical = parseSafeSiteUrl(raw, ctx.serverUrl);
+    if (canonical) return { url: canonical, canonical: true };
+  } catch {
+    // Fall back gracefully when database_inspect is forbidden or unavailable so a successful push never fails.
+  }
   if (ctx.defaultOrgId) {
-    return new URL(`/sites/${ctx.defaultOrgId}/${databaseId}/`, ctx.serverUrl).toString();
+    return {
+      url: new URL(`/sites/${encodeURIComponent(ctx.defaultOrgId)}/${encodeURIComponent(databaseId)}/`, ctx.serverUrl).toString(),
+      canonical: false,
+    };
   }
   try {
     const { orgId } = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
-    return new URL(`/sites/${orgId}/${databaseId}/`, ctx.serverUrl).toString();
+    return {
+      url: new URL(`/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`, ctx.serverUrl).toString(),
+      canonical: false,
+    };
   } catch (err) {
-    if (err instanceof FlamingoError && err.code === "FORBIDDEN_SCOPE") return undefined;
+    if (err instanceof FlamingoError && err.code === "FORBIDDEN_SCOPE") {
+      return { url: undefined, canonical: false };
+    }
     throw err;
   }
+}
+
+async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | undefined> {
+  return (await resolveSiteUrl(ctx, databaseId)).url;
 }
 
 /** Format `pages push` output and real-browser verification guidance (shared by normal push and `--watch`). */
@@ -212,9 +274,10 @@ const pagesPushCommand: CliCommand = {
     };
 
     const connection = await ctx.connect();
-    const url = await siteUrl(ctx, databaseId);
 
     if (options.watch === true) {
+      let cachedUrl: string | undefined;
+      let hasCanonicalUrl = false;
       const { signal, dispose } = withProcessSignals(ctx.signal);
       try {
         ctx.io.stderr(`Watching ${dir} for changes (Ctrl-C to stop)...`);
@@ -222,7 +285,12 @@ const pagesPushCommand: CliCommand = {
           dir!,
           async () => {
             const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
-            printJson(ctx.io, formatPagesPushOutput(result, url));
+            if (!hasCanonicalUrl) {
+              const resolved = await resolveSiteUrl(ctx, databaseId);
+              cachedUrl = resolved.url;
+              hasCanonicalUrl = resolved.canonical;
+            }
+            printJson(ctx.io, formatPagesPushOutput(result, cachedUrl));
           },
           { signal },
         );
@@ -233,6 +301,7 @@ const pagesPushCommand: CliCommand = {
     }
 
     const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
+    const url = await siteUrl(ctx, databaseId);
     printJson(ctx.io, formatPagesPushOutput(result, url));
   },
 };
