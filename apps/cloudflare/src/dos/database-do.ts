@@ -1,168 +1,94 @@
-import type { SharedApiCallPlan } from "./shared-api.ts";
-import { reportDatabaseActivity } from "../activity.ts";
-import type { Consumer } from "./connections.ts";
-import {
-  monotonicIdFactory,
-  doNames,
-  FlamingoError,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
-  slugifyMentionHandle,
-  toFlamingoError,
-  type AgentSessionRecord,
-  type AgentSessionInfo,
-  type ViewAction,
-  type AssetIntentRequest,
-  type AssetIntentResponse,
-  type AuditActor,
-  type AuditLogQueryInput,
-  type AuditLogQueryResponse,
-  type AuthContext,
-  type BatchOperation,
-  type CheckpointRecord,
-  type CreateSessionInput,
-  type ActiveRulesBundle,
-  type DatabaseAgentInfo,
-  type DatabaseSummary,
-  type EditRecordAssetInput,
-  type EditRecordAssetResult,
-  type IdentityValue,
-  type InboxDetailValue,
-  type InboxEventKind,
-  type PageApi,
-  type PageApiStatus,
-  type PageLogInput,
-  type LogsQueryInput,
-  type LogsQueryResponse,
-  type LogsWatchInput,
-  type LogsWatchResponse,
-  PageLogBatchSchema,
-  MAX_LOG_MESSAGE_LENGTH,
-  type StoredObjectRef,
-  type QueryRequest,
-  type QueryResponse,
-  type ReadRecordAssetInput,
-  type ReadRecordAssetResult,
-  type RecordEnvelope,
-  type RecordsWatchRequest,
-  type RecordsWatchResponse,
-  type RulesApplyResult,
-  type RulesPlanResult,
-  type DatabaseCopyManifest,
-  type DatabaseCopyPage,
-  type DatabaseCopyResult,
-  type RulesTestInput,
-  type RulesTestResult,
-  type SecurityAuditReport,
-  stripSandboxUrls,
-  type UsageMetric,
+import type {
+  ActiveRulesBundle,
+  AgentSessionInfo,
+  AgentSessionRecord,
+  AssetIntentRequest,
+  AssetIntentResponse,
+  AuditActor,
+  AuditLogQueryInput,
+  AuditLogQueryResponse,
+  AuthContext,
+  BatchOperation,
+  CheckpointRecord,
+  CreateSessionInput,
+  DatabaseAgentInfo,
+  DatabaseCopyManifest,
+  DatabaseCopyPage,
+  DatabaseCopyResult,
+  DatabaseSummary,
+  EditRecordAssetInput,
+  EditRecordAssetResult,
+  IdentityValue,
+  LogsQueryInput,
+  LogsQueryResponse,
+  LogsWatchInput,
+  LogsWatchResponse,
+  PageApi,
+  PageApiStatus,
+  PageLogInput,
+  QueryRequest,
+  QueryResponse,
+  ReadRecordAssetInput,
+  ReadRecordAssetResult,
+  RecordEnvelope,
+  RecordsWatchRequest,
+  RecordsWatchResponse,
+  RulesApplyResult,
+  RulesPlanResult,
+  RulesTestInput,
+  RulesTestResult,
+  SecurityAuditReport,
+  StoredObjectRef,
+  ViewAction,
 } from "@flamingo/protocol";
-import {
-  type CodeEnvGrant,
-  type CodeRunRecord,
-  type StoredBinding,
-  isAuthenticatedOrgMember,
-  isDatabaseOwner,
-  type SealedIdentityPayload,
+import type {
+  CodeEnvGrant,
+  CodeRunRecord,
+  SealedIdentityPayload,
+  StoredBinding,
 } from "@flamingo/core";
+import type { AssetTarget } from "../asset-urls.ts";
 import type { WorkerBindings } from "../env.ts";
-import { assetStore } from "../asset-store.ts";
-import { assertGuestGrant } from "../auth.ts";
 import { jsonError } from "../http.ts";
+import type { UploadTarget } from "./asset-uploads.ts";
+import type { AuditEntryInput } from "./audit-log.ts";
+import type { Consumer } from "./connections.ts";
+import type { SecretRequestInfo } from "./database-apis-runtime.ts";
+import type { RollbackResult } from "./database-checkpoints.ts";
+import type { StarterImportPayload } from "./database-copy.ts";
+import type {
+  DatabaseInspectorOverview,
+  DatabaseSummarizeCatalog,
+  InitializeDatabaseInput,
+  SuperadminRewritePlaintextOptions,
+  SuperadminRewritePlaintextResult,
+} from "./database-lifecycle.ts";
+import type { DatabaseKeyring } from "./database-keyring.ts";
+import type { DatabaseObjects, NewObject } from "./database-objects.ts";
+import { initializeDatabaseSchemaSync } from "./database-schema.ts";
+import type { DatabaseSiteSummary, ResolvedSitePage } from "./database-sites.ts";
+import { createDatabaseStores, type DatabaseStores } from "./database-stores.ts";
+import type { RecordStore } from "./record-store.ts";
+import type { ScheduledTasks } from "./scheduled-tasks.ts";
+import type {
+  BatchWriteOptions,
+  CreateRecordOptions,
+  DeleteRecordOptions,
+  UpdateRecordOptions,
+} from "./database-writes.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
-import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore } from "./secret-store.ts";
-import { DatabaseKeyring, KEY_TABLES_SQL } from "./database-keyring.ts";
-import { IndexRebuild } from "./index-rebuild.ts";
-import {
-  DatabaseIndexes,
-  FULL_TEXT_TABLE_SQL,
-  INDEX_TABLES_SQL,
-  VECTOR_TABLES_SQL,
-} from "./database-indexes.ts";
-import { DatabaseRolesStore, ROLES_TABLE_SQL } from "./database-roles.ts";
-import { DatabaseRulesStore, RULES_TABLES_SQL } from "./database-rules.ts";
-import { DatabaseQuery } from "./database-query.ts";
-import { DatabaseQueryRunner } from "./database-query-runner.ts";
-import { DatabaseIdentityStore } from "./database-identity.ts";
-import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
-import { addMissingColumns } from "./sql-schema.ts";
-import { DatabaseCopyStore, type StarterImportPayload } from "./database-copy.ts";
-import { PageViews, VIEW_SQL } from "./page-views.ts";
-import { DatabasePageSlugsStore, PAGE_SLUG_TABLES_SQL } from "./database-page-slugs.ts";
-import {
-  DatabaseLiveQuery,
-  LIVE_QUERY_COLUMN_MIGRATIONS,
-  LIVE_QUERY_TABLES_SQL,
-} from "./database-live-query.ts";
-import { DatabaseSessionsStore, SESSIONS_TABLES_SQL } from "./database-sessions.ts";
-import {
-  CHECKPOINT_COLUMN_MIGRATIONS,
-  CHECKPOINTS_TABLES_SQL,
-  DatabaseCheckpointsStore,
-  type RollbackResult,
-} from "./database-checkpoints.ts";
-import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
-import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
-import { DataCodec, type ColumnCodec } from "./data-codec.ts";
-import {
-  DatabaseObjects,
-  OBJECT_COLUMN_MIGRATIONS,
-  OBJECT_TABLES_SQL,
-  type NewObject,
-} from "./database-objects.ts";
-import { ASSET_TABLES_SQL, DatabaseAssetsStore } from "./database-assets.ts";
-import type { AssetTarget } from "../asset-urls.ts";
-import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
-import { RECORD_TABLES_SQL, RecordStore } from "./record-store.ts";
-import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
-import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
-import {
-  PAGE_API_COLUMN_MIGRATIONS,
-  PAGE_API_TABLES_SQL,
-  PageApiStore,
-  type ApiOAuthClient,
-  type ApiOAuthStart,
-  type ApiTokens,
-} from "./page-apis.ts";
-import { DatabaseApisRuntimeStore, type SecretRequestInfo } from "./database-apis-runtime.ts";
-import { DatabaseSitesStore, type DatabaseSiteSummary, type ResolvedSitePage } from "./database-sites.ts";
-import {
-  DatabaseWritesStore,
-  resolveCallerDisplayName,
-  type BatchWriteOptions,
-  type CreateRecordOptions,
-  type DeleteRecordOptions,
-  type UpdateRecordOptions,
-} from "./database-writes.ts";
-import {
-  DatabaseLifecycleStore,
-  META_TABLE_SQL,
-  USAGE_FLUSH_BATCH,
-  USAGE_OUTBOX_TABLE_SQL,
-  type DatabaseInspectorOverview,
-  type DatabaseSummarizeCatalog,
-  type DbMeta,
-  type InitializeDatabaseInput,
-  type SuperadminRewritePlaintextOptions,
-  type SuperadminRewritePlaintextResult,
-} from "./database-lifecycle.ts";
+import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
+import type { SharedApiCallPlan } from "./shared-api.ts";
 
-/** Audit entries written in the same millisecond keep their order. */
-const createAuditId = monotonicIdFactory("audit");
-
-export type { DatabaseInspectorOverview, DatabaseSiteSummary, ResolvedSitePage, SecretRequestInfo };
-
-const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-
-/** The log's own methods: their failures are the caller's to see, not the database's. */
-const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
-/** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
-const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
-export type { RollbackResult, StarterImportPayload };
-
-/** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
-type TaskKind = "role_sync" | "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex";
+export type {
+  DatabaseInspectorOverview,
+  DatabaseSiteSummary,
+  ResolvedSitePage,
+  RollbackResult,
+  SecretRequestInfo,
+  StarterImportPayload,
+};
 
 const KEYLESS_ENTRIES = [
   "initialize",
@@ -170,12 +96,6 @@ const KEYLESS_ENTRIES = [
   "importState",
   "cancelImport",
 ];
-
-function isAuthContext(value: unknown): value is AuthContext {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Partial<AuthContext>;
-  return typeof v.orgId === "string" && typeof v.principalType === "string" && Array.isArray(v.scopes);
-}
 
 /**
  * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<orgId>:<databaseId>`).
@@ -186,484 +106,50 @@ function isAuthContext(value: unknown): value is AuthContext {
  */
 export class DatabaseDO extends FlamingoDurableObject {
   private ftsAvailable = true;
-  /** The database's platform-wrapped data keys (for R2 assets, `$secret`s, and reading legacy sealed rows). */
-  private readonly keyring: DatabaseKeyring;
-  private readonly keyMaterial: DatabaseKeyMaterial;
-  private readonly secretStore: SecretStore;
-  /** Its objects in asset storage (files, page files, site preview): names, keys, deletion. */
-  private readonly objects: DatabaseObjects;
-  /** Assets table state, upload/download intents, text edits, ref-counting, and orphan GC. */
-  private readonly assetsStore: DatabaseAssetsStore;
-  /** Reads and writes SQLite columns in plain text (and decodes any legacy sealed BLOBs). */
-  private readonly codec: DataCodec;
-  private readonly records: RecordStore;
-  private readonly indexes: DatabaseIndexes;
-  private readonly indexRebuild: IndexRebuild;
-  private readonly query: DatabaseQuery;
-  private readonly queryRunner: DatabaseQueryRunner;
-  private readonly identity: DatabaseIdentityStore;
-  private readonly changeLog: ChangeLog;
-  /** Background work (usage flushes, garbage collection, index rebuilds) run from the alarm. */
+  private readonly stores: DatabaseStores;
   private readonly tasks: ScheduledTasks;
-  private readonly columns: {
-    idempotencyRequest: ColumnCodec;
-    idempotencyResponse: ColumnCodec;
-  };
-  private readonly pageApis: PageApiStore;
-  private readonly apisRuntime: DatabaseApisRuntimeStore;
-  private readonly sitesStore: DatabaseSitesStore;
-  private readonly writes: DatabaseWritesStore;
-  private readonly lastActivityReportAt = new Map<string, number>();
-  private readonly copyStore: DatabaseCopyStore;
-  private readonly pageSlugs: DatabasePageSlugsStore;
-  private readonly views: PageViews;
-  private readonly liveQuery: DatabaseLiveQuery;
-  private readonly sessions: DatabaseSessionsStore;
-  private readonly rolesStore: DatabaseRolesStore;
-  private readonly rulesStore: DatabaseRulesStore;
-  private readonly checkpoints: DatabaseCheckpointsStore;
-  private readonly logs: DatabaseLogStore;
-  private readonly audit: AuditLogStore;
-  private readonly lifecycle: DatabaseLifecycleStore;
+  private readonly keyring: DatabaseKeyring;
+  private readonly objects: DatabaseObjects;
+  private readonly records: RecordStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
-    const storage = {
-      sql: ctx.storage.sql,
-      transactionSync: <T>(fn: () => T) => ctx.storage.transactionSync(fn),
-    };
-    const meta = {
-      get: (key: string) => this.lifecycle.getMetaValue(key),
-      set: (key: string, value: string) => this.lifecycle.setMetaValue(key, value),
-      delete: (key: string) => this.lifecycle.deleteMetaValue(key),
-    };
-    const authDeps = {
-      assertOrg: (auth: AuthContext) => this.assertOrg(auth),
-      hydrateAuth: (auth: AuthContext) => this.hydrateAuth(auth),
-    };
-    const quota = {
-      ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
-        this.lifecycle.ensureQuota(dbMeta, neededOps),
-      chargeUsageSync: (auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean) =>
-        this.lifecycle.chargeUsageSync(auth, metric, units, deductFromOpLease),
-    };
-    const orgDo = (orgId: string) => this.env.ORG_DO.getByName(doNames.org(orgId));
-    this.tasks = new ScheduledTasks({
-      sql: ctx.storage.sql,
-      setAlarm: (at) => ctx.storage.setAlarm(at),
-      deleteAlarm: () => ctx.storage.deleteAlarm(),
-      run: (kind, now) => this.runTask(kind, now),
-    });
-    this.keyring = new DatabaseKeyring({
-      ...storage,
-      scope: () => this.lifecycle.getMetaOrThrow(),
-      masterSecret: this.env.SECRETS_KEY,
-    });
-    this.keyMaterial = new DatabaseKeyMaterial({
-      ...storage,
-      keyring: this.keyring,
-      meta,
-    });
-    this.objects = new DatabaseObjects({
+    this.stores = createDatabaseStores({
+      ctx,
       env: this.env,
-      store: assetStore(this.env),
-      ...storage,
-      keyring: this.keyring,
-      scope: () => this.lifecycle.getMetaOrThrow(),
-      scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
-    });
-    this.codec = new DataCodec(this.keyring);
-    this.assetsStore = new DatabaseAssetsStore({
-      ...storage,
-      objects: this.objects,
-      codec: this.codec,
-      publicOrigin: () => this.env.PUBLIC_ORIGIN,
-      meta,
-      scheduleAssetGcSync: (at) => this.scheduleTaskSync("asset_gc", at),
-      assertInitialized: () => {
-        this.lifecycle.getMetaOrThrow();
-      },
-      ...authDeps,
-      ...quota,
-      rules: () => this.rulesStore.rules(),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
-      validatePageHtmlIfNeeded: (collectionPath, data, opts) =>
-        this.sitesStore.validatePageHtmlIfNeeded(collectionPath, data, opts),
-    });
-    this.records = new RecordStore(ctx.storage.sql, this.codec);
-    const indexDeps = {
-      sql: ctx.storage.sql,
-      codec: this.codec,
-      rules: () => this.rulesStore.loadRulesSync().bundle,
       ftsAvailable: () => this.ftsAvailable,
-    };
-    this.indexes = new DatabaseIndexes(indexDeps);
-    this.indexRebuild = new IndexRebuild({
-      meta,
-      transactionSync: storage.transactionSync,
-      records: this.records,
-      expectedFormat: () => this.indexes.expectedIndexFormatSync(),
-      expectedFullText: () => this.indexes.expectedFullTextSync(),
-      reindexRecordSync: (stored) => this.indexes.reindexRecordSync(stored),
-      deleteEntriesSync: () => this.indexes.deleteIndexEntriesSync(),
-    });
-    this.query = new DatabaseQuery({
-      ...indexDeps,
-      records: this.records,
-      indexesCurrentSync: () => this.scheduleReindexUnless(this.indexRebuild.currentSync()),
-      fullTextCurrentSync: () => this.scheduleReindexUnless(this.indexRebuild.fullTextCurrentSync()),
-    });
-    this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
-    const column = (table: string, name: string) => this.codec.column(table, name);
-    this.columns = {
-      idempotencyRequest: column("_idempotency", "request_hash"),
-      idempotencyResponse: column("_idempotency", "response_json"),
-    };
-    this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
-    this.views = new PageViews(ctx);
-    this.liveQuery = new DatabaseLiveQuery({
-      sql: ctx.storage.sql,
-      getWebSockets: () => ctx.getWebSockets(),
-      acceptWebSocket: (ws, tags) => ctx.acceptWebSocket(ws, tags),
-      env: this.env,
-      codec: this.codec,
-      changeLog: this.changeLog,
-      query: this.query,
-      views: this.views,
-      getMetaSync: () => this.lifecycle.getMetaSync(),
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      ...authDeps,
-      assertNotImportingSync: (auth) => this.assertNotImportingSync(auth),
-      rolesForAuth: (auth) => this.rolesStore.rolesForAuth(auth),
-      getPrincipalRolesSync: (principalId, teamIds) => this.rolesStore.getPrincipalRolesSync(principalId, teamIds),
-      ...quota,
-      rules: () => this.rulesStore.rules(),
-      rulesForPath: (path) => this.rulesStore.rulesForPath(path),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
-      expandRecordAssets: (record, auth, origin) => this.assetsStore.expandRecordAssets(record, auth, origin),
-      queryPageSync: (hydrated, req, onRead) => this.queryRunner.queryPageSync(hydrated, req, onRead),
-      finishQueryPage: (hydrated, req, page, origin) => this.queryRunner.finishQueryPage(hydrated, req, page, origin),
-      findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
-        this.queryRunner.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
-    });
-    this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
-    this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
-    this.sessions = new DatabaseSessionsStore({
-      ...storage,
-      codec: this.codec,
-      keyMaterial: this.keyMaterial,
-      views: this.views,
-      ...authDeps,
-      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
-      ...quota,
-    });
-    this.identity = new DatabaseIdentityStore({
-      keyMaterial: this.keyMaterial,
-      sessions: this.sessions,
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      assertOrg: authDeps.assertOrg,
-    });
-    this.rolesStore = new DatabaseRolesStore({
-      ...storage,
-      audit: this.audit,
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      ...authDeps,
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
-      replaceOrgDatabaseGrants: (orgId, databaseId, grants) => orgDo(orgId).replaceDatabaseGrants(databaseId, grants),
-      resolveOrgTeamSlug: (orgId, slug) => orgDo(orgId).resolveTeamSlug(slug),
-      syncOrgDatabaseTeamRoles: (orgId, databaseId, teamId, roles) =>
-        orgDo(orgId).syncDatabaseTeamRoles(databaseId, teamId, roles),
-      syncOrgDatabaseUserGrant: (orgId, databaseId, userId, granted) =>
-        orgDo(orgId).syncDatabaseUserGrant(databaseId, userId, granted),
-      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
-    });
-    this.rulesStore = new DatabaseRulesStore({
-      ...storage,
-      meta,
-      indexRebuild: this.indexRebuild,
-      audit: this.audit,
-      getMetaSync: () => this.lifecycle.getMetaSync(),
-      ...authDeps,
-      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      canAccessCommentsPageSync: (auth, docPath, recordData, batchState) =>
-        this.sitesStore.canAccessCommentsPageSync(
-          auth,
-          this.sitesStore.resolveCommentRouteSync(docPath, recordData, batchState),
-        ),
-      checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
-      saveIdempotencySync: (auth, key, requestHash, response) =>
-        this.saveIdempotencySync(auth, key, requestHash, response),
-      startIndexRebuildSync: () => this.startIndexRebuildSync(),
-      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
-    });
-    this.pageSlugs = new DatabasePageSlugsStore({
-      sql: ctx.storage.sql,
-      listPagesSync: () => this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]),
-    });
-    this.checkpoints = new DatabaseCheckpointsStore({
-      ...storage,
-      getCurrentBookmark: () => ctx.storage.getCurrentBookmark(),
-      onNextSessionRestoreBookmark: (bookmark) => ctx.storage.onNextSessionRestoreBookmark(bookmark),
-      codec: this.codec,
-      records: this.records,
-      indexes: this.indexes,
-      pageSlugs: this.pageSlugs,
-      indexRebuild: this.indexRebuild,
-      assetsStore: this.assetsStore,
-      liveQuery: this.liveQuery,
-      audit: this.audit,
-      ...authDeps,
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      invalidateRulesCache: () => this.rulesStore.invalidateCache(),
-      retireDeveloperRoleSync: () => this.rolesStore.retireDeveloperRoleSync(),
-      startIndexRebuildSync: () => this.startIndexRebuildSync(),
-      scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
-      clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
-      syncSiteSummaryToOrg: (dbMeta) => this.sitesStore.syncSiteSummaryToOrg(dbMeta),
-      resetDatabaseSiteInfo: (dbMeta) => orgDo(dbMeta.orgId).resetDatabaseSiteInfo(dbMeta.databaseId).catch(() => {}),
-      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
-    });
-    this.copyStore = new DatabaseCopyStore({
-      ...storage,
-      meta,
-      records: this.records,
-      assetsStore: this.assetsStore,
-      audit: this.audit,
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      assertOrg: authDeps.assertOrg,
-      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      loadRulesBundleSync: () => this.rulesStore.loadRulesBundleSync(),
-      installRulesBundle: (auth, bundle) => this.rulesStore.installRulesBundle(auth, bundle),
-      rulesApply: (auth, bundle) => this.rulesStore.rulesApply(auth, bundle),
-      openCopySource: (orgId, databaseId) => {
-        const source = this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-        return { exportCopyPage: (cursor) => source.exportCopyPage(cursor) };
-      },
-      createRecord: (auth, rawCollection, rawData, opts) => this.createRecord(auth, rawCollection, rawData, opts),
-      batch: (auth, operations) => this.batch(auth, operations),
-      syncSiteSummaryToOrg: (dbMeta) => this.sitesStore.syncSiteSummaryToOrg(dbMeta),
-    });
-    this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
-      this.records
-        .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
-        .map((record) => this.identity.hydrateLiveParticipants(record)),
-    );
-    this.apisRuntime = new DatabaseApisRuntimeStore({
-      sql: ctx.storage.sql,
-      env: this.env,
-      pageApis: this.pageApis,
-      rolesStore: this.rolesStore,
-      rulesStore: this.rulesStore,
-      secretRequestLabel: column("_secret_requests", "label"),
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      ...authDeps,
-      ...quota,
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
-    });
-    this.sitesStore = new DatabaseSitesStore({
-      env: this.env,
-      records: this.records,
-      assetsStore: this.assetsStore,
-      pageSlugs: this.pageSlugs,
-      rulesStore: this.rulesStore,
-      logs: this.logs,
-      getMetaValue: (key) => this.lifecycle.getMetaValue(key),
-      getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
-      ...authDeps,
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      ...quota,
-    });
-    this.queryRunner = new DatabaseQueryRunner({
-      records: this.records,
-      query: this.query,
-      assetsStore: this.assetsStore,
-      rulesStore: this.rulesStore,
-      sitesStore: this.sitesStore,
-      liveQuery: this.liveQuery,
-      ...authDeps,
-      hydrateLiveParticipants: (record) => this.identity.hydrateLiveParticipants(record),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      ...quota,
-    });
-    this.writes = new DatabaseWritesStore({
-      transactionSync: storage.transactionSync,
-      waitUntil: (promise) => ctx.waitUntil(promise),
-      env: this.env,
-      meta,
-      records: this.records,
-      secretStore: this.secretStore,
-      assetsStore: this.assetsStore,
-      indexes: this.indexes,
-      changeLog: this.changeLog,
-      liveQuery: this.liveQuery,
-      pageSlugs: this.pageSlugs,
-      pageApis: this.pageApis,
-      rulesStore: this.rulesStore,
-      rolesStore: this.rolesStore,
-      sitesStore: this.sitesStore,
-      sessions: this.sessions,
-      audit: this.audit,
-      ...authDeps,
-      ...quota,
-      checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
-      saveIdempotencySync: (auth, key, requestHash, response) =>
-        this.saveIdempotencySync(auth, key, requestHash, response),
       verifyStagingAssetsInR2: (ids) => this.verifyStagingAssetsInR2(ids),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      mintIdentityForCaller: (dbMeta, auth, recordPath, fieldPath, requireActiveSession) =>
-        this.identity.mintIdentityForCaller(dbMeta, auth, recordPath, fieldPath, requireActiveSession),
-      verifyIdentityCandidate: (dbMeta, identity, recordPath, fieldPath) =>
-        this.identity.verifyIdentityCandidate(dbMeta, identity, recordPath, fieldPath),
-      actorFromAuth: (auth) => this.actorFromAuth(auth),
-      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
+      flushUsageOutbox: () => this.flushUsageOutbox(),
+      runAssetGc: (now) => this.runAssetGc(now),
     });
-    this.lifecycle = new DatabaseLifecycleStore({
-      ...storage,
-      keyMaterial: this.keyMaterial,
-      keyring: this.keyring,
-      codec: this.codec,
-      records: this.records,
-      indexes: this.indexes,
-      indexRebuild: this.indexRebuild,
-      assetsStore: this.assetsStore,
-      rolesStore: this.rolesStore,
-      rulesStore: this.rulesStore,
-      sessions: this.sessions,
-      checkpoints: this.checkpoints,
-      pageSlugs: this.pageSlugs,
-      liveQuery: this.liveQuery,
-      sitesStore: this.sitesStore,
-      audit: this.audit,
-      tasks: this.tasks,
-      ftsAvailable: () => this.ftsAvailable,
-      ...authDeps,
-      scheduleUsageFlush: (runAt) => this.scheduleTaskSync("usage_flush", runAt),
-      scheduleReindex: (runAt) => this.scheduleTaskSync("reindex", runAt),
-      requestOrgQuotaLease: (orgId, input) => orgDo(orgId).requestQuotaLease(input),
-      ingestOrgUsageBatch: (orgId, events) => orgDo(orgId).ingestUsageBatch(events),
-    });
+    this.tasks = this.stores.tasks;
+    this.keyring = this.stores.keyring;
+    this.objects = this.stores.objects;
+    this.records = this.stores.records;
     setUpDurableObject(ctx, async () => {
-      this.ctx.storage.sql.exec(KEY_TABLES_SQL);
-      this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
-      this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
-      this.ctx.storage.sql.exec(PAGE_SLUG_TABLES_SQL);
-      this.ctx.storage.sql.exec(VIEW_SQL);
-      addMissingColumns(this.ctx.storage.sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
-      this.ctx.storage.sql.exec(LOG_TABLES_SQL);
-      this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
-      this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
-      addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
-      this.ctx.storage.sql.exec(`
-        ${META_TABLE_SQL}
-
-        ${ROLES_TABLE_SQL}
-
-        ${RULES_TABLES_SQL}
-
-        ${INDEX_TABLES_SQL}
-
-        ${ASSET_TABLES_SQL}
-
-        CREATE TABLE IF NOT EXISTS _idempotency (
-          key TEXT PRIMARY KEY,
-          request_hash TEXT NOT NULL,
-          response_json TEXT NOT NULL,
-          expires_at INTEGER NOT NULL
-        );
-
-        ${SESSIONS_TABLES_SQL}
-
-        ${LIVE_QUERY_TABLES_SQL}
-
-        ${VECTOR_TABLES_SQL}
-
-        ${USAGE_OUTBOX_TABLE_SQL}
-
-        ${CHECKPOINTS_TABLES_SQL}
-
-        ${DATABASE_AUDIT_SQL}
-
-      `);
-      this.ctx.storage.sql.exec(SCHEDULED_TASKS_SQL);
-      addMissingColumns(this.ctx.storage.sql, SCHEDULED_TASK_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, LIVE_QUERY_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, CHECKPOINT_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
-      addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
-      this.assetsStore.forgetDeclaredHashesSync();
-      this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
-      this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
-      // The org this database belongs to was first stored as `tenant_id`.
-      this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
-      this.rolesStore.retireDeveloperRoleSync();
-      // Existing databases backfill direct grants on first activation, off the request path.
-      if (this.lifecycle.getMetaValue("org_id") && !this.lifecycle.getMetaValue("role_catalog")) {
-        this.ctx.storage.transactionSync(() => {
-          this.scheduleTaskSync("role_sync", Date.now());
-          this.lifecycle.setMetaValue("role_catalog", "1");
-        });
-      }
-
-      // Opt-in FTS5 full-text index table
-      try {
-        this.ctx.storage.sql.exec(FULL_TEXT_TABLE_SQL);
-        this.ftsAvailable = true;
-      } catch {
-        this.ftsAvailable = false;
-      }
-
+      const schema = initializeDatabaseSchemaSync({
+        sql: this.ctx.storage.sql,
+        transactionSync: (fn) => this.ctx.storage.transactionSync(fn),
+        getMetaValue: (key) => this.stores.lifecycle.getMetaValue(key),
+        setMetaValue: (key, value) => this.stores.lifecycle.setMetaValue(key, value),
+        forgetDeclaredHashesSync: () => this.stores.assetsStore.forgetDeclaredHashesSync(),
+        retireDeveloperRoleSync: () => this.stores.rolesStore.retireDeveloperRoleSync(),
+        scheduleRoleSync: (runAt) => this.stores.scheduleTaskSync("role_sync", runAt),
+      });
+      this.ftsAvailable = schema.ftsAvailable;
       // Scheduled work survives a restart (or a restore to a point in time): make sure it runs.
-      await this.tasks.resume();
+      await this.stores.tasks.resume();
     });
   }
 
-  /* ----------------------------- Metadata & Initialization ----------------------------- */
-
-  private assertOrg(auth: AuthContext): DbMeta {
-    const meta = this.lifecycle.getMetaOrThrow();
-    if (auth.orgId !== meta.orgId) {
-      throw new FlamingoError(
-        "ORG_MISMATCH",
-        `Caller org '${auth.orgId}' does not match database owner '${meta.orgId}'.`,
-      );
-    }
-    if (!isAuthenticatedOrgMember(auth)) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        "A signed-in member of this organization is required to access this database.",
-      );
-    }
-    this.assertNotImportingSync(auth);
-    if (auth.isGuest || auth.member?.isGuest) {
-      assertGuestGrant(auth.member, this.rolesStore.rolesForAuth(auth), meta.databaseId);
-    }
-    return meta;
-  }
-
-  /**
-   * While a copy is filling the database, only that copy may touch it: anything else
-   * written now could be lost if the copy fails and the database is removed again.
-   */
-  private assertNotImportingSync(auth: AuthContext | null): void {
-    this.copyStore.assertNotImportingSync(auth);
-  }
+  /* ----------------------------- Lifecycle & Copy Import State ----------------------------- */
 
   /**
    * Where the copy holding `token` stands: still `pending`, `completed` (this database
    * recorded it), `cancelled`, or `unknown` (no record of it here).
    */
   async importState(token: string): Promise<"pending" | "completed" | "cancelled" | "unknown"> {
-    return this.copyStore.importState(token);
+    return this.stores.copyStore.importState(token);
   }
 
   /**
@@ -673,26 +159,11 @@ export class DatabaseDO extends FlamingoDurableObject {
    * belongs to another copy.
    */
   async cancelImport(token: string): Promise<boolean> {
-    return this.copyStore.cancelImport(token);
-  }
-
-  /**
-   * The caller as of now: its current database roles and AgentSession binding (this DO holds both;
-   * whatever a long-lived capability or socket captured when it authenticated may be stale).
-   * When a server-verified `roleSimulation` is active (previewing/testing as another role),
-   * preserve its simulated roles instead of overwriting them with the real caller's `_db_roles`.
-   */
-  private hydrateAuth(auth: AuthContext): AuthContext {
-    if (auth.roleSimulation) {
-      const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
-      return { ...simulated, session: this.sessions.currentSessionSync(simulated) };
-    }
-    const withRoles = { ...auth, dbRoles: this.rolesStore.rolesForAuth(auth) };
-    return { ...withRoles, session: this.sessions.currentSessionSync(withRoles) };
+    return this.stores.copyStore.cancelImport(token);
   }
 
   async initialize(input: InitializeDatabaseInput): Promise<{ initialized: true; databaseId: string }> {
-    return this.lifecycle.initialize(input);
+    return this.stores.lifecycle.initialize(input);
   }
 
   /**
@@ -702,17 +173,17 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `quotaResetsAt`), which the organization takes back.
    */
   async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
-    return this.lifecycle.purgeAllData();
+    return this.stores.lifecycle.purgeAllData();
   }
 
   /* ----------------------------- Database Add-ons & Active Agents ----------------------------- */
 
   async touchAgent(auth: AuthContext): Promise<{ recorded: boolean }> {
-    return this.sessions.touchAgent(auth);
+    return this.stores.sessions.touchAgent(auth);
   }
 
   async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
-    return this.sessions.listActors(auth);
+    return this.stores.sessions.listActors(auth);
   }
 
   async getSiteContext(auth: AuthContext): Promise<{
@@ -724,31 +195,18 @@ export class DatabaseDO extends FlamingoDurableObject {
       isOwner: boolean;
     };
   }> {
-    this.assertOrg(auth);
-    const agents = this.sessions.listAgentsSync();
-    const hydrated = this.hydrateAuth(auth);
-    const displayName = resolveCallerDisplayName(hydrated);
-    const isOwner = isDatabaseOwner(hydrated);
-    return {
-      agents,
-      currentUser: {
-        uid: hydrated.uid,
-        name: displayName,
-        handle: displayName ? slugifyMentionHandle(displayName) : null,
-        isOwner,
-      },
-    };
+    return this.stores.observability.getSiteContext(auth);
   }
 
   /* ----------------------------- Database-Scoped Roles ----------------------------- */
 
   async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
-    return this.rolesStore.getPrincipalRoles(principalId, teamIds);
+    return this.stores.rolesStore.getPrincipalRoles(principalId, teamIds);
   }
 
   /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
   async revokeDeletedTeam(teamId: string): Promise<void> {
-    return this.rolesStore.revokeDeletedTeam(teamId);
+    return this.stores.rolesStore.revokeDeletedTeam(teamId);
   }
 
   async setPrincipalRoles(
@@ -756,63 +214,36 @@ export class DatabaseDO extends FlamingoDurableObject {
     principalId: string,
     roles: string[],
   ): Promise<{ principalId: string; roles: string[] }> {
-    return this.rolesStore.setPrincipalRoles(auth, principalId, roles);
+    return this.stores.rolesStore.setPrincipalRoles(auth, principalId, roles);
   }
 
   async listPrincipalRoles(
     auth: AuthContext,
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
-    return this.rolesStore.listPrincipalRoles(auth);
+    return this.stores.rolesStore.listPrincipalRoles(auth);
   }
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
 
   async flushUsageOutbox(): Promise<{ flushed: number }> {
-    return this.lifecycle.flushUsageOutbox();
+    return this.stores.lifecycle.flushUsageOutbox();
   }
 
   /* ----------------------------- Logs ----------------------------- */
 
   /** This database's log, newest first (owners only: it shows every caller's failures). */
   async queryLogs(auth: AuthContext, input: LogsQueryInput): Promise<LogsQueryResponse> {
-    this.assertOrg(auth);
-    this.rolesStore.assertOwner(auth, "read this database's logs");
-    return this.logs.query(input);
+    return this.stores.observability.queryLogs(auth, input);
   }
 
   /** Follow this database's log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
   async watchLogs(auth: AuthContext, input: LogsWatchInput): Promise<LogsWatchResponse> {
-    this.assertOrg(auth);
-    this.rolesStore.assertOwner(auth, "read this database's logs");
-    return this.logs.watch(input);
+    return this.stores.observability.watchLogs(auth, input);
   }
 
   /** Record the console output and errors a hosted page reported while `auth` (its viewer) used it. */
   async recordPageLogs(auth: AuthContext, input: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
-    this.assertOrg(auth);
-    const parsed = PageLogBatchSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new FlamingoError("INVALID_QUERY", `Invalid page log entries: ${parsed.error.issues[0]?.message ?? "malformed"}.`);
-    }
-    const actor = this.actorFromAuth(this.hydrateAuth(auth));
-    return this.logs.appendPageEntries(
-      auth.uid ?? actor.id ?? "anonymous",
-      parsed.data.map((entry) => {
-        const cleanMsg = stripSandboxUrls(entry.message);
-        const cleanStack = entry.stack ? stripSandboxUrls(entry.stack).slice(0, MAX_LOG_MESSAGE_LENGTH) : undefined;
-        return {
-          level: entry.level,
-          source: "page" as const,
-          message: entry.repeat && entry.repeat > 1 ? `${cleanMsg} (×${entry.repeat})` : cleanMsg,
-          route: entry.route ?? null,
-          actor,
-          details: {
-            ...(cleanStack ? { stack: cleanStack } : {}),
-            ...(entry.repeat && entry.repeat > 1 ? { repeat: entry.repeat } : {}),
-          },
-        };
-      }),
-    );
+    return this.stores.observability.recordPageLogs(auth, input);
   }
 
   /**
@@ -823,23 +254,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     input: { apiId: string | null; method: string; url: string; status: number | null; message: string; body?: string },
   ): Promise<void> {
-    this.assertOrg(auth);
-    this.logs.append([
-      {
-        level: input.status !== null && input.status < 500 ? "warn" : "error",
-        source: "api",
-        message: input.message,
-        code: input.status !== null ? String(input.status) : "UPSTREAM_UNAVAILABLE",
-        actor: this.actorFromAuth(auth),
-        details: {
-          apiId: input.apiId,
-          method: input.method,
-          url: input.url,
-          status: input.status,
-          ...(input.body ? { body: input.body.slice(0, MAX_LOG_MESSAGE_LENGTH) } : {}),
-        },
-      },
-    ]);
+    return this.stores.observability.recordApiFailure(auth, input);
   }
 
   /**
@@ -848,36 +263,14 @@ export class DatabaseDO extends FlamingoDurableObject {
    * does not exist (logging would create it), and the log's own methods are not logged.
    */
   static logFailedCall(db: DatabaseDO, method: string, args: readonly unknown[], err: unknown): void {
-    try {
-      const auth = args[0];
-      if (!isAuthContext(auth) || UNLOGGED_METHODS.has(method) || !db.lifecycle.getMetaValue("org_id")) return;
-      const error = toFlamingoError(err);
-      const target = typeof args[1] === "string" ? args[1] : undefined;
-      db.logs.append([
-        {
-          level: error.status >= 500 ? "error" : "warn",
-          source: API_METHODS.has(method) ? "api" : "request",
-          message: `${method}${target ? ` ${target}` : ""} failed: ${error.message}`,
-          code: error.code,
-          actor: db.actorFromAuth(auth),
-          details: {
-            method,
-            status: error.status,
-            ...(target ? { target } : {}),
-            ...(Object.keys(error.details).length > 0 ? { details: error.details } : {}),
-          },
-        },
-      ]);
-    } catch {
-      // A log that cannot be written must not change the error the caller gets.
-    }
+    db.stores.observability.logFailedCall(method, args, err);
   }
 
   /* ----------------------------- Copies (templates & clones) ----------------------------- */
 
   /** Manifest for copying this database as a template (the Worker checks template visibility). */
   async exportTemplateManifest(): Promise<DatabaseCopyManifest> {
-    return this.copyStore.exportTemplateManifest();
+    return this.stores.copyStore.exportTemplateManifest();
   }
 
   /**
@@ -888,12 +281,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     clone: { databaseId: string; name: string },
   ): Promise<DatabaseCopyManifest> {
-    return this.copyStore.exportCloneManifest(auth, clone);
+    return this.stores.copyStore.exportCloneManifest(auth, clone);
   }
 
   /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
   async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
-    return this.copyStore.exportCopyPage(cursor);
+    return this.stores.copyStore.exportCopyPage(cursor);
   }
 
   /**
@@ -908,7 +301,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     manifest: DatabaseCopyManifest,
     importToken: string,
   ): Promise<DatabaseCopyResult> {
-    return this.copyStore.importCopy(auth, manifest, importToken);
+    return this.stores.copyStore.importCopy(auth, manifest, importToken);
   }
 
   /**
@@ -923,7 +316,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     payload: StarterImportPayload,
     importToken: string,
   ): Promise<void> {
-    return this.copyStore.importStarter(auth, payload, importToken);
+    return this.stores.copyStore.importStarter(auth, payload, importToken);
   }
 
   /**
@@ -933,7 +326,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   async superadminExecSql(
     statements: ReadonlyArray<{ sql: string; params?: unknown[] }>,
   ): Promise<{ results: Array<Record<string, unknown>[]> }> {
-    return this.lifecycle.superadminExecSql(statements);
+    return this.stores.lifecycle.superadminExecSql(statements);
   }
 
   /**
@@ -945,21 +338,21 @@ export class DatabaseDO extends FlamingoDurableObject {
   async superadminRewritePlaintext(
     options?: SuperadminRewritePlaintextOptions,
   ): Promise<SuperadminRewritePlaintextResult> {
-    return this.lifecycle.superadminRewritePlaintext(options);
+    return this.stores.lifecycle.superadminRewritePlaintext(options);
   }
 
   /* ----------------------------- Rules & Security Audit ----------------------------- */
 
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
-    return this.rulesStore.rulesGet(auth);
+    return this.stores.rulesStore.rulesGet(auth);
   }
 
   async rulesPlan(auth: AuthContext, bundle: unknown): Promise<RulesPlanResult> {
-    return this.rulesStore.rulesPlan(auth, bundle);
+    return this.stores.rulesStore.rulesPlan(auth, bundle);
   }
 
   async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
-    return this.rulesStore.rulesApply(auth, bundle, opts);
+    return this.stores.rulesStore.rulesApply(auth, bundle, opts);
   }
 
   /**
@@ -967,50 +360,50 @@ export class DatabaseDO extends FlamingoDurableObject {
    * synthetic caller and document, returning the decision and the evaluated `allow` trace.
    */
   async rulesTest(auth: AuthContext, rawInput: RulesTestInput): Promise<RulesTestResult> {
-    return this.rulesStore.rulesTest(auth, rawInput);
+    return this.stores.rulesStore.rulesTest(auth, rawInput);
   }
 
   async securityAudit(auth: AuthContext): Promise<SecurityAuditReport> {
-    return this.rulesStore.securityAudit(auth);
+    return this.stores.rulesStore.securityAudit(auth);
   }
 
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
-    return this.lifecycle.inspectOverview(auth);
+    return this.stores.lifecycle.inspectOverview(auth);
   }
 
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */
 
   /** Called after a command has resolved its database, including for ordinary record operations. */
   async threadSession(auth: AuthContext, thread: string): Promise<AuthContext["session"]> {
-    return this.sessions.threadSession(auth, thread);
+    return this.stores.sessions.threadSession(auth, thread);
   }
 
   async threadStatus(auth: AuthContext, thread: string): Promise<AgentSessionInfo | null> {
-    return this.sessions.threadStatus(auth, thread);
+    return this.stores.sessions.threadStatus(auth, thread);
   }
 
   async startThread(auth: AuthContext, thread: string, name?: string): Promise<AgentSessionInfo> {
-    return this.sessions.startThread(auth, thread, name);
+    return this.stores.sessions.startThread(auth, thread, name);
   }
 
   async inviteView(auth: AuthContext, route: string, name?: string, control = false) {
-    return this.sessions.inviteView(auth, route, name, control);
+    return this.stores.sessions.inviteView(auth, route, name, control);
   }
 
   async listViews(auth: AuthContext) {
-    return this.sessions.listViews(auth);
+    return this.stores.sessions.listViews(auth);
   }
 
   async directView(auth: AuthContext, name: string | undefined, request: ViewAction) {
-    return this.sessions.directView(auth, name, request);
+    return this.stores.sessions.directView(auth, name, request);
   }
 
   async listAgentSessions(auth: AuthContext) {
-    return this.sessions.listAgentSessions(auth);
+    return this.stores.sessions.listAgentSessions(auth);
   }
 
   async createSession(auth: AuthContext, input: CreateSessionInput): Promise<AgentSessionRecord> {
-    return this.sessions.createSession(auth, input);
+    return this.stores.sessions.createSession(auth, input);
   }
 
   /* ----------------------------- Cryptographic `$identity` Sealing & Verification ----------------------------- */
@@ -1020,11 +413,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): Promise<{ valid: boolean; reason?: string; payload?: SealedIdentityPayload }> {
-    return this.identity.verifyIdentity(auth, identity, expected);
+    return this.stores.identity.verifyIdentity(auth, identity, expected);
   }
 
   async getSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    return this.sessions.getSession(auth, sessionId);
+    return this.stores.sessions.getSession(auth, sessionId);
   }
 
   async resolveSessionForCaller(
@@ -1032,7 +425,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     callerUid: string | null,
     isAdmin: boolean,
   ): Promise<Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status">> {
-    return this.sessions.resolveSessionForCaller(sessionId, callerUid, isAdmin);
+    return this.stores.sessions.resolveSessionForCaller(sessionId, callerUid, isAdmin);
   }
 
   async addSessionParticipant(
@@ -1040,7 +433,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    return this.sessions.addSessionParticipant(auth, sessionId, participantId);
+    return this.stores.sessions.addSessionParticipant(auth, sessionId, participantId);
   }
 
   async removeSessionParticipant(
@@ -1048,15 +441,15 @@ export class DatabaseDO extends FlamingoDurableObject {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    return this.sessions.removeSessionParticipant(auth, sessionId, participantId);
+    return this.stores.sessions.removeSessionParticipant(auth, sessionId, participantId);
   }
 
   async endThread(auth: AuthContext, thread: string): Promise<{ ended: boolean }> {
-    return this.sessions.endThread(auth, thread);
+    return this.stores.sessions.endThread(auth, thread);
   }
 
   async closeSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    return this.sessions.closeSession(auth, sessionId);
+    return this.stores.sessions.closeSession(auth, sessionId);
   }
 
   /* ----------------------------- Assets (objects in asset storage) ----------------------------- */
@@ -1065,165 +458,79 @@ export class DatabaseDO extends FlamingoDurableObject {
     target: AssetTarget,
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
-    return this.assetsStore.assetObject(target, purpose);
+    return this.stores.assetsStore.assetObject(target, purpose);
   }
 
   async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
-    return this.assetsStore.assetUploadStored(target, objectKey, sha256);
+    return this.stores.assetsStore.assetUploadStored(target, objectKey, sha256);
   }
 
   async assetUploadPart(
     target: UploadTarget,
     part: { partNumber: number; sizeBytes: number },
   ): Promise<{ ref: StoredObjectRef; storageUploadId: string }> {
-    return this.assetsStore.assetUploadPart(target, part);
+    return this.stores.assetsStore.assetUploadPart(target, part);
   }
 
   async assetUploadPartStored(
     target: UploadTarget,
     part: { partNumber: number; sizeBytes: number; etag: string | null },
   ): Promise<void> {
-    return this.assetsStore.assetUploadPartStored(target, part);
+    return this.stores.assetsStore.assetUploadPartStored(target, part);
   }
 
   async completeAssetUpload(target: UploadTarget): Promise<{ assetId: string; status: "staging"; sizeBytes: number }> {
-    return this.assetsStore.completeAssetUpload(target);
+    return this.stores.assetsStore.completeAssetUpload(target);
   }
 
   async abortAssetUpload(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
-    return this.assetsStore.abortAssetUpload(target);
+    return this.stores.assetsStore.abortAssetUpload(target);
   }
 
   async sitePreviewObject(): Promise<NewObject> {
-    return this.assetsStore.sitePreviewObject();
+    return this.stores.assetsStore.sitePreviewObject();
   }
 
   async storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
-    return this.assetsStore.storedSitePreviewObject(stored);
+    return this.stores.assetsStore.storedSitePreviewObject(stored);
   }
 
   async createAssetIntent(
     auth: AuthContext,
     req: AssetIntentRequest,
   ): Promise<AssetIntentResponse> {
-    return this.assetsStore.createAssetIntent(auth, req);
+    return this.stores.assetsStore.createAssetIntent(auth, req);
   }
 
   async uploadSmallAsset(
     auth: AuthContext,
     input: { filename: string; mimeType: string; bytes: Uint8Array },
   ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
-    return this.assetsStore.uploadSmallAsset(auth, input);
+    return this.stores.assetsStore.uploadSmallAsset(auth, input);
   }
 
   async readRecordAssetText(
     auth: AuthContext,
     rawInput: ReadRecordAssetInput,
   ): Promise<ReadRecordAssetResult> {
-    return this.assetsStore.readRecordAssetText(auth, rawInput);
+    return this.stores.assetsStore.readRecordAssetText(auth, rawInput);
   }
 
   async editRecordAsset(
     auth: AuthContext,
     rawInput: EditRecordAssetInput,
   ): Promise<EditRecordAssetResult> {
-    return this.assetsStore.editRecordAsset(auth, rawInput);
+    return this.stores.assetsStore.editRecordAsset(auth, rawInput);
   }
 
   private verifyStagingAssetsInR2(ids: string[]): Promise<void> {
-    return this.assetsStore.verifyStagingAssetsInR2(ids);
+    return this.stores.assetsStore.verifyStagingAssetsInR2(ids);
   }
 
-  /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
-
-  /**
-   * The row an idempotency key is stored under: one per principal (user, AgentSession, surface,
-   * acting agent), so one caller's key never replays another caller's response.
-   */
-  private scopedIdempotencyKey(auth: AuthContext, key: string): string {
-    return `${JSON.stringify([
-      auth.principalType,
-      auth.uid ?? "",
-      auth.session?.id ?? "",
-      auth.surface ?? "",
-      auth.actorAgent?.id ?? "",
-    ])}:${key}`;
-  }
-
-  /**
-   * The response stored for `auth`'s retried request, or `null`. `requestHash` is the SHA-256 of
-   * the request; it is stored like other content (sealed, bound to the principal's row).
-   */
-  private checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null {
-    const storageKey = this.scopedIdempotencyKey(auth, key);
-    const row = this.ctx.storage.sql
-      .exec<{ request_hash: SqlStorageValue; response_json: SqlStorageValue; expires_at: number }>(
-        "SELECT request_hash, response_json, expires_at FROM _idempotency WHERE key = ?",
-        storageKey,
-      )
-      .toArray()[0];
-    if (!row || row.expires_at < Date.now()) return null;
-    if (this.columns.idempotencyRequest.decodeText(storageKey, row.request_hash) !== requestHash) {
-      throw new FlamingoError(
-        "IDEMPOTENCY_CONFLICT",
-        `Idempotency-Key '${key}' was already used with a different request payload.`,
-      );
-    }
-    return this.columns.idempotencyResponse.decodeJson<T>(storageKey, row.response_json)!;
-  }
-
-  private saveIdempotencySync(
-    auth: AuthContext,
-    key: string,
-    requestHash: string,
-    response: unknown,
-  ): void {
-    const storageKey = this.scopedIdempotencyKey(auth, key);
-    const expiresAt = Date.now() + IDEMPOTENCY_TTL_MS;
-    this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO _idempotency (key, request_hash, response_json, expires_at) VALUES (?, ?, ?, ?)",
-      storageKey,
-      this.columns.idempotencyRequest.encodeText(storageKey, requestHash),
-      this.columns.idempotencyResponse.encodeJson(storageKey, response),
-      expiresAt,
-    );
-    this.scheduleTaskSync("idempotency_gc", expiresAt);
-  }
-
-  /** A document as callers see it: its AgentSession participants as of now. */
-  private getRecordSync(docPath: string): RecordEnvelope | null {
-    const record = this.records.getSync(docPath);
-    return record ? this.identity.hydrateLiveParticipants(record) : null;
-  }
-
-  private scheduleReindexUnless(current: boolean): boolean {
-    if (!current) this.scheduleTaskSync("reindex", Date.now());
-    return current;
-  }
-
-  /**
-   * Rebuild the next batch of stale index entries (alarm task); the rest continues from the alarm.
-   * A failed batch throws (the alarm retries it), and queries keep not using the stale entries meanwhile.
-   */
-  private rebuildStaleIndexesSync(): void {
-    if (!this.indexRebuild.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
-  }
-
-  /**
-   * Right after what made the index stale (outside the alarm), rebuild a first batch so a small
-   * database is current at once; if it fails, the alarm takes over (and retries it).
-   */
-  private startIndexRebuildSync(): void {
-    try {
-      this.rebuildStaleIndexesSync();
-    } catch (err) {
-      console.error("An index rebuild batch failed; the alarm retries it.", err);
-      this.scheduleTaskSync("reindex", Date.now());
-    }
-  }
+  /* ----------------------------- Record CRUD, Querying & Atomic Batches ----------------------------- */
 
   async getRecord(auth: AuthContext, rawPath: string): Promise<RecordEnvelope | null> {
-    return this.queryRunner.getRecord(auth, rawPath);
+    return this.stores.queryRunner.getRecord(auth, rawPath);
   }
 
   async createRecord(
@@ -1232,7 +539,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     rawData: Record<string, unknown>,
     opts?: CreateRecordOptions,
   ): Promise<RecordEnvelope> {
-    return this.writes.createRecord(auth, rawCollection, rawData, opts);
+    return this.stores.writes.createRecord(auth, rawCollection, rawData, opts);
   }
 
   async updateRecord(
@@ -1241,7 +548,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     patch: Record<string, unknown>,
     opts?: UpdateRecordOptions,
   ): Promise<RecordEnvelope> {
-    return this.writes.updateRecord(auth, rawPath, patch, opts);
+    return this.stores.writes.updateRecord(auth, rawPath, patch, opts);
   }
 
   async deleteRecord(
@@ -1249,11 +556,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     rawPath: string,
     opts?: DeleteRecordOptions,
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    return this.writes.deleteRecord(auth, rawPath, opts);
+    return this.stores.writes.deleteRecord(auth, rawPath, opts);
   }
 
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
-    return this.queryRunner.queryRecords(auth, req);
+    return this.stores.queryRunner.queryRecords(auth, req);
   }
 
   /**
@@ -1271,7 +578,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       explain?: boolean;
     },
   ): Promise<QueryResponse> {
-    return this.queryRunner.searchRecords(auth, input);
+    return this.stores.queryRunner.searchRecords(auth, input);
   }
 
   async batch(
@@ -1279,14 +586,14 @@ export class DatabaseDO extends FlamingoDurableObject {
     operations: BatchOperation[],
     opts?: BatchWriteOptions,
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
-    return this.writes.batch(auth, operations, opts);
+    return this.stores.writes.batch(auth, operations, opts);
   }
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */
 
   /** The stored bindings this caller may use from `code_execute` code (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
   async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
-    return this.sitesStore.listCodeBindings(auth);
+    return this.stores.bindingsStore.listCodeBindings(auth);
   }
 
   /**
@@ -1295,7 +602,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * and every binding (what bindings themselves may use: they are trusted server code).
    */
   async prepareCodeExecution(auth: AuthContext): Promise<CodeEnvGrant> {
-    return this.sitesStore.prepareCodeExecution(auth);
+    return this.stores.bindingsStore.prepareCodeExecution(auth);
   }
 
   /**
@@ -1303,7 +610,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * authorized, without counting one: each binding it starts counts (`prepareBinding`).
    */
   async prepareCodeConnection(auth: AuthContext): Promise<CodeEnvGrant> {
-    return this.sitesStore.prepareCodeConnection(auth);
+    return this.stores.bindingsStore.prepareCodeConnection(auth);
   }
 
   /**
@@ -1312,27 +619,27 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `binding.open`.
    */
   async prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding> {
-    return this.sitesStore.prepareBinding(auth, name);
+    return this.stores.bindingsStore.prepareBinding(auth, name);
   }
 
   /** Add a finished run (of `code_execute` code, or of one binding instance) to the log: its console output, and its failure. */
   async recordCodeRun(auth: AuthContext, run: CodeRunRecord): Promise<void> {
-    return this.sitesStore.recordCodeRun(auth, run);
+    return this.stores.bindingsStore.recordCodeRun(auth, run);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
 
   async connectionRequests(auth: AuthContext, maintained: string[]): Promise<Consumer[]> {
-    return this.apisRuntime.connectionRequests(auth, maintained);
+    return this.stores.apisRuntime.connectionRequests(auth, maintained);
   }
 
   /** Internal grant review sees only a credential-free declaration. */
   async connectionRequest(alias: string, orgId: string): Promise<Consumer> {
-    return this.apisRuntime.connectionRequest(alias, orgId);
+    return this.stores.apisRuntime.connectionRequest(alias, orgId);
   }
 
   async viewerConnection(auth: AuthContext, alias: string): Promise<Consumer | null> {
-    return this.apisRuntime.viewerConnection(auth, alias);
+    return this.stores.apisRuntime.viewerConnection(auth, alias);
   }
 
   /** Inspect one installed API that this caller is authorized to invoke. */
@@ -1345,12 +652,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     status: Omit<PageApiStatus, "connectUrl">;
     consumer: Consumer | null;
   }> {
-    return this.apisRuntime.inspectPageApi(auth, apiId);
+    return this.stores.apisRuntime.inspectPageApi(auth, apiId);
   }
 
   /** APIs this caller may invoke, with OAuth connection status. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
-    return this.apisRuntime.listPageApis(auth);
+    return this.stores.apisRuntime.listPageApis(auth);
   }
 
   /** Authorize a request to an installed API and say how to send it (credentials included). */
@@ -1358,17 +665,17 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     input: { host: string; path: string; method: string; api?: string; forceRefresh?: boolean },
   ): Promise<SharedApiCallPlan> {
-    return this.apisRuntime.planApiCall(auth, input);
+    return this.stores.apisRuntime.planApiCall(auth, input);
   }
 
   /** Start connecting an OAuth API: where to send the viewer, and whose connection it becomes. */
   async apiOAuthStart(auth: AuthContext, apiId: string): Promise<ApiOAuthStart> {
-    return this.apisRuntime.apiOAuthStart(auth, apiId);
+    return this.stores.apisRuntime.apiOAuthStart(auth, apiId);
   }
 
   /** The OAuth client (with its secret) for exchanging a code for `principal`'s connection. */
   async apiOAuthClient(auth: AuthContext, apiId: string, principal: string): Promise<ApiOAuthClient> {
-    return this.apisRuntime.apiOAuthClient(auth, apiId, principal);
+    return this.stores.apisRuntime.apiOAuthClient(auth, apiId, principal);
   }
 
   /**
@@ -1383,11 +690,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     tokens: ApiTokens,
     binding: string,
   ): Promise<void> {
-    return this.apisRuntime.storeApiConnection(auth, apiId, principal, tokens, binding);
+    return this.stores.apisRuntime.storeApiConnection(auth, apiId, principal, tokens, binding);
   }
 
   async disconnectApi(auth: AuthContext, apiId: string): Promise<{ disconnected: true; apiId: string }> {
-    return this.apisRuntime.disconnectApi(auth, apiId);
+    return this.stores.apisRuntime.disconnectApi(auth, apiId);
   }
 
   /* ----------------------------- Human-entered secrets ----------------------------- */
@@ -1400,86 +707,39 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
-    return this.apisRuntime.createSecretRequest(auth, input);
+    return this.stores.apisRuntime.createSecretRequest(auth, input);
   }
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
-    return this.apisRuntime.getSecretRequest(auth, id);
+    return this.stores.apisRuntime.getSecretRequest(auth, id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
-    return this.apisRuntime.fulfillSecretRequest(auth, id, value);
+    return this.stores.apisRuntime.fulfillSecretRequest(auth, id, value);
   }
 
   /* ----------------------------- `flamingo:pages` Static Site Resolution ----------------------------- */
 
   /** The site summary for the organization. */
   async getSiteSummary(): Promise<DatabaseSiteSummary> {
-    return this.sitesStore.getSiteSummary();
+    return this.stores.sitesStore.getSiteSummary();
   }
 
   /** The route the site opens at (for the Worker rendering its preview; never stored outside this database). */
   async siteEntryRoute(): Promise<string | null> {
-    return this.sitesStore.siteEntryRoute();
-  }
-
-  private async emitActivity(
-    meta: Pick<DbMeta, "orgId" | "databaseId" | "name">,
-    auth: AuthContext,
-    input: {
-      kind: InboxEventKind;
-      title: string;
-      body?: string | null;
-      href?: string | null;
-      details?: Record<string, InboxDetailValue>;
-      forceUnreadForUserIds?: string[];
-      dedupeKey?: string | null;
-      throttleKey?: string;
-      throttleMs?: number;
-      nowIso?: string;
-    },
-  ): Promise<void> {
-    if (auth.roleSimulation) return;
-    if (input.throttleKey && input.throttleMs) {
-      const now = Date.now();
-      const prev = this.lastActivityReportAt.get(input.throttleKey);
-      if (prev !== undefined && now - prev < input.throttleMs) {
-        return;
-      }
-      this.lastActivityReportAt.set(input.throttleKey, now);
-      if (this.lastActivityReportAt.size > 200) {
-        this.lastActivityReportAt.clear();
-        this.lastActivityReportAt.set(input.throttleKey, now);
-      }
-    }
-    const actor = this.actorFromAuth(auth);
-    await reportDatabaseActivity(this.env, {
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      databaseName: meta.name,
-      kind: input.kind,
-      title: input.title,
-      body: input.body ?? null,
-      href: input.href ?? `/databases/${encodeURIComponent(meta.databaseId)}`,
-      actor,
-      details: input.details,
-      recipientUserIds: this.rolesStore.listStakeholderUserIdsSync(auth),
-      forceUnreadForUserIds: input.forceUnreadForUserIds,
-      dedupeKey: input.dedupeKey ?? null,
-      nowIso: input.nowIso,
-    });
+    return this.stores.sitesStore.siteEntryRoute();
   }
 
   /** Wait for any in-flight background comment activity fanout scheduled via `ctx.waitUntil`. */
   async flushPendingWork(): Promise<void> {
-    return this.writes.flushPendingWork();
+    return this.stores.writes.flushPendingWork();
   }
 
   async resolveSitePage(
     auth: AuthContext,
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
-    return this.sitesStore.resolveSitePage(auth, rawRoute);
+    return this.stores.sitesStore.resolveSitePage(auth, rawRoute);
   }
 
   /**
@@ -1487,92 +747,67 @@ export class DatabaseDO extends FlamingoDurableObject {
    * the caller is allowed to `get` under Security Rules (never leaks aliases of private pages).
    */
   async listPageSlugAliases(auth: AuthContext, pageId?: string): Promise<Record<string, string[]>> {
-    return this.sitesStore.listPageSlugAliases(auth, pageId);
+    return this.stores.sitesStore.listPageSlugAliases(auth, pageId);
   }
 
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
-    return this.checkpoints.createCheckpoint(auth, label);
+    return this.stores.checkpoints.createCheckpoint(auth, label);
   }
 
   async rollbackToCheckpoint(auth: AuthContext, checkpointId: string): Promise<RollbackResult> {
-    return this.checkpoints.rollbackToCheckpoint(auth, checkpointId);
+    return this.stores.checkpoints.rollbackToCheckpoint(auth, checkpointId);
   }
 
   async recordRestoredRollback(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): Promise<void> {
-    return this.checkpoints.recordRestoredRollback(auth, rollback);
+    return this.stores.checkpoints.recordRestoredRollback(auth, rollback);
   }
 
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
 
   async setName(name: string, actor?: AuditActor | null): Promise<void> {
-    return this.lifecycle.setName(name, actor);
+    return this.stores.lifecycle.setName(name, actor);
   }
 
   async recordExternalAudit(entry: AuditEntryInput): Promise<void> {
-    if (!this.lifecycle.getMetaSync()) return;
-    this.audit.recordSync(entry);
+    return this.stores.observability.recordExternalAudit(entry);
   }
 
   async summarize(auth: AuthContext, catalog: DatabaseSummarizeCatalog): Promise<DatabaseSummary> {
-    return this.lifecycle.summarize(auth, catalog);
-  }
-
-  private actorFromAuth(auth: AuthContext): AuditActor {
-    const claimName =
-      typeof auth.claims.name === "string"
-        ? auth.claims.name
-        : typeof auth.claims.preferred_username === "string"
-          ? auth.claims.preferred_username
-          : typeof auth.claims.email === "string"
-            ? auth.claims.email
-            : null;
-    const agent = auth.actorAgent ?? auth.agent;
-    return {
-      id: auth.uid,
-      type: auth.principalType,
-      ...(claimName ? { name: claimName } : {}),
-      ...(agent?.id ? { agentId: agent.id } : {}),
-      ...(agent?.name ? { agentName: agent.name } : {}),
-      ...(agent?.kind ? { agentKind: agent.kind } : {}),
-      ...(auth.session?.id ? { sessionId: auth.session.id } : {}),
-      ...(auth.session?.participants?.length ? { participants: auth.session.participants } : {}),
-    };
+    return this.stores.lifecycle.summarize(auth, catalog);
   }
 
   async queryAuditLog(
     auth: AuthContext,
     input?: AuditLogQueryInput,
   ): Promise<AuditLogQueryResponse> {
-    const meta = this.assertOrg(auth);
-    this.hydrateAuth(auth);
-    return this.audit.querySync({ orgId: meta.orgId, databaseId: meta.databaseId }, input);
+    return this.stores.observability.queryAuditLog(auth, input);
   }
 
   /* ----------------------------- LiveQuery & Long-Poll Watch ----------------------------- */
 
   async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {
-    return this.queryRunner.watchRecords(auth, req);
+    return this.stores.queryRunner.watchRecords(auth, req);
   }
 
   override fetch(request: Request): Promise<Response> {
-    return this.liveQuery.handleFetch(request);
+    return this.stores.liveQuery.handleFetch(request);
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    return this.liveQuery.handleMessage(ws, message);
+    return this.stores.liveQuery.handleMessage(ws, message);
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
-    this.liveQuery.cleanupSocket(ws);
+    this.stores.liveQuery.cleanupSocket(ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    this.liveQuery.cleanupSocket(ws);
+    this.stores.liveQuery.cleanupSocket(ws);
   }
 
-  /* ----------------------------- Entry points ----------------------------- */
+  /* ----------------------------- Entry points & Scheduled Tasks ----------------------------- */
 
   /**
    * Before every entry (see `defineEntryPoints` below): restart the object if a restore is armed
@@ -1580,75 +815,35 @@ export class DatabaseDO extends FlamingoDurableObject {
    * none need loading).
    */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
-    if (db.checkpoints.isRestoreArmed()) db.ctx.abort("Restarting to restore a checkpoint.");
-    if (!db.lifecycle.getMetaValue("org_id")) return null;
-    return db.keyring.prepareAll();
+    if (db.stores.checkpoints.isRestoreArmed()) db.ctx.abort("Restarting to restore a checkpoint.");
+    if (!db.stores.lifecycle.getMetaValue("org_id")) return null;
+    return db.stores.keyring.prepareAll();
   }
 
   /** A LiveQuery frame that arrived while the data keys could not be made usable. */
   static refuseFrame(db: DatabaseDO, args: readonly unknown[], err: unknown): void {
-    db.liveQuery.refuseFrame(args[0] as WebSocket, args[1] as string | ArrayBuffer, err);
+    db.stores.liveQuery.refuseFrame(args[0] as WebSocket, args[1] as string | ArrayBuffer, err);
   }
 
   /** A socket closed while the data keys could not be made usable: forget it without reading its caller. */
   static forgetSocket(db: DatabaseDO, args: readonly unknown[]): void {
-    db.liveQuery.cleanupSocket(args[0] as WebSocket, false);
+    db.stores.liveQuery.cleanupSocket(args[0] as WebSocket, false);
   }
 
   /** The alarm could not make the data keys usable: run the due tasks that need no key. */
   static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<void> {
-    await db.tasks.runDue({ blocks: (kind) => DatabaseDO.taskKind(kind)?.needsKeys ?? false, error: err });
-  }
-
-  /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
-
-  private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
-    role_sync: { needsKeys: false, run: (db) => db.rolesStore.syncRoleCatalog() },
-    usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
-    idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
-    asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },
-    reindex: { needsKeys: true, run: (db) => db.rebuildStaleIndexesSync() },
-  };
-
-  private static taskKind(kind: string) {
-    return Object.hasOwn(DatabaseDO.TASK_KINDS, kind) ? DatabaseDO.TASK_KINDS[kind as TaskKind] : null;
-  }
-
-  private scheduleTaskSync(kind: TaskKind, runAt: number): void {
-    this.tasks.scheduleSync(kind, runAt);
+    await db.stores.tasks.runDue({ blocks: (kind) => db.stores.taskNeedsKeys(kind), error: err });
   }
 
   override async alarm(): Promise<void> {
     // A deleted database has nothing to continue. `purgeAllData` clears its tasks; one deleted
     // before it did still holds them, and each would fail and be retried forever.
-    if (!this.lifecycle.getMetaValue("org_id")) return this.tasks.clear();
-    await this.tasks.runDue();
-  }
-
-  /** Run one scheduled task (see `ScheduledTasks`: throwing leaves it scheduled for a retry). */
-  private async runTask(kind: string, now: number): Promise<void> {
-    const task = DatabaseDO.taskKind(kind);
-    if (!task) {
-      console.error(`Unknown scheduled task '${kind}' dropped.`);
-      return;
-    }
-    await task.run(this, now);
-  }
-
-  /** Send the next batch of usage to the organization (alarm task). */
-  private async continueUsageFlush(now: number): Promise<void> {
-    if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
-  }
-
-  /** Delete expired idempotency entries, and come back when the next one expires. */
-  private collectIdempotencySync(now: number): void {
-    this.ctx.storage.sql.exec("DELETE FROM _idempotency WHERE expires_at <= ?", now);
-    const next = this.ctx.storage.sql.exec<{ at: number | null }>("SELECT MIN(expires_at) AS at FROM _idempotency").one().at;
-    if (next !== null) this.scheduleTaskSync("idempotency_gc", next);
+    if (!this.stores.lifecycle.getMetaValue("org_id")) return this.stores.tasks.clear();
+    await this.stores.tasks.runDue();
   }
 
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
-    return this.assetsStore.runAssetGc(now);
+    return this.stores.assetsStore.runAssetGc(now);
   }
 }
 
