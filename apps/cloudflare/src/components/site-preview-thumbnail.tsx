@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ExternalLink, Globe, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, Globe } from "lucide-react";
 
 const MAX_CONCURRENT_RENDERS = 2;
 
@@ -32,37 +32,56 @@ export interface SitePreviewThumbnailProps {
   databaseId: string;
   databaseName: string;
   siteHref: string;
+  siteUrl?: string | null;
   siteRoute: string | null;
   previewVersion: string | null;
   previewCached: boolean;
+  themeVersion?: string | number | null;
+  updatedAt?: string | null;
   onOpen?: () => void;
 }
 
-function buildPreviewUrl(databaseId: string, version: string | null, refreshNonce: number): string {
-  const params = new URLSearchParams();
-  if (version) params.set("v", version);
-  if (refreshNonce > 0) {
-    params.set("refresh", "1");
-    params.set("r", String(refreshNonce));
+function buildPreviewUrl(params: {
+  databaseId: string;
+  previewVersion: string | null;
+  themeVersion?: string | number | null;
+  updatedAt?: string | null;
+}): string {
+  const qs = new URLSearchParams();
+  if (params.previewVersion) qs.set("v", params.previewVersion);
+  if (params.themeVersion !== undefined && params.themeVersion !== null) {
+    qs.set("t", String(params.themeVersion));
   }
-  const qs = params.toString();
-  return `/api/console/databases/${encodeURIComponent(databaseId)}/site-preview${qs ? `?${qs}` : ""}`;
+  if (params.updatedAt) qs.set("u", params.updatedAt);
+  const query = qs.toString();
+  return `/api/console/databases/${encodeURIComponent(params.databaseId)}/site-preview${query ? `?${query}` : ""}`;
 }
 
 export function SitePreviewThumbnail({
   databaseId,
   databaseName,
   siteHref,
+  siteUrl,
   siteRoute,
   previewVersion,
   previewCached,
+  themeVersion,
+  updatedAt,
   onOpen,
 }: SitePreviewThumbnailProps) {
-  const [refreshNonce, setRefreshNonce] = useState(0);
-  const needsRenderSlot = !previewCached || refreshNonce > 0;
+  const effectiveSiteUrl = siteUrl ?? siteHref;
+  const renderKey = [
+    databaseId,
+    effectiveSiteUrl,
+    siteRoute ?? "",
+    previewVersion ?? "",
+    themeVersion ?? "",
+    updatedAt ?? "",
+  ].join("|");
+  const needsRenderSlot = !previewCached;
   const [slotReady, setSlotReady] = useState(!needsRenderSlot);
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const releaseRef = useRef<(() => void) | null>(null);
 
@@ -93,9 +112,11 @@ export function SitePreviewThumbnail({
       cancelled = true;
       releaseSlot();
     };
-  }, [databaseId, previewVersion, needsRenderSlot, refreshNonce]);
+  }, [databaseId, effectiveSiteUrl, previewVersion, themeVersion, updatedAt, needsRenderSlot]);
 
-  const imgSrc = slotReady ? buildPreviewUrl(databaseId, previewVersion, refreshNonce) : null;
+  const imgSrc = slotReady
+    ? buildPreviewUrl({ databaseId, previewVersion, themeVersion, updatedAt })
+    : null;
 
   // Catch images that already finished loading (or failed) from browser cache before React attached onLoad/onError.
   useEffect(() => {
@@ -103,34 +124,28 @@ export function SitePreviewThumbnail({
     if (!img || !imgSrc) return;
     if (img.complete) {
       if (img.naturalWidth > 0) {
-        setLoadedSrc(imgSrc);
+        setLoadedKey(renderKey);
       } else {
-        setFailedSrc(imgSrc);
+        setFailedKey(renderKey);
       }
       releaseSlot();
     }
-  }, [imgSrc]);
+  }, [imgSrc, renderKey]);
 
-  const isError = Boolean(imgSrc && failedSrc === imgSrc);
-  const isLoaded = Boolean(imgSrc && loadedSrc === imgSrc);
+  const isError = Boolean(imgSrc && failedKey === renderKey);
+  const isLoaded = Boolean(imgSrc && loadedKey === renderKey);
   // Cached R2 screenshots paint immediately on SSR/reload without flashing a "Rendering preview…" overlay.
   const showRenderingOverlay = !isError && !isLoaded && needsRenderSlot;
   const imgVisible = isLoaded || (!needsRenderSlot && !isError);
 
   function handleLoad() {
-    if (imgSrc) setLoadedSrc(imgSrc);
+    setLoadedKey(renderKey);
     releaseSlot();
   }
 
   function handleError() {
-    if (imgSrc) setFailedSrc(imgSrc);
+    setFailedKey(renderKey);
     releaseSlot();
-  }
-
-  function handleRefresh(e: MouseEvent<HTMLButtonElement>) {
-    e.preventDefault();
-    e.stopPropagation();
-    setRefreshNonce((n) => n + 1);
   }
 
   return (
@@ -174,6 +189,7 @@ export function SitePreviewThumbnail({
 
             {imgSrc && (
               <img
+                key={renderKey}
                 ref={imgRef}
                 src={imgSrc}
                 alt={`${databaseName} live site preview`}
@@ -197,19 +213,6 @@ export function SitePreviewThumbnail({
           </span>
         </div>
       </a>
-
-      {/* Quiet manual refresh button (hover / focus) */}
-      {!showRenderingOverlay && (
-        <button
-          type="button"
-          onClick={handleRefresh}
-          title="Refresh site preview"
-          aria-label={`Refresh site preview for ${databaseName}`}
-          className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-md border border-border/70 bg-background/80 text-muted-foreground opacity-0 shadow-xs backdrop-blur-xs transition-all hover:border-primary/50 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/preview:opacity-100 [@media(hover:none)]:opacity-80"
-        >
-          <RefreshCw className="size-3" />
-        </button>
-      )}
     </div>
   );
 }

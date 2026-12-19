@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
 import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
@@ -51,6 +51,7 @@ import { StarterGallery } from "@/components/home/starter-gallery";
 import { useDatabaseActions } from "@/components/home/use-database-actions";
 import { useHomeDialogs } from "@/components/home/use-home-dialogs";
 import { useInboxWatcher } from "@/components/home/use-inbox-watcher";
+import { useOrgWatcher, type OrgChangeArea } from "@/components/home/use-org-watcher";
 import { InboxView } from "@/components/inbox-view";
 import { Button } from "@/components/ui/button";
 
@@ -81,6 +82,7 @@ export function ConsoleHome({
   activeFilters: routeFilters = EMPTY_FILTERS,
 }: ConsoleHomeProps) {
   const navigate = useNavigate();
+  const router = useRouter();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
   const [folders, setFolders] = useState<DatabaseFolder[]>(() =>
     sortFolders(initialOverview.folders),
@@ -90,8 +92,49 @@ export function ConsoleHome({
   const [filter, setFilter] = useState(searchQuery);
   const [sort, setSort] = useState<DatabaseSortKey>(routeSort);
   const [activeFilters, setActiveFilters] = useState<DatabaseFilterKey[]>(() => [...routeFilters]);
+  const invalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const routeFilterKey = serializeDatabaseFilters(routeFilters) ?? "";
+
+  useEffect(() => {
+    setDatabases(initialOverview.databases);
+  }, [initialOverview.databases]);
+
+  useEffect(() => {
+    setFolders(sortFolders(initialOverview.folders));
+  }, [initialOverview.folders]);
+
+  useEffect(() => {
+    setReferenceNowMs(initialOverview.loadedAt);
+  }, [initialOverview.loadedAt]);
+
+  useEffect(() => {
+    return () => {
+      if (invalidateTimerRef.current !== null) {
+        clearTimeout(invalidateTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOrgChange = useCallback(
+    (areas: OrgChangeArea[]) => {
+      const relevant = areas.some(
+        (area) =>
+          area === "databases" || area === "folders" || area === "theme" || area === "access",
+      );
+      if (!relevant) return;
+      if (invalidateTimerRef.current !== null) {
+        clearTimeout(invalidateTimerRef.current);
+      }
+      invalidateTimerRef.current = setTimeout(() => {
+        invalidateTimerRef.current = null;
+        void router.invalidate();
+      }, 250);
+    },
+    [router],
+  );
+
+  useOrgWatcher({ onChange: handleOrgChange });
 
   useEffect(() => {
     setFilter(searchQuery);

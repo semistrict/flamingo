@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Archive, CheckCheck, RefreshCw } from "lucide-react";
+import { Archive, CheckCheck } from "lucide-react";
 import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
 import {
   INBOX_CATEGORY_OPTIONS,
@@ -34,10 +34,8 @@ export interface InboxToolbarProps {
   canMarkAllRead: boolean;
   hasReadEvents: boolean;
   busyAction: boolean;
-  loading: boolean;
   onMarkAllRead: () => void;
   onArchiveRead: () => void;
-  onRefresh: () => void;
 }
 
 export function InboxToolbar({
@@ -56,10 +54,8 @@ export function InboxToolbar({
   canMarkAllRead,
   hasReadEvents,
   busyAction,
-  loading,
   onMarkAllRead,
   onArchiveRead,
-  onRefresh,
 }: InboxToolbarProps) {
   const categorySelectOptions = useMemo(
     () =>
@@ -189,16 +185,6 @@ export function InboxToolbar({
             <span>{archiveReadLabel}</span>
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={loading}
-          onClick={onRefresh}
-          title="Refresh inbox"
-          aria-label="Refresh inbox"
-        >
-          <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-        </Button>
       </div>
     </div>
   );

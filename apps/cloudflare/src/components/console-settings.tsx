@@ -4,10 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeft,
   Bot,
@@ -30,6 +31,7 @@ import type {
 } from "@/server/console-fns.ts";
 import { ConnectionsPanel } from "./connections-panel";
 import { ConsoleHeader } from "@/components/console-header";
+import { useOrgWatcher, type OrgChangeArea } from "@/components/home/use-org-watcher";
 import { OrgThemeCard } from "@/components/org-theme-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { AccountUsagePanel, ConnectMcpPanel } from "@/components/settings/settings-panels";
@@ -100,9 +102,43 @@ export function ConsoleSettingsShell({
   children,
 }: ConsoleSettingsShellProps) {
   const routeParams = useParams({ strict: false }) as { section?: string };
+  const router = useRouter();
   const effectiveTab: SettingsTab = routeParams.section === "teams" ? "teams" : activeTab;
   const [activeRequests, setActiveRequests] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
+  const invalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (invalidateTimerRef.current !== null) {
+        clearTimeout(invalidateTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOrgChange = useCallback(
+    (areas: OrgChangeArea[]) => {
+      const relevant = areas.some(
+        (area) =>
+          area === "teams" ||
+          area === "theme" ||
+          area === "access" ||
+          area === "databases" ||
+          area === "connections",
+      );
+      if (!relevant) return;
+      if (invalidateTimerRef.current !== null) {
+        clearTimeout(invalidateTimerRef.current);
+      }
+      invalidateTimerRef.current = setTimeout(() => {
+        invalidateTimerRef.current = null;
+        void router.invalidate();
+      }, 250);
+    },
+    [router],
+  );
+
+  useOrgWatcher({ onChange: handleOrgChange });
 
   const trackRequest = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     setActiveRequests((n) => n + 1);

@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Loader2, Plus, RefreshCw, Shield, UserCheck } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Loader2, Plus, Shield, UserCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,8 +44,12 @@ export function SuperadminOrgsCard() {
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
 
-  async function loadOrgs() {
-    setLoading(true);
+  const inFlightRef = useRef(false);
+
+  const loadOrgs = useCallback(async (opts?: { silent?: boolean }) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (!opts?.silent) setLoading(true);
     setLoadError(null);
     try {
       const res = await fetch("/v1/superadmin/bouncer/orgs");
@@ -58,13 +62,27 @@ export function SuperadminOrgsCard() {
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Failed to load organizations.");
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     void loadOrgs();
-  }, []);
+  }, [loadOrgs]);
+
+  useEffect(() => {
+    const refreshSilently = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadOrgs({ silent: true });
+    };
+    window.addEventListener("focus", refreshSilently);
+    document.addEventListener("visibilitychange", refreshSilently);
+    return () => {
+      window.removeEventListener("focus", refreshSilently);
+      document.removeEventListener("visibilitychange", refreshSilently);
+    };
+  }, [loadOrgs]);
 
   async function openMembers(org: SuperadminOrgItem) {
     setMembersOrg(org);
@@ -125,6 +143,7 @@ export function SuperadminOrgsCard() {
             : undefined,
         type: "success",
       });
+      void loadOrgs({ silent: true });
     } finally {
       setCreating(false);
     }
@@ -155,16 +174,6 @@ export function SuperadminOrgsCard() {
             >
               <UserCheck className="size-3" />
               <span>Pick User on Bouncer</span>
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={loading}
-              onClick={() => void loadOrgs()}
-            >
-              <RefreshCw className={`size-3 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
             </Button>
           </div>
         </div>
@@ -227,13 +236,19 @@ export function SuperadminOrgsCard() {
       <EditOrgDialog
         org={editTarget}
         onClose={() => setEditTarget(null)}
-        onUpdated={(updated) => setOrgs((prev) => prev.map((o) => (o.id === updated.id ? updated : o)))}
+        onUpdated={(updated) => {
+          setOrgs((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+          void loadOrgs({ silent: true });
+        }}
       />
 
       <DeleteOrgDialog
         org={deleteTarget}
         onClose={() => setDeleteTarget(null)}
-        onDeleted={(deletedId) => setOrgs((prev) => prev.filter((o) => o.id !== deletedId))}
+        onDeleted={(deletedId) => {
+          setOrgs((prev) => prev.filter((o) => o.id !== deletedId));
+          void loadOrgs({ silent: true });
+        }}
       />
 
       <OrgMembersDialog

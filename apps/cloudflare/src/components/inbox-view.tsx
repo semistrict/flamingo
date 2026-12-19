@@ -53,7 +53,6 @@ export function InboxView({
     filterRef,
     databaseFilterRef,
     onUnreadCountChangeRef,
-    loadFirstPage,
     loadOlderEvents,
   } = useInboxFeed({
     referenceNowMs,
@@ -156,10 +155,8 @@ export function InboxView({
         canMarkAllRead={canMarkAllRead}
         hasReadEvents={hasReadEvents}
         busyAction={busyAction}
-        loading={loading}
         onMarkAllRead={() => void handleMarkAllRead()}
         onArchiveRead={() => void handleArchiveRead()}
-        onRefresh={() => void loadFirstPage()}
       />
 
       {error && <Alert variant="destructive">{error}</Alert>}

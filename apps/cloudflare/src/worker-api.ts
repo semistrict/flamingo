@@ -25,6 +25,7 @@ import { handleConsoleDatabasesRequest, handleConsoleLogsAndFoldersRequest } fro
 import { handleConsoleCommentsRequest } from "./api/console-comments-api.ts";
 import { handleConsoleTeamsRequest } from "./api/console-teams-api.ts";
 import { handleConsoleInboxRequest } from "./api/console-inbox-api.ts";
+import { handleConsoleOrgWatchApi } from "./api/console-org-watch-api.ts";
 import { handleConsoleIdentityRequest } from "./api/console-identity-api.ts";
 import { handleConsolePersonalConnectionsRequest } from "./api/console-personal-connections-api.ts";
 import { handleOAuthRequest } from "./api/oauth-api.ts";
@@ -67,6 +68,7 @@ export async function handleWorkerApiRequest(
         (await handleConsoleCommentsRequest(request, env, url)) ??
         (await handleConsoleTeamsRequest(request, env, url)) ??
         (await handleConsoleInboxRequest(request, env, url)) ??
+        (await handleConsoleOrgWatchApi(request, env, url)) ??
         (await handleConsolePersonalConnectionsRequest(request, env, url)) ??
         (await handleConsoleLogsAndFoldersRequest(request, env, url)) ??
         (await handleConsoleIdentityRequest(request, env, url));

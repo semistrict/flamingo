@@ -74,11 +74,23 @@ import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import { AuditLogStore, orgAuditColumns, ORG_AUDIT_SQL } from "./audit-log.ts";
+import {
+  OrgEventHub,
+  type OrgChangeArea,
+  type OrgWatchInput,
+  type OrgWatchResult,
+} from "./org-events.ts";
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
 
-export type { DatabaseSitePreviewState, VerifiedCredential };
+export type {
+  DatabaseSitePreviewState,
+  OrgChangeArea,
+  OrgWatchInput,
+  OrgWatchResult,
+  VerifiedCredential,
+};
 
 /**
  * Per-Org SQLite Durable Object (`tnt:<orgId>`).
@@ -86,6 +98,7 @@ export type { DatabaseSitePreviewState, VerifiedCredential };
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
 export class OrgDO extends FlamingoDurableObject {
+  private readonly events = new OrgEventHub();
   private readonly audit: AuditLogStore;
   private readonly teams: OrgTeamStore;
   private readonly slugs: OrgSlugStore;
@@ -108,7 +121,7 @@ export class OrgDO extends FlamingoDurableObject {
       rolloverQuotaIfInitializedSync: () => this.quotas.rolloverIfInitializedSync(),
       pruneExpiredOAuthSync: (now) => this.oauth.pruneExpiredSync(now),
       flushTeams: () => this.teams.flush(),
-      deleteDatabase: (input) => this.databases.deleteDatabase(input),
+      deleteDatabase: (input) => this.deleteDatabase(input),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       syncAllDatabasesInheritedRoles: () => this.folders.syncAllDatabasesInheritedRoles(),
@@ -289,6 +302,11 @@ export class OrgDO extends FlamingoDurableObject {
     return this.quotas.rolloverIfNeededSync(this.lifecycle.getMetaOrThrow());
   }
 
+  /** Long-poll watcher for live org-scoped change notifications (zero SQLite reads while idle). */
+  async watchOrgChanges(input?: OrgWatchInput): Promise<OrgWatchResult> {
+    return this.events.watch(input);
+  }
+
   async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {
     return this.connections.getWorkloadIdentityIssuer(requestOrigin);
   }
@@ -306,7 +324,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async changeConnection(auth: AuthContext, name: string, revision: string, change: Change, actor?: AuditActor) {
-    return this.connections.changeConnection(auth, name, revision, change, actor);
+    const res = await this.connections.changeConnection(auth, name, revision, change, actor);
+    this.events.emit(["connections", "audit"]);
+    return res;
   }
 
   async canConnect(auth: AuthContext, consumer: Consumer) {
@@ -349,7 +369,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async clearConnectionGrants(databaseId: string) {
-    return this.connections.clearConnectionGrants(databaseId);
+    const res = await this.connections.clearConnectionGrants(databaseId);
+    this.events.emit(["connections", "audit"]);
+    return res;
   }
 
   async inspectConnectionsForConsumers(
@@ -372,7 +394,9 @@ export class OrgDO extends FlamingoDurableObject {
     input: { consumer: Consumer; automated?: boolean },
     actor?: AuditActor,
   ): Promise<ApproveConnectionGrantResult> {
-    return this.connections.approveConnectionGrant(auth, input, actor);
+    const res = await this.connections.approveConnectionGrant(auth, input, actor);
+    this.events.emit(["connections", "audit"]);
+    return res;
   }
 
   async requestConnectionAccess(
@@ -398,7 +422,9 @@ export class OrgDO extends FlamingoDurableObject {
 
   async createTeam(input: TeamInput) {
     this.lifecycle.getMetaOrThrow();
-    return this.teams.create(input);
+    const team = this.teams.create(input);
+    this.events.emit(["teams", "audit"]);
+    return team;
   }
 
   async listTeams() { return this.teams.list(); }
@@ -407,12 +433,15 @@ export class OrgDO extends FlamingoDurableObject {
   async resolveTeamSlug(slug: string) { return this.teams.resolve(slug); }
 
   async updateTeam(input: Partial<TeamInput> & { teamId: string }) {
-    return this.teams.update(input);
+    const team = await this.teams.update(input);
+    this.events.emit(["teams", "audit"]);
+    return team;
   }
 
   async deleteTeam(teamId: string) {
     const deleted = await this.teams.delete(teamId);
     await this.folders.revokeDeletedTeam(teamId);
+    this.events.emit(["teams", "folders", "audit"]);
     return deleted;
   }
 
@@ -422,15 +451,20 @@ export class OrgDO extends FlamingoDurableObject {
     if (member?.principalType !== "user" || member.orgId !== orgId || member.principalId !== input.userId) {
       throw new FlamingoError("NOT_FOUND", "Choose an existing user in this organization.");
     }
-    return this.teams.changeMember({ ...input, role: input.role ?? "member" }, "add");
+    const res = await this.teams.changeMember({ ...input, role: input.role ?? "member" }, "add");
+    this.events.emit(["teams", "audit"]);
+    return res;
   }
 
   async setTeamMemberRole(input: TeamMemberInput) {
-    return this.teams.changeMember(input, "set_role");
+    const res = await this.teams.changeMember(input, "set_role");
+    this.events.emit(["teams", "audit"]);
+    return res;
   }
 
   async removeTeamMember(input: Omit<TeamMemberInput, "role">) {
     await this.teams.changeMember(input, "remove");
+    this.events.emit(["teams", "audit"]);
     return { removed: true as const, ...input };
   }
 
@@ -458,7 +492,9 @@ export class OrgDO extends FlamingoDurableObject {
     slug: string | null,
     opts?: { onlyIfMissing?: boolean },
   ): Promise<SetOrgSlugResult> {
-    return this.lifecycle.setOrgSlug(slug, opts);
+    const res = this.lifecycle.setOrgSlug(slug, opts);
+    if (res.updated) this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   async resolveDatabaseSlug(slug: string): Promise<ResolvedDatabaseSlug | null> {
@@ -492,7 +528,9 @@ export class OrgDO extends FlamingoDurableObject {
       actor?: AuditActor | null;
     },
   ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
-    return this.databases.setDatabaseSlug(databaseId, rawSlug, opts);
+    const res = await this.databases.setDatabaseSlug(databaseId, rawSlug, opts);
+    this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
@@ -514,7 +552,7 @@ export class OrgDO extends FlamingoDurableObject {
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    return this.databases.createDatabase(input);
+    return (await this.provisionDatabase(input)).database;
   }
 
   /**
@@ -534,7 +572,9 @@ export class OrgDO extends FlamingoDurableObject {
     actor?: AuditActor | null;
     copiedFrom?: DatabaseCopyOrigin | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
-    return this.databases.provisionDatabase(input);
+    const res = await this.databases.provisionDatabase(input);
+    if (res.created) this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   /** Record a database edit timestamp and summary for org-wide "Recently edited" views. */
@@ -544,7 +584,8 @@ export class OrgDO extends FlamingoDurableObject {
     actor?: AuditActor | null;
     summary?: string | null;
   }): Promise<void> {
-    return this.databases.touchDatabaseActivity(input);
+    await this.databases.touchDatabaseActivity(input);
+    if (this.lifecycle.getMetaOrNull()) this.events.emit(["databases", "audit"]);
   }
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
@@ -559,12 +600,14 @@ export class OrgDO extends FlamingoDurableObject {
     siteUpdatedAt: string | null;
     siteRevision: string | null;
   }): Promise<void> {
-    return this.templates.setDatabaseSiteInfo(input);
+    await this.templates.setDatabaseSiteInfo(input);
+    this.events.emit(["databases"]);
   }
 
   /** Clear cached site metadata so the next read lazily re-syncs from DatabaseDO (e.g. after PITR restore). */
   async resetDatabaseSiteInfo(databaseId: string): Promise<void> {
-    return this.templates.resetDatabaseSiteInfo(databaseId);
+    await this.templates.resetDatabaseSiteInfo(databaseId);
+    this.events.emit(["databases"]);
   }
 
   async getDatabaseSitePreviewState(databaseId: string): Promise<DatabaseSitePreviewState | null> {
@@ -583,12 +626,14 @@ export class OrgDO extends FlamingoDurableObject {
     previewVersion: string;
     updatedAt?: string;
   }): Promise<void> {
-    return this.templates.setDatabaseSitePreview(input);
+    await this.templates.setDatabaseSitePreview(input);
+    this.events.emit(["databases"]);
   }
 
   /** Mark a copy complete (only the provisioning that started it can). */
   async finishImport(databaseId: string, importToken: string): Promise<void> {
-    return this.databases.finishImport(databaseId, importToken);
+    await this.databases.finishImport(databaseId, importToken);
+    this.events.emit(["databases"]);
   }
 
   /**
@@ -596,7 +641,8 @@ export class OrgDO extends FlamingoDurableObject {
    * database itself agrees to cancel it (if it completed and opened, it is kept).
    */
   async abortImport(databaseId: string, importToken: string): Promise<void> {
-    return this.databases.abortImport(databaseId, importToken);
+    await this.databases.abortImport(databaseId, importToken);
+    this.events.emit(["databases", "audit"]);
   }
 
   async deleteDatabase(input: {
@@ -604,7 +650,9 @@ export class OrgDO extends FlamingoDurableObject {
     confirmDatabaseId: string;
     actor?: AuditActor | null;
   }): Promise<{ deleted: true; databaseId: string }> {
-    return this.databases.deleteDatabase(input);
+    const res = await this.databases.deleteDatabase(input);
+    this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   async updateDatabase(input: {
@@ -613,7 +661,9 @@ export class OrgDO extends FlamingoDurableObject {
     slug?: string;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    return this.databases.updateDatabase(input);
+    const res = await this.databases.updateDatabase(input);
+    this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   async renameDatabase(input: {
@@ -621,7 +671,7 @@ export class OrgDO extends FlamingoDurableObject {
     name: string;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    return this.databases.renameDatabase(input);
+    return this.updateDatabase(input);
   }
 
   /* ----------------------------- Folders ----------------------------- */
@@ -635,7 +685,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async createFolder(input: { name: string; actor?: AuditActor | null }): Promise<DatabaseFolder> {
-    return this.folders.createFolder(input);
+    const folder = this.folders.createFolder(input);
+    this.events.emit(["folders", "audit"]);
+    return folder;
   }
 
   async renameFolder(input: {
@@ -643,14 +695,18 @@ export class OrgDO extends FlamingoDurableObject {
     name: string;
     actor?: AuditActor | null;
   }): Promise<DatabaseFolder> {
-    return this.folders.renameFolder(input);
+    const folder = await this.folders.renameFolder(input);
+    this.events.emit(["folders", "audit"]);
+    return folder;
   }
 
   async deleteFolder(input: {
     folderId: string;
     actor?: AuditActor | null;
   }): Promise<{ deleted: true; folderId: string }> {
-    return this.folders.deleteFolder(input);
+    const res = await this.folders.deleteFolder(input);
+    this.events.emit(["folders", "databases", "audit"]);
+    return res;
   }
 
   async moveDatabase(input: {
@@ -658,7 +714,12 @@ export class OrgDO extends FlamingoDurableObject {
     folderId: string | null;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    return this.folders.moveDatabase(input);
+    const res = await this.moveDatabases({
+      databaseIds: [input.databaseId],
+      folderId: input.folderId,
+      actor: input.actor,
+    });
+    return res.moved[0]!;
   }
 
   async moveDatabases(input: {
@@ -666,7 +727,9 @@ export class OrgDO extends FlamingoDurableObject {
     folderId: string | null;
     actor?: AuditActor | null;
   }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
-    return this.folders.moveDatabases(input);
+    const res = await this.folders.moveDatabases(input);
+    this.events.emit(["databases", "folders", "audit"]);
+    return res;
   }
 
   async listFolderRoles(folderId: string): Promise<FolderRoleGrant[]> {
@@ -679,7 +742,9 @@ export class OrgDO extends FlamingoDurableObject {
     roles: string[];
     actor?: AuditActor | null;
   }): Promise<{ folderId: string; principalId: string; roles: string[] }> {
-    return this.folders.setFolderRole(input);
+    const res = await this.folders.setFolderRole(input);
+    this.events.emit(["folders", "audit"]);
+    return res;
   }
 
   async getDefaultDbAccess(): Promise<OrgDefaultDbAccess> {
@@ -690,7 +755,9 @@ export class OrgDO extends FlamingoDurableObject {
     level: OrgDefaultDbAccess,
     actor?: AuditActor | null,
   ): Promise<{ defaultDbAccess: OrgDefaultDbAccess }> {
-    return this.lifecycle.setDefaultDbAccess(level, actor);
+    const res = await this.lifecycle.setDefaultDbAccess(level, actor);
+    this.events.emit(["access", "audit"]);
+    return res;
   }
 
   /* ----------------------------- Audit Log ----------------------------- */
@@ -722,7 +789,9 @@ export class OrgDO extends FlamingoDurableObject {
     template: { title: string; description: string; visibility?: TemplateVisibility } | null,
     actor?: AuditActor | null,
   ): Promise<DatabaseTemplateInfo | null> {
-    return this.templates.setDatabaseTemplate(databaseId, template, actor);
+    const res = await this.templates.setDatabaseTemplate(databaseId, template, actor);
+    this.events.emit(["databases", "audit"]);
+    return res;
   }
 
   async getDatabaseTemplate(databaseId: string): Promise<DatabaseTemplateInfo | null> {
@@ -748,7 +817,9 @@ export class OrgDO extends FlamingoDurableObject {
     scopes: string[];
     publicKeyJwk: { kty?: string; crv?: string; x?: string; ext?: boolean; key_ops?: string[] };
   }> {
-    return this.oauth.registerAgent(input);
+    const res = await this.oauth.registerAgent(input);
+    this.events.emit(["audit"]);
+    return res;
   }
 
   async issueApiKey(input: {
@@ -758,7 +829,9 @@ export class OrgDO extends FlamingoDurableObject {
     databaseId?: string;
     actor?: AuditActor | null;
   }): Promise<{ keyId: string; apiKey: string }> {
-    return this.oauth.issueApiKey(input);
+    const res = await this.oauth.issueApiKey(input);
+    this.events.emit(["audit"]);
+    return res;
   }
 
   async verifyApiKey(keyId: string, secret: string): Promise<VerifiedCredential | null> {
@@ -841,7 +914,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async addOidcProvider(config: OidcProviderConfig): Promise<OidcProviderConfig> {
-    return this.oauth.addOidcProvider(config);
+    const res = await this.oauth.addOidcProvider(config);
+    this.events.emit(["audit"]);
+    return res;
   }
 
   async getOidcProviders(): Promise<OidcProviderConfig[]> {
@@ -884,7 +959,9 @@ export class OrgDO extends FlamingoDurableObject {
     updatedBy: string | null,
     actor?: AuditActor | null,
   ): Promise<{ record: OrgThemeRecord | null; version: number }> {
-    return this.theme.setOrgTheme(input, updatedBy, actor);
+    const res = await this.theme.setOrgTheme(input, updatedBy, actor);
+    this.events.emit(["theme", "audit"]);
+    return res;
   }
 
   async alarm(): Promise<void> {
