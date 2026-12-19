@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Share2 } from "lucide-react";
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   Popover,
   PopoverContent,
@@ -23,6 +24,7 @@ export interface ShareDatabasePopoverProps {
   sessionId?: string | null;
   triggerVariant?: ButtonProps["variant"];
   triggerSize?: ButtonProps["size"];
+  triggerClassName?: string;
   onRolesChanged?: () => void;
 }
 
@@ -34,6 +36,7 @@ export function ShareDatabasePopover({
   sessionId,
   triggerVariant = "outline",
   triggerSize = "sm",
+  triggerClassName,
   onRolesChanged,
 }: ShareDatabasePopoverProps) {
   const [open, setOpen] = useState(false);
@@ -48,6 +51,7 @@ export function ShareDatabasePopover({
             variant={triggerVariant}
             aria-label={`Share ${databaseName}`}
             title={`Share ${databaseName} with people and teams`}
+            className={cn("h-8 rounded-lg px-2.5", triggerClassName)}
           />
         }
       >

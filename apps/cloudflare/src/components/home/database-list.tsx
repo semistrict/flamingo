@@ -235,7 +235,7 @@ export function DatabaseList({
       ) : (
         <div className="space-y-8">
           {filteredDatabases.length > 0 && (
-            <div className="grid items-start gap-4 lg:grid-cols-2">
+            <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-[repeat(2,minmax(0,1fr))]">
               {filteredDatabases.map((db) => (
                 <DatabaseCard
                   key={db.id}
@@ -282,7 +282,7 @@ export function DatabaseList({
                   Featured templates
                 </h2>
               )}
-              <div className="grid items-start gap-4 lg:grid-cols-2">
+              <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-[repeat(2,minmax(0,1fr))]">
                 {filteredFeaturedTemplates.map((tmpl) => {
                   const ref = templateId(tmpl);
                   return (

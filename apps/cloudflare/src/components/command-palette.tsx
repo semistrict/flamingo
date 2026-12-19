@@ -145,16 +145,31 @@ export function CommandPalette({
         aria-label="Quick switcher (Command K)"
         title="Quick switcher (⌘K)"
         className={cn(
-          "inline-flex h-8 items-center gap-2 rounded-lg border border-border/80 bg-card/80 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-          compactTrigger ? "px-2" : "px-2.5",
+          "inline-flex h-8 shrink-0 items-center rounded-lg text-xs text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+          compactTrigger
+            ? "gap-1.5 border border-border bg-card/80 px-2.5 hover:border-border/80 hover:bg-accent hover:text-foreground"
+            : "w-8 justify-center border border-border/80 bg-card/70 px-0 shadow-2xs hover:border-primary/40 hover:bg-accent/70 hover:text-foreground sm:w-44 sm:justify-between sm:px-2.5 md:w-56",
           triggerClassName,
         )}
       >
-        <Search className="size-3.5 shrink-0" />
-        {!compactTrigger && <span className="hidden md:inline">Search…</span>}
-        <kbd className="hidden rounded border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium text-muted-foreground sm:inline-block">
-          ⌘K
-        </kbd>
+        {compactTrigger ? (
+          <>
+            <Search className="size-3.5 shrink-0" />
+            <kbd className="hidden rounded border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium text-muted-foreground sm:inline-block">
+              ⌘K
+            </kbd>
+          </>
+        ) : (
+          <>
+            <span className="flex items-center gap-2">
+              <Search className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">Search…</span>
+            </span>
+            <kbd className="hidden rounded border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium text-muted-foreground sm:inline-block">
+              ⌘K
+            </kbd>
+          </>
+        )}
       </button>
 
       <DialogPrimitive.Portal>

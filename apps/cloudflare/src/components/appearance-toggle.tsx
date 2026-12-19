@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { ThemeAppearance } from "@flamingo/protocol";
-import { Button } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   Menu,
   MenuContent,
@@ -138,7 +139,13 @@ const OPTIONS: ReadonlyArray<{
   { value: "dark", label: "Dark", Icon: Moon },
 ];
 
-export function AppearanceToggle({ className }: { className?: string }) {
+export function AppearanceToggle({
+  className,
+  variant = "ghost",
+}: {
+  className?: string;
+  variant?: ButtonProps["variant"];
+}) {
   const { appearance, resolved, setAppearance } = useAppearance();
   const ActiveIcon =
     appearance === "light" ? Sun : appearance === "dark" ? Moon : resolved === "light" ? Sun : Moon;
@@ -153,15 +160,18 @@ export function AppearanceToggle({ className }: { className?: string }) {
         render={
           <Button
             type="button"
-            variant="ghost"
+            variant={variant}
             size="sm"
             aria-label={label}
             title={label}
-            className={className ?? "size-8 px-0 text-muted-foreground hover:text-foreground"}
+            className={cn(
+              "h-8 w-8 rounded-lg px-0 text-muted-foreground hover:text-foreground",
+              className,
+            )}
           />
         }
       >
-        <ActiveIcon className="size-4 sm:size-3.5" />
+        <ActiveIcon className="size-3.5" />
       </MenuTrigger>
       <MenuContent align="end" className="min-w-36">
         <MenuRadioGroup
