@@ -469,6 +469,13 @@ describe("universal --dry-run & destructive guard", () => {
       "bindings push",
       "bindings delete",
       "code run",
+      "database create",
+      "database clone",
+      "database rename",
+      "database set-slug",
+      "database checkpoint",
+      "database rollback",
+      "database delete",
     ]);
 
     for (const cmd of WORKFLOW_COMMANDS) {

@@ -10,8 +10,8 @@ async function offline(...argv: string[]) {
 
 describe("command discovery hints", () => {
   it.each([
-    ["database create", "database manage create"],
-    ["database create --name tasks", "database manage create"],
+    ["database folder-rename", "database manage folder-rename"],
+    ["database folder-create --name Ops", "database manage folder-create"],
     ["database folder-create", "database manage folder-create"],
     ["records mutte", "records mutate"],
     ["pgaes push", "pages push"],
