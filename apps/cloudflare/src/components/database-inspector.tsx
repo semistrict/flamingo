@@ -8,6 +8,7 @@ import {
   History,
   Layers,
   LayoutTemplate,
+  MessageSquare,
   Plus,
   ScrollText,
   ShieldCheck,
@@ -20,6 +21,7 @@ import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { BindingsPanel } from "@/components/inspector/bindings-panel";
 import { CheckpointsPanel, type InspectorCheckpoint } from "@/components/inspector/checkpoints-panel";
+import { CommentsPanel } from "@/components/inspector/comments-panel";
 import {
   CreateRecordDialog,
   DeleteRecordDialog,
@@ -266,6 +268,7 @@ export function DatabaseInspector({
               {overview.isOwner && (
                 <>
                   <TabsTrigger value="pages"><Globe className="size-3.5" />Pages</TabsTrigger>
+                  <TabsTrigger value="comments"><MessageSquare className="size-3.5" />Comments</TabsTrigger>
                   <TabsTrigger value="rules"><ShieldCheck className="size-3.5" />Security Rules</TabsTrigger>
                   <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
                   <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
@@ -362,6 +365,12 @@ export function DatabaseInspector({
                 sessionId={overview.sessionId}
                 onPagesChanged={() => void router.invalidate()}
               />
+            </TabsContent>
+          )}
+
+          {overview.isOwner && (
+            <TabsContent value="comments">
+              <CommentsPanel databaseId={db.id} sessionId={overview.sessionId} />
             </TabsContent>
           )}
 

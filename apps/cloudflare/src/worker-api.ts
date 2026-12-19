@@ -22,6 +22,7 @@ import { handleWorkloadIdentityRequest } from "./api/workload-identity-api.ts";
 import { handleAuthRequest } from "./api/auth-api.ts";
 import { handleSuperadminRequest, handleBootstrapRequest } from "./api/superadmin-api.ts";
 import { handleConsoleDatabasesRequest, handleConsoleLogsAndFoldersRequest } from "./api/console-databases-api.ts";
+import { handleConsoleCommentsRequest } from "./api/console-comments-api.ts";
 import { handleConsoleTeamsRequest } from "./api/console-teams-api.ts";
 import { handleConsoleInboxRequest } from "./api/console-inbox-api.ts";
 import { handleConsoleIdentityRequest } from "./api/console-identity-api.ts";
@@ -62,6 +63,7 @@ export async function handleWorkerApiRequest(
       }
       const consoleResponse =
         (await handleConsoleDatabasesRequest(request, env, url)) ??
+        (await handleConsoleCommentsRequest(request, env, url)) ??
         (await handleConsoleTeamsRequest(request, env, url)) ??
         (await handleConsoleInboxRequest(request, env, url)) ??
         (await handleConsoleLogsAndFoldersRequest(request, env, url)) ??

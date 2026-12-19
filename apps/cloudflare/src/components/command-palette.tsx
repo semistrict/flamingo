@@ -16,6 +16,7 @@ import {
   Inbox,
   KeyRound,
   Loader2,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
@@ -102,7 +103,7 @@ const GROUP_ORDER: ReadonlyArray<CommandGroup> = [
 ];
 
 const CURRENT_DB_JUMPS: ReadonlyArray<{
-  tab: "pages" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
+  tab: "pages" | "comments" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
   label: string;
   subtitle: string;
   keywords: string;
@@ -114,6 +115,13 @@ const CURRENT_DB_JUMPS: ReadonlyArray<{
     subtitle: "Hosted pages and live site files",
     keywords: "pages site html live hosted web",
     icon: Globe,
+  },
+  {
+    tab: "comments",
+    label: "Comments",
+    subtitle: "Moderate comment threads and replies across hosted pages",
+    keywords: "comments moderation threads replies feedback review",
+    icon: MessageSquare,
   },
   {
     tab: "records",

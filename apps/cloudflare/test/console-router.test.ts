@@ -186,6 +186,12 @@ describe("Console path routing — pure helpers", () => {
       search: {},
       hash: undefined,
     });
+    expect(resolveLegacyInspectorRedirect("db_1", "?tab=comments")).toEqual({
+      to: "/databases/$databaseId/$tab",
+      params: { databaseId: "db_1", tab: "comments" },
+      search: {},
+      hash: undefined,
+    });
     expect(resolveLegacyInspectorRedirect("db_1", "?tab=checkpoints")).toEqual({
       to: "/databases/$databaseId/$tab",
       params: { databaseId: "db_1", tab: "checkpoints" },
@@ -214,6 +220,7 @@ describe("Console path routing — pure helpers", () => {
     expect(resolveLegacyInspectorRedirect("db_1", "?collection=items")).toBeNull();
 
     expect(isInspectorRouteTab("pages")).toBe(true);
+    expect(isInspectorRouteTab("comments")).toBe(true);
     expect(isInspectorRouteTab("rules")).toBe(true);
     expect(isInspectorRouteTab("bogus")).toBe(false);
     expect(validateInspectorSearch({ collection: "  posts  ", tab: "rules" })).toEqual({
@@ -254,6 +261,8 @@ describe("Console path routing — pure helpers", () => {
     expect(canonicalizeConsoleHref("/?folder=fld_1")).toBe("/folders/fld_1");
     expect(canonicalizeConsoleHref("/databases/db_1?tab=pages")).toBe("/databases/db_1/pages");
     expect(canonicalizeConsoleHref("/databases/db_1/pages")).toBe("/databases/db_1/pages");
+    expect(canonicalizeConsoleHref("/databases/db_1?tab=comments")).toBe("/databases/db_1/comments");
+    expect(canonicalizeConsoleHref("/databases/db_1/comments")).toBe("/databases/db_1/comments");
     expect(canonicalizeConsoleHref("/databases/db_1?tab=rules")).toBe("/databases/db_1/rules");
     expect(canonicalizeConsoleHref("/databases/db_1?tab=checkpoints&collection=tasks")).toBe(
       "/databases/db_1/checkpoints?collection=tasks",
@@ -321,6 +330,7 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
       // 3. Legacy inspector query redirects (preserving ?collection=...)
       const inspectorCases: Array<[string, string]> = [
         ["/databases/db_demo?tab=pages", "/databases/db_demo/pages"],
+        ["/databases/db_demo?tab=comments", "/databases/db_demo/comments"],
         ["/databases/db_demo?tab=rules&collection=users", "/databases/db_demo/rules?collection=users"],
         ["/databases/db_demo?tab=bindings", "/databases/db_demo/bindings"],
         ["/databases/db_demo?tab=checkpoints", "/databases/db_demo/checkpoints"],
