@@ -50,7 +50,6 @@ export interface DatabaseCardProps {
   inTemplatesView: boolean;
   inOpenedView: boolean;
   inEditedView: boolean;
-  editedScope: "all" | "mine";
   isNew: boolean;
   isMoving: boolean;
   isStarring: boolean;
@@ -83,7 +82,6 @@ export function DatabaseCard({
   inTemplatesView,
   inOpenedView,
   inEditedView,
-  editedScope,
   isNew,
   isMoving,
   isStarring,
@@ -101,9 +99,7 @@ export function DatabaseCard({
 }: DatabaseCardProps) {
   const editActor = formatActorLabel(db.lastEditedBy, currentUserId);
   const editedTime = formatRelativeTime(
-    inEditedView && editedScope === "mine"
-      ? db.lastEditedByMeAt
-      : (db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt),
+    db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
     referenceNowMs,
   );
   const openedTime = formatRelativeTime(db.lastOpenedAt, referenceNowMs);
@@ -266,9 +262,7 @@ export function DatabaseCard({
                     {db.lastEditSummary
                       ? `${db.lastEditSummary} · ${editedTime}`
                       : `Edited ${editedTime}`}
-                    {inEditedView && editActor && editedScope === "all"
-                      ? ` by ${editActor.label}`
-                      : ""}
+                    {inEditedView && editActor ? ` by ${editActor.label}` : ""}
                   </span>
                 </span>
               </>

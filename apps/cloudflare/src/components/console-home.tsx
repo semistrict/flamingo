@@ -5,7 +5,15 @@ import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { ConsoleHeader } from "@/components/console-header";
-import { WORKSPACE_VIEW_PATHS } from "@/components/console-ux-helpers.ts";
+import {
+  buildWorkspaceSearch,
+  DEFAULT_DATABASE_SORT,
+  serializeDatabaseFilters,
+  toggleDatabaseFilter,
+  WORKSPACE_VIEW_PATHS,
+  type DatabaseFilterKey,
+  type DatabaseSortKey,
+} from "@/components/console-ux-helpers.ts";
 import { DatabaseList } from "@/components/home/database-list";
 import {
   CloneDatabaseDialog,
@@ -17,6 +25,7 @@ import {
 } from "@/components/home/home-dialogs";
 import {
   buildFilterSearch,
+  computeFilterCounts,
   computeHomeCounts,
   countMatchingDatabases,
   filterDatabasesByQuery,
@@ -24,6 +33,7 @@ import {
   getStarredSidebarItems,
   getViewHeader,
   HOME_MAGIC_VIEWS,
+  selectScopeDatabases,
   selectViewDatabases,
   sortFolders,
   toConsoleItem,
@@ -52,7 +62,11 @@ interface ConsoleHomeProps {
   impersonating?: FlamingoImpersonation | null;
   selection: ActiveSelection;
   searchQuery?: string;
+  sort?: DatabaseSortKey;
+  activeFilters?: readonly DatabaseFilterKey[];
 }
+
+const EMPTY_FILTERS: readonly DatabaseFilterKey[] = [];
 
 export function ConsoleHome({
   initialOverview,
@@ -61,6 +75,8 @@ export function ConsoleHome({
   impersonating,
   selection: routeSelection,
   searchQuery = "",
+  sort: routeSort = DEFAULT_DATABASE_SORT,
+  activeFilters: routeFilters = EMPTY_FILTERS,
 }: ConsoleHomeProps) {
   const navigate = useNavigate();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
@@ -69,12 +85,24 @@ export function ConsoleHome({
   );
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
-  const [editedScope, setEditedScope] = useState<"all" | "mine">("all");
   const [filter, setFilter] = useState(searchQuery);
+  const [sort, setSort] = useState<DatabaseSortKey>(routeSort);
+  const [activeFilters, setActiveFilters] = useState<DatabaseFilterKey[]>(() => [...routeFilters]);
+
+  const routeFilterKey = serializeDatabaseFilters(routeFilters) ?? "";
 
   useEffect(() => {
     setFilter(searchQuery);
   }, [searchQuery]);
+
+  useEffect(() => {
+    setSort(routeSort);
+  }, [routeSort]);
+
+  useEffect(() => {
+    setActiveFilters([...routeFilters]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by canonical serialized filter list
+  }, [routeFilterKey]);
 
   const handleInboxEvents = useCallback(() => {
     setReferenceNowMs(Date.now());
@@ -108,7 +136,7 @@ export function ConsoleHome({
     if (routeSelection.kind === "folder") {
       return folderById.has(routeSelection.folderId)
         ? routeSelection
-        : { kind: "magic", view: "sites" };
+        : { kind: "magic", view: "databases" };
     }
     return routeSelection;
   }, [routeSelection, folderById]);
@@ -117,19 +145,37 @@ export function ConsoleHome({
 
   function navigateToSelection(
     next: ActiveSelection,
-    opts?: { replace?: boolean; nextFilter?: string },
+    opts?: {
+      replace?: boolean;
+      nextFilter?: string;
+      nextSort?: DatabaseSortKey;
+      nextFilters?: readonly DatabaseFilterKey[];
+    },
   ) {
-    const search = buildFilterSearch(opts?.nextFilter ?? filter);
+    const q = opts?.nextFilter ?? filter;
+    const nextSort = opts?.nextSort ?? sort;
+    const nextFilters = opts?.nextFilters ?? activeFilters;
     const replace = opts?.replace ?? false;
+
     if (next.kind === "folder") {
+      const folderSearch = buildWorkspaceSearch({
+        q,
+        sort: nextSort,
+        filters: nextFilters.filter((f) => f !== "unfiled"),
+      });
       void navigate({
         to: "/folders/$folderId",
         params: { folderId: next.folderId },
-        search,
+        search: folderSearch,
         replace,
       });
       return;
     }
+
+    const search =
+      next.view === "databases"
+        ? buildWorkspaceSearch({ q, sort: nextSort, filters: nextFilters })
+        : buildFilterSearch(q);
     void navigate({
       to: WORKSPACE_VIEW_PATHS[next.view],
       search,
@@ -146,6 +192,28 @@ export function ConsoleHome({
     navigateToSelection(selection, { replace: true, nextFilter });
   }
 
+  function handleSortChange(nextSort: DatabaseSortKey) {
+    setSort(nextSort);
+    navigateToSelection(selection, { replace: true, nextSort });
+  }
+
+  function handleToggleFilter(key: DatabaseFilterKey) {
+    const nextFilters = toggleDatabaseFilter(activeFilters, key);
+    setActiveFilters(nextFilters);
+    navigateToSelection(selection, { replace: true, nextFilters });
+  }
+
+  function handleClearFilters(opts?: { includeQuery?: boolean }) {
+    const nextFilter = opts?.includeQuery ? "" : filter;
+    if (opts?.includeQuery) setFilter("");
+    setActiveFilters([]);
+    navigateToSelection(selection, {
+      replace: true,
+      nextFilter,
+      nextFilters: [],
+    });
+  }
+
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
 
@@ -153,22 +221,27 @@ export function ConsoleHome({
     () =>
       computeHomeCounts({
         databases,
-        currentUserId,
-        referenceNowMs,
         ownTemplatesByDbId,
         featuredTemplateCount: featuredTemplates.length,
         folderById,
         unreadInboxCount,
       }),
-    [
-      databases,
-      currentUserId,
-      referenceNowMs,
-      ownTemplatesByDbId,
-      featuredTemplates.length,
-      folderById,
-      unreadInboxCount,
-    ],
+    [databases, ownTemplatesByDbId, featuredTemplates.length, folderById, unreadInboxCount],
+  );
+
+  const scopeDatabases = useMemo(
+    () => selectScopeDatabases(databases, selection),
+    [databases, selection],
+  );
+
+  const filterCounts = useMemo(
+    () =>
+      computeFilterCounts(scopeDatabases, {
+        currentUserId,
+        referenceNowMs,
+        folderById,
+      }),
+    [scopeDatabases, currentUserId, referenceNowMs, folderById],
   );
 
   const starredSidebarItems = useMemo(() => getStarredSidebarItems(databases), [databases]);
@@ -182,9 +255,19 @@ export function ConsoleHome({
         referenceNowMs,
         ownTemplatesByDbId,
         folderById,
-        editedScope,
+        sort,
+        activeFilters,
       }),
-    [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById, editedScope],
+    [
+      databases,
+      selection,
+      currentUserId,
+      referenceNowMs,
+      ownTemplatesByDbId,
+      folderById,
+      sort,
+      activeFilters,
+    ],
   );
 
   const filteredFeaturedTemplates = useMemo(
@@ -202,10 +285,7 @@ export function ConsoleHome({
     [databases, filter],
   );
 
-  const magicItems = useMemo(
-    () => buildMagicNavItems(counts, folders.length, selection),
-    [counts, folders.length, selection],
-  );
+  const magicItems = useMemo(() => buildMagicNavItems(counts), [counts]);
 
   const viewHeader = useMemo(
     () =>
@@ -213,21 +293,25 @@ export function ConsoleHome({
         selection,
         activeFolder,
         viewDatabaseCount: viewDatabases.length,
+        scopeDatabaseCount: scopeDatabases.length,
         totalDatabaseCount: databases.length,
         orgName: initialOverview.name,
         unreadInboxCount,
-        editedScope,
         featuredTemplateCount: featuredTemplates.length,
+        sort,
+        activeFilters,
       }),
     [
       selection,
       activeFolder,
       viewDatabases.length,
+      scopeDatabases.length,
       databases.length,
       initialOverview.name,
       unreadInboxCount,
-      editedScope,
       featuredTemplates.length,
+      sort,
+      activeFilters,
     ],
   );
 
@@ -249,6 +333,8 @@ export function ConsoleHome({
     setNewDbIds,
     setReferenceNowMs,
     onSelect: setSelection,
+    onOpenDatabase: (databaseId) =>
+      void navigate({ to: "/databases/$databaseId", params: { databaseId } }),
   });
 
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
@@ -370,7 +456,6 @@ export function ConsoleHome({
                 selection={selection}
                 activeFolder={activeFolder}
                 viewHeader={viewHeader}
-                counts={counts}
                 databases={databases}
                 viewDatabases={viewDatabases}
                 filteredDatabases={filteredDatabases}
@@ -379,14 +464,18 @@ export function ConsoleHome({
                 folders={folders}
                 folderById={folderById}
                 ownTemplatesByDbId={ownTemplatesByDbId}
-                editedScope={editedScope}
+                sort={sort}
+                activeFilters={activeFilters}
+                filterCounts={filterCounts}
                 filter={filter}
                 filterSearch={filterSearch}
                 newDbIds={newDbIds}
                 movingDbIds={actions.movingDbIds}
                 starringDbIds={actions.starringDbIds}
                 draggedDbId={actions.draggedDbId}
-                onEditedScopeChange={setEditedScope}
+                onSortChange={handleSortChange}
+                onToggleFilter={handleToggleFilter}
+                onClearFilters={handleClearFilters}
                 onFilterChange={handleFilterChange}
                 onSelect={setSelection}
                 onCreateDatabase={dialogs.openCreateModal}

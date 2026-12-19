@@ -31,36 +31,36 @@ describe("Console path routing — pure helpers", () => {
       search: { q: "prod" },
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "recent" })).toEqual({
-      to: "/recent",
-      search: {},
+      to: "/",
+      search: { filter: "recent" },
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "edited" })).toEqual({
-      to: "/edited",
-      search: {},
+      to: "/",
+      search: { sort: "edited" },
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "opened" })).toEqual({
-      to: "/opened",
+      to: "/",
       search: {},
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "all" })).toEqual({
-      to: "/databases",
+      to: "/",
       search: {},
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "mine" })).toEqual({
-      to: "/mine",
-      search: {},
+      to: "/",
+      search: { filter: "mine" },
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "templates" })).toEqual({
       to: "/templates",
       search: {},
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "unfiled" })).toEqual({
-      to: "/unfiled",
-      search: {},
+      to: "/",
+      search: { filter: "unfiled" },
     });
     expect(resolveLegacyWorkspaceRedirect({ view: "sites", q: "app" })).toEqual({
       to: "/",
-      search: { q: "app" },
+      search: { q: "app", filter: "site" },
     });
     expect(resolveLegacyWorkspaceRedirect({ folder: "fld_42", q: "crm" })).toEqual({
       to: "/folders/$folderId",
@@ -78,7 +78,7 @@ describe("Console path routing — pure helpers", () => {
         expect(resolveWorkspaceViewFromPath(`${path}/`)).toBe(view);
       }
     }
-    expect(resolveWorkspaceViewFromPath("/unknown")).toBe("sites");
+    expect(resolveWorkspaceViewFromPath("/unknown")).toBe("databases");
     expect(validateWorkspaceSearch({ q: "  hello  ", view: "inbox" })).toEqual({ q: "  hello  " });
     expect(validateWorkspaceSearch({ q: "   " })).toEqual({});
   });
@@ -256,7 +256,10 @@ describe("Console path routing — pure helpers", () => {
   });
 
   it("canonicalizes both legacy and modern console hrefs for Inbox navigation without altering hosted site URLs", () => {
-    expect(canonicalizeConsoleHref("/?view=all")).toBe("/databases");
+    expect(canonicalizeConsoleHref("/?view=all")).toBe("/");
+    expect(canonicalizeConsoleHref("/?view=edited")).toBe("/?sort=edited");
+    expect(canonicalizeConsoleHref("/?view=mine")).toBe("/?filter=mine");
+    expect(canonicalizeConsoleHref("/?view=sites")).toBe("/?filter=site");
     expect(canonicalizeConsoleHref("/?view=inbox&q=alert")).toBe("/inbox?q=alert");
     expect(canonicalizeConsoleHref("/?folder=fld_1")).toBe("/folders/fld_1");
     expect(canonicalizeConsoleHref("/databases/db_1?tab=pages")).toBe("/databases/db_1/pages");
@@ -301,9 +304,10 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
       const workspaceCases: Array<[string, string]> = [
         ["/?view=inbox", "/inbox"],
         ["/?view=starred&q=prod", "/starred?q=prod"],
-        ["/?view=recent", "/recent"],
-        ["/?view=edited", "/edited"],
-        ["/?view=all", "/databases"],
+        ["/?view=recent", "/?filter=recent"],
+        ["/?view=edited", "/?sort=edited"],
+        ["/?view=all", "/"],
+        ["/?view=sites", "/?filter=site"],
         ["/?folder=fld_alpha", "/folders/fld_alpha"],
       ];
       for (const [from, expectedLocation] of workspaceCases) {
@@ -343,8 +347,8 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
         expect(res.headers.get("Location"), from).toBe(expectedLocation);
       }
 
-      // 4. Workspace path routes render 200 directly
-      for (const path of ["/inbox", "/starred", "/recent", "/edited", "/databases"]) {
+      // 4. Canonical workspace path routes render 200 directly
+      for (const path of ["/", "/inbox", "/starred", "/templates"]) {
         const res = await SELF.fetch(`${APP_ORIGIN}${path}`, { headers });
         expect(res.status, path).toBe(200);
       }

@@ -3,21 +3,15 @@ import type {
   DatabaseMeta,
   DatabaseTemplateInfo,
 } from "@flamingo/protocol";
-import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
-import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
+import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
+import {
+  DEFAULT_DATABASE_SORT,
+  type DatabaseFilterKey,
+  type DatabaseSortKey,
+  type WorkspaceSearch,
+} from "../console-ux-helpers.ts";
 
-export const HOME_MAGIC_VIEWS = [
-  "inbox",
-  "sites",
-  "starred",
-  "opened",
-  "edited",
-  "all",
-  "mine",
-  "recent",
-  "templates",
-  "unfiled",
-] as const;
+export const HOME_MAGIC_VIEWS = ["inbox", "databases", "starred", "templates"] as const;
 export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
 
 export type HomeSearch = WorkspaceSearch;
@@ -28,23 +22,37 @@ export type ActiveSelection =
 
 export interface HomeCounts {
   inbox: number;
-  sites: number;
-  starred: number;
-  opened: number;
-  edited: number;
-  editedMine: number;
   all: number;
+  starred: number;
+  templates: number;
+  byFolder: Map<string, number>;
+}
+
+export interface FilterChipCounts {
+  site: number;
   mine: number;
   recent: number;
-  templates: number;
   unfiled: number;
-  byFolder: Map<string, number>;
 }
 
 export interface ViewHeader {
   title: string;
   subtitle: string;
 }
+
+export const DATABASE_SORT_LABELS: Record<DatabaseSortKey, string> = {
+  opened: "Recently opened",
+  edited: "Recently edited",
+  newest: "Newest",
+  name: "Name (A–Z)",
+};
+
+export const DATABASE_FILTER_LABELS: Record<DatabaseFilterKey, string> = {
+  site: "Has site",
+  mine: "Created by me",
+  recent: "New (24h)",
+  unfiled: "Unfiled",
+};
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -76,7 +84,7 @@ export function databaseSitePath(
   if (canonicalShort) return canonicalShort;
   const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
   const normalized =
-    !siteRoute || siteRoute === "/"
+    !siteRoute || siteRoute === "/" || siteRoute === "/index.html" || siteRoute === "index.html"
       ? "/"
       : siteRoute.startsWith("/")
         ? siteRoute
@@ -94,7 +102,7 @@ export function formatApiError(data: unknown, status: number): string {
   return `Request failed (HTTP ${status})`;
 }
 
-export { buildSessionHeaders } from "@/lib/session-headers";
+export { buildSessionHeaders } from "../../lib/session-headers.ts";
 
 export function buildFilterSearch(filter: string): WorkspaceSearch {
   return filter.trim() ? { q: filter } : {};
@@ -130,8 +138,6 @@ export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
 
 export function computeHomeCounts(params: {
   databases: ConsoleDatabaseItem[];
-  currentUserId: string;
-  referenceNowMs: number;
   ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
   featuredTemplateCount: number;
   folderById: Map<string, DatabaseFolder>;
@@ -139,54 +145,53 @@ export function computeHomeCounts(params: {
 }): HomeCounts {
   const {
     databases,
-    currentUserId,
-    referenceNowMs,
     ownTemplatesByDbId,
     featuredTemplateCount,
     folderById,
     unreadInboxCount,
   } = params;
   const byFolder = new Map<string, number>();
-  let sites = 0;
   let starred = 0;
-  let opened = 0;
-  let edited = 0;
-  let editedMine = 0;
-  let mine = 0;
-  let recent = 0;
   let ownTemplates = 0;
-  let unfiled = 0;
 
   for (const db of databases) {
-    if (db.hasSite) sites++;
     if (db.starred) starred++;
-    if (db.lastOpenedAt) opened++;
-    if (db.updatedAt || db.siteUpdatedAt || db.createdAt) edited++;
-    if (db.lastEditedByMeAt) editedMine++;
-    if (db.ownerId === currentUserId) mine++;
-    if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
     if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
     if (db.folderId && folderById.has(db.folderId)) {
       byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
-    } else {
-      unfiled++;
     }
   }
 
   return {
     inbox: unreadInboxCount,
-    sites,
-    starred,
-    opened,
-    edited,
-    editedMine,
     all: databases.length,
-    mine,
-    recent,
+    starred,
     templates: ownTemplates + featuredTemplateCount,
-    unfiled,
     byFolder,
   };
+}
+
+export function computeFilterCounts(
+  databases: readonly ConsoleDatabaseItem[],
+  ctx: {
+    currentUserId: string;
+    referenceNowMs: number;
+    folderById: Map<string, DatabaseFolder>;
+  },
+): FilterChipCounts {
+  let site = 0;
+  let mine = 0;
+  let recent = 0;
+  let unfiled = 0;
+
+  for (const db of databases) {
+    if (db.hasSite) site++;
+    if (db.ownerId === ctx.currentUserId) mine++;
+    if (isCreatedWithin24h(db.createdAt, ctx.referenceNowMs)) recent++;
+    if (!db.folderId || !ctx.folderById.has(db.folderId)) unfiled++;
+  }
+
+  return { site, mine, recent, unfiled };
 }
 
 export function getStarredSidebarItems(databases: ConsoleDatabaseItem[]): ConsoleDatabaseItem[] {
@@ -199,6 +204,94 @@ export function getStarredSidebarItems(databases: ConsoleDatabaseItem[]): Consol
     .slice(0, 8);
 }
 
+function editTimestamp(db: ConsoleDatabaseItem): string {
+  return db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt;
+}
+
+/**
+ * Sort databases cleanly according to the selected sort mode.
+ *
+ * `"opened"` (the default view) places recently opened databases first (`lastOpenedAt` desc),
+ * followed immediately by never-opened databases ordered by latest activity (`updatedAt` /
+ * `createdAt` desc) so the default `/` workspace is never empty on first visit.
+ */
+export function sortDatabases(
+  databases: readonly ConsoleDatabaseItem[],
+  sort: DatabaseSortKey = DEFAULT_DATABASE_SORT,
+): ConsoleDatabaseItem[] {
+  const list = [...databases];
+  switch (sort) {
+    case "opened":
+      return list.sort((a, b) => {
+        const aOpened = Boolean(a.lastOpenedAt);
+        const bOpened = Boolean(b.lastOpenedAt);
+        if (aOpened !== bOpened) return aOpened ? -1 : 1;
+        if (aOpened && bOpened) {
+          const cmp = (b.lastOpenedAt ?? "").localeCompare(a.lastOpenedAt ?? "");
+          if (cmp !== 0) return cmp;
+        }
+        return (
+          editTimestamp(b).localeCompare(editTimestamp(a)) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+        );
+      });
+    case "edited":
+      return list.sort(
+        (a, b) =>
+          editTimestamp(b).localeCompare(editTimestamp(a)) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+      );
+    case "newest":
+      return list.sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+      );
+    case "name":
+      return list.sort(
+        (a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+          b.createdAt.localeCompare(a.createdAt),
+      );
+  }
+}
+
+export function filterDatabasesByChips(
+  databases: readonly ConsoleDatabaseItem[],
+  activeFilters: readonly DatabaseFilterKey[],
+  ctx: {
+    currentUserId: string;
+    referenceNowMs: number;
+    folderById: Map<string, DatabaseFolder>;
+  },
+): ConsoleDatabaseItem[] {
+  if (activeFilters.length === 0) return [...databases];
+  const filterSet = new Set(activeFilters);
+  return databases.filter((db) => {
+    if (filterSet.has("site") && !db.hasSite) return false;
+    if (filterSet.has("mine") && db.ownerId !== ctx.currentUserId) return false;
+    if (filterSet.has("recent") && !isCreatedWithin24h(db.createdAt, ctx.referenceNowMs)) {
+      return false;
+    }
+    if (filterSet.has("unfiled") && db.folderId && ctx.folderById.has(db.folderId)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function selectScopeDatabases(
+  databases: readonly ConsoleDatabaseItem[],
+  selection: ActiveSelection,
+): ConsoleDatabaseItem[] {
+  if (selection.kind === "folder") {
+    return databases.filter((db) => db.folderId === selection.folderId);
+  }
+  return [...databases];
+}
+
 export function selectViewDatabases(params: {
   databases: ConsoleDatabaseItem[];
   selection: ActiveSelection;
@@ -206,7 +299,8 @@ export function selectViewDatabases(params: {
   referenceNowMs: number;
   ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
   folderById: Map<string, DatabaseFolder>;
-  editedScope: "all" | "mine";
+  sort?: DatabaseSortKey;
+  activeFilters?: readonly DatabaseFilterKey[];
 }): ConsoleDatabaseItem[] {
   const {
     databases,
@@ -215,53 +309,38 @@ export function selectViewDatabases(params: {
     referenceNowMs,
     ownTemplatesByDbId,
     folderById,
-    editedScope,
+    sort = DEFAULT_DATABASE_SORT,
+    activeFilters = [],
   } = params;
 
   if (selection.kind === "folder") {
-    return databases.filter((db) => db.folderId === selection.folderId);
+    const folderDbs = databases.filter((db) => db.folderId === selection.folderId);
+    const effectiveFilters = activeFilters.filter((f) => f !== "unfiled");
+    const narrowed = filterDatabasesByChips(folderDbs, effectiveFilters, {
+      currentUserId,
+      referenceNowMs,
+      folderById,
+    });
+    return sortDatabases(narrowed, sort);
   }
   switch (selection.view) {
     case "inbox":
       return [];
-    case "sites":
-      return databases.filter((db) => db.hasSite);
+    case "databases": {
+      const narrowed = filterDatabasesByChips(databases, activeFilters, {
+        currentUserId,
+        referenceNowMs,
+        folderById,
+      });
+      return sortDatabases(narrowed, sort);
+    }
     case "starred":
       return [...databases.filter((db) => db.starred)].sort(
         (a, b) =>
           (b.starredAt ?? "").localeCompare(a.starredAt ?? "") || a.name.localeCompare(b.name),
       );
-    case "opened":
-      return [...databases.filter((db) => Boolean(db.lastOpenedAt))].sort((a, b) =>
-        (b.lastOpenedAt ?? "").localeCompare(a.lastOpenedAt ?? ""),
-      );
-    case "edited": {
-      const list =
-        editedScope === "mine"
-          ? databases.filter((db) => Boolean(db.lastEditedByMeAt))
-          : [...databases];
-      return list.sort((a, b) => {
-        const aTs =
-          editedScope === "mine"
-            ? (a.lastEditedByMeAt ?? "")
-            : (a.updatedAt ?? a.siteUpdatedAt ?? a.createdAt);
-        const bTs =
-          editedScope === "mine"
-            ? (b.lastEditedByMeAt ?? "")
-            : (b.updatedAt ?? b.siteUpdatedAt ?? b.createdAt);
-        return bTs.localeCompare(aTs);
-      });
-    }
-    case "all":
-      return databases;
-    case "mine":
-      return databases.filter((db) => db.ownerId === currentUserId);
-    case "recent":
-      return databases.filter((db) => isCreatedWithin24h(db.createdAt, referenceNowMs));
     case "templates":
       return databases.filter((db) => ownTemplatesByDbId.has(db.id));
-    case "unfiled":
-      return databases.filter((db) => !db.folderId || !folderById.has(db.folderId));
   }
 }
 
@@ -310,31 +389,50 @@ export function getViewHeader(params: {
   selection: ActiveSelection;
   activeFolder: DatabaseFolder | null;
   viewDatabaseCount: number;
+  scopeDatabaseCount: number;
   totalDatabaseCount: number;
   orgName: string;
   unreadInboxCount: number;
-  editedScope: "all" | "mine";
   featuredTemplateCount: number;
+  sort?: DatabaseSortKey;
+  activeFilters?: readonly DatabaseFilterKey[];
 }): ViewHeader {
   const {
     selection,
     activeFolder,
     viewDatabaseCount,
+    scopeDatabaseCount,
     totalDatabaseCount,
     orgName,
     unreadInboxCount,
-    editedScope,
     featuredTemplateCount,
+    sort = DEFAULT_DATABASE_SORT,
+    activeFilters = [],
   } = params;
+
+  const sortPhrase = `sorted by ${DATABASE_SORT_LABELS[sort].toLowerCase()}`;
 
   if (selection.kind === "folder") {
     const name = activeFolder?.name ?? "Folder";
+    const effectiveFilters = activeFilters.filter((f) => f !== "unfiled");
+    if (scopeDatabaseCount === 0) {
+      return {
+        title: name,
+        subtitle: `No databases in ${name} yet.`,
+      };
+    }
+    const filterPart =
+      effectiveFilters.length > 0
+        ? ` · ${effectiveFilters.map((f) => DATABASE_FILTER_LABELS[f]).join(" + ")}`
+        : "";
+    const countPart =
+      effectiveFilters.length > 0
+        ? `${viewDatabaseCount} of ${scopeDatabaseCount}`
+        : `${scopeDatabaseCount}`;
+    const noun = scopeDatabaseCount === 1 && effectiveFilters.length === 0 ? "database" : "databases";
     return {
       title: name,
-      subtitle:
-        viewDatabaseCount === 0
-          ? `No databases in ${name} yet.`
-          : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} in ${name}`,
+      subtitle: `${countPart} ${noun} in ${name}${filterPart} · ${sortPhrase}`,
     };
   }
   switch (selection.view) {
@@ -346,14 +444,26 @@ export function getViewHeader(params: {
             ? `${unreadInboxCount} unread ${unreadInboxCount === 1 ? "update" : "updates"} across ${orgName}`
             : `Live activity and notifications for you in ${orgName}`,
       };
-    case "sites":
+    case "databases": {
+      if (totalDatabaseCount === 0) {
+        return {
+          title: "Databases",
+          subtitle: `No databases in ${orgName} yet.`,
+        };
+      }
+      const filterPart =
+        activeFilters.length > 0
+          ? ` · ${activeFilters.map((f) => DATABASE_FILTER_LABELS[f]).join(" + ")}`
+          : "";
+      const countPart =
+        activeFilters.length > 0
+          ? `${viewDatabaseCount} of ${totalDatabaseCount} databases`
+          : `${totalDatabaseCount} ${totalDatabaseCount === 1 ? "database" : "databases"}`;
       return {
-        title: "Sites",
-        subtitle:
-          viewDatabaseCount === 0
-            ? "No databases with a hosted site yet."
-            : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} with a hosted site in ${orgName}`,
+        title: "Databases",
+        subtitle: `${countPart}${filterPart} · ${sortPhrase}`,
       };
+    }
     case "starred":
       return {
         title: "Starred",
@@ -362,50 +472,6 @@ export function getViewHeader(params: {
             ? "Star databases you return to often for quick access from the sidebar."
             : `${viewDatabaseCount} starred ${viewDatabaseCount === 1 ? "database" : "databases"}`,
       };
-    case "opened":
-      return {
-        title: "Recently opened",
-        subtitle:
-          viewDatabaseCount === 0
-            ? "Databases and hosted sites you open will appear here in order."
-            : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} opened by you`,
-      };
-    case "edited":
-      return {
-        title: "Recently edited",
-        subtitle:
-          editedScope === "mine"
-            ? viewDatabaseCount === 0
-              ? "Databases you edit will appear here."
-              : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} edited by you, newest first`
-            : viewDatabaseCount === 0
-              ? "No databases in this organization yet."
-              : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} sorted by latest edit`,
-      };
-    case "all":
-      return {
-        title: "Databases",
-        subtitle:
-          totalDatabaseCount === 0
-            ? `No databases in ${orgName} yet.`
-            : `${totalDatabaseCount} ${totalDatabaseCount === 1 ? "database" : "databases"} in ${orgName}`,
-      };
-    case "mine":
-      return {
-        title: "Created by me",
-        subtitle:
-          viewDatabaseCount === 0
-            ? "You haven't created any databases in this organization yet."
-            : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} created by you`,
-      };
-    case "recent":
-      return {
-        title: "New in last 24 hours",
-        subtitle:
-          viewDatabaseCount === 0
-            ? "No databases created in the last 24 hours."
-            : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} created in the last 24 hours`,
-      };
     case "templates": {
       const total = viewDatabaseCount + featuredTemplateCount;
       return {
@@ -413,13 +479,5 @@ export function getViewHeader(params: {
         subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${orgName}`,
       };
     }
-    case "unfiled":
-      return {
-        title: "Unfiled",
-        subtitle:
-          viewDatabaseCount === 0
-            ? "Every database is organized into a folder."
-            : `${viewDatabaseCount} ${viewDatabaseCount === 1 ? "database" : "databases"} not in any folder`,
-      };
   }
 }

@@ -6,8 +6,13 @@ import type {
   DatabaseTemplateInfo,
 } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
-import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
+import type {
+  DatabaseFilterKey,
+  DatabaseSortKey,
+  WorkspaceSearch,
+} from "@/components/console-ux-helpers.ts";
 import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
+import { DatabaseToolbar } from "@/components/home/database-toolbar";
 import { StarterEmptyStateStrip } from "@/components/home/starter-gallery";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +20,7 @@ import {
   databaseSitePath,
   templateId,
   type ActiveSelection,
-  type HomeCounts,
+  type FilterChipCounts,
   type ViewHeader,
 } from "@/components/home/home-helpers";
 
@@ -29,7 +34,6 @@ export interface DatabaseListProps {
   selection: ActiveSelection;
   activeFolder: DatabaseFolder | null;
   viewHeader: ViewHeader;
-  counts: HomeCounts;
   databases: ConsoleDatabaseItem[];
   viewDatabases: ConsoleDatabaseItem[];
   filteredDatabases: ConsoleDatabaseItem[];
@@ -38,14 +42,18 @@ export interface DatabaseListProps {
   folders: DatabaseFolder[];
   folderById: Map<string, DatabaseFolder>;
   ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
-  editedScope: "all" | "mine";
+  sort: DatabaseSortKey;
+  activeFilters: readonly DatabaseFilterKey[];
+  filterCounts: FilterChipCounts;
   filter: string;
   filterSearch: WorkspaceSearch;
   newDbIds: Set<string>;
   movingDbIds: Set<string>;
   starringDbIds: Set<string>;
   draggedDbId: string | null;
-  onEditedScopeChange: (scope: "all" | "mine") => void;
+  onSortChange: (nextSort: DatabaseSortKey) => void;
+  onToggleFilter: (key: DatabaseFilterKey) => void;
+  onClearFilters: (opts?: { includeQuery?: boolean }) => void;
   onFilterChange: (nextFilter: string) => void;
   onSelect: (next: ActiveSelection) => void;
   onCreateDatabase: (presetTemplate?: string) => void;
@@ -70,7 +78,6 @@ export function DatabaseList({
   selection,
   activeFolder,
   viewHeader,
-  counts,
   databases,
   viewDatabases,
   filteredDatabases,
@@ -79,14 +86,18 @@ export function DatabaseList({
   folders,
   folderById,
   ownTemplatesByDbId,
-  editedScope,
+  sort,
+  activeFilters,
+  filterCounts,
   filter,
   filterSearch,
   newDbIds,
   movingDbIds,
   starringDbIds,
   draggedDbId,
-  onEditedScopeChange,
+  onSortChange,
+  onToggleFilter,
+  onClearFilters,
   onFilterChange,
   onSelect,
   onCreateDatabase,
@@ -100,56 +111,45 @@ export function DatabaseList({
   onDelete,
   onMoveFolder,
 }: DatabaseListProps) {
-  const isSelectedMagic = (view: "templates" | "opened" | "edited") =>
-    selection.kind === "magic" && selection.view === view;
+  const isDatabasesView = selection.kind === "magic" && selection.view === "databases";
+  const isTemplatesView = selection.kind === "magic" && selection.view === "templates";
+  const showToolbar = databases.length > 0 && (isDatabasesView || selection.kind === "folder");
+  const hasActiveFilters = activeFilters.length > 0;
+  const hasQuery = filter.trim().length > 0;
 
   return (
     <>
-      {/* Scope toggle for Recently Edited */}
-      {isSelectedMagic("edited") && (
-        <div className="mb-4 flex items-center gap-1.5">
-          {(
-            [
-              { id: "all", label: "All edits", count: counts.edited },
-              { id: "mine", label: "Edited by me", count: counts.editedMine },
-            ] as const
-          ).map((opt) => {
-            const active = editedScope === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onEditedScopeChange(opt.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-primary/50 bg-primary/15 text-foreground"
-                    : "border-border/75 bg-card/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <span>{opt.label}</span>
-                <span className="font-mono text-[11px] opacity-75">{opt.count}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Search (shown when helpful) */}
-      {(databases.length > 5 || filter.length > 0) && (
-        <div className="relative mb-5 max-w-sm">
-          <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-          <Input
-            value={filter}
-            onChange={(e) => onFilterChange(e.target.value)}
-            placeholder={
-              selection.kind === "folder" && activeFolder
-                ? `Filter in ${activeFolder.name}…`
-                : "Filter databases…"
-            }
-            aria-label="Filter databases"
-            className="pl-9"
-          />
-        </div>
+      {/* Inline Sort & Filter Toolbar on `/` Databases view and inside Folders */}
+      {showToolbar ? (
+        <DatabaseToolbar
+          query={filter}
+          searchPlaceholder={
+            selection.kind === "folder" && activeFolder
+              ? `Filter in ${activeFolder.name}…`
+              : "Filter databases…"
+          }
+          sort={sort}
+          activeFilters={activeFilters}
+          filterCounts={filterCounts}
+          showUnfiledFilter={isDatabasesView && folders.length > 0}
+          onQueryChange={onFilterChange}
+          onSortChange={onSortChange}
+          onToggleFilter={onToggleFilter}
+          onClearFilters={() => onClearFilters()}
+        />
+      ) : (
+        (databases.length > 5 || filter.length > 0) && (
+          <div className="relative mb-5 max-w-sm">
+            <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+            <Input
+              value={filter}
+              onChange={(e) => onFilterChange(e.target.value)}
+              placeholder="Filter databases…"
+              aria-label="Filter databases"
+              className="pl-9"
+            />
+          </div>
+        )
       )}
 
       {/* Database Cards or Empty States */}
@@ -160,59 +160,78 @@ export function DatabaseList({
           onCreateBlank={() => onCreateDatabase()}
           onInstalled={onStarterInstalled}
         />
-      ) : viewDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
-          <p className="text-sm font-medium text-foreground">{viewHeader.subtitle}</p>
-          {selection.kind === "folder" && activeFolder ? (
-            <>
-              <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                Create a database here, or move an existing one from All databases into{" "}
-                {activeFolder.name}.
-              </p>
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                <Button size="sm" onClick={() => onCreateDatabase()}>
-                  <Plus className="size-3.5" />
-                  <span>New database in {activeFolder.name}</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onSelect({ kind: "magic", view: "all" })}
-                >
-                  Browse all databases
-                </Button>
-              </div>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              className="mt-4"
-              onClick={() => onSelect({ kind: "magic", view: "all" })}
-            >
-              View all databases
-            </Button>
-          )}
-        </div>
       ) : filteredDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
-        <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
-          <p>
-            No databases in <strong className="text-foreground">{viewHeader.title}</strong> match
-            &ldquo;{filter}&rdquo;.
-          </p>
-          {!(selection.kind === "magic" && selection.view === "all") &&
-            totalMatchesAcrossAll > 0 && (
+        hasActiveFilters || hasQuery ? (
+          <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
+            <p>
+              {hasQuery ? (
+                <>
+                  No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
+                  match &ldquo;{filter}&rdquo;
+                  {hasActiveFilters ? " with the selected filters." : "."}
+                </>
+              ) : (
+                <>
+                  No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
+                  match the selected filters.
+                </>
+              )}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
               <Button
                 size="sm"
                 variant="outline"
-                className="mt-3"
-                onClick={() => onSelect({ kind: "magic", view: "all" })}
+                onClick={() => onClearFilters({ includeQuery: true })}
               >
-                Show {totalMatchesAcrossAll} {totalMatchesAcrossAll === 1 ? "match" : "matches"} in
-                All databases
+                Clear filters
+              </Button>
+              {!isDatabasesView && totalMatchesAcrossAll > 0 && hasQuery && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onSelect({ kind: "magic", view: "databases" })}
+                >
+                  Show {totalMatchesAcrossAll}{" "}
+                  {totalMatchesAcrossAll === 1 ? "match" : "matches"} in Databases
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : viewDatabases.length === 0 ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
+            <p className="text-sm font-medium text-foreground">{viewHeader.subtitle}</p>
+            {selection.kind === "folder" && activeFolder ? (
+              <>
+                <p className="mt-1 max-w-sm text-xs text-muted-foreground">
+                  Create a database here, or move an existing one from Databases into{" "}
+                  {activeFolder.name}.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <Button size="sm" onClick={() => onCreateDatabase()}>
+                    <Plus className="size-3.5" />
+                    <span>New database in {activeFolder.name}</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onSelect({ kind: "magic", view: "databases" })}
+                  >
+                    Browse all databases
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-4"
+                onClick={() => onSelect({ kind: "magic", view: "databases" })}
+              >
+                View all databases
               </Button>
             )}
-        </div>
+          </div>
+        ) : null
       ) : (
         <div className="space-y-8">
           {filteredDatabases.length > 0 && (
@@ -234,10 +253,9 @@ export function DatabaseList({
                     db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl) : null
                   }
                   showFolderBadge={selection.kind === "magic"}
-                  inTemplatesView={isSelectedMagic("templates")}
-                  inOpenedView={isSelectedMagic("opened")}
-                  inEditedView={isSelectedMagic("edited")}
-                  editedScope={editedScope}
+                  inTemplatesView={isTemplatesView}
+                  inOpenedView={showToolbar && sort === "opened"}
+                  inEditedView={showToolbar && sort === "edited"}
                   isNew={newDbIds.has(db.id)}
                   isMoving={movingDbIds.has(db.id)}
                   isStarring={starringDbIds.has(db.id)}

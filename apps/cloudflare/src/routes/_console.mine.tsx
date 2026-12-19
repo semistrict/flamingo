@@ -1,8 +1,15 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { validateWorkspaceSearch } from "@/components/console-ux-helpers.ts";
 
 export const Route = createFileRoute("/_console/mine")({
   validateSearch: validateWorkspaceSearch,
-  head: () => ({ meta: [{ title: "Created by Me — Flamingo Console" }] }),
+  beforeLoad: ({ search, location }) => {
+    throw redirect({
+      to: "/",
+      search: { ...(search.q ? { q: search.q } : {}), filter: "mine" },
+      hash: location.hash || undefined,
+      replace: true,
+    });
+  },
   component: () => null,
 });

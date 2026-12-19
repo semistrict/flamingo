@@ -1,6 +1,7 @@
 import { BouncerError } from "@bouncer/client";
-import { doNames } from "@flamingo/protocol";
+import { doNames, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import { clearOrgSlugCache, primeOrgSlugCache } from "../sites/routing.ts";
 import {
   actingFor,
   bouncerApi,
@@ -8,8 +9,14 @@ import {
   getBouncerClient,
   getBouncerIssuerUrl,
   requireSessionOrg,
+  resolveAppOrigin,
 } from "./client.ts";
-import { deriveOrgId, deriveUserId } from "./identity.ts";
+import {
+  deriveOrgId,
+  deriveUserId,
+  invalidateBouncerOrgSlugCache,
+  setCachedBouncerOrgSlug,
+} from "./identity.ts";
 import type {
   BouncerOrgCreateInput,
   BouncerOrgInvitationItem,
@@ -53,6 +60,37 @@ function roleSlugs(
   );
 }
 
+async function mirrorOrgSlugToFlamingo(
+  env: Env,
+  origin: string,
+  bouncerOrg: { id: string; name: string; slug: string },
+  opts?: { clearRoutingCache?: boolean },
+): Promise<string> {
+  const issuer = getBouncerIssuerUrl(env);
+  const flamingoOrgId = await deriveOrgId(issuer, `org|${bouncerOrg.id}`);
+  const normalizedSlug =
+    typeof bouncerOrg.slug === "string" && isValidSlug(bouncerOrg.slug.trim().toLowerCase())
+      ? bouncerOrg.slug.trim().toLowerCase()
+      : null;
+
+  setCachedBouncerOrgSlug(issuer, bouncerOrg.id, normalizedSlug);
+  if (opts?.clearRoutingCache) {
+    clearOrgSlugCache();
+  }
+  if (normalizedSlug) {
+    await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).initOrg({
+      orgId: flamingoOrgId,
+      name: bouncerOrg.name,
+      slug: normalizedSlug,
+      opsLimit: 250_000,
+      bouncerOrgId: bouncerOrg.id,
+      appOrigin: resolveAppOrigin(env, origin),
+    });
+    primeOrgSlugCache(env, normalizedSlug, flamingoOrgId);
+  }
+  return flamingoOrgId;
+}
+
 /** Create a Bouncer organization; the signed-in user becomes its admin. */
 export async function createBouncerOrg(
   env: Env,
@@ -69,6 +107,7 @@ export async function createBouncerOrg(
 }> {
   const params = typeof input === "string" ? { name: input } : input;
   const created = await bouncerApi(getBouncerClient(env, origin).createOrg(params, actingFor(session)));
+  await mirrorOrgSlugToFlamingo(env, origin, created);
   return {
     id: created.id,
     name: created.name,
@@ -95,6 +134,9 @@ export async function updateBouncerOrg(
   auto_domain_org: boolean;
 }> {
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch, actingFor(session)));
+  await mirrorOrgSlugToFlamingo(env, origin, updated, {
+    clearRoutingCache: patch.slug !== undefined,
+  });
   return {
     id: updated.id,
     name: updated.name,
@@ -131,11 +173,11 @@ export async function createBouncerOrgAsApp(
   origin: string,
   input: BouncerOrgCreateInput,
 ): Promise<SuperadminBouncerOrgItem> {
-  const issuer = getBouncerIssuerUrl(env);
   const created = await bouncerApi(getBouncerClient(env, origin).createOrg(input));
+  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, origin, created);
   return {
     id: created.id,
-    flamingoOrgId: await deriveOrgId(issuer, `org|${created.id}`),
+    flamingoOrgId,
     name: created.name,
     slug: created.slug,
     domains: created.domains ?? [],
@@ -151,11 +193,13 @@ export async function updateBouncerOrgAsApp(
   orgId: string,
   patch: BouncerOrgUpdateInput,
 ): Promise<SuperadminBouncerOrgItem> {
-  const issuer = getBouncerIssuerUrl(env);
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch));
+  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, origin, updated, {
+    clearRoutingCache: patch.slug !== undefined,
+  });
   return {
     id: updated.id,
-    flamingoOrgId: await deriveOrgId(issuer, `org|${updated.id}`),
+    flamingoOrgId,
     name: updated.name,
     slug: updated.slug,
     domains: updated.domains ?? [],
@@ -171,6 +215,8 @@ export async function deleteBouncerOrgAsApp(
   orgId: string,
 ): Promise<{ deleted: true; id: string }> {
   await bouncerApi(getBouncerClient(env, origin).deleteOrg(orgId));
+  invalidateBouncerOrgSlugCache(getBouncerIssuerUrl(env), orgId);
+  clearOrgSlugCache();
   return { deleted: true, id: orgId };
 }
 

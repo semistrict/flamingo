@@ -28,6 +28,7 @@ export function useHomeDialogs(params: {
   setNewDbIds: Dispatch<SetStateAction<Set<string>>>;
   setReferenceNowMs: Dispatch<SetStateAction<number>>;
   onSelect: (next: ActiveSelection, opts?: { replace?: boolean }) => void;
+  onOpenDatabase: (databaseId: string) => void;
 }) {
   const {
     templates,
@@ -39,6 +40,7 @@ export function useHomeDialogs(params: {
     setNewDbIds,
     setReferenceNowMs,
     onSelect,
+    onOpenDatabase,
   } = params;
   const sessionHeaders = buildSessionHeaders(sessionId);
 
@@ -244,6 +246,7 @@ export function useHomeDialogs(params: {
           : database.id,
         type: "success",
       });
+      onOpenDatabase(database.id);
     } catch (err) {
       setCloneDbError(err instanceof Error ? err.message : "Network error");
     } finally {
@@ -280,19 +283,13 @@ export function useHomeDialogs(params: {
       setReferenceNowMs(Date.now());
       setDatabases((prev) => [toConsoleItem(created), ...prev]);
       setNewDbIds((prev) => new Set(prev).add(created.id));
-      if (selection.kind === "magic") {
-        if (selection.view === "templates") {
-          onSelect({ kind: "magic", view: created.hasSite ? "sites" : "all" });
-        } else if (!created.hasSite && selection.view === "sites") {
-          onSelect({ kind: "magic", view: "all" });
-        }
-      }
       setCreateOpen(false);
       toastManager.add({
         title: `Created "${created.name}"`,
         description: created.id,
         type: "success",
       });
+      onOpenDatabase(created.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error";
       setCreateError(msg);
@@ -366,7 +363,7 @@ export function useHomeDialogs(params: {
         prev.map((db) => (db.folderId === target.id ? { ...db, folderId: null } : db)),
       );
       if (selection.kind === "folder" && selection.folderId === target.id) {
-        onSelect({ kind: "magic", view: "all" });
+        onSelect({ kind: "magic", view: "databases" });
       }
       setDeletingFolder(null);
       toastManager.add({

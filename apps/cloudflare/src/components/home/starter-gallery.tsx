@@ -146,7 +146,7 @@ export function StarterGallery({
               click. Every starter includes Security Rules, sample data, and a live hosted site.
             </p>
           </div>
-          <Button variant="outline" size="sm" render={<Link to="/databases" />}>
+          <Button variant="outline" size="sm" render={<Link to="/" />}>
             <span>Your databases</span>
             <ArrowRight className="size-3.5" />
           </Button>

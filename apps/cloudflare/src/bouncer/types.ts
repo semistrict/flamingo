@@ -62,6 +62,8 @@ export interface FlamingoSession {
   /** The Bouncer organization (null in a personal workspace); `orgId` is Flamingo's own. */
   bouncerOrgId: string | null;
   orgName: string | null;
+  /** Bouncer organization slug when supplied by claims or resolved from Bouncer, else null. */
+  orgSlug?: string | null;
   /** Whether Bouncer made this user an admin of Flamingo itself (`app_role`, always false while impersonating). */
   appAdmin: boolean;
   /** Bouncer cookie session ID (pass in `X-Flamingo-Session-Id` on writes to guard cross-tab switches). */

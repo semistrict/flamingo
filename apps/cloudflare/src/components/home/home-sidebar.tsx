@@ -1,36 +1,31 @@
 import type { DragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
-  Clock,
   Database,
   ExternalLink,
   Folder,
   FolderOpen,
   FolderPlus,
-  Globe,
-  History,
   Inbox,
   LayoutTemplate,
   Pencil,
-  PenLine,
   Plus,
   ScrollText,
   Star,
   Trash2,
-  User,
 } from "lucide-react";
 import type { DatabaseFolder } from "@flamingo/protocol";
-import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
+import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
 import {
   WORKSPACE_VIEW_PATHS,
   type WorkspaceSearch,
-} from "@/components/console-ux-helpers.ts";
+} from "../console-ux-helpers.ts";
 import {
   databaseSitePath,
   type ActiveSelection,
   type HomeCounts,
   type MagicView,
-} from "@/components/home/home-helpers";
+} from "./home-helpers.ts";
 
 export interface MagicNavItem {
   view: MagicView;
@@ -40,51 +35,30 @@ export interface MagicNavItem {
   icon: typeof Database;
 }
 
-export function buildMagicNavItems(
-  counts: HomeCounts,
-  foldersCount: number,
-  selection: ActiveSelection,
-): MagicNavItem[] {
-  const items: MagicNavItem[] = [
-    { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
-    { view: "starred", label: "Starred", shortLabel: "Starred", count: counts.starred, icon: Star },
+export function buildMagicNavItems(counts: HomeCounts): MagicNavItem[] {
+  return [
     {
-      view: "opened",
-      label: "Recently opened",
-      shortLabel: "Opened",
-      count: counts.opened,
-      icon: History,
+      view: "databases",
+      label: "Databases",
+      shortLabel: "Databases",
+      count: counts.all,
+      icon: Database,
     },
     {
-      view: "edited",
-      label: "Recently edited",
-      shortLabel: "Edited",
-      count: counts.edited,
-      icon: PenLine,
+      view: "starred",
+      label: "Starred",
+      shortLabel: "Starred",
+      count: counts.starred,
+      icon: Star,
     },
-    { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
-    { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
-    { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
-  ];
-  if (counts.templates > 0 || (selection.kind === "magic" && selection.view === "templates")) {
-    items.push({
+    {
       view: "templates",
       label: "Templates",
       shortLabel: "Templates",
       count: counts.templates,
       icon: LayoutTemplate,
-    });
-  }
-  if (foldersCount > 0 || (selection.kind === "magic" && selection.view === "unfiled")) {
-    items.push({
-      view: "unfiled",
-      label: "Unfiled",
-      shortLabel: "Unfiled",
-      count: counts.unfiled,
-      icon: Folder,
-    });
-  }
-  return items;
+    },
+  ];
 }
 
 export interface HomeMobileNavProps {
@@ -263,30 +237,15 @@ export function HomeSidebar({
           {magicItems.map((item) => {
             const Icon = item.icon;
             const active = isSelectedMagic(item.view);
-            const isUnfiledDrop = item.view === "unfiled";
-            const highlighted = isUnfiledDrop && dropTarget === "__unfiled__";
             return (
               <Link
                 key={item.view}
                 to={WORKSPACE_VIEW_PATHS[item.view]}
                 search={filterSearch}
-                onDragOver={
-                  isUnfiledDrop ? (e) => onTargetDragOver(e, "__unfiled__") : undefined
-                }
-                onDragLeave={
-                  isUnfiledDrop
-                    ? () => {
-                        if (dropTarget === "__unfiled__") onClearDropTarget();
-                      }
-                    : undefined
-                }
-                onDrop={isUnfiledDrop ? (e) => onTargetDrop(e, null) : undefined}
                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
-                  highlighted
-                    ? "bg-primary/20 text-foreground ring-1 ring-primary"
-                    : active
-                      ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
+                  active
+                    ? "bg-accent font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -317,7 +276,9 @@ export function HomeSidebar({
             </p>
             <div className="space-y-0.5">
               {starredSidebarItems.map((db) => {
-                const siteHref = db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute) : null;
+                const siteHref = db.hasSite
+                  ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl)
+                  : null;
                 return (
                   <div
                     key={db.id}

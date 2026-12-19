@@ -4,6 +4,8 @@ import { LandingView } from "@/components/landing-view";
 import { ConsoleHome, type ActiveSelection } from "@/components/console-home";
 import {
   buildLoginReturnUrl,
+  normalizeDatabaseSort,
+  parseDatabaseFilters,
   resolveWorkspaceViewFromPath,
   validateWorkspaceSearch,
 } from "@/components/console-ux-helpers.ts";
@@ -78,6 +80,8 @@ function ConsoleWorkspaceLayout() {
         impersonating={data.session.impersonating}
         selection={selection}
         searchQuery={search.q}
+        sort={normalizeDatabaseSort(search.sort)}
+        activeFilters={parseDatabaseFilters(search.filter)}
       />
       <Outlet />
     </>

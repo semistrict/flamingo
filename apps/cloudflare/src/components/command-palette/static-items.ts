@@ -8,9 +8,9 @@ import {
   Database,
   Globe,
   History,
-  Home,
   Inbox,
   KeyRound,
+  LayoutTemplate,
   MessageSquare,
   Monitor,
   Moon,
@@ -22,10 +22,11 @@ import {
   Star,
   Sun,
   Terminal,
+  User,
 } from "lucide-react";
 import type { ThemeAppearance } from "@flamingo/protocol";
-import { setAppearancePreference } from "@/components/appearance-toggle";
-import { PENDING_CONSOLE_ACTION_KEY, type PaletteItem } from "./types";
+import { setAppearancePreference } from "../appearance-toggle.tsx";
+import { PENDING_CONSOLE_ACTION_KEY, type PaletteItem } from "./types.ts";
 
 type NavigateFn = ReturnType<typeof useNavigate>;
 
@@ -90,22 +91,13 @@ export const CURRENT_DB_JUMPS: ReadonlyArray<{
 export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
   return [
     {
-      id: "view:home",
-      group: "Views",
-      label: "Home",
-      subtitle: "Workspace overview and live sites",
-      keywords: "home sites workspace databases overview",
-      icon: Home,
-      onSelect: () => void navigate({ to: "/" }),
-    },
-    {
       id: "view:databases",
       group: "Views",
-      label: "All Databases",
-      subtitle: "Browse every database in this organization",
-      keywords: "all databases list workspace",
+      label: "Databases",
+      subtitle: "Recently opened and all databases in this workspace",
+      keywords: "home databases sites workspace overview recently opened all",
       icon: Database,
-      onSelect: () => void navigate({ to: "/databases" }),
+      onSelect: () => void navigate({ to: "/" }),
     },
     {
       id: "view:starred",
@@ -117,31 +109,49 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       onSelect: () => void navigate({ to: "/starred" }),
     },
     {
-      id: "view:opened",
+      id: "view:templates",
       group: "Views",
-      label: "Recently Opened",
-      subtitle: "Databases you visited recently",
-      keywords: "recently opened history visited",
-      icon: Clock,
-      onSelect: () => void navigate({ to: "/opened" }),
-    },
-    {
-      id: "view:recent",
-      group: "Views",
-      label: "New (24h)",
-      subtitle: "Databases created in the last 24 hours",
-      keywords: "recent new 24h created",
-      icon: Clock,
-      onSelect: () => void navigate({ to: "/recent" }),
+      label: "Templates",
+      subtitle: "Starter apps and reusable organization templates",
+      keywords: "templates starters gallery examples",
+      icon: LayoutTemplate,
+      onSelect: () => void navigate({ to: "/templates" }),
     },
     {
       id: "view:edited",
       group: "Views",
       label: "Recently Edited",
-      subtitle: "Databases you modified recently",
-      keywords: "recently edited modified changes",
+      subtitle: "Databases sorted by most recent edit",
+      keywords: "recently edited modified changes sort",
       icon: PenLine,
-      onSelect: () => void navigate({ to: "/edited" }),
+      onSelect: () => void navigate({ to: "/", search: { sort: "edited" } }),
+    },
+    {
+      id: "view:has-site",
+      group: "Views",
+      label: "Has Site",
+      subtitle: "Filter databases that have a live hosted site",
+      keywords: "sites hosted pages live web filter",
+      icon: Globe,
+      onSelect: () => void navigate({ to: "/", search: { filter: "site" } }),
+    },
+    {
+      id: "view:mine",
+      group: "Views",
+      label: "Created by Me",
+      subtitle: "Filter databases created by you",
+      keywords: "mine created by me owner filter",
+      icon: User,
+      onSelect: () => void navigate({ to: "/", search: { filter: "mine" } }),
+    },
+    {
+      id: "view:recent",
+      group: "Views",
+      label: "New (24h)",
+      subtitle: "Filter databases created in the last 24 hours",
+      keywords: "recent new 24h created filter",
+      icon: Clock,
+      onSelect: () => void navigate({ to: "/", search: { filter: "recent" } }),
     },
     {
       id: "view:inbox",

@@ -145,17 +145,62 @@ export function buildLoginReturnUrl(
 // Console path-based routing & legacy query-param redirects
 // ---------------------------------------------------------------------------
 
+export const DATABASE_SORT_OPTIONS = ["opened", "edited", "newest", "name"] as const;
+export type DatabaseSortKey = (typeof DATABASE_SORT_OPTIONS)[number];
+export const DEFAULT_DATABASE_SORT: DatabaseSortKey = "opened";
+
+const DATABASE_SORT_SET = new Set<string>(DATABASE_SORT_OPTIONS);
+
+export function normalizeDatabaseSort(raw: unknown): DatabaseSortKey {
+  if (typeof raw !== "string") return DEFAULT_DATABASE_SORT;
+  const trimmed = raw.trim().toLowerCase();
+  return DATABASE_SORT_SET.has(trimmed) ? (trimmed as DatabaseSortKey) : DEFAULT_DATABASE_SORT;
+}
+
+export const DATABASE_FILTER_KEYS = ["site", "mine", "recent", "unfiled"] as const;
+export type DatabaseFilterKey = (typeof DATABASE_FILTER_KEYS)[number];
+
+const DATABASE_FILTER_SET = new Set<string>(DATABASE_FILTER_KEYS);
+
+export function parseDatabaseFilters(raw: unknown): DatabaseFilterKey[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  const present = new Set<DatabaseFilterKey>();
+  for (const part of raw.split(",")) {
+    const token = part.trim().toLowerCase();
+    if (DATABASE_FILTER_SET.has(token)) {
+      present.add(token as DatabaseFilterKey);
+    }
+  }
+  return DATABASE_FILTER_KEYS.filter((key) => present.has(key));
+}
+
+export function serializeDatabaseFilters(
+  filters: readonly DatabaseFilterKey[],
+): string | undefined {
+  if (filters.length === 0) return undefined;
+  const present = new Set(filters);
+  const canonical = DATABASE_FILTER_KEYS.filter((key) => present.has(key));
+  return canonical.length > 0 ? canonical.join(",") : undefined;
+}
+
+export function toggleDatabaseFilter(
+  active: readonly DatabaseFilterKey[],
+  key: DatabaseFilterKey,
+): DatabaseFilterKey[] {
+  const present = new Set(active);
+  if (present.has(key)) {
+    present.delete(key);
+  } else {
+    present.add(key);
+  }
+  return DATABASE_FILTER_KEYS.filter((k) => present.has(k));
+}
+
 export const WORKSPACE_VIEW_PATHS = {
-  sites: "/",
+  databases: "/",
   inbox: "/inbox",
   starred: "/starred",
-  opened: "/opened",
-  edited: "/edited",
-  all: "/databases",
-  mine: "/mine",
-  recent: "/recent",
   templates: "/templates",
-  unfiled: "/unfiled",
 } as const;
 
 export type WorkspaceViewId = keyof typeof WORKSPACE_VIEW_PATHS;
@@ -169,16 +214,37 @@ const PATH_TO_WORKSPACE_VIEW = new Map<string, WorkspaceViewId>(
 
 export interface WorkspaceSearch {
   q?: string;
+  sort?: DatabaseSortKey;
+  filter?: string;
+}
+
+export function buildWorkspaceSearch(input: {
+  q?: string;
+  sort?: DatabaseSortKey;
+  filters?: readonly DatabaseFilterKey[];
+}): WorkspaceSearch {
+  const out: WorkspaceSearch = {};
+  if (input.q && input.q.trim()) out.q = input.q;
+  if (input.sort && input.sort !== DEFAULT_DATABASE_SORT) out.sort = input.sort;
+  const serializedFilters = input.filters ? serializeDatabaseFilters(input.filters) : undefined;
+  if (serializedFilters) out.filter = serializedFilters;
+  return out;
 }
 
 export function validateWorkspaceSearch(search: Record<string, unknown>): WorkspaceSearch {
+  const out: WorkspaceSearch = {};
   const rawQuery = typeof search.q === "string" ? search.q : "";
-  return rawQuery.trim() ? { q: rawQuery } : {};
+  if (rawQuery.trim()) out.q = rawQuery;
+  const sort = normalizeDatabaseSort(search.sort);
+  if (sort !== DEFAULT_DATABASE_SORT) out.sort = sort;
+  const serializedFilters = serializeDatabaseFilters(parseDatabaseFilters(search.filter));
+  if (serializedFilters) out.filter = serializedFilters;
+  return out;
 }
 
 export function resolveWorkspaceViewFromPath(pathname: string): WorkspaceViewId {
   const normalized = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
-  return PATH_TO_WORKSPACE_VIEW.get(normalized) ?? "sites";
+  return PATH_TO_WORKSPACE_VIEW.get(normalized) ?? "databases";
 }
 
 export type LegacyWorkspaceRedirect =
@@ -187,7 +253,7 @@ export type LegacyWorkspaceRedirect =
 
 /**
  * Resolve legacy `/?view=...` and `/?folder=...` URLs into clean path routes
- * while preserving the optional `?q=` search filter.
+ * (and inline sort/filter query params on `/`) while preserving the optional `?q=` search filter.
  */
 export function resolveLegacyWorkspaceRedirect(
   search: Record<string, unknown>,
@@ -205,15 +271,30 @@ export function resolveLegacyWorkspaceRedirect(
   }
 
   const rawView = typeof search.view === "string" ? search.view.trim() : "";
-  if (rawView && Object.prototype.hasOwnProperty.call(WORKSPACE_VIEW_PATHS, rawView)) {
-    const view = rawView as WorkspaceViewId;
-    return {
-      to: WORKSPACE_VIEW_PATHS[view],
-      search: preservedSearch,
-    };
+  switch (rawView) {
+    case "inbox":
+      return { to: "/inbox", search: preservedSearch };
+    case "starred":
+      return { to: "/starred", search: preservedSearch };
+    case "templates":
+      return { to: "/templates", search: preservedSearch };
+    case "databases":
+    case "all":
+    case "opened":
+      return { to: "/", search: preservedSearch };
+    case "edited":
+      return { to: "/", search: { ...preservedSearch, sort: "edited" } };
+    case "sites":
+      return { to: "/", search: { ...preservedSearch, filter: "site" } };
+    case "mine":
+      return { to: "/", search: { ...preservedSearch, filter: "mine" } };
+    case "recent":
+      return { to: "/", search: { ...preservedSearch, filter: "recent" } };
+    case "unfiled":
+      return { to: "/", search: { ...preservedSearch, filter: "unfiled" } };
+    default:
+      return null;
   }
-
-  return null;
 }
 
 export const SETTINGS_SECTIONS = [
@@ -456,7 +537,12 @@ export function canonicalizeConsoleHref(href: string): string {
         redir.to === "/folders/$folderId"
           ? `/folders/${encodeURIComponent(redir.params.folderId)}`
           : redir.to;
-      const qs = redir.search.q ? `?${new URLSearchParams({ q: redir.search.q }).toString()}` : "";
+      const params = new URLSearchParams();
+      if (redir.search.q) params.set("q", redir.search.q);
+      if (redir.search.sort) params.set("sort", redir.search.sort);
+      if (redir.search.filter) params.set("filter", redir.search.filter);
+      const serialized = params.toString();
+      const qs = serialized ? `?${serialized}` : "";
       return `${targetPath}${qs}${hashSuffix}`;
     }
     return href;

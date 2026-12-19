@@ -7,11 +7,13 @@ import {
   doNames,
   FLAMINGO_ADMIN_SCOPES,
   FLAMINGO_MCP_SCOPES,
+  isValidSlug,
   normalizeScopes,
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { resolveAppOrigin } from "./client.ts";
+import { primeOrgSlugCache } from "../sites/routing.ts";
+import { getBouncerClient, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
 /* ----------------------------- Identity and provisioning ----------------------------- */
@@ -59,6 +61,18 @@ export async function deriveOrgId(issuer: string, workspace: string): Promise<st
   return `tnt_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
 }
 
+function normalizeOrgSlug(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  return isValidSlug(normalized) ? normalized : null;
+}
+
+function extractClaimOrgSlug(source: unknown): string | null {
+  if (!source || typeof source !== "object") return null;
+  const record = source as Record<string, unknown>;
+  return normalizeOrgSlug(record.orgSlug) ?? normalizeOrgSlug(record.org_slug);
+}
+
 /**
  * Flamingo's view of a Bouncer user: `userId` and `orgId` derived deterministically from
  * `(issuer, sub, org)`, so no lookup is needed. Without an organization the user works in their
@@ -67,11 +81,12 @@ export async function deriveOrgId(issuer: string, workspace: string): Promise<st
 export async function bouncerIdentity(
   issuer: string,
   user: BouncerUser,
-  extra?: { sessionId?: string | null; actor?: BouncerUser | null },
+  extra?: { sessionId?: string | null; actor?: BouncerUser | null; orgSlug?: string | null },
 ): Promise<FlamingoSession> {
   const userId = await deriveUserId(issuer, user.sub);
   const bouncerOrgId = user.orgId ?? null;
   const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `personal|${user.sub}`);
+  const orgSlug = normalizeOrgSlug(extra?.orgSlug) ?? extractClaimOrgSlug(user);
   const username = user.username ?? null;
   const name = user.name ?? username;
   const roles = bouncerOrgId
@@ -107,6 +122,7 @@ export async function bouncerIdentity(
     permissions: user.permissions,
     bouncerOrgId,
     orgName: user.orgName ?? null,
+    orgSlug,
     appAdmin: temporary ? false : user.isAdmin,
     sessionId: extra?.sessionId ?? null,
     impersonating,
@@ -119,6 +135,94 @@ export async function bouncerIdentity(
 const provisioned = new Map<string, string>();
 const MAX_PROVISIONED_ENTRIES = 10_000;
 
+interface CachedBouncerOrgSlug {
+  slug: string | null;
+  expiresAt: number;
+}
+
+const BOUNCER_ORG_SLUG_POSITIVE_TTL_MS = 5 * 60 * 1000;
+const BOUNCER_ORG_SLUG_NEGATIVE_TTL_MS = 60 * 1000;
+const MAX_BOUNCER_ORG_SLUG_ENTRIES = 2_000;
+
+/** Isolate-memory TTL cache mapping `(issuer, bouncerOrgId)` -> Bouncer organization slug (or `null` when unavailable). */
+const bouncerOrgSlugCache = new Map<string, CachedBouncerOrgSlug>();
+const inFlightBouncerOrgSlugs = new Map<string, Promise<string | null>>();
+
+function bouncerOrgSlugKey(issuer: string, bouncerOrgId: string): string {
+  return `${issuer.replace(/\/+$/, "")}|${bouncerOrgId}`;
+}
+
+/** Prime or update the isolate-memory Bouncer org-slug cache (called after org creation/update or lookup). */
+export function setCachedBouncerOrgSlug(
+  issuer: string,
+  bouncerOrgId: string,
+  slug: string | null,
+  ttlMs = slug ? BOUNCER_ORG_SLUG_POSITIVE_TTL_MS : BOUNCER_ORG_SLUG_NEGATIVE_TTL_MS,
+): void {
+  const key = bouncerOrgSlugKey(issuer, bouncerOrgId);
+  if (bouncerOrgSlugCache.size >= MAX_BOUNCER_ORG_SLUG_ENTRIES && !bouncerOrgSlugCache.has(key)) {
+    bouncerOrgSlugCache.clear();
+  }
+  bouncerOrgSlugCache.set(key, {
+    slug: normalizeOrgSlug(slug),
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
+/** Invalidate a cached Bouncer org slug in this isolate. */
+export function invalidateBouncerOrgSlugCache(issuer: string, bouncerOrgId: string): void {
+  bouncerOrgSlugCache.delete(bouncerOrgSlugKey(issuer, bouncerOrgId));
+}
+
+/** Clear isolate-memory identity provisioning and org-slug caches (for tests). */
+export function clearBouncerIdentityCaches(): void {
+  bouncerOrgSlugCache.clear();
+  inFlightBouncerOrgSlugs.clear();
+  provisioned.clear();
+}
+
+/**
+ * Resolve a permanent Bouncer org's `slug` via `getOrg(bouncerOrgId)` with an isolate-memory TTL
+ * cache and in-flight coalescing. Never throws: offline/local/test setups without Bouncer management
+ * tokens or org records gracefully cache `null` for a short window so warm requests stay 0-RTT.
+ */
+export async function resolveBouncerOrgSlug(
+  env: Env,
+  issuer: string,
+  bouncerOrgId: string,
+  resolvedOrigin: string | null,
+): Promise<string | null> {
+  const key = bouncerOrgSlugKey(issuer, bouncerOrgId);
+  const now = Date.now();
+  const cached = bouncerOrgSlugCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.slug;
+  }
+  if (!resolvedOrigin || !env.BOUNCER_ORIGIN_SEED?.trim()) {
+    return null;
+  }
+
+  let pending = inFlightBouncerOrgSlugs.get(key);
+  if (!pending) {
+    pending = getBouncerClient(env, resolvedOrigin)
+      .getOrg(bouncerOrgId)
+      .then((org) => {
+        const slug = normalizeOrgSlug(org?.slug);
+        setCachedBouncerOrgSlug(issuer, bouncerOrgId, slug);
+        return slug;
+      })
+      .catch(() => {
+        setCachedBouncerOrgSlug(issuer, bouncerOrgId, null);
+        return null;
+      })
+      .finally(() => {
+        inFlightBouncerOrgSlugs.delete(key);
+      });
+    inFlightBouncerOrgSlugs.set(key, pending);
+  }
+  return pending;
+}
+
 /**
  * Create or update the user's `OrgDO`, `UserDO` link, and `MemberDO` (idempotent). Skipped when
  * this isolate already provisioned the same identity, so per-request session reads stay cheap.
@@ -128,11 +232,26 @@ export async function provisionBouncerIdentity(
   identity: FlamingoSession,
   appOrigin?: string,
 ): Promise<void> {
+  const resolvedOrigin = appOrigin
+    ? resolveAppOrigin(env, appOrigin)
+    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
+
+  let resolvedOrgSlug: string | null = normalizeOrgSlug(identity.orgSlug);
+  if (!resolvedOrgSlug && identity.bouncerOrgId && !identity.temporary) {
+    resolvedOrgSlug = await resolveBouncerOrgSlug(
+      env,
+      identity.issuer,
+      identity.bouncerOrgId,
+      resolvedOrigin,
+    );
+  }
+
   const key = `${identity.userId}|${identity.orgId}`;
   const fingerprint = JSON.stringify([
     identity.roles,
     identity.name,
     identity.orgName,
+    resolvedOrgSlug,
     identity.temporary,
     identity.temporaryExpiresAt,
   ]);
@@ -145,8 +264,12 @@ export async function provisionBouncerIdentity(
     temporary: identity.temporary,
     temporaryExpiresAt: identity.temporaryExpiresAt !== null ? identity.temporaryExpiresAt * 1000 : null,
     bouncerOrgId: identity.bouncerOrgId,
-    appOrigin: appOrigin ? resolveAppOrigin(env, appOrigin) : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null,
+    appOrigin: resolvedOrigin,
+    ...(resolvedOrgSlug ? { slug: resolvedOrgSlug } : {}),
   });
+  if (resolvedOrgSlug) {
+    primeOrgSlugCache(env, resolvedOrgSlug, identity.orgId);
+  }
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
   // The org link is an independent insert. MemberDO defaults new members to
   // all databases and preserves existing grants when dbGrants is omitted.
@@ -177,7 +300,9 @@ export async function syncBouncerIdentityToDos(
   claims: BouncerClaims,
   appOrigin?: string,
 ): Promise<FlamingoSession> {
-  const identity = await bouncerIdentity(claims.iss.replace(/\/+$/, ""), claimsToUser(claims));
+  const identity = await bouncerIdentity(claims.iss.replace(/\/+$/, ""), claimsToUser(claims), {
+    orgSlug: extractClaimOrgSlug(claims),
+  });
   await provisionBouncerIdentity(env, identity, appOrigin);
   return identity;
 }
@@ -236,11 +361,24 @@ export async function syncBouncerAccessTokenToDos(
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
   if (!linkedPersonalOrgId) {
+    const resolvedOrigin = appOrigin
+      ? resolveAppOrigin(env, appOrigin)
+      : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
+    let resolvedOrgSlug: string | null = extractClaimOrgSlug(claims);
+    if (!resolvedOrgSlug && bouncerOrgId) {
+      resolvedOrgSlug = await resolveBouncerOrgSlug(env, issuer, bouncerOrgId, resolvedOrigin);
+    }
     await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
       orgId,
       name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
       opsLimit: 250_000,
+      bouncerOrgId: bouncerOrgId ?? null,
+      appOrigin: resolvedOrigin,
+      ...(resolvedOrgSlug ? { slug: resolvedOrgSlug } : {}),
     });
+    if (resolvedOrgSlug) {
+      primeOrgSlugCache(env, resolvedOrgSlug, orgId);
+    }
   }
   await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
     orgId,
