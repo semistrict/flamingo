@@ -357,7 +357,7 @@ function createDispatchHarness(opts: {
     pendingSnapshots: new Map(),
   };
 
-  return { ctx, mockSockets, memberRpcSpy, memberTeamsBatchSpy, memberTeamsSingleSpy };
+  return { ctx, mockSockets, memberRpcSpy, memberTeamsBatchSpy, memberTeamsSingleSpy, subRows, subMembers };
 }
 
 describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO hibernation (H1, M5, M1)", () => {
@@ -457,27 +457,86 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
         dispatchChangesNow(harness.ctx, [
           { collectionPath: "tasks", collectionName: "tasks", seq: 1, before: null, after: task1 },
         ]),
-      ).resolves.toBe(false);
+      ).resolves.toBe(true);
 
       // Healthy subscriber still gets the event
       expect(harness.mockSockets.get("sock_good")!.sent).toEqual([
         expect.objectContaining({ op: "event", subId: "sub_good", event: "create" }),
       ]);
-      // Failing subscriber fails closed (no event AND no false FORBIDDEN_SCOPE revocation frame)
-      expect(harness.mockSockets.get("sock_bad")!.sent).toEqual([]);
+      // Failing subscriber fails closed (no event, no false FORBIDDEN_SCOPE) AND receives resync overflow (M-b)
+      expect(harness.mockSockets.get("sock_bad")!.sent).toEqual([
+        expect.objectContaining({
+          op: "overflow",
+          subId: "sub_bad",
+          resyncRequired: true,
+          reason: "backlog_expired",
+        }),
+      ]);
       expect(errorSpy).toHaveBeenCalled();
 
-      // Now simulate OrgDO.memberTeamsBatch rejecting: dispatch must still resolve cleanly & fail closed
+      // Now simulate OrgDO.memberTeamsBatch rejecting: dispatch must still resolve cleanly & signal resync
       harness.memberTeamsBatchSpy.mockRejectedValueOnce(new Error("OrgDO overloaded"));
       const task2 = makeRecord("tasks", "t2", { title: "Survive OrgDO failure" });
       await expect(
         dispatchChangesNow(harness.ctx, [
           { collectionPath: "tasks", collectionName: "tasks", seq: 2, before: null, after: task2 },
         ]),
-      ).resolves.toBe(false);
-      // Neither socket received task2 (fail closed)
-      expect(harness.mockSockets.get("sock_good")!.sent).toHaveLength(1);
-      expect(harness.mockSockets.get("sock_bad")!.sent).toHaveLength(0);
+      ).resolves.toBe(true);
+      // Neither socket received task2 (fail closed), and both received resync overflow frames (M-b)
+      expect(harness.mockSockets.get("sock_good")!.sent).toHaveLength(2);
+      expect(harness.mockSockets.get("sock_good")!.sent[1]).toEqual(
+        expect.objectContaining({ op: "overflow", subId: "sub_good", resyncRequired: true, reason: "backlog_expired" }),
+      );
+      expect(harness.mockSockets.get("sock_bad")!.sent).toHaveLength(2);
+      expect(harness.mockSockets.get("sock_bad")!.sent[1]).toEqual(
+        expect.objectContaining({ op: "overflow", subId: "sub_bad", resyncRequired: true, reason: "backlog_expired" }),
+      );
+    });
+
+    it("re-queries _live_subscriptions after member-fetch await so unsubscribed or resynced subs receive 0 stale events (M-a)", async () => {
+      const orgId = "org_ma";
+      const databaseId = "db_ma";
+      let mutateSubsMidRpc: (() => void) | null = null;
+
+      const harness = createDispatchHarness({
+        orgId,
+        databaseId,
+        sockets: [
+          {
+            socketId: "sock_unsub",
+            uid: "usr_a",
+            subscriptions: [{ subId: "sub_removed", collectionPath: "tasks" }],
+          },
+          {
+            socketId: "sock_resync",
+            uid: "usr_b",
+            subscriptions: [{ subId: "sub_reused", collectionPath: "tasks" }],
+          },
+        ],
+        memberGetContext: async (uid) => {
+          mutateSubsMidRpc?.();
+          mutateSubsMidRpc = null;
+          return { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] };
+        },
+        orgMemberTeamsBatch: async (uids) => Object.fromEntries(uids.map((uid) => [uid, []])),
+      });
+
+      // While fetchMembersByUid is awaiting, sock_unsub unsubscribes and sock_resync re-subscribes at after_seq=10
+      mutateSubsMidRpc = () => {
+        const idx = harness.subRows.findIndex((r) => r.sub_id === "sub_removed");
+        if (idx >= 0) harness.subRows.splice(idx, 1);
+        const reused = harness.subRows.find((r) => r.sub_id === "sub_reused");
+        if (reused) reused.after_seq = 10;
+      };
+
+      const task10 = makeRecord("tasks", "t10", { title: "Older than resync snapshot" });
+      await dispatchChangesNow(harness.ctx, [
+        { collectionPath: "tasks", collectionName: "tasks", seq: 10, before: null, after: task10 },
+      ]);
+
+      expect(harness.mockSockets.get("sock_unsub")!.sent).toEqual([]);
+      expect(harness.mockSockets.get("sock_resync")!.sent).toEqual([]);
+      expect(harness.subMembers.size).toBe(0);
     });
   });
 
@@ -567,8 +626,13 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
 
         // Healthy subscriber B still receives the live event!
         expect(await subB.reader.next()).toMatchObject({ op: "event", subId: "s_b", event: "create" });
-        // Broken subscriber A fails closed without receiving the event or a false revocation error
-        await subA.reader.expectNoFrames(150);
+        // Broken subscriber A fails closed (no record data, no false revocation) AND receives resync overflow (M-b)
+        expect(await subA.reader.next()).toMatchObject({
+          op: "overflow",
+          subId: "s_a",
+          resyncRequired: true,
+          reason: "backlog_expired",
+        });
 
         // 2. batch MUST also succeed cleanly
         const batchRes = (await ctx.dbStub.batch(ctx.ownerAuth, [

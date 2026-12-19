@@ -203,6 +203,53 @@ async function reevaluateDepSubs(
   }
 }
 
+function queryMatchingSubsSync(
+  ctx: LiveQueryContext,
+  change: LiveQueryChange,
+  targetPath: string,
+  filter: DispatchFilter | undefined,
+  socketById: Map<string, SocketTarget>,
+): SubRow[] {
+  const { collectionPath, collectionName, seq } = change;
+  return ctx.deps.sql
+    .exec<SubRow>(
+      `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json, after_seq
+       FROM _live_subscriptions
+       WHERE (recursive = 0 AND collection_group = 0 AND collection_path = ?)
+          OR (recursive = 0 AND collection_group = 1 AND collection_path = ?)
+          OR (recursive = 1 AND (collection_path = '*' OR ? = collection_path
+              OR substr(?, 1, length(collection_path) + 1) = collection_path || '/'))`,
+      collectionPath,
+      collectionName,
+      targetPath,
+      targetPath,
+    )
+    .toArray()
+    .filter((sub) => {
+      if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) return false;
+      if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) return false;
+      if (!filter?.replay && seq <= sub.after_seq) return false;
+      return socketById.has(sub.socket_id);
+    });
+}
+
+function recordResyncOverflow(
+  resyncOverflow: Map<string, { ws: WebSocket; subId: string; lastSeq: number; skippedInBatch: number }>,
+  ws: WebSocket,
+  socketId: string,
+  subId: string,
+  seq: number,
+): void {
+  const rateKey = `${socketId}:${subId}`;
+  const existing = resyncOverflow.get(rateKey);
+  if (existing) {
+    existing.skippedInBatch += 1;
+    existing.lastSeq = Math.max(existing.lastSeq, seq);
+  } else {
+    resyncOverflow.set(rateKey, { ws, subId, lastSeq: seq, skippedInBatch: 1 });
+  }
+}
+
 export async function dispatchChangesNow(
   ctx: LiveQueryContext,
   changes: readonly LiveQueryChange[],
@@ -224,33 +271,16 @@ export async function dispatchChangesNow(
   }
 
   const matchedSocketIds = new Set<string>();
-  const preparedChanges: Array<{ change: LiveQueryChange; targetPath: string; subs: SubRow[] }> = [];
+  const preparedChanges: Array<{ change: LiveQueryChange; targetPath: string }> = [];
 
   for (const change of changes) {
-    const { collectionPath, collectionName, seq, before, after } = change;
+    const { seq, before, after } = change;
     const targetPath = after?.path ?? before?.path ?? "";
 
-    const subs = ctx.deps.sql
-      .exec<SubRow>(
-        `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json, after_seq
-         FROM _live_subscriptions
-         WHERE (recursive = 0 AND collection_group = 0 AND collection_path = ?)
-            OR (recursive = 0 AND collection_group = 1 AND collection_path = ?)
-            OR (recursive = 1 AND (collection_path = '*' OR ? = collection_path
-                OR substr(?, 1, length(collection_path) + 1) = collection_path || '/'))`,
-        collectionPath,
-        collectionName,
-        targetPath,
-        targetPath,
-      )
-      .toArray()
-      .filter((sub) => {
-        if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) return false;
-        if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) return false;
-        if (!filter?.replay && seq <= sub.after_seq) return false;
-        return socketById.has(sub.socket_id);
-      });
-
+    // Pre-pass collects only socket IDs that match this batch so presence-only sockets trigger
+    // zero MemberDO/OrgDO RPCs. Actual `_live_subscriptions` rows are re-queried fresh after
+    // awaiting `fetchMembersByUid` so unsubscribes/resubscribes during the RPC are respected.
+    const subs = queryMatchingSubsSync(ctx, change, targetPath, filter, socketById);
     for (const sub of subs) {
       matchedSocketIds.add(sub.socket_id);
     }
@@ -274,11 +304,12 @@ export async function dispatchChangesNow(
       }
     }
 
-    preparedChanges.push({ change, targetPath, subs });
+    preparedChanges.push({ change, targetPath });
   }
 
   // Track overflow notifications to emit once per subscription at the end of a batch
   const batchOverflow = new Map<string, BatchOverflowEntry>();
+  const resyncOverflow = new Map<string, { ws: WebSocket; subId: string; lastSeq: number; skippedInBatch: number }>();
 
   if (matchedSocketIds.size > 0) {
     const memberLookups = new Map<string, { orgId: string; uid: string }>();
@@ -296,8 +327,9 @@ export async function dispatchChangesNow(
     const memberByUid = await ctx.auth.fetchMembersByUid(memberLookups);
     const nowMs = Date.now();
 
-    for (const { change, targetPath, subs } of preparedChanges) {
+    for (const { change, targetPath } of preparedChanges) {
       const { seq, before, after } = change;
+      const subs = queryMatchingSubsSync(ctx, change, targetPath, filter, socketById);
 
       // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
       const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
@@ -320,31 +352,44 @@ export async function dispatchChangesNow(
         const wasMember = !filter?.replay && isLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath);
         if (!wasMember && !subFilter.matchedBefore && !subFilter.matchedAfter) continue;
 
+        const rawSubAuth = ctx.auth.socketAuth(target.att);
+        const lookupUid = rawSubAuth ? ctx.auth.memberLookupUid(rawSubAuth) : null;
+        if (rawSubAuth && lookupUid && !memberByUid.has(lookupUid)) {
+          // Transient MemberDO/OrgDO lookup failure: fail closed AND signal resync so the client does not stay stale.
+          recordResyncOverflow(resyncOverflow, target.ws, sub.socket_id, sub.sub_id, seq);
+          continue;
+        }
+
         const subAuth = ctx.auth.resolveDispatchAuth(target, memberByUid, databaseId, nowMs);
         if (!subAuth) continue;
 
-        // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
-        // for that subscriber (with its own `request.query`); losing either makes it `leave`
-        // without revealing the new contents.
-        const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
-        const depPaths = new Set<string>();
-        const onRead = (depPath: string) => void depPaths.add(depPath);
-        const readable = (rec: RecordEnvelope) =>
-          // The active rules as of this event (a rules change can land while earlier events expand).
-          isListAllowed(ctx, rec, subAuth, query, onRead);
-        const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
-        const inAfter = after !== null && subFilter.matchedAfter && readable(after);
-        if (depPaths.size > 0) recordLiveSubDepsSync(ctx, sub.socket_id, sub.sub_id, depPaths);
-        const event = classifyMembershipChange(before, after, inBefore, inAfter);
-        if (!event) continue;
+        try {
+          // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
+          // for that subscriber (with its own `request.query`); losing either makes it `leave`
+          // without revealing the new contents.
+          const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
+          const depPaths = new Set<string>();
+          const onRead = (depPath: string) => void depPaths.add(depPath);
+          const readable = (rec: RecordEnvelope) =>
+            // The active rules as of this event (a rules change can land while earlier events expand).
+            isListAllowed(ctx, rec, subAuth, query, onRead);
+          const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
+          const inAfter = after !== null && subFilter.matchedAfter && readable(after);
+          if (depPaths.size > 0) recordLiveSubDepsSync(ctx, sub.socket_id, sub.sub_id, depPaths);
+          const event = classifyMembershipChange(before, after, inBefore, inAfter);
+          if (!event) continue;
 
-        const delivered = await deliverLiveEvent(ctx, target, sub, subAuth, seq, event, inAfter ? after! : before!, nowMs, batchOverflow, {
-          previousRecord: event === "update" ? before! : undefined,
-          clientMutationId: change.clientMutationId,
-        });
-        if (delivered && !filter?.replay) {
-          if (event === "create" || event === "enter") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, true);
-          else if (event === "delete" || event === "leave") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, false);
+          const delivered = await deliverLiveEvent(ctx, target, sub, subAuth, seq, event, inAfter ? after! : before!, nowMs, batchOverflow, {
+            previousRecord: event === "update" ? before! : undefined,
+            clientMutationId: change.clientMutationId,
+          });
+          if (delivered && !filter?.replay) {
+            if (event === "create" || event === "enter") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, true);
+            else if (event === "delete" || event === "leave") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, false);
+          }
+        } catch (err) {
+          console.error(`LiveQuery delivery failed for ${sub.socket_id}:${sub.sub_id}; signaling resync.`, err);
+          recordResyncOverflow(resyncOverflow, target.ws, sub.socket_id, sub.sub_id, seq);
         }
       }
 
@@ -373,6 +418,21 @@ export async function dispatchChangesNow(
       ),
     );
   }
+  for (const [rateKey, ov] of resyncOverflow.entries()) {
+    if (batchOverflow.has(rateKey)) continue;
+    sendOrQueueFrame(
+      ctx,
+      rateKey,
+      ov.ws,
+      overflowFrame(
+        ov.subId,
+        ov.lastSeq,
+        ov.skippedInBatch,
+        "backlog_expired",
+        `Skipped ${ov.skippedInBatch} update(s) due to a transient dispatch error. Re-subscribe with includeInitial: true to resync.`,
+      ),
+    );
+  }
 
   if (!filter?.replay) {
     const areas = classifyChangeAreas(changes);
@@ -385,7 +445,7 @@ export async function dispatchChangesNow(
     }
   }
 
-  return batchOverflow.size > 0;
+  return batchOverflow.size > 0 || resyncOverflow.size > 0;
 }
 
 export function classifyChangeAreas(changes: readonly LiveQueryChange[]): DatabaseChangeArea[] {
