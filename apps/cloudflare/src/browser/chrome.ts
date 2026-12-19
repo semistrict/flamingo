@@ -40,6 +40,7 @@ export function mountChrome(opts: {
   onToggleViewAsMember?: () => void;
   apisUrl?: string;
   onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
+  onDisconnectApi?: (apiId: string) => Promise<void>;
 }): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
@@ -108,6 +109,7 @@ export function mountChrome(opts: {
       ? createConnectionsPopover({
           apisUrl: opts.apisUrl,
           onOpenApiAccess: opts.onOpenApiAccess,
+          ...(opts.onDisconnectApi ? { onDisconnectApi: opts.onDisconnectApi } : {}),
           onWillOpen: () => {
             if (popOpen) setPopOpen(false);
           },

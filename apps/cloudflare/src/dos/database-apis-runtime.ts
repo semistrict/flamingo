@@ -3,6 +3,7 @@ import {
   doNames,
   findProviderById,
   FlamingoError,
+  isPublicHostname,
   matchApiPath,
   matchProviderByHosts,
   parseDocumentPath,
@@ -34,7 +35,7 @@ import {
   type InstalledApi,
   type PageApiStore,
 } from "./page-apis.ts";
-import type { PersonalConnectionLookupInput } from "./personal-connections.ts";
+import { hostsCover, type PersonalConnectionLookupInput } from "./personal-connections.ts";
 import {
   accountOwner,
   canUsePersonalConnection,
@@ -255,6 +256,8 @@ export class DatabaseApisRuntimeStore {
             ...(providerEntry ? { provider: providerEntry.id } : {}),
             connectionName: null,
             grantState,
+            credentialSource: a.api.auth.type === "none" ? ("none" as const) : ("database" as const),
+            personalSupported: false,
           };
         }
         const info = inspectedByAlias.get(a.id);
@@ -266,35 +269,65 @@ export class DatabaseApisRuntimeStore {
           connectionName: a.api.auth.name,
         };
         if (info?.suspended) {
-          return { ...common, needsGrant: true, grantState: "needs_setup" as const };
+          return {
+            ...common,
+            needsGrant: true,
+            grantState: "needs_setup" as const,
+            credentialSource: "none" as const,
+            personalSupported: false,
+          };
         }
         const namedProvider = findProviderById(a.api.auth.name.toLowerCase());
         const isAws = Boolean(
           providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc,
         );
-        if (canUsePersonal && !isAws) {
-          const personal = personalByAlias.get(a.id);
-          if (personal?.granted && personal.hostsMatch) {
-            return {
-              ...common,
-              auth: "headers" as const,
-              tokens: "viewer" as const,
-              connected: true,
-              grantState: "ready" as const,
-            };
-          }
+        const hostsValid = a.api.hosts.length > 0 && a.api.hosts.every(isPublicHostname);
+        const providerHostsValid =
+          !namedProvider || namedProvider.id === "custom" || hostsCover(namedProvider.hosts, a.api.hosts);
+        const personal = canUsePersonal && !isAws ? personalByAlias.get(a.id) ?? null : null;
+        const personalSupported = Boolean(
+          canUsePersonal &&
+            !isAws &&
+            hostsValid &&
+            providerHostsValid &&
+            (!personal?.hasSaved || personal.hostsMatch),
+        );
+        if (personalSupported && personal?.granted && personal.hostsMatch) {
+          return {
+            ...common,
+            auth: "headers" as const,
+            tokens: "viewer" as const,
+            connected: true,
+            grantState: "ready" as const,
+            credentialSource: "personal" as const,
+            personalSupported: true,
+          };
         }
         if (!info || !info.exists) {
-          return { ...common, needsGrant: true, grantState: "needs_setup" as const };
+          return {
+            ...common,
+            needsGrant: true,
+            grantState: "needs_setup" as const,
+            credentialSource: "none" as const,
+            personalSupported,
+          };
         }
         if (!info.hasGrant) {
-          return { ...common, needsGrant: true, grantState: "needs_grant" as const };
+          return {
+            ...common,
+            needsGrant: true,
+            grantState: "needs_grant" as const,
+            credentialSource: "none" as const,
+            personalSupported,
+          };
         }
         if (!info.canResolve) {
           return {
             ...common,
             needsGrant: true,
             grantState: info.isUserOAuth ? ("needs_connect" as const) : ("needs_grant" as const),
+            credentialSource: "none" as const,
+            personalSupported,
           };
         }
         if (info.isUserOAuth && info.registration && info.grantKey) {
@@ -314,6 +347,8 @@ export class DatabaseApisRuntimeStore {
             tokens: "viewer" as const,
             connected,
             grantState: connected ? ("ready" as const) : ("needs_connect" as const),
+            credentialSource: connected ? ("org_oauth" as const) : ("none" as const),
+            personalSupported,
           };
         }
         return {
@@ -322,6 +357,8 @@ export class DatabaseApisRuntimeStore {
           tokens: null,
           connected: null,
           grantState: "ready" as const,
+          credentialSource: "org_shared" as const,
+          personalSupported,
         };
       }),
     );
@@ -491,9 +528,12 @@ export class DatabaseApisRuntimeStore {
               .catch(() => false)
           : Promise.resolve(false),
       ]);
+      if (revokedPersonal) {
+        return { disconnected: true, apiId };
+      }
       if (orgGrant) {
         await member.disconnectAccount(orgGrant.name, orgGrant.key);
-      } else if (!revokedPersonal) {
+      } else {
         denied();
       }
     } else {

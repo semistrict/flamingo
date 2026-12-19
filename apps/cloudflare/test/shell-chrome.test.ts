@@ -1,4 +1,4 @@
-import type { PageApiStatus } from "@flamingo/protocol";
+import { FlamingoError, type PageApiStatus } from "@flamingo/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildShareableSiteUrl, copyTextToClipboard } from "../src/browser/chrome/dom.ts";
 import { createConnectionsPopover, describeApiConnection } from "../src/browser/chrome/connections-popover.ts";
@@ -233,7 +233,7 @@ describe("copyTextToClipboard", () => {
 });
 
 describe("describeApiConnection", () => {
-  it("formats active personal token and viewer OAuth connections as Connected (Personal) with Disconnect", () => {
+  it("formats active personal token connections as Connected (Personal) with Disconnect", () => {
     expect(
       describeApiConnection(
         apiStatus({
@@ -244,6 +244,8 @@ describe("describeApiConnection", () => {
           connected: true,
           connectionName: "github",
           grantState: "ready",
+          credentialSource: "personal",
+          personalSupported: true,
         }),
       ),
     ).toEqual({
@@ -254,6 +256,7 @@ describe("describeApiConnection", () => {
       actionLabel: "Disconnect",
     });
 
+    // Legacy / database-local viewer OAuth without credentialSource falls back cleanly
     expect(
       describeApiConnection(
         apiStatus({
@@ -274,7 +277,54 @@ describe("describeApiConnection", () => {
     });
   });
 
-  it("formats ready org/installer/static connections as Connected (Org) with no action", () => {
+  it("distinguishes org_oauth from personal PAT and offers Personal token + Disconnect when supported", () => {
+    expect(
+      describeApiConnection(
+        apiStatus({
+          id: "github",
+          name: "GitHub",
+          auth: "oauth2",
+          tokens: "viewer",
+          connected: true,
+          connectionName: "github",
+          grantState: "ready",
+          credentialSource: "org_oauth",
+          personalSupported: true,
+        }),
+      ),
+    ).toEqual({
+      displayName: "GitHub",
+      badgeText: "Connected (Org OAuth)",
+      tone: "org",
+      actionKind: "disconnect",
+      actionLabel: "Disconnect",
+      secondaryAction: { kind: "personal-token", label: "Personal token" },
+    });
+
+    expect(
+      describeApiConnection(
+        apiStatus({
+          id: "google",
+          name: "Google",
+          auth: "oauth2",
+          tokens: "viewer",
+          connected: true,
+          connectionName: "google",
+          grantState: "ready",
+          credentialSource: "org_oauth",
+          personalSupported: false,
+        }),
+      ),
+    ).toEqual({
+      displayName: "Google",
+      badgeText: "Connected (Org OAuth)",
+      tone: "org",
+      actionKind: "disconnect",
+      actionLabel: "Disconnect",
+    });
+  });
+
+  it("formats org_shared with Use personal token only when personalSupported is true (none for AWS / database-local)", () => {
     expect(
       describeApiConnection(
         apiStatus({
@@ -285,10 +335,56 @@ describe("describeApiConnection", () => {
           connected: null,
           connectionName: "stripe",
           grantState: "ready",
+          credentialSource: "org_shared",
+          personalSupported: true,
         }),
       ),
     ).toEqual({
       displayName: "Stripe",
+      badgeText: "Connected (Org)",
+      tone: "org",
+      actionKind: "personal-token",
+      actionLabel: "Use personal token",
+    });
+
+    expect(
+      describeApiConnection(
+        apiStatus({
+          id: "aws",
+          name: "AWS",
+          auth: "headers",
+          tokens: null,
+          connected: null,
+          connectionName: "aws",
+          grantState: "ready",
+          credentialSource: "org_shared",
+          personalSupported: false,
+        }),
+      ),
+    ).toEqual({
+      displayName: "AWS",
+      badgeText: "Connected (Org)",
+      tone: "org",
+      actionKind: "none",
+      actionLabel: null,
+    });
+
+    expect(
+      describeApiConnection(
+        apiStatus({
+          id: "local_api",
+          name: "Local Key",
+          auth: "headers",
+          tokens: null,
+          connected: null,
+          connectionName: null,
+          grantState: "ready",
+          credentialSource: "database",
+          personalSupported: false,
+        }),
+      ),
+    ).toEqual({
+      displayName: "Local Key",
       badgeText: "Connected (Org)",
       tone: "org",
       actionKind: "none",
@@ -306,6 +402,8 @@ describe("describeApiConnection", () => {
           tokens: "viewer",
           connected: false,
           grantState: "needs_connect",
+          credentialSource: "none",
+          personalSupported: true,
         }),
       ),
     ).toEqual({
@@ -317,7 +415,7 @@ describe("describeApiConnection", () => {
     });
   });
 
-  it("formats needs_setup / needs_grant as Setup needed with Use personal token and falls back to api.id", () => {
+  it("formats needs_setup / needs_grant with Use personal token when supported, or Setup / Request access when personalSupported is false", () => {
     expect(
       describeApiConnection(
         apiStatus({
@@ -327,6 +425,8 @@ describe("describeApiConnection", () => {
           needsGrant: true,
           connectionName: "notion",
           grantState: "needs_setup",
+          credentialSource: "none",
+          personalSupported: true,
         }),
       ),
     ).toEqual({
@@ -340,19 +440,42 @@ describe("describeApiConnection", () => {
     expect(
       describeApiConnection(
         apiStatus({
-          id: "jira",
+          id: "aws_setup",
+          name: "AWS",
+          auth: "connection",
+          needsGrant: true,
+          connectionName: "aws",
+          grantState: "needs_setup",
+          credentialSource: "none",
+          personalSupported: false,
+        }),
+      ),
+    ).toEqual({
+      displayName: "AWS",
+      badgeText: "Setup needed",
+      tone: "setup",
+      actionKind: "setup",
+      actionLabel: "Setup",
+    });
+
+    expect(
+      describeApiConnection(
+        apiStatus({
+          id: "aws_grant",
           name: "   ",
           auth: "connection",
           needsGrant: true,
           grantState: "needs_grant",
+          credentialSource: "none",
+          personalSupported: false,
         }),
       ),
     ).toEqual({
-      displayName: "jira",
+      displayName: "aws_grant",
       badgeText: "Setup needed",
       tone: "setup",
-      actionKind: "personal-token",
-      actionLabel: "Use personal token",
+      actionKind: "setup",
+      actionLabel: "Request access",
     });
   });
 });
@@ -485,5 +608,79 @@ describe("createConnectionsPopover", () => {
     // Outside click dismisses the popover.
     doc.dispatch("click");
     expect(handle.isOpen()).toBe(false);
+  });
+
+  it("routes Disconnect through onDisconnectApi and surfaces shared-view errors cleanly without crashing (M3)", async () => {
+    setupFakeDocument();
+    const apis: PageApiStatus[] = [
+      apiStatus({
+        id: "github",
+        name: "GitHub",
+        auth: "oauth2",
+        tokens: "viewer",
+        connected: true,
+        connectionName: "github",
+        grantState: "ready",
+        credentialSource: "org_oauth",
+        personalSupported: true,
+      }),
+      apiStatus({
+        id: "stripe",
+        name: "Stripe",
+        auth: "headers",
+        tokens: null,
+        connected: null,
+        connectionName: "stripe",
+        grantState: "ready",
+        credentialSource: "org_shared",
+        personalSupported: true,
+      }),
+    ];
+
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis }), { status: 200 }));
+    const onOpenApiAccess = vi.fn(async () => undefined);
+    const onDisconnectApi = vi.fn(async (_apiId: string) => {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
+    });
+
+    const handle = createConnectionsPopover({
+      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      onOpenApiAccess,
+      onDisconnectApi,
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+
+    const trigger = handle.triggerBtn as unknown as FakeElement;
+    const popover = handle.popover as unknown as FakeElement;
+    trigger.dispatch("click");
+    await flushAsync();
+
+    // org_oauth renders Connected (Org OAuth) with both Personal token + Disconnect buttons;
+    // org_shared with personalSupported: true renders Use personal token.
+    expect(popover.collectText()).toContain("Connected (Org OAuth)");
+    const personalBtn = popover.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Personal token")[0]!;
+    expect(personalBtn).toBeTruthy();
+    const usePersonalBtn = popover.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Use personal token")[0]!;
+    expect(usePersonalBtn).toBeTruthy();
+
+    personalBtn.dispatch("click");
+    await flushAsync();
+    expect(onOpenApiAccess).toHaveBeenCalledWith("github");
+
+    usePersonalBtn.dispatch("click");
+    await flushAsync();
+    expect(onOpenApiAccess).toHaveBeenCalledWith("stripe");
+
+    // Clicking Disconnect calls onDisconnectApi (NOT direct DELETE fetch) and shows error inline.
+    const callsBefore = fetcher.mock.calls.length;
+    const disconnectBtn = popover.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Disconnect")[0]!;
+    disconnectBtn.dispatch("click");
+    await flushAsync();
+
+    expect(onDisconnectApi).toHaveBeenCalledWith("github");
+    expect(fetcher.mock.calls.length).toBe(callsBefore);
+    const errorEl = popover.findAll((n) => n.className === "conn-error")[0]!;
+    expect(errorEl?.textContent).toBe("Stop sharing this tab before disconnecting an account.");
+    expect(handle.isOpen()).toBe(true);
   });
 });

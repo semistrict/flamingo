@@ -187,6 +187,8 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
         grantState: "ready",
         connected: true,
         tokens: "viewer",
+        credentialSource: "personal",
+        personalSupported: true,
       });
 
       const callDb1 = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/semistrict/flamingo`, {
@@ -1016,7 +1018,13 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const listSuspended = (await (
         await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })
       ).json()) as { apis: PageApiStatus[] };
-      expect(listSuspended.apis[0]).toMatchObject({ id: "github", grantState: "needs_setup", needsGrant: true });
+      expect(listSuspended.apis[0]).toMatchObject({
+        id: "github",
+        grantState: "needs_setup",
+        needsGrant: true,
+        credentialSource: "none",
+        personalSupported: false,
+      });
 
       const connectSuspended = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
         method: "POST",
@@ -1416,6 +1424,16 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       }) as typeof fetch;
 
       // 1. Before personal PAT: Alice sees grantState: "ready" (via org service key) AND personalConnection.supported = true
+      const listBeforePat = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
+        apis: PageApiStatus[];
+      };
+      expect(listBeforePat.apis[0]).toMatchObject({
+        id: "github",
+        grantState: "ready",
+        credentialSource: "org_shared",
+        personalSupported: true,
+      });
+
       const accessBefore = (await (
         await SELF.fetch(`${db1.apiBase}/github/access`, { headers: alice.headers })
       ).json()) as ApiAccessContext;
@@ -1530,6 +1548,241 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       });
       expect(callFallback.status).toBe(200);
       expect(await callFallback.json()).toEqual({ used: `Bearer ${ORG_TOKEN}` });
+    } finally {
+      globalThis.fetch = origFetch;
+      restore();
+    }
+  });
+
+  it("disconnecting a personal PAT preserves an active org OAuth account and reports accurate credentialSource & personalSupported (M1 & M2)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    try {
+      const bouncerOrg = "org_personal_preserve_org_oauth";
+      const admin = await signInUser("admin-m1", bouncerOrg, ["admin"]);
+      const alice = await signInUser("alice-m1", bouncerOrg, ["member"]);
+
+      // Admin registers an org GitHub OAuth connection
+      const createOrg = await SELF.fetch(`${admin.base}/connections`, {
+        method: "POST",
+        headers: admin.headers,
+        body: new URLSearchParams({
+          uid: admin.uid,
+          action: "create",
+          name: "github",
+          kind: "oauth2",
+          preset: "github",
+          clientId: "gh_m1_client",
+          secret: "gh_m1_secret",
+        }),
+        redirect: "manual",
+      });
+      expect(createOrg.status).toBe(303);
+
+      const db1 = await admin.createDb("OAuth + PAT Coexistence");
+      await db1.db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "GitHub API",
+          hosts: ["api.github.com"],
+          paths: ["/repos/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github", scopes: ["repo"] },
+        },
+        { id: "github" },
+      );
+      await db1.db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "AWS STS",
+          hosts: ["sts.us-east-1.amazonaws.com"],
+          paths: ["/"],
+          methods: ["POST"],
+          auth: { type: "connection", name: "aws", scopes: [] },
+        },
+        { id: "aws" },
+      );
+      await db1.db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Local Key API",
+          hosts: ["local.example.com"],
+          paths: ["/"],
+          methods: ["GET"],
+          auth: { type: "headers", headers: { "X-Api-Key": "static" }, query: {} },
+        },
+        { id: "local-key" },
+      );
+      await db1.db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Public API",
+          hosts: ["public.example.com"],
+          paths: ["/"],
+          methods: ["GET"],
+          auth: { type: "none" },
+        },
+        { id: "public-api" },
+      );
+
+      expect(
+        (
+          await SELF.fetch(`${db1.apiBase}/github/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+
+      const ORG_OAUTH_TOKEN = "gho_alice_org_oauth_token";
+      const PERSONAL_PAT = "ghp_alice_personal_override_pat";
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.href === "https://github.com/login/oauth/access_token") {
+          return Response.json({
+            access_token: ORG_OAUTH_TOKEN,
+            token_type: "bearer",
+            scope: "repo",
+          });
+        }
+        if (url.hostname === "api.github.com") {
+          const authHeader = req.headers.get("Authorization") ?? "";
+          if (url.pathname === "/user") {
+            if (authHeader === `Bearer ${ORG_OAUTH_TOKEN}`) {
+              return Response.json({ id: 101, login: "alice-oauth" });
+            }
+            if (authHeader === `Bearer ${PERSONAL_PAT}`) {
+              return Response.json({ id: 102, login: "alice-pat" });
+            }
+            return Response.json({ message: "Unauthorized" }, { status: 401 });
+          }
+          if (url.pathname.startsWith("/repos/")) {
+            return Response.json({ used: authHeader });
+          }
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      // 1. Alice completes org OAuth sign-in
+      const formRes = await SELF.fetch(`${db1.apiBase}/github/connect`, { headers: alice.headers });
+      expect(formRes.status).toBe(200);
+      const ticket = /name="ticket" value="([^"]+)"/.exec(await formRes.text())?.[1];
+      expect(ticket).toBeTruthy();
+
+      const startRes = await SELF.fetch(`${db1.apiBase}/github/connect`, {
+        method: "POST",
+        headers: alice.headers,
+        body: new URLSearchParams({ ticket: ticket!, decision: "authorize" }),
+      });
+      expect(startRes.status).toBe(200);
+      const authorizeUrl = new URL(JSON.parse(/location\.replace\((".*?")\);/.exec(await startRes.text())![1]!));
+      const stateCookie = startRes.headers.get("Set-Cookie")!.split(";")[0]!;
+      const cbRes = await SELF.fetch(
+        `${APP_ORIGIN}/oauth/apis/callback?code=gh_code_1&state=${encodeURIComponent(authorizeUrl.searchParams.get("state")!)}`,
+        { headers: { Cookie: `${alice.headers.Cookie}; ${stateCookie}` } },
+      );
+      expect(cbRes.status, await cbRes.clone().text()).toBe(200);
+
+      // Verify M2 fields across org_oauth, aws (personalSupported: false), database-local headers, and none
+      const listOAuth = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
+        apis: PageApiStatus[];
+      };
+      const byId = (apis: PageApiStatus[], id: string) => apis.find((a) => a.id === id);
+      expect(byId(listOAuth.apis, "github")).toMatchObject({
+        grantState: "ready",
+        connected: true,
+        credentialSource: "org_oauth",
+        personalSupported: true,
+      });
+      expect(byId(listOAuth.apis, "aws")).toMatchObject({
+        grantState: "needs_setup",
+        credentialSource: "none",
+        personalSupported: false,
+      });
+      expect(byId(listOAuth.apis, "local-key")).toMatchObject({
+        grantState: "ready",
+        credentialSource: "database",
+        personalSupported: false,
+      });
+      expect(byId(listOAuth.apis, "public-api")).toMatchObject({
+        grantState: "ready",
+        credentialSource: "none",
+        personalSupported: false,
+      });
+
+      // 2. Alice saves & activates a personal PAT on top of her connected org OAuth
+      const accessBeforePat = (await (
+        await SELF.fetch(`${db1.apiBase}/github/access`, { headers: alice.headers })
+      ).json()) as ApiAccessContext;
+      const savePatRes = await SELF.fetch(`${db1.apiBase}/github/personal-connect`, {
+        method: "POST",
+        headers: { ...alice.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: PERSONAL_PAT, generation: accessBeforePat.generation }),
+      });
+      expect(savePatRes.status, await savePatRes.clone().text()).toBe(200);
+
+      const listWithPat = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
+        apis: PageApiStatus[];
+      };
+      expect(byId(listWithPat.apis, "github")).toMatchObject({
+        grantState: "ready",
+        connected: true,
+        credentialSource: "personal",
+        personalSupported: true,
+      });
+
+      const callWithPat = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/acme/app`, {
+        headers: alice.headers,
+      });
+      expect(callWithPat.status).toBe(200);
+      expect(await callWithPat.json()).toEqual({ used: `Bearer ${PERSONAL_PAT}` });
+
+      // 3. First DELETE .../connection drops ONLY the personal PAT; org OAuth stays ready & connected!
+      const firstDisc = await SELF.fetch(`${db1.apiBase}/github/connection`, {
+        method: "DELETE",
+        headers: alice.headers,
+      });
+      expect(firstDisc.status).toBe(200);
+
+      const listAfterFirstDisc = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
+        apis: PageApiStatus[];
+      };
+      expect(byId(listAfterFirstDisc.apis, "github")).toMatchObject({
+        grantState: "ready",
+        connected: true,
+        credentialSource: "org_oauth",
+        personalSupported: true,
+      });
+
+      const callAfterFirstDisc = await SELF.fetch(`${db1.apiBase}/proxy/api.github.com/repos/acme/app`, {
+        headers: alice.headers,
+      });
+      expect(callAfterFirstDisc.status).toBe(200);
+      expect(await callAfterFirstDisc.json()).toEqual({ used: `Bearer ${ORG_OAUTH_TOKEN}` });
+
+      // 4. Second DELETE .../connection now disconnects the org OAuth account cleanly
+      const secondDisc = await SELF.fetch(`${db1.apiBase}/github/connection`, {
+        method: "DELETE",
+        headers: alice.headers,
+      });
+      expect(secondDisc.status).toBe(200);
+
+      const listAfterSecondDisc = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
+        apis: PageApiStatus[];
+      };
+      expect(byId(listAfterSecondDisc.apis, "github")).toMatchObject({
+        grantState: "needs_connect",
+        connected: false,
+        credentialSource: "none",
+        personalSupported: true,
+      });
     } finally {
       globalThis.fetch = origFetch;
       restore();

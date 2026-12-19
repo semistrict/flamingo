@@ -717,6 +717,8 @@ export interface ApiAccessContext {
   personalConnection?: PersonalConnectionAccessState | null;
 }
 
+export type PageApiCredentialSource = "personal" | "org_oauth" | "org_shared" | "database" | "none";
+
 /** What a page sees about an installed API. */
 export interface PageApiStatus {
   id: string;
@@ -737,4 +739,8 @@ export interface PageApiStatus {
   connectionName?: string | null;
   /** High-level readiness/action state for this API. */
   grantState?: PageApiGrantState;
+  /** Which credential source currently backs this API for the caller. */
+  credentialSource?: PageApiCredentialSource;
+  /** Whether the caller can supply a personal token (PAT / API key) for this API. */
+  personalSupported?: boolean;
 }

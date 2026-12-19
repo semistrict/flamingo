@@ -4,17 +4,31 @@ import { appendNodes, CHROME_ICONS, chromeIcon, el } from "./dom.ts";
 
 export type ConnectionStatusTone = "personal" | "org" | "action" | "setup";
 
+export type ConnectionActionKind = "connect" | "personal-token" | "setup" | "disconnect" | "none";
+
+export interface ApiConnectionSecondaryAction {
+  kind: "personal-token";
+  label: "Personal token";
+}
+
 export interface ApiConnectionPresentation {
   displayName: string;
-  badgeText: "Connected (Personal)" | "Connected (Org)" | "Sign in required" | "Setup needed";
+  badgeText:
+    | "Connected (Personal)"
+    | "Connected (Org OAuth)"
+    | "Connected (Org)"
+    | "Sign in required"
+    | "Setup needed";
   tone: ConnectionStatusTone;
-  actionKind: "connect" | "personal-token" | "disconnect" | "none";
-  actionLabel: "Connect" | "Use personal token" | "Disconnect" | null;
+  actionKind: ConnectionActionKind;
+  actionLabel: "Connect" | "Use personal token" | "Setup" | "Request access" | "Disconnect" | null;
+  secondaryAction?: ApiConnectionSecondaryAction;
 }
 
 export interface ConnectionsPopoverOptions {
   apisUrl: string;
   onOpenApiAccess: (apiId: string) => Promise<PageApiStatus | void>;
+  onDisconnectApi?: (apiId: string) => Promise<void>;
   onWillOpen?: () => void;
   fetcher?: typeof fetch;
 }
@@ -29,14 +43,44 @@ export interface ConnectionsPopoverHandle {
 const CACHE_TTL_MS = 5_000;
 const REQUEST_HEADERS = { [SITE_REQUEST_HEADER]: "1", "Cache-Control": "no-store" } as const;
 
-/** Classify a `PageApiStatus` into a concise badge and primary action for the Shell popover. */
+/** Classify a `PageApiStatus` into a concise badge and actions for the Shell popover. */
 export function describeApiConnection(api: PageApiStatus): ApiConnectionPresentation {
   const displayName = api.name?.trim() || api.id;
   if (api.grantState === "needs_connect" || (api.auth === "oauth2" && api.connected === false)) {
     return { displayName, badgeText: "Sign in required", tone: "action", actionKind: "connect", actionLabel: "Connect" };
   }
   if (api.grantState === "needs_setup" || api.grantState === "needs_grant" || api.needsGrant) {
-    return { displayName, badgeText: "Setup needed", tone: "setup", actionKind: "personal-token", actionLabel: "Use personal token" };
+    if (api.personalSupported !== false) {
+      return { displayName, badgeText: "Setup needed", tone: "setup", actionKind: "personal-token", actionLabel: "Use personal token" };
+    }
+    return {
+      displayName,
+      badgeText: "Setup needed",
+      tone: "setup",
+      actionKind: "setup",
+      actionLabel: api.grantState === "needs_grant" ? "Request access" : "Setup",
+    };
+  }
+  if (api.credentialSource === "personal") {
+    return { displayName, badgeText: "Connected (Personal)", tone: "personal", actionKind: "disconnect", actionLabel: "Disconnect" };
+  }
+  if (api.credentialSource === "org_oauth") {
+    return {
+      displayName,
+      badgeText: "Connected (Org OAuth)",
+      tone: "org",
+      actionKind: "disconnect",
+      actionLabel: "Disconnect",
+      ...(api.personalSupported !== false
+        ? { secondaryAction: { kind: "personal-token" as const, label: "Personal token" as const } }
+        : {}),
+    };
+  }
+  if (api.credentialSource === "org_shared") {
+    if (api.personalSupported === true) {
+      return { displayName, badgeText: "Connected (Org)", tone: "org", actionKind: "personal-token", actionLabel: "Use personal token" };
+    }
+    return { displayName, badgeText: "Connected (Org)", tone: "org", actionKind: "none", actionLabel: null };
   }
   if (api.tokens === "viewer" && api.connected === true) {
     return { displayName, badgeText: "Connected (Personal)", tone: "personal", actionKind: "disconnect", actionLabel: "Disconnect" };
@@ -88,7 +132,7 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
   let errorText: string | null = null;
   let apis: PageApiStatus[] | null = null;
   let fetchedAt = 0, requestSeq = 0;
-  const busyIds = new Set<string>();
+  const busyById = new Map<string, "access" | "disconnect">();
 
   const setOpen = (next: boolean) => {
     if (next === open) return;
@@ -129,8 +173,8 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
   }
 
   async function handleOpenAccess(apiId: string): Promise<void> {
-    if (busyIds.has(apiId)) return;
-    busyIds.add(apiId);
+    if (busyById.has(apiId)) return;
+    busyById.set(apiId, "access");
     accessModalOpen = true;
     errorText = null;
     render();
@@ -142,7 +186,7 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
     } catch (err) {
       errorText = toErrorText(err, "Could not open connection access dialog.");
     } finally {
-      busyIds.delete(apiId);
+      busyById.delete(apiId);
       accessModalOpen = false;
       if (open && succeeded) void load(true);
       else render();
@@ -150,21 +194,25 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
   }
 
   async function handleDisconnect(apiId: string): Promise<void> {
-    if (busyIds.has(apiId)) return;
-    busyIds.add(apiId);
+    if (busyById.has(apiId)) return;
+    busyById.set(apiId, "disconnect");
     errorText = null;
     render();
     try {
-      const res = await doFetch(`${opts.apisUrl}/${encodeURIComponent(apiId)}/connection`, {
-        method: "DELETE",
-        headers: REQUEST_HEADERS,
-      });
-      if (!res.ok) throw new Error(await readErrorMessage(res, `Could not disconnect (HTTP ${res.status}).`));
+      if (opts.onDisconnectApi) {
+        await opts.onDisconnectApi(apiId);
+      } else {
+        const res = await doFetch(`${opts.apisUrl}/${encodeURIComponent(apiId)}/connection`, {
+          method: "DELETE",
+          headers: REQUEST_HEADERS,
+        });
+        if (!res.ok) throw new Error(await readErrorMessage(res, `Could not disconnect (HTTP ${res.status}).`));
+      }
       fetchedAt = 0;
-      busyIds.delete(apiId);
+      busyById.delete(apiId);
       await load(true);
     } catch (err) {
-      busyIds.delete(apiId);
+      busyById.delete(apiId);
       errorText = toErrorText(err, "Could not disconnect this connection.");
       render();
     }
@@ -209,17 +257,50 @@ export function createConnectionsPopover(opts: ConnectionsPopoverOptions): Conne
       appendNodes(meta, nameRow);
       if (api.hosts.length > 0) appendNodes(meta, el("span", "conn-hosts", api.hosts.join(", ")));
       appendNodes(item, meta);
+      const busyKind = busyById.get(api.id);
+      const busy = busyKind !== undefined;
+      const buttons: HTMLButtonElement[] = [];
+      if (info.secondaryAction) {
+        const secondary = el(
+          "button",
+          "conn-action",
+          busyKind === "access" ? "Opening…" : info.secondaryAction.label,
+        );
+        secondary.type = "button";
+        secondary.disabled = busy;
+        secondary.addEventListener("click", () => void handleOpenAccess(api.id));
+        buttons.push(secondary);
+      }
       if (info.actionKind !== "none" && info.actionLabel) {
-        const busy = busyIds.has(api.id);
+        const cls =
+          info.actionKind === "disconnect"
+            ? "conn-action danger"
+            : info.tone === "org"
+              ? "conn-action"
+              : "conn-action primary";
         const btn = el(
           "button",
-          info.actionKind === "disconnect" ? "conn-action danger" : "conn-action primary",
-          busy ? (info.actionKind === "disconnect" ? "Disconnecting…" : "Opening…") : info.actionLabel,
+          cls,
+          busyKind === "disconnect"
+            ? "Disconnecting…"
+            : busyKind === "access" && !info.secondaryAction
+              ? "Opening…"
+              : info.actionLabel,
         );
         btn.type = "button";
         btn.disabled = busy;
-        btn.addEventListener("click", () => void (info.actionKind === "disconnect" ? handleDisconnect(api.id) : handleOpenAccess(api.id)));
-        appendNodes(item, btn);
+        btn.addEventListener("click", () =>
+          void (info.actionKind === "disconnect" ? handleDisconnect(api.id) : handleOpenAccess(api.id)),
+        );
+        buttons.push(btn);
+      }
+      if (buttons.length === 1) {
+        appendNodes(item, buttons[0]!);
+      } else if (buttons.length > 1) {
+        const actions = el("div", "conn-actions");
+        actions.setAttribute("style", "display:flex;align-items:center;gap:6px;flex-shrink:0");
+        appendNodes(actions, ...buttons);
+        appendNodes(item, actions);
       }
       appendNodes(list, item);
     }

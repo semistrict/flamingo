@@ -480,6 +480,15 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
       appendCollapsiblePersonalSection(ctx, db, statusEl, false);
     }
     bodyEl.append(statusEl);
+    if (ctx.personalConnection?.active) {
+      const removePersonal = makeBtn("Remove personal token", "secondary", () =>
+        runAction(removePersonal, "Removing…", statusEl, async () => {
+          await fetchJson(`${apiUrl}/connection`, { method: "DELETE" });
+          if (!settled && !closing) await route(await fetchAccess(), false);
+        }),
+      );
+      footerEl.append(removePersonal);
+    }
     if (ctx.auth === "oauth2" && ctx.connectUrl) {
       const reconnect = makeBtn("Reconnect", "secondary", () => runAction(reconnect, "Reconnecting…", statusEl, async () => {
         await runConnectPopup(ctx.connectUrl);

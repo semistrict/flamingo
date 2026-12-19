@@ -230,6 +230,18 @@ function assertValidApiId(apiId: string): void {
   }
 }
 
+async function disconnectApiConnection(apiId: string): Promise<void> {
+  if (sharedView?.active) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
+  }
+  assertValidApiId(apiId);
+  const res = await fetch(`${config.apiBase}/apis/${encodeURIComponent(apiId)}/connection`, {
+    method: "DELETE",
+    headers: { [SITE_REQUEST_HEADER]: "1" },
+  });
+  if (!res.ok) await throwHttpError(res);
+}
+
 async function connectApiPopup(apiId: string): Promise<void> {
   assertValidApiId(apiId);
   // Open first, while the click still counts as user activation for the shell.
@@ -413,15 +425,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   disconnectApi(apiId: string): Promise<void> {
-    return guard(async () => {
-      if (sharedView?.active) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
-      assertValidApiId(apiId);
-      const res = await fetch(`${config.apiBase}/apis/${encodeURIComponent(apiId)}/connection`, {
-        method: "DELETE",
-        headers: { [SITE_REQUEST_HEADER]: "1" },
-      });
-      if (!res.ok) await throwHttpError(res);
-    });
+    return guard(() => disconnectApiConnection(apiId));
   }
 
   /** The page went away: stop its live queries. */
@@ -545,6 +549,7 @@ const chrome: ChromeHandle | null = config.chrome && realtime
                 connectPopup: () => connectApiPopup(apiId),
               });
             },
+            onDisconnectApi: disconnectApiConnection,
           }
         : {}),
     })
