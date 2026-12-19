@@ -1,4 +1,5 @@
 import { findCommand } from "@flamingo/commands";
+import { z } from "zod";
 import {
   AuditLogQuerySchema,
   FlamingoError,
@@ -23,6 +24,7 @@ const MAX_TEAM_SLUG_CHARS = 48;
 
 const AuditActionSchema = AuditLogQuerySchema.shape.action.unwrap();
 const AuditResourceTypeSchema = AuditLogQuerySchema.shape.resourceType.unwrap();
+const AuditTimestampSchema = z.iso.datetime({ offset: true });
 const TeamNameSchema = TeamInputSchema.shape.name;
 const TeamDescriptionSchema = TeamInputSchema.shape.description.unwrap();
 const TeamUserIdSchema = TeamMemberSchema.shape.userId;
@@ -97,6 +99,32 @@ function parseAuditResourceType(raw: string | boolean | undefined): AuditResourc
       details: { field: "resourceType", value: raw, validResourceTypes },
       hint: `Choose one of: ${validResourceTypes.join(", ")}.`,
     });
+  }
+  return parsed.data;
+}
+
+function parseAuditTimestamp(
+  raw: string | boolean | undefined,
+  flag: "since" | "until",
+): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new FlamingoError("INVALID_QUERY", `--${flag} must be a non-empty string.`, {
+      details: { field: flag },
+      hint: "Example: --since 2026-12-01T00:00:00Z",
+    });
+  }
+  const trimmed = raw.trim();
+  const parsed = AuditTimestampSchema.safeParse(trimmed);
+  if (!parsed.success) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid --${flag} timestamp '${raw}': expected an ISO-8601 UTC timestamp.`,
+      {
+        details: { flag, value: raw },
+        hint: "Example: --since 2026-12-01T00:00:00Z",
+      },
+    );
   }
   return parsed.data;
 }
@@ -347,8 +375,8 @@ const orgAuditCommand: CliCommand = {
     const resourceType = parseAuditResourceType(options["resource-type"]);
     const resourceId = parseOptionalNonEmpty(options["resource-id"], "resource-id", "resourceId");
     const actorId = parseOptionalNonEmpty(options["actor-id"], "actor-id", "actorId");
-    const since = parseOptionalNonEmpty(options.since, "since", "since");
-    const until = parseOptionalNonEmpty(options.until, "until", "until");
+    const since = parseAuditTimestamp(options.since, "since");
+    const until = parseAuditTimestamp(options.until, "until");
     const limit = parseAuditLimit(options.limit);
     const cursor = parseOptionalNonEmpty(options.cursor, "cursor", "cursor");
     const result = await (await ctx.connect()).call("org_inspect", {

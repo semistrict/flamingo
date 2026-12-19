@@ -314,6 +314,54 @@ describe("flamingo org & teams CLI workflows", () => {
     });
   });
 
+  it("validates `org audit` --since and --until as ISO-8601 timestamps offline", async () => {
+    for (const flag of ["since", "until"] as const) {
+      const bad = await runTestCli(["org", "audit", `--${flag}`, "not-a-date", "--json-errors"], {
+        failOnConnect: true,
+      });
+      expect(bad.code).toBe(1);
+      expect(bad.transport).not.toHaveBeenCalled();
+      const parsed = JSON.parse(bad.stderr);
+      expect(parsed).toMatchObject({
+        error: {
+          code: "INVALID_QUERY",
+          message: `Invalid --${flag} timestamp 'not-a-date': expected an ISO-8601 UTC timestamp.`,
+          details: { flag, value: "not-a-date" },
+        },
+      });
+      expect(parsed.error.hint).toContain("2026-");
+    }
+
+    const orgAuditLog = vi.fn<FlamingoBackend["orgAuditLog"]>(
+      async (): Promise<AuditLogQueryResponse> => ({
+        entries: [],
+        nextCursor: null,
+      }),
+    );
+
+    const ok = await runTestCli(["org", "audit", "--since", "2026-12-01T00:00:00Z"], {
+      backend: { orgAuditLog },
+    });
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(orgAuditLog).toHaveBeenCalledTimes(1);
+    expect(orgAuditLog.mock.calls[0]![1]).toEqual({
+      since: "2026-12-01T00:00:00Z",
+      limit: 50,
+    });
+
+    const okOffset = await runTestCli(
+      ["org", "audit", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-02T02:00:00+02:00"],
+      { backend: { orgAuditLog } },
+    );
+    expect(okOffset.code, okOffset.stderr).toBe(0);
+    expect(orgAuditLog).toHaveBeenCalledTimes(2);
+    expect(orgAuditLog.mock.calls[1]![1]).toEqual({
+      since: "2026-12-01T00:00:00Z",
+      until: "2026-12-02T02:00:00+02:00",
+      limit: 50,
+    });
+  });
+
   it("handles `teams list` and `teams get <teamId>` via org_inspect({ section: 'teams' })", async () => {
     const teamsList = vi.fn<FlamingoBackend["teamsList"]>(async () => [makeTeam()]);
     const getTeam = vi.fn(async () => makeTeamDetails());
