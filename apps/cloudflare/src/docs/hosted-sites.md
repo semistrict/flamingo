@@ -236,7 +236,33 @@ Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fe
 const res = await site.fetch("https://api.github.com/user/repos");
 ```
 
-### 10. Automatic HTML Linting & Validation
+### 10. URL State, Routing & Browser Back/Forward History
+
+Hosted pages share real browser Back/Forward history managed by the Flamingo shell — without leaving the sandbox or breaking relative assets:
+
+- **Standard Web APIs work out of the box:** `history.pushState()`, `history.replaceState()`, `history.back()`, `history.forward()`, `history.go()`, `history.state`, `popstate`, `hashchange`, and root-relative links (`<a href="/about">`, `<a href="/tasks/42?tab=details">`) resolve strictly inside your site (never leaking `/sandbox/<token>` and throwing `SecurityError` for URLs outside your site).
+- **First-class `site` navigation API:** Use `site.location` (`path`, `search`, `hash`, `params`, `href`, `state`), `site.navigate(to, { replace, state, reload })`, `site.back()`, `site.forward()`, `site.go(delta)`, and `site.onNavigate(listener)` for clean site-relative routing across all browsers (including Safari and Firefox):
+
+```ts
+import { createSiteClient } from "/__flamingo/client.js";
+
+const { site } = await createSiteClient();
+
+function renderRoute(loc = site.location) {
+  const filter = loc.params.get("filter") ?? "all";
+  // Render view for loc.path, filter, loc.hash, loc.state ...
+}
+
+site.onNavigate(renderRoute);
+renderRoute();
+
+// Push SPA URL state with real Back/Forward + reload persistence (set spaFallback: true on "/")
+site.navigate("/tasks/42?filter=open#notes", { state: { from: "list" } });
+// Or replace the current entry without adding a history step
+site.navigate("?filter=closed", { replace: true });
+```
+
+### 11. Automatic HTML Linting & Validation
 
 Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_write(edit)`, or synced via `npx @semistrict/flamingo sync` / `npx @semistrict/flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
 
@@ -273,7 +299,7 @@ Hosted pages come with **native built-in Comments** rendered directly inside the
 
 ## Browser Details
 
-- **Address bar:** client-side routing (`history.pushState`, hash changes) and the page title are mirrored in the shell's address bar, so links to deep routes work (set `spaFallback: true` on your HTML entry page).
+- **Address bar & history:** client-side routing (`history.pushState`/`replaceState`, `site.navigate`, hash changes, root-relative `<a href="/...">`) and the page title are backed by real shell-owned browser history, so Back/Forward, reloads, and deep links work (set `spaFallback: true` on your HTML entry page).
 - **Allowed in pages:** inline and module scripts, `eval`, WebAssembly, forms with JavaScript submit handlers, `alert`/`confirm`, and links between the site's own pages.
 - **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Call `site.open(url)` (or click links to other sites) to show a Flamingo prompt with the full URL, opening in a new tab only when the viewer clicks **Open**. Save files with `site.download(data, filename)`.
 - **Not available in pages:** network requests (use the database and `site.fetch()`), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.

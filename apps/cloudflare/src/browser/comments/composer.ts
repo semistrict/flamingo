@@ -9,7 +9,7 @@ export interface MentionCandidate {
 
 export interface OpenComposerOptions {
   hostShadow: ShadowRoot;
-  frame: HTMLIFrameElement;
+  getFrame: () => HTMLIFrameElement;
   sidebarOpen: boolean;
   anchor: PageAnchor;
   route: string;
@@ -33,9 +33,9 @@ export function openCommentsComposer(
   opts: OpenComposerOptions,
   onHandle?: (handle: ActiveComposerHandle) => void,
 ): Promise<{ body: string } | null> {
-  const { hostShadow, frame, sidebarOpen, anchor, route, x, y, mentions } = opts;
+  const { hostShadow, getFrame, sidebarOpen, anchor, route, x, y, mentions } = opts;
 
-  const frameRect = frame.getBoundingClientRect();
+  const frameRect = getFrame().getBoundingClientRect();
   const absX = frameRect.left + x;
   const absY = frameRect.top + y;
   const reservedRight = sidebarOpen && window.innerWidth >= 820 ? COMMENTS_SIDEBAR_WIDTH_PX : 0;

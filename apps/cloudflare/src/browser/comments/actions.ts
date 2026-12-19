@@ -26,7 +26,7 @@ export function readDeepLinkedThreadId(): string | null {
 
 export function clearDeepLinkHash(): void {
   if (/^#fl-comment=/i.test(location.hash)) {
-    history.replaceState(null, "", location.pathname + location.search);
+    history.replaceState(history.state, "", location.pathname + location.search);
   }
 }
 

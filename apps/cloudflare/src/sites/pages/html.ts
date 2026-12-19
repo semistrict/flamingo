@@ -1,15 +1,4 @@
-import {
-  MAX_LOG_MESSAGE_LENGTH,
-  SANDBOX_URL_IN_TEXT,
-  SITE_APPEARANCE_MESSAGE,
-  SITE_LOAD_BRIDGE_MESSAGE,
-  SITE_LOCATION_MESSAGE,
-  SITE_LOG_MESSAGE,
-  SITE_OPEN_LINK_MESSAGE,
-  SITE_READY_MESSAGE,
-  SITE_UNLOAD_MESSAGE,
-} from "@flamingo/protocol";
-import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "../bundles.ts";
+import { SHELL_SCRIPT_URL } from "../bundles.ts";
 import { SITE_SANDBOX_FLAGS } from "../security.ts";
 import {
   SANDBOX_EXPIRED_MESSAGE,
@@ -17,6 +6,7 @@ import {
   SITE_FRAME_ELEMENT_ID,
   type ShellConfig,
 } from "../shell-config.ts";
+import { buildSandboxBootstrapScript } from "./sandbox-bootstrap.ts";
 import { escapeHtml, jsonForScript } from "./shared.ts";
 
 export function renderShell(
@@ -87,116 +77,7 @@ export function injectSandboxBootstrap(
   bases: { siteBase: string; sandboxBase: string; pageBridge?: boolean },
   themeMarkup = "",
 ): string {
-  const pageBridgeTag = bases.pageBridge
-    ? `<script src="${PAGE_BRIDGE_SCRIPT_URL}" defer></script>`
-    : "";
-  const script = `<script>(() => {
-  const SITE_BASE = ${JSON.stringify(bases.siteBase)};
-  const SANDBOX_BASE = ${JSON.stringify(bases.sandboxBase)};
-  const route = () => (location.pathname.startsWith(SANDBOX_BASE) ? location.pathname.slice(SANDBOX_BASE.length) : location.pathname) || "/";
-  if (window.top === window) {
-    location.replace(SITE_BASE + route() + location.search + location.hash);
-    return;
-  }
-  const shellOrigin = new URL(location.href).origin;
-  let bridgeLoaded = ${Boolean(bases.pageBridge)};
-  const send = (message) => parent.postMessage({ ...message, sandboxBase: SANDBOX_BASE }, shellOrigin);
-  addEventListener("message", (event) => {
-    if (event.source !== parent || event.origin !== shellOrigin) return;
-    const msg = event.data;
-    if (!msg || msg.sandboxBase !== SANDBOX_BASE) return;
-    if (!bridgeLoaded && msg.type === ${JSON.stringify(SITE_LOAD_BRIDGE_MESSAGE)}) {
-      bridgeLoaded = true;
-      const script = document.createElement("script");
-      script.src = ${JSON.stringify(PAGE_BRIDGE_SCRIPT_URL)};
-      document.head.append(script);
-    }
-    if (msg.type !== ${JSON.stringify(SITE_APPEARANCE_MESSAGE)}) return;
-    if (msg.appearance === "dark" || msg.appearance === "light") {
-      document.documentElement.dataset.flamingoAppearance = msg.appearance;
-    } else {
-      delete document.documentElement.dataset.flamingoAppearance;
-    }
-  });
-  // Console output and uncaught errors go to the database log (the shell batches and sends them).
-  const describe = (value) => {
-    if (typeof value === "string") return value;
-    if (value instanceof Error) return value.stack || String(value);
-    try {
-      return JSON.stringify(value) ?? String(value);
-    } catch {
-      return String(value);
-    }
-  };
-  // Built from the pattern's source: a regex literal written here would lose its backslashes to this template.
-  const SANDBOX_URL = new RegExp(${JSON.stringify(SANDBOX_URL_IN_TEXT.source)}, "g");
-  const stripSandbox = (value) => String(value).replace(SANDBOX_URL, (_m, slash) => slash || "/");
-  const log = (level, message, stack) =>
-    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: stripSandbox(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: stripSandbox(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
-  for (const [method, level] of [["debug", "debug"], ["log", "info"], ["info", "info"], ["warn", "warn"], ["error", "error"]]) {
-    const original = console[method];
-    console[method] = function (...args) {
-      try {
-        log(level, args.map(describe).join(" "));
-      } catch {}
-      return original.apply(this, args);
-    };
-  }
-  addEventListener("error", (event) => {
-    const error = event.error;
-    log("error", error instanceof Error ? error.message : event.message || "Uncaught error", error instanceof Error ? error.stack : event.filename ? event.filename + ":" + event.lineno + ":" + event.colno : undefined);
-  });
-  addEventListener("unhandledrejection", (event) => {
-    const reason = event.reason;
-    log("error", "Unhandled rejection: " + (reason instanceof Error ? reason.message : describe(reason)), reason instanceof Error ? reason.stack : undefined);
-  });
-  send({ type: ${JSON.stringify(SITE_READY_MESSAGE)} });
-  const report = () =>
-    send({ type: ${JSON.stringify(SITE_LOCATION_MESSAGE)}, path: route(), search: location.search, hash: location.hash, title: document.title });
-  for (const method of ["pushState", "replaceState"]) {
-    const original = history[method];
-    history[method] = function (...args) {
-      const result = original.apply(this, args);
-      report();
-      return result;
-    };
-  }
-  // The page cannot leave its frame: links elsewhere and window.open go to the shell, which asks the viewer.
-  const openElsewhere = (href) => {
-    const url = new URL(href, location.href);
-    if (url.origin === shellOrigin && url.pathname.startsWith(SANDBOX_BASE + "/")) return false;
-    send({ type: ${JSON.stringify(SITE_OPEN_LINK_MESSAGE)}, url: url.origin === shellOrigin && url.pathname.startsWith(SANDBOX_BASE) ? SITE_BASE : url.href });
-    return true;
-  };
-  addEventListener(
-    "click",
-    (event) => {
-      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (!link || event.defaultPrevented || link.hasAttribute("download")) return;
-      if (openElsewhere(link.href)) {
-        event.preventDefault();
-      } else if (link.target && link.target !== "_self") {
-        // No new windows from the sandbox: open the site's own pages in place.
-        event.preventDefault();
-        location.assign(link.href);
-      }
-    },
-    true,
-  );
-  window.open = (href) => {
-    if (href !== undefined && href !== "") openElsewhere(String(href));
-    return null;
-  };
-  addEventListener("popstate", report);
-  addEventListener("hashchange", report);
-  addEventListener("pagehide", () => send({ type: ${JSON.stringify(SITE_UNLOAD_MESSAGE)} }));
-  addEventListener("DOMContentLoaded", () => {
-    report();
-    const title = document.querySelector("title");
-    if (title) new MutationObserver(report).observe(title, { childList: true, characterData: true, subtree: true });
-  });
-})();</script>${pageBridgeTag}`;
-  const injected = `${themeMarkup}${script}`;
+  const injected = `${themeMarkup}${buildSandboxBootstrapScript(bases)}`;
   const scan = blankNonMarkup(html);
   const head = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
   if (head) return insertAt(html, head.index + head[0].length, injected);

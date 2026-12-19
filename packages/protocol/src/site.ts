@@ -16,6 +16,14 @@ import type { ViewAction, ViewResult } from "./views.ts";
 /** Carries the page's end of a `MessageChannel`; the shell serves the bridge on it. */
 export const SITE_CONNECT_MESSAGE = "flamingo:connect";
 export const SITE_LOCATION_MESSAGE = "flamingo:location";
+/** Sent by a sandboxed page asking the shell to load another page route within the site. */
+export const SITE_NAVIGATE_MESSAGE = "flamingo:navigate";
+/** Sent by the shell when browser Back/Forward moves within the current document. */
+export const SITE_POPSTATE_MESSAGE = "flamingo:popstate";
+/** Sent by a sandboxed page when it calls `history.back()`, `history.forward()`, or `history.go()`. */
+export const SITE_HISTORY_GO_MESSAGE = "flamingo:history-go";
+/** Sent by the shell on frame ready to restore initial `history.state` without firing `popstate`. */
+export const SITE_HISTORY_INIT_MESSAGE = "flamingo:history-init";
 /** Sent by a sandboxed page as it unloads: the shell ends that page's bridge sessions. */
 export const SITE_UNLOAD_MESSAGE = "flamingo:unload";
 /** Sent by a sandboxed page asking to open a link outside the site (the shell asks the viewer first). */
@@ -193,6 +201,23 @@ export interface SiteInfo {
   databaseId: string;
   databaseName: string;
   viewer: SiteViewer;
+}
+
+/** Clean site-relative URL state of a hosted page (never includes `/sandbox/<token>`). */
+export interface SiteLocation {
+  readonly path: string;
+  readonly search: string;
+  readonly hash: string;
+  readonly params: URLSearchParams;
+  readonly href: string;
+  readonly state: unknown;
+}
+
+/** Options for navigating within a hosted site via `site.navigate(to, options)`. */
+export interface SiteNavigateOptions {
+  replace?: boolean;
+  state?: unknown;
+  reload?: boolean;
 }
 
 export type LiveQuerySubscribeFrame = Extract<LiveQueryClientFrame, { op: "subscribe" }>;

@@ -6,10 +6,12 @@ import {
   SITE_APPEARANCE_MESSAGE,
   SITE_CONNECT_MESSAGE,
   API_CONNECTED_MESSAGE,
+  SITE_HISTORY_GO_MESSAGE,
   SITE_LOCATION_MESSAGE,
   SITE_LOG_MESSAGE,
   LOG_LEVELS,
   MAX_PAGE_LOG_BATCH,
+  SITE_NAVIGATE_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
@@ -33,6 +35,7 @@ import {
   SHELL_CONFIG_ELEMENT_ID,
   SITE_FRAME_ELEMENT_ID,
   SITE_REQUEST_HEADER,
+  SITE_SANDBOX_FLAGS,
   type ShellConfig,
 } from "../sites/shell-config.ts";
 import { shareView, takeViewInvitation } from "./shared-view.ts";
@@ -41,6 +44,7 @@ import { mountComments, type CommentsHandle } from "./comments/index.ts";
 import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 import { dismissAccessModal, openAccessModal, setAccessModalAppearance } from "./shell-access-modal.ts";
+import { createShellHistory, isReservedShellHash } from "./shell-history.ts";
 
 /**
  * The shell of a hosted site (`/sites/<orgId>/<databaseId>/...`). It holds the viewer's
@@ -50,11 +54,11 @@ import { dismissAccessModal, openAccessModal, setAccessModalAppearance } from ".
  */
 
 const config = JSON.parse(document.getElementById(SHELL_CONFIG_ELEMENT_ID)!.textContent!) as ShellConfig;
-const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElement;
+let frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElement;
 // Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
 // never reaches the server, so only the shell can pass it on.
 const invitation = takeViewInvitation();
-const pageHash = /^#fl-comment=/i.test(location.hash) ? "" : location.hash;
+const pageHash = isReservedShellHash(location.hash) ? "" : location.hash;
 frame.src = `${frame.dataset.src ?? ""}${pageHash}`;
 let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
@@ -527,7 +531,8 @@ const comments: CommentsHandle | null =
   config.chrome && config.comments !== false
     ? mountComments({
         config,
-        frame,
+        getFrame: () => frame,
+        navigateToRoute: (route) => shellHistory.handleNavigateMessage({ path: route, replace: false }),
         http,
         serverRoot: () => server.root(),
       })
@@ -547,27 +552,51 @@ function connectPage(port: MessagePort): void {
   bridges.push({ bridge, port });
 }
 
-/** Mirror the page's route in the address bar, never leaving this site's URL space. */
-function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknown; title?: unknown }): void {
-  const path = typeof message.path === "string" && message.path.startsWith("/") ? message.path : "/";
-  const next = new URL(`${config.siteBase}${path}`, location.origin);
-  if (next.origin !== location.origin || !(next.pathname === config.siteBase || next.pathname.startsWith(`${config.siteBase}/`))) {
-    return;
-  }
-  next.search = typeof message.search === "string" && message.search.startsWith("?") ? message.search : "";
-  next.hash = typeof message.hash === "string" && message.hash.startsWith("#") ? message.hash : "";
-  if (next.href !== location.href) {
-    history.replaceState(null, "", next);
+function teardownPage(): void {
+  pageLogs.flush();
+  dismissAccessModal();
+  for (const { bridge, port } of bridges) bridge.shutdown(port);
+  bridges = [];
+  pageBridge = null;
+  sharedView?.connect(null);
+  comments?.pageUnloaded();
+}
+
+/**
+ * Swap the sandbox iframe with a fresh element so multi-page navigations and cross-document
+ * Back/Forward never pollute the browser's joint session history.
+ */
+function replaceFrame(sandboxUrl: string): void {
+  teardownPage();
+  const oldFrame = frame;
+  const nextFrame = document.createElement("iframe");
+  nextFrame.id = SITE_FRAME_ELEMENT_ID;
+  nextFrame.title = oldFrame.title;
+  nextFrame.setAttribute("sandbox", SITE_SANDBOX_FLAGS);
+  const allow = oldFrame.getAttribute("allow");
+  if (allow) nextFrame.setAttribute("allow", allow);
+  nextFrame.src = sandboxUrl;
+  nextFrame.addEventListener("load", () => pushFrameAppearance(appearancePref));
+  oldFrame.replaceWith(nextFrame);
+  frame = nextFrame;
+}
+
+const shellHistory = createShellHistory({
+  siteBase: config.siteBase,
+  sandboxBase: config.sandboxBase,
+  databaseName: config.databaseName,
+  getFrame: () => frame,
+  replaceFrame,
+  onRouteChanged: (path) => {
     chrome?.pageChanged();
     sharedView?.routeChanged();
     comments?.routeChanged(path);
-  }
-  document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
-}
+  },
+});
 
 window.addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow || !frame.contentWindow) return;
-  const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown } | null;
+  const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown; delta?: unknown } | null;
   // Only documents of this site (served under its sandbox token) talk to this shell: a document
   // that replaced it in the frame (another site, another token) gets no bridge.
   if (message?.sandboxBase !== config.sandboxBase) return;
@@ -575,6 +604,7 @@ window.addEventListener("message", (event) => {
     case SITE_READY_MESSAGE:
       loadPageBridge();
       pushFrameAppearance(appearancePref);
+      shellHistory.handleFrameReady();
       break;
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
@@ -589,16 +619,16 @@ window.addEventListener("message", (event) => {
       pageLogs.add((message as { entry?: unknown }).entry);
       break;
     case SITE_UNLOAD_MESSAGE:
-      pageLogs.flush();
-      dismissAccessModal();
-      for (const { bridge, port } of bridges) bridge.shutdown(port);
-      bridges = [];
-      pageBridge = null;
-      sharedView?.connect(null);
-      comments?.pageUnloaded();
+      teardownPage();
       break;
     case SITE_LOCATION_MESSAGE:
-      syncLocation(message as Parameters<typeof syncLocation>[0]);
+      shellHistory.handleLocationMessage(message as Parameters<typeof shellHistory.handleLocationMessage>[0]);
+      break;
+    case SITE_NAVIGATE_MESSAGE:
+      shellHistory.handleNavigateMessage(message as Parameters<typeof shellHistory.handleNavigateMessage>[0]);
+      break;
+    case SITE_HISTORY_GO_MESSAGE:
+      shellHistory.handleHistoryGoMessage(message.delta);
       break;
     case SANDBOX_EXPIRED_MESSAGE:
       location.reload();

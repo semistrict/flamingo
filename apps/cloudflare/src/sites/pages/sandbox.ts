@@ -65,7 +65,7 @@ export async function serveSandbox(
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
   const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox6-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox7-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);

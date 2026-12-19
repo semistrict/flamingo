@@ -343,4 +343,109 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       });
     });
   });
+
+  it("exposes site.location, navigate, back/forward/go, and onNavigate via the sandbox history bridge", async () => {
+    const shell = new FakeShellBridge();
+    const listeners = new Set<(loc: import("./site.ts").SiteLocation) => void>();
+    let current = {
+      path: "/tasks",
+      search: "?filter=open",
+      hash: "#top",
+      state: { step: 1 } as unknown,
+    };
+    const makeLoc = (): import("./site.ts").SiteLocation => ({
+      ...current,
+      params: new URLSearchParams(current.search),
+      href: `${current.path}${current.search}${current.hash}`,
+    });
+    const navCalls: Array<{ to: string; options?: import("./site.ts").SiteNavigateOptions }> = [];
+    const goCalls: number[] = [];
+
+    const bridgeKey = Symbol.for("flamingo.siteHistory");
+    (globalThis as Record<symbol, unknown>)[bridgeKey] = {
+      getLocation: () => makeLoc(),
+      navigate: (to: string, options?: import("./site.ts").SiteNavigateOptions) => {
+        navCalls.push({ to, options });
+        const u = new URL(to, `https://flamingo.invalid${current.path}${current.search}${current.hash}`);
+        current = { path: u.pathname, search: u.search, hash: u.hash, state: options?.state ?? null };
+        const loc = makeLoc();
+        for (const fn of listeners) fn(loc);
+      },
+      back: () => goCalls.push(-1),
+      forward: () => goCalls.push(1),
+      go: (delta: number) => goCalls.push(delta),
+      subscribe: (fn: (loc: import("./site.ts").SiteLocation) => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+
+    try {
+      await withShell(shell, async ({ site }) => {
+        expect(site.location.path).toBe("/tasks");
+        expect(site.location.search).toBe("?filter=open");
+        expect(site.location.hash).toBe("#top");
+        expect(site.location.params.get("filter")).toBe("open");
+        expect(site.location.href).toBe("/tasks?filter=open#top");
+        expect(site.location.state).toEqual({ step: 1 });
+
+        const seen: string[] = [];
+        const unsubscribe = site.onNavigate((loc) => seen.push(`${loc.href}:${JSON.stringify(loc.state)}`));
+
+        site.navigate("/items/42?tab=details#notes", { state: { from: "list" } });
+        expect(site.location.path).toBe("/items/42");
+        expect(site.location.params.get("tab")).toBe("details");
+        expect(site.location.hash).toBe("#notes");
+        expect(site.location.state).toEqual({ from: "list" });
+        expect(seen).toEqual(['/items/42?tab=details#notes:{"from":"list"}']);
+
+        site.navigate("?tab=comments", { replace: true, state: { replaced: true } });
+        expect(navCalls[1]).toEqual({ to: "?tab=comments", options: { replace: true, state: { replaced: true } } });
+        expect(seen).toHaveLength(2);
+
+        unsubscribe();
+        site.navigate("/after-unsub");
+        expect(seen).toHaveLength(2);
+
+        site.back();
+        site.forward();
+        site.go(-3);
+        expect(goCalls).toEqual([-1, 1, -3]);
+      });
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[bridgeKey];
+    }
+  });
+
+  it("falls back cleanly to location/history when running outside a sandbox iframe", async () => {
+    const shell = new FakeShellBridge();
+    const historyMock = {
+      state: { init: true },
+      pushState: vi.fn(),
+      replaceState: vi.fn(),
+      back: vi.fn(),
+      forward: vi.fn(),
+      go: vi.fn(),
+    };
+    vi.stubGlobal("history", historyMock);
+    await withShell(shell, async ({ site }) => {
+      // withShell stubs location to https://flamingo.test/sandbox/tok/index.html
+      expect(site.location.path).toBe("/index.html");
+      expect(site.location.href).toBe("/index.html");
+      expect(site.location.state).toEqual({ init: true });
+
+      site.navigate("/next?a=1", { state: { s: 2 } });
+      expect(historyMock.pushState).toHaveBeenCalledWith({ s: 2 }, "", "/next?a=1");
+
+      site.navigate("/replaced", { replace: true, state: { s: 3 } });
+      expect(historyMock.replaceState).toHaveBeenCalledWith({ s: 3 }, "", "/replaced");
+
+      site.back();
+      site.forward();
+      site.go(-2);
+      expect(historyMock.back).toHaveBeenCalledTimes(1);
+      expect(historyMock.forward).toHaveBeenCalledTimes(1);
+      expect(historyMock.go).toHaveBeenCalledWith(-2);
+    });
+  });
 });

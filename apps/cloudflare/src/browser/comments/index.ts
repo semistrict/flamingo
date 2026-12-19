@@ -54,11 +54,12 @@ export interface CommentsHandle {
 
 export function mountComments(opts: {
   config: ShellConfig;
-  frame: HTMLIFrameElement;
+  getFrame: () => HTMLIFrameElement;
+  navigateToRoute: (route: string) => void;
   http: HttpTransport;
   serverRoot: () => RpcStub<FlamingoRpcRootApi>;
 }): CommentsHandle {
-  const { config, frame, http, serverRoot } = opts;
+  const { config, getFrame, navigateToRoute, http, serverRoot } = opts;
 
   let activeRoute = normalizeCommentRoute(currentRouteFromLocation(config.siteBase));
   let sidebarOpen = false;
@@ -137,7 +138,7 @@ export function mountComments(opts: {
     const res = await openCommentsComposer(
       {
         hostShadow: controls.hostShadow,
-        frame,
+        getFrame,
         sidebarOpen,
         anchor,
         route: activeRoute,
@@ -221,7 +222,7 @@ export function mountComments(opts: {
       const threadRoute = normalizeCommentRoute(rawThreadRoute);
       if (threadRoute !== activeRoute) {
         pendingScroll = { anchor, itemId: thread.id };
-        frame.src = `${config.sandboxBase}${threadRoute}`;
+        navigateToRoute(threadRoute);
       } else {
         void pageBridge?.scrollTo(anchor, { pulse: true, itemId: thread.id }).catch(() => {});
       }
