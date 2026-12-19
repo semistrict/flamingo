@@ -146,6 +146,13 @@ import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
 import { DatabaseCopyStore, type StarterImportPayload } from "./database-copy.ts";
 import { PageViews, VIEW_SQL } from "./page-views.ts";
 import {
+  DatabasePageSlugsStore,
+  isRootRoute,
+  normalizePageRoute,
+  PAGE_SLUG_TABLES_SQL,
+  type PageAliasChange,
+} from "./database-page-slugs.ts";
+import {
   DatabaseLiveQuery,
   LIVE_QUERY_COLUMN_MIGRATIONS,
   LIVE_QUERY_TABLES_SQL,
@@ -253,6 +260,9 @@ interface QueryPage {
 export interface ResolvedSitePage {
   pageId: string;
   route: string;
+  title?: string;
+  /** When matched via a prior page slug alias, the current canonical route (e.g. `"/new-slug"`) to 308 redirect to. */
+  redirectTo?: string;
   databaseName: string;
   contentType: string;
   /** Revalidated on every use, or not stored where the page asks (see `contentCacheControl`). */
@@ -446,6 +456,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly pageApis: PageApiStore;
   private readonly lastActivityReportAt = new Map<string, number>();
   private readonly copyStore: DatabaseCopyStore;
+  private readonly pageSlugs: DatabasePageSlugsStore;
   private readonly views: PageViews;
   private readonly liveQuery: DatabaseLiveQuery;
   private readonly sessions: DatabaseSessionsStore;
@@ -628,6 +639,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       listOrgExtensions: (orgId) => listOrgExtensions(this.env, orgId),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
+    this.pageSlugs = new DatabasePageSlugsStore({
+      sql: ctx.storage.sql,
+      listPagesSync: () => this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]),
+    });
     this.checkpoints = new DatabaseCheckpointsStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
@@ -636,6 +651,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       codec: this.codec,
       records: this.records,
       indexes: this.indexes,
+      pageSlugs: this.pageSlugs,
       indexRebuild: this.indexRebuild,
       assetsStore: this.assetsStore,
       liveQuery: this.liveQuery,
@@ -689,6 +705,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
+      this.ctx.storage.sql.exec(PAGE_SLUG_TABLES_SQL);
       this.ctx.storage.sql.exec(VIEW_SQL);
       addMissingColumns(this.ctx.storage.sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
@@ -976,6 +993,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.rulesStore.purgeSync();
     this.sessions.purgeSync();
     this.checkpoints.purgeSync();
+    this.pageSlugs.purgeSync();
     this.liveQuery.purgeSync();
     this.keyring.purgeSync();
     if (this.ftsAvailable) {
@@ -2615,6 +2633,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           parsedDoc: ReturnType<typeof parseDocumentPath>;
           path: string;
           ifVersion?: number;
+          rawData: Record<string, unknown>;
           updatedBy: RecordEnvelope["updatedBy"];
           prepared: PreparedDocumentWrite;
           dataJson: string;
@@ -2714,6 +2733,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
+          rawData: opItem.data,
           updatedBy: prep.updatedBy,
           prepared: prep.prepared,
           dataJson: prep.dataJson,
@@ -2767,13 +2787,66 @@ export class DatabaseDO extends FlamingoDurableObject {
         op: PreparedBatchOp;
         before: RecordEnvelope | null;
         after: RecordEnvelope | null;
+        dataJson?: string;
+        pageAliasChange?: PageAliasChange;
       }> = [];
+      const pendingPageAliases = new Map<string, string>();
+      const pendingPageReclaimed = new Set<string>();
+
+      const normalizePageStage = (
+        docId: string,
+        data: Record<string, unknown>,
+        before: RecordEnvelope | null,
+        rawPatch?: Record<string, unknown>,
+      ): { data: Record<string, unknown>; dataJson: string; pageAliasChange?: PageAliasChange } => {
+        const normalized = this.pageSlugs.normalizePageWriteSync({
+          pageId: docId,
+          data,
+          before,
+          ...(rawPatch ? { rawPatch } : {}),
+          stagedPages: batchAfter,
+          pendingAliases: pendingPageAliases,
+          pendingReclaimed: pendingPageReclaimed,
+        });
+        const dataJson = JSON.stringify(normalized.data);
+        if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
+          throw new FlamingoError(
+            "DOCUMENT_TOO_LARGE",
+            before ? "Updated document JSON exceeds 1 MiB limit." : "Document JSON exceeds 1 MiB limit.",
+          );
+        }
+        if (normalized.reclaimedRoute) {
+          pendingPageReclaimed.add(normalized.reclaimedRoute);
+          pendingPageAliases.delete(normalized.reclaimedRoute);
+        }
+        if (normalized.oldRouteToAlias) {
+          pendingPageReclaimed.delete(normalized.oldRouteToAlias);
+          pendingPageAliases.set(normalized.oldRouteToAlias, docId);
+        }
+        const pageAliasChange =
+          normalized.oldRouteToAlias || normalized.reclaimedRoute
+            ? {
+                ...(normalized.oldRouteToAlias ? { oldRouteToAlias: normalized.oldRouteToAlias } : {}),
+                ...(normalized.reclaimedRoute ? { reclaimedRoute: normalized.reclaimedRoute } : {}),
+              }
+            : undefined;
+        return { data: normalized.data, dataJson, ...(pageAliasChange ? { pageAliasChange } : {}) };
+      };
 
       for (const item of preparedOps) {
         const current = getCurrent(item.path);
         if (item.op === "create") {
           if (current) {
             throw new FlamingoError("VERSION_CONFLICT", `Document '${item.path}' already exists.`);
+          }
+          let data = item.prepared.data;
+          let dataJson = item.dataJson;
+          let pageAliasChange: PageAliasChange | undefined;
+          if (item.col.collectionPath === RESERVED_PAGES_COLLECTION) {
+            const norm = normalizePageStage(item.id, data, null);
+            data = norm.data;
+            dataJson = norm.dataJson;
+            pageAliasChange = norm.pageAliasChange;
           }
           const created: RecordEnvelope = {
             id: item.id,
@@ -2786,10 +2859,16 @@ export class DatabaseDO extends FlamingoDurableObject {
             sessionId: hydrated.session?.id ?? null,
             createdBy: item.createdBy,
             updatedBy: item.updatedBy,
-            data: item.prepared.data,
+            data,
           };
           batchAfter.set(item.path, created);
-          stagedOps.push({ op: item, before: null, after: created });
+          stagedOps.push({
+            op: item,
+            before: null,
+            after: created,
+            dataJson,
+            ...(pageAliasChange ? { pageAliasChange } : {}),
+          });
         } else if (item.op === "update") {
           if (!current) {
             throw new FlamingoError("NOT_FOUND", `Document '${item.path}' not found.`);
@@ -2802,15 +2881,30 @@ export class DatabaseDO extends FlamingoDurableObject {
             );
           }
           opts?._inTransaction?.(current);
+          let data = item.prepared.data;
+          let dataJson = item.dataJson;
+          let pageAliasChange: PageAliasChange | undefined;
+          if (item.parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) {
+            const norm = normalizePageStage(item.parsedDoc.id, data, current, item.rawData);
+            data = norm.data;
+            dataJson = norm.dataJson;
+            pageAliasChange = norm.pageAliasChange;
+          }
           const updated: RecordEnvelope = {
             ...current,
             version: current.version + 1,
             updatedAt: nowIso,
             updatedBy: item.updatedBy,
-            data: item.prepared.data,
+            data,
           };
           batchAfter.set(item.path, updated);
-          stagedOps.push({ op: item, before: current, after: updated });
+          stagedOps.push({
+            op: item,
+            before: current,
+            after: updated,
+            dataJson,
+            ...(pageAliasChange ? { pageAliasChange } : {}),
+          });
         } else {
           if (!current) {
             throw new FlamingoError("NOT_FOUND", `Document '${item.path}' not found.`);
@@ -2819,6 +2913,11 @@ export class DatabaseDO extends FlamingoDurableObject {
             throw new FlamingoError("VERSION_CONFLICT", `Version mismatch on '${item.path}'.`, {
               details: { expectedVersion: item.ifVersion, actualVersion: current.version },
             });
+          }
+          if (item.parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) {
+            for (const [aliasRoute, ownerPageId] of pendingPageAliases) {
+              if (ownerPageId === item.parsedDoc.id) pendingPageAliases.delete(aliasRoute);
+            }
           }
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
@@ -2875,6 +2974,9 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
           this.pageApis.deleteApiSync(parsedTarget.id);
         }
+        if (parsedTarget.collectionPath === RESERVED_PAGES_COLLECTION) {
+          this.pageSlugs.deletePageSync(parsedTarget.id);
+        }
         this.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
         this.chargeUsageSync(hydrated, "op.delete", 1);
 
@@ -2923,14 +3025,15 @@ export class DatabaseDO extends FlamingoDurableObject {
           const collectionName = item.op === "create" ? item.col.collectionName : item.parsedDoc.collectionName;
           const docId = item.op === "create" ? item.id : item.parsedDoc.id;
 
+          const dataJson = staged.dataJson ?? item.dataJson;
           if (item.op === "create") {
-            this.records.insertSync(after, collectionName, item.dataJson);
+            this.records.insertSync(after, collectionName, dataJson);
             this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
           } else {
             const current = staged.before!;
             this.records.updateSync(item.path, {
               version: after.version,
-              json: item.dataJson,
+              json: dataJson,
               updatedBy: item.updatedBy,
               updatedAt: nowIso,
             });
@@ -2941,6 +3044,9 @@ export class DatabaseDO extends FlamingoDurableObject {
             this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
           }
 
+          if (collectionPath === RESERVED_PAGES_COLLECTION && staged.pageAliasChange) {
+            this.pageSlugs.commitAliasChangeSync(docId, staged.pageAliasChange, nowIso);
+          }
           this.commitDocumentWriteSync(item.path, collectionPath, item.prepared, nowIso);
           this.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
           this.chargeUsageSync(hydrated, "op.write", 1);
@@ -3807,7 +3913,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 1);
 
-    const cleanRoute = "/" + rawRoute.replace(/^\/+|\/+$/g, "");
+    const cleanRoute = normalizePageRoute(rawRoute);
     const candidates =
       cleanRoute === "/"
         ? ["/", "/index.html"]
@@ -3817,9 +3923,60 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     let matched: RecordEnvelope | null = null;
     for (const targetRoute of candidates) {
-      matched = pages.find((page) => page.data.route === targetRoute) ?? null;
+      matched =
+        pages.find(
+          (page) => typeof page.data.route === "string" && normalizePageRoute(page.data.route) === targetRoute,
+        ) ?? null;
       if (matched) break;
     }
+
+    // Check permanent prior-link aliases before SPA fallback; enforce Security Rules on the target
+    // page before disclosing its current canonical route so private pages are never leaked.
+    if (!matched && !isRootRoute(cleanRoute)) {
+      const aliasPageId = this.pageSlugs.resolveAliasSync(cleanRoute);
+      if (aliasPageId) {
+        const aliasTarget = pages.find((page) => page.id === aliasPageId) ?? null;
+        if (aliasTarget) {
+          const targetRec = this.hydrateLiveParticipants(aliasTarget);
+          const targetData = targetRec.data;
+          const targetRoute =
+            typeof targetData.route === "string" && targetData.route.trim()
+              ? normalizePageRoute(targetData.route)
+              : "/";
+          if (targetRoute === cleanRoute) {
+            matched = aliasTarget;
+          } else {
+            this.chargeUsageSync(hydrated, "op.read", 1);
+            const rules = this.rulesStore.rules();
+            rules.assertAllowed({ method: "get", path: targetRec.path, auth: hydrated, resource: targetRec });
+            const title =
+              typeof targetData.title === "string" && targetData.title.trim()
+                ? targetData.title.trim()
+                : undefined;
+            const assetObj = targetData.asset as { $asset?: string } | undefined;
+            const assetMimeType =
+              assetObj && typeof assetObj.$asset === "string"
+                ? this.assetsStore.getAssetMimeTypeSync(assetObj.$asset)
+                : null;
+            const contentType =
+              typeof targetData.contentType === "string"
+                ? targetData.contentType
+                : (assetMimeType ?? inferContentType(targetRoute));
+            return {
+              pageId: targetRec.id,
+              route: targetRoute,
+              ...(title ? { title } : {}),
+              redirectTo: targetRoute,
+              databaseName: meta.name,
+              contentType,
+              cacheControl: "no-store",
+              etag: "",
+            };
+          }
+        }
+      }
+    }
+
     // SPA fallback if any page sets `spaFallback: true`
     matched ??= pages.find((page) => page.data.spaFallback === true) ?? null;
     const matchedRec = matched ? this.hydrateLiveParticipants(matched) : null;
@@ -3832,6 +3989,10 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     const data = matchedRec.data;
     const route = typeof data.route === "string" ? data.route : cleanRoute;
+    const title =
+      typeof data.title === "string" && data.title.trim()
+        ? data.title.trim()
+        : undefined;
     // A page that does not say how it may be cached is not stored.
     const cacheControl = contentCacheControl(typeof data.cacheControl === "string" && data.cacheControl.trim() ? data.cacheControl : "no-store");
     // From everything the response is made of (a page backed by a file names it, and a file's
@@ -3850,6 +4011,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       return {
         pageId: matchedRec.id,
         route,
+        ...(title ? { title } : {}),
         databaseName: meta.name,
         contentType:
           typeof data.contentType === "string" ? data.contentType : resolved.mimeType,
@@ -3864,6 +4026,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     return {
       pageId: matchedRec.id,
       route,
+      ...(title ? { title } : {}),
       databaseName: meta.name,
       contentType:
         typeof data.contentType === "string"

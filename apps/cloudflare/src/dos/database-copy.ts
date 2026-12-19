@@ -63,6 +63,8 @@ export interface StarterImportPayload {
   bindings: Array<{ name: string; description: string; source: string }>;
   pages: Array<{
     route: string;
+    title?: string;
+    slug?: string;
     contentType: string;
     body: string;
     spaFallback?: boolean;
@@ -369,6 +371,8 @@ export class DatabaseCopyStore {
       const pageId = `pg_${(await sha256Hex(page.route)).slice(0, 20)}`;
       const data: Record<string, unknown> = {
         route: page.route,
+        ...(page.title !== undefined ? { title: page.title } : {}),
+        ...(page.slug !== undefined ? { slug: page.slug } : {}),
         contentType: page.contentType,
         body: page.body,
         ...(page.spaFallback ? { spaFallback: true } : {}),
