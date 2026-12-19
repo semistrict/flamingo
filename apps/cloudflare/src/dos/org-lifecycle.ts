@@ -1,4 +1,11 @@
-import { FlamingoError, isValidSlug } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  isValidSlug,
+  OrgDefaultDbAccessSchema,
+  type AuditActor,
+  type OrgDefaultDbAccess,
+} from "@flamingo/protocol";
+import type { AuditEntryInput } from "./audit-log.ts";
 import {
   billingPeriod,
   DEFAULT_OPS_LIMIT,
@@ -7,6 +14,11 @@ import {
   TEMPORARY_OPS_LIMIT,
   TEMPORARY_STORAGE_LIMIT_BYTES,
 } from "./org-quota.ts";
+
+export function parseOrgDefaultDbAccess(raw: unknown): OrgDefaultDbAccess {
+  const parsed = OrgDefaultDbAccessSchema.safeParse(raw);
+  return parsed.success ? parsed.data : "none";
+}
 
 const TEMPORARY_CLEANUP_GRACE_MS = 5 * 60 * 1000;
 const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
@@ -30,6 +42,7 @@ export const ORG_META_TABLE_SQL = `
     bouncer_org_id TEXT,
     app_origin TEXT,
     org_slug TEXT,
+    default_db_access TEXT NOT NULL DEFAULT 'none',
     created_at TEXT NOT NULL
   );
 `;
@@ -40,6 +53,7 @@ export const ORG_META_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: s
   ["_org_meta", "bouncer_org_id", "TEXT"],
   ["_org_meta", "app_origin", "TEXT"],
   ["_org_meta", "org_slug", "TEXT"],
+  ["_org_meta", "default_db_access", "TEXT NOT NULL DEFAULT 'none'"],
 ];
 
 export type OrgMetaRow = {
@@ -60,6 +74,7 @@ export type OrgMetaRow = {
   bouncer_org_id: string | null;
   app_origin: string | null;
   org_slug: string | null;
+  default_db_access: string;
   created_at: string;
 };
 
@@ -102,6 +117,9 @@ export interface OrgLifecycleDependencies {
   pruneExpiredOAuthSync(now: number): void;
   flushTeams(): Promise<void>;
   deleteDatabase(input: { databaseId: string; confirmDatabaseId: string }): Promise<{ deleted: true; databaseId: string }>;
+  recordAuditSync(entry: AuditEntryInput): void;
+  fallbackActor(ownerId: string | null): AuditActor;
+  syncAllDatabasesInheritedRoles(): Promise<void>;
   hasBouncerOriginSeed(): boolean;
   checkBouncerOrgExists(
     origin: string,
@@ -130,6 +148,46 @@ export class OrgLifecycleStore {
       throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
     }
     return row;
+  }
+
+  getDefaultDbAccessSync(): OrgDefaultDbAccess {
+    return parseOrgDefaultDbAccess(this.getMetaOrNull()?.default_db_access);
+  }
+
+  async setDefaultDbAccess(
+    level: OrgDefaultDbAccess,
+    actor?: AuditActor | null,
+  ): Promise<{ defaultDbAccess: OrgDefaultDbAccess }> {
+    const parsed = OrgDefaultDbAccessSchema.safeParse(level);
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Org default database access must be 'none', 'viewer', or 'editor'.",
+      );
+    }
+    const nextLevel = parsed.data;
+    const nowIso = new Date().toISOString();
+    this.deps.transactionSync(() => {
+      const meta = this.getMetaOrThrow();
+      const previous = parseOrgDefaultDbAccess(meta.default_db_access);
+      this.deps.sql.exec(
+        "UPDATE _org_meta SET default_db_access = ? WHERE org_id = ?",
+        nextLevel,
+        meta.org_id,
+      );
+      this.deps.recordAuditSync({
+        action: "org.access.set",
+        resourceType: "org",
+        resourceId: meta.org_id,
+        resourceName: meta.name,
+        actor: actor ?? this.deps.fallbackActor(null),
+        details: { previousDefaultDbAccess: previous, defaultDbAccess: nextLevel },
+        nowIso,
+      });
+    });
+
+    await this.deps.syncAllDatabasesInheritedRoles();
+    return { defaultDbAccess: nextLevel };
   }
 
   /**
@@ -366,6 +424,7 @@ export class OrgLifecycleStore {
         "_database_slug_aliases",
         "_teams",
         "_databases",
+        "_folder_roles",
         "_folders",
         "_templates",
         "_agents",

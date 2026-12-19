@@ -26,6 +26,8 @@ import {
   handleConsoleLogsAndFoldersRequest,
   handleConsoleRolesRequest,
   type DatabaseShareState,
+  type FolderShareState,
+  type ResolvedInheritedRoleGrant,
   type ResolvedRoleGrant,
 } from "./console-databases/roles-logs.ts";
 
@@ -37,6 +39,8 @@ export type {
   ConsoleDatabaseSlugResponse,
   ConsolePageSummary,
   DatabaseShareState,
+  FolderShareState,
+  ResolvedInheritedRoleGrant,
   ResolvedOrgMember,
   ResolvedRoleGrant,
   ResolvedTeamDetails,

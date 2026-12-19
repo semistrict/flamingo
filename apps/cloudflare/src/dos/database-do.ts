@@ -23,6 +23,7 @@ import type {
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
+  InheritedRoleGrant,
   LogsQueryInput,
   LogsQueryResponse,
   LogsWatchInput,
@@ -205,13 +206,22 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Database-Scoped Roles ----------------------------- */
 
-  async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
-    return this.stores.rolesStore.getPrincipalRoles(principalId, teamIds);
+  async getPrincipalRoles(
+    principalId: string,
+    teamIds?: string[],
+    includeOrgMembers?: boolean,
+  ): Promise<string[]> {
+    return this.stores.rolesStore.getPrincipalRoles(principalId, teamIds, includeOrgMembers);
   }
 
   /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
   async revokeDeletedTeam(teamId: string): Promise<void> {
     return this.stores.rolesStore.revokeDeletedTeam(teamId);
+  }
+
+  /** Atomically replace inherited folder & org-default role grants. Called by OrgDO. */
+  async syncInheritedRoles(grants: InheritedRoleGrant[]): Promise<void> {
+    this.stores.rolesStore.syncInheritedRoles(grants);
   }
 
   async setPrincipalRoles(
@@ -226,6 +236,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
     return this.stores.rolesStore.listPrincipalRoles(auth);
+  }
+
+  async listInheritedRoles(auth: AuthContext): Promise<InheritedRoleGrant[]> {
+    return this.stores.rolesStore.listInheritedRoles(auth);
   }
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */

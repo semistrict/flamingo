@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Team } from "@flamingo/protocol";
+import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
 import type {
   DatabaseShareState,
+  ResolvedInheritedRoleGrant,
   ResolvedOrgMember,
   ResolvedRoleGrant,
 } from "@/api/console-databases-api.ts";
@@ -48,6 +49,7 @@ export function DatabaseRolesManager({
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [grants, setGrants] = useState<ResolvedRoleGrant[]>([]);
+  const [inheritedGrants, setInheritedGrants] = useState<ResolvedInheritedRoleGrant[]>([]);
   const [members, setMembers] = useState<ResolvedOrgMember[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [savingGrant, setSavingGrant] = useState(false);
@@ -68,6 +70,7 @@ export function DatabaseRolesManager({
       }
       const parsed = data as DatabaseShareState;
       setGrants(parsed.grants);
+      setInheritedGrants(parsed.inheritedGrants ?? []);
       setMembers(parsed.members);
       setTeams(parsed.teams);
       setLoaded(true);
@@ -85,7 +88,10 @@ export function DatabaseRolesManager({
   }, [active, loaded, loading, fetchShareState]);
 
   const ownerGrantCount = useMemo(
-    () => grants.filter((g) => g.roles.includes("owner")).length,
+    () =>
+      grants.filter(
+        (g) => g.principalId !== ORG_MEMBERS_PRINCIPAL_ID && g.roles.includes("owner"),
+      ).length,
     [grants],
   );
 
@@ -222,6 +228,7 @@ export function DatabaseRolesManager({
 
       <RoleGrantsList
         grants={grants}
+        inheritedGrants={inheritedGrants}
         currentUserId={currentUserId}
         isOrgAdmin={isOrgAdmin}
         ownerGrantCount={ownerGrantCount}

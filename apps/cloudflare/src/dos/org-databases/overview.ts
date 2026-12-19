@@ -99,6 +99,7 @@ async function readOverview(
     orgSlug: meta.org_slug ?? null,
     siteSubdomainBase: deps.siteSubdomainBase(),
     plan: meta.plan,
+    defaultDbAccess: deps.getDefaultDbAccessSync(),
     ...(meta.temporary === 1
       ? {
           temporary: true,

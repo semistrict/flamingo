@@ -159,19 +159,29 @@ export async function provisionDatabase(
     return slug;
   });
 
-  await deps.reportDatabaseActivity({
-    orgId: meta.org_id,
-    databaseId: dbId,
-    databaseName: input.name,
-    kind: input.copiedFrom?.kind === "clone" ? "database.clone" : "database.create",
-    title: `${createSummary} "${input.name}"`,
-    body: finalFolderRow ? `Folder: ${finalFolderRow.name}` : null,
-    href: `/databases/${encodeURIComponent(dbId)}`,
-    actor: resolvedActor,
-    recipientUserIds: [input.ownerId],
-    touchOrg: false,
-    nowIso: now,
-  });
+  const inheritedGrants = deps.folders.getEffectiveInheritedRolesForDatabaseSync(
+    finalFolderId,
+    deps.getDefaultDbAccessSync(),
+  );
+
+  await Promise.all([
+    inheritedGrants.length > 0
+      ? deps.syncDatabaseInheritedRoles(meta.org_id, dbId, inheritedGrants).catch(() => {})
+      : Promise.resolve(),
+    deps.reportDatabaseActivity({
+      orgId: meta.org_id,
+      databaseId: dbId,
+      databaseName: input.name,
+      kind: input.copiedFrom?.kind === "clone" ? "database.clone" : "database.create",
+      title: `${createSummary} "${input.name}"`,
+      body: finalFolderRow ? `Folder: ${finalFolderRow.name}` : null,
+      href: `/databases/${encodeURIComponent(dbId)}`,
+      actor: resolvedActor,
+      recipientUserIds: [input.ownerId],
+      touchOrg: false,
+      nowIso: now,
+    }),
+  ]);
 
   return {
     database: {

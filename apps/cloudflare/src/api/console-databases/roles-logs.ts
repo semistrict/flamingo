@@ -1,6 +1,23 @@
-import { doNames, FlamingoError, type LogLevel, type LogSource, type Team } from "@flamingo/protocol";
+import {
+  doNames,
+  FlamingoError,
+  ORG_MEMBERS_PRINCIPAL_ID,
+  OrgDefaultDbAccessSchema,
+  type DatabaseFolder,
+  type InheritedRoleGrant,
+  type LogLevel,
+  type LogSource,
+  type OrgDefaultDbAccess,
+  type Team,
+} from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
-import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
+import {
+  assertOrgAdmin,
+  auditActorFromSession,
+  currentMembership,
+  orgMemberOnly,
+  resolveAuthFromBouncerSession,
+} from "../../auth.ts";
 import { authorizedCatalog } from "../../templates.ts";
 import {
   resolveOrgMembersForSession,
@@ -12,7 +29,7 @@ import { requireConsoleDbOwner } from "./auth.ts";
 
 export interface ResolvedRoleGrant {
   principalId: string;
-  principalType: "user" | "team" | "agent" | "unknown";
+  principalType: "user" | "team" | "agent" | "org_members" | "unknown";
   displayName: string;
   secondaryLabel: string | null;
   teamSlug?: string;
@@ -22,14 +39,32 @@ export interface ResolvedRoleGrant {
   roles: string[];
 }
 
+export interface ResolvedInheritedRoleGrant extends ResolvedRoleGrant {
+  source: "folder" | "org_default";
+  folderId?: string;
+  folderName?: string;
+}
+
 export interface DatabaseShareState {
   databaseId: string;
   grants: ResolvedRoleGrant[];
+  inheritedGrants?: ResolvedInheritedRoleGrant[];
+  defaultDbAccess?: OrgDefaultDbAccess;
   members: ResolvedOrgMember[];
   teams: Team[];
 }
 
+export interface FolderShareState {
+  folder: DatabaseFolder;
+  grants: ResolvedRoleGrant[];
+  members: ResolvedOrgMember[];
+  teams: Team[];
+  canManage: boolean;
+}
+
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
+const CONSOLE_FOLDER_ROLES_RE = /^\/api\/console\/folders\/([^/]+)\/roles$/;
+const CONSOLE_FOLDER_ROLE_PRINCIPAL_RE = /^\/api\/console\/folders\/([^/]+)\/roles\/([^/]+)$/;
 const CONSOLE_DATABASE_ROLES_RE = /^\/api\/console\/databases\/([^/]+)\/roles$/;
 const CONSOLE_DATABASE_ROLE_PRINCIPAL_RE = /^\/api\/console\/databases\/([^/]+)\/roles\/([^/]+)$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
@@ -51,6 +86,15 @@ function buildResolvedRoleGrant(
   memberById: Map<string, ResolvedOrgMember>,
   extraProfiles: Map<string, { displayName: string | null; email: string | null }>,
 ): ResolvedRoleGrant {
+  if (principalId === ORG_MEMBERS_PRINCIPAL_ID) {
+    return {
+      principalId,
+      principalType: "org_members",
+      displayName: "All org members",
+      secondaryLabel: "Everyone in this organization (excludes guests)",
+      roles,
+    };
+  }
   if (principalId.startsWith("tm_")) {
     const team = teamById.get(principalId);
     return {
@@ -101,14 +145,19 @@ async function resolveRoleGrants(
   rawRoles: Array<{ principalId: string; roles: string[] }>,
   teams: Team[],
   members: ResolvedOrgMember[],
+  preloadedProfiles?: Map<string, { displayName: string | null; email: string | null }>,
 ): Promise<ResolvedRoleGrant[]> {
   const active = rawRoles.filter((entry) => entry.roles.length > 0);
   const teamById = new Map(teams.map((t) => [t.id, t]));
   const memberById = new Map(members.map((m) => [m.userId, m]));
-  const missingUserIds = active
-    .map((entry) => entry.principalId)
-    .filter((id) => id.startsWith("usr_") && !memberById.has(id));
-  const extraProfiles = await resolveUserProfilesMap(env, missingUserIds);
+  const extraProfiles =
+    preloadedProfiles ??
+    (await resolveUserProfilesMap(
+      env,
+      active
+        .map((entry) => entry.principalId)
+        .filter((id) => id.startsWith("usr_") && !memberById.has(id)),
+    ));
 
   return active
     .map((entry) =>
@@ -123,6 +172,24 @@ async function resolveRoleGrants(
       }
       return a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" });
     });
+}
+
+function resolveInheritedRoleGrants(
+  rawInherited: InheritedRoleGrant[],
+  teams: Team[],
+  members: ResolvedOrgMember[],
+  extraProfiles: Map<string, { displayName: string | null; email: string | null }>,
+): ResolvedInheritedRoleGrant[] {
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const memberById = new Map(members.map((m) => [m.userId, m]));
+  return rawInherited
+    .filter((entry) => entry.roles.length > 0)
+    .map((entry) => ({
+      ...buildResolvedRoleGrant(entry.principalId, entry.roles, teamById, memberById, extraProfiles),
+      source: entry.source,
+      ...(entry.folderId ? { folderId: entry.folderId } : {}),
+      ...(entry.folderName ? { folderName: entry.folderName } : {}),
+    }));
 }
 
 function requireConsoleDbRoleOwner(request: Request, env: Env, databaseId: string) {
@@ -147,13 +214,29 @@ export async function handleConsoleRolesRequest(
   if (dbRolesMatch && request.method === "GET") {
     const databaseId = decodeURIComponent(dbRolesMatch[1]!);
     const { session, auth, org, db } = await requireConsoleDbRoleOwner(request, env, databaseId);
-    const [rawRoles, teams, members] = await Promise.all([
+    const [rawRoles, rawInherited, defaultDbAccess, teams, members] = await Promise.all([
       db.listPrincipalRoles(auth),
+      db.listInheritedRoles(auth),
+      org.getDefaultDbAccess(),
       org.listTeams(),
       resolveOrgMembersForSession(env, url.origin, session),
     ]);
-    const grants = await resolveRoleGrants(env, rawRoles, teams, members);
-    const payload: DatabaseShareState = { databaseId, grants, members, teams };
+    const memberIds = new Set(members.map((m) => m.userId));
+    const missingUserIds = [...rawRoles, ...rawInherited]
+      .filter((entry) => entry.roles.length > 0)
+      .map((entry) => entry.principalId)
+      .filter((id) => id.startsWith("usr_") && !memberIds.has(id));
+    const extraProfiles = await resolveUserProfilesMap(env, missingUserIds);
+    const grants = await resolveRoleGrants(env, rawRoles, teams, members, extraProfiles);
+    const inheritedGrants = resolveInheritedRoleGrants(rawInherited, teams, members, extraProfiles);
+    const payload: DatabaseShareState = {
+      databaseId,
+      grants,
+      inheritedGrants,
+      defaultDbAccess,
+      members,
+      teams,
+    };
     return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -244,6 +327,8 @@ export async function handleConsoleLogsAndFoldersRequest(
         : {}),
       ...(url.searchParams.get("resourceId") ? { resourceId: url.searchParams.get("resourceId")! } : {}),
       ...(url.searchParams.get("actorId") ? { actorId: url.searchParams.get("actorId")! } : {}),
+      ...(url.searchParams.get("since") ? { since: url.searchParams.get("since")! } : {}),
+      ...(url.searchParams.get("until") ? { until: url.searchParams.get("until")! } : {}),
       ...(limitParam ? { limit: Number(limitParam) } : {}),
       ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
     });
@@ -262,10 +347,121 @@ export async function handleConsoleLogsAndFoldersRequest(
         : {}),
       ...(url.searchParams.get("resourceId") ? { resourceId: url.searchParams.get("resourceId")! } : {}),
       ...(url.searchParams.get("actorId") ? { actorId: url.searchParams.get("actorId")! } : {}),
+      ...(url.searchParams.get("since") ? { since: url.searchParams.get("since")! } : {}),
+      ...(url.searchParams.get("until") ? { until: url.searchParams.get("until")! } : {}),
       ...(limitParam ? { limit: Number(limitParam) } : {}),
       ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/console/org/default-access" && request.method === "GET") {
+    const session = await requireApiSession(request, env, "view default database access");
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    orgMemberOnly(await currentMembership(env, auth));
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    const defaultDbAccess = await org.getDefaultDbAccess();
+    return Response.json({ defaultDbAccess }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/console/org/default-access" && request.method === "PUT") {
+    const session = await requireApiSession(request, env, "update default database access");
+    const body = (await request.json().catch(() => null)) as { defaultDbAccess?: unknown } | null;
+    const parsed = OrgDefaultDbAccessSchema.safeParse(body?.defaultDbAccess);
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Request body must include defaultDbAccess of 'none', 'viewer', or 'editor'.",
+      );
+    }
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    await assertOrgAdmin(env, auth, "update default database access");
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    const result = await org.setDefaultDbAccess(parsed.data, auditActorFromSession(session));
+    return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  const folderRolesMatch = CONSOLE_FOLDER_ROLES_RE.exec(url.pathname);
+  if (folderRolesMatch && request.method === "GET") {
+    const folderId = decodeURIComponent(folderRolesMatch[1]!);
+    const session = await requireApiSession(request, env, "view folder access");
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const caller = orgMemberOnly(await currentMembership(env, auth));
+    const canManage =
+      caller.principalType === "service" || Boolean(caller.member?.roles.includes("admin"));
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    const [folder, rawRoles, teams, members] = await Promise.all([
+      org.getFolder(folderId),
+      org.listFolderRoles(folderId),
+      org.listTeams(),
+      resolveOrgMembersForSession(env, url.origin, session),
+    ]);
+    if (!folder) {
+      throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`);
+    }
+    const grants = await resolveRoleGrants(env, rawRoles, teams, members);
+    const payload: FolderShareState = { folder, grants, members, teams, canManage };
+    return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (folderRolesMatch && (request.method === "PUT" || request.method === "POST")) {
+    const folderId = decodeURIComponent(folderRolesMatch[1]!);
+    const session = await requireApiSession(request, env, "manage folder access");
+    const body = (await request.json().catch(() => null)) as {
+      principalId?: unknown;
+      roles?: unknown;
+    } | null;
+    if (!body || typeof body.principalId !== "string" || !body.principalId.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include non-empty 'principalId'.");
+    }
+    if (!Array.isArray(body.roles) || body.roles.some((r) => typeof r !== "string")) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include string array 'roles'.");
+    }
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    await assertOrgAdmin(env, auth, "manage folder access");
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    const normalizedPrincipalId = normalizeRolePrincipalId(body.principalId);
+    const result = await org.setFolderRole({
+      folderId,
+      principalId: normalizedPrincipalId,
+      roles: body.roles as string[],
+      actor: auditActorFromSession(session),
+    });
+    const [teams, members] = await Promise.all([
+      result.principalId.startsWith("tm_") ? org.listTeams() : Promise.resolve([] as Team[]),
+      result.principalId.startsWith("usr_")
+        ? resolveOrgMembersForSession(env, url.origin, session)
+        : Promise.resolve([] as ResolvedOrgMember[]),
+    ]);
+    const [grant] =
+      result.roles.length > 0
+        ? await resolveRoleGrants(env, [result], teams, members)
+        : [null];
+    return Response.json(
+      { folderId: result.folderId, principalId: result.principalId, roles: result.roles, grant },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const folderRolePrincipalMatch = CONSOLE_FOLDER_ROLE_PRINCIPAL_RE.exec(url.pathname);
+  if (folderRolePrincipalMatch && request.method === "DELETE") {
+    const folderId = decodeURIComponent(folderRolePrincipalMatch[1]!);
+    const rawPrincipalId = decodeURIComponent(folderRolePrincipalMatch[2]!);
+    const session = await requireApiSession(request, env, "manage folder access");
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    await assertOrgAdmin(env, auth, "manage folder access");
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    const normalizedPrincipalId = normalizeRolePrincipalId(rawPrincipalId);
+    const result = await org.setFolderRole({
+      folderId,
+      principalId: normalizedPrincipalId,
+      roles: [],
+      actor: auditActorFromSession(session),
+    });
+    return Response.json(
+      { revoked: true, folderId: result.folderId, principalId: result.principalId, roles: result.roles },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   if (url.pathname === "/api/console/folders" && request.method === "POST") {

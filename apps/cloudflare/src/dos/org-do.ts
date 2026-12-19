@@ -52,7 +52,9 @@ import {
   type DatabaseCopyOrigin,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
+  type FolderRoleGrant,
   type OidcProviderConfig,
+  type OrgDefaultDbAccess,
   type OrgThemeInput,
   type OrgThemeRecord,
   type PrincipalType,
@@ -107,6 +109,9 @@ export class OrgDO extends FlamingoDurableObject {
       pruneExpiredOAuthSync: (now) => this.oauth.pruneExpiredSync(now),
       flushTeams: () => this.teams.flush(),
       deleteDatabase: (input) => this.databases.deleteDatabase(input),
+      recordAuditSync: (entry) => this.audit.recordSync(entry),
+      fallbackActor: (ownerId) => this.fallbackActor(ownerId),
+      syncAllDatabasesInheritedRoles: () => this.folders.syncAllDatabasesInheritedRoles(),
       hasBouncerOriginSeed: () => Boolean(this.env.BOUNCER_ORIGIN_SEED),
       checkBouncerOrgExists: (origin, bouncerOrgId) => checkBouncerOrgExists(this.env, origin, bouncerOrgId),
     });
@@ -124,9 +129,13 @@ export class OrgDO extends FlamingoDurableObject {
       sql: ctx.storage.sql,
       transaction: (fn) => ctx.storage.transactionSync(fn),
       getOrgId: () => this.lifecycle.getMetaOrThrow().org_id,
+      getDefaultDbAccessSync: () => this.lifecycle.getDefaultDbAccessSync(),
+      resolveTeamSlugSync: (slug) => this.teams.resolve(slug),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       getDatabaseMetaSync: (databaseId) => this.databases.getDatabaseMetaSync(databaseId),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
+      syncDatabaseInheritedRoles: (orgId, databaseId, grants) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants),
       recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
       reportDatabaseMoveActivity: (input) =>
@@ -212,6 +221,7 @@ export class OrgDO extends FlamingoDurableObject {
       getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
       billingMetaSync: () => this.billingMetaSync(),
       getOrgThemeVersionSync: () => this.theme.getOrgThemeVersionSync(),
+      getDefaultDbAccessSync: () => this.lifecycle.getDefaultDbAccessSync(),
       siteSubdomainBase: () => normalizeSubdomainBase(this.env.SITE_SUBDOMAIN_BASE),
       fallbackActor: (ownerId, actorAgent) => this.fallbackActor(ownerId, actorAgent),
       clearConnectionGrantsSync: (databaseId) => this.connections.clearConnectionGrantsSync(databaseId),
@@ -222,6 +232,8 @@ export class OrgDO extends FlamingoDurableObject {
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).cancelImport(token),
       initializeDatabase: (orgId, databaseId, input) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).initialize(input),
+      syncDatabaseInheritedRoles: (orgId, databaseId, grants) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants),
       purgeDatabaseData: (orgId, databaseId) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).purgeAllData(),
       setDatabaseName: (orgId, databaseId, name, actor) =>
@@ -398,7 +410,11 @@ export class OrgDO extends FlamingoDurableObject {
     return this.teams.update(input);
   }
 
-  async deleteTeam(teamId: string) { return this.teams.delete(teamId); }
+  async deleteTeam(teamId: string) {
+    const deleted = await this.teams.delete(teamId);
+    await this.folders.revokeDeletedTeam(teamId);
+    return deleted;
+  }
 
   async addTeamMember(input: Omit<TeamMemberInput, "role"> & { role?: TeamMemberInput["role"] }) {
     const orgId = this.lifecycle.getMetaOrThrow().org_id;
@@ -651,6 +667,30 @@ export class OrgDO extends FlamingoDurableObject {
     actor?: AuditActor | null;
   }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
     return this.folders.moveDatabases(input);
+  }
+
+  async listFolderRoles(folderId: string): Promise<FolderRoleGrant[]> {
+    return this.folders.listFolderRoles(folderId);
+  }
+
+  async setFolderRole(input: {
+    folderId: string;
+    principalId: string;
+    roles: string[];
+    actor?: AuditActor | null;
+  }): Promise<{ folderId: string; principalId: string; roles: string[] }> {
+    return this.folders.setFolderRole(input);
+  }
+
+  async getDefaultDbAccess(): Promise<OrgDefaultDbAccess> {
+    return this.lifecycle.getDefaultDbAccessSync();
+  }
+
+  async setDefaultDbAccess(
+    level: OrgDefaultDbAccess,
+    actor?: AuditActor | null,
+  ): Promise<{ defaultDbAccess: OrgDefaultDbAccess }> {
+    return this.lifecycle.setDefaultDbAccess(level, actor);
   }
 
   /* ----------------------------- Audit Log ----------------------------- */

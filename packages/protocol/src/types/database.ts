@@ -21,6 +21,31 @@ export type DatabaseTemplateInput = z.input<typeof DatabaseTemplateInputSchema>;
 export const DatabaseFolderNameSchema = z.string().trim().min(1).max(64);
 export const DatabaseNameSchema = z.string().trim().min(1).max(64);
 
+/* ----------------------------- Graded Access & Folder Sharing ----------------------------- */
+
+export const DatabaseAccessLevelSchema = z.enum(["viewer", "editor", "owner"]);
+export type DatabaseAccessLevel = z.infer<typeof DatabaseAccessLevelSchema>;
+
+export const OrgDefaultDbAccessSchema = z.enum(["none", "viewer", "editor"]);
+export type OrgDefaultDbAccess = z.infer<typeof OrgDefaultDbAccessSchema>;
+
+/** Wildcard principal representing all non-guest organization members. */
+export const ORG_MEMBERS_PRINCIPAL_ID = "*" as const;
+
+export interface FolderRoleGrant {
+  principalId: string;
+  roles: string[];
+  updatedAt: string;
+}
+
+export interface InheritedRoleGrant {
+  principalId: string;
+  roles: string[];
+  source: "folder" | "org_default";
+  folderId?: string;
+  folderName?: string;
+}
+
 export interface DatabaseSummary {
   database: {
     id: string;

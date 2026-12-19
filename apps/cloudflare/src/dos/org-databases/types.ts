@@ -3,6 +3,8 @@ import type {
   AuditActor,
   DatabaseCopyOrigin,
   DatabaseMeta,
+  InheritedRoleGrant,
+  OrgDefaultDbAccess,
 } from "@flamingo/protocol";
 import type { AuditEntryInput, AuditLogStore } from "../audit-log.ts";
 import type { OrgFoldersStore } from "../org-folders.ts";
@@ -115,7 +117,10 @@ export interface OrgDatabasesDependencies {
   transactionSync<T>(fn: () => T): T;
   /** Sibling OrgDO sub-stores (narrow Pick surfaces only). */
   slugs: Pick<OrgSlugStore, "getForDatabase" | "assertRequestedAvailableSync" | "assignForDatabaseSync" | "deleteDatabaseSync">;
-  folders: Pick<OrgFoldersStore, "findByIdSync" | "assertExistsSync" | "listSync">;
+  folders: Pick<
+    OrgFoldersStore,
+    "findByIdSync" | "assertExistsSync" | "listSync" | "getEffectiveInheritedRolesForDatabaseSync"
+  >;
   teams: Pick<OrgTeamStore, "guestDatabases" | "syncUserGrant" | "clearDatabase">;
   quotas: Pick<OrgQuotaStore, "assertCanCreateDatabaseSync" | "returnLeasedOpsSync" | "formatQuotaSummary">;
   oauth: {
@@ -129,6 +134,7 @@ export interface OrgDatabasesDependencies {
   getMetaOrThrow(): OrgDatabasesMetaRow;
   billingMetaSync(): OrgDatabasesMetaRow;
   getOrgThemeVersionSync(): number;
+  getDefaultDbAccessSync(): OrgDefaultDbAccess;
   siteSubdomainBase(): string | null;
   fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor;
   clearConnectionGrantsSync(databaseId: string): void;
@@ -136,6 +142,7 @@ export interface OrgDatabasesDependencies {
   getDatabaseImportState(orgId: string, databaseId: string, token: string): Promise<"pending" | "completed" | "cancelled" | "unknown">;
   cancelDatabaseImport(orgId: string, databaseId: string, token: string): Promise<boolean>;
   initializeDatabase(orgId: string, databaseId: string, input: OrgDatabaseInitializeInput): Promise<{ initialized: true; databaseId: string }>;
+  syncDatabaseInheritedRoles(orgId: string, databaseId: string, grants: InheritedRoleGrant[]): Promise<void>;
   purgeDatabaseData(orgId: string, databaseId: string): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }>;
   setDatabaseName(orgId: string, databaseId: string, name: string, actor?: AuditActor | null): Promise<void>;
   recordDatabaseExternalAudit(orgId: string, databaseId: string, entry: AuditEntryInput): Promise<void>;

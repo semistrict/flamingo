@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftRight, Building2, Loader2, Plus } from "lucide-react";
+import { ArrowLeftRight, Building2, Loader2, Plus, Shield } from "lucide-react";
+import type { OrgDefaultDbAccess } from "@flamingo/protocol";
 import type {
   BouncerOrgInvitationItem,
   BouncerOrgItem,
@@ -19,6 +20,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -31,6 +33,22 @@ import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 import { OrgMembersPanel } from "./org-members-panel";
 import { buildSessionHeaders } from "./status-banner";
+
+const DEFAULT_DB_ACCESS_OPTIONS: ReadonlyArray<{
+  value: OrgDefaultDbAccess;
+  label: string;
+}> = [
+  { value: "none", label: "None — explicit grants only" },
+  { value: "viewer", label: "Viewer — all org members can view" },
+  { value: "editor", label: "Editor — all org members can edit" },
+];
+
+function labelForDefaultDbAccess(level: OrgDefaultDbAccess): string {
+  return (
+    DEFAULT_DB_ACCESS_OPTIONS.find((opt) => opt.value === level)?.label ??
+    "None — explicit grants only"
+  );
+}
 
 function switchOrganization(organizationId: string): Promise<Response> {
   return fetch("/auth/switch-org", {
@@ -46,6 +64,7 @@ export interface GeneralPanelProps {
   initialOrgs: BouncerOrgItem[];
   initialMembers: BouncerOrgMemberItem[];
   initialInvitations: BouncerOrgInvitationItem[];
+  initialDefaultDbAccess?: OrgDefaultDbAccess;
   trackRequest: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
@@ -55,6 +74,7 @@ export function GeneralPanel({
   initialOrgs,
   initialMembers,
   initialInvitations,
+  initialDefaultDbAccess,
   trackRequest,
 }: GeneralPanelProps) {
   const [orgs, setOrgs] = useState(initialOrgs);
@@ -65,8 +85,85 @@ export function GeneralPanel({
   const [newOrgName, setNewOrgName] = useState("");
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
+  const [defaultDbAccess, setDefaultDbAccess] = useState<OrgDefaultDbAccess>(
+    initialDefaultDbAccess ?? "none",
+  );
+  const [loadingDefaultAccess, setLoadingDefaultAccess] = useState(
+    initialDefaultDbAccess === undefined,
+  );
+  const [savingDefaultAccess, setSavingDefaultAccess] = useState(false);
 
   const sessionHeaders = buildSessionHeaders(session.sessionId);
+  const isOrgAdmin = session.roles.includes("admin") || session.superadmin;
+
+  useEffect(() => {
+    if (initialDefaultDbAccess !== undefined) {
+      setDefaultDbAccess(initialDefaultDbAccess);
+      setLoadingDefaultAccess(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingDefaultAccess(true);
+    fetch("/api/console/org/default-access", {
+      headers: buildSessionHeaders(session.sessionId),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || typeof data !== "object") return;
+        const level = (data as { defaultDbAccess?: OrgDefaultDbAccess }).defaultDbAccess;
+        if (level === "none" || level === "viewer" || level === "editor") {
+          setDefaultDbAccess(level);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingDefaultAccess(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialDefaultDbAccess, session.orgId, session.sessionId]);
+
+  async function handleDefaultDbAccessChange(nextValue: string) {
+    if (savingDefaultAccess || !isOrgAdmin) return;
+    if (nextValue !== "none" && nextValue !== "viewer" && nextValue !== "editor") return;
+    const previous = defaultDbAccess;
+    setDefaultDbAccess(nextValue);
+    setSavingDefaultAccess(true);
+    await trackRequest(async () => {
+      try {
+        const res = await fetch("/api/console/org/default-access", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ defaultDbAccess: nextValue }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setDefaultDbAccess(previous);
+          toastManager.add({
+            title: "Failed to update default database access",
+            description: formatApiError(data, res.status),
+            type: "error",
+          });
+          return;
+        }
+        toastManager.add({
+          title: "Updated default database access",
+          description: labelForDefaultDbAccess(nextValue),
+          type: "success",
+        });
+      } catch (err) {
+        setDefaultDbAccess(previous);
+        toastManager.add({
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Failed to update default access",
+          type: "error",
+        });
+      } finally {
+        setSavingDefaultAccess(false);
+      }
+    });
+  }
 
   async function handleCreateOrg(e: FormEvent) {
     e.preventDefault();
@@ -158,6 +255,48 @@ export function GeneralPanel({
 
   return (
     <>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Shield className="size-4 text-primary" />
+            Default Database Access
+          </CardTitle>
+          <CardDescription>
+            Baseline role granted to all non-guest members of {orgName} on every database in this
+            organization. Folder and per-database grants add on top of this default.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {isOrgAdmin ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <SelectField
+                aria-label="Default database access for organization members"
+                className="w-full sm:max-w-sm"
+                value={defaultDbAccess}
+                onValueChange={(next) => void handleDefaultDbAccessChange(next)}
+                disabled={loadingDefaultAccess || savingDefaultAccess}
+                options={DEFAULT_DB_ACCESS_OPTIONS}
+              />
+              {(loadingDefaultAccess || savingDefaultAccess) && (
+                <Loader2 className="size-4 animate-spin text-muted-foreground" />
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="text-xs">
+                {loadingDefaultAccess ? "Loading…" : labelForDefaultDbAccess(defaultDbAccess)}
+              </Badge>
+              <span className="text-xs text-muted-foreground">
+                Only organization admins can change default database access.
+              </span>
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            External guests and temporary accounts never inherit default organization access.
+          </p>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>API connections</CardTitle>

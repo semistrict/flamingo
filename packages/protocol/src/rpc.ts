@@ -19,6 +19,7 @@ import type {
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
+  OrgDefaultDbAccess,
   QueryRequest,
   QueryRequestInput,
   QueryResponse,
@@ -41,6 +42,7 @@ export interface DatabaseFolder {
   orgId: string;
   name: string;
   createdAt: string;
+  roleCount?: number;
 }
 
 export interface DatabaseMeta {
@@ -86,6 +88,7 @@ export interface OrgOverview {
   /** Normalized base host for org-subdomain site URLs (e.g. `"flamingo.semistrict.com"`), when configured. */
   siteSubdomainBase?: string | null;
   plan: string;
+  defaultDbAccess?: OrgDefaultDbAccess;
   /** True while this organization is an unclaimed temporary workspace. */
   temporary?: boolean;
   /** ISO 8601 timestamp when an unclaimed temporary workspace expires. */

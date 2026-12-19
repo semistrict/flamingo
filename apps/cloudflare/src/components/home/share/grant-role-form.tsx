@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
-import type { Team } from "@flamingo/protocol";
+import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
 import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,7 @@ import {
   formatMemberPickerLabel,
   formatTeamPickerLabel,
   GRANT_ROLE_OPTIONS,
+  ORG_MEMBERS_PICKER_LABEL,
 } from "./share-helpers";
 
 export interface GrantRoleFormProps {
@@ -43,11 +44,12 @@ export function GrantRoleForm({
   const [selectedPrincipal, setSelectedPrincipal] = useState<string>("");
   const [manualPrincipal, setManualPrincipal] = useState("");
   const [useManualPrincipal, setUseManualPrincipal] = useState(false);
-  const [selectedRolePreset, setSelectedRolePreset] = useState<string>("editor");
+  const [selectedRolePreset, setSelectedRolePreset] = useState<string>("viewer");
   const [customRoleInput, setCustomRoleInput] = useState("");
 
   const pickerLabelMap = useMemo(() => {
     const map = new Map<string, string>();
+    map.set(ORG_MEMBERS_PRINCIPAL_ID, "All org members");
     for (const m of activeMembers) {
       map.set(m.userId, formatMemberPickerLabel(m));
     }
@@ -56,8 +58,6 @@ export function GrantRoleForm({
     }
     return map;
   }, [activeMembers, teams]);
-
-  const hasPickerChoices = activeMembers.length > 0 || teams.length > 0;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -78,11 +78,11 @@ export function GrantRoleForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        {useManualPrincipal || !hasPickerChoices ? (
+        {useManualPrincipal ? (
           <Input
             value={manualPrincipal}
             onChange={(e) => setManualPrincipal(e.target.value)}
-            placeholder="usr_…, tm_…, team:slug, or agt_…"
+            placeholder="usr_…, tm_…, team:slug, agt_…, or *"
             disabled={savingGrant}
             aria-label="Principal ID or team slug"
             className="h-8 min-w-0 flex-1 basis-40 font-mono text-xs"
@@ -97,44 +97,55 @@ export function GrantRoleForm({
           >
             <SelectTrigger
               size="sm"
-              aria-label={`Select person or team for ${databaseName ?? databaseId}`}
+              aria-label={`Select person, team, or organization for ${databaseName ?? databaseId}`}
               className="min-w-0 flex-1 basis-44"
             >
-              <SelectValue placeholder="Choose person or team…">
+              <SelectValue placeholder="Choose person, team, or org…">
                 {selectedPrincipal
                   ? (pickerLabelMap.get(selectedPrincipal) ?? selectedPrincipal)
-                  : "Choose person or team…"}
+                  : "Choose person, team, or org…"}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
+              <SelectGroup>
+                <SelectGroupLabel>Organization</SelectGroupLabel>
+                <SelectItem value={ORG_MEMBERS_PRINCIPAL_ID} className="py-1.5 text-xs">
+                  {ORG_MEMBERS_PICKER_LABEL}
+                </SelectItem>
+              </SelectGroup>
               {activeMembers.length > 0 && (
-                <SelectGroup>
-                  <SelectGroupLabel>People</SelectGroupLabel>
-                  {activeMembers.map((member) => (
-                    <SelectItem
-                      key={member.userId}
-                      value={member.userId}
-                      className="py-1.5 text-xs"
-                    >
-                      {formatMemberPickerLabel(member)}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
+                <>
+                  <SelectSeparator />
+                  <SelectGroup>
+                    <SelectGroupLabel>People</SelectGroupLabel>
+                    {activeMembers.map((member) => (
+                      <SelectItem
+                        key={member.userId}
+                        value={member.userId}
+                        className="py-1.5 text-xs"
+                      >
+                        {formatMemberPickerLabel(member)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </>
               )}
-              {activeMembers.length > 0 && teams.length > 0 && <SelectSeparator />}
               {teams.length > 0 && (
-                <SelectGroup>
-                  <SelectGroupLabel>Teams</SelectGroupLabel>
-                  {teams.map((team) => (
-                    <SelectItem
-                      key={team.id}
-                      value={`team:${team.id}`}
-                      className="py-1.5 text-xs"
-                    >
-                      {formatTeamPickerLabel(team)}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
+                <>
+                  <SelectSeparator />
+                  <SelectGroup>
+                    <SelectGroupLabel>Teams</SelectGroupLabel>
+                    {teams.map((team) => (
+                      <SelectItem
+                        key={team.id}
+                        value={`team:${team.id}`}
+                        className="py-1.5 text-xs"
+                      >
+                        {formatTeamPickerLabel(team)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </>
               )}
             </SelectContent>
           </Select>
@@ -163,19 +174,13 @@ export function GrantRoleForm({
       )}
 
       <div className="flex items-center justify-between gap-2">
-        {hasPickerChoices ? (
-          <button
-            type="button"
-            onClick={() => setUseManualPrincipal((v) => !v)}
-            className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {useManualPrincipal ? "Pick from org people & teams" : "Enter ID manually"}
-          </button>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">
-            Grant by user ID, team ID, or <code className="font-mono">team:slug</code>
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => setUseManualPrincipal((v) => !v)}
+          className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          {useManualPrincipal ? "Pick from org people & teams" : "Enter ID manually"}
+        </button>
         <Button
           type="submit"
           size="xs"

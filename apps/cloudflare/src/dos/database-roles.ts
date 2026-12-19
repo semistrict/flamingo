@@ -1,10 +1,12 @@
 import {
   FlamingoError,
+  ORG_MEMBERS_PRINCIPAL_ID,
   toFlamingoError,
   type AuditActor,
   type AuthContext,
   type InboxDetailValue,
   type InboxEventKind,
+  type InheritedRoleGrant,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
@@ -14,6 +16,15 @@ export const ROLES_TABLE_SQL = `
     principal_id TEXT PRIMARY KEY,
     roles_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS _db_inherited_roles (
+    source TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    roles_json TEXT NOT NULL,
+    folder_id TEXT,
+    folder_name TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (source, principal_id)
   );
 `;
 
@@ -72,8 +83,23 @@ export function assertAssignableDatabaseRoles(principalId: string, cleanRoles: s
 }
 
 /**
- * Database-scoped principal roles (`_db_roles`), owner authorization checks, org role catalog
- * synchronization, and stakeholder user resolution sub-store for `DatabaseDO`.
+ * True ONLY for real non-guest, non-temporary organization members (human users or org agents).
+ * Guests, anonymous/shared-view visitors, and temporary accounts MUST NEVER inherit `"*"` roles.
+ */
+export function isEligibleForOrgMemberRoles(auth: AuthContext): boolean {
+  return (
+    !auth.isGuest &&
+    !auth.member?.isGuest &&
+    !auth.member?.roles.includes("guest") &&
+    !auth.temporary &&
+    (auth.principalType === "user" || auth.principalType === "agent") &&
+    Boolean(auth.member)
+  );
+}
+
+/**
+ * Database-scoped principal roles (`_db_roles` + `_db_inherited_roles`), owner authorization checks,
+ * org role catalog synchronization, and stakeholder user resolution sub-store for `DatabaseDO`.
  */
 export class DatabaseRolesStore {
   constructor(private readonly deps: DatabaseRolesDependencies) {}
@@ -94,6 +120,7 @@ export class DatabaseRolesStore {
   /** Clear all database role assignments when purging the database. */
   purgeSync(): void {
     this.deps.sql.exec("DELETE FROM _db_roles");
+    this.deps.sql.exec("DELETE FROM _db_inherited_roles");
   }
 
   /**
@@ -111,6 +138,15 @@ export class DatabaseRolesStore {
       )
       WHERE EXISTS (SELECT 1 FROM json_each(_db_roles.roles_json) WHERE value = 'developer')
     `);
+    this.deps.sql.exec(`
+      UPDATE _db_inherited_roles SET roles_json = (
+        SELECT json_group_array(role) FROM (
+          SELECT DISTINCT CASE value WHEN 'developer' THEN 'owner' ELSE value END AS role
+          FROM json_each(_db_inherited_roles.roles_json)
+        )
+      )
+      WHERE EXISTS (SELECT 1 FROM json_each(_db_inherited_roles.roles_json) WHERE value = 'developer')
+    `);
   }
 
   /* ----------------------------- Owner Checks & Lookups ----------------------------- */
@@ -124,28 +160,118 @@ export class DatabaseRolesStore {
   }
 
   rolesForAuth(auth: AuthContext): string[] {
+    if (!auth.uid) return [];
     const teams = auth.teams ?? auth.member?.teams;
-    return auth.uid ? this.getPrincipalRolesSync(auth.uid, teams?.map((team) => team.id)) : [];
+    return this.getPrincipalRolesSync(
+      auth.uid,
+      teams?.map((team) => team.id) ?? [],
+      isEligibleForOrgMemberRoles(auth),
+    );
   }
 
-  getPrincipalRolesSync(principalId: string, teamIds: string[] = []): string[] {
+  private getDirectPrincipalRolesSync(principalId: string): string[] {
+    const row = this.deps.sql
+      .exec<{ roles_json: string }>("SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId)
+      .toArray()[0];
+    return row ? (JSON.parse(row.roles_json) as string[]) : [];
+  }
+
+  getPrincipalRolesSync(
+    principalId: string,
+    teamIds: string[] = [],
+    includeOrgMembers = false,
+  ): string[] {
     const sql = this.deps.sql;
-    if (!teamIds.length) {
-      const row = sql.exec<{ roles_json: string }>(
-        "SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId,
-      ).toArray()[0];
-      return row ? JSON.parse(row.roles_json) as string[] : [];
-    }
-    // One bound JSON array also works for callers in more teams than SQLite's parameter limit.
-    const rows = sql.exec<{ roles_json: string }>(
-      `SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_roles r ON r.principal_id = ids.value
-       ORDER BY ids.key`, JSON.stringify([principalId, ...teamIds]),
-    ).toArray();
-    return [...new Set(rows.flatMap((row) => JSON.parse(row.roles_json) as string[]))];
+    const lookupIds = [
+      principalId,
+      ...teamIds,
+      ...(includeOrgMembers ? [ORG_MEMBERS_PRINCIPAL_ID] : []),
+    ];
+    // One bound JSON array works for callers in any number of teams, with zero extra DO hops.
+    const idsJson = JSON.stringify(lookupIds);
+    const directRows = sql
+      .exec<{ roles_json: string }>(
+        `SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_roles r ON r.principal_id = ids.value
+         ORDER BY ids.key`,
+        idsJson,
+      )
+      .toArray();
+    const inheritedRows = sql
+      .exec<{ roles_json: string }>(
+        `SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_inherited_roles r ON r.principal_id = ids.value
+         ORDER BY ids.key`,
+        idsJson,
+      )
+      .toArray();
+    return [
+      ...new Set([
+        ...directRows.flatMap((row) => JSON.parse(row.roles_json) as string[]),
+        ...inheritedRows.flatMap((row) => JSON.parse(row.roles_json) as string[]),
+      ]),
+    ];
   }
 
-  async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
-    return this.getPrincipalRolesSync(principalId, teamIds);
+  async getPrincipalRoles(
+    principalId: string,
+    teamIds?: string[],
+    includeOrgMembers?: boolean,
+  ): Promise<string[]> {
+    return this.getPrincipalRolesSync(principalId, teamIds, includeOrgMembers);
+  }
+
+  /* ----------------------------- Inherited Roles Sync ----------------------------- */
+
+  /** Atomically replace all locally cached inherited roles (folder + org default). Called by OrgDO. */
+  syncInheritedRoles(grants: InheritedRoleGrant[]): void {
+    const now = new Date().toISOString();
+    this.deps.transactionSync(() => {
+      this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+      for (const grant of grants) {
+        const cleanRoles = normalizeDatabaseRoles(grant.roles);
+        if (cleanRoles.length === 0) continue;
+        assertAssignableDatabaseRoles(grant.principalId, cleanRoles);
+        this.deps.sql.exec(
+          `INSERT OR REPLACE INTO _db_inherited_roles
+           (source, principal_id, roles_json, folder_id, folder_name, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          grant.source,
+          grant.principalId,
+          JSON.stringify(cleanRoles),
+          grant.folderId ?? null,
+          grant.folderName ?? null,
+          now,
+        );
+      }
+    });
+  }
+
+  listInheritedRolesSync(): InheritedRoleGrant[] {
+    return this.deps.sql
+      .exec<{
+        source: "folder" | "org_default";
+        principal_id: string;
+        roles_json: string;
+        folder_id: string | null;
+        folder_name: string | null;
+      }>(
+        `SELECT source, principal_id, roles_json, folder_id, folder_name
+         FROM _db_inherited_roles
+         ORDER BY CASE source WHEN 'folder' THEN 0 ELSE 1 END, principal_id ASC`,
+      )
+      .toArray()
+      .map((r) => ({
+        source: r.source,
+        principalId: r.principal_id,
+        roles: JSON.parse(r.roles_json) as string[],
+        ...(r.folder_id ? { folderId: r.folder_id } : {}),
+        ...(r.folder_name ? { folderName: r.folder_name } : {}),
+      }));
+  }
+
+  async listInheritedRoles(auth: AuthContext): Promise<InheritedRoleGrant[]> {
+    this.deps.assertOrg(auth);
+    this.assertOwner(auth, "list database roles");
+    return this.listInheritedRolesSync();
   }
 
   /* ----------------------------- Mutations & Org Sync ----------------------------- */
@@ -153,7 +279,10 @@ export class DatabaseRolesStore {
   /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
   async revokeDeletedTeam(teamId: string): Promise<void> {
     if (!teamId.startsWith("tm_")) throw new FlamingoError("INVALID_QUERY", "Expected a team ID.");
-    this.deps.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
+    this.deps.transactionSync(() => {
+      this.deps.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
+      this.deps.sql.exec("DELETE FROM _db_inherited_roles WHERE principal_id = ?", teamId);
+    });
   }
 
   async syncRoleCatalog(): Promise<void> {
@@ -185,10 +314,15 @@ export class DatabaseRolesStore {
     this.deps.transactionSync(() => {
       if (
         !cleanRoles.includes("owner") &&
-        this.getPrincipalRolesSync(principalId).includes("owner") &&
+        this.getDirectPrincipalRolesSync(principalId).includes("owner") &&
         hydrated.principalType !== "service" &&
         !hydrated.member?.roles.includes("admin") &&
-        !this.listRolesSync().some((entry) => entry.principalId !== principalId && entry.roles.includes("owner"))
+        !this.listRolesSync().some(
+          (entry) =>
+            entry.principalId !== principalId &&
+            entry.principalId !== ORG_MEMBERS_PRINCIPAL_ID &&
+            entry.roles.includes("owner"),
+        )
       ) {
         throw new FlamingoError("FORBIDDEN_SCOPE", "Grant another principal the owner role before removing the last owner.");
       }
@@ -229,7 +363,7 @@ export class DatabaseRolesStore {
       body: `Principal: ${principalId}`,
       href: `/databases/${encodeURIComponent(meta.databaseId)}/internals`,
       details: { principalId, roles: cleanRoles },
-      forceUnreadForUserIds: isTeam ? [] : [principalId],
+      forceUnreadForUserIds: isTeam || principalId === ORG_MEMBERS_PRINCIPAL_ID ? [] : [principalId],
       nowIso: now,
     });
     return { principalId, roles: cleanRoles };
@@ -279,6 +413,6 @@ export class DatabaseRolesStore {
       if (row.role_count > 0) ids.add(row.principal_id);
       else ids.delete(row.principal_id);
     }
-    return [...ids].filter((id) => !id.startsWith("tm_"));
+    return [...ids].filter((id) => !id.startsWith("tm_") && id !== ORG_MEMBERS_PRINCIPAL_ID);
   }
 }

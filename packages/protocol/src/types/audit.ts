@@ -16,6 +16,8 @@ const AUDIT_ACTIONS = [
   "folder.create",
   "folder.rename",
   "folder.delete",
+  "folder.role.set",
+  "org.access.set",
   "org.theme.set",
   "org.theme.reset",
   "api_key.create",

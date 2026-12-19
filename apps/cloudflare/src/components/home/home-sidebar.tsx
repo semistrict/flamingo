@@ -1,4 +1,4 @@
-import type { DragEvent } from "react";
+import { useState, type DragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Database,
@@ -11,8 +11,10 @@ import {
   Pencil,
   Plus,
   ScrollText,
+  Share2,
   Star,
   Trash2,
+  Users,
 } from "lucide-react";
 import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
@@ -22,6 +24,7 @@ import {
   WORKSPACE_VIEW_PATHS,
   type WorkspaceSearch,
 } from "../console-ux-helpers.ts";
+import { FolderShareDialog } from "./folder-share-dialog";
 import {
   databaseSitePath,
   type ActiveSelection,
@@ -185,6 +188,7 @@ export interface HomeSidebarProps {
   onCreateFolder: () => void;
   onRenameFolder: (folder: DatabaseFolder) => void;
   onDeleteFolder: (folder: DatabaseFolder) => void;
+  isOrgAdmin?: boolean;
 }
 
 export function HomeSidebar({
@@ -205,7 +209,10 @@ export function HomeSidebar({
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
+  isOrgAdmin,
 }: HomeSidebarProps) {
+  const [sharingFolder, setSharingFolder] = useState<DatabaseFolder | null>(null);
+  const [roleCountOverrides, setRoleCountOverrides] = useState<Record<string, number>>({});
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
   const isSelectedFolder = (folderId: string) =>
     selection.kind === "folder" && selection.folderId === folderId;
@@ -357,6 +364,7 @@ export function HomeSidebar({
               {folders.map((folder) => {
                 const active = isSelectedFolder(folder.id);
                 const count = counts.byFolder.get(folder.id) ?? 0;
+                const effectiveRoleCount = roleCountOverrides[folder.id] ?? folder.roleCount ?? 0;
                 const highlighted = dropTarget === folder.id;
                 return (
                   <div
@@ -391,10 +399,32 @@ export function HomeSidebar({
                     </Link>
 
                     <div className="flex shrink-0 items-center pr-1.5">
-                      <span className="px-1 font-mono text-[11px] text-muted-foreground group-focus-within:hidden group-hover:hidden">
-                        {count}
-                      </span>
+                      <div className="flex items-center gap-1 group-focus-within:hidden group-hover:hidden">
+                        {effectiveRoleCount > 0 && (
+                          <span
+                            title={`${effectiveRoleCount} folder access ${effectiveRoleCount === 1 ? "grant" : "grants"}`}
+                            className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1 py-0.5 font-mono text-[10px] leading-none text-primary"
+                          >
+                            <Users className="size-2.5" />
+                            {effectiveRoleCount}
+                          </span>
+                        )}
+                        <span className="px-1 font-mono text-[11px] text-muted-foreground">
+                          {count}
+                        </span>
+                      </div>
                       <div className="hidden items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                        {isOrgAdmin !== false && (
+                          <button
+                            type="button"
+                            onClick={() => setSharingFolder(folder)}
+                            title={`Share ${folder.name}`}
+                            aria-label={`Share folder ${folder.name}`}
+                            className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-primary"
+                          >
+                            <Share2 className="size-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onRenameFolder(folder)}
@@ -434,6 +464,17 @@ export function HomeSidebar({
           </Link>
         </div>
       </nav>
+
+      <FolderShareDialog
+        folder={sharingFolder}
+        open={Boolean(sharingFolder)}
+        onOpenChange={(open) => {
+          if (!open) setSharingFolder(null);
+        }}
+        onGrantsCountChange={(folderId, count) =>
+          setRoleCountOverrides((prev) => ({ ...prev, [folderId]: count }))
+        }
+      />
     </aside>
   );
 }
