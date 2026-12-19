@@ -84,7 +84,7 @@ test("single-use links connect only the intended tab and isolate views until sto
   const detailsPages = await org.mcp.call<{ records: Array<{ path: string }> }>("records_query", {
     databaseId,
     collection: "flamingo:pages",
-    where: [{ field: "route", op: "==", value: "/details" }],
+    where: { route: "/details" },
   });
   await org.mcp.call("records_mutate", {
     databaseId,
