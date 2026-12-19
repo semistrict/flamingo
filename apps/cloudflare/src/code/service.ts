@@ -3,6 +3,7 @@ import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/cor
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
 import { SiteDatabaseCapability } from "../rpc-gateway.ts";
+import { bindCapabilityCodeConnection } from "../rpc/guards.ts";
 import { callInstalledApi } from "../sites/apis.ts";
 import { watchDatabase } from "./watch.ts";
 import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
@@ -30,7 +31,11 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
       // The live query engine expands asset URLs itself, for the origin the socket is opened on.
       watch: (query, onChange) => watchDatabase(db, origin ?? INTERNAL_ORIGIN, auth, query, onChange),
     }),
-    callerDatabase: (current) => new SiteDatabaseCapability(env, current(), scope.databaseId, origin, current),
+    callerDatabase: (current, connection) =>
+      bindCapabilityCodeConnection(
+        new SiteDatabaseCapability(env, current(), scope.databaseId, origin, current),
+        connection,
+      ),
     fetch: (auth, request) => callInstalledApi(env, auth, scope, request, request.headers.get("X-Flamingo-Api") ?? undefined),
     record: (auth, run) => db.recordCodeRun(auth, run),
   });

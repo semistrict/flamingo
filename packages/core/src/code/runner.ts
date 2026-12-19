@@ -102,9 +102,10 @@ export interface CodeEnvironment {
   /**
    * `env.DB` of `code_execute` code: the capability a page's `env.DB` is, for whoever `current()`
    * says on each call (it throws once the run ended): Security Rules enforced, no writes to the
-   * `flamingo:` collections.
+   * `flamingo:` collections. `connection` shares the run's active session so `env.DB.env()` and
+   * `env.DB.binding()` reuse its binding instances, fetch cap, and lifecycle.
    */
-  callerDatabase(current: () => AuthContext): unknown;
+  callerDatabase(current: () => AuthContext, connection: CodeConnection): unknown;
   /** Call an installed outside API (`flamingo:apis`) for a binding. */
   fetch(auth: AuthContext, request: Request): Promise<Response>;
   /** Add a finished run to the database log (console output, failure). */
@@ -175,10 +176,20 @@ export class CodeRunner {
     // Whoever calls is never a binding: only a run's own bindings are.
     const runAuth: AuthContext = { ...auth, bindingId: null };
     const session = new Session(this.#env, runAuth, caller, allBindings, RUN_LIMITS);
-    const db = this.#env.callerDatabase(() => {
-      session.assertOpen();
-      return runAuth;
-    });
+    const runConnection: CodeConnection = {
+      caller,
+      bindings,
+      binding: (name) => session.binding(name, bindings),
+      // The run owns closing its session (in `finally` below), not `env.DB`.
+      close: async () => {},
+    };
+    const db = this.#env.callerDatabase(
+      () => {
+        session.assertOpen();
+        return runAuth;
+      },
+      runConnection,
+    );
     const host = new CodeRunHost(session, bindings, db);
     const started = Date.now();
     let outcome: CodeOutcome | null = null;

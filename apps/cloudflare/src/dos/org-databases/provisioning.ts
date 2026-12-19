@@ -17,9 +17,10 @@ import {
 
 /**
  * Like `createDatabase`, but says whether this call created the database (`created: false` =
- * `id` existed). With `importToken` the new database stays closed while a copy (template or clone)
- * fills it (`finishImport`); meanwhile the same `id` is refused rather than reported as ready. A copy
- * that stopped without finishing is reconciled: completed ones open, stalled ones are replaced.
+ * `id` existed for the same owner). With `importToken` the new database stays closed while a copy
+ * (template or clone) fills it (`finishImport`); meanwhile the same `id` is refused rather than
+ * reported as ready. A copy that stopped without finishing is reconciled: completed ones open,
+ * stalled ones are replaced.
  */
 export async function provisionDatabase(
   deps: OrgDatabasesDependencies,
@@ -41,6 +42,12 @@ export async function provisionDatabase(
   const now = new Date().toISOString();
 
   let existing = selectProvisionRowSync(deps.sql, dbId);
+
+  if (existing && (existing.owner_id === null || input.ownerId === null || existing.owner_id !== input.ownerId)) {
+    throw new FlamingoError("VERSION_CONFLICT", `Database '${dbId}' already exists.`, {
+      hint: "Omit id to generate a fresh database ID, or use an ID you own.",
+    });
+  }
 
   if (existing?.import_token) {
     const token = existing.import_token;

@@ -18,6 +18,7 @@ import {
   type ReadRecordAssetResult,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+import type { CodeConnection } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
 import { databaseRoles, requireScope } from "../auth.ts";
@@ -218,6 +219,21 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
   }
 }
 
+const RUN_CONNECTIONS = new WeakMap<ConnectedDatabaseCapability, CodeConnection>();
+
+/**
+ * Bind a database capability to an active `code_execute` run's session so `env()` and `binding()`
+ * reuse that run's binding instances, fetch cap, and lifecycle instead of opening an unbounded
+ * connection. Stored outside the capability's prototype so nothing new is exposed over RPC.
+ */
+export function bindCapabilityCodeConnection<T extends ConnectedDatabaseCapability>(
+  capability: T,
+  connection: CodeConnection,
+): T {
+  RUN_CONNECTIONS.set(capability, connection);
+  return capability;
+}
+
 /**
  * Adds asset operations and live stored-binding connections (`env()`, `binding()`) shared by
  * direct clients (`DatabaseCapability`) and hosted sites (`SiteDatabaseCapability`), but never
@@ -270,12 +286,24 @@ export abstract class ConnectedDatabaseCapability extends GuardedDatabaseCapabil
    * `env.CALLER` (the viewer) and the bindings `allow invoke` admits the viewer to.
    */
   env(): Promise<EnvInfo> {
-    return this[DB_INTERNAL].run("data:read", async (auth) => (await this.#connection(auth)).info());
+    return this[DB_INTERNAL].run("data:read", async (auth) => {
+      const runConnection = RUN_CONNECTIONS.get(this);
+      if (runConnection) {
+        return { caller: runConnection.caller, bindings: [...runConnection.bindings] };
+      }
+      return (await this.#connection(auth)).info();
+    });
   }
 
   /** `env.<NAME>`: the binding's instance for this connection, as its caller. */
   binding(name: string): Promise<unknown> {
-    return this[DB_INTERNAL].run("data:read", async (auth) => (await this.#connection(auth)).binding(name));
+    return this[DB_INTERNAL].run("data:read", async (auth) => {
+      const runConnection = RUN_CONNECTIONS.get(this);
+      if (runConnection) {
+        return ((await runConnection.binding(String(name))) as { dup(): unknown }).dup();
+      }
+      return (await this.#connection(auth)).binding(name);
+    });
   }
 
   /** Released (the connection ended, or its holder let go): stop its bindings. */

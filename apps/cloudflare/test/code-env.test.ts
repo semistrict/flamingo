@@ -144,4 +144,136 @@ describe("env for pages and clients: CALLER, DB as the caller, and stored bindin
       code: "FORBIDDEN_SCOPE",
     });
   });
+
+  it("enforces code_execute's 50-fetch cap and shares the run session across env.DB.binding() and env.DB.env() (M3)", async () => {
+    const t = await setup("fetch-cap-env-db");
+    await t.dbStub.rulesApply(t.owner, {
+      rules: `
+match /flamingo:bindings/PROXY {
+  allow invoke: if request.auth != null;
+}
+match /flamingo:apis/proxy {
+  allow invoke: if request.auth != null;
+}
+`,
+    });
+    await t.backend.apisInstall(t.owner, {
+      databaseId: t.databaseId,
+      id: "proxy",
+      api: {
+        name: "PROXY",
+        hosts: ["api.example.com"],
+        paths: ["/"],
+        methods: ["GET"],
+        auth: { type: "none" },
+      } as never,
+    });
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "PROXY",
+      binding: {
+        description: "Calls api.example.com/x.",
+        source: `export default class Proxy {
+          #calls = 0;
+          async ping() {
+            this.#calls += 1;
+            if (this.#calls === 1) console.log("proxy ping started");
+            const res = await fetch("https://api.example.com/x");
+            await res.text();
+            return this.#calls;
+          }
+        }`,
+      },
+    });
+
+    const origFetch = globalThis.fetch;
+    let upstreamCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.url.startsWith("https://api.example.com/")) {
+        upstreamCalls += 1;
+        return new Response("ok");
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // 1. 51 calls via env.DB.binding("PROXY") must hit the 50-fetch cap.
+      upstreamCalls = 0;
+      const viaBinding = await failure(
+        t.backend.codeExecute(t.member, {
+          databaseId: t.databaseId,
+          code: `export default async function (env) {
+            const b = await env.DB.binding("PROXY");
+            await Promise.all(Array.from({ length: 50 }, () => b.ping()));
+            return await b.ping();
+          }`,
+        }),
+      );
+      expect(viaBinding).toMatchObject({
+        code: "INVALID_QUERY",
+        message: expect.stringContaining("at most 50 times"),
+      });
+      expect(upstreamCalls).toBe(50);
+
+      // 2. Discovering via env.DB.env() and calling the binding 51 times must hit the same 50-fetch cap.
+      upstreamCalls = 0;
+      const viaEnv = await failure(
+        t.backend.codeExecute(t.member, {
+          databaseId: t.databaseId,
+          code: `export default async function (env) {
+            const info = await env.DB.env();
+            const b = await env.DB.binding(info.bindings[0]);
+            await Promise.all(Array.from({ length: 50 }, () => b.ping()));
+            return await b.ping();
+          }`,
+        }),
+      );
+      expect(viaEnv).toMatchObject({
+        code: "INVALID_QUERY",
+        message: expect.stringContaining("at most 50 times"),
+      });
+      expect(upstreamCalls).toBe(50);
+
+      // 3. Mixed calls across env.PROXY and env.DB.binding("PROXY") summing to 51 share the same budget.
+      upstreamCalls = 0;
+      const mixed = await failure(
+        t.backend.codeExecute(t.member, {
+          databaseId: t.databaseId,
+          code: `export default async function (env) {
+            const b = await env.DB.binding("PROXY");
+            await Promise.all([
+              ...Array.from({ length: 25 }, () => env.PROXY.ping()),
+              ...Array.from({ length: 25 }, () => b.ping()),
+            ]);
+            await b.ping();
+            return "bypassed";
+          }`,
+        }),
+      );
+      expect(mixed).toMatchObject({
+        code: "INVALID_QUERY",
+        message: expect.stringContaining("at most 50 times"),
+      });
+      expect(upstreamCalls).toBe(50);
+
+      // 4. Within budget, env.PROXY and env.DB.binding("PROXY") share one instance and log into the run's logs.
+      upstreamCalls = 0;
+      const shared = await t.backend.codeExecute(t.member, {
+        databaseId: t.databaseId,
+        code: `export default async function (env) {
+          const info = await env.DB.env();
+          const first = await env.PROXY.ping();
+          const b = await env.DB.binding("PROXY");
+          const second = await b.ping();
+          return { bindings: info.bindings, first, second };
+        }`,
+      });
+      expect(shared.result).toEqual({ bindings: ["PROXY"], first: 1, second: 2 });
+      expect(upstreamCalls).toBe(2);
+      expect(await bindingLogs(t, "PROXY")).toContain("proxy ping started");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }, 30_000);
 });
