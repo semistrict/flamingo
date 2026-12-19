@@ -608,7 +608,7 @@ export class OrgDO extends FlamingoDurableObject {
     summary?: string | null;
   }): Promise<void> {
     await this.databases.touchDatabaseActivity(input);
-    if (this.lifecycle.getMetaOrNull()) this.events.emit(["databases", "audit"]);
+    if (this.lifecycle.getMetaOrNull()) this.events.emit(["databases"]);
   }
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
