@@ -108,7 +108,11 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { assertGuestGrant } from "../auth.ts";
-import { tryNormalizeStoredCommentRoute } from "../comments-shared.ts";
+import {
+  COMMENT_REPLY_REACTION_COL_RE,
+  COMMENT_THREAD_REACTION_COL_RE,
+  tryNormalizeStoredCommentRoute,
+} from "../comments-shared.ts";
 import { jsonError } from "../http.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
@@ -178,6 +182,7 @@ import { DatabaseSitesStore, type DatabaseSiteSummary, type ResolvedSitePage } f
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
+const MAX_COMMENT_EVENTS_PER_BATCH = 10;
 
 interface PreparedDocumentWrite {
   data: Record<string, unknown>;
@@ -394,6 +399,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly apisRuntime: DatabaseApisRuntimeStore;
   private readonly sitesStore: DatabaseSitesStore;
   private readonly lastActivityReportAt = new Map<string, number>();
+  private readonly pendingCommentActivity = new Set<Promise<unknown>>();
   private readonly copyStore: DatabaseCopyStore;
   private readonly pageSlugs: DatabasePageSlugsStore;
   private readonly views: PageViews;
@@ -3118,9 +3124,31 @@ export class DatabaseDO extends FlamingoDurableObject {
         string,
         { op: "create" | "update" | "delete"; record: RecordEnvelope | null; count: number }
       >();
+      const commentChanges: Array<{
+        collectionPath: string;
+        op: "create" | "update" | "delete";
+        before: RecordEnvelope | null;
+        record: RecordEnvelope | null;
+      }> = [];
       for (const ch of txOut.changes) {
         const op: "create" | "update" | "delete" =
           ch.before === null ? "create" : ch.after === null ? "delete" : "update";
+        if (isCommentsPath(ch.collectionPath)) {
+          if (
+            op !== "delete" &&
+            !COMMENT_THREAD_REACTION_COL_RE.test(ch.collectionPath) &&
+            !COMMENT_REPLY_REACTION_COL_RE.test(ch.collectionPath) &&
+            commentChanges.length < MAX_COMMENT_EVENTS_PER_BATCH
+          ) {
+            commentChanges.push({
+              collectionPath: ch.collectionPath,
+              op,
+              before: ch.before,
+              record: ch.after,
+            });
+          }
+          continue;
+        }
         const existing = grouped.get(ch.collectionPath);
         if (existing) {
           existing.count += 1;
@@ -3128,6 +3156,9 @@ export class DatabaseDO extends FlamingoDurableObject {
         } else {
           grouped.set(ch.collectionPath, { op, record: ch.after ?? ch.before, count: 1 });
         }
+      }
+      if (commentChanges.length > 0) {
+        this.scheduleCommentWriteActivity(meta, hydrated, commentChanges);
       }
       for (const [colPath, summary] of grouped) {
         await this.emitRecordWriteActivity(
@@ -3332,6 +3363,89 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
+  /** Wait for any in-flight background comment activity fanout scheduled via `ctx.waitUntil`. */
+  async flushPendingWork(): Promise<void> {
+    while (this.pendingCommentActivity.size > 0) {
+      await Promise.allSettled([...this.pendingCommentActivity]);
+    }
+  }
+
+  private canUserReadCommentPageSync(
+    meta: Pick<DbMeta, "orgId">,
+    userId: string,
+    route: string,
+    cachedPages?: readonly RecordEnvelope[],
+  ): boolean {
+    const recipientAuth: AuthContext = {
+      orgId: meta.orgId,
+      principalType: "user",
+      uid: userId,
+      issuer: null,
+      member: {
+        id: `mem_${meta.orgId}:${userId}`,
+        roles: ["member"],
+        dbGrants: ["*"],
+      },
+      dbRoles: this.rolesStore.getPrincipalRolesSync(userId),
+      teams: [],
+      agent: null,
+      actorAgent: null,
+      session: null,
+      claims: {},
+      scopes: ["data:read"],
+    };
+    return this.sitesStore.canAccessCommentsPageSync(
+      recipientAuth,
+      route,
+      cachedPages ? { cachedPages } : undefined,
+    );
+  }
+
+  private scheduleCommentWriteActivity(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    changes: ReadonlyArray<{
+      collectionPath: string;
+      op: "create" | "update" | "delete";
+      before: RecordEnvelope | null;
+      record: RecordEnvelope | null;
+    }>,
+  ): void {
+    if (hydrated.roleSimulation || changes.length === 0) return;
+    const cachedPages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
+    const deps = {
+      env: this.env,
+      getRecordSync: (docPath: string) => this.getRecordSync(docPath),
+      listRepliesSync: (threadId: string) =>
+        this.records.whereSync(
+          "collection_path = ?",
+          [`${RESERVED_COMMENTS_COLLECTION}/${threadId}/replies`],
+          { orderBy: "created_at DESC", limit: 200 },
+        ),
+      listStakeholderUserIdsSync: (auth?: AuthContext) => this.rolesStore.listStakeholderUserIdsSync(auth),
+      canUserReadCommentPageSync: (userId: string, route: string) =>
+        this.canUserReadCommentPageSync(meta, userId, route, cachedPages),
+      actorFromAuth: (auth: AuthContext) => this.actorFromAuth(auth),
+    };
+    const tasks = changes.map((ch) =>
+      emitCommentWriteActivity(deps, {
+        meta,
+        auth: hydrated,
+        collectionPath: ch.collectionPath,
+        op: ch.op,
+        before: ch.before,
+        record: ch.record,
+      }),
+    );
+    const settled = Promise.allSettled(tasks)
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingCommentActivity.delete(settled);
+      });
+    this.pendingCommentActivity.add(settled);
+    this.ctx.waitUntil(settled);
+  }
+
   private async emitRecordWriteActivity(
     meta: DbMeta,
     hydrated: AuthContext,
@@ -3341,30 +3455,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     count = 1,
   ): Promise<void> {
     if (hydrated.roleSimulation) return;
-    if (isCommentsPath(collectionPath)) {
-      await emitCommentWriteActivity(
-        {
-          env: this.env,
-          getRecordSync: (docPath) => this.getRecordSync(docPath),
-          listRepliesSync: (threadId) =>
-            this.records.whereSync(
-              "collection_path = ?",
-              [`${RESERVED_COMMENTS_COLLECTION}/${threadId}/replies`],
-              { orderBy: "created_at DESC", limit: 200 },
-            ),
-          listStakeholderUserIdsSync: (auth) => this.rolesStore.listStakeholderUserIdsSync(auth),
-          actorFromAuth: (auth) => this.actorFromAuth(auth),
-        },
-        {
-          meta,
-          auth: hydrated,
-          collectionPath,
-          op,
-          record,
-        },
-      );
-      return;
-    }
     const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
     if (collectionPath === RESERVED_PAGES_COLLECTION) {
       const rawRoute = typeof record?.data?.route === "string" ? record.data.route : null;

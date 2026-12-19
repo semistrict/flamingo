@@ -4,7 +4,6 @@ import {
   slugifyMentionHandle,
   type AuditActor,
   type AuthContext,
-  type InboxDetailValue,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { isHumanPrincipalId, reportDatabaseActivity } from "../activity.ts";
@@ -22,6 +21,7 @@ import type { UserProfile } from "./user-do.ts";
 
 const MAX_MENTION_CANDIDATES = 50;
 const MAX_MENTION_RECIPIENTS = 25;
+const MAX_MENTION_DETAILS = 25;
 const MAX_PREVIEW_LENGTH = 280;
 
 export interface CommentActivityDeps {
@@ -29,6 +29,7 @@ export interface CommentActivityDeps {
   getRecordSync: (docPath: string) => RecordEnvelope | null;
   listRepliesSync: (threadId: string) => RecordEnvelope[];
   listStakeholderUserIdsSync: (auth?: AuthContext) => string[];
+  canUserReadCommentPageSync: (userId: string, route: string) => boolean;
   actorFromAuth: (auth: AuthContext) => AuditActor;
 }
 
@@ -37,6 +38,7 @@ export interface CommentWriteActivityInput {
   auth: AuthContext;
   collectionPath: string;
   op: "create" | "update" | "delete";
+  before?: RecordEnvelope | null;
   record: RecordEnvelope | null;
 }
 
@@ -103,32 +105,30 @@ function extractHumanAuthor(rec: RecordEnvelope): { userId: string; name?: strin
   };
 }
 
-function matchesAnyHandle(
-  wanted: ReadonlySet<string>,
-  userId: string,
-  profile: UserProfile | null,
-  hint?: AuthorHint,
-): boolean {
+function localHandlesForUser(userId: string, hint?: AuthorHint): string[] {
+  const handles: string[] = [];
   const uidHandle = toMatchableHandle(userId);
-  if (uidHandle && wanted.has(uidHandle)) return true;
-  if (wanted.has(userId.toLowerCase())) return true;
+  if (uidHandle) handles.push(uidHandle);
+  handles.push(userId.toLowerCase());
+  const hintNameHandle = toMatchableHandle(hint?.name);
+  if (hintNameHandle) handles.push(hintNameHandle);
+  const hintHandle = toMatchableHandle(hint?.handle);
+  if (hintHandle) handles.push(hintHandle);
+  return handles;
+}
 
-  const nameHandle = toMatchableHandle(profile?.displayName);
+function matchesProfileHandle(wanted: ReadonlySet<string>, profile: UserProfile | null): boolean {
+  if (!profile) return false;
+  const nameHandle = toMatchableHandle(profile.displayName);
   if (nameHandle && wanted.has(nameHandle)) return true;
 
-  if (profile?.email) {
+  if (profile.email) {
     const email = profile.email.trim();
     const atIdx = email.indexOf("@");
     const localPart = atIdx > 0 ? email.slice(0, atIdx) : email;
     const emailHandle = toMatchableHandle(localPart);
     if (emailHandle && wanted.has(emailHandle)) return true;
   }
-
-  const hintNameHandle = toMatchableHandle(hint?.name);
-  if (hintNameHandle && wanted.has(hintNameHandle)) return true;
-
-  const hintHandle = toMatchableHandle(hint?.handle);
-  if (hintHandle && wanted.has(hintHandle)) return true;
 
   return false;
 }
@@ -152,74 +152,76 @@ async function resolveMentionedUserIds(
   }
   if (candidates.length === 0) return [];
 
+  // Match cheap local hints (userId slugs and thread/reply author hints) before any USER_DO RPCs.
+  const matched: string[] = [];
+  const resolvedHandles = new Set<string>();
+  const unresolvedCandidates: string[] = [];
+  for (const uid of candidates) {
+    const localHits = localHandlesForUser(uid, authorHints.get(uid)).filter((h) => wanted.has(h));
+    if (localHits.length > 0) {
+      matched.push(uid);
+      for (const hit of localHits) resolvedHandles.add(hit);
+    } else {
+      unresolvedCandidates.push(uid);
+    }
+  }
+
+  const remainingWanted = new Set<string>();
+  for (const handle of wanted) {
+    if (!resolvedHandles.has(handle)) remainingWanted.add(handle);
+  }
+  if (remainingWanted.size === 0 || unresolvedCandidates.length === 0) {
+    return matched;
+  }
+
   const profiles = await Promise.all(
-    candidates.map((uid) =>
+    unresolvedCandidates.map((uid) =>
       env.USER_DO.getByName(doNames.user(uid))
         .getUser()
         .catch(() => null),
     ),
   );
 
-  const matched: string[] = [];
-  for (let i = 0; i < candidates.length; i++) {
-    const uid = candidates[i]!;
-    if (matchesAnyHandle(wanted, uid, profiles[i] ?? null, authorHints.get(uid))) {
+  for (let i = 0; i < unresolvedCandidates.length; i++) {
+    const uid = unresolvedCandidates[i]!;
+    if (matchesProfileHandle(remainingWanted, profiles[i] ?? null)) {
       matched.push(uid);
     }
   }
   return matched;
 }
 
-function buildMentionDeliveryTasks(
-  env: Pick<Env, "MEMBER_DO">,
-  input: {
-    orgId: string;
-    databaseId: string;
-    databaseName: string;
-    mentionedUserIds: readonly string[];
-    title: string;
-    body: string | null;
-    href: string;
-    actor: AuditActor;
-    details: Record<string, InboxDetailValue>;
-    nowIso: string;
-  },
-): Promise<unknown>[] {
-  const tasks: Promise<unknown>[] = [];
-  for (const uid of input.mentionedUserIds.slice(0, MAX_MENTION_RECIPIENTS)) {
-    if (!isHumanPrincipalId(uid)) continue;
-    tasks.push(
-      env.MEMBER_DO.getByName(doNames.member(input.orgId, uid)).appendInboxEvent({
-        kind: "comment.mention",
-        databaseId: input.databaseId,
-        databaseName: input.databaseName,
-        title: input.title,
-        body: input.body,
-        href: input.href,
-        actor: input.actor,
-        details: input.details,
-        markRead: false,
-        nowIso: input.nowIso,
-      }),
-    );
+function authorizedStakeholdersSync(
+  deps: Pick<CommentActivityDeps, "listStakeholderUserIdsSync" | "canUserReadCommentPageSync">,
+  auth: AuthContext,
+  route: string,
+): Set<string> {
+  const activeStakeholders = new Set(deps.listStakeholderUserIdsSync(auth).filter(isHumanPrincipalId));
+  const authorized = new Set<string>();
+  for (const uid of activeStakeholders) {
+    if (deps.canUserReadCommentPageSync(uid, route)) {
+      authorized.add(uid);
+    }
   }
-  return tasks;
+  return authorized;
 }
 
 /**
  * Fan out real-time Console Inbox notifications for `flamingo:comments` writes:
  * - New thread → `comment.mention` (unread) to resolved `@mentions`, `comment.create` to remaining stakeholders.
- * - New reply → `comment.mention` (unread) to resolved `@mentions`, `comment.reply` (unread) to thread participants.
- * - Thread resolved → `comment.resolve` to thread author and database stakeholders.
+ * - New reply → `comment.mention` (unread) to resolved `@mentions`, `comment.reply` (unread, deduped per thread) to active thread participants.
+ * - Thread transitioned into resolved → `comment.resolve` to active stakeholders.
  * - Emoji reactions, deletes, and non-resolve edits are ignored so they never spam Inbox.
  *
+ * Every recipient must be an active database stakeholder allowed to read the target `flamingo:pages` route.
+ * Synchronous DO state reads run before the first `await` so callers can schedule fanout in `ctx.waitUntil`.
  * Fire-and-forget safe: delivery errors are settled and never fail a comment write.
  */
 export async function emitCommentWriteActivity(
   deps: CommentActivityDeps,
   input: CommentWriteActivityInput,
 ): Promise<void> {
-  const { meta, auth, collectionPath, op, record } = input;
+  const { meta, auth, collectionPath, op, before, record } = input;
   if (auth.roleSimulation || op === "delete" || !record) return;
   if (COMMENT_THREAD_REACTION_COL_RE.test(collectionPath) || COMMENT_REPLY_REACTION_COL_RE.test(collectionPath)) {
     return;
@@ -236,31 +238,17 @@ export async function emitCommentWriteActivity(
       const route = safeCommentRoute(record.data.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
-      const stakeholders = deps.listStakeholderUserIdsSync(auth).filter(isHumanPrincipalId);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
       const mentionHandles = extractMentionsFromRecord(record);
-      const mentionedUserIds = await resolveMentionedUserIds(
-        deps.env,
-        mentionHandles,
-        stakeholders,
-        new Map(),
-        actingUserId,
-      );
+      const mentionedUserIds = (
+        await resolveMentionedUserIds(deps.env, mentionHandles, authorizedStakeholders, new Map(), actingUserId)
+      ).filter((uid) => authorizedStakeholders.has(uid));
       const mentionedSet = new Set(mentionedUserIds);
-      const remainingStakeholders = stakeholders.filter((uid) => !mentionedSet.has(uid));
+      const stakeholderRecipients = [...authorizedStakeholders].filter(
+        (uid) => uid !== actingUserId && !mentionedSet.has(uid),
+      );
 
       const tasks: Promise<unknown>[] = [
-        ...buildMentionDeliveryTasks(deps.env, {
-          orgId: meta.orgId,
-          databaseId: meta.databaseId,
-          databaseName: meta.name,
-          mentionedUserIds,
-          title: `Mentioned you on ${route}`,
-          body: preview,
-          href,
-          actor,
-          details: { threadId, route, mentions: mentionHandles },
-          nowIso,
-        }),
         reportDatabaseActivity(deps.env, {
           orgId: meta.orgId,
           databaseId: meta.databaseId,
@@ -271,10 +259,31 @@ export async function emitCommentWriteActivity(
           href,
           actor,
           details: { threadId, route },
-          recipientUserIds: remainingStakeholders,
+          recipientUserIds: stakeholderRecipients,
+          includeActorAsRecipient: false,
           nowIso,
         }),
       ];
+      if (mentionedUserIds.length > 0) {
+        tasks.push(
+          reportDatabaseActivity(deps.env, {
+            orgId: meta.orgId,
+            databaseId: meta.databaseId,
+            databaseName: meta.name,
+            kind: "comment.mention",
+            title: `Mentioned you on ${route}`,
+            body: preview,
+            href,
+            actor,
+            details: { threadId, route, mentions: mentionHandles.slice(0, MAX_MENTION_DETAILS) },
+            forceUnreadForUserIds: mentionedUserIds.slice(0, MAX_MENTION_RECIPIENTS),
+            includeActorAsRecipient: false,
+            touchOrg: false,
+            recordMemberEdit: false,
+            nowIso,
+          }),
+        );
+      }
       await Promise.allSettled(tasks);
       return;
     }
@@ -288,6 +297,7 @@ export async function emitCommentWriteActivity(
       const route = safeCommentRoute(parentThread?.data?.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
 
       const participantIds = new Set<string>();
       const authorHints = new Map<string, AuthorHint>();
@@ -295,41 +305,23 @@ export async function emitCommentWriteActivity(
       for (const rec of priorRecords) {
         if (rec.path === record.path) continue;
         const author = extractHumanAuthor(rec);
-        if (!author) continue;
+        if (!author || !authorizedStakeholders.has(author.userId)) continue;
         participantIds.add(author.userId);
         if (!authorHints.has(author.userId) && (author.name || author.handle)) {
           authorHints.set(author.userId, { name: author.name, handle: author.handle });
         }
       }
 
-      const stakeholders = deps.listStakeholderUserIdsSync(auth).filter(isHumanPrincipalId);
-      const mentionCandidates = new Set<string>([...stakeholders, ...participantIds]);
       const mentionHandles = extractMentionsFromRecord(record);
-      const mentionedUserIds = await resolveMentionedUserIds(
-        deps.env,
-        mentionHandles,
-        mentionCandidates,
-        authorHints,
-        actingUserId,
-      );
+      const mentionedUserIds = (
+        await resolveMentionedUserIds(deps.env, mentionHandles, authorizedStakeholders, authorHints, actingUserId)
+      ).filter((uid) => authorizedStakeholders.has(uid));
       const mentionedSet = new Set(mentionedUserIds);
       const replyRecipients = [...participantIds].filter(
-        (uid) => uid !== actingUserId && !mentionedSet.has(uid),
+        (uid) => uid !== actingUserId && !mentionedSet.has(uid) && authorizedStakeholders.has(uid),
       );
 
       const tasks: Promise<unknown>[] = [
-        ...buildMentionDeliveryTasks(deps.env, {
-          orgId: meta.orgId,
-          databaseId: meta.databaseId,
-          databaseName: meta.name,
-          mentionedUserIds,
-          title: `Mentioned you in a reply on ${route}`,
-          body: preview,
-          href,
-          actor,
-          details: { threadId, replyId, route, mentions: mentionHandles },
-          nowIso,
-        }),
         reportDatabaseActivity(deps.env, {
           orgId: meta.orgId,
           databaseId: meta.databaseId,
@@ -342,9 +334,31 @@ export async function emitCommentWriteActivity(
           details: { threadId, replyId, route },
           recipientUserIds: replyRecipients,
           forceUnreadForUserIds: replyRecipients,
+          dedupeKey: `comment-reply:${threadId}`,
+          includeActorAsRecipient: false,
           nowIso,
         }),
       ];
+      if (mentionedUserIds.length > 0) {
+        tasks.push(
+          reportDatabaseActivity(deps.env, {
+            orgId: meta.orgId,
+            databaseId: meta.databaseId,
+            databaseName: meta.name,
+            kind: "comment.mention",
+            title: `Mentioned you in a reply on ${route}`,
+            body: preview,
+            href,
+            actor,
+            details: { threadId, replyId, route, mentions: mentionHandles.slice(0, MAX_MENTION_DETAILS) },
+            forceUnreadForUserIds: mentionedUserIds.slice(0, MAX_MENTION_RECIPIENTS),
+            includeActorAsRecipient: false,
+            touchOrg: false,
+            recordMemberEdit: false,
+            nowIso,
+          }),
+        );
+      }
       await Promise.allSettled(tasks);
       return;
     }
@@ -352,25 +366,16 @@ export async function emitCommentWriteActivity(
     if (
       collectionPath === RESERVED_COMMENTS_COLLECTION &&
       op === "update" &&
+      before?.data?.status !== "resolved" &&
       record.data.status === "resolved"
     ) {
       const threadId = record.id;
       const route = safeCommentRoute(record.data.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
 
-      const recipients = new Set<string>();
-      const threadAuthor = extractHumanAuthor(record);
-      if (threadAuthor && threadAuthor.userId !== actingUserId) {
-        recipients.add(threadAuthor.userId);
-      }
-      for (const uid of deps.listStakeholderUserIdsSync(auth)) {
-        if (isHumanPrincipalId(uid) && uid !== actingUserId) {
-          recipients.add(uid);
-        }
-      }
-
-      const recipientList = [...recipients];
+      const resolveRecipients = [...authorizedStakeholders].filter((uid) => uid !== actingUserId);
       await reportDatabaseActivity(deps.env, {
         orgId: meta.orgId,
         databaseId: meta.databaseId,
@@ -381,8 +386,9 @@ export async function emitCommentWriteActivity(
         href,
         actor,
         details: { threadId, route },
-        recipientUserIds: recipientList,
-        forceUnreadForUserIds: recipientList,
+        recipientUserIds: resolveRecipients,
+        forceUnreadForUserIds: resolveRecipients,
+        includeActorAsRecipient: false,
         nowIso,
       });
     }

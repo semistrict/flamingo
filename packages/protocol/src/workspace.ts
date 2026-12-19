@@ -139,12 +139,24 @@ export interface InboxWatchResponse {
   timedOut: boolean;
 }
 
+const INBOX_HREF_BASE = "https://flamingo.invalid";
+
 /** Validate a relative in-app path (preventing open redirects or `javascript:` URLs). */
 export function sanitizeInboxHref(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_INBOX_HREF_LENGTH) return null;
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) return null;
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const queryOrHashIdx = trimmed.search(/[?#]/);
+  const pathPart = queryOrHashIdx === -1 ? trimmed : trimmed.slice(0, queryOrHashIdx);
+  if (pathPart.includes("\\")) return null;
+  try {
+    const parsed = new URL(trimmed, INBOX_HREF_BASE);
+    if (parsed.origin !== INBOX_HREF_BASE || !parsed.pathname.startsWith("/")) return null;
+  } catch {
+    return null;
+  }
   return trimmed;
 }
 
@@ -157,8 +169,8 @@ export const InboxNotifySchema = z.object({
     .trim()
     .min(1)
     .max(MAX_INBOX_HREF_LENGTH)
-    .refine((v) => v.startsWith("/") && !v.startsWith("//"), {
-      message: "href must be a relative path starting with '/' (not '//').",
+    .refine((v) => sanitizeInboxHref(v) !== null, {
+      message: "href must be a relative path starting with '/' (not '//' or '/\\').",
     })
     .optional(),
   recipientUserId: z.string().min(1).optional(),

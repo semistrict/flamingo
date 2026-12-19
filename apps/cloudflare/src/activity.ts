@@ -55,6 +55,8 @@ export interface DatabaseActivityReport {
   touchOrg?: boolean;
   /** Whether to update the acting user's `lastEditedAt` in `MemberDO` (default true). */
   recordMemberEdit?: boolean;
+  /** Whether to include the acting human user in inbox recipients (default true). */
+  includeActorAsRecipient?: boolean;
   nowIso?: string;
 }
 
@@ -110,7 +112,7 @@ export async function reportDatabaseActivity(
   for (const uid of input.recipientUserIds ?? []) {
     if (isHumanPrincipalId(uid)) recipients.add(uid);
   }
-  if (actingUserId) {
+  if (actingUserId && input.includeActorAsRecipient !== false) {
     recipients.add(actingUserId);
   }
 

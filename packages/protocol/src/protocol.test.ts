@@ -18,6 +18,7 @@ import {
   FlamingoError,
   formatApiKey,
   googleFontsUrlForTheme,
+  InboxNotifySchema,
   matchPathTemplate,
   monotonicIdFactory,
   OrgThemeInputSchema,
@@ -31,6 +32,7 @@ import {
   resolveOrgTheme,
   resolveShellBackgroundCss,
   SANDBOX_URL_IN_TEXT,
+  sanitizeInboxHref,
   stripSandboxUrls,
 } from "./index.ts";
 
@@ -764,5 +766,30 @@ describe("connection providers", () => {
     expect(matchApiPath("/v1/customers*", "/v1/customers")).toBe(false);
     expect(matchApiPath("/v1/customers/**", "/v1/customers/123")).toBe(false);
     expect(matchApiPath("/v1/../admin", "/admin")).toBe(false);
+  });
+
+  it("rejects protocol-relative and backslash open-redirect inbox hrefs", () => {
+    expect(sanitizeInboxHref("/sites/org_1/db_1/pricing#fl-comment=rec_1")).toBe(
+      "/sites/org_1/db_1/pricing#fl-comment=rec_1",
+    );
+    expect(sanitizeInboxHref("/databases/db_1?tab=records")).toBe("/databases/db_1?tab=records");
+
+    for (const bad of [
+      "//evil.example",
+      "//evil.example/path",
+      "/\\evil.example",
+      "/\\evil.example/path",
+      "/foo\\bar",
+      "https://evil.example/path",
+      "javascript:alert(1)",
+      "/\t/evil.example",
+    ]) {
+      expect(sanitizeInboxHref(bad), bad).toBeNull();
+      expect(InboxNotifySchema.safeParse({ title: "Hi", href: bad }).success, bad).toBe(false);
+    }
+
+    expect(
+      InboxNotifySchema.safeParse({ title: "Hi", href: "/sites/org_1/db_1/pricing#fl-comment=rec_1" }).success,
+    ).toBe(true);
   });
 });
