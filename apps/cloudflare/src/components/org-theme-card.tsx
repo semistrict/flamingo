@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { Loader2, Moon, Palette, RotateCcw, Save, Sun } from "lucide-react";
+import { Loader2, Palette, RotateCcw, Save } from "lucide-react";
 import type {
   OrgThemeInput,
   ResolvedOrgTheme,
@@ -19,39 +19,19 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { SelectField } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
+import { ThemeAppearanceControls } from "./settings/theme/theme-appearance-controls";
+import { ThemeColorGrid } from "./settings/theme/theme-color-grid";
+import { initialDarkColors, initialLightColors } from "./settings/theme/theme-fields";
+import { ThemePreview } from "./settings/theme/theme-preview";
+import { ThemeTypographyFields } from "./settings/theme/theme-typography-fields";
 
 interface OrgThemeCardProps {
   orgName: string;
   isOrgAdmin: boolean;
   initialTheme: ResolvedOrgTheme;
   onThemeChange?: (next: ResolvedOrgTheme) => void;
-}
-
-const EDITABLE_COLOR_FIELDS: ReadonlyArray<{
-  key: ThemeColorKey;
-  cssVar: string;
-  label: string;
-  placeholder: string;
-}> = [
-  { key: "primary", cssVar: "--primary", label: "Primary", placeholder: "e.g. #e5487f or oklch(0.69 0.21 355)" },
-  { key: "primaryForeground", cssVar: "--primary-foreground", label: "Primary Text", placeholder: "e.g. #ffffff" },
-  { key: "background", cssVar: "--background", label: "Background", placeholder: "e.g. #11131a" },
-  { key: "foreground", cssVar: "--foreground", label: "Foreground", placeholder: "e.g. #f4f4f8" },
-  { key: "card", cssVar: "--card", label: "Card Surface", placeholder: "e.g. #181a24" },
-  { key: "border", cssVar: "--border", label: "Border", placeholder: "e.g. #2b2f40" },
-];
-
-function initialDarkColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
-  return { ...(theme.config?.colors ?? {}), ...(theme.config?.darkColors ?? {}) };
-}
-
-function initialLightColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
-  return { ...(theme.config?.colors ?? {}), ...(theme.config?.lightColors ?? {}) };
 }
 
 export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange }: OrgThemeCardProps) {
@@ -190,6 +170,8 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
     }
   }
 
+  const controlsDisabled = !isOrgAdmin || saving || resetting;
+
   return (
     <Card>
       <CardHeader>
@@ -220,224 +202,51 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
           </Alert>
         )}
 
-        {/* Live mini preview */}
-        <div
-          className="rounded-lg border p-4 transition-colors"
-          style={{
-            background: previewVar("background", "--background"),
-            color: previewVar("foreground", "--foreground"),
-            borderColor: previewVar("border", "--border"),
-            fontFamily: fontSans.trim() || previewPalette["--font-sans"],
-            borderRadius: radius.trim() || previewPalette["--radius"],
-          }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold">
-                Live Preview ({activeMode === "light" ? "Light" : "Dark"}) — {orgName}
-              </div>
-              <div className="text-xs opacity-75">
-                Pages using <code>var(--background)</code>, <code>var(--card)</code>, and{" "}
-                <code>var(--primary)</code> match automatically.
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span
-                className="inline-flex items-center px-3 py-1.5 text-xs font-medium"
-                style={{
-                  background: previewVar("primary", "--primary"),
-                  color: previewVar("primaryForeground", "--primary-foreground"),
-                  borderRadius: radius.trim() || previewPalette["--radius"],
-                }}
-              >
-                Primary Action
-              </span>
-              <span
-                className="inline-flex items-center border px-3 py-1.5 text-xs font-medium"
-                style={{
-                  background: previewVar("card", "--card"),
-                  borderColor: previewVar("border", "--border"),
-                  borderRadius: radius.trim() || previewPalette["--radius"],
-                }}
-              >
-                Card
-              </span>
-            </div>
-          </div>
-        </div>
+        <ThemePreview
+          orgName={orgName}
+          activeMode={activeMode}
+          fontSans={fontSans}
+          radius={radius}
+          previewPalette={previewPalette}
+          previewVar={previewVar}
+        />
 
         <form onSubmit={handleSave} className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 text-xs">
-              <span className="block font-medium text-muted-foreground">Appearance</span>
-              <SelectField
-                aria-label="Appearance"
-                value={appearance}
-                onValueChange={(next) => {
-                  setAppearance(next);
-                  if (next !== "system") setPreviewMode(next);
-                }}
-                disabled={!isOrgAdmin || saving || resetting}
-                options={[
-                  {
-                    value: "system",
-                    label: "System (default — follows viewer preference + toggle)",
-                  },
-                  { value: "dark", label: "Dark only" },
-                  { value: "light", label: "Light only" },
-                ]}
-              />
-            </div>
-            <label className="space-y-1.5 text-xs">
-              <span className="font-medium text-muted-foreground">Border Radius (--radius)</span>
-              <Input
-                value={radius}
-                onChange={(e) => setRadius(e.target.value)}
-                placeholder="0.625rem"
-                disabled={!isOrgAdmin || saving || resetting}
-              />
-            </label>
-          </div>
+          <ThemeAppearanceControls
+            appearance={appearance}
+            onAppearanceChange={(next) => {
+              setAppearance(next);
+              if (next !== "system") setPreviewMode(next);
+            }}
+            activeMode={activeMode}
+            onPreviewModeChange={setPreviewMode}
+            radius={radius}
+            onRadiusChange={setRadius}
+            disabled={controlsDisabled}
+          />
 
-          {appearance === "system" && (
-            <div className="flex items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-3 py-2">
-              <span className="text-xs text-muted-foreground">
-                Editing <strong className="text-foreground">{activeMode === "light" ? "Light" : "Dark"}</strong> palette
-              </span>
-              <div className="inline-flex items-center gap-1 rounded-md border border-border bg-background p-0.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={activeMode === "dark" ? "default" : "ghost"}
-                  onClick={() => setPreviewMode("dark")}
-                >
-                  <Moon className="size-3" />
-                  <span>Dark</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={activeMode === "light" ? "default" : "ghost"}
-                  onClick={() => setPreviewMode("light")}
-                >
-                  <Sun className="size-3" />
-                  <span>Light</span>
-                </Button>
-              </div>
-            </div>
-          )}
+          <ThemeColorGrid
+            activeMode={activeMode}
+            activeColors={activeColors}
+            setActiveColors={setActiveColors}
+            previewVar={previewVar}
+            disabled={controlsDisabled}
+          />
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {EDITABLE_COLOR_FIELDS.map((field) => {
-              const value = activeColors[field.key] ?? "";
-              return (
-                <label key={`${activeMode}-${field.key}`} className="space-y-1.5 text-xs">
-                  <span className="flex items-center justify-between font-medium text-muted-foreground">
-                    <span>{field.label}</span>
-                    <code className="font-mono text-[10px] opacity-80">{field.cssVar}</code>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="size-8 shrink-0 rounded-md border border-border"
-                      style={{ background: previewVar(field.key, field.cssVar) }}
-                    />
-                    <Input
-                      value={value}
-                      onChange={(e) =>
-                        setActiveColors((prev) => ({ ...prev, [field.key]: e.target.value }))
-                      }
-                      placeholder={field.placeholder}
-                      disabled={!isOrgAdmin || saving || resetting}
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1.5 text-xs">
-              <span className="font-medium text-muted-foreground">Sans Font (--font-sans)</span>
-              <Input
-                value={fontSans}
-                onChange={(e) => setFontSans(e.target.value)}
-                placeholder='"Inter", system-ui, sans-serif'
-                disabled={!isOrgAdmin || saving || resetting}
-                className="font-mono text-xs"
-              />
-            </label>
-            <label className="space-y-1.5 text-xs">
-              <span className="font-medium text-muted-foreground">Mono Font (--font-mono)</span>
-              <Input
-                value={fontMono}
-                onChange={(e) => setFontMono(e.target.value)}
-                placeholder='ui-monospace, "SF Mono", monospace'
-                disabled={!isOrgAdmin || saving || resetting}
-                className="font-mono text-xs"
-              />
-            </label>
-          </div>
-
-          <label className="block space-y-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">
-              Google Fonts (one per line, served via Flamingo&apos;s /fonts proxy)
-            </span>
-            <Textarea
-              value={googleFonts}
-              onChange={(e) => setGoogleFonts(e.target.value)}
-              placeholder={"Plus Jakarta Sans:wght@400;600;700\nJetBrains Mono:wght@400;500"}
-              rows={2}
-              disabled={!isOrgAdmin || saving || resetting}
-              className="font-mono text-xs"
-            />
-          </label>
-
-          <label className="block space-y-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">
-              Agent Design Guidelines (Markdown returned by org_inspect)
-            </span>
-            <Textarea
-              value={guidelines}
-              onChange={(e) => setGuidelines(e.target.value)}
-              placeholder="e.g. Prefer crisp tables with tabular numerals, left sidebar navigation, and concise titles."
-              rows={3}
-              disabled={!isOrgAdmin || saving || resetting}
-              className="text-xs"
-            />
-          </label>
-
-          <label className="block space-y-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">
-              Custom CSS (optional, appended after Flamingo base styles)
-            </span>
-            <Textarea
-              value={customCss}
-              onChange={(e) => setCustomCss(e.target.value)}
-              placeholder=".brand-pill { border: 1px solid var(--primary); }"
-              rows={3}
-              disabled={!isOrgAdmin || saving || resetting}
-              className="font-mono text-xs"
-            />
-          </label>
-
-          {resolved.config?.stylesheets && resolved.config.stylesheets.length > 0 && (
-            <div className="rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-              <div className="font-medium text-foreground">
-                Preserved token stylesheets ({resolved.config.stylesheets.length})
-              </div>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {resolved.config.stylesheets.map((sheet) => (
-                  <code
-                    key={sheet}
-                    className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground/90"
-                  >
-                    {sheet}
-                  </code>
-                ))}
-              </div>
-            </div>
-          )}
+          <ThemeTypographyFields
+            fontSans={fontSans}
+            onFontSansChange={setFontSans}
+            fontMono={fontMono}
+            onFontMonoChange={setFontMono}
+            googleFonts={googleFonts}
+            onGoogleFontsChange={setGoogleFonts}
+            guidelines={guidelines}
+            onGuidelinesChange={setGuidelines}
+            customCss={customCss}
+            onCustomCssChange={setCustomCss}
+            stylesheets={resolved.config?.stylesheets}
+            disabled={controlsDisabled}
+          />
 
           {error && <Alert variant="destructive">{error}</Alert>}
 

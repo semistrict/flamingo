@@ -1,0 +1,133 @@
+import type { LiveQueryServerFrame } from "@flamingo/protocol";
+
+export type PresenceUpdate = "connecting" | "offline" | Extract<LiveQueryServerFrame, { op: "presence" }>;
+
+/**
+ * One shell's cookie-authenticated socket. HttpTransport owns query registration,
+ * replay cursors and reconnects. Its last unsubscribe releases its listeners while
+ * the shell keeps presence alive across frame navigations.
+ */
+export class ShellRealtime {
+  onPresence?: (update: PresenceUpdate) => void;
+  #socket: WebSocket | null = null;
+  #ping?: ReturnType<typeof setInterval>;
+  #retry?: ReturnType<typeof setTimeout>;
+  #idle?: ReturnType<typeof setTimeout>;
+  #backoff = 1000;
+  #hidden = false;
+
+  constructor(private readonly url: string, private readonly presence: boolean) {
+    this.#connect();
+    // A chromeless page may never subscribe. Bound its speculative connection.
+    if (!presence) this.#idle = setTimeout(() => this.#socket?.close(), 10_000);
+  }
+
+  /** Only the exact realtime URL in this shell may borrow the socket. */
+  transportSocket(): typeof WebSocket {
+    return new Proxy(WebSocket, {
+      construct: (Socket, args) => {
+        if (args.length !== 1 || args[0] !== this.url) return Reflect.construct(Socket, args);
+        clearTimeout(this.#idle);
+        return new QueryChannel(this.#connect(), this.presence, () => this.#hidden);
+      },
+    });
+  }
+
+  pageChanged(): void {
+    if (this.presence && this.#socket?.readyState === WebSocket.OPEN) {
+      this.#socket.send(JSON.stringify({ op: "presence", page: location.pathname }));
+    }
+  }
+
+  hide(): void {
+    this.#hidden = true;
+    clearTimeout(this.#idle);
+    clearTimeout(this.#retry);
+    clearInterval(this.#ping);
+    this.#socket?.close(1000, "pagehide");
+    this.#socket = null;
+  }
+
+  show(): void {
+    this.#hidden = false;
+    if (this.presence) this.#connect();
+  }
+
+  #connect(): WebSocket {
+    if (this.#socket && this.#socket.readyState <= WebSocket.OPEN) return this.#socket;
+    clearTimeout(this.#retry);
+    clearInterval(this.#ping);
+    this.onPresence?.("connecting");
+    const socket = new WebSocket(this.url);
+    this.#socket = socket;
+    if (!this.presence) return socket;
+    socket.addEventListener("open", () => {
+      if (socket !== this.#socket) return;
+      this.#backoff = 1000;
+      this.pageChanged();
+      this.#ping = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "ping" }));
+      }, 25_000);
+    });
+    socket.addEventListener("message", (event) => {
+      if (socket !== this.#socket) return;
+      // Avoid parsing large snapshots twice. Fall back to parsing if the server
+      // changes field order or whitespace.
+      const data = String(event.data);
+      if (data.startsWith('{"op":"') && !data.startsWith('{"op":"presence"')) return;
+      let frame: LiveQueryServerFrame;
+      try {
+        frame = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (frame.op === "presence" && Array.isArray(frame.viewers)) this.onPresence?.(frame);
+    });
+    socket.addEventListener("close", () => {
+      if (socket !== this.#socket || this.#hidden) return;
+      this.#socket = null;
+      clearInterval(this.#ping);
+      this.onPresence?.("offline");
+      this.#retry = setTimeout(() => this.#connect(), this.#backoff);
+      this.#backoff = Math.min(this.#backoff * 2, 15_000);
+    });
+    return socket;
+  }
+}
+
+/** WebSocket surface used by HttpTransport, scoped to one multiplexed query connection. */
+class QueryChannel extends EventTarget {
+  readonly OPEN = WebSocket.OPEN;
+  readonly #listeners = new AbortController();
+
+  constructor(private readonly socket: WebSocket, private readonly keepPresence: boolean, hidden: () => boolean) {
+    super();
+    const { signal } = this.#listeners;
+    const open = () => {
+      if (!signal.aborted && socket.readyState === WebSocket.OPEN) this.dispatchEvent(new Event("open"));
+    };
+    // A warm connection can already be open before the transport registers listeners.
+    if (socket.readyState === WebSocket.OPEN) queueMicrotask(open);
+    else socket.addEventListener("open", open, { signal });
+    socket.addEventListener("message", ({ data }) => this.dispatchEvent(new MessageEvent("message", { data })), { signal });
+    socket.addEventListener("close", () => {
+      // Let the transport resume from its own cursor after a back/forward cache restore.
+      const closed = () => this.dispatchEvent(new Event("close"));
+      if (hidden()) window.addEventListener("pageshow", closed, { once: true, signal });
+      else closed();
+    }, { signal });
+  }
+
+  get readyState() {
+    return this.socket.readyState;
+  }
+
+  send(data: string) {
+    this.socket.send(data);
+  }
+
+  close() {
+    this.#listeners.abort();
+    if (!this.keepPresence) this.socket.close();
+  }
+}
