@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
+  Blocks,
   BookOpen,
   Bot,
   Building2,
@@ -10,6 +11,7 @@ import {
   Database,
   ExternalLink,
   Globe,
+  History,
   Home,
   Inbox,
   KeyRound,
@@ -22,8 +24,10 @@ import {
   Plus,
   Puzzle,
   Search,
+  ShieldCheck,
   Star,
   Sun,
+  Terminal,
 } from "lucide-react";
 import type { ThemeAppearance } from "@flamingo/protocol";
 import {
@@ -31,12 +35,14 @@ import {
   type ConsoleDatabaseItem,
 } from "@/server/console-fns.ts";
 import { setAppearancePreference, useAppearance } from "@/components/appearance-toggle";
+import { databaseSitePath } from "@/components/home/home-helpers.ts";
 import { cn } from "@/lib/utils";
 
 export const PENDING_CONSOLE_ACTION_KEY = "flamingo:pending-console-action";
 
 export interface CommandPaletteProps {
   orgId?: string;
+  currentDatabaseId?: string;
   databases?: ReadonlyArray<ConsoleDatabaseItem>;
   onCreateDatabase?: () => void;
   /** Optional external trigger button renderer or trigger className. */
@@ -45,7 +51,7 @@ export interface CommandPaletteProps {
   compactTrigger?: boolean;
 }
 
-type CommandGroup = "Databases" | "Views" | "Settings" | "Actions";
+type CommandGroup = "Current Database" | "Databases" | "Views" | "Settings" | "Actions";
 
 interface PaletteItem {
   id: string;
@@ -58,17 +64,6 @@ interface PaletteItem {
   hasSite?: boolean;
   active?: boolean;
   onSelect: (opts: { shiftKey: boolean }) => void;
-}
-
-function databaseSiteUrl(orgId: string, db: ConsoleDatabaseItem): string {
-  const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(db.id)}`;
-  const route =
-    !db.siteRoute || db.siteRoute === "/"
-      ? "/"
-      : db.siteRoute.startsWith("/")
-        ? db.siteRoute
-        : `/${db.siteRoute}`;
-  return `${base}${route}`;
 }
 
 /** Lightweight fuzzy scorer: exact/prefix > word boundary > substring > ordered subsequence. */
@@ -99,16 +94,75 @@ function fuzzyScore(query: string, target: string): number {
   return qi === q.length ? score : 0;
 }
 
-const GROUP_ORDER: ReadonlyArray<CommandGroup> = ["Databases", "Views", "Settings", "Actions"];
+const GROUP_ORDER: ReadonlyArray<CommandGroup> = [
+  "Current Database",
+  "Databases",
+  "Views",
+  "Settings",
+  "Actions",
+];
+
+const CURRENT_DB_JUMPS: ReadonlyArray<{
+  tab: "pages" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
+  label: string;
+  subtitle: string;
+  keywords: string;
+  icon: typeof Database;
+}> = [
+  {
+    tab: "pages",
+    label: "Pages",
+    subtitle: "Hosted pages and live site files",
+    keywords: "pages site html live hosted web",
+    icon: Globe,
+  },
+  {
+    tab: "records",
+    label: "Records",
+    subtitle: "Browse and edit collections and documents",
+    keywords: "records data collections documents table rows",
+    icon: Database,
+  },
+  {
+    tab: "rules",
+    label: "Rules",
+    subtitle: "Security Rules editor and permissions",
+    keywords: "rules security permissions auth policies",
+    icon: ShieldCheck,
+  },
+  {
+    tab: "bindings",
+    label: "Bindings & Code Runner",
+    subtitle: "Stored bindings and sandboxed code runner",
+    keywords: "bindings code runner execute scripts modules",
+    icon: Blocks,
+  },
+  {
+    tab: "checkpoints",
+    label: "Checkpoints",
+    subtitle: "Snapshots and point-in-time rollback",
+    keywords: "checkpoints snapshots backups restore rollback pitr",
+    icon: History,
+  },
+  {
+    tab: "logs",
+    label: "Logs",
+    subtitle: "Page console output and failed requests",
+    keywords: "logs console errors debug requests output",
+    icon: Terminal,
+  },
+];
 
 export function CommandPalette({
   orgId,
+  currentDatabaseId,
   databases,
   onCreateDatabase,
   triggerClassName,
   compactTrigger = false,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { appearance } = useAppearance();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -123,6 +177,22 @@ export function CommandPalette({
 
   const effectiveOrgId = orgId ?? fetchedOrgId;
   const effectiveDatabases = databases ?? fetchedDatabases ?? [];
+
+  const routeContext = useMemo(() => {
+    const match = /^\/databases\/([^/]+)(?:\/([^/]+))?\/?$/.exec(location.pathname);
+    let routeDbId: string | undefined;
+    if (match?.[1]) {
+      try {
+        routeDbId = decodeURIComponent(match[1]);
+      } catch {
+        routeDbId = match[1];
+      }
+    }
+    const databaseId = currentDatabaseId ?? routeDbId;
+    const activeTab =
+      routeDbId && databaseId === routeDbId ? (match?.[2] || "records") : undefined;
+    return { databaseId, activeTab };
+  }, [currentDatabaseId, location.pathname]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -185,6 +255,33 @@ export function CommandPalette({
   }, []);
 
   const allItems = useMemo<PaletteItem[]>(() => {
+    const activeDb = routeContext.databaseId
+      ? effectiveDatabases.find((db) => db.id === routeContext.databaseId)
+      : undefined;
+    const currentDbItems: PaletteItem[] = routeContext.databaseId
+      ? CURRENT_DB_JUMPS.map((jump) => {
+          const targetDbId = routeContext.databaseId!;
+          const dbHint = activeDb
+            ? `${activeDb.name}${activeDb.slug?.trim() ? ` /${activeDb.slug.trim()}` : ""}`
+            : targetDbId;
+          return {
+            id: `current-db:${jump.tab}`,
+            group: "Current Database",
+            label: jump.label,
+            subtitle: jump.subtitle,
+            keywords: `current database inspector ${jump.tab} ${jump.label} ${jump.keywords} ${dbHint}`,
+            icon: jump.icon,
+            active: routeContext.activeTab === jump.tab,
+            onSelect: () => {
+              void navigate({
+                to: "/databases/$databaseId/$tab",
+                params: { databaseId: targetDbId, tab: jump.tab },
+              });
+            },
+          };
+        })
+      : [];
+
     const sortedDbs = [...effectiveDatabases].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1;
       const aTs = a.lastOpenedAt ?? a.updatedAt ?? a.createdAt;
@@ -192,23 +289,33 @@ export function CommandPalette({
       return bTs.localeCompare(aTs);
     });
 
-    const dbItems: PaletteItem[] = sortedDbs.map((db) => ({
-      id: `db:${db.id}`,
-      group: "Databases",
-      label: db.name,
-      subtitle: db.hasSite ? `${db.id} · Live site` : db.id,
-      keywords: `${db.name} ${db.id} database ${db.starred ? "starred favorite" : ""} ${db.hasSite ? "site live page" : ""}`,
-      icon: db.hasSite ? Globe : Database,
-      starred: db.starred,
-      hasSite: db.hasSite,
-      onSelect: ({ shiftKey }) => {
-        if (shiftKey && db.hasSite && effectiveOrgId) {
-          window.open(databaseSiteUrl(effectiveOrgId, db), "_blank", "noopener,noreferrer");
-          return;
-        }
-        void navigate({ to: "/databases/$databaseId", params: { databaseId: db.id } });
-      },
-    }));
+    const dbItems: PaletteItem[] = sortedDbs.map((db) => {
+      const slug = db.slug?.trim();
+      const subtitle = [slug ? `/${slug}` : null, db.id, db.hasSite ? "Live site" : null]
+        .filter(Boolean)
+        .join(" · ");
+      return {
+        id: `db:${db.id}`,
+        group: "Databases",
+        label: db.name,
+        subtitle,
+        keywords: `${db.name} ${slug ? `${slug} /${slug} ` : ""}${db.id} database ${db.starred ? "starred favorite" : ""} ${db.hasSite ? "site live page" : ""}`,
+        icon: db.hasSite ? Globe : Database,
+        starred: db.starred,
+        hasSite: db.hasSite,
+        onSelect: ({ shiftKey }) => {
+          if (shiftKey && db.hasSite && (db.siteUrl?.trim() || effectiveOrgId)) {
+            window.open(
+              databaseSitePath(effectiveOrgId ?? "", db.id, db.siteRoute, db.siteUrl),
+              "_blank",
+              "noopener,noreferrer",
+            );
+            return;
+          }
+          void navigate({ to: "/databases/$databaseId", params: { databaseId: db.id } });
+        },
+      };
+    });
 
     const viewItems: PaletteItem[] = [
       {
@@ -381,8 +488,8 @@ export function CommandPalette({
       })),
     ];
 
-    return [...dbItems, ...viewItems, ...settingsItems, ...actionItems];
-  }, [appearance, effectiveDatabases, effectiveOrgId, navigate, onCreateDatabase]);
+    return [...currentDbItems, ...dbItems, ...viewItems, ...settingsItems, ...actionItems];
+  }, [appearance, effectiveDatabases, effectiveOrgId, navigate, onCreateDatabase, routeContext]);
 
   const filteredItems = useMemo(() => {
     const trimmed = query.trim();
