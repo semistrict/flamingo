@@ -203,6 +203,7 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async (opts?: { isRefresh?: boolean }) => {
     abortRef.current?.abort();
@@ -262,7 +263,8 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
 
   async function handleSubmitReply(thread: ConsoleCommentThread) {
     const bodyText = (replyDrafts[thread.id] ?? "").trim();
-    if (!bodyText || submittingIds.has(thread.id)) return;
+    if (!bodyText || submittingRef.current.has(thread.id)) return;
+    submittingRef.current.add(thread.id);
     setSubmittingIds((prev) => new Set(prev).add(thread.id));
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`, {
@@ -279,8 +281,12 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
       setReplyDrafts((prev) => { const next = { ...prev }; delete next[thread.id]; return next; });
       setData((prev) => (prev ? { ...prev, threads: appendReply(prev.threads, thread.id, created) } : prev));
       toastManager.add({ title: "Reply posted", type: "success" });
+      void load({ isRefresh: true });
     } catch (err) { toastError("Could not post reply", err); }
-    finally { setSubmittingIds((prev) => { const next = new Set(prev); next.delete(thread.id); return next; }); }
+    finally {
+      submittingRef.current.delete(thread.id);
+      setSubmittingIds((prev) => { const next = new Set(prev); next.delete(thread.id); return next; });
+    }
   }
 
   async function handleToggleStatus(thread: ConsoleCommentThread) {

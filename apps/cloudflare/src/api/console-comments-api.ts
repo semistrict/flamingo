@@ -354,9 +354,9 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
 
     if (replyMatch && request.method === "DELETE") {
       const databaseId = decodeSegment(replyMatch[1]!, "database");
+      const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "delete a comment reply");
       const threadId = assertSafeDocId(decodeSegment(replyMatch[2]!, "comment thread"), "comment thread");
       const replyId = assertSafeDocId(decodeSegment(replyMatch[3]!, "comment reply"), "comment reply");
-      const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "delete a comment reply");
       const { deletedCount } = await deleteCommentSubtree(
         db,
         auth,

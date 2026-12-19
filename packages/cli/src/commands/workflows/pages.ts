@@ -92,34 +92,32 @@ function parseRequiredTitle(raw: string | undefined): string {
 
 function printPagesDryRun(ctx: CliContext, command: string, payload: Record<string, unknown>): void {
   const spec = findCommand("pages_manage");
+  if (!spec) {
+    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'pages_manage'.");
+  }
   const previewDb = ctx.defaultDatabaseId?.trim();
   const inputForValidation = {
     databaseId: previewDb || "<databaseId>",
     ...payload,
   };
-  let validated: Record<string, unknown> = {
-    ...(previewDb ? { databaseId: previewDb } : {}),
-    ...payload,
-  };
-  if (spec) {
-    const parsed = spec.input.safeParse(inputForValidation);
-    if (!parsed.success) {
-      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-      throw new FlamingoError("INVALID_QUERY", `Invalid input for pages_manage: ${issues.join("; ")}`, {
-        details: {
-          command: "pages_manage",
-          issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-        },
-        hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema pages_manage' for exact input schema.",
-      });
-    }
-    const data = parsed.data as Record<string, unknown>;
-    if (!previewDb) {
-      const { databaseId: _placeholder, ...rest } = data;
-      validated = rest;
-    } else {
-      validated = data;
-    }
+  const parsed = spec.input.safeParse(inputForValidation);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+    throw new FlamingoError("INVALID_QUERY", `Invalid input for pages_manage: ${issues.join("; ")}`, {
+      details: {
+        command: "pages_manage",
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+      },
+      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema pages_manage' for exact input schema.",
+    });
+  }
+  const data = parsed.data as Record<string, unknown>;
+  let validated: Record<string, unknown>;
+  if (!previewDb) {
+    const { databaseId: _placeholder, ...rest } = data;
+    validated = rest;
+  } else {
+    validated = data;
   }
   printJson(ctx.io, {
     command,
