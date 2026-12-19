@@ -478,6 +478,11 @@ describe("universal --dry-run & destructive guard", () => {
       "database checkpoint",
       "database rollback",
       "database delete",
+      "teams create",
+      "teams rename",
+      "teams add-member",
+      "teams remove-member",
+      "teams delete",
     ]);
 
     for (const cmd of WORKFLOW_COMMANDS) {

@@ -18,6 +18,7 @@ import { ROLES_COMMANDS } from "./workflows/roles.ts";
 import { THEME_COMMANDS } from "./workflows/theme.ts";
 import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
 import { DATABASE_COMMANDS } from "./workflows/database.ts";
+import { ORG_TEAMS_COMMANDS } from "./workflows/org-teams.ts";
 
 export { formatPagesPushOutput } from "./workflows/pages.ts";
 export {
@@ -68,4 +69,5 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...THEME_COMMANDS,
   ...CODE_BINDINGS_COMMANDS,
   ...DATABASE_COMMANDS,
+  ...ORG_TEAMS_COMMANDS,
 ];
