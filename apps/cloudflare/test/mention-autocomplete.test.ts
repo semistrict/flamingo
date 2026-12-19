@@ -5,6 +5,7 @@ vi.mock("@/components/ui/textarea", () => ({ Textarea: () => null }));
 
 import {
   applyMentionInsertion,
+  buildMentionCandidates,
   deriveMentionHandle,
   detectActiveMention,
   filterMentionCandidates,
@@ -61,6 +62,64 @@ describe("deriveMentionHandle", () => {
   it("returns null when no valid handle can be derived", () => {
     expect(deriveMentionHandle({ userId: "", displayName: null, email: null })).toBeNull();
     expect(deriveMentionHandle({ userId: "___", displayName: "!!!", email: "@@@" })).toBeNull();
+  });
+});
+
+describe("buildMentionCandidates", () => {
+  it("disambiguates colliding email local-parts using distinct displayName slugs", () => {
+    const candidates = buildMentionCandidates([
+      { userId: "usr_a", displayName: "Alice Johnson", email: "alice@acme.co" },
+      { userId: "usr_b", displayName: "Alice Smith", email: "alice@partner.io" },
+      { userId: "usr_c", displayName: "Bob Lee", email: "bob@acme.co" },
+    ]);
+    expect(candidates.map((c) => ({ userId: c.userId, handle: c.handle }))).toEqual([
+      { userId: "usr_a", handle: "alice-johnson" },
+      { userId: "usr_b", handle: "alice-smith" },
+      { userId: "usr_c", handle: "bob" },
+    ]);
+    expect(new Set(candidates.map((c) => c.handle)).size).toBe(3);
+  });
+
+  it("falls back to lowercase userId handles when secondary slugs collide or are reserved", () => {
+    const sameName = buildMentionCandidates([
+      { userId: "usr_Alice_1", displayName: "Alice", email: "alice@acme.co" },
+      { userId: "usr_Alice_2", displayName: "Alice", email: "alice@partner.io" },
+    ]);
+    expect(sameName.map((c) => ({ userId: c.userId, handle: c.handle }))).toEqual([
+      { userId: "usr_Alice_1", handle: "usr_alice_1" },
+      { userId: "usr_Alice_2", handle: "usr_alice_2" },
+    ]);
+    expect(new Set(sameName.map((c) => c.handle)).size).toBe(2);
+    for (const c of sameName) {
+      expect(extractCommentMentions(`Ping @${c.handle}`)).toEqual([c.handle]);
+    }
+
+    const reservedSecondary = buildMentionCandidates([
+      { userId: "usr_1", displayName: "Alice Johnson", email: "alice@acme.co" },
+      { userId: "usr_2", displayName: "Alice Smith", email: "alice@partner.io" },
+      { userId: "usr_3", displayName: "Other", email: "alice-johnson@acme.co" },
+    ]);
+    expect(reservedSecondary.map((c) => ({ userId: c.userId, handle: c.handle }))).toEqual([
+      { userId: "usr_1", handle: "usr_1" },
+      { userId: "usr_2", handle: "alice-smith" },
+      { userId: "usr_3", handle: "alice-johnson" },
+    ]);
+    expect(new Set(reservedSecondary.map((c) => c.handle)).size).toBe(3);
+  });
+
+  it("deduplicates by userId without triggering a false collision", () => {
+    const candidates = buildMentionCandidates([
+      { userId: "usr_1", displayName: "Alice Johnson", email: "alice@acme.co" },
+      { userId: "usr_1", displayName: "Alice Johnson", email: "alice@acme.co" },
+    ]);
+    expect(candidates).toEqual([
+      {
+        userId: "usr_1",
+        handle: "alice",
+        displayName: "Alice Johnson",
+        email: "alice@acme.co",
+      },
+    ]);
   });
 });
 

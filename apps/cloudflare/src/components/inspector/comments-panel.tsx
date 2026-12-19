@@ -24,7 +24,7 @@ import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 import {
-  deriveMentionHandle,
+  buildMentionCandidates,
   MentionTextarea,
   type MentionCandidate,
 } from "./mention-textarea";
@@ -360,26 +360,45 @@ export function CommentsPanel({ databaseId, sessionId, onOpenCountChange }: Comm
         });
         if (!res.ok || controller.signal.aborted) return;
         const body = (await res.json().catch(() => null)) as {
+          grants?: Array<{
+            principalId?: unknown;
+            principalType?: unknown;
+            roles?: unknown;
+          }>;
           members?: Array<{
             userId?: unknown;
             displayName?: unknown;
             email?: unknown;
+            status?: unknown;
           }>;
         } | null;
-        if (controller.signal.aborted || !Array.isArray(body?.members)) return;
-        const seen = new Set<string>();
-        const next: MentionCandidate[] = [];
+        if (controller.signal.aborted || !Array.isArray(body?.members) || !Array.isArray(body?.grants)) return;
+        const grantedUserIds = new Set<string>();
+        for (const grant of body.grants) {
+          if (
+            grant.principalType === "user" &&
+            typeof grant.principalId === "string" &&
+            grant.principalId &&
+            (!Array.isArray(grant.roles) || grant.roles.length > 0)
+          ) {
+            grantedUserIds.add(grant.principalId);
+          }
+        }
+        const activeStakeholders: Array<{
+          userId: string;
+          displayName: string | null;
+          email: string | null;
+        }> = [];
         for (const member of body.members) {
           const userId = typeof member.userId === "string" ? member.userId : "";
-          if (!userId || seen.has(userId)) continue;
+          if (!userId || !grantedUserIds.has(userId)) continue;
+          const isActive = !member.status || member.status === "active";
+          if (!isActive) continue;
           const displayName = typeof member.displayName === "string" ? member.displayName : null;
           const email = typeof member.email === "string" ? member.email : null;
-          const handle = deriveMentionHandle({ userId, displayName, email });
-          if (!handle) continue;
-          seen.add(userId);
-          next.push({ userId, handle, displayName, email });
+          activeStakeholders.push({ userId, displayName, email });
         }
-        setMentionCandidates(next);
+        setMentionCandidates(buildMentionCandidates(activeStakeholders));
       } catch {
         // Non-fatal: mention autocomplete degrades silently to an empty list.
       }

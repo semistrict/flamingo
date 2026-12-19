@@ -271,28 +271,47 @@ export function InspectorHeader({
             )}
           </div>
 
-          {livePresence.length > 0 && (
-            <button
-              type="button"
-              onClick={onOpenPresence}
-              disabled={!onOpenPresence}
-              title={`Active viewers:\n${livePresence
-                .map((v) => {
-                  const route = compactPresenceRoute(v.page);
-                  const tabs = v.tabs > 1 ? ` · ${v.tabs} tabs` : "";
-                  return `${v.name} (${route})${tabs}`;
-                })
-                .join("\n")}`}
-              aria-label={`${livePresence.length} live ${livePresence.length === 1 ? "viewer" : "viewers"} — inspect active presence`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-emerald-500/10 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
-            >
-              <span className="relative flex size-2" aria-hidden="true">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-75" />
-                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+          {livePresence.length > 0 && (() => {
+            const presenceTitle = `Active viewers:\n${livePresence
+              .map((v) => {
+                const route = compactPresenceRoute(v.page);
+                const tabs = v.tabs > 1 ? ` · ${v.tabs} tabs` : "";
+                return `${v.name} (${route})${tabs}`;
+              })
+              .join("\n")}`;
+            const viewerLabel = `${livePresence.length} live ${livePresence.length === 1 ? "viewer" : "viewers"}`;
+            const presenceContent = (
+              <>
+                <span className="relative flex size-2" aria-hidden="true">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-75 motion-reduce:animate-none" />
+                  <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+                </span>
+                <span className="tabular-nums">{livePresence.length} live</span>
+              </>
+            );
+            const baseClass =
+              "inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300";
+            return onOpenPresence ? (
+              <button
+                type="button"
+                onClick={onOpenPresence}
+                title={presenceTitle}
+                aria-label={`${viewerLabel} — inspect active presence`}
+                className={`${baseClass} transition-colors hover:bg-emerald-500/20 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none dark:hover:bg-emerald-500/25`}
+              >
+                {presenceContent}
+              </button>
+            ) : (
+              <span
+                role="status"
+                title={presenceTitle}
+                aria-label={viewerLabel}
+                className={baseClass}
+              >
+                {presenceContent}
               </span>
-              <span className="tabular-nums">{livePresence.length} live</span>
-            </button>
-          )}
+            );
+          })()}
 
           {overview.isOwner && (
             <ShareDatabasePopover

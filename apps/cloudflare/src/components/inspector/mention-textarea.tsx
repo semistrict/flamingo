@@ -46,6 +46,78 @@ export function deriveMentionHandle(member: {
   return toValidMentionHandle(member.displayName) ?? toValidMentionHandle(member.userId);
 }
 
+/**
+ * Build mention candidates deduplicated by `userId`.
+ * When multiple distinct users share the same derived handle, try each user's
+ * displayName slug (if distinct and unused), falling back to the lowercase `userId` handle.
+ */
+export function buildMentionCandidates(
+  members: readonly {
+    userId: string;
+    displayName?: string | null;
+    email?: string | null;
+  }[],
+): MentionCandidate[] {
+  const seen = new Set<string>();
+  const entries: Array<{
+    userId: string;
+    displayName: string | null;
+    email: string | null;
+    preferred: string;
+    secondary: string | null;
+  }> = [];
+
+  for (const member of members) {
+    if (!member.userId || seen.has(member.userId)) continue;
+    const displayName = member.displayName ?? null;
+    const email = member.email ?? null;
+    const preferred = deriveMentionHandle({ userId: member.userId, displayName, email });
+    if (!preferred) continue;
+    seen.add(member.userId);
+    entries.push({
+      userId: member.userId,
+      displayName,
+      email,
+      preferred,
+      secondary: toValidMentionHandle(displayName),
+    });
+  }
+
+  const preferredCounts = new Map<string, number>();
+  for (const entry of entries) {
+    preferredCounts.set(entry.preferred, (preferredCounts.get(entry.preferred) ?? 0) + 1);
+  }
+
+  const secondaryCounts = new Map<string, number>();
+  for (const entry of entries) {
+    if ((preferredCounts.get(entry.preferred) ?? 0) <= 1) continue;
+    if (!entry.secondary || preferredCounts.has(entry.secondary)) continue;
+    secondaryCounts.set(entry.secondary, (secondaryCounts.get(entry.secondary) ?? 0) + 1);
+  }
+
+  return entries.map((entry) => {
+    const isColliding = (preferredCounts.get(entry.preferred) ?? 0) > 1;
+    let handle = entry.preferred;
+    if (isColliding) {
+      if (
+        entry.secondary &&
+        !preferredCounts.has(entry.secondary) &&
+        secondaryCounts.get(entry.secondary) === 1
+      ) {
+        handle = entry.secondary;
+      } else {
+        handle = toValidMentionHandle(entry.userId) ?? entry.userId.toLowerCase();
+      }
+    }
+    return {
+      userId: entry.userId,
+      handle,
+      displayName: entry.displayName,
+      email: entry.email,
+    };
+  });
+}
+
 /** Detect an active `@query` token before `cursor` (not inside emails or mid-word). */
 export function detectActiveMention(value: string, cursor: number): ActiveMentionRange | null {
   if (cursor <= 0 || cursor > value.length) return null;
@@ -119,7 +191,7 @@ export interface MentionTextareaProps
 
 export function MentionTextarea({
   ref, value, onValueChange, candidates, popoverPlacement = "bottom",
-  disabled, onKeyDown, onClick, onKeyUp, onBlur, className, ...props
+  disabled, onKeyDown, onClick, onSelect, onKeyUp, onBlur, className, ...props
 }: MentionTextareaProps) {
   const listboxId = useId();
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -134,6 +206,16 @@ export function MentionTextarea({
       else if (ref) ref.current = node;
     },
     [ref],
+  );
+
+  const syncMentionFromElement = useCallback(
+    (el: HTMLTextAreaElement) => {
+      const nextPos = el.selectionStart ?? el.value.length;
+      setCursor(nextPos);
+      const nextMention = detectActiveMention(el.value, nextPos);
+      if (!nextMention || nextMention.start !== dismissedStart) setDismissedStart(null);
+    },
+    [dismissedStart],
   );
 
   const activeMention = useMemo(
@@ -171,31 +253,33 @@ export function MentionTextarea({
         value={value}
         disabled={disabled}
         className={className}
+        role="combobox"
         aria-autocomplete="list"
-        aria-expanded={isOpen ? true : undefined}
+        aria-expanded={isOpen}
         aria-controls={isOpen ? listboxId : undefined}
         aria-activedescendant={isOpen ? `${listboxId}-opt-${safeIndex}` : undefined}
         onChange={(e) => {
-          const nextValue = e.target.value;
-          const nextPos = e.target.selectionStart ?? nextValue.length;
-          setCursor(nextPos);
           setActiveIndex(0);
-          const nextMention = detectActiveMention(nextValue, nextPos);
-          if (!nextMention || nextMention.start !== dismissedStart) setDismissedStart(null);
-          onValueChange(nextValue);
+          syncMentionFromElement(e.target);
+          onValueChange(e.target.value);
         }}
         onClick={(e) => {
-          setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+          syncMentionFromElement(e.currentTarget);
           onClick?.(e);
         }}
+        onSelect={(e) => {
+          syncMentionFromElement(e.currentTarget);
+          onSelect?.(e);
+        }}
         onKeyUp={(e) => {
-          if (!NAV_KEYS.has(e.key)) {
-            setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+          if (!isOpen || !NAV_KEYS.has(e.key)) {
+            syncMentionFromElement(e.currentTarget);
           }
           onKeyUp?.(e);
         }}
         onBlur={(e) => { setCursor(null); setDismissedStart(null); onBlur?.(e); }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (isOpen && !((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
@@ -239,6 +323,7 @@ export function MentionTextarea({
                 id={`${listboxId}-opt-${index}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={isActive}
                 onMouseDown={(e) => { e.preventDefault(); selectCandidate(candidate); }}
                 onMouseEnter={() => setActiveIndex(index)}
