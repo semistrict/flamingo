@@ -190,93 +190,36 @@ export function HostChips({ hosts }: { hosts: readonly string[] }) {
   );
 }
 
-function classifyPath(path: string): { kind: "exact" | "prefix" | "wildcard"; label: string } {
-  if (!path.includes("*")) {
-    return { kind: "exact", label: "Exact path" };
-  }
-  if (path.endsWith("/*") || path === "/*") {
-    return { kind: "prefix", label: "Wildcard prefix (*)" };
-  }
-  return { kind: "wildcard", label: "Wildcard (*)" };
-}
-
 export function Permissions({ api }: Pick<AccessRequest, "api">) {
   const { auth } = api;
   if (auth.type !== "connection") return null;
   const matchedProvider = matchProviderByHosts(api.hosts);
-  const hasWildcard = api.paths.some((path) => path.includes("*"));
 
   return (
     <div className="space-y-3 rounded-xl border border-border/85 bg-muted/30 p-3.5 text-sm [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {matchedProvider && (
-            <Badge variant="secondary" className="gap-1.5 py-0.5">
-              <ProviderIcon provider={matchedProvider} size="sm" className="size-4 rounded text-[9px]" />
-              <span>{matchedProvider.name}</span>
-            </Badge>
-          )}
-          {api.methods.map((method) => (
-            <Badge key={method} variant="outline" className="font-mono text-[10px]">
-              {method}
-            </Badge>
-          ))}
-        </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {matchedProvider && (
+          <Badge variant="secondary" className="gap-1.5 py-0.5">
+            <ProviderIcon provider={matchedProvider} size="sm" className="size-4 rounded text-[9px]" />
+            <span>{matchedProvider.name}</span>
+          </Badge>
+        )}
+        <Badge variant="outline" className="font-mono text-[11px]">
+          {auth.name}
+        </Badge>
       </div>
 
       <div className="space-y-1.5">
         <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-          Allowed {api.hosts.length === 1 ? "host" : `hosts (${api.hosts.length})`}
+          Target {api.hosts.length === 1 ? "host" : `hosts (${api.hosts.length})`}
         </p>
         <HostChips hosts={api.hosts} />
       </div>
 
-      <div className="space-y-1.5">
-        <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-          Allowed paths
-        </p>
-        <div className="space-y-1.5">
-          {api.paths.map((path) => {
-            const classification = classifyPath(path);
-            return (
-              <div
-                key={path}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/75 px-2.5 py-1.5"
-              >
-                <code className="font-mono text-xs text-foreground">{path}</code>
-                {classification.kind === "exact" ? (
-                  <Badge variant="secondary" className="px-2 py-0 text-[10px]">
-                    {classification.label}
-                  </Badge>
-                ) : (
-                  <Badge
-                    variant="outline"
-                    className="border-amber-500/45 bg-amber-500/12 px-2 py-0 text-[10px] text-amber-800 dark:text-amber-200"
-                  >
-                    {classification.label}
-                  </Badge>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        {hasWildcard && (
-          <p className="text-xs text-muted-foreground">
-            <code>*</code> matches one path segment. A trailing <code>/*</code> includes the parent path and all subpaths.
-          </p>
-        )}
-      </div>
-
-      <p className="text-xs text-muted-foreground">
-        {auth.tools.length
-          ? `MCP tools limited to: ${auth.tools.join(", ")} (any arguments).`
-          : "Allows any query parameters and request body on the permitted methods and paths."}
-      </p>
-
       {auth.scopes.length > 0 && (
         <div className="space-y-1">
           <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Requested OAuth scopes
+            Requested scopes
           </p>
           <div className="flex flex-wrap gap-1.5">
             {auth.scopes.map((scope) => (
@@ -285,6 +228,24 @@ export function Permissions({ api }: Pick<AccessRequest, "api">) {
                 className="rounded border border-border/75 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
               >
                 {scope}
+              </code>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {auth.tools.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            MCP tools
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {auth.tools.map((tool) => (
+              <code
+                key={tool}
+                className="rounded border border-border/75 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+              >
+                {tool}
               </code>
             ))}
           </div>

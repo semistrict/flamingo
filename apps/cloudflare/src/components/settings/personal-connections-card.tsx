@@ -540,14 +540,18 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
                               >
                                 <div className="min-w-0 space-y-0.5">
                                   <div className="font-medium text-foreground">
-                                    {grant.databaseName ?? grant.databaseId}{" "}
-                                    <span className="font-mono text-[11px] text-muted-foreground">
-                                      ({grant.apiAlias})
-                                    </span>
+                                    {grant.databaseName ?? grant.databaseId}
+                                    {grant.apiAlias && grant.apiAlias !== conn.name && (
+                                      <>
+                                        {" "}
+                                        <span className="font-mono text-[11px] text-muted-foreground">
+                                          ({grant.apiAlias})
+                                        </span>
+                                      </>
+                                    )}
                                   </div>
                                   <div className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-                                    {grant.methods.join(", ")} · {grant.hosts.join(", ")} ·{" "}
-                                    {grant.paths.join(", ")}
+                                    {grant.hosts.join(", ")}
                                   </div>
                                 </div>
                                 <Button

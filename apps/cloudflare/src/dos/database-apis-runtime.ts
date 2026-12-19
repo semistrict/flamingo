@@ -1,6 +1,7 @@
 import {
   createId,
   doNames,
+  findProviderById,
   FlamingoError,
   matchApiPath,
   matchProviderByHosts,
@@ -267,22 +268,26 @@ export class DatabaseApisRuntimeStore {
         if (info?.suspended) {
           return { ...common, needsGrant: true, grantState: "needs_setup" as const };
         }
-        if (!info || !info.exists || !info.hasGrant) {
-          if (canUsePersonal && !providerEntry?.awsOidc && info?.registration?.kind !== "aws_oidc") {
-            const personal = personalByAlias.get(a.id);
-            if (personal?.granted && personal.hostsMatch) {
-              return {
-                ...common,
-                auth: "headers" as const,
-                tokens: "viewer" as const,
-                connected: true,
-                grantState: "ready" as const,
-              };
-            }
+        const namedProvider = findProviderById(a.api.auth.name.toLowerCase());
+        const isAws = Boolean(
+          providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc,
+        );
+        if (canUsePersonal && !isAws) {
+          const personal = personalByAlias.get(a.id);
+          if (personal?.granted && personal.hostsMatch) {
+            return {
+              ...common,
+              auth: "headers" as const,
+              tokens: "viewer" as const,
+              connected: true,
+              grantState: "ready" as const,
+            };
           }
-          if (!info || !info.exists) {
-            return { ...common, needsGrant: true, grantState: "needs_setup" as const };
-          }
+        }
+        if (!info || !info.exists) {
+          return { ...common, needsGrant: true, grantState: "needs_setup" as const };
+        }
+        if (!info.hasGrant) {
           return { ...common, needsGrant: true, grantState: "needs_grant" as const };
         }
         if (!info.canResolve) {

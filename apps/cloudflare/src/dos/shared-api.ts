@@ -202,29 +202,40 @@ export async function probeProvider(request: ProviderRequest, registration: Regi
 }
 
 export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer) {
-  const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
-  const grant = await org.resolveConnection(consumer, auth);
   const requested = consumer.api.auth;
   if (requested.type !== "connection") denied();
+  const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+  const eligiblePersonal = canUsePersonalConnection(auth) && Boolean(auth.uid);
+  const [grant, personal] = await Promise.all([
+    org.resolveConnection(consumer, auth),
+    eligiblePersonal
+      ? accountOwner(env, auth)
+          .resolvePersonalConnectionCredential({
+            name: requested.name,
+            databaseId: consumer.db,
+            apiAlias: consumer.alias,
+            generation: consumer.generation,
+            hosts: consumer.api.hosts,
+            paths: consumer.api.paths,
+            methods: consumer.api.methods,
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
   if (!grant) {
-    if (!canUsePersonalConnection(auth)) denied();
+    if (!eligiblePersonal || !personal) denied();
     const [info] = await org.inspectConnectionsForConsumers([consumer], auth);
     if (info?.suspended) {
       denied("This connection is suspended by your organization.");
     }
+    const namedProvider = findProviderById(requested.name.toLowerCase());
+    if ((info?.registration && isAwsOidc(info.registration)) || namedProvider?.awsOidc) {
+      denied();
+    }
     if (requested.tools.length && (consumer.api.methods.length !== 1 || consumer.api.methods[0] !== "POST")) {
       denied("MCP tools require POST only.");
     }
-    const personal = await accountOwner(env, auth).resolvePersonalConnectionCredential({
-      name: requested.name,
-      databaseId: consumer.db,
-      apiAlias: consumer.alias,
-      generation: consumer.generation,
-      hosts: consumer.api.hosts,
-      paths: consumer.api.paths,
-      methods: consumer.api.methods,
-    });
-    if (!personal || !hostsCover(personal.hosts, consumer.api.hosts)) denied();
+    if (!hostsCover(personal.hosts, consumer.api.hosts)) denied();
     const registration = syntheticRegistrationForPersonalConnection(personal);
     const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
     const { headers, query } = credentialFields(registration, personal.secret);
@@ -256,6 +267,15 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   const { name, key, revision, registration, instance } = grant;
   checkConsumer(name, registration, consumer);
   const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
+  const namedProvider = findProviderById(requested.name.toLowerCase());
+  const personalRegistration =
+    personal &&
+    !isAwsOidc(registration) &&
+    !provider?.awsOidc &&
+    !namedProvider?.awsOidc &&
+    hostsCover(personal.hosts, consumer.api.hosts)
+      ? syntheticRegistrationForPersonalConnection(personal)
+      : null;
   const userOAuth = isUserOAuth(registration);
   const clientCreds = isClientCredentials(registration);
   const settings = userOAuth ? oauthSettings(registration) : null;
@@ -273,6 +293,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
     account, binding, client, kind: registration.kind, registration, maintainers: grant.maintainers,
     provider: provider?.id ?? null,
     async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
+      if (personalRegistration) return { auth: "headers", tokens: "viewer", connected: true };
       if (!settings) return { auth: "headers", tokens: null, connected: null };
       const { connected } = await accountOwner(env, auth).accountStatus(account);
       return { auth: "oauth2", tokens: "viewer", connected };
@@ -285,6 +306,16 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       };
     },
     async plan(opts?: { forceRefresh?: boolean }): Promise<SharedApiCallPlan> {
+      if (personal && personalRegistration) {
+        const { headers, query } = credentialFields(personalRegistration, personal.secret);
+        return {
+          apiId: consumer.alias,
+          shared: true,
+          tools: requested.tools,
+          query,
+          headers,
+        };
+      }
       if (isAwsOidc(registration)) {
         const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
         const { headers } = credentialFields(registration, "");

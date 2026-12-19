@@ -81,17 +81,14 @@ async function dashboard(env: Env, origin: string, auth: AuthContext) {
 export type ConnectionsDashboard = Awaited<ReturnType<typeof dashboard>>;
 
 export function describeRequest(c: Consumer) {
-  const { auth, hosts, paths, methods } = c.api;
+  const { auth, hosts } = c.api;
   if (auth.type !== "connection") denied();
   const provider = matchProviderByHosts(hosts);
   return `<section style="border:1px solid #8885;border-radius:12px;padding:0 1rem;overflow-wrap:anywhere">
   <p><strong>${esc(auth.name)}</strong>${provider ? " · " + esc(provider.name) : ""}</p>
-  <p>${esc(methods.join(", "))} on ${esc(hosts.join(", "))} at these paths</p>
-  <ul>${paths.map((p) => `<li><code>${esc(p)}</code></li>`).join("")}</ul>
-  <p>${auth.tools.length
-    ? "MCP tools limited to " + esc(auth.tools.join(", "))
-    : "Allows arbitrary query parameters and request bodies for these methods."}</p>
-  ${auth.scopes.length ? "<p>Requested scopes</p><code>" + esc(auth.scopes.join(" ")) + "</code>" : ""}
+  <p>Target ${hosts.length === 1 ? "host" : "hosts"}: <code>${esc(hosts.join(", "))}</code></p>
+  ${auth.scopes.length ? `<p>Requested scopes: <code>${esc(auth.scopes.join(" "))}</code></p>` : ""}
+  ${auth.tools.length ? `<p>MCP tools: <code>${esc(auth.tools.join(", "))}</code></p>` : ""}
   </section><p>Database owners can change their pages and rules and store returned data.</p>`;
 }
 

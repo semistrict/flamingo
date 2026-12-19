@@ -41,6 +41,13 @@ export const PERSONAL_SECTION_STYLES = `
 .personal-toggle:hover{color:var(--fg)}
 .personal-divider{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--mu)}
 .personal-divider::before,.personal-divider::after{content:"";flex:1;height:1px;background:var(--bd)}
+.personal-details{display:flex;flex-direction:column;gap:10px}
+.personal-summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:10px;background:var(--sf);border:1px solid var(--bd);font-size:12.5px;font-weight:600;color:var(--fg);cursor:pointer;user-select:none}
+.personal-summary::-webkit-details-marker{display:none}
+.personal-summary::after{content:"▸";font-size:11px;color:var(--mu);transition:transform 120ms ease}
+.personal-details[open]>.personal-summary::after{transform:rotate(90deg)}
+.personal-summary:hover{background:var(--sfh)}
+.personal-summary:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
 `;
 
 /**
@@ -52,10 +59,12 @@ export function buildPersonalConnectionSection(
   dbTitle: string,
   statusEl: HTMLElement,
   h: PersonalSectionHelpers,
+  opts?: { buttonVariant?: "primary" | "secondary" },
 ): { container: HTMLElement; primaryFocus: HTMLElement } | null {
   const pc = ctx.personalConnection;
   if (!pc?.supported) return null;
 
+  const btnVariant = opts?.buttonVariant ?? "primary";
   const label = h.connectionLabel(ctx);
   const isCustomHost = ctx.provider === null || ctx.provider === "custom";
   const privacyNote = isCustomHost
@@ -77,10 +86,8 @@ export function buildPersonalConnectionSection(
 
   const appendScopePills = (target: HTMLElement) => {
     const rows: Array<[string, string[]]> = [
-      ["Hosts", ctx.hosts],
-      ["Methods", ctx.methods ?? []],
-      ["Paths", ctx.paths ?? []],
-      ["Scopes", ctx.requestedScopes],
+      ["Target hosts", ctx.hosts],
+      ["Requested scopes", ctx.requestedScopes],
     ];
     for (const [rowLabel, values] of rows) {
       if (!values.length) continue;
@@ -135,7 +142,7 @@ export function buildPersonalConnectionSection(
       placeholder,
       "aria-label": `Personal ${label} token`,
     });
-    const saveBtn = h.el("button", "btn btn-primary", "Save & connect", { type: "submit" });
+    const saveBtn = h.el("button", `btn btn-${btnVariant}`, "Save & connect", { type: "submit" });
 
     async function submitNewToken() {
       const secret = input.value.trim();
@@ -202,7 +209,7 @@ export function buildPersonalConnectionSection(
     container.append(h.el("p", "personal-note", privacyNote));
 
     const actions = h.el("div", "personal-actions");
-    const allowBtn = h.makeBtn("Allow for this app", "primary", () =>
+    const allowBtn = h.makeBtn("Allow for this app", btnVariant, () =>
       h.runAction(allowBtn, "Allowing…", statusEl, async () => {
         const generation = ctx.generation?.trim();
         if (!generation) {

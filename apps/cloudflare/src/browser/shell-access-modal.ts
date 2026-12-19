@@ -29,7 +29,7 @@ interface ActiveModal {
   dismiss(): void;
 }
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 const LIGHT = `color-scheme:light;--b:rgba(15,23,42,.48);--bg:#fff;--sf:#f5f6fa;--sfh:#eceef6;--fg:#141726;--mu:#5b6178;--bd:rgba(15,23,42,.12);--bds:rgba(15,23,42,.22);--pr:var(--primary,#d6336c);--prh:color-mix(in oklch,var(--pr) 90%,#000);--ib:rgba(2,132,199,.08);--ibd:rgba(2,132,199,.24);--ifg:#0369a1;--sb:rgba(5,150,105,.09);--sbd:rgba(5,150,105,.28);--sfg:#047857;--wb:rgba(217,119,6,.1);--wbd:rgba(217,119,6,.34);--wfg:#b45309;--db:rgba(220,38,38,.08);--dbd:rgba(220,38,38,.28);--dfg:#b91c1c;--sh:0 24px 64px rgba(15,23,42,.22),0 0 0 1px rgba(15,23,42,.08);`;
 const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#141624;--sf:#1b1e30;--sfh:#23273d;--fg:#f4f4f8;--mu:#9a9fb8;--bd:rgba(255,255,255,.12);--bds:rgba(255,255,255,.22);--pr:var(--primary,#e5487f);--prh:color-mix(in oklch,var(--pr) 88%,#fff);--ib:rgba(56,189,248,.1);--ibd:rgba(56,189,248,.28);--ifg:#bae6fd;--sb:rgba(52,211,153,.12);--sbd:rgba(52,211,153,.32);--sfg:#6ee7b7;--wb:rgba(251,191,36,.12);--wbd:rgba(251,191,36,.36);--wfg:#fcd34d;--db:rgba(248,113,113,.12);--dbd:rgba(248,113,113,.34);--dfg:#fca5a5;--sh:0 24px 64px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);--r:min(var(--radius,14px),16px);position:fixed;inset:0;z-index:2147483002;font:13.5px/1.5 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif);color:var(--fg)}
 @media (prefers-color-scheme:light){:host(:not([data-flamingo-appearance="dark"])){${LIGHT}}}
@@ -303,29 +303,40 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     return btn;
   }
 
-  function appendPersonalSection(ctx: ApiAccessContext, dbTitle: string, statusEl: HTMLElement): HTMLElement | null {
-    const built = buildPersonalConnectionSection(ctx, dbTitle, statusEl, {
-      el,
-      makeBtn,
-      safeUrl,
-      connectionLabel,
-      runAction,
-      postPersonalConnect: (body: ApiPersonalConnectBody) =>
-        fetchJson<ApiAccessContext>(`${apiUrl}/personal-connect`, {
-          method: "POST",
-          body: JSON.stringify(body),
-        }),
-      onConnected: async (next) => {
-        lastAccess = next;
-        await route(next, true);
+  function appendPersonalSection(
+    ctx: ApiAccessContext,
+    dbTitle: string,
+    statusEl: HTMLElement,
+    opts?: { target?: HTMLElement; buttonVariant?: "primary" | "secondary" },
+  ): HTMLElement | null {
+    const built = buildPersonalConnectionSection(
+      ctx,
+      dbTitle,
+      statusEl,
+      {
+        el,
+        makeBtn,
+        safeUrl,
+        connectionLabel,
+        runAction,
+        postPersonalConnect: (body: ApiPersonalConnectBody) =>
+          fetchJson<ApiAccessContext>(`${apiUrl}/personal-connect`, {
+            method: "POST",
+            body: JSON.stringify(body),
+          }),
+        onConnected: async (next) => {
+          lastAccess = next;
+          await route(next, true);
+        },
+        onConflict: async (notice) => {
+          const next = await fetchAccess();
+          await route(next, false, notice);
+        },
       },
-      onConflict: async (notice) => {
-        const next = await fetchAccess();
-        await route(next, false, notice);
-      },
-    });
+      opts?.buttonVariant ? { buttonVariant: opts.buttonVariant } : undefined,
+    );
     if (!built) return null;
-    bodyEl.append(built.container);
+    (opts?.target ?? bodyEl).append(built.container);
     return built.primaryFocus;
   }
 
@@ -416,12 +427,36 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     footerEl.append(cancel, approve); approve.focus();
   }
 
+  function appendCollapsiblePersonalSection(
+    ctx: ApiAccessContext,
+    dbTitle: string,
+    statusEl: HTMLElement,
+    defaultOpen: boolean,
+  ): void {
+    if (!ctx.personalConnection?.supported) return;
+    const details = el("details", "personal-details");
+    details.open = defaultOpen;
+    const summary = el("summary", "personal-summary", "Or use a personal token (PAT / API key)");
+    details.append(summary);
+    const personalFocus = appendPersonalSection(ctx, dbTitle, statusEl, {
+      target: details,
+      buttonVariant: "secondary",
+    });
+    details.addEventListener("toggle", () => {
+      if (details.open) personalFocus?.focus();
+    });
+    bodyEl.append(details);
+  }
+
   function renderNeedsConnect(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
+    const db = ctx.databaseTitle.trim() || databaseName;
     const label = connectionLabel(ctx);
-    bodyEl.append(el("p", "copy", `Sign in with ${label} so ${ctx.databaseTitle.trim() || databaseName} can make requests on your behalf.`), statusEl);
+    bodyEl.append(el("p", "copy", `Sign in with ${label} so ${db} can make requests on your behalf.`));
+    appendCollapsiblePersonalSection(ctx, db, statusEl, Boolean(ctx.personalConnection?.hasSaved));
+    bodyEl.append(statusEl);
     if (notice) statusEl.append(el("div", "callout", notice));
-    const connect = makeBtn(`Connect with ${label}`, "primary", () => runAction(connect, "Waiting for sign-in…", statusEl, async () => {
+    const connect = makeBtn(`Sign in with ${label}`, "primary", () => runAction(connect, "Waiting for sign-in…", statusEl, async () => {
       statusEl.append(el("div", "callout", "Complete sign-in in the popup window to continue."));
       await runConnectPopup(ctx.connectUrl);
       if (settled || closing) return;
@@ -435,11 +470,15 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   function renderReady(ctx: ApiAccessContext): void {
     const statusEl = resetBody();
     const db = ctx.databaseTitle.trim() || databaseName;
+    const label = connectionLabel(ctx);
     const readyText = ctx.personalConnection?.active
-      ? `${connectionLabel(ctx)} is connected with your personal token${ctx.personalConnection.savedLabel ? ` (${ctx.personalConnection.savedLabel})` : ""} for ${db}.`
-      : `${connectionLabel(ctx)} is connected and ready for ${db}.`;
+      ? `${label} is connected with your personal token${ctx.personalConnection.savedLabel ? ` (${ctx.personalConnection.savedLabel})` : ""} for ${db}.`
+      : `${label} is connected and ready for ${db}.`;
     bodyEl.append(el("div", "callout success", readyText));
-    appendMetaCard([["Hosts", ctx.hosts]]);
+    appendMetaCard([["Target hosts", ctx.hosts]]);
+    if (ctx.personalConnection?.supported && !ctx.personalConnection.active) {
+      appendCollapsiblePersonalSection(ctx, db, statusEl, false);
+    }
     bodyEl.append(statusEl);
     if (ctx.auth === "oauth2" && ctx.connectUrl) {
       const reconnect = makeBtn("Reconnect", "secondary", () => runAction(reconnect, "Reconnecting…", statusEl, async () => {

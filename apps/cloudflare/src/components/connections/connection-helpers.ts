@@ -76,7 +76,7 @@ export function providerForRegistration(registration: Registration): Provider | 
 }
 
 export function requestSummary(request: AccessRequest): string {
-  return `${request.api.methods.join(", ")} · ${request.api.hosts.join(", ")}`;
+  return request.api.hosts.join(", ");
 }
 
 export function defaultKindForProvider(

@@ -177,66 +177,74 @@ async function buildAccessState(
       grantState = "needs_setup";
       needsGrant = true;
       personalConnection = null;
-    } else if (orgUnavailable) {
-      grantState = !info || !info.exists ? "needs_setup" : "needs_grant";
-      needsGrant = true;
-
-      if (personalLookup) {
-        const personalStatus =
-          prefetchedPersonalStatus !== undefined
-            ? prefetchedPersonalStatus
-            : await env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid!))
-                .getPersonalConnectionStatus(personalLookup)
-                .catch(() => null);
-        if (personalStatus) {
-          const placement = personalStatus.placement ?? defaultPersonalPlacementForProvider(providerEntry);
-          const hostsMatch = personalStatus.hasSaved ? personalStatus.hostsMatch : providerHostsValid;
-          const active = basePersonalSupported && personalStatus.granted && personalStatus.hostsMatch;
-          if (active) {
-            grantState = "ready";
-            needsGrant = false;
-            authType = "headers";
-            tokens = "viewer";
-            connected = true;
-          }
-          personalConnection = {
-            supported: basePersonalSupported && (!personalStatus.hasSaved || personalStatus.hostsMatch),
-            hasSaved: personalStatus.hasSaved,
-            savedLabel: personalStatus.savedLabel,
-            granted: personalStatus.granted,
-            active,
-            hostsMatch,
-            tokenHint: providerEntry?.service?.secretPlaceholder ?? providerEntry?.service?.label ?? null,
-            docsUrl: providerEntry?.setup.service ?? null,
-            authKind: placement.kind,
-            headerField: placement.kind === "header" || placement.kind === "query" ? placement.field : null,
-          };
-        }
-      }
-    } else if (info.isUserOAuth && info.registration && info.grantKey) {
-      authType = "oauth2";
-      tokens = "viewer";
-      if (isEligibleOAuthUser && auth.uid) {
-        const settings = oauthSettings(info.registration);
-        const account = {
-          app: info.connectionName,
-          grant: info.grantKey,
-          ...(info.instance ? { instance: info.instance } : {}),
-          scopes: connectionAuth.scopes,
-          scopesHandledByProvider: settings.scopesHandledByProvider,
-          scopeImplications: settings.scopeImplications,
-        };
-        const accountState = await env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid)).accountStatus(account);
-        connected = accountState.connected;
-      } else {
-        connected = false;
-      }
-      grantState = connected ? "ready" : "needs_connect";
     } else {
-      authType = "headers";
-      tokens = null;
-      connected = null;
-      grantState = "ready";
+      const needsOAuthStatus = Boolean(
+        !orgUnavailable && info?.isUserOAuth && info.registration && info.grantKey && isEligibleOAuthUser && auth.uid,
+      );
+      const oauthAccount =
+        needsOAuthStatus && info?.registration && info.grantKey
+          ? (() => {
+              const settings = oauthSettings(info.registration);
+              return {
+                app: info.connectionName,
+                grant: info.grantKey,
+                ...(info.instance ? { instance: info.instance } : {}),
+                scopes: connectionAuth.scopes,
+                scopesHandledByProvider: settings.scopesHandledByProvider,
+                scopeImplications: settings.scopeImplications,
+              };
+            })()
+          : null;
+
+      const memberStub = auth.uid ? env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid)) : null;
+      const [personalStatus, oauthAccountState] = await Promise.all([
+        personalLookup && memberStub
+          ? prefetchedPersonalStatus !== undefined
+            ? Promise.resolve(prefetchedPersonalStatus)
+            : memberStub.getPersonalConnectionStatus(personalLookup).catch(() => null)
+          : Promise.resolve(null),
+        oauthAccount && memberStub ? memberStub.accountStatus(oauthAccount) : Promise.resolve(null),
+      ]);
+
+      let personalActive = false;
+      if (personalStatus) {
+        const placement = personalStatus.placement ?? defaultPersonalPlacementForProvider(providerEntry);
+        const hostsMatch = personalStatus.hasSaved ? personalStatus.hostsMatch : providerHostsValid;
+        personalActive = basePersonalSupported && personalStatus.granted && personalStatus.hostsMatch;
+        personalConnection = {
+          supported: basePersonalSupported && (!personalStatus.hasSaved || personalStatus.hostsMatch),
+          hasSaved: personalStatus.hasSaved,
+          savedLabel: personalStatus.savedLabel,
+          granted: personalStatus.granted,
+          active: personalActive,
+          hostsMatch,
+          tokenHint: providerEntry?.service?.secretPlaceholder ?? providerEntry?.service?.label ?? null,
+          docsUrl: providerEntry?.setup.service ?? null,
+          authKind: placement.kind,
+          headerField: placement.kind === "header" || placement.kind === "query" ? placement.field : null,
+        };
+      }
+
+      if (personalActive) {
+        grantState = "ready";
+        needsGrant = false;
+        authType = "headers";
+        tokens = "viewer";
+        connected = true;
+      } else if (orgUnavailable) {
+        grantState = !info || !info.exists ? "needs_setup" : "needs_grant";
+        needsGrant = true;
+      } else if (info.isUserOAuth && info.registration && info.grantKey) {
+        authType = "oauth2";
+        tokens = "viewer";
+        connected = oauthAccountState ? oauthAccountState.connected : false;
+        grantState = connected ? "ready" : "needs_connect";
+      } else {
+        authType = "headers";
+        tokens = null;
+        connected = null;
+        grantState = "ready";
+      }
     }
   } else {
     grantState = authType === "oauth2" && connected === false ? "needs_connect" : "ready";
