@@ -4,11 +4,12 @@ import {
   DatabaseNameSchema,
   FlamingoError,
   MAX_QUERY_LIMIT,
+  MAX_SLUG_LENGTH,
   SlugSchema,
   type AuditAction,
   type AuditResourceType,
 } from "@flamingo/protocol";
-import { confirmDestructiveAction } from "../../agent-context.ts";
+import { confirmDestructiveAction, isNonInteractive } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 
 const CATEGORY = "Orgs, Databases & Sessions" as const;
@@ -46,7 +47,7 @@ function parseDatabaseSlug(raw: string | undefined): string {
         value: raw,
         issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
       },
-      hint: "Use 1-63 lowercase letters, digits, or hyphens starting and ending with a letter or digit (reserved slugs are disallowed).",
+      hint: `Use 1-${MAX_SLUG_LENGTH} lowercase letters, digits, or hyphens starting and ending with a letter or digit (reserved slugs are disallowed).`,
     });
   }
   return parsed.data;
@@ -201,7 +202,7 @@ function printDatabaseDryRun(
   ctx: CliContext,
   command: string,
   payload: Record<string, unknown>,
-  options: { requiresDatabaseId: boolean; includeConfirmDatabaseId?: boolean },
+  options: { requiresDatabaseId: boolean; includeConfirmDatabaseId?: boolean; confirmDatabaseId?: string },
 ): void {
   const spec = findCommand("database_manage");
   if (!spec) {
@@ -211,7 +212,9 @@ function printDatabaseDryRun(
   const inputForValidation: Record<string, unknown> = {
     ...(options.requiresDatabaseId ? { databaseId: previewDb || "<databaseId>" } : {}),
     ...payload,
-    ...(options.includeConfirmDatabaseId ? { confirmDatabaseId: previewDb || "<databaseId>" } : {}),
+    ...(options.includeConfirmDatabaseId
+      ? { confirmDatabaseId: options.confirmDatabaseId ?? (previewDb || "<databaseId>") }
+      : {}),
   };
   const parsed = spec.input.safeParse(inputForValidation);
   if (!parsed.success) {
@@ -530,23 +533,70 @@ const databaseDeleteCommand: CliCommand = {
   summary: "Permanently delete a database and schedule deletion of its files",
   supportsDryRun: true,
   description:
-    "Shortcut for database_manage({ action: 'delete', databaseId, confirmDatabaseId }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
+    "Shortcut for database_manage({ action: 'delete', databaseId, confirmDatabaseId }). Requires confirmation (or --force --confirm <databaseId> in non-interactive mode); pass --dry-run to validate and preview offline.",
+  options: {
+    confirm: {
+      type: "string",
+      valueName: "databaseId",
+      description:
+        "Confirm permanent deletion by repeating the exact target database ID (required with --force or non-interactively)",
+    },
+  },
   async run(ctx, { options }) {
+    const confirmValue = typeof options.confirm === "string" ? options.confirm.trim() : undefined;
     if (options["dry-run"] === true) {
+      const previewDb = ctx.defaultDatabaseId?.trim();
+      if (confirmValue !== undefined && previewDb && confirmValue !== previewDb) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `--confirm '${confirmValue}' does not match target database '${previewDb}'.`,
+          {
+            details: { databaseId: previewDb, confirm: confirmValue },
+            hint: `Re-run with --confirm ${previewDb} to confirm permanent deletion.`,
+          },
+        );
+      }
       printDatabaseDryRun(
         ctx,
         "database delete",
         { action: "delete" },
-        { requiresDatabaseId: true, includeConfirmDatabaseId: true },
+        {
+          requiresDatabaseId: true,
+          includeConfirmDatabaseId: true,
+          confirmDatabaseId: confirmValue || undefined,
+        },
       );
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
-    const confirmed = await confirmDestructiveAction(ctx, `database delete ${databaseId}`, {
-      force: options.force === true,
-      supportsDryRun: true,
-    });
-    if (!confirmed) return 1;
+    if (confirmValue !== undefined && confirmValue !== databaseId) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `--confirm '${confirmValue}' does not match target database '${databaseId}'.`,
+        {
+          details: { databaseId, confirm: confirmValue },
+          hint: `Re-run with --confirm ${databaseId} to confirm permanent deletion.`,
+        },
+      );
+    }
+    const force = options.force === true;
+    if (force && confirmValue !== databaseId) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Deleting a database with --force also requires --confirm <databaseId>.",
+        {
+          details: { databaseId },
+          hint: `Re-run with --force --confirm ${databaseId} to permanently delete this database.`,
+        },
+      );
+    }
+    if (confirmValue !== databaseId || (!force && isNonInteractive(ctx.io))) {
+      const confirmed = await confirmDestructiveAction(ctx, `database delete ${databaseId}`, {
+        force,
+        supportsDryRun: true,
+      });
+      if (!confirmed) return 1;
+    }
     const result = await (await ctx.connect()).call("database_manage", {
       action: "delete",
       databaseId,

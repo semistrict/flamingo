@@ -6,7 +6,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import type { AuditLogQueryResponse, CheckpointRecord, ClonedDatabase, DatabaseMeta } from "@flamingo/protocol";
+import {
+  MAX_SLUG_LENGTH,
+  type AuditLogQueryResponse,
+  type CheckpointRecord,
+  type ClonedDatabase,
+  type DatabaseMeta,
+} from "@flamingo/protocol";
 import { CLI_COMMANDS, runCli } from "./cli.ts";
 import { SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
@@ -606,20 +612,78 @@ describe("flamingo database lifecycle CLI workflows", () => {
       confirmDatabaseId: "db_1",
     });
 
-    // --force bypasses prompt.
-    const forced = await runTestCli(["database", "delete", "--db", "db_2", "--force"], {
-      backend: { databaseDelete },
+    // --force without --confirm fails with INVALID_QUERY and never prompts or connects.
+    const forceNoConfirm = await runTestCli(["database", "delete", "--db", "db_target", "--force", "--json-errors"], {
+      failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
     });
+    expect(forceNoConfirm.code).toBe(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(forceNoConfirm.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(forceNoConfirm.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        message: "Deleting a database with --force also requires --confirm <databaseId>.",
+        details: { databaseId: "db_target" },
+        hint: "Re-run with --force --confirm db_target to permanently delete this database.",
+      },
+    });
+
+    // --force with mismatched --confirm fails with INVALID_QUERY and never prompts or connects.
+    const forceWrongConfirm = await runTestCli(
+      ["database", "delete", "--db", "db_target", "--force", "--confirm", "wrong_id", "--json-errors"],
+      {
+        failOnConnect: true,
+        isInteractive: true,
+        confirm: confirmSpy,
+      },
+    );
+    expect(forceWrongConfirm.code).toBe(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(forceWrongConfirm.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(forceWrongConfirm.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        message: "--confirm 'wrong_id' does not match target database 'db_target'.",
+        details: { databaseId: "db_target", confirm: "wrong_id" },
+        hint: "Re-run with --confirm db_target to confirm permanent deletion.",
+      },
+    });
+
+    // --confirm without --force in non-interactive mode still requires --force.
+    const confirmNonInteractiveNoForce = await runTestCli(
+      ["database", "delete", "--db", "db_target", "--confirm", "db_target", "--json-errors"],
+      {
+        failOnConnect: true,
+      },
+    );
+    expect(confirmNonInteractiveNoForce.code).toBe(1);
+    expect(confirmNonInteractiveNoForce.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(confirmNonInteractiveNoForce.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        details: { command: "database delete db_target", destructive: true },
+      },
+    });
+
+    // --force with exact matching --confirm bypasses prompt and calls database_manage delete.
+    const forced = await runTestCli(
+      ["database", "delete", "--db", "db_target", "--force", "--confirm", "db_target"],
+      {
+        backend: { databaseDelete },
+        isInteractive: true,
+        confirm: confirmSpy,
+      },
+    );
     expect(forced.code, forced.stderr).toBe(0);
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(databaseDelete.mock.calls[1]![1]).toEqual({
-      databaseId: "db_2",
-      confirmDatabaseId: "db_2",
+      databaseId: "db_target",
+      confirmDatabaseId: "db_target",
     });
 
-    // --dry-run validates offline without prompting or connecting (with and without --db).
+    // --dry-run validates offline without prompting or connecting (with matching/omitted --confirm and with/without --db).
     const dryWithDb = await runTestCli(["database", "delete", "--db", "db_1", "--dry-run"], {
       failOnConnect: true,
       isInteractive: true,
@@ -637,6 +701,23 @@ describe("flamingo database lifecycle CLI workflows", () => {
         databaseId: "db_1",
         action: "delete",
         confirmDatabaseId: "db_1",
+      },
+    });
+
+    const dryWithConfirmMismatch = await runTestCli(
+      ["database", "delete", "--db", "db_1", "--confirm", "wrong_id", "--dry-run", "--json-errors"],
+      {
+        failOnConnect: true,
+        isInteractive: true,
+        confirm: confirmSpy,
+      },
+    );
+    expect(dryWithConfirmMismatch.code).toBe(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(dryWithConfirmMismatch.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        details: { databaseId: "db_1", confirm: "wrong_id" },
       },
     });
 
@@ -703,5 +784,11 @@ describe("flamingo database lifecycle CLI workflows", () => {
       expect(res.transport).not.toHaveBeenCalled();
       expect(JSON.parse(res.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
     }
+
+    const tooLongSlug = await runTestCli(["database", "set-slug", "s".repeat(MAX_SLUG_LENGTH + 1), "--json-errors"], {
+      failOnConnect: true,
+    });
+    expect(tooLongSlug.code).toBe(1);
+    expect(JSON.parse(tooLongSlug.stderr).error.hint).toContain(`1-${MAX_SLUG_LENGTH}`);
   });
 });
