@@ -1,0 +1,212 @@
+import {
+  doNames,
+  renderShellThemeHeadMarkup,
+  resolveOrgTheme,
+  resolveShellBackgroundCss,
+  toFlamingoError,
+  type AuthContext,
+  type PageThemeMode,
+} from "@flamingo/protocol";
+import { isDatabaseOwner } from "@flamingo/core";
+import { databaseRoles } from "../../auth.ts";
+import type { ResolvedSitePage } from "../../dos/database-do.ts";
+import type { Env } from "../../env.ts";
+import { htmlPage } from "../../html-page.ts";
+import { jsonError } from "../../http.ts";
+import type { ServerTiming } from "../../lib/server-timing.ts";
+import { formatSiteUrl, resolvePrimaryOrigin, resolveSessionCookieDomain } from "../../lib/site-url.ts";
+import type { ResolvedSiteTarget } from "../routing.ts";
+import { mintSandboxToken } from "../sandbox-token.ts";
+import { shellCsp } from "../security.ts";
+import type { ShellConfig } from "../shell-config.ts";
+import {
+  resolveSiteViewer,
+  resolveViewerName,
+  shellCachePartition,
+  SiteViewerAuthError,
+} from "../viewer.ts";
+import { renderShell } from "./html.ts";
+import { databaseStub, escapeHtml, isHtml, loadTheme } from "./shared.ts";
+
+function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
+  return { uid: auth.uid!, name, principalType: auth.principalType };
+}
+
+export async function serveShell(
+  request: Request,
+  env: Env,
+  url: URL,
+  site: ResolvedSiteTarget,
+  timing: ServerTiming,
+): Promise<Response> {
+  const primaryOrigin = resolvePrimaryOrigin(env, url);
+  let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
+  try {
+    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, request, site, { refresh: true }));
+  } catch (err) {
+    const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
+    const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
+    const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
+    if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
+      const loginUrl = new URL("/auth/login", primaryOrigin);
+      const primaryCookieDomain = resolveSessionCookieDomain(env, new URL(primaryOrigin));
+      const canReturnToSubdomain = Boolean(
+        primaryCookieDomain && resolveSessionCookieDomain(env, url) === primaryCookieDomain,
+      );
+      const returnTo =
+        site.isSubdomain && url.origin !== primaryOrigin
+          ? canReturnToSubdomain
+            ? `${url.origin}${url.pathname}${url.search}`
+            : `${formatSiteUrl(
+                {},
+                {
+                  origin: "",
+                  orgId: site.orgId,
+                  orgSlug: site.orgSlug,
+                  databaseId: site.databaseId,
+                  dbSlug: site.redirectFrom ?? site.dbSlug,
+                  route: site.route,
+                },
+              )}${url.search}`
+          : `${url.pathname}${url.search}`;
+      loginUrl.searchParams.set("return_to", returnTo);
+      const redirectHeaders = new Headers({ Location: loginUrl.toString(), "Cache-Control": "no-store" });
+      for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+      return new Response(null, { status: 302, headers: redirectHeaders });
+    }
+    if (flg.code === "ORG_MISMATCH" && acceptsHtml) {
+      const consoleHref = site.isSubdomain && url.origin !== primaryOrigin ? `${primaryOrigin}/` : "/";
+      const res = htmlPage({
+        title: "Organization access required",
+        status: flg.status,
+        body: `<h1>Organization access required</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p><p><a href="${escapeHtml(consoleHref)}">Open Flamingo Console</a></p>`,
+      });
+      if (setCookie.length === 0) return res;
+      const out = new Response(res.body, res);
+      for (const cookie of setCookie) out.headers.append("Set-Cookie", cookie);
+      return out;
+    }
+    const errHeaders = new Headers({ "Cache-Control": "no-store" });
+    for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
+    return jsonError(flg, errHeaders);
+  }
+  const { auth, session, setCookie, previewHideChrome } = viewer;
+  if (site.redirectFrom) {
+    const redirectPath = site.route ? `${site.siteBase}/${site.route}` : `${site.siteBase}/`;
+    const redirectHeaders = new Headers({
+      Location: `${redirectPath}${url.search}`,
+      "Cache-Control": "no-store",
+    });
+    for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+    return new Response(null, { status: 308, headers: redirectHeaders });
+  }
+  const db = databaseStub(env, site.orgId, site.databaseId);
+  let page: ResolvedSitePage | null;
+  try {
+    page = await timing.measure("page", () => db.resolveSitePage(auth, site.route));
+  } catch (err) {
+    if (setCookie.length > 0) {
+      const errHeaders = new Headers({ "Cache-Control": "no-store" });
+      for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
+      return jsonError(err, errHeaders);
+    }
+    throw err;
+  }
+  if (!page) {
+    const notFoundHeaders = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
+    if (setCookie.length > 0) {
+      notFoundHeaders.set("Cache-Control", "no-store");
+      for (const cookie of setCookie) notFoundHeaders.append("Set-Cookie", cookie);
+    }
+    return new Response("Page not found", { status: 404, headers: notFoundHeaders });
+  }
+
+  if (page.redirectTo) {
+    const redirectHeaders = new Headers({
+      Location: `${site.siteBase}${page.redirectTo}${url.search}`,
+      "Cache-Control": "no-store",
+    });
+    for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+    return new Response(null, { status: 308, headers: redirectHeaders });
+  }
+
+  const hideSandboxChrome = Boolean(previewHideChrome || page.hideChrome || page.comments === false);
+  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, hideSandboxChrome ? { hideChrome: true } : undefined)}`;
+  const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
+  const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
+  for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
+
+  // A site's files (scripts, images) opened directly are served from the sandbox.
+  if (!isHtml(page.contentType)) {
+    headers.set("Location", sandboxUrl);
+    return new Response(null, { status: 302, headers });
+  }
+
+  const siteBase = site.siteBase;
+  const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
+  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const trackMemberOpen =
+    request.method === "GET" &&
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    !session?.impersonating &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid);
+  const canStar =
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid) &&
+    Boolean(session);
+  // Only authorized HTML requests need shell metadata.
+  const [themeState, viewerName, viewerDbRoles, memberDbState] = await Promise.all([
+    loadTheme(env, site.orgId, timing),
+    timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
+    auth.roleSimulation ? auth.dbRoles : timing.measure("roles", () => databaseRoles(env, auth, site.databaseId)),
+    trackMemberOpen || canStar
+      ? timing.measure("workspace", () => {
+          const member = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!));
+          return trackMemberOpen
+            ? member.recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
+            : member.getDatabaseWorkspaceState(site.databaseId);
+        }).catch(() => null)
+      : null,
+  ]);
+  const resolvedTheme =
+    themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
+  const viewerIsOwner = isDatabaseOwner({ ...auth, dbRoles: viewerDbRoles });
+  const cachePartition = shellCachePartition(auth);
+  const config: ShellConfig = {
+    orgId: site.orgId,
+    databaseId: site.databaseId,
+    databaseName: page.databaseName,
+    viewer: viewerOf(auth, viewerName),
+    viewerIsOwner,
+    chrome: !page.hideChrome && !previewHideChrome,
+    ...(page.comments === false ? { comments: false } : {}),
+    ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
+    ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
+    ...(cachePartition ? { cachePartition } : {}),
+    siteBase,
+    sandboxBase,
+    apiBase,
+    realtimeUrl: `${url.origin.replace(/^http/, "ws")}${apiBase}/realtime`,
+  };
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Content-Security-Policy", shellCsp(url));
+  headers.set("X-Content-Type-Options", "nosniff");
+  const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
+  const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
+  const canonicalUrl = formatSiteUrl(env, {
+    origin: primaryOrigin,
+    orgId: site.orgId,
+    orgSlug: site.orgSlug,
+    databaseId: site.databaseId,
+    dbSlug: site.dbSlug,
+    route: site.route,
+  });
+  return new Response(
+    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup, canonicalUrl, page.title),
+    { headers },
+  );
+}

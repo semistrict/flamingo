@@ -1,3 +1,4 @@
+import { findCommand } from "@flamingo/commands";
 import { SITE_AUTHORING_HINT, FlamingoError, type OrgOverview } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
@@ -9,6 +10,125 @@ import {
   type PushPagesResult,
 } from "../../pages.ts";
 import { withProcessSignals } from "./shared.ts";
+
+const CATEGORY = "Hosted Sites (flamingo:pages)" as const;
+const MAX_PAGE_ROUTE_CHARS = 2_048;
+const MAX_PAGE_SLUG_CHARS = 128;
+const MAX_PAGE_TITLE_CHARS = 200;
+
+type PageLocator =
+  | { label: string; payload: { route: string } | { id: string } }
+  | { label: string; payload: { targetRoute: string } | { id: string } };
+
+function parsePageLocator(raw: string | undefined, mode: "get" | "delete"): { label: string; payload: { route: string } | { id: string } };
+function parsePageLocator(raw: string | undefined, mode: "update"): { label: string; payload: { targetRoute: string } | { id: string } };
+function parsePageLocator(raw: string | undefined, mode: "get" | "delete" | "update"): PageLocator {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) {
+    throw new FlamingoError("INVALID_QUERY", "Provide a page <id-or-route>.", {
+      details: { field: "locator" },
+      hint: "Pass a document ID (e.g. 'pg_abc') or a route starting with '/' (e.g. '/dashboard').",
+    });
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.length > MAX_PAGE_ROUTE_CHARS) {
+      throw new FlamingoError("INVALID_QUERY", `Page route must be at most ${MAX_PAGE_ROUTE_CHARS} characters.`, {
+        details: { field: "route", length: trimmed.length, max: MAX_PAGE_ROUTE_CHARS },
+      });
+    }
+    return {
+      label: trimmed,
+      payload: mode === "update" ? { targetRoute: trimmed } : { route: trimmed },
+    } as PageLocator;
+  }
+  if (trimmed.includes("/") || trimmed === "." || trimmed === "..") {
+    throw new FlamingoError("INVALID_QUERY", "Page ID must be a document ID without '/' (prefix routes with '/').", {
+      details: { field: "id", value: raw },
+      hint: "Pass a document ID (e.g. 'pg_abc') or a route starting with '/' (e.g. '/dashboard').",
+    });
+  }
+  return { label: trimmed, payload: { id: trimmed } };
+}
+
+function parseRequiredSlug(raw: string | undefined, label = "<slug>"): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) {
+    throw new FlamingoError("INVALID_QUERY", `Provide a non-empty ${label}.`, {
+      details: { field: "slug" },
+    });
+  }
+  if (trimmed.length > MAX_PAGE_SLUG_CHARS) {
+    throw new FlamingoError("INVALID_QUERY", `Page slug must be at most ${MAX_PAGE_SLUG_CHARS} characters.`, {
+      details: { field: "slug", length: trimmed.length, max: MAX_PAGE_SLUG_CHARS },
+    });
+  }
+  return trimmed;
+}
+
+function parseOptionalSlug(raw: string | boolean | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new FlamingoError("INVALID_QUERY", "--slug must be a non-empty string.", {
+      details: { field: "slug" },
+    });
+  }
+  return parseRequiredSlug(raw, "--slug");
+}
+
+function parseRequiredTitle(raw: string | undefined): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) {
+    throw new FlamingoError("INVALID_QUERY", "Provide a non-empty page <title>.", {
+      details: { field: "title" },
+    });
+  }
+  if (trimmed.length > MAX_PAGE_TITLE_CHARS) {
+    throw new FlamingoError("INVALID_QUERY", `Page title must be at most ${MAX_PAGE_TITLE_CHARS} characters.`, {
+      details: { field: "title", length: trimmed.length, max: MAX_PAGE_TITLE_CHARS },
+    });
+  }
+  return trimmed;
+}
+
+function printPagesDryRun(ctx: CliContext, command: string, payload: Record<string, unknown>): void {
+  const spec = findCommand("pages_manage");
+  const previewDb = ctx.defaultDatabaseId?.trim();
+  const inputForValidation = {
+    databaseId: previewDb || "<databaseId>",
+    ...payload,
+  };
+  let validated: Record<string, unknown> = {
+    ...(previewDb ? { databaseId: previewDb } : {}),
+    ...payload,
+  };
+  if (spec) {
+    const parsed = spec.input.safeParse(inputForValidation);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+      throw new FlamingoError("INVALID_QUERY", `Invalid input for pages_manage: ${issues.join("; ")}`, {
+        details: {
+          command: "pages_manage",
+          issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+        },
+        hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema pages_manage' for exact input schema.",
+      });
+    }
+    const data = parsed.data as Record<string, unknown>;
+    if (!previewDb) {
+      const { databaseId: _placeholder, ...rest } = data;
+      validated = rest;
+    } else {
+      validated = data;
+    }
+  }
+  printJson(ctx.io, {
+    command,
+    toolName: "pages_manage",
+    dryRun: true,
+    validated: true,
+    input: validated,
+  });
+}
 
 /** The live site's URL, when the credential may read the org (to learn its ID). */
 async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | undefined> {
@@ -159,4 +279,129 @@ const pagesListCommand: CliCommand = {
   },
 };
 
-export const PAGES_COMMANDS = [pagesPushCommand, pagesPullCommand, pagesListCommand] as const;
+const pagesGetCommand: CliCommand = {
+  path: ["pages", "get"],
+  category: CATEGORY,
+  summary: "Fetch a single hosted page by document ID or route",
+  description: "Shortcut for pages_manage({ action: 'get', id | route }). Prefix routes with '/' (e.g. '/dashboard').",
+  positionals: [{ name: "id-or-route" }],
+  async run(ctx, { positionals: [rawTarget] }) {
+    const locator = parsePageLocator(rawTarget, "get");
+    const databaseId = await requireDatabaseId(ctx);
+    const result = await (await ctx.connect()).call("pages_manage", {
+      databaseId,
+      action: "get",
+      ...locator.payload,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+const pagesSetSlugCommand: CliCommand = {
+  path: ["pages", "set-slug"],
+  category: CATEGORY,
+  summary: "Change a hosted page's URL slug (prior slugs 308-redirect)",
+  supportsDryRun: true,
+  description:
+    "Shortcut for pages_manage({ action: 'update', id | targetRoute, slug }). Prior slugs are preserved as permanent 308 redirects. Pass --dry-run to validate and preview offline.",
+  positionals: [{ name: "id-or-route" }, { name: "slug" }],
+  async run(ctx, { positionals: [rawTarget, rawSlug], options }) {
+    const locator = parsePageLocator(rawTarget, "update");
+    const slug = parseRequiredSlug(rawSlug);
+    const actionPayload = {
+      action: "update" as const,
+      ...locator.payload,
+      slug,
+    };
+    if (options["dry-run"] === true) {
+      printPagesDryRun(ctx, "pages set-slug", actionPayload);
+      return;
+    }
+    const databaseId = await requireDatabaseId(ctx);
+    const result = await (await ctx.connect()).call("pages_manage", {
+      databaseId,
+      ...actionPayload,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+const pagesRenameCommand: CliCommand = {
+  path: ["pages", "rename"],
+  category: CATEGORY,
+  summary: "Update a hosted page's title (and optionally its slug)",
+  supportsDryRun: true,
+  description:
+    "Shortcut for pages_manage({ action: 'update', id | targetRoute, title, slug? }). Pass --dry-run to validate and preview offline.",
+  positionals: [{ name: "id-or-route" }, { name: "title" }],
+  options: {
+    slug: {
+      type: "string",
+      valueName: "slug",
+      description: "Optionally update the page's URL slug too (prior slugs 308-redirect)",
+    },
+  },
+  async run(ctx, { positionals: [rawTarget, rawTitle], options }) {
+    const locator = parsePageLocator(rawTarget, "update");
+    const title = parseRequiredTitle(rawTitle);
+    const slug = parseOptionalSlug(options.slug);
+    const actionPayload = {
+      action: "update" as const,
+      ...locator.payload,
+      title,
+      ...(slug !== undefined ? { slug } : {}),
+    };
+    if (options["dry-run"] === true) {
+      printPagesDryRun(ctx, "pages rename", actionPayload);
+      return;
+    }
+    const databaseId = await requireDatabaseId(ctx);
+    const result = await (await ctx.connect()).call("pages_manage", {
+      databaseId,
+      ...actionPayload,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+const pagesDeleteCommand: CliCommand = {
+  path: ["pages", "delete"],
+  category: CATEGORY,
+  summary: "Delete a hosted page by document ID or route",
+  supportsDryRun: true,
+  description:
+    "Shortcut for pages_manage({ action: 'delete', id | route }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
+  positionals: [{ name: "id-or-route" }],
+  async run(ctx, { positionals: [rawTarget], options }) {
+    const locator = parsePageLocator(rawTarget, "delete");
+    const actionPayload = {
+      action: "delete" as const,
+      ...locator.payload,
+    };
+    if (options["dry-run"] === true) {
+      printPagesDryRun(ctx, "pages delete", actionPayload);
+      return;
+    }
+    const databaseId = await requireDatabaseId(ctx);
+    const confirmed = await confirmDestructiveAction(ctx, `pages delete ${locator.label}`, {
+      force: options.force === true,
+      supportsDryRun: true,
+    });
+    if (!confirmed) return 1;
+    const result = await (await ctx.connect()).call("pages_manage", {
+      databaseId,
+      ...actionPayload,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+export const PAGES_COMMANDS = [
+  pagesPushCommand,
+  pagesPullCommand,
+  pagesListCommand,
+  pagesGetCommand,
+  pagesSetSlugCommand,
+  pagesRenameCommand,
+  pagesDeleteCommand,
+] as const;

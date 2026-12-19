@@ -1,0 +1,104 @@
+import { FlamingoError, renderSiteThemeHeadMarkup, type PageThemeMode } from "@flamingo/protocol";
+import { assetStore } from "../../asset-store.ts";
+import type { ResolvedSitePage } from "../../dos/database-do.ts";
+import type { Env } from "../../env.ts";
+import { jsonError } from "../../http.ts";
+import type { ServerTiming } from "../../lib/server-timing.ts";
+import { readSandboxToken } from "../sandbox-token.ts";
+import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../security.ts";
+import { currentSiteAuth } from "../viewer.ts";
+import { expiredSandboxHtml, injectSandboxBootstrap } from "./html.ts";
+import { databaseStub, isHtml, loadTheme } from "./shared.ts";
+
+export async function serveSandbox(
+  request: Request,
+  env: Env,
+  token: string,
+  route: string,
+  search: string,
+  timing: ServerTiming,
+): Promise<Response> {
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
+  const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
+  if (!sandbox) {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "no-store");
+    return new Response(expiredSandboxHtml(), { status: 403, headers });
+  }
+
+  let page: ResolvedSitePage | null;
+  try {
+    const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
+    page = await timing.measure("page", () =>
+      databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
+    );
+  } catch (err) {
+    headers.set("Cache-Control", "no-store");
+    return jsonError(err, headers);
+  }
+  if (!page) {
+    headers.set("Content-Type", "text/plain; charset=utf-8");
+    return new Response("Page not found", { status: 404, headers });
+  }
+  if (page.redirectTo) {
+    headers.set("Location", `/sandbox/${encodeURIComponent(token)}${page.redirectTo}${search}`);
+    headers.set("Cache-Control", "no-store");
+    return new Response(null, { status: 308, headers });
+  }
+
+  const inject = isHtml(page.contentType);
+  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  // Use the resolved content type, since even a .js URL can match an HTML SPA fallback.
+  // Start R2 alongside HTML metadata unless a conditional request could avoid the read.
+  const object = page.object;
+  const readAsset = () => timing.measure("asset", () => assetStore(env).get(object!));
+  const conditional = request.headers.get("If-None-Match");
+  const metadata = await Promise.all([
+    inject && themeMode === "inherit" ? loadTheme(env, sandbox.orgId, timing) : { record: null, version: 0 },
+    object && !conditional ? readAsset() : undefined,
+  ]).catch((err) => {
+    headers.set("Cache-Control", "no-store");
+    return jsonError(err, headers);
+  });
+  if (metadata instanceof Response) return metadata;
+  const [themeState, asset] = metadata;
+  const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
+  const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
+  const etag = inject
+    ? page.etag.replace(/"$/, `-sandbox6-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    : page.etag;
+  headers.set("ETag", etag);
+  headers.set("Cache-Control", page.cacheControl);
+  if (conditional === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Type", page.contentType);
+
+  let body: ReadableStream | string;
+  if (object) {
+    const obj = conditional ? await readAsset() : asset;
+    if (!obj?.body) {
+      headers.delete("ETag");
+      headers.set("Cache-Control", "no-store");
+      headers.set("Content-Type", "application/json");
+      return jsonError(
+        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
+          details: { route: `/${route}` },
+          hint: "Publish the page again (pages push, or write its flamingo:pages document with a new file).",
+        }),
+        headers,
+      );
+    }
+    body = inject ? await new Response(obj.body).text() : obj.body;
+  } else {
+    body = page.body ?? "";
+  }
+  if (request.method === "HEAD") return new Response(null, { headers });
+  if (inject && typeof body === "string") {
+    const sandboxBase = `/sandbox/${token}`;
+    const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
+    body = injectSandboxBootstrap(body, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup);
+  }
+  return new Response(body, { headers });
+}
