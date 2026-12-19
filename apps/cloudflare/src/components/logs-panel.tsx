@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
-import { Loader2, Pause, Play, RefreshCw, Terminal } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Download, FileJson, FileText, Loader2, Pause, Play, RefreshCw, Terminal } from "lucide-react";
 import {
   LOG_SOURCES,
   type LogEntry,
@@ -8,13 +8,24 @@ import {
   type LogsQueryResponse,
   type LogsWatchResponse,
 } from "@flamingo/protocol";
+import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { SelectField } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { toastManager } from "@/components/ui/toast";
+import {
+  buildLogsExportFilename,
+  sanitizeLogEntryForExport,
+  serializeLogsToJson,
+  serializeLogsToNdjson,
+  summarizeLogLevels,
+} from "@/lib/logs-export.ts";
+import { cn } from "@/lib/utils";
 
 interface LogsPanelProps {
   databaseId: string;
@@ -57,6 +68,19 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return data;
 }
 
+function downloadExportFile(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
  * A database's log for its owners: hosted page console output and errors, failed
  * requests, and outside API failures, followed live.
@@ -74,25 +98,49 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const loadOlderControllerRef = useRef<AbortController | null>(null);
+
+  const summary = useMemo(() => summarizeLogLevels(entries), [entries]);
+  const hasOlderEntries = nextBeforeSeq !== null;
+
+  useEffect(() => {
+    setExpanded(new Set());
+  }, [databaseId]);
+
   const load = useCallback(async () => {
+    loadControllerRef.current?.abort();
+    loadOlderControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
+    setLoadingOlder(false);
     setError(null);
+    setLastSeq(null);
     try {
       const params = filterParams(filter);
       if (filter.search) params.set("search", filter.search);
-      const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`);
+      const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`, controller.signal);
+      if (controller.signal.aborted) return;
       setEntries(res.entries);
       setNextBeforeSeq(res.nextBeforeSeq);
       setLastSeq(res.lastSeq);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && loadControllerRef.current === controller) {
+        setLoading(false);
+      }
     }
   }, [base, filter]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadControllerRef.current?.abort();
+      loadOlderControllerRef.current?.abort();
+    };
   }, [load]);
 
   // Follow new entries while live.
@@ -123,18 +171,74 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
 
   async function loadOlder() {
     if (nextBeforeSeq === null) return;
+    loadOlderControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadOlderControllerRef.current = controller;
     setLoadingOlder(true);
     try {
       const params = filterParams(filter);
       if (filter.search) params.set("search", filter.search);
       params.set("beforeSeq", String(nextBeforeSeq));
-      const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`);
+      const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`, controller.signal);
+      if (controller.signal.aborted) return;
       setEntries((prev) => [...prev, ...res.entries]);
       setNextBeforeSeq(res.nextBeforeSeq);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingOlder(false);
+      if (!controller.signal.aborted && loadOlderControllerRef.current === controller) {
+        setLoadingOlder(false);
+      }
+    }
+  }
+
+  function handleExportNdjson() {
+    if (entries.length === 0) return;
+    const filename = buildLogsExportFilename(databaseId, "ndjson");
+    downloadExportFile(serializeLogsToNdjson(entries), filename, "application/x-ndjson;charset=utf-8");
+    const noun = entries.length === 1 ? "log entry" : "log entries";
+    toastManager.add({
+      title: hasOlderEntries
+        ? `Exported ${entries.length} loaded ${noun} to ${filename}`
+        : `Exported ${entries.length} ${noun} to ${filename}`,
+      description: hasOlderEntries ? 'Older entries exist — click "Load older" to include more.' : undefined,
+      type: "success",
+    });
+  }
+
+  function handleExportJson() {
+    if (entries.length === 0) return;
+    const filename = buildLogsExportFilename(databaseId, "json");
+    downloadExportFile(serializeLogsToJson(entries), filename, "application/json;charset=utf-8");
+    const noun = entries.length === 1 ? "log entry" : "log entries";
+    toastManager.add({
+      title: hasOlderEntries
+        ? `Exported ${entries.length} loaded ${noun} to ${filename}`
+        : `Exported ${entries.length} ${noun} to ${filename}`,
+      description: hasOlderEntries ? 'Older entries exist — click "Load older" to include more.' : undefined,
+      type: "success",
+    });
+  }
+
+  async function handleCopyJson() {
+    if (entries.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(serializeLogsToJson(entries));
+      const noun = entries.length === 1 ? "log entry" : "log entries";
+      toastManager.add({
+        title: hasOlderEntries
+          ? `Copied ${entries.length} loaded ${noun} as JSON`
+          : `Copied ${entries.length} ${noun} as JSON`,
+        description: hasOlderEntries ? 'Older entries exist — click "Load older" to include more.' : undefined,
+        type: "success",
+      });
+    } catch (err) {
+      toastManager.add({
+        title: "Could not copy JSON",
+        description: err instanceof Error ? err.message : "Clipboard access denied",
+        type: "error",
+      });
     }
   }
 
@@ -162,7 +266,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
               <code className="font-mono text-xs">logs_read</code>.
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant={live ? "secondary" : "outline"} onClick={() => setLive((v) => !v)}>
               {live ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
               <span>{live ? "Live" : "Paused"}</span>
@@ -171,6 +275,37 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
               <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
               <span>Refresh</span>
             </Button>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={entries.length === 0}
+                  />
+                }
+              >
+                <Download className="size-3.5" />
+                <span>
+                  {nextBeforeSeq !== null ? `Export loaded (${entries.length})` : `Export (${entries.length})`}
+                </span>
+              </MenuTrigger>
+              <MenuContent align="end">
+                <MenuItem onClick={handleExportNdjson}>
+                  <FileText className="size-3.5" />
+                  <span>Export NDJSON (.ndjson)</span>
+                </MenuItem>
+                <MenuItem onClick={handleExportJson}>
+                  <FileJson className="size-3.5" />
+                  <span>Export JSON (.json)</span>
+                </MenuItem>
+                <MenuItem onClick={() => void handleCopyJson()}>
+                  <Copy className="size-3.5" />
+                  <span>Copy JSON</span>
+                </MenuItem>
+              </MenuContent>
+            </Menu>
           </div>
         </div>
         <form
@@ -211,6 +346,44 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
             onChange={(e) => setSearch(e.target.value)}
             className="h-8 w-56 text-xs"
           />
+          <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+            <button
+              type="button"
+              aria-pressed={filter.minLevel === "error"}
+              onClick={() =>
+                setFilter((f) => ({ ...f, minLevel: f.minLevel === "error" ? "" : "error" }))
+              }
+              className={cn(
+                "inline-flex cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                filter.minLevel === "error"
+                  ? "border-rose-500/70 bg-rose-500/20 text-rose-800 ring-1 ring-rose-500/40 dark:border-rose-400/70 dark:bg-rose-500/25 dark:text-rose-100"
+                  : "border-rose-500/35 bg-rose-500/10 text-rose-700 hover:bg-rose-500/15 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200 dark:hover:bg-rose-500/20",
+              )}
+            >
+              {summary.error} errors
+            </button>
+            <button
+              type="button"
+              aria-pressed={filter.minLevel === "warn"}
+              onClick={() =>
+                setFilter((f) => ({ ...f, minLevel: f.minLevel === "warn" ? "" : "warn" }))
+              }
+              className={cn(
+                "inline-flex cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                filter.minLevel === "warn"
+                  ? "border-amber-500/70 bg-amber-500/20 text-amber-900 ring-1 ring-amber-500/40 dark:border-amber-400/70 dark:bg-amber-500/25 dark:text-amber-100"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:bg-amber-500/20",
+              )}
+            >
+              {summary.warn} warnings
+            </button>
+            <Badge
+              variant="outline"
+              className="border-border bg-secondary/50 text-muted-foreground tabular-nums"
+            >
+              {summary.total} loaded
+            </Badge>
+          </div>
         </form>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -237,36 +410,53 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {entries.map((entry) => (
-                <Fragment key={entry.seq}>
-                  <TableRow className="cursor-pointer align-top" onClick={() => toggle(entry.seq)}>
-                    <TableCell className="font-mono text-[11px] text-muted-foreground">{formatTime(entry.ts)}</TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className={`text-[10px] uppercase ${LEVEL_TONES[entry.level]}`}>
-                        {entry.level}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {SOURCE_LABELS[entry.source]}
-                      {entry.route ? <div className="font-mono text-[11px]">{entry.route}</div> : null}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs break-all whitespace-pre-wrap">
-                      {entry.message}
-                      {entry.code ? <span className="ml-2 text-muted-foreground">[{entry.code}]</span> : null}
-                    </TableCell>
-                    <TableCell className="truncate text-xs text-muted-foreground">{actorLabel(entry)}</TableCell>
-                  </TableRow>
-                  {expanded.has(entry.seq) && (
-                    <TableRow>
-                      <TableCell colSpan={5}>
-                        <pre className="max-h-80 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-[11px] whitespace-pre-wrap">
-                          {JSON.stringify({ actor: entry.actor, ...entry.details }, null, 2)}
-                        </pre>
+              {entries.map((entry) => {
+                const isExpanded = expanded.has(entry.seq);
+                return (
+                  <Fragment key={entry.seq}>
+                    <TableRow className="cursor-pointer align-top" onClick={() => toggle(entry.seq)}>
+                      <TableCell className="font-mono text-[11px] text-muted-foreground">{formatTime(entry.ts)}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className={`text-[10px] uppercase ${LEVEL_TONES[entry.level]}`}>
+                          {entry.level}
+                        </Badge>
                       </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {SOURCE_LABELS[entry.source]}
+                        {entry.route ? <div className="font-mono text-[11px]">{entry.route}</div> : null}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs break-all whitespace-pre-wrap">
+                        {entry.message}
+                        {entry.code ? <span className="ml-2 text-muted-foreground">[{entry.code}]</span> : null}
+                      </TableCell>
+                      <TableCell className="truncate text-xs text-muted-foreground">{actorLabel(entry)}</TableCell>
                     </TableRow>
-                  )}
-                </Fragment>
-              ))}
+                    {isExpanded && (
+                      <TableRow>
+                        <TableCell colSpan={5}>
+                          <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                Entry #{entry.seq}
+                              </span>
+                              <CopyButton
+                                value={JSON.stringify(sanitizeLogEntryForExport(entry), null, 2)}
+                                label="Copy JSON"
+                                copiedLabel="Copied!"
+                                size="xs"
+                                variant="outline"
+                              />
+                            </div>
+                            <pre className="max-h-80 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-[11px] whitespace-pre-wrap">
+                              {JSON.stringify({ actor: entry.actor, ...entry.details }, null, 2)}
+                            </pre>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                );
+              })}
             </TableBody>
           </Table>
         )}
