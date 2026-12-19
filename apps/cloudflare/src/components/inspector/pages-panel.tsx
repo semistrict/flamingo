@@ -216,6 +216,18 @@ export function PagesPanel({
                 {liveSiteUrl}
               </code>
             </CardDescription>
+            {data?.databaseSlugAliases && data.databaseSlugAliases.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11px] text-muted-foreground">Prior app slugs:</span>
+                {data.databaseSlugAliases.map((alias) => (
+                  <Badge key={alias} variant="outline" className="font-mono text-[11px]">
+                    <span>/{alias}</span>
+                    <ArrowRight className="size-2.5" />
+                    <span>308</span>
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <CopyButton value={liveSiteUrl} size="sm" label="Copy URL" copiedLabel="Copied" aria-label="Copy live site URL" />

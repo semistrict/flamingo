@@ -118,6 +118,7 @@ export interface ConsoleDatabasePagesResponse {
   databaseId: string;
   databaseName: string;
   databaseSlug: string | null;
+  databaseSlugAliases: string[];
   siteUrl: string | null;
   pages: ConsolePageSummary[];
 }
@@ -202,14 +203,17 @@ function toConsolePageSummary(
   rec: RecordEnvelope,
   baseUrl: string,
   includeBody = false,
+  explicitAliases?: readonly string[],
 ): ConsolePageSummary {
   const data = rec.data;
   const route = typeof data.route === "string" ? data.route : "";
   const title = typeof data.title === "string" && data.title.trim() ? data.title.trim() : null;
   const slug = typeof data.slug === "string" && data.slug.trim() ? data.slug.trim() : null;
-  const aliases = Array.isArray(data.aliases)
-    ? data.aliases.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    : [];
+  const aliases = explicitAliases
+    ? [...explicitAliases]
+    : Array.isArray(data.aliases)
+      ? data.aliases.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
   const assetObj =
     data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)
       ? (data.asset as Record<string, unknown>)
@@ -588,10 +592,12 @@ async function handleConsolePagesRequest(
         databaseId,
         "manage database pages",
       );
-      const [records, meta, orgSlug] = await Promise.all([
+      const [records, aliasesByPage, meta, orgSlug, databaseSlugAliases] = await Promise.all([
         listAllPageRecords(db, auth),
+        db.listPageSlugAliases(auth).catch(() => ({} as Record<string, string[]>)),
         org.getDatabaseMeta(databaseId),
         org.getOrgSlug().catch(() => null),
+        org.listDatabaseSlugAliases(databaseId).catch(() => [] as string[]),
       ]);
       const databaseSlug = meta?.slug ?? null;
       const baseUrl = buildConsoleSiteBaseUrl(
@@ -602,7 +608,9 @@ async function handleConsolePagesRequest(
         databaseId,
         databaseSlug,
       );
-      const pages = sortConsolePages(records.map((rec) => toConsolePageSummary(rec, baseUrl)));
+      const pages = sortConsolePages(
+        records.map((rec) => toConsolePageSummary(rec, baseUrl, false, aliasesByPage[rec.id])),
+      );
       const siteUrl = resolveDatabaseSiteUrl({
         origin: url.origin,
         subdomainBase: normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE),
@@ -617,6 +625,7 @@ async function handleConsolePagesRequest(
         databaseId,
         databaseName: meta?.name ?? databaseId,
         databaseSlug,
+        databaseSlugAliases,
         siteUrl,
         pages,
       };
