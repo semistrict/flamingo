@@ -14,6 +14,7 @@ import { LOGS_COMMANDS } from "./workflows/logs.ts";
 import { ASSETS_COMMANDS } from "./workflows/assets.ts";
 import { RECORDS_COMMANDS } from "./workflows/records.ts";
 import { RULES_COMMANDS } from "./workflows/rules.ts";
+import { ROLES_COMMANDS } from "./workflows/roles.ts";
 import { THEME_COMMANDS } from "./workflows/theme.ts";
 import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
 import { DATABASE_COMMANDS } from "./workflows/database.ts";
@@ -63,6 +64,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...ASSETS_COMMANDS,
   ...RECORDS_COMMANDS,
   ...RULES_COMMANDS,
+  ...ROLES_COMMANDS,
   ...THEME_COMMANDS,
   ...CODE_BINDINGS_COMMANDS,
   ...DATABASE_COMMANDS,

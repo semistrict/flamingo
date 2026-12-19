@@ -464,6 +464,8 @@ describe("universal --dry-run & destructive guard", () => {
       "inbox archive",
       "inbox notify",
       "rules push",
+      "roles set",
+      "roles revoke",
       "records import",
       "org theme push",
       "bindings push",
