@@ -27,6 +27,12 @@ import {
   type InboxFollower,
 } from "./schema.ts";
 
+export const MAX_INBOX_FOLLOWERS = 64;
+
+export type InboxWatchResult = InboxWatchResponse & { evicted?: boolean };
+
+const followerEvictors = new WeakMap<InboxFollower, () => void>();
+
 export function wakeFollowers(followers: Set<InboxFollower>, event: InboxEvent): void {
   for (const follower of [...followers]) {
     if (follower.databaseId && event.databaseId !== follower.databaseId) continue;
@@ -174,7 +180,7 @@ export async function watchInbox(
   sql: SqlStorage,
   followers: Set<InboxFollower>,
   input: InboxWatchInput = {},
-): Promise<InboxWatchResponse> {
+): Promise<InboxWatchResult> {
   const w = parseInput(InboxWatchSchema, input);
   let afterSeq = w.afterSeq ?? lastInboxSeq(sql);
 
@@ -200,27 +206,47 @@ export async function watchInbox(
 
   let events = read();
   let timedOut = events.length === 0;
+  let evicted = false;
   if (events.length === 0 && w.timeoutMs > 0) {
     afterSeq = Math.max(afterSeq, lastInboxSeq(sql));
-    const wokeByChange = await new Promise<boolean>((resolve) => {
+    const outcome = await new Promise<"woken" | "timeout" | "evicted">((resolve) => {
       let settled = false;
-      const finish = (woken: boolean) => {
+      const finish = (result: "woken" | "timeout" | "evicted") => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         followers.delete(follower);
-        resolve(woken);
+        followerEvictors.delete(follower);
+        resolve(result);
       };
       const follower: InboxFollower = {
         databaseId: w.databaseId,
         unreadOnly: w.unreadOnly,
-        wake: () => finish(true),
+        wake: () => finish("woken"),
       };
-      const timer = setTimeout(() => finish(false), w.timeoutMs);
+      const timer = setTimeout(() => finish("timeout"), w.timeoutMs);
+      while (followers.size >= MAX_INBOX_FOLLOWERS) {
+        const oldest = followers.values().next().value;
+        if (!oldest) break;
+        const evictOldest = followerEvictors.get(oldest);
+        if (evictOldest) {
+          evictOldest();
+        } else {
+          followers.delete(oldest);
+          oldest.wake();
+        }
+      }
+      followerEvictors.set(follower, () => finish("evicted"));
       followers.add(follower);
     });
-    events = read();
-    timedOut = !wokeByChange && events.length === 0;
+    if (outcome === "evicted") {
+      events = [];
+      timedOut = true;
+      evicted = true;
+    } else {
+      events = read();
+      timedOut = outcome !== "woken" && events.length === 0;
+    }
   }
 
   return {
@@ -229,5 +255,6 @@ export async function watchInbox(
     unreadCount: unreadCount(sql),
     unreadByKind: unreadByKindSync(sql, w.databaseId),
     timedOut,
+    ...(evicted ? { evicted: true } : {}),
   };
 }

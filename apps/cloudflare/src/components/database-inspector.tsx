@@ -3,11 +3,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Blocks,
-  Copy,
   Database,
-  Download,
-  FileJson,
-  FileSpreadsheet,
   Globe,
   History,
   Layers,
@@ -17,7 +13,6 @@ import {
   ScrollText,
   ShieldCheck,
   Terminal,
-  Upload,
 } from "lucide-react";
 import { isReservedPath } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
@@ -45,7 +40,6 @@ import { LogsPanel } from "@/components/logs-panel";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
@@ -167,7 +161,7 @@ export function DatabaseInspector({
     setExternalConflictVersion(null);
   }, [selectedRecord?.path]);
 
-  const { liveStatus, liveSeq, livePresence, flashedPaths, areaVersions, reconnectCount } =
+  const { liveStatus, liveSeq, livePresence, flashedPaths, areaVersions, reconnectCount, resyncVersion } =
     useInspectorRealtime({
       orgId: db.orgId,
       databaseId: db.id,
@@ -179,6 +173,20 @@ export function DatabaseInspector({
         if (item.path === selectedRecord?.path && isDirty) setExternalConflictVersion(item.version);
       },
       onRecordDelete: (path) => recordsState.removeRecord(path),
+      onError: (err) => {
+        const code = err.code.trim().toUpperCase();
+        if (code === "BACKLOG_EXPIRED" || code === "SUBSCRIPTION_OVERFLOW" || code === "REPLAY_GAP") {
+          return;
+        }
+        toastManager.add({
+          title:
+            code === "FORBIDDEN_SCOPE" || code === "UNAUTHENTICATED"
+              ? "Realtime session needs refresh"
+              : `Realtime error (${err.code})`,
+          description: err.message,
+          type: "error",
+        });
+      },
     });
 
   const routerRef = useRef(router);
@@ -210,20 +218,21 @@ export function DatabaseInspector({
     }, 200);
   }, [overviewSyncSignal]);
 
-  const lastReconnectRef = useRef(reconnectCount);
+  const fullSyncVersion = reconnectCount + resyncVersion;
+  const lastFullSyncRef = useRef(fullSyncVersion);
   useEffect(() => {
-    if (reconnectCount === 0) {
-      lastReconnectRef.current = 0;
+    if (fullSyncVersion === 0) {
+      lastFullSyncRef.current = 0;
       return;
     }
-    if (reconnectCount === lastReconnectRef.current) return;
-    lastReconnectRef.current = reconnectCount;
+    if (fullSyncVersion === lastFullSyncRef.current) return;
+    lastFullSyncRef.current = fullSyncVersion;
     if (overviewSyncTimerRef.current) {
       clearTimeout(overviewSyncTimerRef.current);
       overviewSyncTimerRef.current = null;
     }
     void reloadActiveCollectionRef.current(() => routerRef.current.invalidate());
-  }, [reconnectCount]);
+  }, [fullSyncVersion]);
 
   useEffect(() => {
     return () => {
@@ -414,49 +423,7 @@ export function DatabaseInspector({
               <TabsTrigger value="audit"><ScrollText className="size-3.5" />Audit Log</TabsTrigger>
             </TabsList>
 
-            <div className="flex items-center gap-2">
-              {activeTab === "records" && (
-                <>
-                  <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-                    <Upload /> Import CSV
-                  </Button>
-                  <Menu>
-                    <MenuTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={recordsState.filteredRecords.length === 0}
-                        />
-                      }
-                    >
-                      <Download className="size-3.5" />
-                      <span>
-                        {recordsState.filteredRecords.length > 0
-                          ? hasMoreRecords
-                            ? `Export loaded (${recordsState.filteredRecords.length})`
-                            : `Export (${recordsState.filteredRecords.length})`
-                          : "Export"}
-                      </span>
-                    </MenuTrigger>
-                    <MenuContent align="end">
-                      <MenuItem onClick={handleExportCsv}>
-                        <FileSpreadsheet className="size-3.5" />
-                        <span>Export CSV (.csv)</span>
-                      </MenuItem>
-                      <MenuItem onClick={handleExportJson}>
-                        <FileJson className="size-3.5" />
-                        <span>Export JSON (.json)</span>
-                      </MenuItem>
-                      <MenuItem onClick={() => void handleCopyJson()}>
-                        <Copy className="size-3.5" />
-                        <span>Copy JSON</span>
-                      </MenuItem>
-                    </MenuContent>
-                  </Menu>
-                </>
-              )}
+            <div className="flex shrink-0 items-center gap-2">
               <Button size="sm" onClick={() => openCreateDialog()}>
                 <Plus className="size-3.5" />
                 <span>New Record</span>
@@ -502,6 +469,10 @@ export function DatabaseInspector({
                 }}
                 onSelectPath={recordsState.setSelectedPath}
                 onLoadMore={() => void recordsState.handleLoadMore()}
+                onOpenImport={() => setImportOpen(true)}
+                onExportCsv={handleExportCsv}
+                onExportJson={handleExportJson}
+                onCopyJson={() => void handleCopyJson()}
               />
               <RecordDetailPane
                 selectedRecord={selectedRecord}

@@ -378,6 +378,70 @@ export class DatabaseRulesStore {
     return this.installRules(auth, this.prepareRulesOrThrow(bundle), opts);
   }
 
+  /**
+   * Atomically update Security Rules source while preserving the database's current active index
+   * configuration (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`). Runs in a single
+   * SQLite transaction so concurrent index changes cannot be lost, and returns the resulting
+   * `ActiveRulesBundle` in one RPC.
+   */
+  async rulesApplySource(auth: AuthContext, rulesSource: string): Promise<ActiveRulesBundle> {
+    this.deps.assertOrg(auth);
+    this.deps.assertOwner(auth, "modify database rules");
+    const now = new Date().toISOString();
+    const hydrated = this.deps.hydrateAuth(auth);
+    const actor = this.deps.actorFromAuth(hydrated);
+    let applied: { version: number; bundle: ActiveRulesBundle };
+    try {
+      applied = this.deps.transactionSync(() => {
+        const cur = this.loadRulesSync();
+        const next = this.prepareRulesOrThrow({
+          rules: rulesSource,
+          indexes: cur.bundle.indexes,
+          indexedFields: cur.bundle.indexedFields,
+          fullTextFields: cur.bundle.fullTextFields,
+          vectorFields: cur.bundle.vectorFields,
+        });
+        const serialized = serializeRulesBundle(next);
+        const nextVersion = cur.version + 1;
+        this.deps.sql.exec(
+          "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
+          serialized,
+          nextVersion,
+          now,
+        );
+        this.deps.meta.set("rules_version", String(nextVersion));
+        this.cachedRules = { version: nextVersion, bundle: next };
+
+        if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
+
+        const dbMeta = this.deps.getMetaSync();
+        this.deps.audit.recordSync({
+          action: "rules.apply",
+          resourceType: "rules",
+          resourceId: dbMeta?.databaseId ?? "rules",
+          resourceName: dbMeta?.name ?? null,
+          actor,
+          details: {
+            version: nextVersion,
+            indexesCount: next.indexes.length,
+            indexedFieldsCount: next.indexedFields.length,
+            fullTextFieldsCount: next.fullTextFields.length,
+            vectorFieldsCount: next.vectorFields.length,
+          },
+          nowIso: now,
+        });
+
+        return { version: nextVersion, bundle: this.activeRulesBundle() };
+      });
+    } catch (err) {
+      // The transaction rolled back; the in-memory rules must not outlive it.
+      this.cachedRules = null;
+      throw err;
+    }
+    await this.finalizeRulesApply(hydrated, applied.version, now);
+    return applied.bundle;
+  }
+
   /** Compile and install a rules bundle for an already-authorized owner (e.g. copy import). */
   async installRulesBundle(auth: AuthContext, bundle: unknown): Promise<RulesApplyResult> {
     return this.installRules(auth, this.prepareRulesOrThrow(bundle));
@@ -393,6 +457,23 @@ export class DatabaseRulesStore {
       );
     }
     return prepared.bundle;
+  }
+
+  private async finalizeRulesApply(hydrated: AuthContext, version: number, now: string): Promise<void> {
+    // The new rules are in force; rebuilding indexes for new field settings is separate work, so
+    // it can never hold a rules change back. Until it completes, queries scan instead.
+    this.deps.startIndexRebuildSync();
+    this.deps.broadcastInvalidation?.(["rules", "audit"]);
+    const meta = this.deps.getMetaSync();
+    if (meta) {
+      await this.deps.emitActivity(meta, hydrated, {
+        kind: "rules.apply",
+        title: `Applied Security Rules v${version}`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}/rules`,
+        details: { version },
+        nowIso: now,
+      });
+    }
   }
 
   /**
@@ -418,17 +499,7 @@ export class DatabaseRulesStore {
       this.cachedRules = null;
       throw err;
     }
-    // The new rules are in force; rebuilding indexes for new field settings is separate work, so
-    // it can never hold a rules change back. Until it completes, queries scan instead.
-    this.deps.startIndexRebuildSync();
-    this.deps.broadcastInvalidation?.(["rules", "audit"]);
-    const meta = this.deps.getMetaSync();
-    if (meta) {
-      await this.deps.emitActivity(meta, hydrated, {
-        kind: "rules.apply", title: `Applied Security Rules v${result.version}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}/rules`, details: { version: result.version }, nowIso: now,
-      });
-    }
+    await this.finalizeRulesApply(hydrated, result.version, now);
     return result;
   }
 

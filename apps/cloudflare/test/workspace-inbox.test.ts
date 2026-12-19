@@ -680,4 +680,65 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       timedOut: true,
     });
   });
+
+  it("caps concurrent MemberDO inbox followers at 64 and evicts the oldest follower cleanly (L3)", async () => {
+    const t = await setup("workspace-inbox-follower-cap");
+    const orgId = t.owner.orgId;
+    const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
+
+    const seed = await ownerMember.appendInboxEvent({
+      kind: "notification",
+      title: "Seed event",
+      markRead: false,
+    });
+
+    // Open 64 concurrent long-polling followers (cap is 64)
+    const followers: Array<Promise<Awaited<ReturnType<typeof ownerMember.watchInbox>>>> = [];
+    for (let i = 0; i < 64; i += 1) {
+      followers.push(ownerMember.watchInbox({ afterSeq: seed.seq, timeoutMs: 8_000 }));
+    }
+
+    // Wait one tick so all 64 RPCs have registered on the DO before opening the 65th
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Opening a 65th follower must immediately evict the oldest (index 0)
+    const tEvictStart = Date.now();
+    const follower65 = ownerMember.watchInbox({ afterSeq: seed.seq, timeoutMs: 8_000 });
+    const evictedFirst = (await followers[0]!) as Awaited<
+      ReturnType<typeof ownerMember.watchInbox>
+    > & { evicted?: boolean };
+    expect(Date.now() - tEvictStart).toBeLessThan(2_000);
+    expect(evictedFirst).toEqual({
+      events: [],
+      lastSeq: seed.seq,
+      unreadCount: 1,
+      unreadByKind: { notification: 1 },
+      timedOut: true,
+      evicted: true,
+    });
+
+    // Opening a 66th follower evicts the 2nd oldest (index 1)
+    const follower66 = ownerMember.watchInbox({ afterSeq: seed.seq, timeoutMs: 8_000 });
+    const evictedSecond = (await followers[1]!) as Awaited<
+      ReturnType<typeof ownerMember.watchInbox>
+    > & { evicted?: boolean };
+    expect(evictedSecond.timedOut).toBe(true);
+    expect(evictedSecond.evicted).toBe(true);
+    expect(evictedSecond.events).toEqual([]);
+
+    // Appending a new event wakes all remaining 64 active followers (indices 2..63 + 65 + 66) cleanly
+    const liveEvent = await ownerMember.appendInboxEvent({
+      kind: "notification",
+      title: "Wake remaining 64",
+      markRead: false,
+    });
+    const remaining = await Promise.all([...followers.slice(2), follower65, follower66]);
+    expect(remaining).toHaveLength(64);
+    for (const res of remaining) {
+      expect(res.timedOut).toBe(false);
+      expect((res as { evicted?: boolean }).evicted).toBeUndefined();
+      expect(res.events.map((e) => e.id)).toEqual([liveEvent.id]);
+      expect(res.unreadCount).toBe(2);
+    }
+  });
 });

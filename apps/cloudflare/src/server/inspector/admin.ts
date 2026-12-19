@@ -29,15 +29,8 @@ export const applyInspectorRules = createServerFn({ method: "POST" })
         if (!auth || !dbStub) {
           return { ok: false, error: "Sign in with Bouncer to update rules.", diagnostics: [] };
         }
-        const current = (await dbStub.rulesGet(auth)) as unknown as ActiveRulesBundle;
-        await dbStub.rulesApply(auth, {
-          rules: data.rules,
-          indexes: current.indexes,
-          indexedFields: current.indexedFields,
-          fullTextFields: current.fullTextFields,
-          vectorFields: current.vectorFields,
-        });
-        return { ok: true, rules: (await dbStub.rulesGet(auth)) as unknown as ActiveRulesBundle };
+        const rules = (await dbStub.rulesApplySource(auth, data.rules)) as unknown as ActiveRulesBundle;
+        return { ok: true, rules };
       } catch (err) {
         const { details } = toFlamingoError(err);
         const diagnostics = Array.isArray(details.diagnostics) ? (details.diagnostics as RulesDiagnostic[]) : [];

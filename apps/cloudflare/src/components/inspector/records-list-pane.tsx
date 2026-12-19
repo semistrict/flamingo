@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { Clock, Filter, Layers, Loader2, Plus, Search, X, Zap } from "lucide-react";
+import {
+  Clock,
+  Copy,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  Filter,
+  Layers,
+  Loader2,
+  Plus,
+  Search,
+  Upload,
+  X,
+  Zap,
+} from "lucide-react";
 import type { CollectionNode } from "@/lib/collection-tree.ts";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import type { InspectorQueryExplain } from "@/server/inspector-fns.ts";
@@ -13,6 +27,7 @@ import { SavedQueriesBar } from "@/components/inspector/saved-queries-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 function QueryPlanPill({ explain }: { explain: InspectorQueryExplain }) {
@@ -128,6 +143,10 @@ export function RecordsListPane({
   onApplySavedQuery,
   onSelectPath,
   onLoadMore,
+  onOpenImport,
+  onExportCsv,
+  onExportJson,
+  onCopyJson,
 }: {
   databaseId: string;
   selectedCollection: string | null;
@@ -152,6 +171,10 @@ export function RecordsListPane({
   onApplySavedQuery: (collection: string, query: string) => void;
   onSelectPath: (path: string) => void;
   onLoadMore: () => void;
+  onOpenImport: () => void;
+  onExportCsv: () => void;
+  onExportJson: () => void;
+  onCopyJson: () => void;
 }) {
   const liveFacets = useMemo(() => inferQuickFilterFacets(records), [records]);
   const [cachedFacets, setCachedFacets] = useState<{
@@ -233,12 +256,62 @@ export function RecordsListPane({
           )}
         </div>
 
-        <SavedQueriesBar
-          databaseId={databaseId}
-          selectedCollection={selectedCollection}
-          searchQuery={searchQuery}
-          onApplyQuery={onApplySavedQuery}
-        />
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <SavedQueriesBar
+            databaseId={databaseId}
+            selectedCollection={selectedCollection}
+            searchQuery={searchQuery}
+            onApplyQuery={onApplySavedQuery}
+          />
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="h-7 gap-1 px-2 text-[11px]"
+              onClick={onOpenImport}
+            >
+              <Upload className="size-3" />
+              <span>Import CSV</span>
+            </Button>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-7 gap-1 px-2 text-[11px]"
+                    disabled={filteredRecords.length === 0}
+                  />
+                }
+              >
+                <Download className="size-3" />
+                <span>
+                  {filteredRecords.length > 0
+                    ? nextCursor !== null
+                      ? `Export loaded (${filteredRecords.length})`
+                      : `Export (${filteredRecords.length})`
+                    : "Export"}
+                </span>
+              </MenuTrigger>
+              <MenuContent align="end">
+                <MenuItem onClick={onExportCsv}>
+                  <FileSpreadsheet className="size-3.5" />
+                  <span>Export CSV (.csv)</span>
+                </MenuItem>
+                <MenuItem onClick={onExportJson}>
+                  <FileJson className="size-3.5" />
+                  <span>Export JSON (.json)</span>
+                </MenuItem>
+                <MenuItem onClick={onCopyJson}>
+                  <Copy className="size-3.5" />
+                  <span>Copy JSON</span>
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+          </div>
+        </div>
 
         {displayedFacets.length > 0 && !recordsError && !loadingRecords && (
           <div className="space-y-1.5 pt-0.5" aria-label="Quick field filters">

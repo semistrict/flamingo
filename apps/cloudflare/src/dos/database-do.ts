@@ -377,6 +377,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.rulesStore.rulesApply(auth, bundle, opts);
   }
 
+  async rulesApplySource(auth: AuthContext, rulesSource: string): Promise<ActiveRulesBundle> {
+    return this.stores.rulesStore.rulesApplySource(auth, rulesSource);
+  }
+
   /**
    * Simulate a request against the active rules (or a draft `rules` source) with a
    * synthetic caller and document, returning the decision and the evaluated `allow` trace.
