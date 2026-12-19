@@ -171,10 +171,28 @@ function editDistance(left: string, right: string): number {
   return row[right.length]!;
 }
 
-/** Prefer inserting a missing command word over replacing a valid action. */
+/** Prefer inserting a missing command word or flattening legacy `manage`/`inspect` invocations. */
 export function suggestCommand(words: readonly string[], commands: readonly CliCommand[]): string | undefined {
+  if (words.length === 0) return;
+
+  // Map legacy `<group> manage <action>` / `<group> inspect <action>` directly to flattened commands.
+  if (words.length >= 3 && (words[1] === "manage" || words[1] === "inspect")) {
+    const flattened = [words[0]!.toLowerCase(), words[2]!.toLowerCase().replaceAll("_", "-")];
+    const exact = commands.find(
+      (c) => c.path.length === flattened.length && c.path.every((w, i) => w === flattened[i]),
+    );
+    if (exact) return exact.path.join(" ");
+    const fuzzy = suggestCommand(flattened, commands);
+    if (fuzzy) return fuzzy;
+  }
+
+  // Match up to 3 words when the first two words form a valid multi-word group (e.g. `browser tabs`, `view edit`).
+  const hasThreeWordGroup =
+    words.length >= 3 &&
+    commands.some((c) => c.path.length >= 3 && c.path[0] === words[0] && c.path[1] === words[1]);
+  const rawSlice = hasThreeWordGroup ? words.slice(0, 3) : words.slice(0, 2);
   // Unknown command flags can leave their values in parseArgs' positional list.
-  const input = words.slice(0, 2).join(" ").toLowerCase();
+  const input = rawSlice.map((w) => w.toLowerCase().replaceAll("_", "-")).join(" ");
   if (input.length > 128) return;
   let best: string | undefined;
   let score = Math.min(4, Math.ceil(input.length / 4));
@@ -198,8 +216,8 @@ export function suggestCommand(words: readonly string[], commands: readonly CliC
 }
 
 /** The command whose path is the longest prefix of `words`. */
-export function findCliCommand(words: readonly string[], commands: readonly CliCommand[]): CliCommand | undefined {
-  let best: CliCommand | undefined;
+export function findCliCommand<T extends CliCommand>(words: readonly string[], commands: readonly T[]): T | undefined {
+  let best: T | undefined;
   for (const command of commands) {
     const matches = command.path.every((word, i) => words[i] === word);
     if (matches && command.path.length > (best?.path.length ?? 0)) best = command;

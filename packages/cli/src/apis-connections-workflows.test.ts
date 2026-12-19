@@ -158,9 +158,11 @@ function makeApisListPayload() {
 }
 
 describe("flamingo apis & connections CLI workflows", () => {
-  it("has zero path collisions with all 6 generated `connections *` / `apis *` server commands", async () => {
+  it("has zero path collisions with flattened `connections *` / `apis *` server commands", async () => {
     const paths = CLI_COMMANDS.map((cmd) => cmd.path.join(" "));
     expect(new Set(paths).size).toBe(paths.length);
+    expect(paths).not.toContain("connections manage");
+    expect(paths).not.toContain("apis manage");
 
     for (const cmd of APIS_CONNECTIONS_COMMANDS) {
       expect(cmd.category).toBe("Outside APIs & Secrets");
@@ -170,9 +172,11 @@ describe("flamingo apis & connections CLI workflows", () => {
     const expectedServerCommands: Array<[string, string]> = [
       ["connections catalog", "connections_catalog"],
       ["connections inspect", "connections_inspect"],
-      ["connections manage", "connections_manage"],
+      ["connections create", "connections_manage"],
+      ["connections rotate", "connections_manage"],
+      ["connections grant", "connections_manage"],
       ["connections connect", "connections_connect"],
-      ["apis manage", "apis_manage"],
+      ["apis install", "apis_manage"],
       ["apis fetch", "apis_fetch"],
     ];
     for (const [cmdPath, toolName] of expectedServerCommands) {

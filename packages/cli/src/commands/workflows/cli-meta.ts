@@ -13,7 +13,7 @@ import {
   type CliOptionSpec,
   type CliPositional,
 } from "../../cli-command.ts";
-import { SERVER_COMMANDS } from "../server-commands.ts";
+import { mergeCliCommands, SERVER_COMMANDS } from "../server-commands.ts";
 import { WORKFLOW_COMMANDS } from "../workflows.ts";
 import { parsePositiveInt } from "./shared.ts";
 
@@ -22,6 +22,7 @@ export interface SearchResultItem {
   summary: string;
   category: CliCommandCategory;
   mcpTool?: string;
+  fixedAction?: string;
   requiredScopes?: readonly ScopeRequirement[];
 }
 
@@ -40,6 +41,7 @@ export interface CommandSchemaOutput {
   summary: string;
   description?: string;
   mcpTool?: string;
+  fixedAction?: string;
   requiredScopes?: readonly ScopeRequirement[];
   annotations?: CommandAnnotations;
   dispatchValues?: string[];
@@ -67,54 +69,56 @@ const INTENT_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   website: ["pages", "push", "sites", "preview"],
   static: ["pages", "push", "sync", "assets"],
   site: ["pages", "sites", "preview", "check"],
-  theme: ["theme", "org", "inspect", "push", "pull", "colors", "stylesheets"],
-  branding: ["theme", "org", "push", "pull"],
-  colors: ["theme", "org", "inspect"],
+  theme: ["theme", "org", "inspect", "push", "pull", "set", "colors", "stylesheets"],
+  branding: ["theme", "org", "push", "pull", "set"],
+  colors: ["theme", "org", "inspect", "set"],
   css: ["theme", "pages", "stylesheets"],
-  team: ["teams", "manage", "org", "inspect", "members", "roles"],
-  teams: ["teams", "manage", "org", "members"],
-  members: ["teams", "manage", "connections", "inspect", "org"],
-  rbac: ["rules", "roles", "manage", "inspect", "teams"],
-  roles: ["rules", "manage", "inspect", "set", "roles", "teams"],
+  team: ["teams", "list", "create", "update", "delete", "org", "inspect", "members", "roles"],
+  teams: ["teams", "list", "create", "update", "delete", "org", "members"],
+  members: ["teams", "add", "remove", "connections", "inspect", "org"],
+  rbac: ["rules", "roles", "apply", "set", "audit", "teams"],
+  roles: ["rules", "roles", "set", "list", "revoke", "teams"],
   permissions: ["rules", "roles", "auth", "scopes", "teams"],
   oauth: ["login", "auth", "scopes", "connections", "connect", "status"],
   auth: ["login", "logout", "auth", "scopes", "status"],
   signin: ["login", "auth", "status"],
   token: ["login", "auth", "scopes", "status"],
   whoami: ["status", "auth", "scopes", "org", "inspect"],
-  secret: ["apis", "connections", "manage", "secret", "rotate"],
-  secrets: ["apis", "connections", "manage", "secret"],
-  apikey: ["apis", "connections", "manage", "secret"],
-  credentials: ["login", "logout", "auth", "scopes", "connections", "apis"],
-  integration: ["connections", "apis", "catalog", "connect", "fetch"],
+  secret: ["apis", "connections", "secret", "rotate", "request", "create"],
+  secrets: ["apis", "connections", "secret", "rotate", "request"],
+  apikey: ["apis", "connections", "secret", "create", "rotate"],
+  credentials: ["login", "logout", "auth", "scopes", "connections", "apis", "rotate"],
+  integration: ["connections", "apis", "catalog", "connect", "grant", "fetch"],
   webhook: ["apis", "connections", "bindings"],
-  backup: ["database", "manage", "checkpoint", "rollback", "clone", "records", "export", "pull"],
-  restore: ["database", "manage", "rollback", "checkpoint", "records", "import"],
-  snapshot: ["database", "manage", "checkpoint", "browser", "snapshot"],
-  checkpoint: ["database", "manage", "checkpoint", "rollback"],
-  rollback: ["database", "manage", "rollback", "checkpoint"],
+  folder: ["database", "folder", "create", "rename", "delete"],
+  folders: ["database", "folder", "create", "rename", "delete"],
+  backup: ["database", "checkpoint", "rollback", "clone", "records", "export", "pull"],
+  restore: ["database", "rollback", "checkpoint", "records", "import"],
+  snapshot: ["database", "checkpoint", "browser", "snapshot"],
+  checkpoint: ["database", "checkpoint", "rollback"],
+  rollback: ["database", "rollback", "checkpoint"],
   dump: ["records", "export", "pull"],
   realtime: ["watch", "poll", "livequery", "stream"],
   subscribe: ["watch", "poll", "livequery"],
   websocket: ["watch", "livequery"],
   files: ["assets", "put", "download", "read", "edit", "pages"],
   upload: ["assets", "put", "pages", "push"],
-  download: ["assets", "download", "pages", "pull", "pull"],
+  download: ["assets", "download", "pages", "pull"],
   storage: ["assets", "put", "download", "read"],
   blob: ["assets", "put", "download"],
-  security: ["rules", "inspect", "manage", "push", "pull", "audit"],
-  audit: ["rules", "inspect", "audit", "org", "database"],
-  index: ["rules", "push", "pull", "inspect", "manage"],
-  indexes: ["rules", "push", "pull", "inspect", "manage"],
-  browser: ["browser", "pages", "preview", "view", "sites", "check"],
+  security: ["rules", "apply", "plan", "push", "pull", "audit", "test"],
+  audit: ["rules", "audit", "org", "database"],
+  index: ["rules", "push", "pull", "apply", "plan", "status"],
+  indexes: ["rules", "push", "pull", "apply", "plan", "status"],
+  browser: ["browser", "tabs", "pages", "preview", "view", "sites", "check"],
   screenshot: ["pages", "preview", "browser", "take", "screenshot"],
-  code: ["code", "execute", "describe", "bindings", "manage"],
-  script: ["code", "execute", "describe", "bindings"],
-  binding: ["bindings", "manage", "code", "describe"],
-  bindings: ["bindings", "manage", "code", "describe"],
-  notifications: ["inbox", "read", "manage"],
-  inbox: ["inbox", "read", "manage"],
-  session: ["session", "sessions", "start", "status", "ls", "end", "manage"],
+  code: ["code", "execute", "describe", "run", "types", "bindings"],
+  script: ["code", "execute", "describe", "run", "bindings"],
+  binding: ["bindings", "list", "get", "push", "install", "delete", "code", "describe"],
+  bindings: ["bindings", "list", "get", "push", "install", "delete", "code", "describe"],
+  notifications: ["inbox", "list", "notify", "watch", "mark", "archive"],
+  inbox: ["inbox", "list", "notify", "watch", "star", "unstar", "mute", "unmute"],
+  session: ["session", "sessions", "start", "status", "ls", "end", "create", "close"],
   agent: ["skill", "docs", "session", "sessions", "search", "schema"],
   completion: ["complete"],
   autocomplete: ["complete"],
@@ -124,15 +128,15 @@ const INTENT_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   gallery: ["starters", "list", "launch", "template"],
   example: ["starters", "list", "launch", "init"],
   examples: ["starters", "list", "launch", "init"],
-  template: ["starters", "list", "launch", "database", "manage"],
+  template: ["starters", "list", "launch", "database", "create", "update"],
   templates: ["starters", "list", "launch", "org", "inspect", "database"],
   quickstart: ["starters", "list", "launch", "init", "login"],
   demo: ["starters", "list", "launch", "init"],
   help: ["search", "schema", "docs", "skill"],
-  discover: ["search", "schema", "docs"],
+  discover: ["search", "schema", "docs", "connections"],
 };
 
-type ServerCliCommand = CliCommand & { toolName?: string; dispatchValues?: string[] };
+type ServerCliCommand = CliCommand & { toolName?: string; fixedAction?: string; dispatchValues?: string[] };
 
 function tokenize(text: string): string[] {
   return text
@@ -328,6 +332,7 @@ export function searchCliCommands(
     summary: doc.command.summary,
     category: doc.command.category ?? "Orgs, Databases & Sessions",
     ...(doc.command.toolName ? { mcpTool: doc.command.toolName } : {}),
+    ...(doc.command.fixedAction ? { fixedAction: doc.command.fixedAction } : {}),
     ...(doc.spec ? { requiredScopes: doc.spec.requiredScopes } : {}),
   }));
 }
@@ -345,8 +350,33 @@ function formatOptionMetadata(options?: Readonly<Record<string, CliOptionSpec>>)
     }));
 }
 
+function narrowActionInputSchema(
+  rawSchema: Record<string, unknown>,
+  fixedAction: string,
+): Record<string, unknown> {
+  const properties = rawSchema.properties as Record<string, Record<string, unknown>> | undefined;
+  const nextProperties = properties
+    ? {
+        ...properties,
+        action: {
+          ...(properties.action ? Object.fromEntries(Object.entries(properties.action).filter(([k]) => k !== "enum")) : {}),
+          type: "string",
+          const: fixedAction,
+        },
+      }
+    : undefined;
+  const required = Array.isArray(rawSchema.required)
+    ? rawSchema.required.filter((field) => field !== "action")
+    : undefined;
+  return {
+    ...rawSchema,
+    ...(nextProperties ? { properties: nextProperties } : {}),
+    ...(required ? { required } : {}),
+  };
+}
+
 function allBundledCommands(): readonly ServerCliCommand[] {
-  return [...WORKFLOW_COMMANDS, ...SERVER_COMMANDS];
+  return mergeCliCommands(WORKFLOW_COMMANDS, SERVER_COMMANDS);
 }
 
 export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaOutput {
@@ -357,12 +387,16 @@ export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaO
   const matched =
     commands.find((c) => c.path.length === words.length && c.path.every((w, i) => w === words[i])) ??
     (words.length === 1
-      ? commands.find((c) => c.toolName === words[0])
+      ? commands.find((c) => c.toolName === words[0] && !c.fixedAction)
       : undefined);
 
   if (matched) {
     const spec = matched.toolName ? findCommand(matched.toolName) : undefined;
     if (spec) {
+      const rawInputSchema = z.toJSONSchema(spec.input, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+      const inputSchema = matched.fixedAction
+        ? narrowActionInputSchema(rawInputSchema, matched.fixedAction)
+        : rawInputSchema;
       return {
         command: matched.path.join(" "),
         kind: "server",
@@ -370,6 +404,7 @@ export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaO
         summary: matched.summary,
         description: spec.description,
         mcpTool: spec.name,
+        ...(matched.fixedAction ? { fixedAction: matched.fixedAction } : {}),
         requiredScopes: spec.requiredScopes,
         annotations: spec.annotations,
         ...(matched.dispatchValues && matched.dispatchValues.length > 0
@@ -377,7 +412,7 @@ export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaO
           : {}),
         positionals: matched.positionals ?? [],
         options: formatOptionMetadata(matched.options),
-        inputSchema: z.toJSONSchema(spec.input, { io: "input", unrepresentable: "any" }) as Record<string, unknown>,
+        inputSchema,
       };
     }
     return {
@@ -394,7 +429,7 @@ export function buildCommandSchema(rawTokens: readonly string[]): CommandSchemaO
     };
   }
 
-  // Also support looking up an overridden MCP tool by its exact snake_case tool name (e.g. `logs_read`).
+  // Also support looking up any MCP tool (including overridden or expanded tools like `database_manage`) by exact name.
   if (words.length === 1) {
     const spec = findCommand(words[0]!);
     if (spec) {
@@ -462,6 +497,7 @@ const schemaCommand: CliCommand = {
           kind: spec ? "server" : "workflow",
           category: cmd.category ?? "Orgs, Databases & Sessions",
           summary: cmd.summary,
+          ...(cmd.fixedAction ? { fixedAction: cmd.fixedAction } : {}),
           ...(spec
             ? {
                 mcpTool: spec.name,

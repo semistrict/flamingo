@@ -14,12 +14,23 @@ import type { DiscoveredCommand } from "./discovery.ts";
 import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec } from "../cli-command.ts";
 
 /**
- * One CLI subcommand per Flamingo command (each MCP tool): `records_query` becomes
- * `flamingo records query`, its input fields become options, and running it calls the tool.
+ * CLI subcommands derived from Flamingo MCP commands:
+ * - Single-operation tools like `records_query` become `flamingo records query`.
+ * - Section-dispatched tools (`org_inspect`, `database_inspect`, `connections_inspect`) keep an
+ *   optional `[section]` positional while preserving their `--action` audit-log filter.
+ * - Action-dispatched tools (`*_manage`, `rules_inspect`, `browser_tabs`, `view_edit`, and any
+ *   discovered server tool with an `action` enum) expand directly into one flat CLI subcommand
+ *   per action value, with zero `manage` subcommand and zero `--action` dispatch flag.
  *
- * Commands replaced by richer offline/native implementations in `workflows.ts` are excluded
- * here so every CLI path stays unique and free of duplicate siblings.
+ * Commands replaced by richer offline/native implementations in `workflows.ts` are excluded via
+ * `OVERRIDDEN_COMMANDS` and `mergeCliCommands` so every CLI path stays unique.
  */
+
+export type ServerCliCommand = CliCommand & {
+  toolName: string;
+  dispatchValues: string[];
+  fixedAction?: string;
+};
 
 export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandName>([
   "docs_get",
@@ -27,6 +38,93 @@ export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandN
   "assets_write",
   "records_get",
 ]);
+
+/** Curated concise summaries for expanded `toolName:action` subcommands. */
+const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
+  "org_manage:set_theme": "Set or reset the organization's default page theme",
+  "teams_manage:create": "Create a new organization team",
+  "teams_manage:update": "Update an organization team's name or description",
+  "teams_manage:delete": "Delete an organization team",
+  "teams_manage:add_member": "Add an organization member to a team",
+  "teams_manage:remove_member": "Remove a member from an organization team",
+  "teams_manage:set_member_role": "Update a team member's role (member or maintainer)",
+  "inbox_manage:notify": "Post an unread notification to an inbox",
+  "inbox_manage:mark_read": "Mark inbox events as read",
+  "inbox_manage:archive": "Archive inbox events",
+  "inbox_manage:star": "Star a database in your workspace",
+  "inbox_manage:unstar": "Remove a database from your workspace stars",
+  "inbox_manage:mute": "Mute notifications for a database",
+  "inbox_manage:unmute": "Unmute notifications for a database",
+  "database_manage:create": "Create a new isolated database",
+  "database_manage:clone": "Clone an existing database",
+  "database_manage:update": "Update database metadata, folder assignment, or template settings",
+  "database_manage:delete": "Permanently delete a database",
+  "database_manage:checkpoint": "Save a database restore checkpoint",
+  "database_manage:rollback": "Restore a database to a previous checkpoint",
+  "database_manage:folder_create": "Create a shared database folder",
+  "database_manage:folder_rename": "Rename a shared database folder",
+  "database_manage:folder_delete": "Delete a shared database folder (unfiles its databases)",
+  "rules_inspect:get": "Read active Security Rules, AST, version, and index settings",
+  "rules_inspect:plan": "Validate draft Security Rules and index settings without applying",
+  "rules_inspect:test": "Simulate a Security Rules check for a method and path",
+  "rules_inspect:audit": "Audit active Security Rules for errors and overly broad access",
+  "rules_inspect:roles": "List database-scoped roles granted to principals",
+  "rules_manage:apply": "Apply Security Rules and index settings to a database",
+  "rules_manage:set_roles": "Grant or replace database-scoped roles for a principal",
+  "pages_manage:list": "List hosted pages in flamingo:pages",
+  "pages_manage:get": "Fetch a single hosted page",
+  "pages_manage:create": "Create a new hosted page in flamingo:pages",
+  "pages_manage:update": "Update a hosted page's content, title, or slug",
+  "pages_manage:delete": "Delete a hosted page from flamingo:pages",
+  "comments_manage:list": "List comment threads in flamingo:comments",
+  "comments_manage:get": "Fetch a single comment thread",
+  "comments_manage:create": "Create a comment thread on a hosted page route",
+  "comments_manage:reply": "Reply to an existing comment thread",
+  "comments_manage:resolve": "Mark a comment thread as resolved",
+  "comments_manage:reopen": "Reopen a resolved comment thread",
+  "comments_manage:delete": "Delete a comment thread or reply",
+  "browser_tabs:list": "List open preview browser tabs",
+  "browser_tabs:new": "Open a new preview browser tab",
+  "browser_tabs:select": "Switch to a preview browser tab by index",
+  "browser_tabs:close": "Close a preview browser tab",
+  "apis_manage:list": "List installed outside APIs in flamingo:apis",
+  "apis_manage:install": "Install or update an outside API declaration in flamingo:apis",
+  "apis_manage:remove": "Uninstall an outside API from flamingo:apis",
+  "apis_manage:request_secret": "Mint a one-time link for a database owner to enter a secret",
+  "connections_manage:create": "Create an organization API connection",
+  "connections_manage:rotate": "Rotate an API connection's stored credential",
+  "connections_manage:maintainers": "Update the maintainer list for an API connection",
+  "connections_manage:grant": "Approve a database's access request for an API connection",
+  "connections_manage:revoke": "Revoke an active database grant on an API connection",
+  "connections_manage:suspend": "Suspend traffic through an API connection",
+  "connections_manage:resume": "Resume a suspended API connection",
+  "connections_manage:delete": "Permanently delete a retired API connection",
+  "connections_manage:test": "Run a safe read-only connectivity probe on an API connection",
+  "connections_manage:disconnect": "Disconnect your personal OAuth account across all databases",
+  "connections_manage:disconnect_here": "Disconnect your personal OAuth account for one database",
+  "connections_manage:discover": "Discover OIDC/OAuth metadata for a custom API issuer",
+  "bindings_manage:list": "List installed stored bindings in flamingo:bindings",
+  "bindings_manage:get": "Fetch a stored binding's definition and source",
+  "bindings_manage:install": "Install or replace a stored binding in flamingo:bindings",
+  "bindings_manage:remove": "Uninstall a stored binding from flamingo:bindings",
+  "view_edit:start": "Start a live text edit preview on a shared page element",
+  "view_edit:set": "Replace the active shared edit draft with text",
+  "view_edit:append": "Append text to the active shared edit draft",
+  "view_edit:finish": "Finish and keep the live edit preview in the shared tab",
+  "view_edit:cancel": "Cancel and discard the unfinished live edit preview",
+  "sessions_manage:create": "Create a new agent session",
+  "sessions_manage:get": "Inspect an agent session by ID",
+  "sessions_manage:add_participant": "Add a human participant to an agent session",
+  "sessions_manage:remove_participant": "Remove a human participant from an agent session",
+  "sessions_manage:close": "Close an active agent session",
+};
+
+function formatActionSummary(command: Command, fixedAction: string): string {
+  const curated = ACTION_SUMMARIES[`${command.name}:${fixedAction}`];
+  if (curated) return curated;
+  const label = fixedAction.replaceAll("_", " ").replace(/^[a-z]/, (c) => c.toUpperCase());
+  return `${label} (${command.title})`;
+}
 
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   project: "Project Sync (flamingo.jsonc)",
@@ -39,6 +137,7 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   code: "Code & Bindings",
   bindings: "Code & Bindings",
   pages: "Hosted Sites (flamingo:pages)",
+  comments: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
   browser: "Preview Browser",
@@ -227,6 +326,8 @@ const DESTRUCTIVE_COMMAND_ACTIONS: Readonly<Record<string, ReadonlySet<string>>>
   connections_manage: new Set(["rotate", "suspend", "disconnect", "disconnect_here"]),
   rules_manage: new Set(["apply", "set_roles"]),
   sessions_manage: new Set(["close", "cancel"]),
+  browser_tabs: new Set(["close"]),
+  view_edit: new Set(["cancel"]),
 };
 
 function isDestructiveActionValue(commandName: string, value: unknown): boolean {
@@ -319,17 +420,28 @@ const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TNam
       : 0,
 };
 
-function toCliCommand(command: Command, fields: InputField[]): CliCommand & { toolName: string; dispatchValues: string[] } {
+function expandedCommandPath(commandName: string, fixedAction?: string): readonly string[] {
+  const basePath = commandPath(commandName);
+  if (fixedAction === undefined) return basePath;
+  const actionSlug = fixedAction.replaceAll("_", "-");
+  if (basePath.length === 2 && (basePath[1] === "manage" || basePath[1] === "inspect")) {
+    return [basePath[0], actionSlug];
+  }
+  return [...basePath, actionSlug];
+}
+
+function buildCliCommand(command: Command, rawFields: InputField[], fixedAction?: string): ServerCliCommand {
   const hasScreenshotOutput = command.name === "pages_preview" || command.name === "browser_take_screenshot";
   const opensBrowser = command.name === "connections_connect" || command.name === "view_open";
-  // Keep flags that drive local output and browser behavior out of tool arguments.
-  fields = fields.filter(({ option }) => {
+  // Keep flags that drive local output/browser behavior — and bound `action` discriminators — out of options.
+  const fields = rawFields.filter(({ field, option }) => {
+    if (fixedAction !== undefined && field === "action") return false;
     if (option === OUT_OPTION) return !hasScreenshotOutput;
     if (option === "print") return !opensBrowser;
     if (option === "tree") return command.name !== "view_snapshot";
     return true;
   });
-  const dispatchField = findDispatchField(fields);
+  const dispatchField = fixedAction !== undefined ? undefined : findDispatchField(fields);
   const options: Record<string, CliOptionSpec> = {};
   for (const f of fields) {
     const spec: CliOptionSpec = {
@@ -344,7 +456,12 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
   }
   if (command.name === "connections_manage") {
     delete options.secret;
-    options["secret-stdin"] = { type: "boolean", description: "Read the write-only credential from piped stdin for create or rotate. Omit for a private setup link." };
+    if (fixedAction === undefined || fixedAction === "create" || fixedAction === "rotate") {
+      options["secret-stdin"] = {
+        type: "boolean",
+        description: "Read the write-only credential from piped stdin for create or rotate. Omit for a private setup link.",
+      };
+    }
   }
   if (opensBrowser) {
     options.print = { type: "boolean", description: "Print the link without opening the default browser" };
@@ -367,23 +484,26 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
     description: "The whole input as JSON (@<file>, or - for stdin); options override its fields",
   };
 
-  const path = commandPath(command.name);
+  const path = expandedCommandPath(command.name, fixedAction);
   const positional = command.name === "records_watch" ? "collection" : command.name === "view_eval" ? "expression" : undefined;
   return {
     toolName: command.name,
+    ...(fixedAction !== undefined ? { fixedAction } : {}),
     dispatchValues: (dispatchField?.schema.enum ?? [])
       .filter((value): value is string => typeof value === "string" && /^[a-z][a-z0-9_-]*$/.test(value))
-      .map(value => value.replaceAll("_", "-")),
+      .map((value) => value.replaceAll("_", "-")),
     path,
-    category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
-    summary: command.title,
+    category: CATEGORY_BY_GROUP[path[0]!] ?? "Orgs, Databases & Sessions",
+    summary: fixedAction !== undefined ? formatActionSummary(command, fixedAction) : command.title,
     supportsDryRun: true,
     description: [
       command.description,
       ...(command.name === "records_mutate"
         ? [`Example: --operations '[{"op":"create","collection":"tasks","data":{"title":"..."}}]'`]
         : []),
-      `MCP tool: ${command.name}`,
+      fixedAction !== undefined
+        ? `MCP tool: ${command.name} (action: ${fixedAction})`
+        : `MCP tool: ${command.name}`,
     ].join("\n\n"),
     ...(positional ? { positionals: [{ name: positional, optional: true }] } : {}),
     ...(dispatchField ? { positionals: [{ name: dispatchField.field, optional: true }] } : {}),
@@ -404,6 +524,26 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
           throw new Error("Use --secret-stdin, --input @file or a private setup link for credentials.");
         }
         Object.assign(input, base);
+      }
+      if (fixedAction !== undefined) {
+        if (input.action !== undefined) {
+          const normalized = typeof input.action === "string" ? input.action.replaceAll("-", "_") : input.action;
+          if (normalized !== fixedAction) {
+            const suggestedAction = typeof input.action === "string" ? input.action.replaceAll("_", "-") : undefined;
+            const suggestedPath = suggestedAction ? [...path.slice(0, -1), suggestedAction].join(" ") : undefined;
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              `'${path.join(" ")}' always executes action '${fixedAction}' and cannot be overridden with action '${String(input.action)}' in --input.`,
+              {
+                details: { command: path.join(" "), expectedAction: fixedAction, receivedAction: input.action },
+                hint: suggestedPath
+                  ? `Omit "action" from --input, or run 'npx @semistrict/flamingo ${suggestedPath}' instead.`
+                  : `Omit "action" from --input; '${path.join(" ")}' binds action '${fixedAction}' automatically.`,
+              },
+            );
+          }
+        }
+        input.action = fixedAction;
       }
       if (positional && args.positionals[0] !== undefined) {
         input[positional] = args.positionals[0];
@@ -466,15 +606,15 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
         return 0;
       }
 
-      const hasActionDispatch = dispatchField?.field === "action";
+      const hasActionDispatch = fixedAction !== undefined || dispatchField?.field === "action";
       if (isDestructiveInvocation(command, input, hasActionDispatch)) {
         const label =
-          hasActionDispatch && typeof input.action === "string"
+          fixedAction === undefined && hasActionDispatch && typeof input.action === "string"
             ? `${path.join(" ")} ${input.action.replaceAll("_", "-")}`
             : path.join(" ");
         const confirmed = await confirmDestructiveAction(ctx, label, {
           force: args.options.force === true,
-          details: { toolName: command.name },
+          details: { toolName: command.name, ...(fixedAction !== undefined ? { action: fixedAction } : {}) },
           supportsDryRun: true,
         });
         if (!confirmed) return 1;
@@ -533,28 +673,76 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
   };
 }
 
+function toCliCommands(command: Command, fields: InputField[]): ServerCliCommand[] {
+  const dispatchField = findDispatchField(fields);
+  if (dispatchField?.field === "action") {
+    const actions = (dispatchField.schema.enum ?? []).filter(
+      (value): value is string => typeof value === "string" && /^[a-z][a-z0-9_-]*$/.test(value),
+    );
+    if (actions.length > 0) {
+      return actions.map((action) => buildCliCommand(command, fields, action));
+    }
+  }
+  return [buildCliCommand(command, fields)];
+}
+
+/**
+ * Combine native workflow commands and server-derived commands, letting richer workflow
+ * implementations win whenever an expanded server command shares the exact same CLI path.
+ */
+export function mergeCliCommands<TWorkflow extends CliCommand, TServer extends CliCommand>(
+  workflows: readonly TWorkflow[],
+  serverCommands: readonly TServer[],
+): Array<TWorkflow | TServer> {
+  const workflowPaths = new Set(workflows.map((c) => c.path.join(" ")));
+  return [...workflows, ...serverCommands.filter((c) => !workflowPaths.has(c.path.join(" ")))];
+}
+
 const bundled = FLAMINGO_COMMANDS.filter((command) => !OVERRIDDEN_COMMANDS.has(command.name));
 const bundledFields = new Map<string, InputField[]>(bundled.map((command) => [
   command.name,
   inputFields(z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema),
 ]));
-export const SERVER_COMMANDS = bundled.map((command) => toCliCommand(command, bundledFields.get(command.name)!));
+export const SERVER_COMMANDS: readonly ServerCliCommand[] = bundled.flatMap((command) =>
+  toCliCommands(command, bundledFields.get(command.name)!),
+);
+
+/** Resolve the user-facing CLI command path for an MCP tool call (used in validation hints). */
+export function cliHelpCommandFor(toolName: string, input?: Record<string, unknown>): string {
+  const action = typeof input?.action === "string" ? input.action : undefined;
+  if (action !== undefined) {
+    const exact = SERVER_COMMANDS.find((c) => c.toolName === toolName && c.fixedAction === action);
+    if (exact) return exact.path.join(" ");
+  }
+  const match = SERVER_COMMANDS.find((c) => c.toolName === toolName && c.fixedAction === undefined);
+  if (match) return match.path.join(" ");
+  if (toolName === "logs_read") return "logs";
+  if (toolName === "docs_get") return "docs";
+  if (toolName === "assets_write") return action === "edit" ? "assets edit" : "assets put";
+  return commandPath(toolName).join(" ");
+}
 
 /** Reserve native workflows, global flags and local I/O switches for the installed CLI. */
 export function discoveredSubcommands(
   catalog: DiscoveredCommand[],
   workflows: readonly CliCommand[],
   globalOptions: Readonly<Record<string, CliOptionSpec>>,
-): CliCommand[] {
+): ServerCliCommand[] {
   const reserved = new Set([...Object.keys(globalOptions), INPUT_OPTION, "secret-stdin"]);
-  const commands = new Map<string, CliCommand>();
+  const commands = new Map<string, ServerCliCommand>();
   for (const command of catalog) {
     if (OVERRIDDEN_COMMANDS.has(command.name)) continue;
-    const path = commandPath(command.name);
-    if (path[0] === "help" || path[0] in Object.prototype || workflows.some((c) => c.path.every((word, i) => word === path[i]))) continue;
+    const basePath = commandPath(command.name);
+    if (basePath[0] === "help" || basePath[0] in Object.prototype) continue;
     const fields = inputFields(command.inputSchema, bundledFields.get(command.name) ?? []);
     if (fields.some(({ field, option }) => field in Object.prototype || reserved.has(option))) continue;
-    commands.set(command.name, toCliCommand(command, fields));
+    for (const expanded of toCliCommands(command, fields)) {
+      if (expanded.path.some((seg) => seg in Object.prototype)) continue;
+      if (workflows.some((c) => c.path.length <= expanded.path.length && c.path.every((word, i) => word === expanded.path[i]))) {
+        continue;
+      }
+      commands.set(expanded.path.join(" "), expanded);
+    }
   }
   return [...commands.values()];
 }

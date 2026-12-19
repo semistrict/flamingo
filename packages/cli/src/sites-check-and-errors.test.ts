@@ -514,13 +514,13 @@ describe("flamingo CLI: --json-errors and human error details", () => {
   });
 
   it("emits canonical JSON envelopes for unknown commands and unknown options when --json-errors is set", async () => {
-    const unknownCmd = await flamingo(["database", "folder-create", "--json-errors"]);
+    const unknownCmd = await flamingo(["database", "manage", "folder-create", "--json-errors"]);
     expect(unknownCmd.code).toBe(1);
     expect(JSON.parse(unknownCmd.stderr)).toMatchObject({
       error: {
         code: "NOT_FOUND",
         retryable: false,
-        details: { command: "database folder-create", suggestion: "flamingo database manage folder-create" },
+        details: { command: "database manage folder-create", suggestion: "flamingo database folder-create" },
       },
     });
 

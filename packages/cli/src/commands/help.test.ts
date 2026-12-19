@@ -10,9 +10,11 @@ async function offline(...argv: string[]) {
 
 describe("command discovery hints", () => {
   it.each([
-    ["database folder-rename", "database manage folder-rename"],
-    ["database folder-create --name Ops", "database manage folder-create"],
-    ["database folder-create", "database manage folder-create"],
+    ["database manage folder-rename", "database folder-rename"],
+    ["database manage folder-create --name Ops", "database folder-create"],
+    ["connections manage rotate", "connections rotate"],
+    ["rules inspect audit", "rules audit"],
+    ["browser tabs lst", "browser tabs list"],
     ["records mutte", "records mutate"],
     ["pgaes push", "pages push"],
   ])("suggests a valid invocation for %s", async (input, expected) => {

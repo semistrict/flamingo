@@ -164,14 +164,17 @@ function makeTeamDetails(overrides: Partial<TeamDetails> = {}): TeamDetails {
 }
 
 describe("flamingo org & teams CLI workflows", () => {
-  it("has zero path collisions with generated `org inspect`, `org manage`, and `teams manage` commands", async () => {
+  it("has zero path collisions with flattened `org *` and `teams *` commands", async () => {
     const paths = CLI_COMMANDS.map((cmd) => cmd.path.join(" "));
     expect(new Set(paths).size).toBe(paths.length);
+    expect(paths).not.toContain("org manage");
+    expect(paths).not.toContain("teams manage");
 
     const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
     expect(serverPaths).toContain("org inspect");
-    expect(serverPaths).toContain("org manage");
-    expect(serverPaths).toContain("teams manage");
+    expect(serverPaths).toContain("org set-theme");
+    expect(serverPaths).toContain("teams update");
+    expect(serverPaths).toContain("teams set-member-role");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
@@ -193,13 +196,13 @@ describe("flamingo org & teams CLI workflows", () => {
     expect(orgInspectHelp.code, orgInspectHelp.stderr).toBe(0);
     expect(orgInspectHelp.stdout).toContain("MCP tool: org_inspect");
 
-    const orgManageHelp = await runTestCli(["org", "manage", "--help"], { failOnConnect: true });
-    expect(orgManageHelp.code, orgManageHelp.stderr).toBe(0);
-    expect(orgManageHelp.stdout).toContain("MCP tool: org_manage");
+    const orgSetThemeHelp = await runTestCli(["org", "set-theme", "--help"], { failOnConnect: true });
+    expect(orgSetThemeHelp.code, orgSetThemeHelp.stderr).toBe(0);
+    expect(orgSetThemeHelp.stdout).toContain("MCP tool: org_manage (action: set_theme)");
 
-    const teamsManageHelp = await runTestCli(["teams", "manage", "--help"], { failOnConnect: true });
-    expect(teamsManageHelp.code, teamsManageHelp.stderr).toBe(0);
-    expect(teamsManageHelp.stdout).toContain("MCP tool: teams_manage");
+    const teamsRoleHelp = await runTestCli(["teams", "set-member-role", "--help"], { failOnConnect: true });
+    expect(teamsRoleHelp.code, teamsRoleHelp.stderr).toBe(0);
+    expect(teamsRoleHelp.stdout).toContain("MCP tool: teams_manage (action: set_member_role)");
   });
 
   it("handles `org info` calling org_inspect({ section: 'overview' }) without requiring --db", async () => {

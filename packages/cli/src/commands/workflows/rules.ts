@@ -308,7 +308,7 @@ const rulesTestCommand: CliCommand = {
         details: {
           issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
         },
-        hint: "Check --auth, --resource, and --data against 'npx @semistrict/flamingo schema rules inspect'.",
+        hint: "Check --auth, --resource, and --data against 'npx @semistrict/flamingo schema rules_inspect'.",
       });
     }
 

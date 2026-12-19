@@ -71,13 +71,18 @@ async function runTestCli(
 }
 
 describe("flamingo rules & roles CLI workflows", () => {
-  it("has zero path collisions with generated `rules inspect` / `rules manage` and existing rules workflows", async () => {
+  it("has zero path collisions with flattened `rules *` server commands and existing rules workflows", async () => {
     const paths = CLI_COMMANDS.map((cmd) => cmd.path.join(" "));
     expect(new Set(paths).size).toBe(paths.length);
+    expect(paths).not.toContain("rules inspect");
+    expect(paths).not.toContain("rules manage");
 
     const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
-    expect(serverPaths).toContain("rules inspect");
-    expect(serverPaths).toContain("rules manage");
+    expect(serverPaths).toContain("rules get");
+    expect(serverPaths).toContain("rules plan");
+    expect(serverPaths).toContain("rules roles");
+    expect(serverPaths).toContain("rules apply");
+    expect(serverPaths).toContain("rules set-roles");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
@@ -94,13 +99,13 @@ describe("flamingo rules & roles CLI workflows", () => {
       expect(workflowPaths).toContain(expected);
     }
 
-    const inspectHelp = await runTestCli(["rules", "inspect", "--help"], { failOnConnect: true });
-    expect(inspectHelp.code, inspectHelp.stderr).toBe(0);
-    expect(inspectHelp.stdout).toContain("MCP tool: rules_inspect");
+    const planHelp = await runTestCli(["rules", "plan", "--help"], { failOnConnect: true });
+    expect(planHelp.code, planHelp.stderr).toBe(0);
+    expect(planHelp.stdout).toContain("MCP tool: rules_inspect (action: plan)");
 
-    const manageHelp = await runTestCli(["rules", "manage", "--help"], { failOnConnect: true });
-    expect(manageHelp.code, manageHelp.stderr).toBe(0);
-    expect(manageHelp.stdout).toContain("MCP tool: rules_manage");
+    const applyHelp = await runTestCli(["rules", "apply", "--help"], { failOnConnect: true });
+    expect(applyHelp.code, applyHelp.stderr).toBe(0);
+    expect(applyHelp.stdout).toContain("MCP tool: rules_manage (action: apply)");
   });
 
   it("handles `rules status` via rules_inspect(action='get') and rejects --dry-run offline", async () => {

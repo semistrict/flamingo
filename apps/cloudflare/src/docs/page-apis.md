@@ -163,7 +163,7 @@ Regular CLI logins, database owner roles, and headless agent credentials do not 
 | `connections_catalog({})` | `flamingo connections catalog` | Browse provider presets, hosts, auth modes, and setup links (`org:read`). |
 | `connections_inspect({})` | `flamingo connections inspect` | List registrations, pending database requests, active grants, linked account labels, and the OAuth redirect URI. |
 | `connections_inspect({ section: "members" })` | `flamingo connections inspect members` | Find organization members for maintainer lists. |
-| `connections_manage` | `flamingo connections manage <action>` | Create, discover, test, rotate, delete, grant, revoke, suspend, resume, update maintainers, or disconnect accounts. |
+| `connections_manage` | `flamingo connections <action>` | Create, discover, test, rotate, delete, grant, revoke, suspend, resume, update maintainers, or disconnect accounts. |
 | `connections_connect({ databaseId, api })` | `flamingo connections connect --db "$DB" --api github` | Open the browser for personal OAuth consent (`--print` prints the URL without opening; requires `data:write`). |
 
 #### Quickstart: Register, Test, Install, Grant & Connect
@@ -172,14 +172,14 @@ Regular CLI logins, database owner roles, and headless agent credentials do not 
 
 ```sh
 # OAuth connection using the GitHub preset (opens private secret-entry link)
-npx @semistrict/flamingo connections manage create \
+npx @semistrict/flamingo connections create \
   --name github \
   --preset github \
   --auth-mode oauth2 \
   --client-id "Iv1.0123456789abcdef"
 
 # Service-key connection using the OpenAI preset (piped from a secret manager)
-secret-tool get openai-key | npx @semistrict/flamingo connections manage create \
+secret-tool get openai-key | npx @semistrict/flamingo connections create \
   --name openai \
   --preset openai \
   --auth-mode service \
@@ -189,13 +189,13 @@ secret-tool get openai-key | npx @semistrict/flamingo connections manage create 
 2. **Test the connection** with its built-in safe provider probe (for example, `GET https://api.github.com/user`, `POST https://slack.com/api/auth.test`, or `GET https://api.openai.com/v1/models`):
 
 ```sh
-npx @semistrict/flamingo connections manage test --name github
+npx @semistrict/flamingo connections test --name github
 ```
 
 3. **Install the API declaration** on a database:
 
 ```sh
-npx @semistrict/flamingo apis manage install \
+npx @semistrict/flamingo apis install \
   --db "$DB" \
   --id github \
   --api '{"name":"GitHub","hosts":["api.github.com"],"auth":{"type":"connection","name":"github","scopes":["repo","read:user"]}}'
@@ -205,7 +205,7 @@ npx @semistrict/flamingo apis manage install \
 
 ```sh
 npx @semistrict/flamingo connections inspect
-npx @semistrict/flamingo connections manage grant \
+npx @semistrict/flamingo connections grant \
   --name github \
   --revision "$REV" \
   --database-id "$DB" \

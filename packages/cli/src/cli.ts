@@ -24,14 +24,14 @@ import {
   toParseArgs,
 } from "./cli/options.ts";
 import { discoverCommands } from "./commands/discovery.ts";
-import { discoveredSubcommands, SERVER_COMMANDS } from "./commands/server-commands.ts";
+import { discoveredSubcommands, mergeCliCommands, SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 import { resolveCliConfig, type ResolvedCliConfig } from "./config.ts";
 
 export { DEFAULT_SERVER_URL, GLOBAL_OPTIONS, formatErrorDetails, toCliErrorEnvelope };
 export type { RunCliOptions, TransportFactory };
 
-export const CLI_COMMANDS: readonly CliCommand[] = [...WORKFLOW_COMMANDS, ...SERVER_COMMANDS];
+export const CLI_COMMANDS: readonly CliCommand[] = mergeCliCommands(WORKFLOW_COMMANDS, SERVER_COMMANDS);
 
 export async function runCli(
   argv: string[],
@@ -80,7 +80,7 @@ export async function runCli(
     let commands = CLI_COMMANDS;
     let discoveredConfig: ResolvedCliConfig | undefined;
     const local = findCliCommand(target, WORKFLOW_COMMANDS);
-    const knownBundledServer = SERVER_COMMANDS.find((c) => c.path.every((word, i) => word === target[i]));
+    const knownBundledServer = findCliCommand(target, SERVER_COMMANDS);
     const isDryRunLeading = leading.values["dry-run"] === true;
     if (!local && !(isDryRunLeading && knownBundledServer) && fetchCatalog && io.env.FLAMINGO_DISCOVERY !== "0") {
       // Only put bundled names in URLs. Unknown words may include positional values.
@@ -88,21 +88,32 @@ export async function runCli(
       const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, knownBundledServer?.toolName);
       if (catalog) {
         const remote = discoveredSubcommands(catalog, WORKFLOW_COMMANDS, GLOBAL_OPTIONS);
-        if (remote.length) commands = [...WORKFLOW_COMMANDS, ...remote];
+        if (remote.length) commands = mergeCliCommands(WORKFLOW_COMMANDS, remote);
       }
     }
     const command = local ?? findCliCommand(target, commands);
     if (!command) {
-      const group = commands.filter((c) => target.length > 0 && c.path[0] === target[0]);
-      if (target.length === 1 && group.length > 0) {
-        io.stdout(groupHelp(target[0]!, group));
-        return 0;
+      if (target.length > 0) {
+        const group = commands.filter(
+          (c) => c.path.length > target.length && target.every((w, i) => c.path[i] === w),
+        );
+        if (group.length > 0) {
+          io.stdout(groupHelp(target.join(" "), group));
+          return 0;
+        }
       }
       if (target.length === 0) {
         io.stdout(overviewHelp(commands));
         return 0;
       }
-      const unknownCmd = target.slice(0, 2).join(" ");
+      const maxPrefix = commands.reduce((max, c) => {
+        let matched = 0;
+        while (matched < c.path.length && matched < target.length && c.path[matched] === target[matched]) matched++;
+        return Math.max(max, matched);
+      }, 0);
+      const isLegacyManage = target.length >= 3 && (target[1] === "manage" || target[1] === "inspect");
+      const unknownWordCount = isLegacyManage ? 3 : Math.max(2, maxPrefix + 1);
+      const unknownCmd = target.slice(0, Math.min(target.length, unknownWordCount)).join(" ");
       const suggestion = suggestCommand(target, commands);
       const catalogUnavailable = Boolean(discoveredConfig && commands === CLI_COMMANDS);
       if (jsonErrors) {

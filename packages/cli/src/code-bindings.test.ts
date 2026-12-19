@@ -629,9 +629,11 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     expect(JSON.parse(badStdin.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
   });
 
-  it("preserves generated server commands (`bindings manage`, `code execute`, `code describe`) without collision", async () => {
+  it("preserves flattened server commands (`bindings get`, `bindings install`, `code execute`, `code describe`) without collision", async () => {
     for (const argv of [
-      ["schema", "bindings", "manage"],
+      ["schema", "bindings_manage"],
+      ["schema", "bindings", "get"],
+      ["schema", "bindings", "install"],
       ["schema", "code", "execute"],
       ["schema", "code", "describe"],
       ["schema", "bindings", "list"],

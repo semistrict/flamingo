@@ -89,12 +89,17 @@ function makeDatabaseMeta(overrides: Partial<DatabaseMeta> = {}): DatabaseMeta {
 }
 
 describe("flamingo database lifecycle CLI workflows", () => {
-  it("has zero path collisions with generated `database manage` and `database inspect` commands", async () => {
+  it("has zero path collisions with flattened `database *` and `database inspect` commands", async () => {
     const paths = CLI_COMMANDS.map((cmd) => cmd.path.join(" "));
     expect(new Set(paths).size).toBe(paths.length);
+    expect(paths).not.toContain("database manage");
 
-    expect(SERVER_COMMANDS.map((c) => c.path.join(" "))).toContain("database manage");
-    expect(SERVER_COMMANDS.map((c) => c.path.join(" "))).toContain("database inspect");
+    const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
+    expect(serverPaths).toContain("database update");
+    expect(serverPaths).toContain("database folder-create");
+    expect(serverPaths).toContain("database folder-rename");
+    expect(serverPaths).toContain("database folder-delete");
+    expect(serverPaths).toContain("database inspect");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
@@ -110,9 +115,10 @@ describe("flamingo database lifecycle CLI workflows", () => {
       expect(workflowPaths).toContain(expected);
     }
 
-    const manageHelp = await runTestCli(["database", "manage", "--help"], { failOnConnect: true });
-    expect(manageHelp.code, manageHelp.stderr).toBe(0);
-    expect(manageHelp.stdout).toContain("MCP tool: database_manage");
+    const folderHelp = await runTestCli(["database", "folder-create", "--help"], { failOnConnect: true });
+    expect(folderHelp.code, folderHelp.stderr).toBe(0);
+    expect(folderHelp.stdout).toContain("MCP tool: database_manage (action: folder_create)");
+    expect(folderHelp.stdout).not.toContain("--action");
 
     const inspectHelp = await runTestCli(["database", "inspect", "--help"], { failOnConnect: true });
     expect(inspectHelp.code, inspectHelp.stderr).toBe(0);

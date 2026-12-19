@@ -75,12 +75,13 @@ it("matches the bundled command list when the server runs the same catalog", asy
   expect(live.stdout).toEqual(bundled.stdout);
 });
 
-it("discovers a new command, renders its help before login and calls it once over MCP", async () => {
+it("discovers a new action-dispatched command, expands its actions, renders help before login and calls it once over MCP", async () => {
   const fetchCatalog = vi.fn<typeof fetch>(async () => Response.json({ commands: [report] }));
-  for (const args of [[], ["reports"], ["reports", "run-daily"]]) {
+  for (const args of [[], ["reports"], ["reports", "run-daily"], ["reports", "run-daily", "all-rows"]]) {
     const help = await run([...args, "--help"], fetchCatalog);
-    expect(help.stdout).toContain("reports run-daily [action]");
-    if (args.length === 2) expect(help.stdout).toContain("--max-rows");
+    expect(help.stdout).toContain("reports run-daily all-rows");
+    expect(help.stdout).not.toContain("--action");
+    if (args.length === 3) expect(help.stdout).toContain("--max-rows");
     expect(help.transport).not.toHaveBeenCalled();
   }
   const result = await run([
@@ -117,7 +118,7 @@ it("explains missing permissions for new tools when the server confirms permitte
     }
     return Response.json({ commands: [report] });
   });
-  const result = await run(["reports", "run-daily"], fetchCatalog);
+  const result = await run(["reports", "run-daily", "all-rows"], fetchCatalog);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("FORBIDDEN_SCOPE: This credential cannot run 'reports_run_daily'.");
   expect(result.stderr).toContain("reports:read or reports:manage");
@@ -167,7 +168,7 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE on contradictory perm
     }
     return Response.json({ commands: [report] });
   });
-  const result = await run(["reports", "run-daily"], fetchCatalog);
+  const result = await run(["reports", "run-daily", "all-rows"], fetchCatalog);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("NOT_FOUND:");
   expect(result.stderr).toContain("reports_run_daily");
@@ -186,7 +187,7 @@ it("surfaces UNAUTHENTICATED when descriptor inspection returns HTTP 401", async
     }
     return Response.json({ commands: [report] });
   });
-  const result = await run(["reports", "run-daily"], fetchCatalog);
+  const result = await run(["reports", "run-daily", "all-rows"], fetchCatalog);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("UNAUTHENTICATED: The server rejected this credential.");
 });
@@ -229,13 +230,13 @@ it("reserves local paths, global options and local file reads", async () => {
   const help = await run(["--help"], fetchCatalog);
   expect(help.stdout.match(/^  pages push /gm)).toHaveLength(1);
   expect(help.stdout).not.toMatch(/login start|reports unsafe|reports bad|\u001b/);
-  const result = await run(["reports", "run-daily", "--filters", "@" + join(dir, ".flamingo.json")], fetchCatalog);
+  const result = await run(["reports", "run-daily", "all-rows", "--filters", "@" + join(dir, ".flamingo.json")], fetchCatalog);
   expect(result.stderr).toContain("--input @file");
   expect(result.transport).not.toHaveBeenCalled();
 });
 
 it("preserves local connection secret handling with a live schema", async () => {
-  const result = await run(["connections", "manage", "create", "--secret", "value"], async () =>
+  const result = await run(["connections", "create", "--secret", "value"], async () =>
     Response.json(tool("connections_manage", { action: { enum: ["create"] }, secret: { type: "string" } })));
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("--secret-stdin");

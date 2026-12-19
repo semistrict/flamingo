@@ -12,7 +12,7 @@ import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, typ
 import { fetchSingleRecord } from "./assets.ts";
 import type { FlamingoConnection } from "./connection.ts";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
-import { commandPath, OVERRIDDEN_COMMANDS } from "./commands/server-commands.ts";
+import { OVERRIDDEN_COMMANDS, SERVER_COMMANDS } from "./commands/server-commands.ts";
 import pkg from "../package.json" with { type: "json" };
 
 let configDir: string;
@@ -88,10 +88,18 @@ async function flamingo(
 const emptyPage: QueryResponse = { records: [], nextCursor: null, ops: { read: 0, write: 0, delete: 0, quotaRemaining: 1 } };
 
 describe("flamingo CLI: server commands", () => {
-  it("has a subcommand for every non-overridden MCP tool, with no option shadowing a global one", () => {
+  it("has a flat subcommand for every non-overridden MCP tool (with zero `manage` paths), with no option shadowing a global one", () => {
     const paths = CLI_COMMANDS.map((c) => c.path.join(" "));
+    for (const cmd of CLI_COMMANDS) {
+      expect(cmd.path).not.toContain("manage");
+    }
     for (const { name } of FLAMINGO_COMMANDS) {
-      if (!OVERRIDDEN_COMMANDS.has(name)) expect(paths).toContain(commandPath(name).join(" "));
+      if (OVERRIDDEN_COMMANDS.has(name)) continue;
+      const serverMatches = SERVER_COMMANDS.filter((c) => c.toolName === name);
+      expect(serverMatches.length, `expected CLI subcommand(s) for ${name}`).toBeGreaterThan(0);
+      for (const match of serverMatches) {
+        expect(paths).toContain(match.path.join(" "));
+      }
     }
     expect(new Set(paths).size).toBe(paths.length);
     for (const command of CLI_COMMANDS) {
@@ -165,21 +173,20 @@ describe("flamingo CLI: server commands", () => {
     expect(JSON.parse(oneShot.stdout)).toMatchObject({ lastSeq: 2 });
   });
 
-  it("takes the whole input as --input JSON, with positional action and options overriding its fields", async () => {
-    const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async (_auth, input) => ({
-      id: input.id!,
+  it("takes the whole input as --input JSON, with bound action and options overriding its fields", async () => {
+    const folderCreate = vi.fn<FlamingoBackend["folderCreate"]>(async (_auth, input) => ({
+      id: "fld_9",
       orgId: "tnt_1",
-      name: input.name!,
-      ownerId: null,
+      name: input.name,
       createdAt: "2026-12-05T00:00:00.000Z",
     }));
     const res = await flamingo(
-      ["database", "manage", "create", "--input", '{"id":"db_9","name":"From JSON"}', "--name", "Board"],
-      { databaseCreate },
+      ["database", "folder-create", "--input", '{"name":"From JSON"}', "--name", "Board"],
+      { folderCreate },
     );
 
     expect(res.code).toBe(0);
-    expect(databaseCreate).toHaveBeenCalledWith(expect.anything(), { id: "db_9", name: "Board" });
+    expect(folderCreate).toHaveBeenCalledWith(expect.anything(), { name: "Board" });
   });
 
   it("forwards --agent and FLAMINGO_AGENT_NAME display name to the MCP transport", async () => {
@@ -226,14 +233,14 @@ describe("flamingo CLI: server commands", () => {
     const run = (...args: string[]) => flamingo(["connections", ...args, "--db", "db_1"], backend, scopes);
     expect((await run("inspect", "members")).stdout).toContain("members");
     const registration = { kind: "oauth2", preset: "google", clientId: "client", host: "calendarmcp.googleapis.com" };
-    expect((await run("manage", "create", "--name", "calendar", "--registration", JSON.stringify(registration))).code).toBe(0);
-    expect((await run("manage", "grant", "--name", "calendar", "--api", "agenda", "--revision", "r", "--generation", "g")).code).toBe(0);
+    expect((await run("create", "--name", "calendar", "--registration", JSON.stringify(registration))).code).toBe(0);
+    expect((await run("grant", "--name", "calendar", "--api", "agenda", "--revision", "r", "--generation", "g")).code).toBe(0);
     expect(calls).toEqual([
       { action: "create", name: "calendar", registration },
       { action: "grant", name: "calendar", databaseId: "db_1", api: "agenda", revision: "r", generation: "g" },
     ]);
     expect((await run("connect", "--api", "agenda", "--print")).stdout).toContain("connect=agenda");
-    expect((await run("manage", "create", "--secret", "unsafe")).code).not.toBe(0);
+    expect((await run("create", "--secret", "unsafe")).code).not.toBe(0);
   });
 
   it("opens a view in the default browser unless the caller requests a side-panel link", async () => {
@@ -332,7 +339,7 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("reports server errors with their hint", async () => {
-    const res = await flamingo(["rules", "inspect", "--db", "db_x"], {
+    const res = await flamingo(["rules", "get", "--db", "db_x"], {
       rulesGet: async () => {
         throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with npx @semistrict/flamingo org inspect." });
       },
@@ -485,7 +492,7 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("exits non-zero when the security audit fails", async () => {
-    const res = await flamingo(["rules", "inspect", "audit", "--db", "db_1"], {
+    const res = await flamingo(["rules", "audit", "--db", "db_1"], {
       securityAudit: async () => ({
         version: "1.0.0",
         state: "fail",
@@ -547,11 +554,15 @@ describe("flamingo CLI: help and sign-in", () => {
     expect(overview.stdout).toContain("Usage: npx @semistrict/flamingo <command>");
     expect(overview.stdout).toContain("pages push <dir>");
     expect(overview.stdout).toContain("records query");
-    expect(overview.stdout).toContain("database manage [action]");
+    expect(overview.stdout).toContain("database folder-create");
+    expect(overview.stdout).not.toContain("database manage");
 
     const group = await flamingo(["rules"]);
     expect(group.stdout).toContain("rules push <rules>");
-    expect(group.stdout).toContain("rules inspect [action]");
+    expect(group.stdout).toContain("rules plan");
+    expect(group.stdout).toContain("rules apply");
+    expect(group.stdout).not.toContain("rules inspect");
+    expect(group.stdout).not.toContain("rules manage");
 
     const command = await flamingo(["records", "query", "--help"]);
     expect(command.stdout).toContain("--collection <string>");

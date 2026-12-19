@@ -169,8 +169,8 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 ## 1. Core Operating Checklist
 
-1. Discover or create a database: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo database manage create --name <name> [--template agent-board]\`.
-2. Capture a checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database manage checkpoint --label pre-migration\`.
+1. Discover or create a database: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo database create <name> [--template agent-board]\`.
+2. Capture a checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database checkpoint pre-migration\`.
 3. Every command prints JSON to stdout (except raw markdown in \`docs\` / \`skill\`, and human text in \`logs\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
 4. Pass \`--db <id>\` or configure it once with \`npx @semistrict/flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
 
@@ -209,8 +209,8 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`npx @semistrict/flamingo rules fmt flamingo.rules [--ast]\` (offline)
   - \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_inspect(plan)\`)
   - \`npx @semistrict/flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
-  - \`npx @semistrict/flamingo rules inspect test --input @test.json\` (simulate any caller/auth/resource)
-  - \`npx @semistrict/flamingo rules inspect audit\` (exits \`1\` if audit fails)
+  - \`npx @semistrict/flamingo rules test <method> <path> [--auth '<json>'] [--resource '<json>']\` (simulate any caller/auth/resource)
+  - \`npx @semistrict/flamingo rules audit\` (exits \`1\` if audit fails)
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 
@@ -252,8 +252,8 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
 ## 5. Outside APIs for Pages (\`flamingo:apis\`) & Secrets
 
 - Pages reach external APIs via \`site.fetch("https://api.github.com/...")\` — Flamingo injects credentials server-side; pages never see keys or tokens.
-- Install an API with \`npx @semistrict/flamingo apis manage install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
-- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis manage install\`, then call \`npx @semistrict/flamingo apis manage request-secret --path flamingo:apis/<id> --field <fieldPath>\` and give the one-time URL to a database owner.
+- Install an API with \`npx @semistrict/flamingo apis install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
+- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis install\`, then call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <fieldPath>\` and give the one-time URL to a database owner.
 - Allow non-owner viewers to invoke an API with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
 - Test an installed API from the CLI: \`npx @semistrict/flamingo apis fetch --url https://...\`.
 
@@ -342,8 +342,8 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).
 
 ## Outside APIs (\`flamingo:apis\`)
-- Install API: \`npx @semistrict/flamingo apis manage install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
-- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`npx @semistrict/flamingo apis manage request-secret --path flamingo:apis/<id> --field <field>\`.
+- Install API: \`npx @semistrict/flamingo apis install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
+- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>\`.
 - Allow non-owners to invoke: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
 - Call from a page: \`const res = await site.fetch("https://api.example.com/...");\`.
 - For viewer OAuth APIs: check \`await site.apis.list()\` and call \`await site.apis.connect("<id>")\` inside a click handler.
@@ -372,9 +372,9 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 1. \`npx @semistrict/flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
 2. \`npx @semistrict/flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
 3. \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
-4. \`npx @semistrict/flamingo rules inspect test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
+4. \`npx @semistrict/flamingo rules test <method> <path> [--auth '<json>']\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
 5. \`npx @semistrict/flamingo rules push flamingo.rules --checkpoint\` — capture a checkpoint and apply atomically.
-6. \`npx @semistrict/flamingo rules inspect audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
+6. \`npx @semistrict/flamingo rules audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 
 For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.
 `;

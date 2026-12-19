@@ -1,7 +1,7 @@
 import { FlamingoError } from "@flamingo/protocol";
 import type { CliCommand, CliOptionSpec } from "../../cli-command.ts";
-import { GLOBAL_OPTIONS } from "../../cli.ts";
-import { SERVER_COMMANDS } from "../server-commands.ts";
+import { GLOBAL_OPTIONS } from "../../cli/options.ts";
+import { mergeCliCommands, SERVER_COMMANDS } from "../server-commands.ts";
 import { WORKFLOW_COMMANDS } from "../workflows.ts";
 
 export type CompletionShell = "bash" | "zsh" | "fish";
@@ -205,7 +205,7 @@ const completeCommand: CliCommand = {
     if (afterDoubleDash !== undefined) {
       const candidates = completeWords(
         afterDoubleDash,
-        [...WORKFLOW_COMMANDS, ...SERVER_COMMANDS],
+        mergeCliCommands(WORKFLOW_COMMANDS, SERVER_COMMANDS),
         GLOBAL_OPTIONS,
       );
       if (candidates.length > 0) ctx.io.stdout(candidates.join("\n"));

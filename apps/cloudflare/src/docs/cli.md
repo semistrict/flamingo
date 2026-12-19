@@ -16,7 +16,7 @@ The CLI exposes the MCP commands and adds local workflows for people and agents.
 - **Unified logs:** query recent logs (`npx @semistrict/flamingo logs`) or follow live (`npx @semistrict/flamingo logs -f`).
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill ships with the CLI (`npx @semistrict/flamingo docs`, `npx @semistrict/flamingo docs search`, `npx @semistrict/flamingo skill`) — zero network calls or source downloads required.
 - **Project & user defaults:** save your server, organization, and database once with `npx @semistrict/flamingo use` (or commit `.flamingo.json` per repo).
-- **Consolidated MCP parity:** every consolidated MCP tool is exposed cleanly with positional `action`/`section` dispatch (e.g. `npx @semistrict/flamingo org inspect theme`, `npx @semistrict/flamingo database manage create --name app`, `npx @semistrict/flamingo rules inspect audit`).
+- **Flat MCP command parity:** every MCP tool is exposed as idiomatic flat subcommands — action-dispatched tools expand directly into subcommands with no `manage` or `--action` flag (e.g. `npx @semistrict/flamingo database create app`, `npx @semistrict/flamingo rules audit`, `npx @semistrict/flamingo connections rotate`), and section-dispatched inspect tools accept a positional section (e.g. `npx @semistrict/flamingo org inspect theme`).
 
 ## How commands stay current
 
@@ -89,7 +89,7 @@ pnpm dlx @semistrict/flamingo poll invoices --where '{"status":{"$eq":"pending"}
 pnpm dlx @semistrict/flamingo session end
 ```
 
-Repeating `session start` resumes the active session. Both `session start` and `database manage create` return `pageAuthoring` guidance, including the org’s appearance and design guidelines when the caller has `org:read`. After `session end`, the next start creates a new one. Database commands, including `watch` and `poll`, automatically use the active session for attribution and Security Rules.
+Repeating `session start` resumes the active session. Both `session start` and `database create` return `pageAuthoring` guidance, including the org’s appearance and design guidelines when the caller has `org:read`. After `session end`, the next start creates a new one. Database commands, including `watch` and `poll`, automatically use the active session for attribution and Security Rules.
 
 `pnpm dlx @semistrict/flamingo poll` calls `records_watch` with your normal `data:read` permissions. It works with or without a registered session. By default it returns existing matches or waits up to 15 seconds for a matching change. Use `--timeout-ms 0` to check immediately or up to `--timeout-ms 30000` to wait longer. Use `pnpm dlx @semistrict/flamingo watch` for a continuous stream.
 
@@ -258,7 +258,7 @@ npx @semistrict/flamingo sync my-app --only rules,pages --no-checkpoint
 npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 ```
 
-- **Organization connections & 11-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic) and scope bundles, then install with `flamingo apis manage install --id github --preset github --bundles '["repos-read"]'` (or declare `auth: { "type": "connection", "name": "reports" }` with exact or wildcard paths like `/repos/*`). Run `flamingo login --connections` and `flamingo connections inspect` to review pending requests, `flamingo connections manage test --name <name>` to verify credentials, `flamingo connections manage grant` to approve, or `flamingo connections manage delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
+- **Organization connections & 11-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic) and scope bundles, then install with `flamingo apis install --id github --preset github --bundles '["repos-read"]'` (or declare `auth: { "type": "connection", "name": "reports" }` with exact or wildcard paths like `/repos/*`). Run `flamingo login --connections` and `flamingo connections inspect` to review pending requests, `flamingo connections test --name <name>` to verify credentials, `flamingo connections grant` to approve, or `flamingo connections delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
 - **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_write(edit)` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 
@@ -425,9 +425,9 @@ npx @semistrict/flamingo rules fmt flamingo.rules                    # Format ca
 npx @semistrict/flamingo rules fmt flamingo.rules --ast              # Print JSON AST offline
 npx @semistrict/flamingo rules push flamingo.rules --dry-run         # Validate with rules_inspect(plan)
 npx @semistrict/flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
-npx @semistrict/flamingo rules inspect audit                         # Exits 1 if audit state is "fail"
-npx @semistrict/flamingo rules inspect roles                         # List database-scoped roles
-npx @semistrict/flamingo rules manage set_roles --principal-id usr_1 --roles '["editor"]'
+npx @semistrict/flamingo rules audit                                 # Exits 1 if audit state is "fail"
+npx @semistrict/flamingo rules roles                                 # List database-scoped roles
+npx @semistrict/flamingo rules set-roles --principal-id usr_1 --roles '["editor"]'
 ```
 
 `flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_manage({ action: "apply" })` takes them.
@@ -446,20 +446,20 @@ npx @semistrict/flamingo org inspect usage                                      
 npx @semistrict/flamingo org theme pull ./theme                                            # Write theme.json, theme.css, guidelines.md
 npx @semistrict/flamingo org theme push ./theme                                            # Validate & push org theme directory
 
-npx @semistrict/flamingo inbox read                                                        # List unread inbox events
-npx @semistrict/flamingo inbox read --mode watch --timeout-ms 25000                        # Long-poll for new inbox events
-npx @semistrict/flamingo inbox manage notify --title "Review ready" --database-id db_...   # Post an inbox notification
-npx @semistrict/flamingo inbox manage star --database-id db_...                            # Star a database in your workspace
-npx @semistrict/flamingo inbox manage mark-read --all                                      # Mark all unread inbox events read
+npx @semistrict/flamingo inbox list                                                        # List unread inbox events
+npx @semistrict/flamingo inbox watch --timeout-ms 25000                                    # Long-poll for new inbox events
+npx @semistrict/flamingo inbox notify "Review ready" --db db_...                           # Post an inbox notification
+npx @semistrict/flamingo inbox star --database-id db_...                                   # Star a database in your workspace
+npx @semistrict/flamingo inbox mark-read --all                                             # Mark all unread inbox events read
 
 npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
 npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
-npx @semistrict/flamingo database manage create --name "billing" --folder-id fld_...       # Create a DB inside a folder
-npx @semistrict/flamingo database manage clone --db db_... --name "billing-staging"        # Clone a DB (rules, docs, files)
-npx @semistrict/flamingo database manage update --db db_... --name "billing-prod"          # Rename a database
-npx @semistrict/flamingo database manage update --db db_... --folder-id fld_...            # Move one DB into a folder
-npx @semistrict/flamingo database manage update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs
-npx @semistrict/flamingo database manage folder-create --name "Production"                 # Create a shared folder
-npx @semistrict/flamingo database manage folder-rename --folder-id fld_... --name "Core"   # Rename a folder
-npx @semistrict/flamingo database manage folder-delete --folder-id fld_...                 # Delete folder (unfiles its DBs)
+npx @semistrict/flamingo database create "billing" --folder-id fld_...                     # Create a DB inside a folder
+npx @semistrict/flamingo database clone db_... "billing-staging"                           # Clone a DB (rules, docs, files)
+npx @semistrict/flamingo database update --db db_... --name "billing-prod"                 # Rename a database
+npx @semistrict/flamingo database update --db db_... --folder-id fld_...                   # Move one DB into a folder
+npx @semistrict/flamingo database update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs
+npx @semistrict/flamingo database folder-create --name "Production"                        # Create a shared folder
+npx @semistrict/flamingo database folder-rename --folder-id fld_... --name "Core"          # Rename a folder
+npx @semistrict/flamingo database folder-delete --folder-id fld_...                        # Delete folder (unfiles its DBs)
 ```

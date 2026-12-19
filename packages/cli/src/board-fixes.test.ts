@@ -224,21 +224,34 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
-    // camelCase option `--folderId` works directly
+    // `database create` workflow returns pageAuthoring guidance
+    const c0 = captureIo(tmp);
+    const code0 = await runCli(["database", "create", "Board", "--folder", "fld_123"], {
+      io: c0.io,
+      transport,
+    });
+    expect(c0.err).toEqual([]);
+    expect(code0).toBe(0);
+    expect(calls[0]).toEqual({
+      tool: "databaseCreate",
+      input: { name: "Board", folderId: "fld_123" },
+    });
+    expect(JSON.parse(c0.out.join("\n")).pageAuthoring).toMatchObject({
+      appearance: "system", guidelines: "Use Macaw semantic tokens.", guide: expect.stringContaining("org inspect theme"),
+    });
+    calls.length = 0;
+
+    // camelCase option `--folderId` works directly on flattened server commands
     const c1 = captureIo(tmp);
-    const code1 = await runCli(["database", "manage", "create", "--name", "Board", "--folderId", "fld_123"], {
+    const code1 = await runCli(["database", "update", "--db", "db_1", "--folderId", "fld_123"], {
       io: c1.io,
       transport,
     });
     expect(c1.err).toEqual([]);
     expect(code1).toBe(0);
     expect(calls[0]).toEqual({
-      tool: "databaseCreate",
-      input: { name: "Board", folderId: "fld_123" },
-    });
-
-    expect(JSON.parse(c1.out.join("\n")).pageAuthoring).toMatchObject({
-      appearance: "system", guidelines: "Use Macaw semantic tokens.", guide: expect.stringContaining("org inspect theme"),
+      tool: "databaseMove",
+      input: { databaseId: "db_1", folderId: "fld_123" },
     });
     calls.length = 0;
 
@@ -259,7 +272,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
 
     // Unknown close option suggests canonical kebab-case option
     const c3 = captureIo(tmp);
-    const code3 = await runCli(["database", "manage", "create", "--name", "X", "--folder-i"], {
+    const code3 = await runCli(["database", "update", "--db", "db_1", "--folder-i"], {
       io: c3.io,
       transport,
     });
@@ -278,14 +291,14 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(provider.discoveryState()).toBeUndefined();
   });
 
-  it("#16593: CLI exposes rules inspect roles and rules manage set_roles", async () => {
+  it("#16593: CLI exposes rules roles and rules set-roles", async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
     const c1 = captureIo(tmp);
     expect(
       await runCli(
-        ["rules", "manage", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]', "--force"],
+        ["rules", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]', "--force"],
         { io: c1.io, transport },
       ),
     ).toBe(0);
@@ -296,7 +309,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
 
     const c2 = captureIo(tmp);
-    expect(await runCli(["rules", "inspect", "roles", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
+    expect(await runCli(["rules", "roles", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
     expect(c2.err).toEqual([]);
     expect(JSON.parse(c2.out.join("\n"))).toEqual({
       roles: [{ principalId: "usr_a", roles: ["approver"] }],
