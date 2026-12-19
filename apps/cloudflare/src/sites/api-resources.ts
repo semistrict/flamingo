@@ -23,6 +23,7 @@ import { auditActorFromAuth } from "../auth.ts";
 import {
   denied,
   isManagementUserAuth,
+  isPersonalUserAuth,
   type ConnectionConsumerInspection,
   type Consumer,
 } from "../dos/connections.ts";
@@ -79,9 +80,8 @@ async function resolveCaller(
     });
   }
   const isSharedView = request.headers.has(SHARED_VIEW_HEADER);
-  const personalSession = isSharedView ? false : session ? true : hasBearer ? undefined : false;
   return {
-    auth: { ...auth, ...(personalSession !== undefined ? { personalSession } : {}) } satisfies AuthContext,
+    auth: { ...auth, personalSession: Boolean(session) && !isSharedView } satisfies AuthContext,
     isSharedView,
     hasBearer,
   };
@@ -111,20 +111,49 @@ async function buildAccessState(
   auth: AuthContext,
   inspected: InspectedPageApi,
   dbMeta: DatabaseMeta | null,
-  info: ConnectionConsumerInspection | null,
+  infoArg: ConnectionConsumerInspection | null | undefined,
   opts: { isSharedView: boolean; hasBearer: boolean },
 ) {
+  const connectionAuth = inspected.api.auth.type === "connection" ? inspected.api.auth : null;
+  const connectionName = connectionAuth ? connectionAuth.name : null;
+  const isEligiblePersonalUser = !opts.isSharedView && Boolean(auth.personalSession) && canUsePersonalConnection(auth);
+  const isEligibleOAuthUser = !opts.isSharedView && Boolean(auth.personalSession) && isPersonalUserAuth(auth);
+
+  const personalLookup =
+    connectionAuth && isEligiblePersonalUser && auth.uid && inspected.consumer
+      ? {
+          name: connectionAuth.name,
+          databaseId: scope.databaseId,
+          apiAlias: inspected.id,
+          generation: inspected.consumer.generation,
+          hosts: inspected.api.hosts,
+          paths: inspected.api.paths,
+          methods: inspected.api.methods,
+        }
+      : null;
+
+  const [info, prefetchedPersonalStatus] =
+    infoArg === undefined && inspected.consumer
+      ? await Promise.all([
+          env.ORG_DO.getByName(doNames.org(scope.orgId))
+            .inspectConnectionsForConsumers([inspected.consumer], auth)
+            .then((items) => items[0] ?? null),
+          personalLookup
+            ? env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid!))
+                .getPersonalConnectionStatus(personalLookup)
+                .catch(() => null)
+            : Promise.resolve(null),
+        ])
+      : [infoArg ?? null, undefined];
+
   const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
   const canManage = !opts.isSharedView && isManagementUserAuth(auth);
   const isOrgAdmin = canManage && Boolean(auth.member?.roles.includes("admin"));
   const isMaintainer = Boolean(canManage && auth.uid && info?.maintainers.includes(auth.uid));
   const canSetup = isOrgAdmin || isMaintainer;
   const canApprove = Boolean(info && info.exists && !info.suspended && (isOrgAdmin || isMaintainer));
-  const isEligiblePersonalUser = !opts.isSharedView && canUsePersonalConnection(auth);
 
   const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
-  const connectionAuth = inspected.api.auth.type === "connection" ? inspected.api.auth : null;
-  const connectionName = connectionAuth ? connectionAuth.name : null;
 
   let authType: PageApi["auth"]["type"] = inspected.status.auth;
   let tokens: "viewer" | "installer" | null = inspected.status.tokens;
@@ -134,7 +163,8 @@ async function buildAccessState(
   let personalConnection: PersonalConnectionAccessState | null = null;
 
   if (connectionAuth) {
-    const orgUnavailable = !info || !info.exists || info.suspended || !info.hasGrant;
+    const orgSuspended = Boolean(info?.suspended);
+    const orgUnavailable = !info || !info.exists || orgSuspended || !info.hasGrant;
     const namedProvider = findProviderById(connectionAuth.name.toLowerCase());
     const isAws = Boolean(providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc);
     const hostsValid = inspected.api.hosts.length > 0 && inspected.api.hosts.every(isPublicHostname);
@@ -142,49 +172,51 @@ async function buildAccessState(
       !namedProvider || namedProvider.id === "custom" || hostsCover(namedProvider.hosts, inspected.api.hosts);
     const basePersonalSupported = !isAws && hostsValid && providerHostsValid;
 
-    if (orgUnavailable) {
-      grantState = !info || !info.exists || info.suspended ? "needs_setup" : "needs_grant";
+    if (orgSuspended) {
+      // A suspended org connection is an incident kill switch: never fall back to personal tokens.
+      grantState = "needs_setup";
+      needsGrant = true;
+      personalConnection = null;
+    } else if (orgUnavailable) {
+      grantState = !info || !info.exists ? "needs_setup" : "needs_grant";
       needsGrant = true;
 
-      if (isEligiblePersonalUser && auth.uid && inspected.consumer) {
-        const personalStatus = await env.MEMBER_DO.getByName(
-          doNames.member(scope.orgId, auth.uid),
-        ).getPersonalConnectionStatus({
-          name: connectionAuth.name,
-          databaseId: scope.databaseId,
-          apiAlias: inspected.id,
-          generation: inspected.consumer.generation,
-          hosts: inspected.api.hosts,
-          paths: inspected.api.paths,
-          methods: inspected.api.methods,
-        });
-        const placement = personalStatus.placement ?? defaultPersonalPlacementForProvider(providerEntry);
-        const hostsMatch = personalStatus.hasSaved ? personalStatus.hostsMatch : providerHostsValid;
-        const active = basePersonalSupported && personalStatus.granted && personalStatus.hostsMatch;
-        if (active) {
-          grantState = "ready";
-          needsGrant = false;
-          authType = "headers";
-          tokens = "viewer";
-          connected = true;
+      if (personalLookup) {
+        const personalStatus =
+          prefetchedPersonalStatus !== undefined
+            ? prefetchedPersonalStatus
+            : await env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid!))
+                .getPersonalConnectionStatus(personalLookup)
+                .catch(() => null);
+        if (personalStatus) {
+          const placement = personalStatus.placement ?? defaultPersonalPlacementForProvider(providerEntry);
+          const hostsMatch = personalStatus.hasSaved ? personalStatus.hostsMatch : providerHostsValid;
+          const active = basePersonalSupported && personalStatus.granted && personalStatus.hostsMatch;
+          if (active) {
+            grantState = "ready";
+            needsGrant = false;
+            authType = "headers";
+            tokens = "viewer";
+            connected = true;
+          }
+          personalConnection = {
+            supported: basePersonalSupported && (!personalStatus.hasSaved || personalStatus.hostsMatch),
+            hasSaved: personalStatus.hasSaved,
+            savedLabel: personalStatus.savedLabel,
+            granted: personalStatus.granted,
+            active,
+            hostsMatch,
+            tokenHint: providerEntry?.service?.secretPlaceholder ?? providerEntry?.service?.label ?? null,
+            docsUrl: providerEntry?.setup.service ?? null,
+            authKind: placement.kind,
+            headerField: placement.kind === "header" || placement.kind === "query" ? placement.field : null,
+          };
         }
-        personalConnection = {
-          supported: basePersonalSupported && (!personalStatus.hasSaved || personalStatus.hostsMatch),
-          hasSaved: personalStatus.hasSaved,
-          savedLabel: personalStatus.savedLabel,
-          granted: personalStatus.granted,
-          active,
-          hostsMatch,
-          tokenHint: providerEntry?.service?.secretPlaceholder ?? providerEntry?.service?.label ?? null,
-          docsUrl: providerEntry?.setup.service ?? null,
-          authKind: placement.kind,
-          headerField: placement.kind === "header" || placement.kind === "query" ? placement.field : null,
-        };
       }
     } else if (info.isUserOAuth && info.registration && info.grantKey) {
       authType = "oauth2";
       tokens = "viewer";
-      if (isEligiblePersonalUser && auth.uid) {
+      if (isEligibleOAuthUser && auth.uid) {
         const settings = oauthSettings(info.registration);
         const account = {
           app: info.connectionName,
@@ -224,6 +256,7 @@ async function buildAccessState(
     apiName: inspected.api.name ?? null,
     provider: providerEntry?.id ?? null,
     providerName: providerEntry?.name ?? null,
+    generation: inspected.consumer?.generation ?? null,
     hosts: inspected.api.hosts,
     paths: inspected.api.paths,
     methods: inspected.api.methods,
@@ -273,10 +306,7 @@ async function handleGetAccess(
     db.inspectPageApi(auth, apiId),
     org.getDatabaseMeta(scope.databaseId),
   ]);
-  const info = inspected.consumer
-    ? ((await org.inspectConnectionsForConsumers([inspected.consumer], auth))[0] ?? null)
-    : null;
-  const { access } = await buildAccessState(env, url, scope, auth, inspected, dbMeta, info, {
+  const { access } = await buildAccessState(env, url, scope, auth, inspected, dbMeta, undefined, {
     isSharedView,
     hasBearer,
   });
@@ -396,9 +426,33 @@ async function handlePersonalConnect(
   if (!inspected.consumer || inspected.api.auth.type !== "connection") {
     throw new FlamingoError("INVALID_QUERY", `Outside API '${apiId}' does not use a named connection.`);
   }
+  if (parsed.data.generation !== inspected.consumer.generation) {
+    throw new FlamingoError(
+      "VERSION_CONFLICT",
+      "This app's API permissions changed while the dialog was open. Review the updated scope and try again.",
+      { details: { expectedGeneration: inspected.consumer.generation } },
+    );
+  }
   const connectionName = inspected.api.auth.name.toLowerCase();
   const requestedHosts = normalizePersonalHosts(inspected.api.hosts);
-  const info = (await org.inspectConnectionsForConsumers([inspected.consumer], auth))[0] ?? null;
+  const member = env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid));
+  const grantTarget = {
+    databaseId: scope.databaseId,
+    apiAlias: inspected.id,
+    generation: inspected.consumer.generation,
+    hosts: requestedHosts,
+    paths: inspected.api.paths,
+    methods: inspected.api.methods,
+  };
+  const [info, existingStatus] = await Promise.all([
+    org.inspectConnectionsForConsumers([inspected.consumer], auth).then((items) => items[0] ?? null),
+    parsed.data.useExisting
+      ? Promise.resolve(null)
+      : member.getPersonalConnectionStatus({ name: connectionName, ...grantTarget }),
+  ]);
+  if (info?.suspended) {
+    denied("This connection is suspended by your organization.");
+  }
   const providerEntry = resolveProviderForApi(info, requestedHosts);
   const namedProvider = findProviderById(connectionName);
   if (providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc) {
@@ -411,35 +465,24 @@ async function handlePersonalConnect(
     );
   }
 
-  const member = env.MEMBER_DO.getByName(doNames.member(scope.orgId, auth.uid));
-  const grantTarget = {
-    databaseId: scope.databaseId,
-    apiAlias: inspected.id,
-    generation: inspected.consumer.generation,
-    hosts: requestedHosts,
-    paths: inspected.api.paths,
-    methods: inspected.api.methods,
-  };
-
   if (parsed.data.useExisting) {
     await member.grantPersonalConnection({ name: connectionName, ...grantTarget });
   } else {
-    const existingStatus = await member.getPersonalConnectionStatus({ name: connectionName, ...grantTarget });
-    if (existingStatus.hasSaved && !existingStatus.hostsMatch) {
+    if (existingStatus?.hasSaved && !existingStatus.hostsMatch) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
         `Your saved personal '${connectionName}' connection is pinned to ${existingStatus.hosts.join(", ")} and cannot be granted to ${requestedHosts.join(", ")}.`,
       );
     }
     const preset = providerEntry && providerEntry.id !== "custom" ? providerEntry.id : null;
-    const hosts = existingStatus.hasSaved
+    const hosts = existingStatus?.hasSaved
       ? existingStatus.hosts
       : providerEntry && providerEntry.id !== "custom"
         ? providerEntry.hosts
         : requestedHosts;
     const placement = providerEntry?.service
       ? defaultPersonalPlacementForProvider(providerEntry)
-      : (parsed.data.placement ?? existingStatus.placement ?? { kind: "bearer" as const });
+      : (parsed.data.placement ?? existingStatus?.placement ?? { kind: "bearer" as const });
 
     const probe = await probePersonalConnection({
       preset,
@@ -458,6 +501,16 @@ async function handlePersonalConnect(
         );
       }
       throw new FlamingoError("INVALID_QUERY", `Provider verification failed (HTTP ${probe.status}).`);
+    }
+
+    // Re-check declaration generation after external probe to prevent TOCTOU bait-and-switch.
+    const latest = await db.inspectPageApi(auth, apiId);
+    if (!latest.consumer || latest.consumer.generation !== parsed.data.generation) {
+      throw new FlamingoError(
+        "VERSION_CONFLICT",
+        "This app's API permissions changed while the dialog was open. Review the updated scope and try again.",
+        { details: { expectedGeneration: latest.consumer?.generation ?? null } },
+      );
     }
 
     const label = parsed.data.label?.trim() || probe.label || null;

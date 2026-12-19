@@ -30,8 +30,8 @@ interface ActiveModal {
 }
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
-const LIGHT = `color-scheme:light;--b:rgba(15,23,42,.48);--bg:#fff;--sf:#f5f6fa;--sfh:#eceef6;--fg:#141726;--mu:#5b6178;--bd:rgba(15,23,42,.12);--bds:rgba(15,23,42,.22);--pr:var(--primary,#d6336c);--prh:color-mix(in oklch,var(--pr) 90%,#000);--ib:rgba(2,132,199,.08);--ibd:rgba(2,132,199,.24);--ifg:#0369a1;--sb:rgba(5,150,105,.09);--sbd:rgba(5,150,105,.28);--sfg:#047857;--db:rgba(220,38,38,.08);--dbd:rgba(220,38,38,.28);--dfg:#b91c1c;--sh:0 24px 64px rgba(15,23,42,.22),0 0 0 1px rgba(15,23,42,.08);`;
-const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#141624;--sf:#1b1e30;--sfh:#23273d;--fg:#f4f4f8;--mu:#9a9fb8;--bd:rgba(255,255,255,.12);--bds:rgba(255,255,255,.22);--pr:var(--primary,#e5487f);--prh:color-mix(in oklch,var(--pr) 88%,#fff);--ib:rgba(56,189,248,.1);--ibd:rgba(56,189,248,.28);--ifg:#bae6fd;--sb:rgba(52,211,153,.12);--sbd:rgba(52,211,153,.32);--sfg:#6ee7b7;--db:rgba(248,113,113,.12);--dbd:rgba(248,113,113,.34);--dfg:#fca5a5;--sh:0 24px 64px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);--r:min(var(--radius,14px),16px);position:fixed;inset:0;z-index:2147483002;font:13.5px/1.5 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif);color:var(--fg)}
+const LIGHT = `color-scheme:light;--b:rgba(15,23,42,.48);--bg:#fff;--sf:#f5f6fa;--sfh:#eceef6;--fg:#141726;--mu:#5b6178;--bd:rgba(15,23,42,.12);--bds:rgba(15,23,42,.22);--pr:var(--primary,#d6336c);--prh:color-mix(in oklch,var(--pr) 90%,#000);--ib:rgba(2,132,199,.08);--ibd:rgba(2,132,199,.24);--ifg:#0369a1;--sb:rgba(5,150,105,.09);--sbd:rgba(5,150,105,.28);--sfg:#047857;--wb:rgba(217,119,6,.1);--wbd:rgba(217,119,6,.34);--wfg:#b45309;--db:rgba(220,38,38,.08);--dbd:rgba(220,38,38,.28);--dfg:#b91c1c;--sh:0 24px 64px rgba(15,23,42,.22),0 0 0 1px rgba(15,23,42,.08);`;
+const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#141624;--sf:#1b1e30;--sfh:#23273d;--fg:#f4f4f8;--mu:#9a9fb8;--bd:rgba(255,255,255,.12);--bds:rgba(255,255,255,.22);--pr:var(--primary,#e5487f);--prh:color-mix(in oklch,var(--pr) 88%,#fff);--ib:rgba(56,189,248,.1);--ibd:rgba(56,189,248,.28);--ifg:#bae6fd;--sb:rgba(52,211,153,.12);--sbd:rgba(52,211,153,.32);--sfg:#6ee7b7;--wb:rgba(251,191,36,.12);--wbd:rgba(251,191,36,.36);--wfg:#fcd34d;--db:rgba(248,113,113,.12);--dbd:rgba(248,113,113,.34);--dfg:#fca5a5;--sh:0 24px 64px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);--r:min(var(--radius,14px),16px);position:fixed;inset:0;z-index:2147483002;font:13.5px/1.5 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif);color:var(--fg)}
 @media (prefers-color-scheme:light){:host(:not([data-flamingo-appearance="dark"])){${LIGHT}}}
 :host([data-flamingo-appearance="light"]){${LIGHT}}
 *,*::before,*::after{box-sizing:border-box}
@@ -53,7 +53,7 @@ const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#1
 .pills{display:flex;flex-wrap:wrap;gap:6px}
 .pill{padding:2px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--bd);font:11.5px/1.4 var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);max-width:100%;overflow-wrap:anywhere}
 .callout{padding:10px 12px;border-radius:10px;font-size:12.5px;line-height:1.45;border:1px solid var(--ibd);background:var(--ib);color:var(--ifg)}
-.callout.success{border-color:var(--sbd);background:var(--sb);color:var(--sfg)}.callout.danger{border-color:var(--dbd);background:var(--db);color:var(--dfg)}
+.callout.success{border-color:var(--sbd);background:var(--sb);color:var(--sfg)}.callout.warning{border-color:var(--wbd);background:var(--wb);color:var(--wfg)}.callout.danger{border-color:var(--dbd);background:var(--db);color:var(--dfg)}
 .check{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:10px;background:var(--sf);border:1px solid var(--bd);cursor:pointer;user-select:none}
 .check input{margin-top:2px;width:15px;height:15px;accent-color:var(--pr);cursor:pointer;flex-shrink:0}.check-title{font-size:13px;font-weight:550}
 .loading{display:flex;align-items:center;gap:10px;padding:14px 2px;color:var(--mu);font-size:13px}
@@ -209,7 +209,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   async function fetchAccess(): Promise<ApiAccessContext> {
     const ctx = await fetchJson<ApiAccessContext>(`${apiUrl}/access`);
     lastAccess = ctx;
-    titleEl.textContent = ctx.apiName?.trim() || connectionLabel(ctx);
+    titleEl.textContent = connectionLabel(ctx);
     subEl.textContent = `For ${ctx.databaseTitle.trim() || databaseName}`;
     return ctx;
   }
@@ -319,6 +319,10 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
         lastAccess = next;
         await route(next, true);
       },
+      onConflict: async (notice) => {
+        const next = await fetchAccess();
+        await route(next, false, notice);
+      },
     });
     if (!built) return null;
     bodyEl.append(built.container);
@@ -375,7 +379,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     (personalFocus ?? setup).focus();
   }
 
-  function renderNeedsGrant(ctx: ApiAccessContext): void {
+  function renderNeedsGrant(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
     const db = ctx.databaseTitle.trim() || databaseName;
     const hasPersonal = Boolean(ctx.personalConnection?.supported);
@@ -396,6 +400,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
       personalFocus = appendPersonalSection(ctx, db, statusEl);
     }
     bodyEl.append(statusEl);
+    if (notice) statusEl.append(el("div", "callout", notice));
     const cancel = makeBtn("Cancel", "ghost", closeModal);
     if (!ctx.canApprove) {
       const ask = askAdminBtn(statusEl, hasPersonal ? "secondary" : "primary");
@@ -447,11 +452,11 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     footerEl.append(done); done.focus();
   }
 
-  async function route(ctx: ApiAccessContext, autoFinishReady: boolean): Promise<void> {
+  async function route(ctx: ApiAccessContext, autoFinishReady: boolean, notice?: string): Promise<void> {
     if (settled || closing) return;
-    if (ctx.grantState === "needs_setup") return renderNeedsSetup(ctx);
-    if (ctx.grantState === "needs_grant") return renderNeedsGrant(ctx);
-    if (ctx.grantState === "needs_connect") return renderNeedsConnect(ctx);
+    if (ctx.grantState === "needs_setup") return renderNeedsSetup(ctx, notice);
+    if (ctx.grantState === "needs_grant") return renderNeedsGrant(ctx, notice);
+    if (ctx.grantState === "needs_connect") return renderNeedsConnect(ctx, notice);
     if (autoFinishReady) return void (await closeModal());
     renderReady(ctx);
   }

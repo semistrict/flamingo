@@ -610,14 +610,20 @@ export const PersonalConnectionSecretSchema = z
   .trim()
   .min(1, "Enter a personal token or API key.")
   .max(8192, "Token must be at most 8192 characters.")
-  .regex(/^[^\r\n\0]+$/, "Token cannot contain newlines or control characters.");
+  .refine((v) => !/[\u0000-\u001F\u007F]/.test(v), "Token cannot contain newlines or control characters.");
 
 export const ApiPersonalConnectBodySchema = z.union([
-  z.object({ useExisting: z.literal(true) }).strict(),
+  z
+    .object({
+      useExisting: z.literal(true),
+      generation: z.string().min(1).max(256),
+    })
+    .strict(),
   z
     .object({
       useExisting: z.literal(false).optional(),
       secret: PersonalConnectionSecretSchema,
+      generation: z.string().min(1).max(256),
       label: z.string().trim().max(120).optional(),
       placement: PersonalConnectionPlacementSchema.optional(),
     })
@@ -692,6 +698,7 @@ export interface ApiAccessContext {
   apiName: string | null;
   provider: ProviderId | null;
   providerName: string | null;
+  generation?: string | null;
   hosts: string[];
   paths?: string[];
   methods?: string[];

@@ -33,6 +33,7 @@ import {
   type InstalledApi,
   type PageApiStore,
 } from "./page-apis.ts";
+import type { PersonalConnectionLookupInput } from "./personal-connections.ts";
 import {
   accountOwner,
   canUsePersonalConnection,
@@ -210,13 +211,36 @@ export class DatabaseApisRuntimeStore {
     const hydrated = this.deps.hydrateAuth(auth);
     const allowed = this.deps.pageApis.listSync().filter((a) => this.canInspectPageApi(hydrated, a));
     const consumers = allowed.filter((a) => a.api.auth.type === "connection").map((a) => this.consumer(a));
-    const inspected = consumers.length
-      ? await this.deps.env.ORG_DO.getByName(doNames.org(hydrated.orgId)).inspectConnectionsForConsumers(
-          consumers,
-          hydrated,
-        )
-      : [];
+    const canUsePersonal = canUsePersonalConnection(hydrated) && Boolean(hydrated.uid);
+    const personalLookups: PersonalConnectionLookupInput[] =
+      consumers.length && canUsePersonal
+        ? consumers.map((c) => ({
+            name: (c.api.auth as Extract<PageApi["auth"], { type: "connection" }>).name,
+            databaseId: c.db,
+            apiAlias: c.alias,
+            generation: c.generation,
+            hosts: c.api.hosts,
+            paths: c.api.paths,
+            methods: c.api.methods,
+          }))
+        : [];
+    const [inspected, personalStatuses] = consumers.length
+      ? await Promise.all([
+          this.deps.env.ORG_DO.getByName(doNames.org(hydrated.orgId)).inspectConnectionsForConsumers(
+            consumers,
+            hydrated,
+          ),
+          personalLookups.length
+            ? accountOwner(this.deps.env, hydrated)
+                .getPersonalConnectionStatuses(personalLookups)
+                .catch(() => null)
+            : Promise.resolve(null),
+        ])
+      : [[], null];
     const inspectedByAlias = new Map(inspected.map((item) => [item.alias, item]));
+    const personalByAlias = new Map(
+      personalStatuses ? personalLookups.map((req, idx) => [req.apiAlias, personalStatuses[idx] ?? null]) : [],
+    );
 
     return Promise.all(
       allowed.map(async (a) => {
@@ -240,19 +264,13 @@ export class DatabaseApisRuntimeStore {
           ...(providerEntry ? { provider: providerEntry.id } : {}),
           connectionName: a.api.auth.name,
         };
-        if (!info || !info.exists || info.suspended || !info.hasGrant) {
-          if (canUsePersonalConnection(hydrated) && hydrated.uid && !providerEntry?.awsOidc && info?.registration?.kind !== "aws_oidc") {
-            const consumer = this.consumer(a);
-            const personal = await accountOwner(this.deps.env, hydrated).getPersonalConnectionStatus({
-              name: a.api.auth.name,
-              databaseId: consumer.db,
-              apiAlias: consumer.alias,
-              generation: consumer.generation,
-              hosts: consumer.api.hosts,
-              paths: consumer.api.paths,
-              methods: consumer.api.methods,
-            });
-            if (personal.granted && personal.hostsMatch) {
+        if (info?.suspended) {
+          return { ...common, needsGrant: true, grantState: "needs_setup" as const };
+        }
+        if (!info || !info.exists || !info.hasGrant) {
+          if (canUsePersonal && !providerEntry?.awsOidc && info?.registration?.kind !== "aws_oidc") {
+            const personal = personalByAlias.get(a.id);
+            if (personal?.granted && personal.hostsMatch) {
               return {
                 ...common,
                 auth: "headers" as const,
@@ -262,7 +280,7 @@ export class DatabaseApisRuntimeStore {
               };
             }
           }
-          if (!info || !info.exists || info.suspended) {
+          if (!info || !info.exists) {
             return { ...common, needsGrant: true, grantState: "needs_setup" as const };
           }
           return { ...common, needsGrant: true, grantState: "needs_grant" as const };
@@ -456,13 +474,17 @@ export class DatabaseApisRuntimeStore {
     const hydrated = this.deps.hydrateAuth(auth);
     const installed = this.deps.pageApis.getSync(apiId);
     if (installed.api.auth.type === "connection") {
-      if (!canUsePersonalConnection(hydrated)) denied("Use a signed-in personal session to disconnect this API.");
+      if (!hydrated.personalSession) denied("Use a signed-in personal session to disconnect this API.");
       const consumer = this.consumer(installed);
       const member = accountOwner(this.deps.env, hydrated);
       const org = this.deps.env.ORG_DO.getByName(doNames.org(hydrated.orgId));
       const [orgGrant, revokedPersonal] = await Promise.all([
         org.resolveConnection(consumer, hydrated),
-        member.revokePersonalConnectionGrant(installed.api.auth.name, consumer.db, consumer.alias),
+        canUsePersonalConnection(hydrated)
+          ? member
+              .revokePersonalConnectionGrant(installed.api.auth.name, consumer.db, consumer.alias)
+              .catch(() => false)
+          : Promise.resolve(false),
       ]);
       if (orgGrant) {
         await member.disconnectAccount(orgGrant.name, orgGrant.key);

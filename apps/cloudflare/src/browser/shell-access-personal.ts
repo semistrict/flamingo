@@ -1,4 +1,4 @@
-import type { ApiAccessContext, ApiPersonalConnectBody } from "@flamingo/protocol";
+import { toFlamingoError, type ApiAccessContext, type ApiPersonalConnectBody } from "@flamingo/protocol";
 
 export interface PersonalSectionHelpers {
   el: <K extends keyof HTMLElementTagNameMap>(
@@ -22,6 +22,7 @@ export interface PersonalSectionHelpers {
   ) => Promise<void>;
   postPersonalConnect: (body: ApiPersonalConnectBody) => Promise<ApiAccessContext>;
   onConnected: (next: ApiAccessContext) => Promise<void>;
+  onConflict: (notice: string) => Promise<void>;
 }
 
 export const PERSONAL_SECTION_STYLES = `
@@ -56,12 +57,28 @@ export function buildPersonalConnectionSection(
   if (!pc?.supported) return null;
 
   const label = h.connectionLabel(ctx);
+  const isCustomHost = ctx.provider === null || ctx.provider === "custom";
+  const privacyNote = isCustomHost
+    ? "Encrypted & private to you — never shared with teammates."
+    : "Encrypted & private to you — never shared with teammates or readable by this page.";
   const card = h.el("div", "personal-card");
   let primaryFocus: HTMLElement;
+
+  const appendCustomHostWarning = (target: HTMLElement) => {
+    if (!isCustomHost) return;
+    target.append(
+      h.el(
+        "div",
+        "callout warning",
+        `Your token will be sent directly to ${ctx.hosts.join(", ")} — a custom host not verified by Flamingo.`,
+      ),
+    );
+  };
 
   const appendScopePills = (target: HTMLElement) => {
     const rows: Array<[string, string[]]> = [
       ["Hosts", ctx.hosts],
+      ["Methods", ctx.methods ?? []],
       ["Paths", ctx.paths ?? []],
       ["Scopes", ctx.requestedScopes],
     ];
@@ -72,6 +89,24 @@ export function buildPersonalConnectionSection(
       for (const v of values) pills.append(h.el("span", "pill", v));
       row.append(h.el("span", "label", rowLabel), pills);
       target.append(row);
+    }
+  };
+
+  const submitPersonalConnect = async (
+    body: ApiPersonalConnectBody,
+    afterConnect?: () => void,
+  ): Promise<void> => {
+    try {
+      const next = await h.postPersonalConnect(body);
+      afterConnect?.();
+      await h.onConnected(next);
+    } catch (err) {
+      const flg = toFlamingoError(err);
+      if (flg.code === "VERSION_CONFLICT" || flg.status === 409) {
+        await h.onConflict(flg.message);
+        return;
+      }
+      throw err;
     }
   };
 
@@ -89,6 +124,7 @@ export function buildPersonalConnectionSection(
       head.append(link);
     }
     container.append(head);
+    appendCustomHostWarning(container);
 
     const form = h.el("form", "personal-form");
     const placeholder = pc.tokenHint?.trim() || "Paste your personal token or API key";
@@ -108,11 +144,16 @@ export function buildPersonalConnectionSection(
         input.focus();
         return;
       }
-      await h.runAction(saveBtn, "Verifying & saving…", statusEl, async () => {
-        const next = await h.postPersonalConnect({ secret });
-        input.value = "";
-        await h.onConnected(next);
-      });
+      const generation = ctx.generation?.trim();
+      if (!generation) {
+        await h.onConflict("Could not verify this app's API permissions. Review the updated scope and try again.");
+        return;
+      }
+      await h.runAction(saveBtn, "Verifying & saving…", statusEl, () =>
+        submitPersonalConnect({ secret, generation }, () => {
+          input.value = "";
+        }),
+      );
     }
 
     form.addEventListener("submit", (e) => {
@@ -124,11 +165,7 @@ export function buildPersonalConnectionSection(
     appendScopePills(form);
 
     const actions = h.el("div", "personal-actions");
-    const note = h.el(
-      "p",
-      "personal-note",
-      "Encrypted & private to you — never shared with teammates or readable by this page.",
-    );
+    const note = h.el("p", "personal-note", privacyNote);
     actions.append(saveBtn);
     if (pc.hasSaved) {
       const backBtn = h.el("button", "personal-toggle", "Use saved token instead", { type: "button" });
@@ -152,6 +189,7 @@ export function buildPersonalConnectionSection(
       head.append(h.el("span", "pill", pc.savedLabel));
     }
     container.append(head);
+    appendCustomHostWarning(container);
 
     container.append(
       h.el(
@@ -161,19 +199,17 @@ export function buildPersonalConnectionSection(
       ),
     );
     appendScopePills(container);
-    container.append(
-      h.el(
-        "p",
-        "personal-note",
-        "Encrypted & private to you — never shared with teammates or readable by this page.",
-      ),
-    );
+    container.append(h.el("p", "personal-note", privacyNote));
 
     const actions = h.el("div", "personal-actions");
     const allowBtn = h.makeBtn("Allow for this app", "primary", () =>
       h.runAction(allowBtn, "Allowing…", statusEl, async () => {
-        const next = await h.postPersonalConnect({ useExisting: true });
-        await h.onConnected(next);
+        const generation = ctx.generation?.trim();
+        if (!generation) {
+          await h.onConflict("Could not verify this app's API permissions. Review the updated scope and try again.");
+          return;
+        }
+        await submitPersonalConnect({ useExisting: true, generation });
       }),
     );
     const replaceBtn = h.el("button", "personal-toggle", "Replace token", { type: "button" });

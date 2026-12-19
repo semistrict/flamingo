@@ -10,6 +10,7 @@ import {
   type SavePersonalConnectionInput,
   type StoredPersonalConnection,
 } from "./personal-connections.ts";
+import { probePersonalConnection } from "./shared-api.ts";
 import { ACCOUNT_TABLES, ProviderAccounts, type AccountRequest, type ProviderIdentity } from "./provider-accounts.ts";
 import { MemberWorkspaceStore, WORKSPACE_TABLES_SQL } from "./member-workspace.ts";
 import {
@@ -230,14 +231,64 @@ export class MemberDO extends FlamingoDurableObject {
     return (await this.personalConnections()).getStatus(input);
   }
 
+  async getPersonalConnectionStatuses(
+    inputs: PersonalConnectionLookupInput[],
+  ): Promise<PersonalConnectionStatusResult[]> {
+    return (await this.personalConnections()).statuses(inputs);
+  }
+
   async resolvePersonalConnectionCredential(
     input: PersonalConnectionLookupInput,
   ): Promise<ResolvedPersonalConnectionCredential | null> {
     return (await this.personalConnections()).resolveCredential(input);
   }
 
-  async testPersonalConnectionCredential(name: string): Promise<ResolvedPersonalConnectionCredential> {
-    return (await this.personalConnections()).testCredential(name);
+  async testPersonalConnection(name: string): Promise<{
+    ok: boolean;
+    status: number;
+    latencyMs: number;
+    label: string | null;
+    error?: string;
+  }> {
+    const store = await this.personalConnections();
+    const cred = await store.testCredential(name);
+    const probe = await probePersonalConnection({
+      preset: cred.preset,
+      hosts: cred.hosts,
+      placement: cred.placement,
+      secret: cred.secret,
+    });
+    if (!probe.probed) {
+      return {
+        ok: false,
+        status: 400,
+        latencyMs: 0,
+        label: cred.label,
+        error: "No safe test endpoint is available for this personal connection.",
+      };
+    }
+    if (!probe.ok) {
+      return {
+        ok: false,
+        status: probe.status,
+        latencyMs: probe.latencyMs,
+        label: cred.label,
+        error:
+          probe.status === 0
+            ? "The provider could not be reached."
+            : `The provider rejected the test request (HTTP ${probe.status}).`,
+      };
+    }
+    const label = probe.label ?? cred.label;
+    if (probe.label && probe.label !== cred.label) {
+      store.updateLabel(cred.name, probe.label);
+    }
+    return {
+      ok: true,
+      status: probe.status,
+      latencyMs: probe.latencyMs,
+      label,
+    };
   }
 
   async upsertMember(input: {

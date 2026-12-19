@@ -34,12 +34,17 @@ export function accountOwner(env: Env, auth: AuthContext) {
 
 /**
  * Strict actor guard for personal connections:
- * Only real signed-in human users (interactive browser session or direct user bearer token).
- * Rejects shared views (`personalSession === false`), temporary accounts, agents, actorAgents,
+ * Only real signed-in non-guest organization members in an interactive browser session
+ * (`auth.personalSession === true`).
+ * Rejects headless bearer tokens, shared views, guests, temporary accounts, agents, actorAgents,
  * agent sessions, simulated roles (`asRoles`), stored bindings, and delegated `claims.act`.
  */
 export function canUsePersonalConnection(auth: AuthContext): boolean {
-  return auth.personalSession !== false && !auth.temporary && isPersonalUserAuth(auth);
+  if (auth.personalSession !== true || auth.temporary) return false;
+  if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) return false;
+  const roles = auth.member?.roles;
+  if (!roles || (!roles.includes("member") && !roles.includes("admin"))) return false;
+  return isPersonalUserAuth(auth);
 }
 
 /** Build a synthetic service Registration so personal tokens reuse `credentialFields` and `probeProvider`. */
@@ -203,6 +208,10 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   if (requested.type !== "connection") denied();
   if (!grant) {
     if (!canUsePersonalConnection(auth)) denied();
+    const [info] = await org.inspectConnectionsForConsumers([consumer], auth);
+    if (info?.suspended) {
+      denied("This connection is suspended by your organization.");
+    }
     if (requested.tools.length && (consumer.api.methods.length !== 1 || consumer.api.methods[0] !== "POST")) {
       denied("MCP tools require POST only.");
     }

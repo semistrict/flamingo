@@ -167,9 +167,7 @@ async function apiCaller(
       details: { requiredScope },
     });
   }
-  const isSharedView = request.headers.has("X-Flamingo-Shared-View");
-  const personalSession = isSharedView ? false : session ? true : hasBearer ? undefined : false;
-  return { ...auth, ...(personalSession !== undefined ? { personalSession } : {}) };
+  return { ...auth, personalSession: Boolean(session) && !request.headers.has("X-Flamingo-Shared-View") };
 }
 
 /** Connecting an account stores credentials others may use: it needs `data:write`. */

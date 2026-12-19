@@ -9,7 +9,12 @@ import {
   type Provider,
 } from "@flamingo/protocol";
 import { orgMemberOnly, resolveAuthFromBouncerSession } from "../auth.ts";
-import { hostsCover, normalizePersonalConnectionName, normalizePersonalHosts } from "../dos/personal-connections.ts";
+import {
+  hostsCover,
+  normalizePersonalConnectionName,
+  normalizePersonalHosts,
+  type StoredPersonalConnection,
+} from "../dos/personal-connections.ts";
 import { canUsePersonalConnection, probePersonalConnection } from "../dos/shared-api.ts";
 import type { Env } from "../env.ts";
 import { requireApiSession } from "./shared.ts";
@@ -42,21 +47,65 @@ async function readJsonObject(request: Request): Promise<unknown> {
   }
 }
 
+type ResolvedDatabaseEntry =
+  | { status: "found"; name: string }
+  | { status: "missing" }
+  | { status: "error" };
+
 async function resolveDatabaseNames(
   env: Env,
   orgId: string,
   databaseIds: Iterable<string>,
-): Promise<Map<string, string | null>> {
+): Promise<Map<string, ResolvedDatabaseEntry>> {
   const unique = [...new Set(databaseIds)];
   if (!unique.length) return new Map();
   const org = env.ORG_DO.getByName(doNames.org(orgId));
-  const entries = await Promise.all(
-    unique.map(async (id) => {
-      const meta = await org.getDatabaseMeta(id).catch(() => null);
-      return [id, meta?.name ?? null] as const;
+  const entries: Array<readonly [string, ResolvedDatabaseEntry]> = await Promise.all(
+    unique.map(async (id): Promise<readonly [string, ResolvedDatabaseEntry]> => {
+      try {
+        const meta = await org.getDatabaseMeta(id);
+        return [id, meta ? { status: "found", name: meta.name } : { status: "missing" }];
+      } catch {
+        return [id, { status: "error" }];
+      }
     }),
   );
   return new Map(entries);
+}
+
+async function hydrateAndPruneConnections(
+  env: Env,
+  orgId: string,
+  member: ReturnType<Env["MEMBER_DO"]["getByName"]>,
+  stored: StoredPersonalConnection[],
+): Promise<PersonalConnectionSummary[]> {
+  const resolved = await resolveDatabaseNames(
+    env,
+    orgId,
+    stored.flatMap((conn) => conn.grants.map((g) => g.databaseId)),
+  );
+  const pruneCalls: Array<Promise<unknown>> = [];
+  const connections: PersonalConnectionSummary[] = stored.map((conn) => {
+    const activeGrants: PersonalConnectionSummary["grants"] = [];
+    for (const grant of conn.grants) {
+      const entry = resolved.get(grant.databaseId);
+      if (entry?.status === "missing") {
+        pruneCalls.push(
+          member.revokePersonalConnectionGrant(conn.name, grant.databaseId, grant.apiAlias).catch(() => false),
+        );
+        continue;
+      }
+      activeGrants.push({
+        ...grant,
+        databaseName: entry?.status === "found" ? entry.name : null,
+      });
+    }
+    return { ...conn, grants: activeGrants };
+  });
+  if (pruneCalls.length) {
+    await Promise.all(pruneCalls);
+  }
+  return connections;
 }
 
 /**
@@ -74,18 +123,7 @@ export async function handleConsolePersonalConnectionsRequest(
     const { auth, uid } = await requirePersonalConsoleUser(request, env, "list personal connections");
     const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
     const stored = await member.listPersonalConnections();
-    const dbNames = await resolveDatabaseNames(
-      env,
-      auth.orgId,
-      stored.flatMap((conn) => conn.grants.map((g) => g.databaseId)),
-    );
-    const connections: PersonalConnectionSummary[] = stored.map((conn) => ({
-      ...conn,
-      grants: conn.grants.map((g) => ({
-        ...g,
-        databaseName: dbNames.get(g.databaseId) ?? null,
-      })),
-    }));
+    const connections = await hydrateAndPruneConnections(env, auth.orgId, member, stored);
     return Response.json({ connections }, { headers: NO_STORE_HEADERS });
   }
 
@@ -165,18 +203,7 @@ export async function handleConsolePersonalConnectionsRequest(
       label,
       secret: parsed.data.secret,
     });
-    const dbNames = await resolveDatabaseNames(
-      env,
-      auth.orgId,
-      saved.grants.map((g) => g.databaseId),
-    );
-    const connection: PersonalConnectionSummary = {
-      ...saved,
-      grants: saved.grants.map((g) => ({
-        ...g,
-        databaseName: dbNames.get(g.databaseId) ?? null,
-      })),
-    };
+    const [connection] = await hydrateAndPruneConnections(env, auth.orgId, member, [saved]);
     return Response.json(
       { ok: true, connection, probed: probe.probed },
       { headers: NO_STORE_HEADERS },
@@ -188,39 +215,14 @@ export async function handleConsolePersonalConnectionsRequest(
     const { auth, uid } = await requirePersonalConsoleUser(request, env, "test personal connections");
     const name = normalizePersonalConnectionName(decodeURIComponent(testMatch[1]!));
     const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
-    const cred = await member.testPersonalConnectionCredential(name);
-    const probe = await probePersonalConnection({
-      preset: cred.preset,
-      hosts: cred.hosts,
-      placement: cred.placement,
-      secret: cred.secret,
-    });
-    if (!probe.probed) {
-      return Response.json(
-        { ok: false, status: 400, latencyMs: 0, error: "No safe test endpoint is available for this personal connection." },
-        { headers: NO_STORE_HEADERS },
-      );
-    }
-    if (!probe.ok) {
-      return Response.json(
-        {
-          ok: false,
-          status: probe.status,
-          latencyMs: probe.latencyMs,
-          error:
-            probe.status === 0
-              ? "The provider could not be reached."
-              : `The provider rejected the test request (HTTP ${probe.status}).`,
-        },
-        { headers: NO_STORE_HEADERS },
-      );
-    }
+    const result = await member.testPersonalConnection(name);
     return Response.json(
       {
-        ok: true,
-        status: probe.status,
-        latencyMs: probe.latencyMs,
-        ...(probe.label ? { identity: probe.label } : {}),
+        ok: result.ok,
+        status: result.status,
+        latencyMs: result.latencyMs,
+        ...(result.ok && result.label ? { identity: result.label, label: result.label } : {}),
+        ...(result.error ? { error: result.error } : {}),
       },
       { headers: NO_STORE_HEADERS },
     );

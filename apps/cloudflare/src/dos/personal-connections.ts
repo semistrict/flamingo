@@ -171,6 +171,17 @@ function parsePlacement(raw: string): PersonalConnectionPlacement {
   return JSON.parse(raw) as PersonalConnectionPlacement;
 }
 
+function placementsEqual(a: PersonalConnectionPlacement, b: PersonalConnectionPlacement): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "header" && b.kind === "header") {
+    return a.field === b.field && (a.valuePrefix ?? undefined) === (b.valuePrefix ?? undefined);
+  }
+  if (a.kind === "query" && b.kind === "query") {
+    return a.field === b.field && (a.valuePrefix ?? undefined) === (b.valuePrefix ?? undefined);
+  }
+  return true;
+}
+
 function parseStringArray(raw: string): string[] {
   return JSON.parse(raw) as string[];
 }
@@ -314,6 +325,9 @@ export class PersonalConnectionsStore {
       const existing = this.readConnection(name);
       const createdAt = existing?.created_at ?? now;
       const effectiveLabel = label !== null ? label : (existing?.label ?? null);
+      const placementChanged = Boolean(
+        existing && !placementsEqual(parsePlacement(existing.placement_json), placement),
+      );
       sql.exec(
         `INSERT OR REPLACE INTO _personal_connections
          (name, preset, hosts_json, placement_json, label, secret_sealed, created_at, updated_at)
@@ -328,16 +342,21 @@ export class PersonalConnectionsStore {
         now,
       );
 
-      // Remove any existing grants whose pinned hosts are no longer covered by the updated connection hosts.
-      for (const existingGrant of this.readGrantsFor(name)) {
-        const pinnedHosts = parseStringArray(existingGrant.hosts_json);
-        if (!hostsCover(hosts, pinnedHosts)) {
-          sql.exec(
-            `DELETE FROM _personal_connection_grants WHERE name = ? AND database_id = ? AND api_alias = ?`,
-            name,
-            existingGrant.database_id,
-            existingGrant.api_alias,
-          );
+      if (placementChanged) {
+        // Credential placement changed (e.g. header -> query or different header): invalidate all prior grants.
+        sql.exec(`DELETE FROM _personal_connection_grants WHERE name = ?`, name);
+      } else {
+        // Remove any existing grants whose pinned hosts are no longer covered by the updated connection hosts.
+        for (const existingGrant of this.readGrantsFor(name)) {
+          const pinnedHosts = parseStringArray(existingGrant.hosts_json);
+          if (!hostsCover(hosts, pinnedHosts)) {
+            sql.exec(
+              `DELETE FROM _personal_connection_grants WHERE name = ? AND database_id = ? AND api_alias = ?`,
+              name,
+              existingGrant.database_id,
+              existingGrant.api_alias,
+            );
+          }
         }
       }
 
@@ -462,6 +481,22 @@ export class PersonalConnectionsStore {
       hosts: savedHosts,
       placement: parsePlacement(row.placement_json),
     };
+  }
+
+  statuses(inputs: readonly PersonalConnectionLookupInput[]): PersonalConnectionStatusResult[] {
+    return inputs.map((input) => this.getStatus(input));
+  }
+
+  updateLabel(name: string, label: string): void {
+    const normalized = normalizePersonalConnectionName(name);
+    const trimmed = label.trim().slice(0, 120);
+    if (!trimmed) return;
+    this.storage.sql.exec(
+      `UPDATE _personal_connections SET label = ?, updated_at = ? WHERE name = ?`,
+      trimmed,
+      new Date().toISOString(),
+      normalized,
+    );
   }
 
   async resolveCredential(
