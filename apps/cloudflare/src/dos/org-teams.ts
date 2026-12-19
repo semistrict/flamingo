@@ -239,6 +239,36 @@ export class OrgTeamStore {
       WHERE m.user_id = ? ORDER BY t.slug`, userId).toArray();
   }
 
+  memberTeamsBatch(userIds: readonly string[]): Record<string, MemberTeamSummary[]> {
+    const result: Record<string, MemberTeamSummary[]> = {};
+    const seen = new Set<string>();
+    const uniqueIds: string[] = [];
+    for (const userId of userIds) {
+      if (userId && !seen.has(userId)) {
+        seen.add(userId);
+        result[userId] = [];
+        uniqueIds.push(userId);
+      }
+    }
+    if (uniqueIds.length === 0) return result;
+    const rows = this.sql
+      .exec<MemberTeamSummary & { user_id: string }>(
+        `SELECT m.user_id, t.id, t.slug, m.role
+         FROM _team_members m
+         JOIN _teams t ON t.id = m.team_id
+         WHERE m.user_id IN (SELECT value FROM json_each(?))
+         ORDER BY m.user_id, t.slug`,
+        JSON.stringify(uniqueIds),
+      )
+      .toArray();
+    for (const row of rows) {
+      if (Object.hasOwn(result, row.user_id)) {
+        result[row.user_id]!.push({ id: row.id, slug: row.slug, role: row.role });
+      }
+    }
+    return result;
+  }
+
   hasPendingSync(): boolean {
     return this.sql.exec("SELECT 1 FROM _team_sync_outbox LIMIT 1").toArray().length > 0;
   }

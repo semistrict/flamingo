@@ -119,6 +119,9 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('{"op":"ping"}', '{"op":"pong"}'),
+    );
     this.stores = createDatabaseStores({
       ctx,
       env: this.env,

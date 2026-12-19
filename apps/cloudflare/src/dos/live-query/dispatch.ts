@@ -217,23 +217,14 @@ export async function dispatchChangesNow(
   if (liveSockets.length === 0) return false;
 
   const socketById = new Map<string, SocketTarget>();
-  const memberLookups = new Map<string, { orgId: string; uid: string }>();
   for (const ws of liveSockets) {
     const att = ws.deserializeAttachment() as WsAttachment | null;
     if (!att) continue;
     socketById.set(att.socketId, { ws, att });
-    const raw = ctx.auth.socketAuth(att);
-    const lookupUid = raw ? ctx.auth.memberLookupUid(raw) : null;
-    if (raw && lookupUid && !memberLookups.has(lookupUid)) {
-      memberLookups.set(lookupUid, { orgId: raw.orgId, uid: lookupUid });
-    }
   }
 
-  const databaseId = ctx.deps.getMetaSync()?.databaseId ?? "";
-  const memberByUid = await ctx.auth.fetchMembersByUid(memberLookups);
-  const nowMs = Date.now();
-  // Track overflow notifications to emit once per subscription at the end of a batch
-  const batchOverflow = new Map<string, BatchOverflowEntry>();
+  const matchedSocketIds = new Set<string>();
+  const preparedChanges: Array<{ change: LiveQueryChange; targetPath: string; subs: SubRow[] }> = [];
 
   for (const change of changes) {
     const { collectionPath, collectionName, seq, before, after } = change;
@@ -252,65 +243,116 @@ export async function dispatchChangesNow(
         targetPath,
         targetPath,
       )
-      .toArray();
-
-    // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
-    const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
+      .toArray()
+      .filter((sub) => {
+        if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) return false;
+        if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) return false;
+        if (!filter?.replay && seq <= sub.after_seq) return false;
+        return socketById.has(sub.socket_id);
+      });
 
     for (const sub of subs) {
-      if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) continue;
-      if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) continue;
-      if (!filter?.replay && seq <= sub.after_seq) continue;
+      matchedSocketIds.add(sub.socket_id);
+    }
 
-      const target = socketById.get(sub.socket_id);
-      if (!target) continue;
-
-      const subKey = [sub.socket_id, sub.sub_id];
-      const parsed = ctx.subscriptionFilter.decodeJson<SubscriptionFilter>(subKey, sub.filter_json) ?? {};
-      const queryHash = ctx.subscriptionQueryHash.decodeText(subKey, sub.query_hash)!;
-      let subFilter = filterByQueryHash.get(queryHash);
-      if (!subFilter) {
-        subFilter = {
-          matchedBefore: before !== null && matchesWhere(before, parsed.where),
-          matchedAfter: after !== null && matchesWhere(after, parsed.where),
-        };
-        filterByQueryHash.set(queryHash, subFilter);
-      }
-      const wasMember = !filter?.replay && isLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath);
-      if (!wasMember && !subFilter.matchedBefore && !subFilter.matchedAfter) continue;
-
-      const subAuth = ctx.auth.resolveDispatchAuth(target, memberByUid, databaseId, nowMs);
-      if (!subAuth) continue;
-
-      // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
-      // for that subscriber (with its own `request.query`); losing either makes it `leave`
-      // without revealing the new contents.
-      const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
-      const depPaths = new Set<string>();
-      const onRead = (depPath: string) => void depPaths.add(depPath);
-      const readable = (rec: RecordEnvelope) =>
-        // The active rules as of this event (a rules change can land while earlier events expand).
-        isListAllowed(ctx, rec, subAuth, query, onRead);
-      const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
-      const inAfter = after !== null && subFilter.matchedAfter && readable(after);
-      if (depPaths.size > 0) recordLiveSubDepsSync(ctx, sub.socket_id, sub.sub_id, depPaths);
-      const event = classifyMembershipChange(before, after, inBefore, inAfter);
-      if (!event) continue;
-
-      const delivered = await deliverLiveEvent(ctx, target, sub, subAuth, seq, event, inAfter ? after! : before!, nowMs, batchOverflow, {
-        previousRecord: event === "update" ? before! : undefined,
-        clientMutationId: change.clientMutationId,
-      });
-      if (delivered && !filter?.replay) {
-        if (event === "create" || event === "enter") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, true);
-        else if (event === "delete" || event === "leave") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, false);
+    if (!filter?.replay && targetPath) {
+      const depSockets = ctx.deps.sql
+        .exec<{ socket_id: string; sub_id: string; after_seq: number }>(
+          `SELECT s.socket_id, s.sub_id, s.after_seq
+           FROM _live_sub_deps d
+           INNER JOIN _live_subscriptions s ON s.socket_id = d.socket_id AND s.sub_id = d.sub_id
+           WHERE d.dep_path = ?`,
+          targetPath,
+        )
+        .toArray();
+      for (const dep of depSockets) {
+        if (filter?.onlySocketId && dep.socket_id !== filter.onlySocketId) continue;
+        if (filter?.onlySubId && dep.sub_id !== filter.onlySubId) continue;
+        if (seq <= dep.after_seq) continue;
+        if (!socketById.has(dep.socket_id)) continue;
+        matchedSocketIds.add(dep.socket_id);
       }
     }
 
-    // Re-evaluate any subscription whose Security Rules called get()/exists() on `targetPath`
-    // so related-record changes (e.g. removing or adding a room membership doc) emit `leave`/`enter`.
-    if (!filter?.replay && targetPath) {
-      await reevaluateDepSubs(ctx, change, targetPath, filter, socketById, memberByUid, databaseId, nowMs, batchOverflow);
+    preparedChanges.push({ change, targetPath, subs });
+  }
+
+  // Track overflow notifications to emit once per subscription at the end of a batch
+  const batchOverflow = new Map<string, BatchOverflowEntry>();
+
+  if (matchedSocketIds.size > 0) {
+    const memberLookups = new Map<string, { orgId: string; uid: string }>();
+    for (const socketId of matchedSocketIds) {
+      const target = socketById.get(socketId);
+      if (!target) continue;
+      const raw = ctx.auth.socketAuth(target.att);
+      const lookupUid = raw ? ctx.auth.memberLookupUid(raw) : null;
+      if (raw && lookupUid && !memberLookups.has(lookupUid)) {
+        memberLookups.set(lookupUid, { orgId: raw.orgId, uid: lookupUid });
+      }
+    }
+
+    const databaseId = ctx.deps.getMetaSync()?.databaseId ?? "";
+    const memberByUid = await ctx.auth.fetchMembersByUid(memberLookups);
+    const nowMs = Date.now();
+
+    for (const { change, targetPath, subs } of preparedChanges) {
+      const { seq, before, after } = change;
+
+      // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
+      const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
+
+      for (const sub of subs) {
+        const target = socketById.get(sub.socket_id);
+        if (!target) continue;
+
+        const subKey = [sub.socket_id, sub.sub_id];
+        const parsed = ctx.subscriptionFilter.decodeJson<SubscriptionFilter>(subKey, sub.filter_json) ?? {};
+        const queryHash = ctx.subscriptionQueryHash.decodeText(subKey, sub.query_hash)!;
+        let subFilter = filterByQueryHash.get(queryHash);
+        if (!subFilter) {
+          subFilter = {
+            matchedBefore: before !== null && matchesWhere(before, parsed.where),
+            matchedAfter: after !== null && matchesWhere(after, parsed.where),
+          };
+          filterByQueryHash.set(queryHash, subFilter);
+        }
+        const wasMember = !filter?.replay && isLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath);
+        if (!wasMember && !subFilter.matchedBefore && !subFilter.matchedAfter) continue;
+
+        const subAuth = ctx.auth.resolveDispatchAuth(target, memberByUid, databaseId, nowMs);
+        if (!subAuth) continue;
+
+        // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
+        // for that subscriber (with its own `request.query`); losing either makes it `leave`
+        // without revealing the new contents.
+        const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
+        const depPaths = new Set<string>();
+        const onRead = (depPath: string) => void depPaths.add(depPath);
+        const readable = (rec: RecordEnvelope) =>
+          // The active rules as of this event (a rules change can land while earlier events expand).
+          isListAllowed(ctx, rec, subAuth, query, onRead);
+        const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
+        const inAfter = after !== null && subFilter.matchedAfter && readable(after);
+        if (depPaths.size > 0) recordLiveSubDepsSync(ctx, sub.socket_id, sub.sub_id, depPaths);
+        const event = classifyMembershipChange(before, after, inBefore, inAfter);
+        if (!event) continue;
+
+        const delivered = await deliverLiveEvent(ctx, target, sub, subAuth, seq, event, inAfter ? after! : before!, nowMs, batchOverflow, {
+          previousRecord: event === "update" ? before! : undefined,
+          clientMutationId: change.clientMutationId,
+        });
+        if (delivered && !filter?.replay) {
+          if (event === "create" || event === "enter") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, true);
+          else if (event === "delete" || event === "leave") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, false);
+        }
+      }
+
+      // Re-evaluate any subscription whose Security Rules called get()/exists() on `targetPath`
+      // so related-record changes (e.g. removing or adding a room membership doc) emit `leave`/`enter`.
+      if (!filter?.replay && targetPath) {
+        await reevaluateDepSubs(ctx, change, targetPath, filter, socketById, memberByUid, databaseId, nowMs, batchOverflow);
+      }
     }
   }
 

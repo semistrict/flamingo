@@ -1,4 +1,5 @@
 import {
+  doNames,
   FilterOperatorSchema,
   FlamingoError,
   QueryWhereSchema,
@@ -7,6 +8,7 @@ import {
   type LiveQueryClientFrame,
   type LiveQueryServerFrame,
   type MemberContext,
+  type MemberTeamSummary,
   type PresenceViewer,
   type QueryWhere,
 } from "@flamingo/protocol";
@@ -161,18 +163,69 @@ export class LiveSocketAuth {
     return raw.uid;
   }
 
-  /** Batch-fetch latest MemberDO states for a set of principals in parallel. */
+  /** Batch-fetch latest MemberDO states and OrgDO teams in parallel, isolating per-lookup failures. */
   async fetchMembersByUid(
     lookups: ReadonlyMap<string, { orgId: string; uid: string }>,
   ): Promise<Map<string, MemberContext | null>> {
     const memberByUid = new Map<string, MemberContext | null>();
     if (lookups.size === 0) return memberByUid;
-    await Promise.all(
-      [...lookups.values()].map(async ({ orgId, uid }) => {
-        const member = await currentMember(this.deps.env, orgId, uid);
-        memberByUid.set(uid, member);
-      }),
-    );
+
+    const entries = [...lookups.values()];
+    const uidsByOrg = new Map<string, string[]>();
+    for (const { orgId, uid } of entries) {
+      let uids = uidsByOrg.get(orgId);
+      if (!uids) {
+        uids = [];
+        uidsByOrg.set(orgId, uids);
+      }
+      uids.push(uid);
+    }
+    const orgEntries = [...uidsByOrg.entries()];
+
+    const [memberResults, teamResults] = await Promise.all([
+      Promise.allSettled(
+        entries.map(async ({ orgId, uid }) =>
+          this.deps.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMemberContext(),
+        ),
+      ),
+      Promise.allSettled(
+        orgEntries.map(async ([orgId, uids]) =>
+          this.deps.env.ORG_DO.getByName(doNames.org(orgId)).memberTeamsBatch(uids),
+        ),
+      ),
+    ]);
+
+    const teamsByOrg = new Map<string, Record<string, MemberTeamSummary[]>>();
+    for (let i = 0; i < orgEntries.length; i++) {
+      const [orgId] = orgEntries[i]!;
+      const res = teamResults[i]!;
+      if (res.status === "fulfilled") {
+        teamsByOrg.set(orgId, res.value);
+      } else {
+        console.error(
+          `[live-query] OrgDO.memberTeamsBatch failed for org ${orgId}; skipping affected sockets for this wave`,
+          res.reason,
+        );
+      }
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      const { orgId, uid } = entries[i]!;
+      const memberRes = memberResults[i]!;
+      if (memberRes.status === "rejected") {
+        console.error(
+          `[live-query] MemberDO.getMemberContext failed for ${orgId}:${uid}; skipping socket for this wave`,
+          memberRes.reason,
+        );
+        continue;
+      }
+      const orgTeams = teamsByOrg.get(orgId);
+      if (!orgTeams) continue;
+      const member = memberRes.value;
+      const teams = Object.hasOwn(orgTeams, uid) ? orgTeams[uid]! : [];
+      memberByUid.set(uid, member ? { ...member, teams } : null);
+    }
+
     return memberByUid;
   }
 
@@ -388,6 +441,10 @@ export class LiveSocketAuth {
       return null;
     }
     const lookupUid = this.memberLookupUid(rawSubAuth);
+    if (lookupUid && !memberByUid.has(lookupUid)) {
+      // Transient MemberDO/OrgDO lookup failure: fail closed for this wave without sending a false revocation frame.
+      return null;
+    }
     const refreshed = this.applyFreshMember(
       rawSubAuth,
       lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,

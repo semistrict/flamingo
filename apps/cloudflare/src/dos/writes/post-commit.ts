@@ -193,14 +193,36 @@ export async function dispatchPostCommitEffects(
   touchedPages: boolean,
   opts?: WriteBatchOptions,
 ): Promise<void> {
-  if (changes.length > 0) {
-    await deps.liveQuery.dispatchChanges(changes);
-  }
-  if (
+  const shouldDispatch = changes.length > 0;
+  const shouldSyncSite =
     !opts?._deferSiteSync &&
-    (touchedPages || changes.some((ch) => ch.collectionPath === RESERVED_PAGES_COLLECTION))
-  ) {
-    await deps.sitesStore.syncSiteSummaryToOrg(meta);
+    (touchedPages || changes.some((ch) => ch.collectionPath === RESERVED_PAGES_COLLECTION));
+
+  if (shouldDispatch || shouldSyncSite) {
+    const postCommitTasks: Promise<unknown>[] = [];
+    if (shouldDispatch) {
+      postCommitTasks.push(
+        (async () => {
+          try {
+            await deps.liveQuery.dispatchChanges(changes);
+          } catch (err) {
+            console.error("[post-commit] liveQuery.dispatchChanges failed after commit", err);
+          }
+        })(),
+      );
+    }
+    if (shouldSyncSite) {
+      postCommitTasks.push(
+        (async () => {
+          try {
+            await deps.sitesStore.syncSiteSummaryToOrg(meta);
+          } catch (err) {
+            console.error("[post-commit] syncSiteSummaryToOrg failed after commit", err);
+          }
+        })(),
+      );
+    }
+    await Promise.all(postCommitTasks);
   }
   if (!opts?._deferSiteSync && changes.length > 0) {
     const grouped = new Map<

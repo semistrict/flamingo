@@ -444,6 +444,7 @@ export class OrgDO extends FlamingoDurableObject {
 
   async listTeams() { return this.teams.list(); }
   async memberTeams(userId: string) { return this.teams.summaries(userId); }
+  async memberTeamsBatch(userIds: string[]) { return this.teams.memberTeamsBatch(userIds); }
   async getTeam(teamId: string) { return this.teams.get(teamId); }
   async resolveTeamSlug(slug: string) { return this.teams.resolve(slug); }
 
