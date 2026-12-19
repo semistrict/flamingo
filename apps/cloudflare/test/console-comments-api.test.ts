@@ -7,7 +7,7 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import type { ConsoleDatabaseCommentsResponse } from "../src/api/console-comments-api.ts";
+import type { ConsoleCommentReply, ConsoleDatabaseCommentsResponse } from "../src/api/console-comments-api.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
@@ -448,6 +448,200 @@ describe("Console Comments Moderation API", () => {
         const afterListed = (await afterListRes.json()) as ConsoleDatabaseCommentsResponse;
         expect(afterListed).toMatchObject({ openCount: 0, resolvedCount: 1, totalCount: 1 });
         expect(afterListed.threads.map((t) => t.id)).toEqual([thread2.id]);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it(
+    "supports POST /api/console/databases/:id/comments/:threadId/replies with owner authz, validation, @mentions, and persistence",
+    { timeout: 30_000 },
+    async () => {
+      fakeBouncer.reset();
+      const restore = fakeBouncer.install();
+      try {
+        const {
+          adminCookie,
+          ownerCookie,
+          memberCookie,
+          guestCookie,
+          ownerUid,
+          memberUid,
+          dbMeta,
+        } = await setupConsoleUsers("org_console_comments_reply", "sub_ccreply");
+
+        const commentsUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/comments`;
+        const dbStub = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+
+        const ownerShellAuth: AuthContext = {
+          orgId: dbMeta.orgId,
+          principalType: "user",
+          uid: ownerUid,
+          issuer: BOUNCER_ISSUER,
+          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
+          dbRoles: ["owner"],
+          agent: null,
+          session: null,
+          claims: { name: "Owen Owner" },
+          scopes: ["*"],
+          surface: "comments",
+        };
+        const memberShellAuth: AuthContext = {
+          orgId: dbMeta.orgId,
+          principalType: "user",
+          uid: memberUid,
+          issuer: BOUNCER_ISSUER,
+          member: { id: `mem_${dbMeta.orgId}:${memberUid}`, roles: ["member"], dbGrants: ["*"] },
+          dbRoles: [],
+          agent: null,
+          session: null,
+          claims: { name: "Maya Member" },
+          scopes: ["*"],
+          surface: "comments",
+        };
+
+        await dbStub.createRecord(ownerShellAuth, "flamingo:pages", {
+          route: "/pricing",
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+        });
+
+        const thread = (await dbStub.createRecord(memberShellAuth, RESERVED_COMMENTS_COLLECTION, {
+          route: "/pricing",
+          status: "open",
+          anchor: { type: "page" },
+          body: "Can we clarify enterprise seats?",
+          author: { $actor: "caller" },
+          resolvedBy: null,
+          resolvedAt: null,
+        })) as unknown as RecordEnvelope;
+
+        const repliesUrl = `${commentsUrl}/${encodeURIComponent(thread.id)}/replies`;
+
+        // 1. 401 unauthenticated
+        const unauthRes = await SELF.fetch(repliesUrl, {
+          method: "POST",
+          headers: { Origin: APP_ORIGIN, "Content-Type": "application/json" },
+          body: JSON.stringify({ body: "Hello" }),
+        });
+        expect(unauthRes.status).toBe(401);
+        expect(unauthRes.headers.get("Cache-Control")).toBe("no-store");
+        expect(await unauthRes.json()).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
+
+        // 2. 403 non-owner member and guest
+        for (const cookie of [memberCookie, guestCookie]) {
+          const forbiddenRes = await SELF.fetch(repliesUrl, {
+            method: "POST",
+            headers: sameOriginHeaders(cookie, true),
+            body: JSON.stringify({ body: "Unauthorized reply" }),
+          });
+          expect(forbiddenRes.status).toBe(403);
+          expect(forbiddenRes.headers.get("Cache-Control")).toBe("no-store");
+          expect(await forbiddenRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+        }
+
+        // 3. 405 METHOD_NOT_ALLOWED on GET /replies with Allow: POST
+        const badMethodRes = await SELF.fetch(repliesUrl, {
+          method: "GET",
+          headers: sameOriginHeaders(ownerCookie),
+        });
+        expect(badMethodRes.status).toBe(405);
+        expect(badMethodRes.headers.get("Allow")).toBe("POST");
+        expect(badMethodRes.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badMethodRes.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+        // 4. 404 NOT_FOUND on nonexistent parent thread
+        const missingThreadRes = await SELF.fetch(`${commentsUrl}/rec_does_not_exist/replies`, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({ body: "Reply to ghost thread" }),
+        });
+        expect(missingThreadRes.status).toBe(404);
+        expect(missingThreadRes.headers.get("Cache-Control")).toBe("no-store");
+        expect(await missingThreadRes.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+
+        // 5. 400 INVALID_QUERY on empty, whitespace-only, invalid JSON, oversized body, and unsafe threadId
+        for (const badInit of [
+          { body: JSON.stringify({ body: "" }) },
+          { body: JSON.stringify({ body: "   \n\t  " }) },
+          { body: JSON.stringify({ body: "x".repeat(10_001) }) },
+          { body: "{not-json" },
+        ]) {
+          const badBodyRes = await SELF.fetch(repliesUrl, {
+            method: "POST",
+            headers: sameOriginHeaders(ownerCookie, true),
+            body: badInit.body,
+          });
+          expect(badBodyRes.status).toBe(400);
+          expect(badBodyRes.headers.get("Cache-Control")).toBe("no-store");
+          expect(await badBodyRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+        }
+
+        const unsafeThreadRes = await SELF.fetch(`${commentsUrl}/${encodeURIComponent("bad id")}/replies`, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({ body: "Safe body" }),
+        });
+        expect(unsafeThreadRes.status).toBe(400);
+        expect(await unsafeThreadRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+        // 6. 201 owner reply stamps verified owner identity, extracts @mentions, and persists in GET /comments
+        const createRes = await SELF.fetch(repliesUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({ body: "  Updated the pricing table, cc @maya-member!  " }),
+        });
+        expect(createRes.status).toBe(201);
+        expect(createRes.headers.get("Cache-Control")).toBe("no-store");
+        const createdReply = (await createRes.json()) as ConsoleCommentReply;
+        expect(createdReply).toMatchObject({
+          threadId: thread.id,
+          body: "Updated the pricing table, cc @maya-member!",
+          author: {
+            id: ownerUid,
+            name: "Owen Owner",
+            isAgent: false,
+            isOwner: true,
+          },
+          reactions: [],
+        });
+        expect(createdReply.id).toBeTruthy();
+        expect(createdReply.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+        expect(Number.isNaN(Date.parse(createdReply.createdAt))).toBe(false);
+
+        // Verify stored record has extracted mentions
+        const storedReply = (await dbStub.getRecord(
+          ownerShellAuth,
+          `${RESERVED_COMMENTS_COLLECTION}/${thread.id}/replies/${createdReply.id}`,
+        )) as unknown as RecordEnvelope | null;
+        expect(storedReply).not.toBeNull();
+        expect(storedReply!.data.mentions).toEqual(["maya-member"]);
+
+        // Org admin acting as owner can also reply
+        const adminReplyRes = await SELF.fetch(repliesUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(adminCookie, true),
+          body: JSON.stringify({ body: "Confirmed from admin side." }),
+        });
+        expect(adminReplyRes.status).toBe(201);
+        const adminReply = (await adminReplyRes.json()) as ConsoleCommentReply;
+        expect(adminReply.author).toMatchObject({ name: "Ada Admin", isAgent: false, isOwner: true });
+
+        // Subsequent GET /api/console/databases/:id/comments includes both replies in order
+        const listRes = await SELF.fetch(commentsUrl, { headers: sameOriginHeaders(ownerCookie) });
+        expect(listRes.status).toBe(200);
+        const listed = (await listRes.json()) as ConsoleDatabaseCommentsResponse;
+        const listedThread = listed.threads.find((t) => t.id === thread.id);
+        expect(listedThread).toBeDefined();
+        expect(listedThread!.replyCount).toBe(2);
+        expect(listedThread!.replies.map((r) => r.id)).toEqual([createdReply.id, adminReply.id]);
+        expect(listedThread!.replies[0]).toMatchObject({
+          id: createdReply.id,
+          threadId: thread.id,
+          body: "Updated the pricing table, cc @maya-member!",
+          author: { id: ownerUid, name: "Owen Owner", isOwner: true },
+        });
       } finally {
         restore();
       }

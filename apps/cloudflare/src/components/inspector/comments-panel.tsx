@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Loader2, MapPin,
-  MessageSquare, Quote, RefreshCw, RotateCcw, Search, Trash2,
+  MessageSquare, Quote, RefreshCw, Reply, RotateCcw, Search, Send, Trash2,
 } from "lucide-react";
 import type {
   ConsoleCommentAuthor, ConsoleCommentReaction, ConsoleCommentReply,
@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
@@ -67,16 +68,30 @@ function ReactionPills({ reactions }: { reactions: readonly ConsoleCommentReacti
   );
 }
 
+function toastError(title: string, err: unknown) {
+  toastManager.add({ title, description: err instanceof Error ? err.message : "Request failed", type: "error" });
+}
+
+function appendReply(threads: readonly ConsoleCommentThread[], threadId: string, reply: ConsoleCommentReply): ConsoleCommentThread[] {
+  return threads
+    .map((t) => (t.id === threadId ? { ...t, replyCount: t.replyCount + 1, replies: [...t.replies, reply], updatedAt: reply.createdAt } : t))
+    .sort((a, b) => (b.replies.at(-1)?.createdAt ?? b.updatedAt).localeCompare(a.replies.at(-1)?.createdAt ?? a.updatedAt) || b.createdAt.localeCompare(a.createdAt));
+}
+
 function ThreadCard({
-  thread, expanded, toggling, onToggleExpand, onToggleStatus, onRequestDeleteThread, onRequestDeleteReply,
+  thread, expanded, toggling, draft, submitting, focusTick,
+  onToggleExpand, onReplyClick, onDraftChange, onSubmitReply,
+  onToggleStatus, onRequestDeleteThread, onRequestDeleteReply,
 }: {
-  thread: ConsoleCommentThread; expanded: boolean; toggling: boolean;
-  onToggleExpand: (id: string) => void;
-  onToggleStatus: (thread: ConsoleCommentThread) => void;
-  onRequestDeleteThread: (thread: ConsoleCommentThread) => void;
-  onRequestDeleteReply: (thread: ConsoleCommentThread, reply: ConsoleCommentReply) => void;
+  thread: ConsoleCommentThread; expanded: boolean; toggling: boolean; draft: string; submitting: boolean; focusTick: number;
+  onToggleExpand: (id: string) => void; onReplyClick: (id: string) => void; onDraftChange: (id: string, value: string) => void;
+  onSubmitReply: (thread: ConsoleCommentThread) => void; onToggleStatus: (thread: ConsoleCommentThread) => void;
+  onRequestDeleteThread: (thread: ConsoleCommentThread) => void; onRequestDeleteReply: (thread: ConsoleCommentThread, reply: ConsoleCommentReply) => void;
 }) {
   const isResolved = thread.status === "resolved";
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => { if (expanded && focusTick > 0) replyInputRef.current?.focus(); }, [expanded, focusTick]);
+
   return (
     <Card className="border-border/85 bg-card/85 transition-colors hover:border-border">
       <CardContent className="space-y-3 p-4">
@@ -86,12 +101,7 @@ function ThreadCard({
               <Badge variant={isResolved ? "secondary" : "success"} className="text-[11px]">{isResolved ? "Resolved" : "Open"}</Badge>
               <code className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground">{thread.route}</code>
               {thread.liveUrl && (
-                <a
-                  href={`${thread.liveUrl}#fl-comment=${encodeURIComponent(thread.id)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                >
+                <a href={`${thread.liveUrl}#fl-comment=${encodeURIComponent(thread.id)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
                   <span>Open page</span><ExternalLink className="size-3" />
                 </a>
               )}
@@ -119,6 +129,9 @@ function ThreadCard({
             )}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <Button type="button" size="xs" variant="outline" onClick={() => onReplyClick(thread.id)}>
+              <Reply className="size-3" /><span>Reply</span>
+            </Button>
             <Button type="button" size="xs" variant="outline" disabled={toggling} onClick={() => onToggleStatus(thread)}>
               {toggling ? <Loader2 className="size-3 animate-spin" /> : isResolved ? <RotateCcw className="size-3" /> : <CheckCircle2 className="size-3" />}
               <span>{isResolved ? "Reopen" : "Resolve"}</span>
@@ -128,11 +141,11 @@ function ThreadCard({
             </Button>
           </div>
         </div>
-        {thread.replyCount > 0 && (
+        {(thread.replyCount > 0 || expanded) && (
           <div className="border-t border-border/70 pt-2.5">
             <button type="button" onClick={() => onToggleExpand(thread.id)} className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
               {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-              <span>{thread.replyCount} {thread.replyCount === 1 ? "reply" : "replies"}</span>
+              <span>{thread.replyCount > 0 ? `${thread.replyCount} ${thread.replyCount === 1 ? "reply" : "replies"}` : "Reply"}</span>
             </button>
             {expanded && (
               <div className="mt-2.5 space-y-2 border-l-2 border-border/80 pl-3.5">
@@ -148,6 +161,24 @@ function ThreadCard({
                     </Button>
                   </div>
                 ))}
+                <form onSubmit={(e) => { e.preventDefault(); onSubmitReply(thread); }} className="space-y-2 rounded-lg border border-border/75 bg-muted/25 p-2.5">
+                  <Textarea
+                    ref={replyInputRef} value={draft} disabled={submitting} rows={2} maxLength={10_000}
+                    placeholder="Reply to this thread… (@mention teammates)"
+                    aria-label={`Reply to comment on ${thread.route}`}
+                    onChange={(e) => onDraftChange(thread.id, e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.trim() && !submitting) { e.preventDefault(); onSubmitReply(thread); }
+                    }}
+                    className="min-h-16 resize-y bg-background/95 font-sans text-xs"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">Press ⌘/Ctrl+Enter to send</span>
+                    <Button type="submit" size="xs" disabled={submitting || !draft.trim()}>
+                      {submitting ? <Loader2 className="size-3 animate-spin" /> : <Send className="size-3" />}<span>Reply</span>
+                    </Button>
+                  </div>
+                </form>
               </div>
             )}
           </div>
@@ -165,6 +196,9 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [submittingIds, setSubmittingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [replyFocus, setReplyFocus] = useState<{ threadId: string; tick: number }>({ threadId: "", tick: 0 });
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -199,6 +233,8 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
 
   useEffect(() => {
     setData(null);
+    setReplyDrafts({});
+    setExpandedIds(new Set());
     void load();
     return () => { abortRef.current?.abort(); abortRef.current = null; };
   }, [load]);
@@ -217,8 +253,34 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
     );
   }), [threads, statusFilter, needle]);
 
-  function toggleExpand(threadId: string) {
-    setExpandedIds((prev) => { const next = new Set(prev); next.has(threadId) ? next.delete(threadId) : next.add(threadId); return next; });
+  const toggleExpand = (id: string) => setExpandedIds((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
+  const handleReplyClick = (id: string) => {
+    setExpandedIds((prev) => new Set(prev).add(id));
+    setReplyFocus((prev) => ({ threadId: id, tick: prev.tick + 1 }));
+  };
+  const handleDraftChange = (id: string, value: string) => setReplyDrafts((prev) => ({ ...prev, [id]: value }));
+
+  async function handleSubmitReply(thread: ConsoleCommentThread) {
+    const bodyText = (replyDrafts[thread.id] ?? "").trim();
+    if (!bodyText || submittingIds.has(thread.id)) return;
+    setSubmittingIds((prev) => new Set(prev).add(thread.id));
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`, {
+        method: "POST",
+        headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ body: bodyText }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toastManager.add({ title: "Could not post reply", description: consoleApiError(body, res.status).message, type: "error" });
+        return;
+      }
+      const created = body as ConsoleCommentReply;
+      setReplyDrafts((prev) => { const next = { ...prev }; delete next[thread.id]; return next; });
+      setData((prev) => (prev ? { ...prev, threads: appendReply(prev.threads, thread.id, created) } : prev));
+      toastManager.add({ title: "Reply posted", type: "success" });
+    } catch (err) { toastError("Could not post reply", err); }
+    finally { setSubmittingIds((prev) => { const next = new Set(prev); next.delete(thread.id); return next; }); }
   }
 
   async function handleToggleStatus(thread: ConsoleCommentThread) {
@@ -237,13 +299,8 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
       }
       toastManager.add({ title: nextStatus === "resolved" ? "Comment thread resolved" : "Comment thread reopened", type: "success" });
       await load({ isRefresh: true });
-    } catch (err) {
-      toastManager.add({
-        title: "Could not update comment",
-        description: err instanceof Error ? err.message : "Request failed",
-        type: "error",
-      });
-    } finally { setTogglingId(null); }
+    } catch (err) { toastError("Could not update comment", err); }
+    finally { setTogglingId(null); }
   }
 
   async function handleConfirmDelete() {
@@ -261,13 +318,8 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
       setDeleteTarget(null);
       toastManager.add({ title: deleteTarget.kind === "thread" ? "Comment thread deleted" : "Reply deleted", type: "success" });
       await load({ isRefresh: true });
-    } catch (err) {
-      toastManager.add({
-        title: "Delete failed",
-        description: err instanceof Error ? err.message : "Request failed",
-        type: "error",
-      });
-    } finally { setDeleting(false); }
+    } catch (err) { toastError("Delete failed", err); }
+    finally { setDeleting(false); }
   }
 
   return (
@@ -280,7 +332,7 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
               {!loading && data && (<><Badge variant="success">{openCount} open</Badge><Badge variant="secondary">{resolvedCount} resolved</Badge></>)}
             </CardTitle>
             <CardDescription>
-              Review, resolve, or remove comment threads and replies left across hosted pages in <code className="font-mono text-xs">flamingo:comments</code>.
+              Review, reply to, resolve, or remove comment threads left across hosted pages in <code className="font-mono text-xs">flamingo:comments</code>.
             </CardDescription>
           </div>
           <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
@@ -288,13 +340,7 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
           </Button>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-2.5 pt-0">
-          <Tabs
-            value={statusFilter}
-            onValueChange={(value) => {
-              if (value === "open" || value === "resolved" || value === "all") setStatusFilter(value);
-            }}
-            className="gap-0"
-          >
+          <Tabs value={statusFilter} onValueChange={(v) => { if (v === "open" || v === "resolved" || v === "all") setStatusFilter(v); }} className="gap-0">
             <TabsList aria-label="Filter comments by status" className="flex-wrap bg-card/70">
               {([["open", "Open", openCount], ["resolved", "Resolved", resolvedCount], ["all", "All", totalCount]] as const).map(([key, label, count]) => (
                 <TabsTrigger key={key} value={key} className="px-2.5 py-1 text-xs">
@@ -348,7 +394,10 @@ export function CommentsPanel({ databaseId, sessionId }: CommentsPanelProps) {
           {visibleThreads.map((thread) => (
             <ThreadCard
               key={thread.id} thread={thread} expanded={expandedIds.has(thread.id)} toggling={togglingId === thread.id}
-              onToggleExpand={toggleExpand} onToggleStatus={(t) => void handleToggleStatus(t)}
+              draft={replyDrafts[thread.id] ?? ""} submitting={submittingIds.has(thread.id)}
+              focusTick={replyFocus.threadId === thread.id ? replyFocus.tick : 0}
+              onToggleExpand={toggleExpand} onReplyClick={handleReplyClick} onDraftChange={handleDraftChange}
+              onSubmitReply={(t) => void handleSubmitReply(t)} onToggleStatus={(t) => void handleToggleStatus(t)}
               onRequestDeleteThread={(t) => setDeleteTarget({ kind: "thread", thread: t })}
               onRequestDeleteReply={(t, r) => setDeleteTarget({ kind: "reply", thread: t, reply: r })}
             />

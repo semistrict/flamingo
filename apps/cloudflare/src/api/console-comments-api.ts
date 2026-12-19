@@ -17,6 +17,7 @@ import {
   COMMENT_REPLY_REACTION_COL_RE,
   COMMENT_THREAD_REACTION_COL_RE,
   deleteCommentSubtree,
+  extractCommentMentions,
   isSafeCommentRoute,
   listCommentSubtree,
   parseCommentTimestamp,
@@ -71,18 +72,29 @@ export interface ConsoleDatabaseCommentsResponse {
 }
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
+const MAX_COMMENT_REPLY_BODY_LEN = 10_000;
 const COMMENTS_RE = /^\/api\/console\/databases\/([^/]+)\/comments$/;
 const THREAD_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)$/;
+const REPLIES_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)\/replies$/;
 const REPLY_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)\/replies\/([^/]+)$/;
 
-function assertSafeDocId(raw: string, label: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes("/") || trimmed === "." || trimmed === "..") {
+function decodeSegment(raw: string, label: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
     throw new FlamingoError("INVALID_QUERY", `Invalid ${label} ID.`, {
-      hint: `Pass a single ${label} document ID without slashes.`,
+      hint: `Pass a valid URL-encoded ${label} ID.`,
     });
   }
-  return trimmed;
+}
+
+function assertSafeDocId(raw: string, label: string): string {
+  if (!raw || /\s/.test(raw) || raw.includes("/") || raw === "." || raw === "..") {
+    throw new FlamingoError("INVALID_QUERY", `Invalid ${label} ID.`, {
+      hint: `Pass a single ${label} document ID without slashes or whitespace.`,
+    });
+  }
+  return raw;
 }
 
 function methodNotAllowed(allow: string, method: string): Response {
@@ -219,12 +231,13 @@ function groupCommentThreads(
 export async function handleConsoleCommentsRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   const listMatch = COMMENTS_RE.exec(url.pathname);
   const threadMatch = THREAD_RE.exec(url.pathname);
+  const repliesMatch = REPLIES_RE.exec(url.pathname);
   const replyMatch = REPLY_RE.exec(url.pathname);
-  if (!listMatch && !threadMatch && !replyMatch) return null;
+  if (!listMatch && !threadMatch && !repliesMatch && !replyMatch) return null;
 
   try {
     if (listMatch && request.method === "GET") {
-      const databaseId = decodeURIComponent(listMatch[1]!);
+      const databaseId = decodeSegment(listMatch[1]!, "database");
       const { session, auth, org, db } = await requireConsoleDbOwner(
         request,
         env,
@@ -265,9 +278,9 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
     }
 
     if (threadMatch && request.method === "PATCH") {
-      const databaseId = decodeURIComponent(threadMatch[1]!);
-      const threadId = assertSafeDocId(decodeURIComponent(threadMatch[2]!), "comment thread");
+      const databaseId = decodeSegment(threadMatch[1]!, "database");
       const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "moderate database comments");
+      const threadId = assertSafeDocId(decodeSegment(threadMatch[2]!, "comment thread"), "comment thread");
       const body = asRecordObject(await request.json().catch(() => null));
       if (!body || (body.status !== "open" && body.status !== "resolved")) {
         throw new FlamingoError("INVALID_QUERY", "Comment 'status' must be 'open' or 'resolved'.");
@@ -293,10 +306,56 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       );
     }
 
+    if (repliesMatch && request.method === "POST") {
+      const databaseId = decodeSegment(repliesMatch[1]!, "database");
+      const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "reply to comments");
+      const threadId = assertSafeDocId(decodeSegment(repliesMatch[2]!, "comment thread"), "comment thread");
+      const payload = asRecordObject(await request.json().catch(() => null));
+      const body = typeof payload?.body === "string" ? payload.body.trim() : "";
+      if (!body || body.length > MAX_COMMENT_REPLY_BODY_LEN) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          !body
+            ? "Comment reply 'body' must be a non-empty string."
+            : `Comment reply 'body' must be at most ${MAX_COMMENT_REPLY_BODY_LEN} characters.`,
+          {
+            hint: `Send JSON with a non-empty 'body' string (up to ${MAX_COMMENT_REPLY_BODY_LEN} characters).`,
+          },
+        );
+      }
+      const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${threadId}`;
+      const parent = (await db.getRecord(auth, threadPath)) as unknown as RecordEnvelope | null;
+      if (!parent) {
+        throw new FlamingoError("NOT_FOUND", `Comment thread '${threadId}' not found.`, {
+          hint: "Refresh comments to verify the thread exists before replying.",
+        });
+      }
+      const mentions = extractCommentMentions(body);
+      const created = (await db.createRecord(
+        { ...auth, surface: "comments" },
+        `${threadPath}/replies`,
+        {
+          body,
+          author: { $actor: "caller" },
+          ...(mentions.length > 0 ? { mentions } : {}),
+        },
+      )) as unknown as RecordEnvelope;
+      const reply: ConsoleCommentReply = {
+        id: created.id,
+        threadId,
+        body: typeof created.data.body === "string" ? created.data.body : body,
+        author: parseConsoleCommentAuthor(created.data.author, created.ownerId),
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+        reactions: [],
+      };
+      return Response.json(reply, { status: 201, headers: NO_STORE.headers });
+    }
+
     if (replyMatch && request.method === "DELETE") {
-      const databaseId = decodeURIComponent(replyMatch[1]!);
-      const threadId = assertSafeDocId(decodeURIComponent(replyMatch[2]!), "comment thread");
-      const replyId = assertSafeDocId(decodeURIComponent(replyMatch[3]!), "comment reply");
+      const databaseId = decodeSegment(replyMatch[1]!, "database");
+      const threadId = assertSafeDocId(decodeSegment(replyMatch[2]!, "comment thread"), "comment thread");
+      const replyId = assertSafeDocId(decodeSegment(replyMatch[3]!, "comment reply"), "comment reply");
       const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "delete a comment reply");
       const { deletedCount } = await deleteCommentSubtree(
         db,
@@ -308,8 +367,8 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
     }
 
     if (threadMatch && request.method === "DELETE") {
-      const databaseId = decodeURIComponent(threadMatch[1]!);
-      const threadId = assertSafeDocId(decodeURIComponent(threadMatch[2]!), "comment thread");
+      const databaseId = decodeSegment(threadMatch[1]!, "database");
+      const threadId = assertSafeDocId(decodeSegment(threadMatch[2]!, "comment thread"), "comment thread");
       const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "delete a comment thread");
       const { deletedCount } = await deleteCommentSubtree(
         db,
@@ -320,7 +379,7 @@ export async function handleConsoleCommentsRequest(request: Request, env: Env, u
       return Response.json({ deleted: true, id: threadId, deletedCount }, NO_STORE);
     }
 
-    const allow = listMatch ? "GET" : threadMatch ? "PATCH, DELETE" : "DELETE";
+    const allow = listMatch ? "GET" : threadMatch ? "PATCH, DELETE" : repliesMatch ? "POST" : "DELETE";
     return methodNotAllowed(allow, request.method);
   } catch (err) {
     return jsonError(err, NO_STORE.headers);
