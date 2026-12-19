@@ -108,6 +108,7 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { assertGuestGrant } from "../auth.ts";
+import { tryNormalizeStoredCommentRoute } from "../comments-shared.ts";
 import { jsonError } from "../http.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
@@ -2108,6 +2109,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       const segs = docPath.split("/");
       const isThread = segs.length === 2;
       const isReply = segs.length === 4 && segs[2] === "replies";
+      if (isThread && (!existing || rawData.route !== undefined) && typeof withActors.route === "string") {
+        const normalizedRoute = tryNormalizeStoredCommentRoute(withActors.route);
+        if (normalizedRoute !== null) {
+          withActors.route = normalizedRoute;
+        }
+      }
       if (!existing && (isThread || isReply)) {
         withActors.author = this.buildCallerActorStamp(hydrated);
         if (isThread) {

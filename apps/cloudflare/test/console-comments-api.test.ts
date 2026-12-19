@@ -218,7 +218,7 @@ describe("Console Comments Moderation API", () => {
         );
 
         const thread2 = (await dbStub.createRecord(ownerShellAuth, RESERVED_COMMENTS_COLLECTION, {
-          route: "/",
+          route: "/index.html",
           status: "resolved",
           anchor: {
             type: "point",
@@ -231,8 +231,9 @@ describe("Console Comments Moderation API", () => {
           body: "Fixed button contrast in light mode.",
           author: { $actor: "caller" },
           resolvedBy: { $actor: "caller" },
-          resolvedAt: { $ts: "now" },
+          resolvedAt: { $serverTimestamp: true },
         })) as unknown as RecordEnvelope;
+        expect(thread2.data.route).toBe("/");
 
         // 1. Unauthenticated requests return 401 UNAUTHENTICATED
         const unauthGet = await SELF.fetch(commentsUrl, { headers: { Origin: APP_ORIGIN } });
@@ -312,7 +313,37 @@ describe("Console Comments Moderation API", () => {
           anchor: { type: "point", label: "Primary CTA", selector: "button.cta" },
         });
         expect(t2!.resolvedBy?.id).toBe(ownerUid);
-        expect(t2!.resolvedAt).toBeTruthy();
+        expect(t2!.resolvedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+        expect(Number.isNaN(Date.parse(t2!.resolvedAt!))).toBe(false);
+
+        // 3b. Unsupported HTTP methods return 405 METHOD_NOT_ALLOWED with Allow and Cache-Control: no-store
+        const badListMethod = await SELF.fetch(commentsUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({}),
+        });
+        expect(badListMethod.status).toBe(405);
+        expect(badListMethod.headers.get("Allow")).toBe("GET");
+        expect(badListMethod.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badListMethod.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+        const badThreadMethod = await SELF.fetch(`${commentsUrl}/${encodeURIComponent(thread1.id)}`, {
+          method: "GET",
+          headers: sameOriginHeaders(ownerCookie),
+        });
+        expect(badThreadMethod.status).toBe(405);
+        expect(badThreadMethod.headers.get("Allow")).toBe("PATCH, DELETE");
+        expect(badThreadMethod.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badThreadMethod.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+
+        const badReplyMethod = await SELF.fetch(
+          `${commentsUrl}/${encodeURIComponent(thread1.id)}/replies/${encodeURIComponent(reply2.id)}`,
+          { method: "PATCH", headers: sameOriginHeaders(ownerCookie, true), body: JSON.stringify({}) },
+        );
+        expect(badReplyMethod.status).toBe(405);
+        expect(badReplyMethod.headers.get("Allow")).toBe("DELETE");
+        expect(badReplyMethod.headers.get("Cache-Control")).toBe("no-store");
+        expect(await badReplyMethod.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
 
         // 4. PATCH validates status and supports resolve -> reopen (including org admin acting as owner)
         const badPatch = await SELF.fetch(`${commentsUrl}/${encodeURIComponent(thread1.id)}`, {
@@ -339,7 +370,8 @@ describe("Console Comments Moderation API", () => {
         expect(resolvedPatch.id).toBe(thread1.id);
         expect(resolvedPatch.status).toBe("resolved");
         expect(resolvedPatch.resolvedBy?.id).toBe(ownerUid);
-        expect(resolvedPatch.resolvedAt).toBeTruthy();
+        expect(resolvedPatch.resolvedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+        expect(Number.isNaN(Date.parse(resolvedPatch.resolvedAt!))).toBe(false);
 
         const reopenRes = await SELF.fetch(`${commentsUrl}/${encodeURIComponent(thread1.id)}`, {
           method: "PATCH",

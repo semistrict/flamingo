@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { RESERVED_COMMENTS_COLLECTION, type AuthContext } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  RESERVED_COMMENTS_COLLECTION,
+  type AuthContext,
+  type BatchOperation,
+  type QueryResponse,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
+import {
+  deleteCommentSubtree,
+  listCommentSubtree,
+  normalizeCommentRoute,
+  type CommentDatabaseStub,
+} from "../src/comments-shared.ts";
 import { failure, setup } from "./code-setup.ts";
 
 const ORIGIN = "https://flamingo.test";
@@ -225,7 +238,8 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       agentName: "Claude Reviewer",
       isOwner: true,
     });
-    expect(resolved.thread.resolvedAt).toBeTruthy();
+    expect(resolved.thread.resolvedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(Number.isNaN(Date.parse(resolved.thread.resolvedAt!))).toBe(false);
     expect(resolved.thread.replyCount).toBe(2);
 
     const openAfterResolve = await t.backend.commentsManage(t.reader, {
@@ -418,7 +432,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${ownerThread.thread.id}/replies/${peerReply.reply.id}`),
     ).not.toBeNull();
 
-    // Non-owner thread author CAN delete their own thread even when owner replied on it
+    // Non-owner thread author CANNOT delete their thread when another member has replied (refused BEFORE deleting parent — zero orphans!)
     const peerThread = await t.backend.commentsManage(peerNamedAgent, {
       databaseId: t.databaseId,
       action: "create",
@@ -426,23 +440,109 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       body: "Peer thread",
     });
     if (peerThread.action !== "create") throw new Error("expected create result");
-    await t.backend.commentsManage(ownerAgent, {
+    const ownerReplyOnPeer = await t.backend.commentsManage(ownerAgent, {
       databaseId: t.databaseId,
       action: "reply",
       threadId: peerThread.thread.id,
       body: "Owner reply on peer thread",
     });
+    if (ownerReplyOnPeer.action !== "reply") throw new Error("expected reply result");
+    expect(
+      await failure(
+        t.backend.commentsManage(peerNamedAgent, {
+          databaseId: t.databaseId,
+          action: "delete",
+          threadId: peerThread.thread.id,
+        }),
+      ),
+    ).toMatchObject({
+      code: "RULE_DENIED",
+      message: expect.stringContaining("replies or reactions from other members"),
+    });
+    // Both the parent thread AND owner's reply remain intact!
+    expect(await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${peerThread.thread.id}`)).not.toBeNull();
+    expect(
+      await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${peerThread.thread.id}/replies/${ownerReplyOnPeer.reply.id}`),
+    ).not.toBeNull();
+
+    // Non-owner thread author CAN delete their own thread when all descendants belong to them (zero orphans)
+    const soloPeerThread = await t.backend.commentsManage(peerNamedAgent, {
+      databaseId: t.databaseId,
+      action: "create",
+      route: "/",
+      body: "Solo peer thread",
+    });
+    if (soloPeerThread.action !== "create") throw new Error("expected create result");
+    const soloPeerReply = await t.backend.commentsManage(peerNamedAgent, {
+      databaseId: t.databaseId,
+      action: "reply",
+      threadId: soloPeerThread.thread.id,
+      body: "Self follow-up",
+    });
+    if (soloPeerReply.action !== "reply") throw new Error("expected reply result");
+    await t.dbStub.createRecord(
+      asShellComments(t.member),
+      `${RESERVED_COMMENTS_COLLECTION}/${soloPeerThread.thread.id}/reactions`,
+      { emojis: ["✅"] },
+      { id: t.member.uid! },
+    );
     const peerDeletedOwn = await t.backend.commentsManage(peerNamedAgent, {
       databaseId: t.databaseId,
       action: "delete",
-      threadId: peerThread.thread.id,
+      threadId: soloPeerThread.thread.id,
     });
     expect(peerDeletedOwn).toMatchObject({
       action: "delete",
       deleted: true,
+      threadId: soloPeerThread.thread.id,
+      deletedChildren: 2,
+    });
+    expect(await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${soloPeerThread.thread.id}`)).toBeNull();
+    expect(
+      await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${soloPeerThread.thread.id}/replies/${soloPeerReply.reply.id}`),
+    ).toBeNull();
+    expect(
+      await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${soloPeerThread.thread.id}/reactions/${t.member.uid}`),
+    ).toBeNull();
+
+    // Owner CAN delete peerThread + owner's reply cleanly with zero orphans
+    const ownerDeletedPeerThread = await t.backend.commentsManage(ownerAgent, {
+      databaseId: t.databaseId,
+      action: "delete",
       threadId: peerThread.thread.id,
     });
+    expect(ownerDeletedPeerThread).toMatchObject({
+      action: "delete",
+      deleted: true,
+      threadId: peerThread.thread.id,
+      deletedChildren: 1,
+    });
     expect(await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${peerThread.thread.id}`)).toBeNull();
+    expect(
+      await t.readDoc(`${RESERVED_COMMENTS_COLLECTION}/${peerThread.thread.id}/replies/${ownerReplyOnPeer.reply.id}`),
+    ).toBeNull();
+
+    // 2b. Route normalization on direct DatabaseDO writes ensures `where: { route }` always matches
+    const directTrailingSlash = (await t.dbStub.createRecord(asShellComments(t.owner), RESERVED_COMMENTS_COLLECTION, {
+      route: "/index.html",
+      status: "open",
+      anchor: { type: "page" },
+      body: "Created via shell on /index.html",
+      author: { $actor: "caller" },
+    })) as unknown as RecordEnvelope;
+    expect(directTrailingSlash.data.route).toBe("/");
+    const rootRouteList = await t.backend.commentsManage(ownerAgent, {
+      databaseId: t.databaseId,
+      action: "list",
+      route: "/",
+    });
+    if (rootRouteList.action !== "list") throw new Error("expected list result");
+    expect(rootRouteList.threads.map((th) => th.id)).toContain(directTrailingSlash.id);
+    await t.backend.commentsManage(ownerAgent, {
+      databaseId: t.databaseId,
+      action: "delete",
+      threadId: directTrailingSlash.id,
+    });
 
     // 3. Page-access gating: restrict `/secret` to owners while `/` stays readable by org members
     await t.dbStub.rulesApply(t.owner, {
@@ -534,5 +634,116 @@ match /flamingo:pages/{pageId} {
     expect(new Set(ownerAll.threads.map((th) => th.id))).toEqual(
       new Set([ownerThread.thread.id, secretThread.thread.id]),
     );
+  });
+
+  it("normalizes comment routes and enforces bounded subtree listing + deepest-first safe deletion", async () => {
+    // Route normalization & safety validation
+    expect(normalizeCommentRoute("/")).toBe("/");
+    expect(normalizeCommentRoute("/index.html")).toBe("/");
+    expect(normalizeCommentRoute("/index.html/")).toBe("/");
+    expect(normalizeCommentRoute(" /pricing/ ")).toBe("/pricing");
+    expect(normalizeCommentRoute("docs/api/")).toBe("/docs/api");
+    for (const bad of ["/../secret", "/pricing//v2", "//evil.com", "/page?x=1", "/page#frag"]) {
+      expect(() => normalizeCommentRoute(bad)).toThrow(/Invalid comment route/);
+    }
+
+    const fakeAuth: AuthContext = {
+      orgId: "org_1",
+      principalType: "user",
+      uid: "usr_owner",
+      issuer: null,
+      member: { id: "mem_1", roles: ["member"], dbGrants: ["*"] },
+      dbRoles: ["owner"],
+      agent: null,
+      session: null,
+      claims: { name: "Owner" },
+      scopes: ["*"],
+    };
+
+    const makeRec = (path: string, ownerId: string): RecordEnvelope => {
+      const idx = path.lastIndexOf("/");
+      return {
+        id: path.slice(idx + 1),
+        collection: path.slice(0, idx),
+        path,
+        version: 1,
+        ownerId,
+        sessionId: null,
+        createdBy: null,
+        updatedBy: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        data: {},
+      };
+    };
+
+    const threadPath = `${RESERVED_COMMENTS_COLLECTION}/thr_1`;
+    const replyPath = `${threadPath}/replies/rep_1`;
+    const threadReactPath = `${threadPath}/reactions/usr_other`;
+    const replyReactPath = `${replyPath}/reactions/usr_other`;
+
+    const recordsByPath = new Map<string, RecordEnvelope>([
+      [threadPath, makeRec(threadPath, "usr_owner")],
+      [replyPath, makeRec(replyPath, "usr_other")],
+      [threadReactPath, makeRec(threadReactPath, "usr_other")],
+      [replyReactPath, makeRec(replyReactPath, "usr_other")],
+    ]);
+
+    // 1. Bounded listing sets `truncated: true` when nextCursor remains past maxPages
+    const truncatedStub = {
+      getRecord: async (_auth: AuthContext, path: string) => recordsByPath.get(path) ?? null,
+      queryRecords: async (): Promise<QueryResponse> => ({
+        records: [recordsByPath.get(threadPath)!],
+        nextCursor: "cursor_more",
+        ops: { read: 1, write: 0, delete: 0, quotaRemaining: 1000 },
+      }),
+      batch: async () => {
+        throw new Error("batch must not be called when subtree is truncated");
+      },
+    } as unknown as CommentDatabaseStub;
+
+    const bounded = await listCommentSubtree(truncatedStub, fakeAuth, RESERVED_COMMENTS_COLLECTION, 2);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.records).toHaveLength(2);
+
+    // 2. deleteCommentSubtree refuses partial delete when listing is truncated
+    expect(
+      await failure(deleteCommentSubtree(truncatedStub, fakeAuth, threadPath, { isOwner: true, maxPages: 2 })),
+    ).toMatchObject({ code: "SCAN_LIMIT_EXCEEDED" });
+
+    // 3. deleteCommentSubtree deletes deepest-first and recovers cleanly from concurrent NOT_FOUND
+    const seenBatches: string[][] = [];
+    let simulatedRace = true;
+    const raceStub = {
+      getRecord: async (_auth: AuthContext, path: string) => recordsByPath.get(path) ?? null,
+      queryRecords: async (): Promise<QueryResponse> => ({
+        records: [...recordsByPath.values()],
+        nextCursor: null,
+        ops: { read: 4, write: 0, delete: 0, quotaRemaining: 1000 },
+      }),
+      batch: async (_auth: AuthContext, ops: BatchOperation[]) => {
+        const paths = ops.map((o) => (o.op === "delete" ? o.path : ""));
+        seenBatches.push(paths);
+        if (simulatedRace) {
+          simulatedRace = false;
+          // Simulate concurrent deletion of replyReactPath before batch committed
+          recordsByPath.delete(replyReactPath);
+          throw new FlamingoError("NOT_FOUND", `Document '${replyReactPath}' not found.`);
+        }
+        for (const p of paths) {
+          if (!recordsByPath.has(p)) throw new FlamingoError("NOT_FOUND", `Document '${p}' not found.`);
+        }
+        for (const p of paths) recordsByPath.delete(p);
+        return { results: paths.map((p) => ({ deleted: true, path: p })) };
+      },
+    } as unknown as CommentDatabaseStub;
+
+    const deleted = await deleteCommentSubtree(raceStub, fakeAuth, threadPath, { isOwner: true });
+    // First attempt had deepest-first order: reply reactions → replies → thread reactions → parent LAST
+    expect(seenBatches[0]).toEqual([replyReactPath, replyPath, threadReactPath, threadPath]);
+    // Retry deleted all remaining records (including other users' records) in deepest-first order
+    expect(seenBatches[1]).toEqual([replyPath, threadReactPath, threadPath]);
+    expect(deleted).toEqual({ deletedCount: 3, deletedChildren: 2 });
+    expect(recordsByPath.size).toBe(0);
   });
 });

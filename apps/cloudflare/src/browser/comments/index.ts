@@ -56,6 +56,14 @@ function isSafeCommentRoute(route: string): boolean {
   return SAFE_COMMENT_ROUTE_RE.test(route) && !route.includes("..") && !route.includes("//");
 }
 
+function normalizeCommentRoute(route: string): string {
+  const trimmed = route.trim();
+  if (!trimmed) return "/";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const stripped = withLeading.length > 1 ? withLeading.replace(/\/+$/, "") || "/" : "/";
+  return stripped === "/index.html" ? "/" : stripped;
+}
+
 const SELECTION_ACTIONS = [{ id: "comment", label: "Comment", icon: "comment" as const }];
 const VISUAL_ACTIONS = [
   { id: "pin", label: "Pin", icon: "pin" as const, placingHint: "Click to place pin" },
@@ -95,7 +103,7 @@ export function mountComments(opts: {
     return "/";
   }
 
-  let activeRoute = currentRouteFromLocation();
+  let activeRoute = normalizeCommentRoute(currentRouteFromLocation());
   let sidebarOpen = false;
   let activeThreadId: string | null = null;
   let hoveredThreadId: string | null = null;
@@ -328,7 +336,7 @@ export function mountComments(opts: {
       const updated = await commentsDb().update(thread.path, {
         status: nextStatus,
         resolvedBy: nextStatus === "resolved" ? { $actor: "caller" } : null,
-        resolvedAt: nextStatus === "resolved" ? { $ts: "server" } : null,
+        resolvedAt: nextStatus === "resolved" ? { $serverTimestamp: true } : null,
       });
       ingestRecord(updated);
       renderAll();
@@ -420,7 +428,11 @@ export function mountComments(opts: {
   function syncPageOverlays(): void {
     if (!pageBridge) return;
     const openOnRoute = [...threadsById.values()]
-      .filter((t) => (t.data.status || "open") === "open" && (t.data.route || "/") === activeRoute)
+      .filter(
+        (t) =>
+          (t.data.status || "open") === "open" &&
+          normalizeCommentRoute(typeof t.data.route === "string" ? t.data.route : "/") === activeRoute,
+      )
       .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
     const highlights: PageHighlightRangeSpec[] = [];
@@ -506,7 +518,12 @@ export function mountComments(opts: {
   function renderAll(): void {
     let openOnRoute = 0;
     for (const t of threadsById.values()) {
-      if ((t.data.status || "open") === "open" && (t.data.route || "/") === activeRoute) openOnRoute++;
+      if (
+        (t.data.status || "open") === "open" &&
+        normalizeCommentRoute(typeof t.data.route === "string" ? t.data.route : "/") === activeRoute
+      ) {
+        openOnRoute++;
+      }
     }
     badgeEl.textContent = String(openOnRoute);
     badgeEl.className = `badge${openOnRoute === 0 ? " zero" : ""}`;
@@ -535,12 +552,13 @@ export function mountComments(opts: {
     onSelectThread: (thread) => {
       activeThreadId = thread.id;
       const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
-      const threadRoute = typeof thread.data.route === "string" && thread.data.route ? thread.data.route : "/";
-      if (!isSafeCommentRoute(threadRoute)) {
+      const rawThreadRoute = typeof thread.data.route === "string" && thread.data.route ? thread.data.route : "/";
+      if (!isSafeCommentRoute(rawThreadRoute)) {
         sidebar.showToast("Cannot navigate to an invalid comment route.");
         syncPageOverlays();
         return;
       }
+      const threadRoute = normalizeCommentRoute(rawThreadRoute);
       if (threadRoute !== activeRoute) {
         pendingScroll = { anchor, itemId: thread.id };
         frame.src = `${config.sandboxBase}${threadRoute}`;
@@ -693,7 +711,7 @@ export function mountComments(opts: {
     },
 
     routeChanged(route: string): void {
-      activeRoute = route;
+      activeRoute = normalizeCommentRoute(route);
       renderAll();
     },
 
