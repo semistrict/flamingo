@@ -7,9 +7,10 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(67);
+    expect(names).toHaveLength(68);
     expect(names).toContain("records_get");
     expect(names).toContain("pages_manage");
+    expect(names).toContain("comments_manage");
     expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
@@ -403,6 +404,9 @@ describe("@flamingo/commands", () => {
     expect(can("pages_manage", ["data:read"])).toBe(true);
     expect(can("pages_manage", ["data:write"])).toBe(true);
     expect(can("pages_manage", ["org:read"])).toBe(false);
+    expect(can("comments_manage", ["data:read"])).toBe(true);
+    expect(can("comments_manage", ["data:write"])).toBe(true);
+    expect(can("comments_manage", ["org:read"])).toBe(false);
     expect(can("apis_manage", ["data:read"])).toBe(true);
     expect(can("apis_manage", ["db:manage"])).toBe(true);
     expect(can("apis_fetch", ["data:write"])).toBe(true);
@@ -434,6 +438,7 @@ describe("@flamingo/commands", () => {
       "records_mutate",
       "rules_manage",
       "pages_manage",
+      "comments_manage",
       "apis_manage",
       "sessions_manage",
       "database_manage",
@@ -635,6 +640,138 @@ describe("pages_manage", () => {
         ifVersion: 2,
       },
       { databaseId: "db_1", action: "delete", route: "/revenue-board" },
+    ]);
+  });
+});
+
+describe("comments_manage", () => {
+  const manage = commandNamed("comments_manage");
+  const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
+
+  it("enforces data:read for list/get and data:write for create/reply/resolve/reopen/delete before input validation", async () => {
+    const commentsManage = vi.fn(async (_auth, input) => ({ action: input.action, databaseId: input.databaseId }) as never);
+    const backend = stubBackend({ commentsManage });
+
+    expect(
+      await runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "list" }),
+    ).toEqual({ action: "list", databaseId: "db_1" });
+    expect(
+      await runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "get", threadId: "thr_1" }),
+    ).toEqual({ action: "get", databaseId: "db_1" });
+
+    // data:read cannot run write actions, even with incomplete input
+    for (const action of ["create", "reply", "resolve", "reopen", "delete"] as const) {
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action }))).toMatchObject({
+        code: "FORBIDDEN_SCOPE",
+      });
+    }
+
+    // data:write cannot run read actions
+    for (const action of ["list", "get"] as const) {
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:write"]), { databaseId: "db_1", action }))).toMatchObject({
+        code: "FORBIDDEN_SCOPE",
+      });
+    }
+
+    expect(
+      await runCommand(manage, backend, testAuth(["data:write"]), {
+        databaseId: "db_1",
+        action: "resolve",
+        threadId: "thr_1",
+      }),
+    ).toEqual({ action: "resolve", databaseId: "db_1" });
+    expect(commentsManage).toHaveBeenCalledTimes(3);
+  });
+
+  it("validates threadId/replyId, body bounds, routes, mentions, and limits across all 7 actions", () => {
+    const valid = (input: object) => manage.input.safeParse({ databaseId: "db_1", ...input }).success;
+
+    // list
+    expect(valid({ action: "list" })).toBe(true);
+    expect(valid({ action: "list", route: "/dashboard", status: "all", mention: "@claude", limit: 25 })).toBe(true);
+    expect(valid({ action: "list", limit: 0 })).toBe(false);
+    expect(valid({ action: "list", limit: 101 })).toBe(false);
+    expect(valid({ action: "list", mention: "@@@" })).toBe(false);
+    expect(valid({ action: "list", route: "/../secret" })).toBe(false);
+    expect(valid({ action: "list", route: "/a//b" })).toBe(false);
+    expect(valid({ action: "list", route: "/a?x=1" })).toBe(false);
+
+    // get / resolve / reopen / delete require threadId without '/'
+    for (const action of ["get", "resolve", "reopen", "delete"] as const) {
+      expect(valid({ action })).toBe(false);
+      expect(valid({ action, threadId: "thr_1/replies" })).toBe(false);
+      expect(valid({ action, threadId: ".." })).toBe(false);
+      expect(valid({ action, threadId: "   " })).toBe(false);
+      expect(valid({ action, threadId: "thr_1" })).toBe(true);
+    }
+
+    // delete with replyId
+    expect(valid({ action: "delete", threadId: "thr_1", replyId: "rep_1" })).toBe(true);
+    expect(valid({ action: "delete", threadId: "thr_1", replyId: "rep/1" })).toBe(false);
+
+    // create requires non-empty body <= 10,000 chars and safe optional route
+    expect(valid({ action: "create" })).toBe(false);
+    expect(valid({ action: "create", body: "   " })).toBe(false);
+    expect(valid({ action: "create", body: "x".repeat(10_001) })).toBe(false);
+    expect(valid({ action: "create", body: "Looks great!" })).toBe(true);
+    expect(valid({ action: "create", route: "/pricing", body: "Check copy", quote: "Free tier" })).toBe(true);
+    expect(valid({ action: "create", route: "/%2e%2e/etc", body: "Nope" })).toBe(false);
+
+    // reply requires threadId and non-empty body <= 10,000 chars
+    expect(valid({ action: "reply", body: "Hi" })).toBe(false);
+    expect(valid({ action: "reply", threadId: "thr_1" })).toBe(false);
+    expect(valid({ action: "reply", threadId: "thr_1", body: "  " })).toBe(false);
+    expect(valid({ action: "reply", threadId: "thr_1", body: "On it!" })).toBe(true);
+  });
+
+  it("forwards normalized action payloads to backend.commentsManage", async () => {
+    const calls: unknown[] = [];
+    const commentsManage = vi.fn(async (_auth, input) => {
+      calls.push(input);
+      return { ok: true } as never;
+    });
+    const backend = stubBackend({ commentsManage });
+    const auth = testAuth(["data:read", "data:write"]);
+
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "list",
+      route: "/pricing",
+      status: "open",
+      mention: "@claude",
+      limit: 10,
+    });
+    await runCommand(manage, backend, auth, { databaseId: "db_1", action: "get", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "create",
+      route: "/pricing",
+      body: "  Check pricing table  ",
+      quote: "  Starter plan  ",
+    });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "reply",
+      threadId: "thr_1",
+      body: "  Updated!  ",
+    });
+    await runCommand(manage, backend, auth, { databaseId: "db_1", action: "resolve", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, { databaseId: "db_1", action: "reopen", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, {
+      databaseId: "db_1",
+      action: "delete",
+      threadId: "thr_1",
+      replyId: "rep_1",
+    });
+
+    expect(calls).toEqual([
+      { databaseId: "db_1", action: "list", route: "/pricing", status: "open", mention: "@claude", limit: 10 },
+      { databaseId: "db_1", action: "get", threadId: "thr_1" },
+      { databaseId: "db_1", action: "create", route: "/pricing", body: "Check pricing table", quote: "Starter plan" },
+      { databaseId: "db_1", action: "reply", threadId: "thr_1", body: "Updated!" },
+      { databaseId: "db_1", action: "resolve", threadId: "thr_1" },
+      { databaseId: "db_1", action: "reopen", threadId: "thr_1" },
+      { databaseId: "db_1", action: "delete", threadId: "thr_1", replyId: "rep_1" },
     ]);
   });
 });

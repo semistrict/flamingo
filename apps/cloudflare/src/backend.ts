@@ -1,4 +1,9 @@
 import {
+  type CommentAuthorSummary,
+  type CommentReplyItem,
+  type CommentThreadItem,
+  type CommentsManageInput,
+  type CommentsManageResult,
   type FlamingoBackend,
   type PageManageItem,
   type PagesManageInput,
@@ -16,10 +21,13 @@ import {
   type ProviderId,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   parseBindingDefinition,
   parseDocumentPath,
   resolveOrgTheme,
+  slugifyMentionHandle,
+  toFlamingoError,
   type AuditSource,
   type AuthContext,
   type DatabaseMeta,
@@ -198,6 +206,216 @@ async function findPageRecord(
     return matched;
   }
   throw new FlamingoError("INVALID_QUERY", "Provide at least one of id, route, or slug to locate a page.");
+}
+
+const SAFE_COMMENT_ROUTE_RE = /^\/[A-Za-z0-9._~/-]*$/;
+const COMMENT_REPLY_COL_RE = new RegExp(`^${RESERVED_COMMENTS_COLLECTION}/([^/]+)/replies$`);
+const COMMENT_THREAD_REACTION_COL_RE = new RegExp(`^${RESERVED_COMMENTS_COLLECTION}/([^/]+)/reactions$`);
+const COMMENT_REPLY_REACTION_COL_RE = new RegExp(`^${RESERVED_COMMENTS_COLLECTION}/([^/]+)/replies/([^/]+)/reactions$`);
+
+function normalizeCommentRoute(raw: string): string {
+  const normalized = normalizePageRoute(raw);
+  if (!SAFE_COMMENT_ROUTE_RE.test(normalized) || normalized.includes("..") || normalized.includes("//")) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid comment route '${raw}'.`, {
+      hint: "Provide a clean site path like '/' or '/dashboard'.",
+    });
+  }
+  return normalized;
+}
+
+function extractCommentMentions(body: string): string[] {
+  const found = new Set<string>();
+  const re = /(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,47})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body)) !== null) {
+    found.add(slugifyMentionHandle(m[1]!));
+  }
+  return [...found];
+}
+
+function toCommentAuthorSummary(raw: unknown): CommentAuthorSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const summary: CommentAuthorSummary = {};
+  if (typeof obj.id === "string" && obj.id) summary.id = obj.id;
+  if (typeof obj.name === "string" && obj.name) summary.name = obj.name;
+  if (typeof obj.handle === "string" && obj.handle) summary.handle = obj.handle;
+  if (typeof obj.type === "string" && obj.type) summary.type = obj.type;
+  if (typeof obj.agentName === "string" && obj.agentName) {
+    summary.agentName = obj.agentName;
+  } else if (obj.agentName === null) {
+    summary.agentName = null;
+  }
+  if (typeof obj.isOwner === "boolean") summary.isOwner = obj.isOwner;
+  return Object.keys(summary).length > 0 ? summary : null;
+}
+
+function extractCommentTimestamp(raw: unknown): string | null {
+  if (typeof raw === "string" && raw.trim()) return raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const ts = (raw as { $ts?: unknown }).$ts;
+    if (typeof ts === "string" && ts.trim()) return ts;
+  }
+  return null;
+}
+
+function aggregateCommentReactions(records: readonly RecordEnvelope[]): Record<string, string[]> {
+  const byEmoji = new Map<string, Set<string>>();
+  for (const rec of records) {
+    const emojis = Array.isArray(rec.data.emojis)
+      ? rec.data.emojis.filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+      : [];
+    for (const emoji of emojis) {
+      let users = byEmoji.get(emoji);
+      if (!users) {
+        users = new Set();
+        byEmoji.set(emoji, users);
+      }
+      users.add(rec.id);
+    }
+  }
+  const out: Record<string, string[]> = {};
+  for (const [emoji, users] of byEmoji.entries()) {
+    out[emoji] = [...users];
+  }
+  return out;
+}
+
+function toCommentReplyItem(
+  record: RecordEnvelope,
+  reactionRecords: readonly RecordEnvelope[] = [],
+): CommentReplyItem {
+  return {
+    id: record.id,
+    body: typeof record.data.body === "string" ? record.data.body : "",
+    author: toCommentAuthorSummary(record.data.author),
+    reactions: aggregateCommentReactions(reactionRecords),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function toCommentThreadItem(
+  record: RecordEnvelope,
+  opts: {
+    url: string | null;
+    replyCount: number;
+    replies?: CommentReplyItem[];
+    reactions?: Record<string, string[]>;
+  },
+): CommentThreadItem {
+  const route =
+    typeof record.data.route === "string" && record.data.route.trim()
+      ? normalizePageRoute(record.data.route)
+      : "/";
+  const status: "open" | "resolved" = record.data.status === "resolved" ? "resolved" : "open";
+  const anchor =
+    record.data.anchor && typeof record.data.anchor === "object" && !Array.isArray(record.data.anchor)
+      ? (record.data.anchor as Record<string, unknown>)
+      : null;
+  return {
+    id: record.id,
+    route,
+    url: opts.url,
+    status,
+    body: typeof record.data.body === "string" ? record.data.body : "",
+    anchor,
+    author: toCommentAuthorSummary(record.data.author),
+    resolvedBy: toCommentAuthorSummary(record.data.resolvedBy),
+    resolvedAt: extractCommentTimestamp(record.data.resolvedAt),
+    replyCount: opts.replyCount,
+    ...(opts.replies !== undefined ? { replies: opts.replies } : {}),
+    ...(opts.reactions !== undefined ? { reactions: opts.reactions } : {}),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function matchesCommentMention(record: RecordEnvelope, rawMention: string): boolean {
+  const needleRaw = rawMention.trim().replace(/^@+/, "").toLowerCase();
+  if (!needleRaw) return false;
+  const needleSlug = slugifyMentionHandle(needleRaw);
+  if (Array.isArray(record.data.mentions)) {
+    for (const entry of record.data.mentions) {
+      if (typeof entry !== "string") continue;
+      const clean = entry.trim().replace(/^@+/, "").toLowerCase();
+      if (clean === needleRaw || slugifyMentionHandle(clean) === needleSlug) return true;
+    }
+  }
+  if (typeof record.data.body === "string") {
+    const bodyMentions = extractCommentMentions(record.data.body);
+    if (bodyMentions.some((m) => m === needleRaw || m === needleSlug)) return true;
+  }
+  return false;
+}
+
+async function listAllCommentRecords(
+  db: ReturnType<Env["DATABASE_DO"]["getByName"]>,
+  auth: AuthContext,
+  collection: string,
+  opts: { recursive: boolean; where?: Record<string, unknown> },
+): Promise<RecordEnvelope[]> {
+  const records: RecordEnvelope[] = [];
+  let cursor: string | null = null;
+  do {
+    // Workers RPC stub types cannot express `Record<string, unknown>` document data.
+    const page = (await db.queryRecords(auth, {
+      collection,
+      collectionGroup: false,
+      recursive: opts.recursive,
+      ...(opts.where ? { where: opts.where } : {}),
+      limit: MAX_QUERY_LIMIT,
+      cursor,
+      explain: false,
+    })) as QueryResponse;
+    records.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return records;
+}
+
+async function deleteCommentSubrecords(
+  db: ReturnType<Env["DATABASE_DO"]["getByName"]>,
+  auth: AuthContext,
+  records: readonly RecordEnvelope[],
+): Promise<number> {
+  if (records.length === 0) return 0;
+  let deleted = 0;
+  const BATCH_SIZE = 100;
+  for (let i = 0; i < records.length; i += BATCH_SIZE) {
+    const chunk = records.slice(i, i + BATCH_SIZE);
+    try {
+      await db.batch(
+        auth,
+        chunk.map((rec) => ({ op: "delete" as const, path: rec.path })),
+      );
+      deleted += chunk.length;
+    } catch (err) {
+      const flg = toFlamingoError(err);
+      if (flg.code !== "RULE_DENIED" && flg.code !== "NOT_FOUND") {
+        throw err;
+      }
+      // Non-owner author deleting a thread containing another member's replies/reactions:
+      // clean up only the child records this caller owns.
+      const ownChunk = auth.uid
+        ? chunk.filter((rec) =>
+            rec.collection.endsWith("/reactions") ? rec.id === auth.uid : rec.ownerId === auth.uid,
+          )
+        : [];
+      if (ownChunk.length > 0) {
+        try {
+          await db.batch(
+            auth,
+            ownChunk.map((rec) => ({ op: "delete" as const, path: rec.path })),
+          );
+          deleted += ownChunk.length;
+        } catch {
+          // Best-effort cleanup after parent deletion already succeeded.
+        }
+      }
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -1016,6 +1234,322 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
             deleted: true,
             id: existing.id,
             route: resolvePageRoute(existing.data),
+          };
+        }
+      }
+    },
+    commentsManage: async (auth, input: CommentsManageInput): Promise<CommentsManageResult> => {
+      const db = dbStub(auth, input.databaseId);
+      const fetchSlugContext = () =>
+        orgStub(auth)
+          .getDatabaseSlugContext(input.databaseId)
+          .catch(() => ({ orgSlug: null, databaseSlug: null, template: null }));
+      const commentUrlFor = (
+        slugCtx: { orgSlug: string | null; databaseSlug: string | null },
+        route: string,
+      ): string =>
+        formatSiteUrl(env, {
+          origin,
+          orgId: auth.orgId,
+          orgSlug: slugCtx.orgSlug,
+          databaseId: input.databaseId,
+          dbSlug: slugCtx.databaseSlug,
+          route: route === "/index.html" ? "/" : route,
+        });
+
+      switch (input.action) {
+        case "list": {
+          const statusFilter = input.status ?? "open";
+          const routeFilter = input.route !== undefined ? normalizeCommentRoute(input.route) : null;
+          const mentionFilter = input.mention?.trim() ? input.mention.trim().replace(/^@+/, "") : null;
+          const limit = input.limit ?? 50;
+
+          const threadRecords: RecordEnvelope[] = [];
+          const repliesByThread = new Map<string, RecordEnvelope[]>();
+          const reactionsByThread = new Map<string, RecordEnvelope[]>();
+          let slugCtx: { orgSlug: string | null; databaseSlug: string | null };
+
+          if (routeFilter === null) {
+            const [allRecords, resolvedSlugCtx] = await Promise.all([
+              listAllCommentRecords(db, auth, RESERVED_COMMENTS_COLLECTION, { recursive: true }),
+              fetchSlugContext(),
+            ]);
+            slugCtx = resolvedSlugCtx;
+            for (const rec of allRecords) {
+              if (rec.collection === RESERVED_COMMENTS_COLLECTION) {
+                threadRecords.push(rec);
+                continue;
+              }
+              const rm = COMMENT_REPLY_COL_RE.exec(rec.collection);
+              if (rm) {
+                const list = repliesByThread.get(rm[1]!) ?? [];
+                list.push(rec);
+                repliesByThread.set(rm[1]!, list);
+                continue;
+              }
+              const trm = COMMENT_THREAD_REACTION_COL_RE.exec(rec.collection);
+              if (trm) {
+                const list = reactionsByThread.get(trm[1]!) ?? [];
+                list.push(rec);
+                reactionsByThread.set(trm[1]!, list);
+              }
+            }
+          } else {
+            const [matchedThreads, resolvedSlugCtx] = await Promise.all([
+              listAllCommentRecords(db, auth, RESERVED_COMMENTS_COLLECTION, {
+                recursive: false,
+                where: { route: routeFilter },
+              }),
+              fetchSlugContext(),
+            ]);
+            slugCtx = resolvedSlugCtx;
+            const statusMatched = matchedThreads.filter((rec) => {
+              const st = rec.data.status === "resolved" ? "resolved" : "open";
+              return statusFilter === "all" || st === statusFilter;
+            });
+            threadRecords.push(...statusMatched);
+            if (statusMatched.length > 0) {
+              const subResults = await Promise.all(
+                statusMatched.map(async (t) => {
+                  const [replies, reactions] = await Promise.all([
+                    listAllCommentRecords(db, auth, `${RESERVED_COMMENTS_COLLECTION}/${t.id}/replies`, {
+                      recursive: false,
+                    }),
+                    listAllCommentRecords(db, auth, `${RESERVED_COMMENTS_COLLECTION}/${t.id}/reactions`, {
+                      recursive: false,
+                    }),
+                  ]);
+                  return { threadId: t.id, replies, reactions };
+                }),
+              );
+              for (const sub of subResults) {
+                if (sub.replies.length > 0) repliesByThread.set(sub.threadId, sub.replies);
+                if (sub.reactions.length > 0) reactionsByThread.set(sub.threadId, sub.reactions);
+              }
+            }
+          }
+
+          const filtered = threadRecords
+            .filter((rec) => {
+              const st = rec.data.status === "resolved" ? "resolved" : "open";
+              if (statusFilter !== "all" && st !== statusFilter) return false;
+              if (routeFilter !== null) {
+                const recRoute =
+                  typeof rec.data.route === "string" && rec.data.route.trim()
+                    ? normalizePageRoute(rec.data.route)
+                    : "/";
+                if (recRoute !== routeFilter) return false;
+              }
+              if (mentionFilter) {
+                const threadMatched = matchesCommentMention(rec, mentionFilter);
+                const replyMatched = (repliesByThread.get(rec.id) ?? []).some((r) =>
+                  matchesCommentMention(r, mentionFilter),
+                );
+                if (!threadMatched && !replyMatched) return false;
+              }
+              return true;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+
+          const threads = filtered.slice(0, limit).map((rec) => {
+            const route =
+              typeof rec.data.route === "string" && rec.data.route.trim()
+                ? normalizePageRoute(rec.data.route)
+                : "/";
+            const replies = repliesByThread.get(rec.id) ?? [];
+            const reactions = aggregateCommentReactions(reactionsByThread.get(rec.id) ?? []);
+            return toCommentThreadItem(rec, {
+              url: commentUrlFor(slugCtx, route),
+              replyCount: replies.length,
+              ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
+            });
+          });
+
+          return {
+            action: "list",
+            databaseId: input.databaseId,
+            status: statusFilter,
+            route: routeFilter,
+            mention: mentionFilter,
+            total: filtered.length,
+            threads,
+          };
+        }
+        case "get": {
+          const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
+          const [threadRecord, replySubtree, threadReactions, slugCtx] = await Promise.all([
+            db.getRecord(auth, threadPath) as Promise<RecordEnvelope | null>,
+            listAllCommentRecords(db, auth, `${threadPath}/replies`, { recursive: true }),
+            listAllCommentRecords(db, auth, `${threadPath}/reactions`, { recursive: false }),
+            fetchSlugContext(),
+          ]);
+          if (!threadRecord) {
+            throw new FlamingoError("NOT_FOUND", `Comment thread '${input.threadId}' not found.`, {
+              hint: "Call comments_manage({ databaseId, action: 'list', status: 'all' }) to see available threads.",
+            });
+          }
+          const replyRecords: RecordEnvelope[] = [];
+          const replyReactionsById = new Map<string, RecordEnvelope[]>();
+          for (const rec of replySubtree) {
+            if (rec.collection === `${threadPath}/replies`) {
+              replyRecords.push(rec);
+              continue;
+            }
+            const rrm = COMMENT_REPLY_REACTION_COL_RE.exec(rec.collection);
+            if (rrm && rrm[1] === input.threadId) {
+              const list = replyReactionsById.get(rrm[2]!) ?? [];
+              list.push(rec);
+              replyReactionsById.set(rrm[2]!, list);
+            }
+          }
+          const replies = replyRecords
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+            .map((rec) => toCommentReplyItem(rec, replyReactionsById.get(rec.id) ?? []));
+          const route =
+            typeof threadRecord.data.route === "string" && threadRecord.data.route.trim()
+              ? normalizePageRoute(threadRecord.data.route)
+              : "/";
+          const thread = toCommentThreadItem(threadRecord, {
+            url: commentUrlFor(slugCtx, route),
+            replyCount: replies.length,
+            replies,
+            reactions: aggregateCommentReactions(threadReactions),
+          });
+          return { action: "get", databaseId: input.databaseId, thread };
+        }
+        case "create": {
+          const route = input.route !== undefined ? normalizeCommentRoute(input.route) : "/";
+          const body = input.body.trim();
+          const quote = input.quote?.trim() || undefined;
+          const anchor = quote ? { type: "text", exact: quote } : { type: "page" };
+          const [created, slugCtx] = await Promise.all([
+            db.createRecord(auth, RESERVED_COMMENTS_COLLECTION, {
+              route,
+              status: "open",
+              anchor,
+              body,
+              mentions: extractCommentMentions(body),
+              author: { $actor: "caller" },
+              resolvedBy: null,
+              resolvedAt: null,
+            }) as Promise<RecordEnvelope>,
+            fetchSlugContext(),
+          ]);
+          const url = commentUrlFor(slugCtx, route);
+          return {
+            action: "create",
+            databaseId: input.databaseId,
+            thread: toCommentThreadItem(created, { url, replyCount: 0, reactions: {} }),
+            url,
+          };
+        }
+        case "reply": {
+          const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
+          const parent = (await db.getRecord(auth, threadPath)) as RecordEnvelope | null;
+          if (!parent) {
+            throw new FlamingoError("NOT_FOUND", `Comment thread '${input.threadId}' not found.`, {
+              hint: "Call comments_manage({ databaseId, action: 'list', status: 'all' }) to verify the threadId before replying.",
+            });
+          }
+          const body = input.body.trim();
+          const created = (await db.createRecord(auth, `${threadPath}/replies`, {
+            body,
+            mentions: extractCommentMentions(body),
+            author: { $actor: "caller" },
+          })) as RecordEnvelope;
+          return {
+            action: "reply",
+            databaseId: input.databaseId,
+            threadId: input.threadId,
+            reply: toCommentReplyItem(created),
+          };
+        }
+        case "resolve": {
+          const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
+          const [updated, replies, slugCtx] = await Promise.all([
+            db.updateRecord(auth, threadPath, {
+              status: "resolved",
+              resolvedBy: { $actor: "caller" },
+              resolvedAt: { $serverTimestamp: true },
+            }) as Promise<RecordEnvelope>,
+            listAllCommentRecords(db, auth, `${threadPath}/replies`, { recursive: false }).catch(
+              () => [] as RecordEnvelope[],
+            ),
+            fetchSlugContext(),
+          ]);
+          const route =
+            typeof updated.data.route === "string" && updated.data.route.trim()
+              ? normalizePageRoute(updated.data.route)
+              : "/";
+          return {
+            action: "resolve",
+            databaseId: input.databaseId,
+            thread: toCommentThreadItem(updated, {
+              url: commentUrlFor(slugCtx, route),
+              replyCount: replies.length,
+            }),
+          };
+        }
+        case "reopen": {
+          const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
+          const [updated, replies, slugCtx] = await Promise.all([
+            db.updateRecord(auth, threadPath, {
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+            }) as Promise<RecordEnvelope>,
+            listAllCommentRecords(db, auth, `${threadPath}/replies`, { recursive: false }).catch(
+              () => [] as RecordEnvelope[],
+            ),
+            fetchSlugContext(),
+          ]);
+          const route =
+            typeof updated.data.route === "string" && updated.data.route.trim()
+              ? normalizePageRoute(updated.data.route)
+              : "/";
+          return {
+            action: "reopen",
+            databaseId: input.databaseId,
+            thread: toCommentThreadItem(updated, {
+              url: commentUrlFor(slugCtx, route),
+              replyCount: replies.length,
+            }),
+          };
+        }
+        case "delete": {
+          const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
+          if (input.replyId) {
+            const replyPath = `${threadPath}/replies/${input.replyId}`;
+            await db.deleteRecord(auth, replyPath);
+            const reactionRecords = await listAllCommentRecords(db, auth, `${replyPath}/reactions`, {
+              recursive: false,
+            }).catch(() => [] as RecordEnvelope[]);
+            const deletedChildren = await deleteCommentSubrecords(db, auth, reactionRecords);
+            return {
+              action: "delete",
+              databaseId: input.databaseId,
+              deleted: true,
+              threadId: input.threadId,
+              replyId: input.replyId,
+              ...(deletedChildren > 0 ? { deletedChildren } : {}),
+            };
+          }
+          await db.deleteRecord(auth, threadPath);
+          const [replySubtree, threadReactions] = await Promise.all([
+            listAllCommentRecords(db, auth, `${threadPath}/replies`, { recursive: true }).catch(
+              () => [] as RecordEnvelope[],
+            ),
+            listAllCommentRecords(db, auth, `${threadPath}/reactions`, { recursive: false }).catch(
+              () => [] as RecordEnvelope[],
+            ),
+          ]);
+          const deletedChildren = await deleteCommentSubrecords(db, auth, [...replySubtree, ...threadReactions]);
+          return {
+            action: "delete",
+            databaseId: input.databaseId,
+            deleted: true,
+            threadId: input.threadId,
+            ...(deletedChildren > 0 ? { deletedChildren } : {}),
           };
         }
       }

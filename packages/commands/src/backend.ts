@@ -174,6 +174,86 @@ export type PagesManageResult =
   | { action: "update"; databaseId: string; page: PageManageItem; url: string | null }
   | { action: "delete"; databaseId: string; deleted: true; id: string; route: string };
 
+/** Author or resolver snapshot stamped by Flamingo on `flamingo:comments` records. */
+export interface CommentAuthorSummary {
+  id?: string;
+  name?: string;
+  handle?: string;
+  type?: string;
+  agentName?: string | null;
+  isOwner?: boolean;
+}
+
+/** A single reply under `flamingo:comments/<threadId>/replies`. */
+export interface CommentReplyItem {
+  id: string;
+  body: string;
+  author: CommentAuthorSummary | null;
+  reactions: Record<string, string[]>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A comment thread in `flamingo:comments` returned by `comments_manage`. */
+export interface CommentThreadItem {
+  id: string;
+  route: string;
+  url?: string | null;
+  status: "open" | "resolved";
+  body: string;
+  anchor: Record<string, unknown> | null;
+  author: CommentAuthorSummary | null;
+  resolvedBy?: CommentAuthorSummary | null;
+  resolvedAt?: string | null;
+  replyCount: number;
+  replies?: CommentReplyItem[];
+  reactions?: Record<string, string[]>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Input to `comments_manage` across list, get, create, reply, resolve, reopen, and delete actions. */
+export type CommentsManageInput =
+  | {
+      databaseId: string;
+      action: "list";
+      route?: string;
+      status?: "open" | "resolved" | "all";
+      mention?: string;
+      limit?: number;
+    }
+  | { databaseId: string; action: "get"; threadId: string }
+  | { databaseId: string; action: "create"; route?: string; body: string; quote?: string }
+  | { databaseId: string; action: "reply"; threadId: string; body: string }
+  | { databaseId: string; action: "resolve"; threadId: string }
+  | { databaseId: string; action: "reopen"; threadId: string }
+  | { databaseId: string; action: "delete"; threadId: string; replyId?: string };
+
+/** Output returned by `comments_manage`. */
+export type CommentsManageResult =
+  | {
+      action: "list";
+      databaseId: string;
+      status: "open" | "resolved" | "all";
+      route: string | null;
+      mention: string | null;
+      total: number;
+      threads: CommentThreadItem[];
+    }
+  | { action: "get"; databaseId: string; thread: CommentThreadItem }
+  | { action: "create"; databaseId: string; thread: CommentThreadItem; url: string | null }
+  | { action: "reply"; databaseId: string; threadId: string; reply: CommentReplyItem }
+  | { action: "resolve"; databaseId: string; thread: CommentThreadItem }
+  | { action: "reopen"; databaseId: string; thread: CommentThreadItem }
+  | {
+      action: "delete";
+      databaseId: string;
+      deleted: true;
+      threadId: string;
+      replyId?: string;
+      deletedChildren?: number;
+    };
+
 /**
  * What the runtime provides to run Flamingo commands: one method per operation, each acting as
  * the caller `auth`. The Cloudflare Worker implements it over its Durable Objects; a future
@@ -369,6 +449,7 @@ export interface FlamingoBackend {
     input: { databaseId: string; path: string; field: string; label?: string },
   ): Promise<unknown>;
   pagesManage(auth: AuthContext, input: PagesManageInput): Promise<PagesManageResult>;
+  commentsManage(auth: AuthContext, input: CommentsManageInput): Promise<CommentsManageResult>;
   pagesPreview(auth: AuthContext, input: PagePreviewInput): Promise<PagePreviewResult>;
   browserNavigate(auth: AuthContext, input: BrowserNavigateInput): Promise<BrowserSnapshotResult>;
   browserNavigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;

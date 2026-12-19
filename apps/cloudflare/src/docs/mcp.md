@@ -30,7 +30,7 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (40 core tools + 26 `browser_*` preview tools, 66 total) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (42 core tools + 26 `browser_*` preview tools, 68 total) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
@@ -40,8 +40,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org:manage` (organization admins) | `org_manage` (`set_theme`), `teams_manage` |
 | `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_get`, `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`) |
-| `data:write` | `records_mutate`, `apis_fetch`, `connections_connect`, `assets_write` (`edit`, with `assets:write`) |
+| `data:read` | `records_get`, `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_manage` (`list`, `get`), `comments_manage` (`list`, `get`), `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`) |
+| `data:write` | `records_mutate`, `pages_manage` (`create`, `update`, `delete`), `comments_manage` (`create`, `reply`, `resolve`, `reopen`, `delete`), `apis_fetch`, `connections_connect`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` and `data:read` | `view_open`, `view_ls`, `view_read`, `view_snapshot`, `view_point`, `view_edit` |
 | Also `data:write` and database owner | `view_open` with `control: true`, `view_click`, `view_eval` |
@@ -50,7 +50,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (40 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (42 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization, Workspace, Inbox & Databases
 | Tool | Purpose |
@@ -81,6 +81,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `assets_read` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
 | `assets_write` | `action: 'upload'` (`<1 MiB` inline via `contentBase64`, or 2-phase upload intent / multipart via `sizeBytes` up to 5 GiB; see [assets](/docs/assets#uploading-in-parts)) or `action: 'edit'` (atomic exact find/replace edits on a text `$asset`) |
+| `pages_manage` | Manage hosted pages (`flamingo:pages`) and return live URLs: `list` / `get` (`data:read`), `create` / `update` / `delete` (`data:write`) |
+| `comments_manage` | Manage built-in hosted-page comments (`flamingo:comments`) with server-stamped `author`/`resolvedBy`: `list` (`data:read`; filter by `route`, `status`, or `@mention`), `get` (`data:read`; full thread with replies & reactions), `create`, `reply`, `resolve`, `reopen`, and `delete` (`data:write`; named agents write directly) |
 | `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`, optional owner `asRoles`/`asUser`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
 | `browser_*` | Stateful Playwright-MCP-style preview browser tools (`browser_navigate`, `browser_navigate_back`, `browser_navigate_forward`, `browser_reload`, `browser_snapshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_wait_for`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, `browser_set_role`, `browser_close`): interact via ARIA `[ref=eN]` snapshots; defaults to the logged-in user, and database owners can simulate other roles/users with `asRoles`/`asUser` or `browser_set_role` |
 | `apis_manage` | Manage [outside APIs](/docs/page-apis) in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time link for a person to type a secret so it never passes through you) |

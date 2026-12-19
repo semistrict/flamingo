@@ -37,6 +37,7 @@ describe("@flamingo/mcp", () => {
       "assets_read",
       "assets_write",
       "pages_manage",
+      "comments_manage",
       "pages_preview",
       "browser_navigate",
       "browser_navigate_back",
@@ -115,6 +116,7 @@ describe("@flamingo/mcp", () => {
       "logs_read",
       "assets_read",
       "pages_manage",
+      "comments_manage",
       "pages_preview",
       "browser_navigate",
       "browser_navigate_back",
@@ -151,6 +153,7 @@ describe("@flamingo/mcp", () => {
 
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_write", "docs_get"]);
     expect(await toolNames(testAuth(["data:write"]))).toContain("pages_manage");
+    expect(await toolNames(testAuth(["data:write"]))).toContain("comments_manage");
   });
 
   it("advertises CLI pull/sync workflow, hosted-page theme CSS variables, and pages_preview in server instructions", async () => {
