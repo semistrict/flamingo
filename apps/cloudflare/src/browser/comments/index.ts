@@ -67,6 +67,12 @@ function readDeepLinkedThreadId(): string | null {
   }
 }
 
+function clearDeepLinkHash(): void {
+  if (/^#fl-comment=/i.test(location.hash)) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+
 function isSafeCommentRoute(route: string): boolean {
   return SAFE_COMMENT_ROUTE_RE.test(route) && !route.includes("..") && !route.includes("//");
 }
@@ -128,6 +134,7 @@ export function mountComments(opts: {
   let pageBridgePort: MessagePort | null = null;
   let pendingScroll: { anchor: PageAnchor; itemId: string } | null = null;
   let pendingDeepLinkThreadId: string | null = readDeepLinkedThreadId();
+  let snapshotLoaded = false;
 
   let dbAgents: DatabaseAgentInfo[] = [];
   let presenceViewers: PresenceViewer[] = [];
@@ -534,10 +541,23 @@ export function mountComments(opts: {
   function applyDeepLinkIfReady(): void {
     if (!pendingDeepLinkThreadId) return;
     const thread = threadsById.get(pendingDeepLinkThreadId);
-    if (!thread) return;
+    if (!thread) {
+      if (snapshotLoaded) {
+        pendingDeepLinkThreadId = null;
+        clearDeepLinkHash();
+      }
+      return;
+    }
     const threadRoute = normalizeCommentRoute(typeof thread.data.route === "string" ? thread.data.route : "/");
-    if (threadRoute !== activeRoute) return;
+    if (threadRoute !== activeRoute) {
+      if (snapshotLoaded) {
+        pendingDeepLinkThreadId = null;
+        clearDeepLinkHash();
+      }
+      return;
+    }
     pendingDeepLinkThreadId = null;
+    clearDeepLinkHash();
     openThread(thread.id);
     const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
     if (pageBridge) {
@@ -710,6 +730,7 @@ export function mountComments(opts: {
     },
     (frameMsg: LiveQueryServerFrame) => {
       if (frameMsg.op === "snapshot") {
+        snapshotLoaded = true;
         threadsById.clear();
         repliesByThread.clear();
         reactionsByTarget.clear();

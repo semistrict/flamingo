@@ -54,7 +54,8 @@ const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElemen
 // Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
 // never reaches the server, so only the shell can pass it on.
 const invitation = takeViewInvitation();
-frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
+const pageHash = /^#fl-comment=/i.test(location.hash) ? "" : location.hash;
+frame.src = `${frame.dataset.src ?? ""}${pageHash}`;
 let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
 

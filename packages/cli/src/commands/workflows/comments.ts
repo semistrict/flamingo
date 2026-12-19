@@ -338,13 +338,13 @@ const commentsDeleteCommand: CliCommand = {
       printDryRun(ctx, "comments delete", actionPayload);
       return;
     }
+    const databaseId = await requireDatabaseId(ctx);
     const label = replyId ? `comments delete ${threadId} ${replyId}` : `comments delete ${threadId}`;
     const confirmed = await confirmDestructiveAction(ctx, label, {
       force: options.force === true,
       supportsDryRun: true,
     });
     if (!confirmed) return 1;
-    const databaseId = await requireDatabaseId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
       databaseId,
       ...actionPayload,

@@ -359,6 +359,20 @@ describe("flamingo comments CLI workflows", () => {
     });
   });
 
+  it("fails comments delete when no database is selected before prompting confirmation", async () => {
+    const confirm = vi.fn(async () => true);
+    const res = await runTestCli(
+      ["comments", "delete", "thr_1", "--json-errors"],
+      { failOnConnect: true, isInteractive: true, confirm },
+    );
+    expect(res.code).toBe(1);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(res.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(res.stderr)).toMatchObject({
+      error: { code: "INVALID_QUERY" },
+    });
+  });
+
   it("validates required and malformed positionals with INVALID_QUERY", async () => {
     const cases = [
       ["comments", "get", "--json-errors"],
