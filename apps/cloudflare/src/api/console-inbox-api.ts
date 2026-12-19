@@ -17,7 +17,10 @@ function parseOptionalInboxKinds(raw: unknown): InboxEventKind[] | undefined {
   if (raw === undefined) return undefined;
   const parsed = BulkInboxKindsSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new FlamingoError("INVALID_QUERY", "Invalid 'kinds' filter for inbox bulk action.");
+    throw new FlamingoError("INVALID_QUERY", "Invalid 'kinds' filter for inbox bulk action.", {
+      details: { issues: parsed.error.issues },
+      hint: "Pass 1-32 valid InboxEventKind values (for example, ['comment.mention', 'comment.reply']).",
+    });
   }
   return [...new Set(parsed.data)];
 }

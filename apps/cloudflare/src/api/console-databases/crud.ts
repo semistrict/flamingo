@@ -60,11 +60,16 @@ export async function handleConsoleDatabasesCrudRequest(
       return methodNotAllowed("GET", request.method);
     }
     const databaseId = decodeURIComponent(dbSlugMatch[1]!);
-    const { session, org } = await requireConsoleDbOwner(request, env, databaseId, "read");
+    const { session, org } = await requireConsoleDbOwner(
+      request,
+      env,
+      databaseId,
+      "view this database's URL slug and redirects",
+    );
     const [meta, orgSlug, aliases] = await Promise.all([
       org.getDatabaseMeta(databaseId),
-      org.getOrgSlug().catch(() => null),
-      org.listDatabaseSlugAliases(databaseId).catch(() => [] as string[]),
+      org.getOrgSlug(),
+      org.listDatabaseSlugAliases(databaseId),
     ]);
     if (!meta) {
       throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);

@@ -57,27 +57,29 @@ export function InboxToolbar({
 }: InboxToolbarProps) {
   const dbName = selectedDatabase?.name ?? "selected database";
   const isCategoryScoped = categoryFilter !== "all";
+  const categoryLabel =
+    INBOX_CATEGORY_OPTIONS.find((opt) => opt.value === categoryFilter)?.label ?? categoryFilter;
   const markAllLabel = isCategoryScoped
-    ? `Mark ${categoryFilter} read`
+    ? `Mark ${categoryLabel} read`
     : databaseFilter
       ? "Mark database read"
       : "Mark all read";
   const markAllTitle = isCategoryScoped
     ? databaseFilter
-      ? `Mark all unread ${categoryFilter} items in ${dbName} as read`
-      : `Mark all unread ${categoryFilter} items as read`
+      ? `Mark all unread ${categoryLabel} items in ${dbName} as read`
+      : `Mark all unread ${categoryLabel} items as read`
     : databaseFilter
       ? `Mark all unread items in ${dbName} as read`
       : "Mark all unread inbox items as read";
   const archiveReadLabel = isCategoryScoped
-    ? `Archive read ${categoryFilter}`
+    ? `Archive read ${categoryLabel}`
     : databaseFilter
       ? "Archive database read"
       : "Archive read";
   const archiveReadTitle = isCategoryScoped
     ? databaseFilter
-      ? `Archive all read ${categoryFilter} items in ${dbName}`
-      : `Archive all read ${categoryFilter} items`
+      ? `Archive all read ${categoryLabel} items in ${dbName}`
+      : `Archive all read ${categoryLabel} items`
     : databaseFilter
       ? `Archive all read items in ${dbName}`
       : "Archive all read inbox items";

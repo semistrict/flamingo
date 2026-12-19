@@ -56,24 +56,57 @@ export function SlugRedirectsPopover({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const databaseIdRef = useRef(databaseId);
+  databaseIdRef.current = databaseId;
 
   useEffect(() => { setSlugInput(currentSlug ?? ""); }, [currentSlug]);
-  useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
+  useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setData(null);
+    setLoadError(null);
+    setLoading(false);
+  }, [databaseId]);
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
 
   const loadSlugDetails = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const requestedDatabaseId = databaseId;
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/slug`, {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(requestedDatabaseId)}/slug`, {
         headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
+        signal: controller.signal,
       });
       const body = (await res.json().catch(() => null)) as ConsoleDatabaseSlugResponse | null;
+      if (controller.signal.aborted || requestedDatabaseId !== databaseIdRef.current) return;
       if (!res.ok) return setLoadError(errorText(body, res.status));
-      if (body) { setData(body); setSlugInput(body.slug ?? ""); }
+      if (body && body.databaseId === databaseIdRef.current) {
+        setData(body);
+        setSlugInput(body.slug ?? "");
+      }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        requestedDatabaseId !== databaseIdRef.current
+      ) {
+        return;
+      }
       setLoadError(err instanceof Error ? err.message : "Network error");
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   }, [databaseId, sessionId]);
 
@@ -90,7 +123,7 @@ export function SlugRedirectsPopover({
   }
 
   const effectiveSlug = data?.slug ?? currentSlug;
-  const effectiveOrgSlug = data?.orgSlug ?? orgSlug;
+  const effectiveOrgSlug = data ? data.orgSlug : orgSlug;
   const canonicalUrl = data?.canonicalUrl ?? fallbackUrl;
   const aliases = data?.aliases ?? [];
   const normalized = slugInput.trim().toLowerCase();
@@ -128,7 +161,14 @@ export function SlugRedirectsPopover({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) { setSaveError(null); void loadSlugDetails(); }
+        if (next) {
+          setSaveError(null);
+          void loadSlugDetails();
+        } else {
+          abortRef.current?.abort();
+          abortRef.current = null;
+          setLoading(false);
+        }
       }}
     >
       <PopoverTrigger
@@ -234,13 +274,15 @@ export function SlugRedirectsPopover({
                       <code className="truncate font-mono text-xs text-foreground">/{alias}</code>
                       <Badge variant="secondary" className="shrink-0 px-2 py-0 text-[10px]">308 Permanent</Badge>
                     </div>
-                    <Button
-                      type="button" variant="ghost" size="xs" className="size-6 p-0"
-                      aria-label={`Copy redirect link for /${alias}`} title={`Copy ${aliasUrl}`}
-                      onClick={() => void handleCopy(key, aliasUrl, `redirect link /${alias}`)}
-                    >
-                      {copiedKey === key ? <Check className="size-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="size-3" />}
-                    </Button>
+                    {effectiveOrgSlug && (
+                      <Button
+                        type="button" variant="ghost" size="xs" className="size-6 p-0"
+                        aria-label={`Copy redirect link for /${alias}`} title={`Copy ${aliasUrl}`}
+                        onClick={() => void handleCopy(key, aliasUrl, `redirect link /${alias}`)}
+                      >
+                        {copiedKey === key ? <Check className="size-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="size-3" />}
+                      </Button>
+                    )}
                   </li>
                 );
               })}

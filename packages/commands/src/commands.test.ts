@@ -456,6 +456,15 @@ describe("@flamingo/commands", () => {
         kinds: ["pages.publish"],
       }).success,
     ).toBe(true);
+    // Reject kinds when paired with eventId, without bulk flags, or on non-bulk actions
+    expect(manage.safeParse({ action: "mark_read", eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "mark_read", all: true, eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "mark_read", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "archive", eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "archive", allRead: true, eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "notify", title: "Hi", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "star", databaseId: "db_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "mute", databaseId: "db_1", kinds: ["notification"] }).success).toBe(false);
   });
 
   it("forwards databaseId and kinds on inbox_manage mark_read and archive", async () => {

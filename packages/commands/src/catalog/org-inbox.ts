@@ -300,6 +300,22 @@ export const ORG_INBOX_COMMANDS = [
             message: "Provide 'eventId' or 'allRead: true' for action='archive'.",
           });
         }
+        if (input.kinds !== undefined) {
+          const isBulkMarkRead =
+            input.action === "mark_read" &&
+            !input.eventId &&
+            (input.all === true || input.upToSeq !== undefined);
+          const isBulkArchive =
+            input.action === "archive" && !input.eventId && input.allRead === true;
+          if (!isBulkMarkRead && !isBulkArchive) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["kinds"],
+              message:
+                "'kinds' is only supported on bulk action='mark_read' (with 'all: true' or 'upToSeq' and no 'eventId') or bulk action='archive' (with 'allRead: true' and no 'eventId').",
+            });
+          }
+        }
       }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (backend, auth, input): Promise<unknown> => {

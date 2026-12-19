@@ -116,7 +116,7 @@ export function InboxView({
           eventsCount: events.length,
           unreadCount,
         })
-      : hasUnreadVisible || (unreadCount > 0 && nextBeforeSeq !== null);
+      : hasUnreadVisible;
   const hasReadEvents = visibleEvents.some((e) => e.readAt !== null);
   const groupedEvents = useMemo(
     () => groupInboxEvents(visibleEvents, nowMs),
