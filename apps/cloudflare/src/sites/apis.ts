@@ -87,9 +87,61 @@ const SHARED_REQUEST_HEADERS = new Set(["content-type", "accept", "accept-langua
 const SHARED_RESPONSE_HEADERS = new Set(["content-type", "etag", "retry-after"]);
 const BLOCKED_X_RESPONSE_HEADERS = new Set(["x-frame-options", "x-xss-protection", "x-content-type-options", "x-dns-prefetch-control"]);
 
+const MIN_SCRUBBED_SECRET_LENGTH = 6;
+const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic|token|api[-_]?key)\s+(.+)$/i;
+
 function forwardedResponseHeader(name: string): boolean {
   const lower = name.toLowerCase();
   return FORWARDED_RESPONSE_HEADERS.has(lower) || (lower.startsWith("x-") && !BLOCKED_X_RESPONSE_HEADERS.has(lower));
+}
+
+function collectCredentialTokens(credentials: SharedApiCallPlan): string[] {
+  const tokens = new Set<string>();
+  const add = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed.length < MIN_SCRUBBED_SECRET_LENGTH) return;
+    tokens.add(trimmed);
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) tokens.add(encoded);
+    const formEncoded = new URLSearchParams([["k", trimmed]]).toString().slice(2);
+    if (formEncoded !== trimmed) tokens.add(formEncoded);
+  };
+
+  for (const value of Object.values(credentials.query)) {
+    add(value);
+  }
+  for (const value of Object.values(credentials.headers)) {
+    add(value);
+    const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(value.trim());
+    if (schemeMatch?.[1]) add(schemeMatch[1]);
+  }
+  if (credentials.awsSigV4) {
+    add(credentials.awsSigV4.credentials.secretAccessKey);
+    if (credentials.awsSigV4.credentials.sessionToken) {
+      add(credentials.awsSigV4.credentials.sessionToken);
+    }
+  }
+  return [...tokens];
+}
+
+function headerContainsSecret(value: string, secretTokens: readonly string[]): boolean {
+  if (secretTokens.length === 0) return false;
+  const variants = [value];
+  try {
+    const uriDecoded = decodeURIComponent(value);
+    if (uriDecoded !== value) variants.push(uriDecoded);
+  } catch {
+    // Malformed percent-encoding: fall back to raw/encoded token matching.
+  }
+  if (value.includes("+")) {
+    try {
+      const formDecoded = decodeURIComponent(value.replaceAll("+", " "));
+      if (!variants.includes(formDecoded)) variants.push(formDecoded);
+    } catch {
+      // Malformed percent-encoding: ignore form-decoded variant.
+    }
+  }
+  return secretTokens.some((token) => variants.some((variant) => variant.includes(token)));
 }
 
 interface OAuthState {
@@ -349,13 +401,18 @@ export async function callInstalledApi(
       ...(credentials.shared ? {} : { body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text }),
     });
   }
+  const hasQueryCredentials = Object.keys(credentials.query).length > 0;
+  const secretTokens = collectCredentialTokens(credentials);
   const responseHeaders = new Headers({ "Cache-Control": "no-store" });
   for (const [name, value] of upstream.headers) {
     const lower = name.toLowerCase();
     if (credentials.shared && !SHARED_RESPONSE_HEADERS.has(lower) && !provider?.allowedResponseHeaders?.includes(lower)) continue;
-    // Pagination URLs may repeat a query credential.
-    if (credentials.shared && lower === "link" && Object.keys(credentials.query).length) continue;
-    if (forwardedResponseHeader(name)) responseHeaders.set(name, value);
+    // Pagination and redirect URLs may repeat injected query credentials.
+    if (hasQueryCredentials && (lower === "link" || lower === "location")) continue;
+    if (credentials.shared && lower === "location") continue;
+    if (!forwardedResponseHeader(name)) continue;
+    if (headerContainsSecret(value, secretTokens)) continue;
+    responseHeaders.set(name, value);
   }
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
 }

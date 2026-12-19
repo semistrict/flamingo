@@ -7,6 +7,7 @@ import {
   MAX_INBOX_BODY_LENGTH,
   MAX_SCHEDULE_RUN_HISTORY,
   MAX_SCHEDULES_PER_DATABASE,
+  ORG_MEMBERS_PRINCIPAL_ID,
   RESERVED_ENV_NAMES,
   SCHEDULE_METHOD_RE,
   computeNextRunAt,
@@ -25,6 +26,7 @@ import {
   type DatabaseChangeArea,
 } from "@flamingo/protocol";
 import { bindingModule, type StoredBinding } from "@flamingo/core";
+import { currentMember } from "../auth.ts";
 import { databaseCodeRunner, databaseCodeRuntime } from "../code/service.ts";
 import type { Env } from "../env.ts";
 import type { AuditLogStore } from "./audit-log.ts";
@@ -125,6 +127,12 @@ export interface DatabaseSchedulesMeta {
   name: string;
 }
 
+export interface CreatorMembership {
+  active: boolean;
+  isOrgAdmin: boolean;
+  teams: string[];
+}
+
 export interface DatabaseSchedulesDependencies {
   /** Durable Object SQLite & transaction primitives only (never full ctx or DatabaseDO). */
   sql: SqlStorage;
@@ -146,6 +154,7 @@ export interface DatabaseSchedulesDependencies {
     input: DatabaseActivityInput,
   ): Promise<void>;
   broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
+  resolveCreatorMembership?(orgId: string, uid: string): Promise<CreatorMembership>;
 }
 
 function generateSortableId(prefix: "sch" | "srun", nowMs = Date.now()): string {
@@ -330,12 +339,37 @@ export class DatabaseSchedulesStore {
     }
   }
 
-  private isStillDirectOrInheritedOwnerSync(principalId: string): boolean {
+  private async resolveCreatorMembership(orgId: string, uid: string): Promise<CreatorMembership> {
+    if (this.deps.resolveCreatorMembership) {
+      return this.deps.resolveCreatorMembership(orgId, uid);
+    }
+    const member = await currentMember(this.deps.env, orgId, uid);
+    if (!member || member.isGuest || member.roles.includes("guest")) {
+      return { active: false, isOrgAdmin: false, teams: [] };
+    }
+    return {
+      active: true,
+      isOrgAdmin: member.roles.includes("admin"),
+      teams: (member.teams ?? []).map((team) => team.id),
+    };
+  }
+
+  private isStillDirectOrInheritedOwnerSync(
+    principalId: string,
+    teamIds: readonly string[] = [],
+  ): boolean {
+    const idsJson = JSON.stringify([principalId, ...teamIds, ORG_MEMBERS_PRINCIPAL_ID]);
     const directRows = this.deps.sql
-      .exec<{ roles_json: string }>("SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId)
+      .exec<{ roles_json: string }>(
+        "SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_roles r ON r.principal_id = ids.value",
+        idsJson,
+      )
       .toArray();
     const inheritedRows = this.deps.sql
-      .exec<{ roles_json: string }>("SELECT roles_json FROM _db_inherited_roles WHERE principal_id = ?", principalId)
+      .exec<{ roles_json: string }>(
+        "SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_inherited_roles r ON r.principal_id = ids.value",
+        idsJson,
+      )
       .toArray();
     for (const row of [...directRows, ...inheritedRows]) {
       try {
@@ -922,49 +956,60 @@ export class DatabaseSchedulesStore {
     const startedAt = new Date(startedAtMs).toISOString();
     const serviceAuth = buildScheduleServiceAuth(meta.orgId, { id: row.id, name: row.name });
 
-    if (
-      trigger === "alarm" &&
-      row.created_by &&
-      row.created_by.startsWith("usr_") &&
-      !row.created_by_org_admin &&
-      !this.isStillDirectOrInheritedOwnerSync(row.created_by)
-    ) {
-      const run: BindingScheduleRun = {
-        id: generateSortableId("srun", startedAtMs),
-        scheduleId: row.id,
-        trigger,
-        status: "error",
-        startedAt,
-        finishedAt: startedAt,
-        durationMs: 0,
-        resultPreview: null,
-        errorMessage: PAUSED_REVOKED_OWNER_ERROR,
-      };
-      const updatedRow = this.recordRunSync(row, run, { pauseSchedule: true });
-      this.deps.broadcastInvalidation?.(["schedules", "audit"]);
-      await this.notifyScheduleIssue(
-        meta,
-        serviceAuth,
-        row,
-        trigger,
-        `Scheduled job "${row.name}" paused`,
-        PAUSED_REVOKED_OWNER_ERROR,
-        null,
-        startedAt,
-      );
-      const finalSchedule = updatedRow
-        ? rowToSchedule(updatedRow)
-        : rowToSchedule({
-            ...row,
-            enabled: 0,
-            next_run_at: null,
-            last_run_at: startedAt,
-            last_status: "error",
-            last_duration_ms: 0,
-            last_error: PAUSED_REVOKED_OWNER_ERROR,
-            updated_at: startedAt,
-          });
-      return { schedule: finalSchedule, run };
+    let membershipError: unknown = null;
+    if (trigger === "alarm" && row.created_by && row.created_by.startsWith("usr_")) {
+      let membership: CreatorMembership | null = null;
+      try {
+        membership = await this.resolveCreatorMembership(meta.orgId, row.created_by);
+      } catch (err) {
+        membershipError = err;
+      }
+
+      if (
+        membership &&
+        !(
+          membership.active &&
+          (membership.isOrgAdmin ||
+            this.isStillDirectOrInheritedOwnerSync(row.created_by, membership.teams))
+        )
+      ) {
+        const run: BindingScheduleRun = {
+          id: generateSortableId("srun", startedAtMs),
+          scheduleId: row.id,
+          trigger,
+          status: "error",
+          startedAt,
+          finishedAt: startedAt,
+          durationMs: 0,
+          resultPreview: null,
+          errorMessage: PAUSED_REVOKED_OWNER_ERROR,
+        };
+        const updatedRow = this.recordRunSync(row, run, { pauseSchedule: true });
+        this.deps.broadcastInvalidation?.(["schedules", "audit"]);
+        await this.notifyScheduleIssue(
+          meta,
+          serviceAuth,
+          row,
+          trigger,
+          `Scheduled job "${row.name}" paused`,
+          PAUSED_REVOKED_OWNER_ERROR,
+          null,
+          startedAt,
+        );
+        const finalSchedule = updatedRow
+          ? rowToSchedule(updatedRow)
+          : rowToSchedule({
+              ...row,
+              enabled: 0,
+              next_run_at: null,
+              last_run_at: startedAt,
+              last_status: "error",
+              last_duration_ms: 0,
+              last_error: PAUSED_REVOKED_OWNER_ERROR,
+              updated_at: startedAt,
+            });
+        return { schedule: finalSchedule, run };
+      }
     }
 
     let status: BindingScheduleStatus = "ok";
@@ -972,6 +1017,9 @@ export class DatabaseSchedulesStore {
     let errorMessage: string | null = null;
 
     try {
+      if (membershipError !== null) {
+        throw membershipError;
+      }
       const args = safeParseArgs(row.args_json);
       const runnerSource = buildScheduleRunnerSource(row.binding_name, row.method, args);
       const runner = databaseCodeRunner(this.deps.env, this.deps.env.PUBLIC_ORIGIN, {

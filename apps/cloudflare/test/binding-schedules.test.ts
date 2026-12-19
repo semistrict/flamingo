@@ -730,4 +730,314 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       restore();
     }
   });
+
+  it("pauses scheduled bindings when a creator org admin is demoted to regular member (M1)", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const bouncerOrgId = "org_sched_demoted_admin";
+      const creatorSub = "sub_sched_db_creator_m1";
+      const adminSub = "sub_sched_org_admin_m1";
+
+      const creatorCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: creatorSub,
+          name: "Casey Creator",
+          org_id: bouncerOrgId,
+          org_name: "Demoted Admin Org",
+          role: "member",
+          roles: ["member"],
+          permissions: ["db:manage"],
+        }),
+      });
+      const adminCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: adminSub,
+          name: "Alex Admin",
+          org_id: bouncerOrgId,
+          org_name: "Demoted Admin Org",
+          role: "admin",
+          roles: ["admin"],
+          permissions: ["db:manage"],
+        }),
+      });
+
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: sameOriginHeaders(creatorCookie, true),
+        body: JSON.stringify({ name: "Demoted Admin DB" }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const dbMeta = (await createDbRes.json()) as { id: string; orgId: string; name: string };
+      const creatorUid = await deriveUserId(BOUNCER_ISSUER, creatorSub);
+      const adminUid = await deriveUserId(BOUNCER_ISSUER, adminSub);
+      const creatorAuth: AuthContext = {
+        uid: creatorUid,
+        orgId: dbMeta.orgId,
+        member: { id: `mem_${dbMeta.orgId}:${creatorUid}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        principalType: "user",
+        claims: { name: "Casey Creator" },
+        session: null,
+        agent: null,
+        scopes: ["*"],
+        issuer: BOUNCER_ISSUER,
+        personalSession: true,
+      };
+      const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+      await holdAlarms(db);
+
+      await db.createRecord(
+        creatorAuth,
+        "flamingo:bindings",
+        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        { id: "ROLLUPS" },
+      );
+
+      // Org admin (NOT a direct DB owner) creates a schedule -> created_by_org_admin = 1
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const createRes = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(adminCookie, true),
+        body: JSON.stringify({
+          name: "Admin created job",
+          bindingName: "ROLLUPS",
+          method: "summarize",
+          args: ["admin-tick", 1],
+          schedule: "every 15m",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = ((await createRes.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      const beforeDemotionMeta = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ created_by: string | null; created_by_org_admin: number }>(
+            "SELECT created_by, created_by_org_admin FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(beforeDemotionMeta).toEqual({ created_by: adminUid, created_by_org_admin: 1 });
+
+      // While still an active org admin, the schedule runs normally
+      const firstDueMs = Date.parse(created.nextRunAt!);
+      expect(await db.runDueSchedules(firstDueMs)).toEqual({ executed: 1 });
+      const firstRollup = (await db.getRecord(creatorAuth, "rollups/latest")) as RecordEnvelope | null;
+      expect(firstRollup?.data.runs).toBe(1);
+
+      // Demote the org admin in MemberDO from ["admin"] to ["member"]
+      const adminMember = env.MEMBER_DO.getByName(doNames.member(dbMeta.orgId, adminUid));
+      await adminMember.upsertMember({
+        orgId: dbMeta.orgId,
+        principalId: adminUid,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["*"],
+      });
+
+      const refreshed = (
+        (await db.listSchedules(creatorAuth)) as unknown as BindingSchedule[]
+      ).find((s) => s.id === created.id)!;
+      const secondDueMs = Date.parse(refreshed.nextRunAt!);
+
+      await db.runDueSchedules(secondDueMs);
+
+      const pausedRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(pausedRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+
+      // Binding method must NOT have executed after demotion
+      const afterDemotionRollup = (await db.getRecord(creatorAuth, "rollups/latest")) as RecordEnvelope | null;
+      expect(afterDemotionRollup?.data.runs).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("pauses scheduled bindings when a direct DB owner is removed from the org or downgraded to guest despite surviving _db_roles row (M1)", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
+        await setupConsoleDatabase("removed-member");
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        { id: "ROLLUPS" },
+      );
+
+      // Create two schedules owned by the direct DB owner
+      const [resRemoved, resGuest] = await Promise.all([
+        SELF.fetch(baseUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({
+            name: "Owner job (removed member)",
+            bindingName: "ROLLUPS",
+            method: "summarize",
+            args: ["removed", 1],
+            schedule: "every 15m",
+          }),
+        }),
+        SELF.fetch(baseUrl, {
+          method: "POST",
+          headers: sameOriginHeaders(ownerCookie, true),
+          body: JSON.stringify({
+            name: "Owner job (guest downgrade)",
+            bindingName: "ROLLUPS",
+            method: "summarize",
+            args: ["guest", 2],
+            schedule: "every 30m",
+          }),
+        }),
+      ]);
+      expect(resRemoved.status).toBe(201);
+      expect(resGuest.status).toBe(201);
+      const removedSched = ((await resRemoved.json()) as ConsoleScheduleMutationResponse).schedule;
+      const guestSched = ((await resGuest.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      // 1. Delete the user's membership in MemberDO while leaving _db_roles owner row intact
+      const ownerMember = env.MEMBER_DO.getByName(doNames.member(dbMeta.orgId, ownerUid));
+      await runInDurableObject(ownerMember, (_instance, state) => {
+        state.storage.sql.exec("DELETE FROM _member_meta");
+      });
+
+      const firstDueMs = Date.parse(removedSched.nextRunAt!);
+      await db.runDueSchedules(firstDueMs);
+
+      const removedRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            removedSched.id,
+          )
+          .one(),
+      );
+      expect(removedRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+      expect(await db.getRecord(ownerAuth, "rollups/latest")).toBeNull();
+
+      // 2. Downgrade membership to guest while _db_roles owner row is still present
+      await ownerMember.upsertMember({
+        orgId: dbMeta.orgId,
+        principalId: ownerUid,
+        principalType: "user",
+        roles: ["guest"],
+        dbGrants: [dbMeta.id],
+      });
+
+      const guestDueMs = Date.parse(guestSched.nextRunAt!);
+      await db.runDueSchedules(guestDueMs);
+
+      const guestRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            guestSched.id,
+          )
+          .one(),
+      );
+      expect(guestRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+      expect(await db.getRecord(ownerAuth, "rollups/latest")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("honors active team-inherited owner grants and pauses when creator is removed from that team (M1)", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { dbMeta, memberCookie, ownerAuth, db } = await setupConsoleDatabase("team-owner");
+      const memberMe = await (
+        await SELF.fetch(`${APP_ORIGIN}/auth/me`, { headers: sameOriginHeaders(memberCookie) })
+      ).json<{ user: { id: string } }>();
+      const memberUid = memberMe.user.id;
+      const org = env.ORG_DO.getByName(doNames.org(dbMeta.orgId));
+
+      await db.createRecord(
+        ownerAuth,
+        "flamingo:bindings",
+        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        { id: "ROLLUPS" },
+      );
+
+      // Grant owner role to a team and add Maya Member to it
+      const team = await org.createTeam({ name: "Platform", slug: "platform" });
+      await org.addTeamMember({ teamId: team.id, userId: memberUid, role: "member" });
+      await db.setPrincipalRoles(ownerAuth, team.id, ["owner"]);
+
+      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const createRes = await SELF.fetch(baseUrl, {
+        method: "POST",
+        headers: sameOriginHeaders(memberCookie, true),
+        body: JSON.stringify({
+          name: "Team owner job",
+          bindingName: "ROLLUPS",
+          method: "summarize",
+          args: ["team-tick", 3],
+          schedule: "every 15m",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = ((await createRes.json()) as ConsoleScheduleMutationResponse).schedule;
+
+      // Active team member -> executes normally
+      const firstDueMs = Date.parse(created.nextRunAt!);
+      expect(await db.runDueSchedules(firstDueMs)).toEqual({ executed: 1 });
+      const firstRollup = (await db.getRecord(ownerAuth, "rollups/latest")) as RecordEnvelope | null;
+      expect(firstRollup?.data.runs).toBe(1);
+
+      // Remove member from the owner team -> next alarm tick pauses without executing
+      await org.removeTeamMember({ teamId: team.id, userId: memberUid });
+      const refreshed = (
+        (await db.listSchedules(ownerAuth)) as unknown as BindingSchedule[]
+      ).find((s) => s.id === created.id)!;
+      const secondDueMs = Date.parse(refreshed.nextRunAt!);
+
+      await db.runDueSchedules(secondDueMs);
+      const pausedRow = await runInDurableObject(db, (_instance, state) =>
+        state.storage.sql
+          .exec<{ enabled: number; next_run_at: number | null; last_status: string | null; last_error: string | null }>(
+            "SELECT enabled, next_run_at, last_status, last_error FROM _binding_schedules WHERE id = ?",
+            created.id,
+          )
+          .one(),
+      );
+      expect(pausedRow).toEqual({
+        enabled: 0,
+        next_run_at: null,
+        last_status: "error",
+        last_error: "Paused: creator is no longer a database owner",
+      });
+      const afterRemovalRollup = (await db.getRecord(ownerAuth, "rollups/latest")) as RecordEnvelope | null;
+      expect(afterRemovalRollup?.data.runs).toBe(1);
+    } finally {
+      restore();
+    }
+  });
 });
