@@ -23,23 +23,21 @@ For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @se
     -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
   ```
 - **Discover all commands & JSON Schemas:** `curl -s https://flamingo.semistrict.com/v1/commands` and `curl -s https://flamingo.semistrict.com/v1/commands/<command>`
-- **Run any command (databases, workspace favorites & inbox via `org_inspect({ section: "workspace" })`, `inbox_read`, `inbox_manage`, records, rules, `project_sync`, assets with `contentText`, hosted pages/previews, logs, APIs, stored bindings, extensions, sessions):**
+- **Run any command (databases, workspace favorites & inbox via `org_inspect({ section: "workspace" })`, `inbox_read`, `inbox_manage`, records, rules, assets with `contentText`, hosted pages/previews, logs, APIs, stored bindings, extensions, sessions):**
   ```bash
   curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
     -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \
     -d '{"action":"create","name":"my-app"}'
   ```
-- **Download → edit locally → sync back via stock `rsync` / `scp` (no CLI install, no SSH keys):**
-  ```bash
-  curl -s -X POST https://flamingo.semistrict.com/v1/commands/project_sync \
-    -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \
-    -d '{"databaseId":"db_..."}'
+- **Sync local project files (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) via the CLI:**
+  ```sh
+  npx @semistrict/flamingo pull ./my-app --db db_...
+  npx @semistrict/flamingo sync ./my-app
   ```
-  Run the returned `commands.rsyncPull` to download `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, and `bindings/`, edit locally with native filesystem/grep/replace tools, and run `commands.rsyncPush` to validate, auto-checkpoint, and sync back.
 
 ## Start Here (Consumer Agents)
 
-- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery (`org_inspect` including `workspace`, `inbox_read`, `inbox_manage`), schema/rule, data, asset, preview/browser, checkpoint, and billing tools (66 tools: 40 core + 26 `browser_*`), and run code against a database with `code_execute` (`env.DB` as you, under Security Rules, and its stored bindings, `env.NAME`).
+- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery (`org_inspect` including `workspace`, `inbox_read`, `inbox_manage`), schema/rule, data, asset, preview/browser, checkpoint, and billing tools (67 tools: 41 core + 26 `browser_*`), and run code against a database with `code_execute` (`env.DB` as you, under Security Rules, and its stored bindings, `env.NAME`).
 - [Errors & Self-Healing Recovery](docs/errors.md): Parse `{ code, message, details, hint }` responses and execute the exact recovery action for every error code.
 - [TypeScript Client SDK](docs/client-sdk.md): Connect via RPC (`createClient` / `createSiteClient`), read/write, subscribe to LiveQuery (max `limit: 1000`, `truncated` flag, cursor pagination for larger sets), upload Assets, and host sandboxed apps in `flamingo:pages` that call outside APIs installed in `flamingo:apis` or stored bindings in `flamingo:bindings`.
 

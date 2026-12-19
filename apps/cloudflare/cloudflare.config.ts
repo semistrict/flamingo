@@ -60,8 +60,6 @@ export default defineConfig((ctx) => {
         ...(target === "production"
           ? {
               PUBLIC_ORIGIN: bindings.text("https://flamingo.semistrict.com"),
-              SYNC_SSH_HOST: bindings.text("sync.flamingo.semistrict.com"),
-              SYNC_SSH_PORT: bindings.text("22"),
             }
           : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
         // An R2 bucket is shared by name: Previews keep their files out of production's bucket.

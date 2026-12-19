@@ -29,10 +29,6 @@ export interface Env {
   SITE_SUBDOMAIN_BASE?: string;
   /** Optional shared cookie domain for cross-subdomain browser sessions (e.g. flamingo.semistrict.com); defaults to `SITE_SUBDOMAIN_BASE` on HTTPS when valid. */
   SESSION_COOKIE_DOMAIN?: string;
-  /** Optional inbound TCP hostname for SSH/rsync/scp sync (e.g. sync.flamingo.semistrict.com). */
-  SYNC_SSH_HOST?: string;
-  /** Optional inbound TCP port for SSH/rsync/scp sync (default 22). */
-  SYNC_SSH_PORT?: string;
 
   // Optional platform bootstrap secret for creating orgs
   PLATFORM_ADMIN_SECRET?: string;

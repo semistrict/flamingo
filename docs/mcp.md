@@ -12,9 +12,9 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 - **Scopes:** `org:read`, `org:manage`, `connections:manage`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
 - Tool visibility is filtered dynamically per request via `getMcpAuthContext()` so agents only see tools their OAuth scopes permit.
 
-## Progressive-Disclosure Tool Catalog (65 Tools: 39 Core + 26 `browser_*`)
+## Progressive-Disclosure Tool Catalog (67 Tools: 41 Core + 26 `browser_*`)
 
-Flamingo avoids 1:1 REST wrapping. It exposes **66 cohesive, resource-oriented tools** (40 core tools + 26 `browser_*` interactive preview tools) with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **67 cohesive, resource-oriented tools** (41 core tools + 26 `browser_*` interactive preview tools) with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
 
 ### 1. Organization, Workspace, Inbox & Database Control Plane
 | Tool | Annotations | Purpose |
@@ -55,7 +55,6 @@ Flamingo avoids 1:1 REST wrapping. It exposes **66 cohesive, resource-oriented t
 | `connections_inspect` / `connections_manage` / `connections_connect` | `inspect`/`connect`: `readOnly`; `manage`: `destructive: true` | Inspect and manage shared organization API connections (`connections:manage`), and mint personal OAuth viewer consent links (`connections_connect`, `data:write`). |
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
 | `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |
-| `project_sync` | `readOnly` (`idempotentHint: false`) | Mint a short-lived encrypted SSH2 sync token and return ready-to-run `rsync` and `scp -r` commands to sync a local directory (`project` or `pages` scope) directly against this database over Cloudflare inbound TCP—no CLI install required (`db:manage` + owner for `readwrite`, `data:read` for `readonly`). |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug directly over MCP when offline from `/llms.txt`. |
 
 ### 5. Code & Stored Bindings (`flamingo:bindings`)
@@ -85,7 +84,7 @@ CLI authentication is OAuth 2.1 like every other `/mcp` client: `npx @semistrict
 ## Agent Workflow Pattern (Recommended Loop)
 
 1. Call `org_inspect` (default `section: "overview"`) → discover target `databaseId` and remaining quota.
-2. When editing pages, Security Rules, bindings, APIs, or `flamingo.jsonc` with shell access, call `project_sync({ databaseId })` → run `commands.rsyncPull` to download locally → edit with native filesystem/grep/replace tools → run `commands.rsyncPush` to validate, auto-checkpoint, and sync back (no CLI install required).
+2. When editing pages, Security Rules, bindings, APIs, or `flamingo.jsonc` with shell access, run `npx @semistrict/flamingo pull` → edit locally with native filesystem/grep/replace tools → run `npx @semistrict/flamingo sync` (or `pages push`) to validate, auto-checkpoint, and apply.
 3. Before modifying rules directly or bulk-writing production data, call `database_manage({ action: "checkpoint", databaseId })` to obtain `chk_...`.
 4. `rules_inspect({ action: "get" })` → draft Security Rules ([auth-and-sessions.md](auth-and-sessions.md)) → validate with `rules_inspect({ action: "plan" })` + `rules_inspect({ action: "test" })` → apply with `rules_manage({ action: "apply" })` → verify with `rules_inspect({ action: "audit" })`.
 5. Read data with `records_query` using `select` and small `limit` values; write with `records_mutate` using deterministic `idempotencyKey` values so retries never duplicate records.

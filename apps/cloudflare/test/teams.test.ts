@@ -4,7 +4,6 @@ import { commandNamed, runCommand } from "@flamingo/commands";
 import { doNames, TeamSchema } from "@flamingo/protocol";
 import { DatabaseCapability, SiteDatabaseCapability } from "../src/rpc-gateway.ts";
 import { currentSiteAuth, resolvePreviewAuth } from "../src/sites/viewer.ts";
-import { mintSyncToken, readSyncToken } from "../src/sync/token.ts";
 import { resolveAuthContext } from "../src/auth.ts";
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
@@ -95,20 +94,11 @@ describe("organization teams", () => {
     })).toMatchObject({ allowed: true });
   });
 
-  it("checks guest grants at sync issuance and consumption and stops inbox fan-out on revocation", async () => {
-    const { owner, dbStub, member, userId, databaseId, auth } = await fixture("guest-sync");
+  it("stops inbox fan-out on guest grant revocation", async () => {
+    const { owner, dbStub, member, userId, databaseId } = await fixture("guest-sync");
     await member.upsertMember({ orgId: owner.orgId, principalId: userId, principalType: "user", roles: ["guest"] });
-    const guest = await auth();
-    const mint = () => mintSyncToken(env, guest, { databaseId, scope: "pages", mode: "readonly" });
-    expect((await failure(mint())).code).toBe("FORBIDDEN_SCOPE");
     await dbStub.setPrincipalRoles(owner, userId, ["reader"]);
-    const { token } = await mint();
-    const verified = await readSyncToken(env, token);
-    expect(verified?.auth).toMatchObject({ isGuest: true, member: { isGuest: true }, dbRoles: ["reader"] });
-    // A scoped token must never turn a revocable role into a permanent explicit database grant.
-    expect(verified?.auth.member?.dbGrants).not.toContain(databaseId);
     await dbStub.setPrincipalRoles(owner, userId, []);
-    expect(await readSyncToken(env, token)).toBeNull();
     const inbox = () => member.queryInbox({ filter: "all" });
     const revoked = await inbox();
     expect(revoked.events[0]).toMatchObject({ kind: "role.set", href: `/databases/${databaseId}/internals` });
@@ -116,7 +106,7 @@ describe("organization teams", () => {
     expect((await inbox()).events).toEqual(revoked.events);
   });
 
-  it("uses current team ownership for retained capabilities, previews and write sync during outbox retries", async () => {
+  it("uses current team ownership for retained capabilities and previews during outbox retries", async () => {
     const { owner, org, userId, member, auth, dbStub, databaseId } = await fixture("team-revocation");
     const team = await org.createTeam({ name: "Support", slug: "support" });
     const target = { teamId: team.id, userId };
@@ -128,8 +118,6 @@ describe("organization teams", () => {
     const site = new SiteDatabaseCapability(env, caller, databaseId);
     const db = new DatabaseCapability(env, caller, databaseId);
     const admin = await db.admin();
-    const { token } = await mintSyncToken(env, caller, { databaseId, scope: "project", mode: "readwrite" });
-    expect((await readSyncToken(env, token))?.auth.dbRoles).toContain("owner");
     expect(await site.get("notes/one")).toBeTruthy();
     const preview = await resolvePreviewAuth(env, caller, databaseId, { asRoles: ["member"] });
     expect((await currentSiteAuth(env, preview.auth, databaseId)).dbRoles).toEqual(["member"]);
@@ -146,7 +134,6 @@ describe("organization teams", () => {
       expect((await failure(db.get("notes/one"))).code).toBe("RULE_DENIED");
       expect((await failure(admin.rulesGet())).code).toBe("FORBIDDEN_SCOPE");
       expect((await failure(currentSiteAuth(env, preview.auth, databaseId))).code).toBe("FORBIDDEN_SCOPE");
-      expect(await readSyncToken(env, token)).toBeNull();
     } finally {
       await runInDurableObject(member, (_instance, state) => state.storage.sql.exec("DROP TRIGGER fail_sync").toArray());
     }

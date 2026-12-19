@@ -84,7 +84,6 @@ describe("@flamingo/mcp", () => {
       "view_edit",
       "view_point",
       "sessions_manage",
-      "project_sync",
       "docs_get",
     ]);
 
@@ -96,7 +95,6 @@ describe("@flamingo/mcp", () => {
       "apis_manage",
       "bindings_manage",
       "extensions_manage",
-      "project_sync",
       "docs_get",
     ]);
 
@@ -149,20 +147,18 @@ describe("@flamingo/mcp", () => {
       "code_describe",
       "bindings_manage",
       "extensions_manage",
-      "project_sync",
       "docs_get",
     ]);
 
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_write", "docs_get"]);
   });
 
-  it("advertises project_sync download-edit-sync workflow, hosted-page theme CSS variables, and pages_preview in server instructions", async () => {
+  it("advertises CLI pull/sync workflow, hosted-page theme CSS variables, and pages_preview in server instructions", async () => {
     const client = await connect({ backend: stubBackend({}), auth: testAuth(["org:read"]) });
     const instructions = client.getInstructions() ?? "";
-    expect(instructions).toContain("project_sync");
-    expect(instructions).toContain("rsyncPull");
-    expect(instructions).toContain("rsyncPush");
-    expect(instructions).toContain("download → edit → sync");
+    expect(instructions).toContain("flamingo pull");
+    expect(instructions).toContain("flamingo sync");
+    expect(instructions).toContain("pages push");
     expect(instructions).toContain("--background");
     expect(instructions).toContain("transparent");
     expect(instructions).toContain("16px");

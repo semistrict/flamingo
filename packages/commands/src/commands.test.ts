@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(68);
+    expect(names).toHaveLength(67);
     expect(names).toContain("records_get");
     expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);

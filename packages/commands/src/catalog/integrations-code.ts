@@ -212,7 +212,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "`get` (`data:read`) — one binding's document, source included;",
       "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
       "`remove` (`db:manage`) — uninstall binding `name`.",
-      "Tip: with shell access, call `project_sync` to download `bindings/*.ts`, edit locally with full TypeScript/grep/replace tools, and `rsync` back.",
+      "Tip: with shell access, use `npx @semistrict/flamingo pull` / `sync` to edit `bindings/*.ts` locally with full TypeScript/grep/replace tools.",
     ].join(" "),
     requiredScopes: [["data:read", "db:manage"]],
     authorize: async (_backend, auth, rawInput) => {

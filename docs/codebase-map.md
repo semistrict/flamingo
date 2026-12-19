@@ -7,7 +7,7 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | Package | Role | Key Entrypoints |
 | :--- | :--- | :--- |
 | `packages/protocol` | Zero-runtime-dependency wire schemas, query AST, error envelopes, limits, provider catalog, and RPC types | `src/types.ts`, `src/errors.ts`, `src/provider-catalog.ts`, `src/apis.ts`, `src/site.ts`, `src/rpc.ts`, `src/docs.ts` |
-| `packages/core` | Runtime-agnostic engine: Security Rules parser/evaluator/audit, query matcher, index planner, HTML linter, CSV/tar/SSH sync, pure Web Crypto AWS SigV4/STS signer, and `CodeRuntime` seam | `src/rules/`, `src/query.ts`, `src/indexing.ts`, `src/html-lint.ts`, `src/aws-sigv4.ts`, `src/code/runner.ts`, `src/ssh/` |
+| `packages/core` | Runtime-agnostic engine: Security Rules parser/evaluator/audit, query matcher, index planner, HTML linter, CSV/tar, pure Web Crypto AWS SigV4/STS signer, and `CodeRuntime` seam | `src/rules/`, `src/query.ts`, `src/indexing.ts`, `src/html-lint.ts`, `src/aws-sigv4.ts`, `src/code/runner.ts` |
 | `packages/code-compiler` | Rust/WASM oxc TypeScript stripper & `isolatedDeclarations` extractor running in its own isolate (rebuilt by `build.ts` / Vite plugin) | `src/`, `build.ts`, `vite` plugin |
 | `packages/commands` | Single source of truth for every Flamingo command (name, Zod schema, scopes, annotations, handler) | `src/catalog/` |
 | `packages/mcp` | `/mcp` Streamable HTTP MCP server registering scope-permitted commands with progressive disclosure | `src/` |
@@ -60,7 +60,7 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - `src/command-api.ts` (HTTP command dispatch), `src/mcp-handler.ts` (`/mcp` Streamable HTTP), `src/rpc-gateway.ts` (Cap'n Web RPC), and `src/backend.ts` (`FlamingoBackend` implementation).
 - `src/workload-identity.ts` (short-lived RS256 OIDC workload identity token issuer for keyless AWS/cloud federation) and `src/lib/startup-secrets.ts` (fail-closed startup validation of deployment secrets and forbidden dev defaults).
 - `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`).
-- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness), `src/sync/` (SSH/rsync/SFTP project sync), and `src/sites/` (hosted site shell/sandbox, `flamingo:apis` Connections Hub broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, `/npm/` & `/fonts/` proxies, and headless Chromium `pages_preview` / `browser_*`).
+- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox, `flamingo:apis` Connections Hub broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, `/npm/` & `/fonts/` proxies, and headless Chromium `pages_preview` / `browser_*`).
 
 ### Console UI (`apps/cloudflare/src/components/`) & Hosted-Page UI Kit (`apps/cloudflare/src/browser/`)
 
@@ -83,7 +83,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | `integrations-code.ts` | `connections_catalog`, `connections_inspect`, `connections_manage`, `connections_connect`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage`, `extensions_manage` |
 | `pages-browser.ts` | `pages_preview` and the full `browser_*` headless preview automation suite |
 | `sessions-views.ts` | `session_*` and `view_*` shared live page viewing/editing/control tools |
-| `project-docs.ts` | `project_sync`, `docs_get` |
+| `project-docs.ts` | `docs_get` |
 
 ## CLI Architecture (`packages/cli/src/`)
 

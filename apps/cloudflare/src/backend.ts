@@ -50,7 +50,6 @@ import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
 import { bindingModule } from "@flamingo/core";
 import { databaseCodeRunner, databaseCodeRuntime } from "./code/service.ts";
-import { buildSyncCommands, mintSyncToken, resolveSyncEndpoint } from "./sync/token.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
@@ -750,22 +749,6 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         url: secretRequestUrl(origin, auth.orgId, input.databaseId, request.id),
         expiresAt: new Date(request.expiresAt).toISOString(),
       };
-    },
-    projectSyncCommand: async (auth, input) => {
-      const mode = input.mode ?? "readwrite";
-      const scope = input.scope ?? "project";
-      const [endpoint, { token, expiresAt }] = await Promise.all([
-        resolveSyncEndpoint(env, origin),
-        mintSyncToken(env, auth, { databaseId: input.databaseId, scope, mode, ttlSeconds: input.ttlSeconds }),
-      ]);
-      return buildSyncCommands({
-        endpoint,
-        token,
-        scope,
-        mode,
-        databaseId: input.databaseId,
-        expiresAt,
-      });
     },
     pagesPreview: (auth, input) => previewPage(env, origin, auth, input),
     browserNavigate: (auth, input) => previewBrowser.navigate(auth, input),

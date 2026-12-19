@@ -48,7 +48,7 @@ You need a Cloudflare account, Node.js 22.18 or newer and pnpm 10 (`corepack ena
 
 1. In [`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts), set `domains`
    and `PUBLIC_ORIGIN` to your domain and give the R2 bucket a name of your own. Remove
-   `SYNC_SSH_HOST`, `SYNC_SSH_PORT` and `FEATURED_TEMPLATES` unless you use them.
+   `FEATURED_TEMPLATES` unless you use it.
 2. Generate the three secrets into `apps/cloudflare/.env.secrets` (git-ignored):
 
    ```bash

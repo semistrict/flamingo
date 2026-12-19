@@ -117,7 +117,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
       "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`); pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries bump the rules version);",
       "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...`, `agt_...`, `tm_...` or `team:<slug>`).",
-      "Tip: with shell access, call `project_sync` to download `flamingo.rules` + `flamingo.jsonc`, edit locally with your normal file/grep tools, and `rsync` back with validation and an automatic checkpoint.",
+      "Tip: with shell access, use `npx @semistrict/flamingo pull` / `sync` (or `rules pull` / `rules push`) to edit `flamingo.rules` locally with validation and an automatic checkpoint.",
     ].join(" "),
     requiredScopes: ["rules:write"],
     input: z
@@ -237,7 +237,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`). For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`). For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `npx @semistrict/flamingo pull` / `sync` (or `pages push`) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
@@ -334,7 +334,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
       "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
       SITE_AUTHORING_HINT,
-      "For multi-file edits, recursive search, or local builds when you have shell access, prefer `project_sync` (download → edit locally → rsync back).",
+      "For multi-file edits, recursive search, or local builds when you have shell access, prefer `npx @semistrict/flamingo pull` / `sync` (or `pages push`).",
     ].join(" "),
     requiredScopes: ["assets:write"],
     authorize: async (_backend, auth, rawInput) => {

@@ -30,17 +30,17 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (40 core tools + 26 `browser_*` preview tools, 66 total) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (41 core tools + 26 `browser_*` preview tools, 67 total) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
 | `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
 | `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
-| `org:manage` (organization admins) | `org_manage` (`set_theme`) |
-| `db:manage` | `database_manage`, `project_sync` (`mode: 'readwrite'`), `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
+| `org:manage` (organization admins) | `org_manage` (`set_theme`), `teams_manage` |
+| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `project_sync` (`mode: 'readonly'`), `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
+| `data:read` | `records_get`, `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `connections_connect`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` and `data:read` | `view_open`, `view_ls`, `view_read`, `view_snapshot`, `view_point`, `view_edit` |
@@ -50,7 +50,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (39 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (41 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization, Workspace, Inbox & Databases
 | Tool | Purpose |
@@ -90,7 +90,6 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `connections_connect` | Return a browser link for the viewer to authorize their own provider account. |
 | `apis_fetch` | Call an installed outside API as yourself. Choose a local binding with `api` for ambiguous hosts. Shared service grants must explicitly allow automation. Personal organization OAuth requires a browser session. |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
-| `project_sync` | Mint a short-lived encrypted SSH2 token and return ready-to-run `rsync` and `scp -r` commands to sync a local project directory (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `pages/` — no Flamingo CLI install required |
 
 ### 5. Code & Stored Bindings
 | Tool | Purpose |
@@ -125,7 +124,7 @@ Include this short checklist in your agent's skill instructions when backing a p
 ```markdown
 When using Flamingo MCP:
 1. Call `org_inspect` first to find or create the target database.
-2. When editing hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), bindings (`bindings/*.ts`), APIs (`apis/*.jsonc`), or `flamingo.jsonc` with shell access, prefer the **download → edit → sync** workflow: call `project_sync({ databaseId })`, run `commands.rsyncPull` to download locally, use your native filesystem/grep/edit tools, and run `commands.rsyncPush` to validate, auto-checkpoint, and apply (no CLI install required). Use direct MCP write tools when you lack shell access or are making a single small targeted edit.
+2. When editing hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), bindings (`bindings/*.ts`), APIs (`apis/*.jsonc`), or `flamingo.jsonc` with shell access, prefer the Flamingo CLI: run `npx @semistrict/flamingo pull` to download locally, use your native filesystem/grep/edit tools, and run `npx @semistrict/flamingo sync` (or `pages push`) to validate, auto-checkpoint, and apply. Use direct MCP write tools when you lack shell access or are making a single small targeted edit.
 3. Call `database_manage({ action: "checkpoint", databaseId })` before bulk data mutations or direct structural updates.
 4. Keep the default global read rule (organization members only) and add only the write or narrower read rules you need; non-members are always denied before rules run.
 5. Always run `rules_inspect({ action: "plan", ... })` before `rules_manage({ action: "apply", ... })`, and run `rules_inspect({ action: "audit", databaseId })` after changing permissions.
