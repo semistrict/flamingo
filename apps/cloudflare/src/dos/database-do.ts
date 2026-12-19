@@ -122,6 +122,7 @@ import {
   VECTOR_TABLES_SQL,
 } from "./database-indexes.ts";
 import { DatabaseRolesStore, ROLES_TABLE_SQL } from "./database-roles.ts";
+import { emitCommentWriteActivity } from "./database-comment-activity.ts";
 import { DatabaseRulesStore, isLegacyExtPath, RULES_TABLES_SQL } from "./database-rules.ts";
 import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
@@ -3340,6 +3341,30 @@ export class DatabaseDO extends FlamingoDurableObject {
     count = 1,
   ): Promise<void> {
     if (hydrated.roleSimulation) return;
+    if (isCommentsPath(collectionPath)) {
+      await emitCommentWriteActivity(
+        {
+          env: this.env,
+          getRecordSync: (docPath) => this.getRecordSync(docPath),
+          listRepliesSync: (threadId) =>
+            this.records.whereSync(
+              "collection_path = ?",
+              [`${RESERVED_COMMENTS_COLLECTION}/${threadId}/replies`],
+              { orderBy: "created_at DESC", limit: 200 },
+            ),
+          listStakeholderUserIdsSync: (auth) => this.rolesStore.listStakeholderUserIdsSync(auth),
+          actorFromAuth: (auth) => this.actorFromAuth(auth),
+        },
+        {
+          meta,
+          auth: hydrated,
+          collectionPath,
+          op,
+          record,
+        },
+      );
+      return;
+    }
     const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
     if (collectionPath === RESERVED_PAGES_COLLECTION) {
       const rawRoute = typeof record?.data?.route === "string" ? record.data.route : null;

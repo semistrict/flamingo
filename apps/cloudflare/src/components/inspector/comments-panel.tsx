@@ -86,7 +86,12 @@ function ThreadCard({
               <Badge variant={isResolved ? "secondary" : "success"} className="text-[11px]">{isResolved ? "Resolved" : "Open"}</Badge>
               <code className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground">{thread.route}</code>
               {thread.liveUrl && (
-                <a href={thread.liveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                <a
+                  href={`${thread.liveUrl}#fl-comment=${encodeURIComponent(thread.id)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
                   <span>Open page</span><ExternalLink className="size-3" />
                 </a>
               )}

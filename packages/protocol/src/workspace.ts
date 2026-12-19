@@ -46,6 +46,10 @@ export const INBOX_EVENT_KINDS = [
   "bindings.remove",
   "connection.manage",
   "session.start",
+  "comment.create",
+  "comment.reply",
+  "comment.mention",
+  "comment.resolve",
   "notification",
 ] as const;
 

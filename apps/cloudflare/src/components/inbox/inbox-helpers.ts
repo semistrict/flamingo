@@ -1,9 +1,13 @@
 import {
+  AtSign,
   Bell,
+  CheckCircle2,
   Database,
   Globe,
   History,
   KeyRound,
+  MessageSquare,
+  MessageSquareReply,
   Plug,
   ShieldCheck,
   Sparkles,
@@ -72,6 +76,30 @@ export function eventAppearance(kind: InboxEventKind): InboxEventAppearance {
         icon: Plug,
         tone: "border-cyan-500/35 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
         label: "Integration",
+      };
+    case "comment.mention":
+      return {
+        icon: AtSign,
+        tone: "border-pink-500/40 bg-pink-500/14 text-pink-700 dark:text-pink-300",
+        label: "Mention",
+      };
+    case "comment.reply":
+      return {
+        icon: MessageSquareReply,
+        tone: "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+        label: "Reply",
+      };
+    case "comment.create":
+      return {
+        icon: MessageSquare,
+        tone: "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
+        label: "Comment",
+      };
+    case "comment.resolve":
+      return {
+        icon: CheckCircle2,
+        tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+        label: "Resolved",
       };
     case "notification":
       return {

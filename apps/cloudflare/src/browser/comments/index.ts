@@ -51,6 +51,21 @@ const OWNER_ID = "comments";
 const NS = RESERVED_COMMENTS_COLLECTION;
 const CACHE_KEY = "snapshot:v1";
 const SAFE_COMMENT_ROUTE_RE = /^\/[A-Za-z0-9._~/-]*$/;
+const DEEP_LINK_HASH_PREFIX = "#fl-comment=";
+const VALID_THREAD_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+
+function readDeepLinkedThreadId(): string | null {
+  const rawHash = location.hash || "";
+  if (!rawHash.startsWith(DEEP_LINK_HASH_PREFIX)) return null;
+  const encoded = rawHash.slice(DEEP_LINK_HASH_PREFIX.length);
+  if (!encoded) return null;
+  try {
+    const decoded = decodeURIComponent(encoded).trim();
+    return VALID_THREAD_ID_RE.test(decoded) && decoded !== "." && decoded !== ".." ? decoded : null;
+  } catch {
+    return null;
+  }
+}
 
 function isSafeCommentRoute(route: string): boolean {
   return SAFE_COMMENT_ROUTE_RE.test(route) && !route.includes("..") && !route.includes("//");
@@ -112,6 +127,7 @@ export function mountComments(opts: {
   let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
   let pageBridgePort: MessagePort | null = null;
   let pendingScroll: { anchor: PageAnchor; itemId: string } | null = null;
+  let pendingDeepLinkThreadId: string | null = readDeepLinkedThreadId();
 
   let dbAgents: DatabaseAgentInfo[] = [];
   let presenceViewers: PresenceViewer[] = [];
@@ -515,6 +531,22 @@ export function mountComments(opts: {
     sidebar.scrollToThreadCard(threadId);
   }
 
+  function applyDeepLinkIfReady(): void {
+    if (!pendingDeepLinkThreadId) return;
+    const thread = threadsById.get(pendingDeepLinkThreadId);
+    if (!thread) return;
+    const threadRoute = normalizeCommentRoute(typeof thread.data.route === "string" ? thread.data.route : "/");
+    if (threadRoute !== activeRoute) return;
+    pendingDeepLinkThreadId = null;
+    openThread(thread.id);
+    const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
+    if (pageBridge) {
+      void pageBridge.scrollTo(anchor, { pulse: true, itemId: thread.id }).catch(() => {});
+    } else {
+      pendingScroll = { anchor, itemId: thread.id };
+    }
+  }
+
   function renderAll(): void {
     let openOnRoute = 0;
     for (const t of threadsById.values()) {
@@ -644,8 +676,16 @@ export function mountComments(opts: {
       for (const rec of parsed.records) ingestRecord(rec);
       if (typeof parsed.seq === "number" && parsed.seq > 0) lastSeq = parsed.seq;
       renderAll();
+      applyDeepLinkIfReady();
     })
     .catch(() => {});
+
+  window.addEventListener("hashchange", () => {
+    const threadId = readDeepLinkedThreadId();
+    if (!threadId) return;
+    pendingDeepLinkThreadId = threadId;
+    applyDeepLinkIfReady();
+  });
 
   window.addEventListener("flamingo:presence", ((ev: CustomEvent<{ viewers?: PresenceViewer[] }>) => {
     if (Array.isArray(ev.detail?.viewers)) presenceViewers = ev.detail.viewers;
@@ -676,6 +716,7 @@ export function mountComments(opts: {
         for (const rec of frameMsg.records) ingestRecord(rec);
         if (typeof frameMsg.seq === "number") lastSeq = frameMsg.seq;
         renderAll();
+        applyDeepLinkIfReady();
         scheduleCachePersist();
       } else if (frameMsg.op === "event") {
         if (frameMsg.event === "delete" || frameMsg.event === "leave") {
@@ -685,6 +726,9 @@ export function mountComments(opts: {
         }
         if (typeof frameMsg.seq === "number") lastSeq = frameMsg.seq;
         renderAll();
+        if (frameMsg.event !== "delete" && frameMsg.event !== "leave") {
+          applyDeepLinkIfReady();
+        }
         scheduleCachePersist();
       }
     },
@@ -713,6 +757,7 @@ export function mountComments(opts: {
     routeChanged(route: string): void {
       activeRoute = normalizeCommentRoute(route);
       renderAll();
+      applyDeepLinkIfReady();
     },
 
     pageUnloaded(): void {
