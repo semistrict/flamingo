@@ -11,6 +11,7 @@ export * from "./rules-ast.ts";
 export * from "./types.ts";
 export * from "./rpc.ts";
 export * from "./secrets.ts";
+export * from "./aws-hosts.ts";
 export * from "./apis.ts";
 export * from "./provider-catalog.ts";
 export * from "./code.ts";

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { FlamingoError } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  classifyAwsServiceHost,
+  isAllowedAwsOidcHost,
+  isAwsServiceEndpointHost,
+  validateAwsServiceHost as validateAwsServiceHostFromProtocol,
+} from "@flamingo/protocol";
 import {
   assumeRoleWithWebIdentity,
   awsUriEncode,
@@ -753,6 +759,58 @@ describe("SSRF-safe AWS host validation and SigV4 target resolution", () => {
     ];
     for (const [host, region] of blocked) {
       expect(() => validateAwsServiceHost(host, region), `${host} (${region})`).toThrowError(FlamingoError);
+    }
+  });
+
+  it("maintains strict parity between @flamingo/protocol and @flamingo/core across valid and invalid hosts", () => {
+    expect(validateAwsServiceHost).toBe(validateAwsServiceHostFromProtocol);
+
+    const cases: Array<{ host: string; region: string; valid: boolean; validInAnyPartition?: boolean }> = [
+      // Valid hosts across commercial, GovCloud, China, S3 variants, FIPS, dualstack, subservices, global
+      { host: "s3.us-west-2.amazonaws.com", region: "us-west-2", valid: true },
+      { host: "my-bucket.s3.us-west-2.amazonaws.com", region: "us-west-2", valid: true },
+      { host: "my-bucket.s3-eu-west-1.amazonaws.com", region: "us-east-1", valid: true },
+      { host: "my-bucket.s3.dualstack.eu-west-1.amazonaws.com", region: "eu-west-1", valid: true },
+      { host: "my-bucket.s3.amazonaws.com", region: "us-west-2", valid: true },
+      { host: "bedrock-runtime.us-east-1.amazonaws.com", region: "us-east-1", valid: true },
+      { host: "api.ecr.us-west-2.amazonaws.com", region: "us-west-2", valid: true },
+      { host: "ec2-fips.us-east-1.amazonaws.com", region: "us-east-1", valid: true },
+      { host: "iam.amazonaws.com", region: "eu-west-1", valid: true },
+      { host: "iam.us-gov.amazonaws.com", region: "us-gov-east-1", valid: true },
+      { host: "s3.us-gov-west-1.amazonaws.com", region: "us-gov-west-1", valid: true },
+      { host: "s3.cn-north-1.amazonaws.com.cn", region: "cn-north-1", valid: true },
+      // Cross-partition (invalid for given connection region, though valid in its own partition)
+      { host: "s3.us-east-1.amazonaws.com", region: "us-gov-west-1", valid: false, validInAnyPartition: true },
+      { host: "iam.amazonaws.com", region: "us-gov-west-1", valid: false, validInAnyPartition: true },
+      { host: "s3.us-gov-west-1.amazonaws.com", region: "us-east-1", valid: false, validInAnyPartition: true },
+      { host: "s3.cn-north-1.amazonaws.com.cn", region: "us-east-1", valid: false, validInAnyPartition: true },
+      // Globally invalid / SSRF / customer-controlled / malformed hosts
+      { host: "s3.us-east-1.amazonaws.com.evil.example", region: "us-east-1", valid: false },
+      { host: "amazonaws.com", region: "us-east-1", valid: false },
+      { host: "attacker.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "ec2-1-2-3-4.compute-1.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "my-lb.us-east-1.elb.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "evil.ec2.us-east-1.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "my-bucket.s3-website-us-east-1.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "169.254.169.254", region: "us-east-1", valid: false },
+      { host: "169.254.169.254.s3.us-east-1.amazonaws.com", region: "us-east-1", valid: false },
+      { host: "s3.us-east-1.amazonaws.com:443", region: "us-east-1", valid: false },
+      { host: " s3.us-east-1.amazonaws.com ", region: "us-east-1", valid: false },
+    ];
+
+    for (const { host, region, valid, validInAnyPartition } of cases) {
+      const label = `${host} (${region})`;
+      expect(isAllowedAwsOidcHost(host, region), label).toBe(valid);
+      expect(classifyAwsServiceHost(host, region) !== null, label).toBe(valid);
+      expect(isAwsServiceEndpointHost(host), label).toBe(validInAnyPartition ?? valid);
+      if (valid) {
+        expect(validateAwsServiceHost(host, region), label).toEqual(
+          validateAwsServiceHostFromProtocol(host, region),
+        );
+      } else {
+        expect(() => validateAwsServiceHost(host, region), label).toThrowError(FlamingoError);
+        expect(() => validateAwsServiceHostFromProtocol(host, region), label).toThrowError(FlamingoError);
+      }
     }
   });
 });

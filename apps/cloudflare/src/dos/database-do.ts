@@ -362,6 +362,27 @@ function assertPreparedVersion(
   });
 }
 
+function replayedRecordPaths(
+  operations: BatchOperation[],
+  results: unknown[],
+): Array<{ op: "create" | "update"; path: string; record: RecordEnvelope }> {
+  const entries: Array<{ op: "create" | "update"; path: string; record: RecordEnvelope }> = [];
+  for (let i = 0; i < operations.length; i++) {
+    const opItem = operations[i]!;
+    const resItem = results[i];
+    if (
+      (opItem.op === "create" || opItem.op === "update") &&
+      resItem &&
+      typeof resItem === "object" &&
+      typeof (resItem as RecordEnvelope).path === "string"
+    ) {
+      const record = resItem as RecordEnvelope;
+      entries.push({ op: opItem.op, path: record.path, record });
+    }
+  }
+  return entries;
+}
+
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
@@ -2517,25 +2538,15 @@ export class DatabaseDO extends FlamingoDurableObject {
     operations: BatchOperation[],
     results: unknown[],
   ): void {
-    for (let i = 0; i < operations.length; i++) {
-      const opItem = operations[i]!;
-      const resItem = results[i];
-      if (
-        (opItem.op === "create" || opItem.op === "update") &&
-        resItem &&
-        typeof resItem === "object" &&
-        typeof (resItem as RecordEnvelope).path === "string"
-      ) {
-        const rec = resItem as RecordEnvelope;
-        const current = this.getRecordSync(rec.path);
-        this.rulesStore.assertIdempotentRecordReplayAllowedSync(
-          this.rulesStore.rulesForPath(rec.path),
-          hydrated,
-          rec,
-          opItem.op,
-          current,
-        );
-      }
+    for (const { op, path, record } of replayedRecordPaths(operations, results)) {
+      const current = this.getRecordSync(path);
+      this.rulesStore.assertIdempotentRecordReplayAllowedSync(
+        this.rulesStore.rulesForPath(path),
+        hydrated,
+        record,
+        op,
+        current,
+      );
     }
   }
 
@@ -2575,17 +2586,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (opts?.idempotencyKey && reqHash) {
       const hit = this.checkBatchIdempotencySync(hydrated, opts.idempotencyKey, reqHash);
       if (hit) {
-        for (let i = 0; i < operations.length; i++) {
-          const opItem = operations[i]!;
-          const resItem = hit.results[i];
-          if (
-            (opItem.op === "create" || opItem.op === "update") &&
-            resItem &&
-            typeof resItem === "object" &&
-            typeof (resItem as RecordEnvelope).path === "string"
-          ) {
-            await this.rulesStore.ensureExtensionLoaded(meta, (resItem as RecordEnvelope).path);
-          }
+        for (const { path } of replayedRecordPaths(operations, hit.results)) {
+          await this.rulesStore.ensureExtensionLoaded(meta, path);
         }
         this.assertBatchReplayAllowedSync(hydrated, operations, hit.results);
         return this.expandWriteResults(hydrated, hit);
@@ -2906,58 +2908,62 @@ export class DatabaseDO extends FlamingoDurableObject {
         return maxSeq;
       };
 
+      let lastOpChangeIndex = -1;
       for (const staged of stagedOps) {
+        const opStartIndex = changes.length;
         if (staged.op.op === "delete") {
           const item = staged.op;
           const delSeq = deleteOneInBatchSync(item.path, true);
           commitSeq = Math.max(commitSeq, delSeq);
           rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
-          continue;
-        }
-
-        const item = staged.op;
-        const after = staged.after!;
-        const collectionPath = item.op === "create" ? item.col.collectionPath : item.parsedDoc.collectionPath;
-        const collectionName = item.op === "create" ? item.col.collectionName : item.parsedDoc.collectionName;
-        const docId = item.op === "create" ? item.id : item.parsedDoc.id;
-
-        if (item.op === "create") {
-          this.records.insertSync(after, collectionName, item.dataJson);
-          this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
         } else {
-          const current = staged.before!;
-          this.records.updateSync(item.path, {
-            version: after.version,
-            json: item.dataJson,
-            updatedBy: item.updatedBy,
-            updatedAt: nowIso,
-          });
-          const oldAssets = new Set(extractAssetIds(current.data));
-          const newAssets = new Set(item.assetIds);
-          const added = [...newAssets].filter((a) => !oldAssets.has(a));
-          const removed = [...oldAssets].filter((a) => !newAssets.has(a));
-          this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
-        }
+          const item = staged.op;
+          const after = staged.after!;
+          const collectionPath = item.op === "create" ? item.col.collectionPath : item.parsedDoc.collectionPath;
+          const collectionName = item.op === "create" ? item.col.collectionName : item.parsedDoc.collectionName;
+          const docId = item.op === "create" ? item.id : item.parsedDoc.id;
 
-        this.commitDocumentWriteSync(item.path, collectionPath, item.prepared, nowIso);
-        this.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
-        this.chargeUsageSync(hydrated, "op.write", 1);
-        const nextSeq = this.recordChangeLogSync(collectionPath, collectionName, staged.before, after);
-        this.recordReservedWriteAuditSync(hydrated, collectionPath, docId, after.data, item.op, nowIso);
-        commitSeq = Math.max(commitSeq, nextSeq);
-        changes.push({
-          collectionPath,
-          collectionName,
-          seq: nextSeq,
-          before: staged.before,
-          after,
-        });
-        rawResults.push({ ...after, commitSeq: nextSeq });
+          if (item.op === "create") {
+            this.records.insertSync(after, collectionName, item.dataJson);
+            this.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
+          } else {
+            const current = staged.before!;
+            this.records.updateSync(item.path, {
+              version: after.version,
+              json: item.dataJson,
+              updatedBy: item.updatedBy,
+              updatedAt: nowIso,
+            });
+            const oldAssets = new Set(extractAssetIds(current.data));
+            const newAssets = new Set(item.assetIds);
+            const added = [...newAssets].filter((a) => !oldAssets.has(a));
+            const removed = [...oldAssets].filter((a) => !newAssets.has(a));
+            this.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
+          }
+
+          this.commitDocumentWriteSync(item.path, collectionPath, item.prepared, nowIso);
+          this.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
+          this.chargeUsageSync(hydrated, "op.write", 1);
+          const nextSeq = this.recordChangeLogSync(collectionPath, collectionName, staged.before, after);
+          this.recordReservedWriteAuditSync(hydrated, collectionPath, docId, after.data, item.op, nowIso);
+          commitSeq = Math.max(commitSeq, nextSeq);
+          changes.push({
+            collectionPath,
+            collectionName,
+            seq: nextSeq,
+            before: staged.before,
+            after,
+          });
+          rawResults.push({ ...after, commitSeq: nextSeq });
+        }
+        if (changes.length > opStartIndex) {
+          lastOpChangeIndex = opStartIndex;
+        }
       }
 
       this.sessions.touchAgentFromAuthSync(hydrated, nowIso);
-      if (opts?.clientMutationId && changes.length > 0) {
-        changes[changes.length - 1]!.clientMutationId = opts.clientMutationId;
+      if (opts?.clientMutationId && lastOpChangeIndex >= 0) {
+        changes[lastOpChangeIndex]!.clientMutationId = opts.clientMutationId;
       }
 
       const out = commitSeq > 0 ? { results: rawResults, commitSeq } : { results: rawResults };

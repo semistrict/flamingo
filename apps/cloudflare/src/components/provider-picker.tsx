@@ -305,12 +305,12 @@ const PROVIDER_PRESENTATIONS: Record<ProviderId, ProviderPresentation> = {
   aws: {
     category: "Developer",
     monogram: "AWS",
-    tagline: "Keyless OIDC · Zero static keys. S3, CloudWatch, Cost Explorer, Lambda, DynamoDB, EC2, ECS, and SQS.",
+    tagline: "Keyless OIDC · Zero static keys. Any AWS service your IAM role allows.",
     accent: "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200",
     awsOidcCtaLabel: "Open AWS IAM Roles",
     awsOidcSteps: [
       "Add Flamingo's Issuer URL as an OpenID Connect Identity Provider in AWS IAM with audience sts.amazonaws.com (or click Copy agent instructions below to automate via AWS CLI).",
-      "Create an IAM Role with only the permissions your databases need, then paste the Role ARN, choose region & allowed services below.",
+      "Create an IAM Role with only the permissions your databases need, then paste the Role ARN and choose a region below.",
       "After saving, open the connection card to copy the finalized AWS CLI instructions or pinned IAM Trust Policy JSON (scoped to its immutable subject), update your role, and click Test.",
     ],
     bundleLabels: {
