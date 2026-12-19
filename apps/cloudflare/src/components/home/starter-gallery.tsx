@@ -1,307 +1,31 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import {
-  ArrowLeft,
-  ArrowRight,
-  BarChart3,
-  Bot,
-  Check,
-  Cloud,
-  CopyPlus,
-  ExternalLink,
-  KeyRound,
-  LayoutTemplate,
-  Loader2,
-  Plus,
-  Search,
-  Sparkles,
-  Users,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Search, Sparkles } from "lucide-react";
 import {
   STARTER_CATEGORIES,
-  type DatabaseMeta,
   type DatabaseTemplateInfo,
   type StarterCategory,
 } from "@flamingo/protocol";
-import { STARTER_SUMMARIES, type BundledStarterSummary } from "virtual:flamingo-starters-meta";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import type { ConsoleOverview } from "@/server/console-fns.ts";
-import { launchStarterDatabase } from "@/lib/launch-starter";
 import { ConsoleHeader } from "@/components/console-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toastManager } from "@/components/ui/toast";
+import { CustomTemplatesSection } from "./starter-gallery/custom-templates-section";
+import {
+  BUILTIN_STARTER_ORG_ID,
+  CATEGORY_META,
+  STARTER_CATALOG,
+  installStarterTemplate,
+  type StarterCatalogEntry,
+} from "./starter-gallery/helpers";
+import { StarterCard } from "./starter-gallery/starter-card";
 
-export type StarterCatalogEntry = BundledStarterSummary;
-
-const BUILTIN_STARTER_ORG_ID = "flamingo";
-
-export const STARTER_CATALOG: readonly StarterCatalogEntry[] = STARTER_SUMMARIES;
-
-const CATEGORY_META: Record<
-  StarterCategory,
-  { label: string; icon: typeof Users; accentClass: string }
-> = {
-  team: {
-    label: "Team",
-    icon: Users,
-    accentClass: "text-primary",
-  },
-  ops: {
-    label: "Ops",
-    icon: Cloud,
-    accentClass: "text-sky-600 dark:text-sky-400",
-  },
-  data: {
-    label: "Data",
-    icon: BarChart3,
-    accentClass: "text-emerald-600 dark:text-emerald-400",
-  },
-  agents: {
-    label: "Agents",
-    icon: Bot,
-    accentClass: "text-violet-600 dark:text-violet-400",
-  },
-};
-
-const CONNECTION_LABELS: Record<string, string> = {
-  aws: "AWS OIDC (optional)",
-  cloudflare: "Cloudflare (optional)",
-  "workspace-calendar": "Google Calendar",
-};
-
-function connectionLabel(name: string): string {
-  return CONNECTION_LABELS[name] ?? `${name} connection`;
-}
-
-async function installStarterTemplate(options: {
-  templateRef: string;
-  orgId: string;
-  sessionId?: string | null;
-  onInstalled?: (created: DatabaseMeta) => void;
-  navigateToInspector: (databaseId: string) => void;
-}): Promise<void> {
-  const result = await launchStarterDatabase({
-    slug: options.templateRef,
-    sessionId: options.sessionId,
-  });
-  if (!result.ok) {
-    toastManager.add({
-      title: "Could not install starter",
-      description: result.message,
-      type: "error",
-    });
-    return;
-  }
-  const created = result.database;
-  options.onInstalled?.(created);
-  toastManager.add({
-    title: `Installed "${created.name}"`,
-    description: created.hasSite ? "Opening your live app…" : "Opening Database Inspector…",
-    type: "success",
-  });
-  if (created.hasSite) {
-    window.location.assign(
-      created.siteUrl ??
-        `/sites/${encodeURIComponent(options.orgId)}/${encodeURIComponent(created.id)}/`,
-    );
-    return;
-  }
-  options.navigateToInspector(created.id);
-}
-
-export function StarterCard({
-  starter,
-  installing,
-  disabled,
-  compact = false,
-  onInstall,
-}: {
-  starter: StarterCatalogEntry;
-  installing: boolean;
-  disabled: boolean;
-  compact?: boolean;
-  onInstall: (starter: StarterCatalogEntry) => void;
-}) {
-  const meta = CATEGORY_META[starter.category];
-  const CategoryIcon = meta.icon;
-
-  return (
-    <article className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border/85 bg-card/85 p-4 transition-colors hover:border-primary/45 hover:bg-card sm:p-5">
-      <div className="min-w-0 space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-background/80">
-              <CategoryIcon className={`size-4 ${meta.accentClass}`} />
-            </div>
-            <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-foreground sm:text-base">
-                {starter.title}
-              </h3>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                <Badge variant="secondary" className="px-2 py-0 text-[10px]">
-                  {meta.label}
-                </Badge>
-                {starter.hasBindings && (
-                  <Badge variant="outline" className="px-2 py-0 text-[10px]">
-                    Binding
-                  </Badge>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <p
-          className={`text-xs leading-relaxed text-muted-foreground ${compact ? "line-clamp-2" : "line-clamp-3"}`}
-        >
-          {starter.summary}
-        </p>
-
-        {starter.highlights.length > 0 && (
-          <ul className="space-y-1">
-            {(compact ? starter.highlights.slice(0, 2) : starter.highlights).map((item) => (
-              <li
-                key={item}
-                className="flex items-center gap-1.5 text-xs text-foreground/85"
-              >
-                <Check className="size-3 shrink-0 text-primary" />
-                <span className="truncate">{item}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {starter.requiresConnections.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {starter.requiresConnections.map((conn) => (
-              <Badge
-                key={conn}
-                variant="outline"
-                className="border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200"
-              >
-                <KeyRound className="size-3" />
-                <span>{connectionLabel(conn)}</span>
-              </Badge>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-        <Button
-          size="sm"
-          disabled={disabled}
-          onClick={() => onInstall(starter)}
-          className="min-w-[132px]"
-        >
-          {installing ? (
-            <>
-              <Loader2 className="size-3.5 animate-spin" />
-              <span>Installing…</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="size-3.5" />
-              <span>Install &amp; Open</span>
-            </>
-          )}
-        </Button>
-
-        <a
-          href={`/templates/${encodeURIComponent(starter.slug)}/use`}
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-        >
-          <span>Customize</span>
-          <ExternalLink className="size-3" />
-        </a>
-      </div>
-    </article>
-  );
-}
-
-/**
- * Curated 4-card Day-1 empty-state showcase embedded inside Console Home so new workspaces
- * immediately present live interactive apps to install in 1 click.
- */
-export function StarterEmptyStateStrip({
-  orgId,
-  sessionId,
-  onCreateBlank,
-  onInstalled,
-}: {
-  orgId: string;
-  sessionId?: string | null;
-  onCreateBlank: () => void;
-  onInstalled?: (created: DatabaseMeta) => void;
-}) {
-  const navigate = useNavigate();
-  const [installingSlug, setInstallingSlug] = useState<string | null>(null);
-  const featured = useMemo(() => STARTER_CATALOG.slice(0, 4), []);
-
-  async function handleInstall(starter: StarterCatalogEntry) {
-    if (installingSlug) return;
-    setInstallingSlug(starter.slug);
-    try {
-      await installStarterTemplate({
-        templateRef: starter.slug,
-        orgId,
-        sessionId,
-        onInstalled,
-        navigateToInspector: (databaseId) =>
-          void navigate({ to: "/databases/$databaseId", params: { databaseId } }),
-      });
-    } finally {
-      setInstallingSlug(null);
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border/80 bg-card/60 p-5 sm:flex-row sm:items-center sm:p-6">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-            <Sparkles className="size-3.5" />
-            <span>Ready on Day 1</span>
-          </div>
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">
-            Start from a live interactive example
-          </h2>
-          <p className="max-w-xl text-sm text-muted-foreground">
-            Install any starter in one click to try Flamingo&rsquo;s LiveQueries, stored bindings,
-            Security Rules, UI kit, and keyless cloud connections — or start from a blank database.
-          </p>
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onCreateBlank}>
-            <Plus className="size-3.5" />
-            <span>Blank database</span>
-          </Button>
-          <Button size="sm" variant="secondary" render={<Link to="/templates" />}>
-            <LayoutTemplate className="size-3.5" />
-            <span>All {STARTER_CATALOG.length} starters</span>
-            <ArrowRight className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        {featured.map((starter) => (
-          <StarterCard
-            key={starter.slug}
-            starter={starter}
-            compact
-            installing={installingSlug === starter.slug}
-            disabled={installingSlug !== null}
-            onInstall={(item) => void handleInstall(item)}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
+export { STARTER_CATALOG, type StarterCatalogEntry };
+export { StarterCard } from "./starter-gallery/starter-card";
+export { StarterEmptyStateStrip } from "./starter-gallery/empty-state-strip";
 
 /**
  * Full-page Base UI Starter Gallery rendered at `/templates`.
@@ -499,78 +223,12 @@ export function StarterGallery({
           </TabsContent>
         </Tabs>
 
-        {/* Organization & deployment-featured templates */}
-        {filteredCustomTemplates.length > 0 && (
-          <section className="space-y-3 border-t border-border/60 pt-6">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-foreground">
-                Organization &amp; Featured Templates
-              </h2>
-              <span className="text-xs text-muted-foreground">
-                {filteredCustomTemplates.length}{" "}
-                {filteredCustomTemplates.length === 1 ? "template" : "templates"}
-              </span>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredCustomTemplates.map((tmpl) => {
-                const ref = `${tmpl.orgId}/${tmpl.databaseId}`;
-                const isOwn = tmpl.orgId === overview.orgId;
-                const isInstalling = installingRef === ref;
-                return (
-                  <article
-                    key={ref}
-                    className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border/85 bg-card/80 p-4 transition-colors hover:border-primary/40 hover:bg-card"
-                  >
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-sm font-semibold text-foreground">
-                          {tmpl.title}
-                        </h3>
-                        <Badge variant="secondary" className="text-[11px]">
-                          <LayoutTemplate className="size-3" />
-                          <span>{isOwn ? "Org template" : "Featured"}</span>
-                        </Badge>
-                      </div>
-                      {tmpl.description && (
-                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                          {tmpl.description}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
-                      <Button
-                        size="sm"
-                        disabled={installingRef !== null}
-                        onClick={() => void handleInstallRef(ref)}
-                      >
-                        {isInstalling ? (
-                          <>
-                            <Loader2 className="size-3.5 animate-spin" />
-                            <span>Installing…</span>
-                          </>
-                        ) : (
-                          <>
-                            <CopyPlus className="size-3.5" />
-                            <span>Install &amp; Open</span>
-                          </>
-                        )}
-                      </Button>
-                      {isOwn && (
-                        <Link
-                          to="/databases/$databaseId"
-                          params={{ databaseId: tmpl.databaseId }}
-                          className="text-xs font-medium text-muted-foreground hover:text-primary"
-                        >
-                          Inspect source
-                        </Link>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        )}
+        <CustomTemplatesSection
+          orgId={overview.orgId}
+          templates={filteredCustomTemplates}
+          installingRef={installingRef}
+          onInstall={(ref) => void handleInstallRef(ref)}
+        />
       </main>
     </div>
   );
