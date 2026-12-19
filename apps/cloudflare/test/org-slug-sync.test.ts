@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { doNames } from "@flamingo/protocol";
 import { env } from "./env.ts";
@@ -6,12 +6,20 @@ import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 import {
   clearBouncerIdentityCaches,
   deriveOrgId,
+  invalidateBouncerOrgSlugCache,
   provisionBouncerIdentity,
+  resolveBouncerOrgSlug,
+  setCachedBouncerOrgSlug,
   syncBouncerIdentityToDos,
 } from "../src/bouncer/identity.ts";
-import { updateBouncerOrg } from "../src/bouncer/orgs.ts";
+import {
+  createBouncerOrg,
+  deleteBouncerOrgAsApp,
+  updateBouncerOrg,
+} from "../src/bouncer/orgs.ts";
 import { clearOrgSlugCache, resolveOrgIdBySlug } from "../src/sites/routing.ts";
 import { formatSiteUrl, resolveDatabaseSiteUrl } from "../src/lib/site-url.ts";
+import type { Env } from "../src/env.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -49,8 +57,17 @@ describe("Nice site URLs — root /index.html normalization", () => {
     expect(resolveDatabaseSiteUrl({ ...base, siteRoute: "/dashboard" })).toBe(
       "https://flamingo.semistrict.com/s/acme/tracker/dashboard",
     );
+    expect(resolveDatabaseSiteUrl({ ...base, siteRoute: "/foo/index.html" })).toBe(
+      "https://flamingo.semistrict.com/s/acme/tracker/foo/",
+    );
     expect(resolveDatabaseSiteUrl({ ...base, siteRoute: "/docs/index.html" })).toBe(
-      "https://flamingo.semistrict.com/s/acme/tracker/docs/index.html",
+      "https://flamingo.semistrict.com/s/acme/tracker/docs/",
+    );
+    expect(resolveDatabaseSiteUrl({ ...base, siteRoute: "/docs/guide/index.html" })).toBe(
+      "https://flamingo.semistrict.com/s/acme/tracker/docs/guide/",
+    );
+    expect(resolveDatabaseSiteUrl({ ...base, siteRoute: "/my-index.html" })).toBe(
+      "https://flamingo.semistrict.com/s/acme/tracker/my-index.html",
     );
 
     expect(
@@ -249,6 +266,28 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
       const bouncerOrgId = "org_rename_slug_test";
       let currentSlug = "old-team";
 
+      fakeBouncer.onApi("GET", "/api/v1/orgs", () =>
+        Response.json({
+          object: "list",
+          data: [
+            {
+              organization: {
+                object: "organization",
+                id: bouncerOrgId,
+                name: "Rename Team",
+                slug: currentSlug,
+                domains: [],
+                auto_join_domains: false,
+                auto_domain_org: false,
+                metadata: {},
+                created_at: 1_700_000_000,
+                updated_at: 1_700_000_000,
+              },
+              membership: null,
+            },
+          ],
+        }),
+      );
       fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerOrgId}`, () =>
         Response.json({
           object: "organization",
@@ -383,6 +422,262 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
       expect(
         await resolveOrgIdBySlug(env, "new-team", APP_ORIGIN, { listOrgs: async () => [] }),
       ).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("skips getOrg completely on warm-path provisionBouncerIdentity even after slug cache expiry (M1/M2)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const bouncerOrgId = "org_warm_zero_getorg";
+      const orgId = await deriveOrgId(BOUNCER_ISSUER, `org|${bouncerOrgId}`);
+      let getOrgCalls = 0;
+      fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerOrgId}`, () => {
+        getOrgCalls++;
+        return Response.json({
+          object: "organization",
+          id: bouncerOrgId,
+          name: "Warm Org",
+          slug: "warm-org",
+          domains: [],
+          auto_join_domains: false,
+          auto_domain_org: false,
+          metadata: {},
+          created_at: 1_700_000_000,
+          updated_at: 1_700_000_000,
+          membership: null,
+        });
+      });
+
+      const session = {
+        userId: "usr_warm_1",
+        orgId,
+        issuer: BOUNCER_ISSUER,
+        bouncerSub: "sub_warm_1",
+        name: "Warm User",
+        username: null,
+        roles: ["admin", "member"],
+        permissions: [],
+        bouncerOrgId,
+        orgName: "Warm Org",
+        orgSlug: null,
+        appAdmin: false,
+        sessionId: null,
+        impersonating: null,
+        temporary: false,
+        temporaryExpiresAt: null,
+      };
+
+      // Cold isolate provisions once and calls getOrg once
+      await provisionBouncerIdentity(env, session, APP_ORIGIN);
+      expect(getOrgCalls).toBe(1);
+      expect(await env.ORG_DO.getByName(doNames.org(orgId)).getOrgSlug()).toBe("warm-org");
+
+      // Even if the org-slug cache is invalidated/expired, warm provisionBouncerIdentity returns
+      // immediately BEFORE calling resolveBouncerOrgSlug -> ZERO getOrg calls!
+      invalidateBouncerOrgSlugCache(BOUNCER_ISSUER, bouncerOrgId);
+      await provisionBouncerIdentity(env, session, APP_ORIGIN);
+      expect(getOrgCalls).toBe(1);
+
+      // Transient getOrg failure in resolveBouncerOrgSlug preserves a previously cached valid slug
+      setCachedBouncerOrgSlug(BOUNCER_ISSUER, bouncerOrgId, "warm-org", -1);
+      fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerOrgId}`, () => {
+        getOrgCalls++;
+        return new Response("upstream unavailable", { status: 503 });
+      });
+      const preserved = await resolveBouncerOrgSlug(env, BOUNCER_ISSUER, bouncerOrgId, APP_ORIGIN);
+      expect(preserved).toBe("warm-org");
+      expect(getOrgCalls).toBe(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("never overwrites an existing slug on stale-isolate provisioning, never primes routing from provision, and never promotes temp orgs (M3/L1)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const bouncerOrgId = "org_stale_isolate";
+      const orgId = await deriveOrgId(BOUNCER_ISSUER, `org|${bouncerOrgId}`);
+      const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+
+      // Uninitialized OrgDO returns updated: false without creating a row
+      expect(await orgStub.setOrgSlug("ghost-slug")).toEqual({ updated: false, orgSlug: null });
+
+      // Initialize org with authoritative renamed slug `renamed-org`
+      await orgStub.initOrg({
+        orgId,
+        name: "Renamed Org",
+        slug: "renamed-org",
+        opsLimit: 100_000,
+        bouncerOrgId,
+      });
+
+      // Invalid slug is rejected without overwriting
+      expect(await orgStub.setOrgSlug("www", { onlyIfMissing: false })).toEqual({
+        updated: false,
+        orgSlug: "renamed-org",
+      });
+
+      // onlyIfMissing: true refuses to overwrite an existing slug
+      expect(await orgStub.setOrgSlug("stale-old-slug", { onlyIfMissing: true })).toEqual({
+        updated: false,
+        orgSlug: "renamed-org",
+      });
+
+      // Stale isolate provisioning with an old claim orgSlug neither overwrites OrgDO nor primes routing cache
+      clearBouncerIdentityCaches();
+      clearOrgSlugCache();
+      await provisionBouncerIdentity(
+        env,
+        {
+          userId: "usr_stale_1",
+          orgId,
+          issuer: BOUNCER_ISSUER,
+          bouncerSub: "sub_stale_1",
+          name: "Stale User",
+          username: null,
+          roles: ["member"],
+          permissions: [],
+          bouncerOrgId,
+          orgName: "Renamed Org",
+          orgSlug: "stale-old-slug",
+          appAdmin: false,
+          sessionId: null,
+          impersonating: null,
+          temporary: false,
+          temporaryExpiresAt: null,
+        },
+        APP_ORIGIN,
+      );
+      expect(await orgStub.getOrgSlug()).toBe("renamed-org");
+      expect(
+        await resolveOrgIdBySlug(env, "stale-old-slug", APP_ORIGIN, { listOrgs: async () => [] }),
+      ).toBeNull();
+
+      // Temporary org stays temporary when setOrgSlug is called (L1)
+      const tempOrgId = await deriveOrgId(BOUNCER_ISSUER, "org|org_temp_slug_safe");
+      const tempStub = env.ORG_DO.getByName(doNames.org(tempOrgId));
+      const initTemp = await tempStub.initOrg({
+        orgId: tempOrgId,
+        name: "Temp Workspace",
+        temporary: true,
+        temporaryExpiresAt: Date.now() + 3_600_000,
+      });
+      expect(initTemp.temporary).toBe(true);
+      expect(await tempStub.setOrgSlug("temp-slug", { onlyIfMissing: false })).toEqual({
+        updated: true,
+        orgSlug: "temp-slug",
+      });
+      const tempRow = await runInDurableObject(tempStub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ temporary: number; plan: string; org_slug: string | null }>(
+            "SELECT temporary, plan, org_slug FROM _org_meta LIMIT 1",
+          )
+          .toArray()[0]!,
+      );
+      expect(tempRow).toEqual({ temporary: 1, plan: "temporary", org_slug: "temp-slug" });
+    } finally {
+      restore();
+    }
+  });
+
+  it("swallows OrgDO mirror errors on createBouncerOrg/updateBouncerOrg (M4) and clears org_slug on deleteBouncerOrgAsApp (L2)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const bouncerOrgId = "org_mirror_resilient";
+      const flamingoOrgId = await deriveOrgId(BOUNCER_ISSUER, `org|${bouncerOrgId}`);
+      const orgStub = env.ORG_DO.getByName(doNames.org(flamingoOrgId));
+      await orgStub.initOrg({
+        orgId: flamingoOrgId,
+        name: "Resilient Org",
+        slug: "initial-slug",
+        opsLimit: 100_000,
+        bouncerOrgId,
+      });
+
+      fakeBouncer.onApi("POST", "/api/v1/orgs", () =>
+        Response.json({
+          object: "organization",
+          id: bouncerOrgId,
+          name: "Resilient Org",
+          slug: "created-slug",
+          domains: [],
+          auto_join_domains: false,
+          auto_domain_org: false,
+          metadata: {},
+          created_at: 1_700_000_000,
+          updated_at: 1_700_000_000,
+        }),
+      );
+      fakeBouncer.onApi("PATCH", `/api/v1/orgs/${bouncerOrgId}`, () =>
+        Response.json({
+          object: "organization",
+          id: bouncerOrgId,
+          name: "Resilient Org",
+          slug: "updated-slug",
+          domains: [],
+          auto_join_domains: false,
+          auto_domain_org: false,
+          metadata: {},
+          created_at: 1_700_000_000,
+          updated_at: 1_700_000_001,
+        }),
+      );
+      fakeBouncer.onApi("DELETE", `/api/v1/orgs/${bouncerOrgId}`, () =>
+        Response.json({ deleted: true, id: bouncerOrgId }),
+      );
+
+      // Wrap env with a failing ORG_DO.setOrgSlug to prove Bouncer create/update never fail on DO error (M4)
+      const failingOrgEnv: Env = {
+        ...env,
+        ORG_DO: {
+          getByName: () => ({
+            setOrgSlug: async () => {
+              throw new Error("simulated DO outage");
+            },
+          }),
+        } as unknown as Env["ORG_DO"],
+      };
+
+      const session = {
+        userId: "usr_resilient_1",
+        orgId: flamingoOrgId,
+        issuer: BOUNCER_ISSUER,
+        bouncerSub: "sub_resilient_1",
+        name: "Resilient Admin",
+        username: null,
+        roles: ["admin", "member"],
+        permissions: [],
+        bouncerOrgId,
+        orgName: "Resilient Org",
+        orgSlug: "initial-slug",
+        appAdmin: true,
+        sessionId: null,
+        impersonating: null,
+        temporary: false,
+        temporaryExpiresAt: null,
+      };
+
+      const created = await createBouncerOrg(failingOrgEnv, APP_ORIGIN, session, {
+        name: "Resilient Org",
+        slug: "created-slug",
+      });
+      expect(created.slug).toBe("created-slug");
+
+      const updated = await updateBouncerOrg(failingOrgEnv, APP_ORIGIN, session, bouncerOrgId, {
+        slug: "updated-slug",
+      });
+      expect(updated.slug).toBe("updated-slug");
+
+      // Normal deleteBouncerOrgAsApp clears org_slug in OrgDO (L2)
+      expect(await orgStub.getOrgSlug()).toBe("initial-slug");
+      const deleted = await deleteBouncerOrgAsApp(env, APP_ORIGIN, bouncerOrgId);
+      expect(deleted).toEqual({ deleted: true, id: bouncerOrgId });
+      expect(await orgStub.getOrgSlug()).toBeNull();
     } finally {
       restore();
     }

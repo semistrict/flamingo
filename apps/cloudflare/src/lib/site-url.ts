@@ -194,7 +194,7 @@ export function resolveDatabaseSiteUrl(input: ResolveDatabaseSiteUrlInput): stri
 export function resolveDatabaseSiteUrl(input: ResolveDatabaseSiteUrlInput): string | null {
   if (input.hasSite === false) return null;
   const rawRoute = (input.siteRoute ?? "").replace(/^\/+/, "");
-  const cleanRoute = rawRoute === "index.html" || rawRoute === "index.html/" ? "" : rawRoute;
+  const cleanRoute = rawRoute.replace(/(^|\/)index\.html\/?$/, "$1");
   return `${resolveDatabaseSiteBaseUrl(input)}${cleanRoute}`;
 }
 

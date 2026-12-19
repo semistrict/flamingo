@@ -86,6 +86,11 @@ export interface InitOrgResult {
   temporary?: boolean;
 }
 
+export interface SetOrgSlugResult {
+  updated: boolean;
+  orgSlug: string | null;
+}
+
 export interface OrgLifecycleDependencies {
   /** Durable Object SQLite, transaction, and alarm primitives only (never full ctx or OrgDO). */
   sql: SqlStorage;
@@ -125,6 +130,51 @@ export class OrgLifecycleStore {
       throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
     }
     return row;
+  }
+
+  /**
+   * Narrowly set or clear `_org_meta.org_slug` without running `initOrg` or promoting
+   * temporary organizations. When `onlyIfMissing` is true, preserves any existing slug.
+   */
+  setOrgSlug(
+    slug: string | null,
+    opts?: { onlyIfMissing?: boolean },
+  ): SetOrgSlugResult {
+    return this.deps.transactionSync(() => {
+      const existing = this.getMetaOrNull();
+      if (!existing) {
+        return { updated: false, orgSlug: null };
+      }
+
+      if (slug === null) {
+        if (opts?.onlyIfMissing || existing.org_slug === null) {
+          return { updated: false, orgSlug: existing.org_slug };
+        }
+        this.deps.sql.exec(
+          "UPDATE _org_meta SET org_slug = NULL WHERE org_id = ?",
+          existing.org_id,
+        );
+        return { updated: true, orgSlug: null };
+      }
+
+      const normalized = slug.trim().toLowerCase();
+      if (!isValidSlug(normalized)) {
+        return { updated: false, orgSlug: existing.org_slug };
+      }
+      if (opts?.onlyIfMissing && existing.org_slug !== null) {
+        return { updated: false, orgSlug: existing.org_slug };
+      }
+      if (existing.org_slug === normalized) {
+        return { updated: false, orgSlug: existing.org_slug };
+      }
+
+      this.deps.sql.exec(
+        "UPDATE _org_meta SET org_slug = ? WHERE org_id = ?",
+        normalized,
+        existing.org_id,
+      );
+      return { updated: true, orgSlug: normalized };
+    });
   }
 
   /** Set the alarm for `at` unless it is already set earlier. */

@@ -19,6 +19,7 @@ import {
   filterDatabasesByChips,
   getViewHeader,
   HOME_MAGIC_VIEWS,
+  resolveEffectiveFilters,
   selectViewDatabases,
   sortDatabases,
 } from "../src/components/home/home-helpers.ts";
@@ -252,12 +253,35 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
     );
 
     expect(databaseSitePath("tnt_1", "db_1", "/index.html", null)).toBe("/sites/tnt_1/db_1/");
+    expect(databaseSitePath("tnt_1", "db_1", "/foo/index.html", null)).toBe("/sites/tnt_1/db_1/foo/");
     expect(databaseSitePath("tnt_1", "db_1", "/index.html", "https://acme.test/s/acme/app/")).toBe(
       "https://acme.test/s/acme/app/",
     );
   });
 
-  it("redirects legacy sidebar view paths (/opened, /edited, /databases, /mine, /recent, /unfiled) to `/` with sort/filter", async () => {
+  it("computes effectiveFilters cleanly across views and empty-folder states (L6)", () => {
+    // Outside databases and folder views, chip filters are cleared completely
+    expect(resolveEffectiveFilters(["site", "mine"], { kind: "magic", view: "starred" }, 2)).toEqual([]);
+    expect(resolveEffectiveFilters(["site", "unfiled"], { kind: "magic", view: "templates" }, 2)).toEqual([]);
+    expect(resolveEffectiveFilters(["recent"], { kind: "magic", view: "inbox" }, 2)).toEqual([]);
+
+    // Inside a folder view, `unfiled` is stripped while other filters stay active
+    expect(
+      resolveEffectiveFilters(["site", "mine", "unfiled"], { kind: "folder", folderId: "fld_1" }, 2),
+    ).toEqual(["site", "mine"]);
+    expect(resolveEffectiveFilters(["unfiled"], { kind: "folder", folderId: "fld_1" }, 2)).toEqual([]);
+
+    // On Databases view: `unfiled` is stripped when folders.length === 0, kept when folders exist
+    expect(
+      resolveEffectiveFilters(["site", "unfiled"], { kind: "magic", view: "databases" }, 0),
+    ).toEqual(["site"]);
+    expect(resolveEffectiveFilters(["unfiled"], { kind: "magic", view: "databases" }, 0)).toEqual([]);
+    expect(
+      resolveEffectiveFilters(["site", "unfiled"], { kind: "magic", view: "databases" }, 1),
+    ).toEqual(["site", "unfiled"]);
+  });
+
+  it("redirects legacy sidebar view paths (/opened, /edited, /databases, /mine, /recent, /unfiled) to `/` preserving q, sort, and filter (L4)", async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -275,12 +299,18 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
 
       const legacyPaths: Array<[string, string]> = [
         ["/opened", "/"],
+        ["/opened?sort=name&filter=site", "/?sort=name&filter=site"],
         ["/databases", "/"],
+        ["/databases?q=ops&sort=edited&filter=mine", "/?q=ops&sort=edited&filter=mine"],
         ["/edited", "/?sort=edited"],
         ["/edited?q=crm", "/?q=crm&sort=edited"],
+        ["/edited?q=crm&filter=site", "/?q=crm&sort=edited&filter=site"],
         ["/mine", "/?filter=mine"],
+        ["/mine?sort=edited&filter=site", "/?sort=edited&filter=site%2Cmine"],
         ["/recent", "/?filter=recent"],
+        ["/recent?q=app&sort=newest&filter=mine", "/?q=app&sort=newest&filter=mine%2Crecent"],
         ["/unfiled", "/?filter=unfiled"],
+        ["/unfiled?sort=name&filter=site", "/?sort=name&filter=site%2Cunfiled"],
       ];
       for (const [from, expected] of legacyPaths) {
         const res = await SELF.fetch(`${APP_ORIGIN}${from}`, { headers, redirect: "manual" });
@@ -288,11 +318,37 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
         expect(res.headers.get("Location"), from).toBe(expected);
       }
 
-      // `/` renders 200 directly with Databases header (not "Sites")
-      const homeRes = await SELF.fetch(`${APP_ORIGIN}/`, { headers });
+      // `/` renders 200 directly with Databases header (not "Sites") and hides stale `unfiled` badge when no folders exist
+      const homeRes = await SELF.fetch(`${APP_ORIGIN}/?filter=unfiled`, { headers });
       expect(homeRes.status).toBe(200);
       const html = await homeRes.text();
       expect(html).toContain("Databases");
+      expect(html).not.toContain("Clear filters");
+
+      // Create a folder and verify sidebar & mobile nav links preserve sort & filter (stripping `unfiled` on folder links) (L5)
+      const folderRes = await SELF.fetch(`${APP_ORIGIN}/api/console/folders`, {
+        method: "POST",
+        headers: { ...headers, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Operations" }),
+      });
+      expect(folderRes.status).toBe(201);
+      const folder = (await folderRes.json()) as { id: string };
+
+      const filteredHomeRes = await SELF.fetch(
+        `${APP_ORIGIN}/?sort=edited&filter=site,unfiled`,
+        { headers },
+      );
+      expect(filteredHomeRes.status).toBe(200);
+      const filteredHtml = await filteredHomeRes.text();
+      expect(filteredHtml).toContain(`/?sort=edited&amp;filter=site%2Cunfiled`);
+      expect(filteredHtml).toContain(`/folders/${folder.id}?sort=edited&amp;filter=site`);
+
+      // `/starred?filter=site` never renders stale filter empty-state copy or Clear filters button (L6)
+      const starredRes = await SELF.fetch(`${APP_ORIGIN}/starred?filter=site`, { headers });
+      expect(starredRes.status).toBe(200);
+      const starredHtml = await starredRes.text();
+      expect(starredHtml).not.toContain("match the selected filters");
+      expect(starredHtml).not.toContain("Clear filters");
     } finally {
       restore();
     }

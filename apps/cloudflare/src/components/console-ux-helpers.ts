@@ -242,6 +242,24 @@ export function validateWorkspaceSearch(search: Record<string, unknown>): Worksp
   return out;
 }
 
+export function mergeWorkspaceRedirectSearch(
+  search: WorkspaceSearch,
+  implied?: {
+    sort?: DatabaseSortKey;
+    filters?: readonly DatabaseFilterKey[];
+  },
+): WorkspaceSearch {
+  const existingFilters = parseDatabaseFilters(search.filter);
+  const mergedFilters = implied?.filters
+    ? [...existingFilters, ...implied.filters]
+    : existingFilters;
+  return buildWorkspaceSearch({
+    q: search.q,
+    sort: search.sort ?? implied?.sort,
+    filters: mergedFilters,
+  });
+}
+
 export function resolveWorkspaceViewFromPath(pathname: string): WorkspaceViewId {
   const normalized = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   return PATH_TO_WORKSPACE_VIEW.get(normalized) ?? "databases";
@@ -253,45 +271,49 @@ export type LegacyWorkspaceRedirect =
 
 /**
  * Resolve legacy `/?view=...` and `/?folder=...` URLs into clean path routes
- * (and inline sort/filter query params on `/`) while preserving the optional `?q=` search filter.
+ * (and inline sort/filter query params on `/`) while preserving incoming `q`, `sort`, and `filter`.
  */
 export function resolveLegacyWorkspaceRedirect(
   search: Record<string, unknown>,
 ): LegacyWorkspaceRedirect | null {
-  const q = typeof search.q === "string" && search.q.trim() ? search.q : undefined;
-  const preservedSearch: WorkspaceSearch = q ? { q } : {};
+  const validated = validateWorkspaceSearch(search);
+  const queryOnlySearch: WorkspaceSearch = validated.q ? { q: validated.q } : {};
 
   const rawFolder = typeof search.folder === "string" ? search.folder.trim() : "";
   if (rawFolder) {
     return {
       to: "/folders/$folderId",
       params: { folderId: rawFolder },
-      search: preservedSearch,
+      search: buildWorkspaceSearch({
+        q: validated.q,
+        sort: validated.sort,
+        filters: parseDatabaseFilters(validated.filter).filter((f) => f !== "unfiled"),
+      }),
     };
   }
 
   const rawView = typeof search.view === "string" ? search.view.trim() : "";
   switch (rawView) {
     case "inbox":
-      return { to: "/inbox", search: preservedSearch };
+      return { to: "/inbox", search: queryOnlySearch };
     case "starred":
-      return { to: "/starred", search: preservedSearch };
+      return { to: "/starred", search: queryOnlySearch };
     case "templates":
-      return { to: "/templates", search: preservedSearch };
+      return { to: "/templates", search: queryOnlySearch };
     case "databases":
     case "all":
     case "opened":
-      return { to: "/", search: preservedSearch };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated) };
     case "edited":
-      return { to: "/", search: { ...preservedSearch, sort: "edited" } };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { sort: "edited" }) };
     case "sites":
-      return { to: "/", search: { ...preservedSearch, filter: "site" } };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["site"] }) };
     case "mine":
-      return { to: "/", search: { ...preservedSearch, filter: "mine" } };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["mine"] }) };
     case "recent":
-      return { to: "/", search: { ...preservedSearch, filter: "recent" } };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["recent"] }) };
     case "unfiled":
-      return { to: "/", search: { ...preservedSearch, filter: "unfiled" } };
+      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["unfiled"] }) };
     default:
       return null;
   }

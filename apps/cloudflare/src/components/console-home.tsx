@@ -33,6 +33,7 @@ import {
   getStarredSidebarItems,
   getViewHeader,
   HOME_MAGIC_VIEWS,
+  resolveEffectiveFilters,
   selectScopeDatabases,
   selectViewDatabases,
   sortFolders,
@@ -141,7 +142,25 @@ export function ConsoleHome({
     return routeSelection;
   }, [routeSelection, folderById]);
 
+  const effectiveFilters = useMemo(
+    () => resolveEffectiveFilters(activeFilters, selection, folders.length),
+    [activeFilters, selection, folders.length],
+  );
+
   const filterSearch = useMemo(() => buildFilterSearch(filter), [filter]);
+  const workspaceSearch = useMemo(
+    () => buildWorkspaceSearch({ q: filter, sort, filters: effectiveFilters }),
+    [filter, sort, effectiveFilters],
+  );
+  const folderWorkspaceSearch = useMemo(
+    () =>
+      buildWorkspaceSearch({
+        q: filter,
+        sort,
+        filters: effectiveFilters.filter((f) => f !== "unfiled"),
+      }),
+    [filter, sort, effectiveFilters],
+  );
 
   function navigateToSelection(
     next: ActiveSelection,
@@ -154,7 +173,7 @@ export function ConsoleHome({
   ) {
     const q = opts?.nextFilter ?? filter;
     const nextSort = opts?.nextSort ?? sort;
-    const nextFilters = opts?.nextFilters ?? activeFilters;
+    const nextFilters = opts?.nextFilters ?? effectiveFilters;
     const replace = opts?.replace ?? false;
 
     if (next.kind === "folder") {
@@ -198,7 +217,7 @@ export function ConsoleHome({
   }
 
   function handleToggleFilter(key: DatabaseFilterKey) {
-    const nextFilters = toggleDatabaseFilter(activeFilters, key);
+    const nextFilters = toggleDatabaseFilter(effectiveFilters, key);
     setActiveFilters(nextFilters);
     navigateToSelection(selection, { replace: true, nextFilters });
   }
@@ -256,7 +275,7 @@ export function ConsoleHome({
         ownTemplatesByDbId,
         folderById,
         sort,
-        activeFilters,
+        activeFilters: effectiveFilters,
       }),
     [
       databases,
@@ -266,7 +285,7 @@ export function ConsoleHome({
       ownTemplatesByDbId,
       folderById,
       sort,
-      activeFilters,
+      effectiveFilters,
     ],
   );
 
@@ -299,7 +318,7 @@ export function ConsoleHome({
         unreadInboxCount,
         featuredTemplateCount: featuredTemplates.length,
         sort,
-        activeFilters,
+        activeFilters: effectiveFilters,
       }),
     [
       selection,
@@ -311,7 +330,7 @@ export function ConsoleHome({
       unreadInboxCount,
       featuredTemplates.length,
       sort,
-      activeFilters,
+      effectiveFilters,
     ],
   );
 
@@ -368,6 +387,7 @@ export function ConsoleHome({
           counts={counts}
           unreadInboxCount={unreadInboxCount}
           filterSearch={filterSearch}
+          workspaceSearch={workspaceSearch}
           onCreateFolder={dialogs.openCreateFolderModal}
         />
 
@@ -381,6 +401,7 @@ export function ConsoleHome({
             counts={counts}
             unreadInboxCount={unreadInboxCount}
             filterSearch={filterSearch}
+            workspaceSearch={workspaceSearch}
             dropTarget={actions.dropTarget}
             onClearDropTarget={() => actions.setDropTarget(null)}
             onTargetDragOver={actions.handleTargetDragOver}
@@ -465,10 +486,10 @@ export function ConsoleHome({
                 folderById={folderById}
                 ownTemplatesByDbId={ownTemplatesByDbId}
                 sort={sort}
-                activeFilters={activeFilters}
+                activeFilters={effectiveFilters}
                 filterCounts={filterCounts}
                 filter={filter}
-                filterSearch={filterSearch}
+                filterSearch={folderWorkspaceSearch}
                 newDbIds={newDbIds}
                 movingDbIds={actions.movingDbIds}
                 starringDbIds={actions.starringDbIds}

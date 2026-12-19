@@ -25,6 +25,7 @@ import {
   OrgLifecycleStore,
   type InitOrgInput,
   type InitOrgResult,
+  type SetOrgSlugResult,
 } from "./org-lifecycle.ts";
 import {
   OrgTemplatesStore,
@@ -434,6 +435,14 @@ export class OrgDO extends FlamingoDurableObject {
   /** Last Bouncer-synced organization slug, if any (Bouncer's `organization.slug` is authoritative). */
   async getOrgSlug(): Promise<string | null> {
     return this.lifecycle.getMetaOrNull()?.org_slug ?? null;
+  }
+
+  /** Narrowly set or clear this org's cached Bouncer slug without promoting temporary orgs. */
+  async setOrgSlug(
+    slug: string | null,
+    opts?: { onlyIfMissing?: boolean },
+  ): Promise<SetOrgSlugResult> {
+    return this.lifecycle.setOrgSlug(slug, opts);
   }
 
   async resolveDatabaseSlug(slug: string): Promise<ResolvedDatabaseSlug | null> {

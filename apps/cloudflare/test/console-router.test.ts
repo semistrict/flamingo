@@ -8,6 +8,7 @@ import {
   canonicalizeConsoleHref,
   isCanonicalSettingsSection,
   isInspectorRouteTab,
+  mergeWorkspaceRedirectSearch,
   resolveLegacyInspectorRedirect,
   resolveLegacySettingsRedirect,
   resolveLegacyWorkspaceRedirect,
@@ -67,6 +68,35 @@ describe("Console path routing — pure helpers", () => {
       params: { folderId: "fld_42" },
       search: { q: "crm" },
     });
+    // Preserves & merges incoming q, sort, and filter across redirects (L4)
+    expect(
+      resolveLegacyWorkspaceRedirect({ view: "edited", q: "crm", filter: "site" }),
+    ).toEqual({
+      to: "/",
+      search: { q: "crm", sort: "edited", filter: "site" },
+    });
+    expect(
+      resolveLegacyWorkspaceRedirect({ view: "mine", sort: "edited", filter: "site" }),
+    ).toEqual({
+      to: "/",
+      search: { sort: "edited", filter: "site,mine" },
+    });
+    expect(
+      resolveLegacyWorkspaceRedirect({ view: "all", sort: "name", filter: "recent" }),
+    ).toEqual({
+      to: "/",
+      search: { sort: "name", filter: "recent" },
+    });
+    expect(
+      resolveLegacyWorkspaceRedirect({ folder: "fld_42", q: "crm", sort: "edited", filter: "site,unfiled" }),
+    ).toEqual({
+      to: "/folders/$folderId",
+      params: { folderId: "fld_42" },
+      search: { q: "crm", sort: "edited", filter: "site" },
+    });
+    expect(
+      mergeWorkspaceRedirectSearch({ q: "ops", sort: "newest", filter: "site" }, { filters: ["mine"] }),
+    ).toEqual({ q: "ops", sort: "newest", filter: "site,mine" });
     expect(resolveLegacyWorkspaceRedirect({ view: "not-a-view" })).toBeNull();
     expect(resolveLegacyWorkspaceRedirect({ q: "only-filter" })).toBeNull();
   });
@@ -306,9 +336,12 @@ describe("Console path routing — SSR redirects and route-scoped Settings loade
         ["/?view=starred&q=prod", "/starred?q=prod"],
         ["/?view=recent", "/?filter=recent"],
         ["/?view=edited", "/?sort=edited"],
+        ["/?view=edited&filter=site", "/?sort=edited&filter=site"],
+        ["/?view=mine&sort=edited&filter=site", "/?sort=edited&filter=site%2Cmine"],
         ["/?view=all", "/"],
         ["/?view=sites", "/?filter=site"],
         ["/?folder=fld_alpha", "/folders/fld_alpha"],
+        ["/?folder=fld_alpha&sort=edited&filter=site,unfiled", "/folders/fld_alpha?sort=edited&filter=site"],
       ];
       for (const [from, expectedLocation] of workspaceCases) {
         const res = await SELF.fetch(`${APP_ORIGIN}${from}`, { headers, redirect: "manual" });

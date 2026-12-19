@@ -9,7 +9,6 @@ import {
   getBouncerClient,
   getBouncerIssuerUrl,
   requireSessionOrg,
-  resolveAppOrigin,
 } from "./client.ts";
 import {
   deriveOrgId,
@@ -62,8 +61,7 @@ function roleSlugs(
 
 async function mirrorOrgSlugToFlamingo(
   env: Env,
-  origin: string,
-  bouncerOrg: { id: string; name: string; slug: string },
+  bouncerOrg: { id: string; slug: string },
   opts?: { clearRoutingCache?: boolean },
 ): Promise<string> {
   const issuer = getBouncerIssuerUrl(env);
@@ -78,15 +76,14 @@ async function mirrorOrgSlugToFlamingo(
     clearOrgSlugCache();
   }
   if (normalizedSlug) {
-    await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).initOrg({
-      orgId: flamingoOrgId,
-      name: bouncerOrg.name,
-      slug: normalizedSlug,
-      opsLimit: 250_000,
-      bouncerOrgId: bouncerOrg.id,
-      appOrigin: resolveAppOrigin(env, origin),
-    });
     primeOrgSlugCache(env, normalizedSlug, flamingoOrgId);
+    try {
+      await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).setOrgSlug(normalizedSlug, {
+        onlyIfMissing: false,
+      });
+    } catch (err) {
+      console.error("[bouncer] failed to mirror org slug to OrgDO:", err);
+    }
   }
   return flamingoOrgId;
 }
@@ -107,7 +104,7 @@ export async function createBouncerOrg(
 }> {
   const params = typeof input === "string" ? { name: input } : input;
   const created = await bouncerApi(getBouncerClient(env, origin).createOrg(params, actingFor(session)));
-  await mirrorOrgSlugToFlamingo(env, origin, created);
+  await mirrorOrgSlugToFlamingo(env, created);
   return {
     id: created.id,
     name: created.name,
@@ -134,7 +131,7 @@ export async function updateBouncerOrg(
   auto_domain_org: boolean;
 }> {
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch, actingFor(session)));
-  await mirrorOrgSlugToFlamingo(env, origin, updated, {
+  await mirrorOrgSlugToFlamingo(env, updated, {
     clearRoutingCache: patch.slug !== undefined,
   });
   return {
@@ -174,7 +171,7 @@ export async function createBouncerOrgAsApp(
   input: BouncerOrgCreateInput,
 ): Promise<SuperadminBouncerOrgItem> {
   const created = await bouncerApi(getBouncerClient(env, origin).createOrg(input));
-  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, origin, created);
+  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, created);
   return {
     id: created.id,
     flamingoOrgId,
@@ -194,7 +191,7 @@ export async function updateBouncerOrgAsApp(
   patch: BouncerOrgUpdateInput,
 ): Promise<SuperadminBouncerOrgItem> {
   const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch));
-  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, origin, updated, {
+  const flamingoOrgId = await mirrorOrgSlugToFlamingo(env, updated, {
     clearRoutingCache: patch.slug !== undefined,
   });
   return {
@@ -215,8 +212,17 @@ export async function deleteBouncerOrgAsApp(
   orgId: string,
 ): Promise<{ deleted: true; id: string }> {
   await bouncerApi(getBouncerClient(env, origin).deleteOrg(orgId));
-  invalidateBouncerOrgSlugCache(getBouncerIssuerUrl(env), orgId);
+  const issuer = getBouncerIssuerUrl(env);
+  invalidateBouncerOrgSlugCache(issuer, orgId);
   clearOrgSlugCache();
+  try {
+    const flamingoOrgId = await deriveOrgId(issuer, `org|${orgId}`);
+    await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).setOrgSlug(null, {
+      onlyIfMissing: false,
+    });
+  } catch (err) {
+    console.error("[bouncer] failed to clear deleted org slug in OrgDO:", err);
+  }
   return { deleted: true, id: orgId };
 }
 

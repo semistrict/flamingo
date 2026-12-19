@@ -83,13 +83,9 @@ export function databaseSitePath(
   const canonicalShort = siteUrl?.trim();
   if (canonicalShort) return canonicalShort;
   const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
-  const normalized =
-    !siteRoute || siteRoute === "/" || siteRoute === "/index.html" || siteRoute === "index.html"
-      ? "/"
-      : siteRoute.startsWith("/")
-        ? siteRoute
-        : `/${siteRoute}`;
-  return `${base}${normalized}`;
+  const rawRoute = (siteRoute ?? "").replace(/^\/+/, "");
+  const cleanRoute = rawRoute.replace(/(^|\/)index\.html\/?$/, "$1");
+  return `${base}/${cleanRoute}`;
 }
 
 export function formatApiError(data: unknown, status: number): string {
@@ -280,6 +276,27 @@ export function filterDatabasesByChips(
     }
     return true;
   });
+}
+
+/**
+ * Resolve the filters that actually apply to the current selection and folder state:
+ * - Outside `databases` and `folder` views (`starred`, `templates`, `inbox`), no chip filters apply.
+ * - Inside a folder or when no folders exist, `"unfiled"` is stripped so hidden chips never show
+ *   stale badges or a stray "Clear filters" button.
+ */
+export function resolveEffectiveFilters(
+  activeFilters: readonly DatabaseFilterKey[],
+  selection: ActiveSelection,
+  folderCount: number,
+): DatabaseFilterKey[] {
+  const isDatabasesView = selection.kind === "magic" && selection.view === "databases";
+  if (!isDatabasesView && selection.kind !== "folder") {
+    return [];
+  }
+  if (selection.kind === "folder" || folderCount === 0) {
+    return activeFilters.filter((f) => f !== "unfiled");
+  }
+  return [...activeFilters];
 }
 
 export function selectScopeDatabases(

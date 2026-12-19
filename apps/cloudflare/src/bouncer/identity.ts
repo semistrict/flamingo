@@ -12,7 +12,6 @@ import {
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { primeOrgSlugCache } from "../sites/routing.ts";
 import { getBouncerClient, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
@@ -199,11 +198,12 @@ export async function resolveBouncerOrgSlug(
     return cached.slug;
   }
   if (!resolvedOrigin || !env.BOUNCER_ORIGIN_SEED?.trim()) {
-    return null;
+    return cached?.slug ?? null;
   }
 
   let pending = inFlightBouncerOrgSlugs.get(key);
   if (!pending) {
+    const previousValidSlug = cached?.slug ?? null;
     pending = getBouncerClient(env, resolvedOrigin)
       .getOrg(bouncerOrgId)
       .then((org) => {
@@ -212,6 +212,20 @@ export async function resolveBouncerOrgSlug(
         return slug;
       })
       .catch(() => {
+        const latest = bouncerOrgSlugCache.get(key);
+        if (latest && latest.expiresAt > Date.now() && latest.slug) {
+          return latest.slug;
+        }
+        const preservedSlug = latest?.slug ?? previousValidSlug;
+        if (preservedSlug) {
+          setCachedBouncerOrgSlug(
+            issuer,
+            bouncerOrgId,
+            preservedSlug,
+            BOUNCER_ORG_SLUG_NEGATIVE_TTL_MS,
+          );
+          return preservedSlug;
+        }
         setCachedBouncerOrgSlug(issuer, bouncerOrgId, null);
         return null;
       })
@@ -232,48 +246,44 @@ export async function provisionBouncerIdentity(
   identity: FlamingoSession,
   appOrigin?: string,
 ): Promise<void> {
-  const resolvedOrigin = appOrigin
-    ? resolveAppOrigin(env, appOrigin)
-    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
-
-  let resolvedOrgSlug: string | null = normalizeOrgSlug(identity.orgSlug);
-  if (!resolvedOrgSlug && identity.bouncerOrgId && !identity.temporary) {
-    resolvedOrgSlug = await resolveBouncerOrgSlug(
-      env,
-      identity.issuer,
-      identity.bouncerOrgId,
-      resolvedOrigin,
-    );
-  }
-
   const key = `${identity.userId}|${identity.orgId}`;
   const fingerprint = JSON.stringify([
     identity.roles,
     identity.name,
     identity.orgName,
-    resolvedOrgSlug,
     identity.temporary,
     identity.temporaryExpiresAt,
   ]);
   if (provisioned.get(key) === fingerprint) return;
 
-  await env.ORG_DO.getByName(doNames.org(identity.orgId)).initOrg({
-    orgId: identity.orgId,
-    name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
-    opsLimit: 250_000,
-    temporary: identity.temporary,
-    temporaryExpiresAt: identity.temporaryExpiresAt !== null ? identity.temporaryExpiresAt * 1000 : null,
-    bouncerOrgId: identity.bouncerOrgId,
-    appOrigin: resolvedOrigin,
-    ...(resolvedOrgSlug ? { slug: resolvedOrgSlug } : {}),
-  });
-  if (resolvedOrgSlug) {
-    primeOrgSlugCache(env, resolvedOrgSlug, identity.orgId);
-  }
+  const resolvedOrigin = appOrigin
+    ? resolveAppOrigin(env, appOrigin)
+    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
+  const claimOrgSlug = normalizeOrgSlug(identity.orgSlug);
+  const orgStub = env.ORG_DO.getByName(doNames.org(identity.orgId));
+
+  const [, resolvedOrgSlug] = await Promise.all([
+    orgStub.initOrg({
+      orgId: identity.orgId,
+      name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
+      opsLimit: 250_000,
+      temporary: identity.temporary,
+      temporaryExpiresAt: identity.temporaryExpiresAt !== null ? identity.temporaryExpiresAt * 1000 : null,
+      bouncerOrgId: identity.bouncerOrgId,
+      appOrigin: resolvedOrigin,
+    }),
+    claimOrgSlug
+      ? Promise.resolve(claimOrgSlug)
+      : identity.bouncerOrgId && !identity.temporary
+        ? resolveBouncerOrgSlug(env, identity.issuer, identity.bouncerOrgId, resolvedOrigin)
+        : Promise.resolve(null),
+  ]);
+
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
   // The org link is an independent insert. MemberDO defaults new members to
   // all databases and preserves existing grants when dbGrants is omitted.
   await Promise.all([
+    ...(resolvedOrgSlug ? [orgStub.setOrgSlug(resolvedOrgSlug, { onlyIfMissing: true })] : []),
     userStub.upsertUser({
       userId: identity.userId,
       issuer: identity.issuer,
@@ -364,29 +374,41 @@ export async function syncBouncerAccessTokenToDos(
     const resolvedOrigin = appOrigin
       ? resolveAppOrigin(env, appOrigin)
       : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
-    let resolvedOrgSlug: string | null = extractClaimOrgSlug(claims);
-    if (!resolvedOrgSlug && bouncerOrgId) {
-      resolvedOrgSlug = await resolveBouncerOrgSlug(env, issuer, bouncerOrgId, resolvedOrigin);
-    }
-    await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
+    const claimOrgSlug = extractClaimOrgSlug(claims);
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    const [, resolvedOrgSlug] = await Promise.all([
+      orgStub.initOrg({
+        orgId,
+        name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
+        opsLimit: 250_000,
+        bouncerOrgId: bouncerOrgId ?? null,
+        appOrigin: resolvedOrigin,
+      }),
+      claimOrgSlug
+        ? Promise.resolve(claimOrgSlug)
+        : bouncerOrgId
+          ? resolveBouncerOrgSlug(env, issuer, bouncerOrgId, resolvedOrigin)
+          : Promise.resolve(null),
+    ]);
+    await Promise.all([
+      ...(resolvedOrgSlug ? [orgStub.setOrgSlug(resolvedOrgSlug, { onlyIfMissing: true })] : []),
+      env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
+        orgId,
+        principalId,
+        principalType: "agent",
+        roles,
+        dbGrants: ["*"],
+      }),
+    ]);
+  } else {
+    await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
       orgId,
-      name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
-      opsLimit: 250_000,
-      bouncerOrgId: bouncerOrgId ?? null,
-      appOrigin: resolvedOrigin,
-      ...(resolvedOrgSlug ? { slug: resolvedOrgSlug } : {}),
+      principalId,
+      principalType: "agent",
+      roles,
+      dbGrants: ["*"],
     });
-    if (resolvedOrgSlug) {
-      primeOrgSlugCache(env, resolvedOrgSlug, orgId);
-    }
   }
-  await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
-    orgId,
-    principalId,
-    principalType: "agent",
-    roles,
-    dbGrants: ["*"],
-  });
 
   return {
     principalId,

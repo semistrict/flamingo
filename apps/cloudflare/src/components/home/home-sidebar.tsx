@@ -17,6 +17,8 @@ import {
 import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
 import {
+  buildWorkspaceSearch,
+  parseDatabaseFilters,
   WORKSPACE_VIEW_PATHS,
   type WorkspaceSearch,
 } from "../console-ux-helpers.ts";
@@ -61,6 +63,12 @@ export function buildMagicNavItems(counts: HomeCounts): MagicNavItem[] {
   ];
 }
 
+function toFolderSearch(search: WorkspaceSearch): WorkspaceSearch {
+  if (!search.filter) return search;
+  const remaining = parseDatabaseFilters(search.filter).filter((f) => f !== "unfiled");
+  return buildWorkspaceSearch({ q: search.q, sort: search.sort, filters: remaining });
+}
+
 export interface HomeMobileNavProps {
   selection: ActiveSelection;
   magicItems: MagicNavItem[];
@@ -68,6 +76,7 @@ export interface HomeMobileNavProps {
   counts: HomeCounts;
   unreadInboxCount: number;
   filterSearch: WorkspaceSearch;
+  workspaceSearch: WorkspaceSearch;
   onCreateFolder: () => void;
 }
 
@@ -78,11 +87,13 @@ export function HomeMobileNav({
   counts,
   unreadInboxCount,
   filterSearch,
+  workspaceSearch,
   onCreateFolder,
 }: HomeMobileNavProps) {
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
   const isSelectedFolder = (folderId: string) =>
     selection.kind === "folder" && selection.folderId === folderId;
+  const folderSearch = toFolderSearch(workspaceSearch);
 
   return (
     <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden">
@@ -110,7 +121,7 @@ export function HomeMobileNav({
           <Link
             key={item.view}
             to={WORKSPACE_VIEW_PATHS[item.view]}
-            search={filterSearch}
+            search={item.view === "databases" ? workspaceSearch : filterSearch}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               active
                 ? "border-primary/50 bg-primary/15 text-foreground"
@@ -131,7 +142,7 @@ export function HomeMobileNav({
             key={folder.id}
             to="/folders/$folderId"
             params={{ folderId: folder.id }}
-            search={filterSearch}
+            search={folderSearch}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               active
                 ? "border-primary/50 bg-primary/15 text-foreground"
@@ -165,6 +176,7 @@ export interface HomeSidebarProps {
   counts: HomeCounts;
   unreadInboxCount: number;
   filterSearch: WorkspaceSearch;
+  workspaceSearch: WorkspaceSearch;
   dropTarget: string | null;
   onClearDropTarget: () => void;
   onTargetDragOver: (e: DragEvent, targetKey: string) => void;
@@ -184,6 +196,7 @@ export function HomeSidebar({
   counts,
   unreadInboxCount,
   filterSearch,
+  workspaceSearch,
   dropTarget,
   onClearDropTarget,
   onTargetDragOver,
@@ -196,6 +209,7 @@ export function HomeSidebar({
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
   const isSelectedFolder = (folderId: string) =>
     selection.kind === "folder" && selection.folderId === folderId;
+  const folderSearch = toFolderSearch(workspaceSearch);
 
   return (
     <aside className="hidden md:block">
@@ -241,7 +255,7 @@ export function HomeSidebar({
               <Link
                 key={item.view}
                 to={WORKSPACE_VIEW_PATHS[item.view]}
-                search={filterSearch}
+                search={item.view === "databases" ? workspaceSearch : filterSearch}
                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
                   active
                     ? "bg-accent font-medium text-foreground"
@@ -363,7 +377,7 @@ export function HomeSidebar({
                     <Link
                       to="/folders/$folderId"
                       params={{ folderId: folder.id }}
-                      search={filterSearch}
+                      search={folderSearch}
                       className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm"
                     >
                       {active ? (
