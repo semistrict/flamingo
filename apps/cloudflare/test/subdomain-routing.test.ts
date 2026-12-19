@@ -1305,7 +1305,11 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     });
 
     const oldQ4Url = new URL("https://acme.flamingo.test/q4-plan/tasks/9?filter=open");
-    const oldQ4Res = await handleSitePageRequest(new Request(oldQ4Url), subEnv, oldQ4Url);
+    const oldQ4Res = await handleSitePageRequest(
+      new Request(oldQ4Url, { headers: { Authorization: `Bearer ${site.apiKey}` } }),
+      subEnv,
+      oldQ4Url,
+    );
     expect(oldQ4Res?.status).toBe(308);
     expect(oldQ4Res?.headers.get("Location")).toBe("/issue-tracker/tasks/9?filter=open");
 
