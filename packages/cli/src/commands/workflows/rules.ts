@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
+import { ZodError } from "zod";
 import { parseRules, printRules } from "@flamingo/core";
 import { FlamingoError, RulesTestInputSchema, type RuleMethod } from "@flamingo/protocol";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
@@ -48,6 +49,20 @@ async function readDraftRulesOption(ctx: CliContext, raw: string | boolean | und
     return typeof loaded === "string" ? loaded : printRules(loaded);
   } catch (err) {
     if (err instanceof FlamingoError) throw err;
+    if (err instanceof SyntaxError || err instanceof ZodError) {
+      const issues =
+        err instanceof ZodError
+          ? err.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message }))
+          : undefined;
+      const summary =
+        err instanceof ZodError
+          ? issues!.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ")
+          : err.message;
+      throw new FlamingoError("INVALID_QUERY", `Invalid rules JSON AST in '--rules' file '${filePath}': ${summary}`, {
+        details: { option: "--rules", path: filePath, ...(issues ? { issues } : {}) },
+        hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
+      });
+    }
     const code = (err as NodeJS.ErrnoException)?.code;
     const message =
       code === "ENOENT"
@@ -71,9 +86,9 @@ async function readJsonOption(
 ): Promise<Record<string, unknown> | null | undefined> {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !raw.trim()) {
-    throw new FlamingoError("INVALID_QUERY", `--${flag} must be a JSON object or @<file>.`, {
+    throw new FlamingoError("INVALID_QUERY", `--${flag} must be a JSON object, @<file>, or - for stdin.`, {
       details: { field, flag },
-      hint: `Pass inline JSON (e.g. --${flag} '{...}') or @<file>.`,
+      hint: `Pass inline JSON (e.g. --${flag} '{...}'), @<file>, or - for stdin.`,
     });
   }
   const trimmed = raw.trim();
@@ -85,7 +100,7 @@ async function readJsonOption(
     if (!filePath) {
       throw new FlamingoError("INVALID_QUERY", `--${flag} requires a file path after '@'.`, {
         details: { field, flag, value: raw },
-        hint: `Pass inline JSON or '@path/to/${flag}.json'.`,
+        hint: `Pass inline JSON, '@path/to/${flag}.json', or - for stdin.`,
       });
     }
     const resolvedPath = resolve(ctx.cwd, filePath);
@@ -111,9 +126,9 @@ async function readJsonOption(
   try {
     parsedJson = JSON.parse(source);
   } catch {
-    throw new FlamingoError("INVALID_QUERY", `--${flag} must be valid JSON (or @<file>).`, {
+    throw new FlamingoError("INVALID_QUERY", `--${flag} must be valid JSON (or @<file>, or - for stdin).`, {
       details: { field, flag },
-      hint: `Pass a valid JSON object (e.g. --${flag} '{...}') or @<file>.`,
+      hint: `Pass a valid JSON object (e.g. --${flag} '{...}'), @<file>, or - for stdin.`,
     });
   }
 
@@ -242,23 +257,38 @@ const rulesTestCommand: CliCommand = {
     auth: {
       type: "string",
       valueName: "json",
-      description: "Simulated auth context as JSON object or @<file> (omitted = caller)",
+      description: "Simulated auth context as JSON object, @<file>, or - for stdin (omitted = caller)",
     },
     resource: {
       type: "string",
       valueName: "json",
-      description: "Stored document ({ data, ownerId?, sessionId? } or null) as JSON or @<file>",
+      description: "Stored document ({ data, ownerId?, sessionId? } or null) as JSON, @<file>, or - for stdin",
     },
     data: {
       type: "string",
       valueName: "json",
-      description: "Incoming request write data (request.resource.data) as JSON object or @<file>",
+      description: "Incoming request write data (request.resource.data) as JSON object, @<file>, or - for stdin",
     },
   },
   async run(ctx, { positionals: [rawMethod, rawPath], options }) {
     const method = parseRuleMethod(rawMethod);
     const path = parseTestPath(rawPath);
     const rules = await readDraftRulesOption(ctx, options.rules);
+    const stdinFlags = (
+      [
+        ["--auth", options.auth],
+        ["--resource", options.resource],
+        ["--data", options.data],
+      ] as const
+    )
+      .filter(([, value]) => typeof value === "string" && value.trim() === "-")
+      .map(([flag]) => flag);
+    if (stdinFlags.length > 1) {
+      throw new FlamingoError("INVALID_QUERY", "At most one option (--auth, --resource, or --data) may read from stdin ('-').", {
+        details: { options: stdinFlags },
+        hint: "Pass inline JSON or @<file> for the other options.",
+      });
+    }
     const auth = await readJsonOption(ctx, options.auth, "auth", "auth");
     const resource = await readJsonOption(ctx, options.resource, "resource", "resource", { allowNull: true });
     const requestData = await readJsonOption(ctx, options.data, "data", "requestData", { allowNull: true });

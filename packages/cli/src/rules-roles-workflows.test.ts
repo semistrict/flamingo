@@ -307,7 +307,7 @@ describe("flamingo rules & roles CLI workflows", () => {
   it("rejects invalid `rules test` methods, paths, files, and JSON options offline with INVALID_QUERY", async () => {
     const dirPath = join(workDir, "rules-dir");
     await mkdir(dirPath, { recursive: true });
-    await writeFile(join(workDir, "bad-ast.json"), JSON.stringify({ notAnAst: true }), "utf8");
+    await writeFile(join(workDir, "bad-ast.json"), JSON.stringify({ matches: "not-an-array" }), "utf8");
     await writeFile(join(workDir, "bad.json"), "{not valid json", "utf8");
 
     const cases: string[][] = [
@@ -342,6 +342,61 @@ describe("flamingo rules & roles CLI workflows", () => {
       expect(res.transport).not.toHaveBeenCalled();
       expect(JSON.parse(res.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
     }
+
+    // Invalid .json AST (syntax error and schema validation failure) produce distinct parse/validation errors.
+    const badJsonRules = await runTestCli(
+      ["rules", "test", "get", "tasks/t_1", "--rules", "bad.json", "--json-errors"],
+      { failOnConnect: true },
+    );
+    expect(badJsonRules.code).toBe(1);
+    expect(badJsonRules.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(badJsonRules.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        message: expect.stringContaining("Invalid rules JSON AST in '--rules' file 'bad.json'"),
+        details: { option: "--rules", path: "bad.json" },
+        hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
+      },
+    });
+
+    const badAstRules = await runTestCli(
+      ["rules", "test", "get", "tasks/t_1", "--rules", "bad-ast.json", "--json-errors"],
+      { failOnConnect: true },
+    );
+    expect(badAstRules.code).toBe(1);
+    expect(badAstRules.transport).not.toHaveBeenCalled();
+    const badAstBody = JSON.parse(badAstRules.stderr) as {
+      error: { code: string; message: string; details: { option: string; path: string; issues: unknown[] }; hint: string };
+    };
+    expect(badAstBody.error).toMatchObject({
+      code: "INVALID_QUERY",
+      message: expect.stringContaining("Invalid rules JSON AST in '--rules' file 'bad-ast.json'"),
+      details: { option: "--rules", path: "bad-ast.json" },
+      hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
+    });
+    expect(badAstBody.error.details.issues.length).toBeGreaterThan(0);
+
+    // Reject multiple stdin ('-') flags offline with INVALID_QUERY.
+    const multiStdin = await runTestCli(
+      ["rules", "test", "update", "tasks/t1", "--auth", "-", "--data", "-", "--json-errors"],
+      { failOnConnect: true },
+    );
+    expect(multiStdin.code).toBe(1);
+    expect(multiStdin.transport).not.toHaveBeenCalled();
+    expect(JSON.parse(multiStdin.stderr)).toMatchObject({
+      error: {
+        code: "INVALID_QUERY",
+        message: "At most one option (--auth, --resource, or --data) may read from stdin ('-').",
+        details: { options: ["--auth", "--data"] },
+        hint: "Pass inline JSON or @<file> for the other options.",
+      },
+    });
+
+    const help = await runTestCli(["rules", "test", "--help"], { failOnConnect: true });
+    expect(help.code, help.stderr).toBe(0);
+    expect(help.stdout).toMatch(/--auth[\s\S]*or - for stdin/);
+    expect(help.stdout).toMatch(/--resource[\s\S]*or - for stdin/);
+    expect(help.stdout).toMatch(/--data[\s\S]*or - for stdin/);
   });
 
   it("handles `roles list` via rules_inspect(action='roles') and rejects --dry-run offline", async () => {
