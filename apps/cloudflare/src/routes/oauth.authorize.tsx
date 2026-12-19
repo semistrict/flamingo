@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Loader2, ShieldCheck } from "lucide-react";
-import { getOAuthAuthorizeState } from "@/server/console-fns.ts";
+import { getOAuthAuthorizeState } from "@/server/oauth-fns.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -38,10 +38,21 @@ function OAuthAuthorizePage() {
               <span>Authorize Flamingo MCP</span>
             </CardTitle>
             <CardDescription className="leading-relaxed break-words">
-              Client{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
-                {data.clientId}
-              </code>{" "}
+              {data.clientName ? (
+                <>
+                  <strong className="font-semibold text-foreground">{data.clientName}</strong>{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground">
+                    {data.clientId}
+                  </code>
+                </>
+              ) : (
+                <>
+                  Client{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
+                    {data.clientId}
+                  </code>
+                </>
+              )}{" "}
               requests access to organization{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
                 {data.orgId || "(your org)"}
@@ -55,10 +66,25 @@ function OAuthAuthorizePage() {
           </CardHeader>
 
           <CardContent className="space-y-4">
+            {data.redirectUri ? (
+              data.redirectValid && data.redirectOrigin ? (
+                <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  Redirecting to{" "}
+                  <code className="font-mono font-medium break-all text-foreground">
+                    {data.redirectOrigin}
+                  </code>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  Invalid redirect URI — only HTTPS or loopback HTTP callbacks are allowed.
+                </div>
+              )
+            ) : null}
+
             {data.session ? (
               <div className="rounded-lg border border-border bg-background/80 p-3 text-sm">
                 <div className="flex items-center gap-1.5 font-medium text-foreground">
-                  <ShieldCheck className="size-4 text-emerald-400" />
+                  <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
                   <span>
                     Signed in via Bouncer as{" "}
                     {data.session.name ?? data.session.username ?? data.session.bouncerSub}
@@ -107,7 +133,11 @@ function OAuthAuthorizePage() {
               />
 
               {data.session ? (
-                <Button type="submit" className="w-full" disabled={submitting}>
+                <Button
+                  type="submit"
+                  className="w-full"
+                  disabled={submitting || (Boolean(data.redirectUri) && !data.redirectValid)}
+                >
                   {submitting ? (
                     <>
                       <Loader2 className="size-4 animate-spin" />
@@ -128,7 +158,12 @@ function OAuthAuthorizePage() {
                       name="user_token"
                       placeholder="Bearer token or API key"
                     />
-                    <Button type="submit" variant="outline" className="w-full" disabled={submitting}>
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      className="w-full"
+                      disabled={submitting || (Boolean(data.redirectUri) && !data.redirectValid)}
+                    >
                       Approve with Token
                     </Button>
                   </div>

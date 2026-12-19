@@ -1,11 +1,14 @@
-import { FlamingoError, generateSecret } from "@flamingo/protocol";
+import { FLAMINGO_MCP_SCOPES, FlamingoError, generateSecret, normalizeScopes } from "@flamingo/protocol";
 import { sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
+import { validateOAuthRedirectUri } from "./clients.ts";
 import type {
   CreateAuthorizationCodeInput,
   ExchangeAuthorizationCodeInput,
   OAuthTokenResponse,
   OrgOAuthDependencies,
 } from "./types.ts";
+
+const ALLOWED_MCP_SCOPES = new Set<string>(FLAMINGO_MCP_SCOPES);
 
 /** Issue a single-use OAuth 2.1 Authorization Code bound to an S256 PKCE code_challenge. */
 export async function createAuthorizationCode(
@@ -21,8 +24,8 @@ export async function createAuthorizationCode(
   }
 
   const client = deps.sql
-    .exec<{ redirect_uris_json: string }>(
-      "SELECT redirect_uris_json FROM _oauth_clients WHERE client_id = ?",
+    .exec<{ redirect_uris_json: string; scope: string }>(
+      "SELECT redirect_uris_json, scope FROM _oauth_clients WHERE client_id = ?",
       input.clientId,
     )
     .toArray()[0];
@@ -32,6 +35,21 @@ export async function createAuthorizationCode(
   const allowedRedirects = JSON.parse(client.redirect_uris_json) as string[];
   if (!allowedRedirects.includes(input.redirectUri)) {
     throw new FlamingoError("INVALID_QUERY", "redirect_uri is not registered for this client_id.");
+  }
+  validateOAuthRedirectUri(input.redirectUri);
+
+  // Intersect requested scopes with both the client's registered scopes and FLAMINGO_MCP_SCOPES (never '*').
+  const clientScopes = new Set(
+    normalizeScopes(client.scope.split(/\s+/).filter(Boolean)).filter((s) => ALLOWED_MCP_SCOPES.has(s)),
+  );
+  const requestedScopes = normalizeScopes(input.scopes);
+  const grantedScopes = requestedScopes.filter((s) => clientScopes.has(s));
+  if (grantedScopes.length === 0) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      "None of the requested OAuth scopes are permitted for this client.",
+      { details: { requestedScopes, allowedScopes: [...clientScopes] } },
+    );
   }
 
   const code = `flgc_${generateSecret(24)}`;
@@ -48,7 +66,7 @@ export async function createAuthorizationCode(
     input.redirectUri,
     input.userId,
     input.codeChallenge,
-    JSON.stringify(input.scopes),
+    JSON.stringify(grantedScopes),
     input.resource ?? null,
     input.databaseId ?? null,
     input.sessionId ?? null,

@@ -11,11 +11,13 @@ import {
 } from "./org-oauth/auth-codes.ts";
 import {
   addOidcProvider,
+  getOAuthClientPublicInfoSync,
   getOidcProviders,
   listOidcProviderSummariesSync,
   migrateTenantScopesSync,
   pruneExpiredSync,
   registerOAuthClient,
+  type OAuthClientPublicInfo,
 } from "./org-oauth/clients.ts";
 import {
   exchangeAgentClientCredentials,
@@ -101,6 +103,11 @@ export class OrgOAuthStore {
   /** RFC 7591 Dynamic Client Registration for interactive MCP OAuth 2.1 clients. */
   async registerOAuthClient(input: RegisterOAuthClientInput): Promise<RegisterOAuthClientResult> {
     return registerOAuthClient(this.deps, input);
+  }
+
+  /** Public OAuth client metadata for the consent page. */
+  async getOAuthClientPublicInfo(clientId: string): Promise<OAuthClientPublicInfo | null> {
+    return getOAuthClientPublicInfoSync(this.deps, clientId);
   }
 
   /** Issue a single-use OAuth 2.1 Authorization Code bound to an S256 PKCE code_challenge. */

@@ -56,7 +56,11 @@ export function clearCookieHeader(name: string, secure: boolean, path?: string):
 
 /** For mutations: the browser says the request came from this origin (an absent `Origin` is not enough). */
 export function isPositivelySameOrigin(request: Request, url: URL): boolean {
-  return request.headers.get("Origin") === url.origin || request.headers.get("Sec-Fetch-Site") === "same-origin";
+  const origin = request.headers.get("Origin");
+  const fetchSite = request.headers.get("Sec-Fetch-Site");
+  if (origin !== null && origin !== url.origin) return false;
+  if (fetchSite !== null && fetchSite !== "same-origin") return false;
+  return origin === url.origin || fetchSite === "same-origin";
 }
 
 /** Whether a request comes from this origin's own pages (or carries no `Origin`, e.g. a top-level GET). */
@@ -91,4 +95,46 @@ export async function readBoundedText(res: Response, limit: number): Promise<{ t
     if (offset >= bytes.byteLength) break;
   }
   return { text: new TextDecoder().decode(bytes), truncated };
+}
+
+/**
+ * Read a stream into one buffer while its cumulative size stays strictly below
+ * `maxExclusiveBytes`; cancels the stream and returns `null` as soon as that limit is reached.
+ */
+export async function readBoundedBytes(
+  body: ReadableStream<Uint8Array> | null,
+  maxExclusiveBytes: number,
+): Promise<Uint8Array | null> {
+  if (maxExclusiveBytes <= 0) {
+    await body?.cancel();
+    return null;
+  }
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size >= maxExclusiveBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }

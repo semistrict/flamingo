@@ -1,7 +1,8 @@
 import { doNames, FLAMINGO_MCP_SCOPES, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { bearerTokenFrom } from "../http.ts";
+import { bearerTokenFrom, isPositivelySameOrigin } from "../http.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
+import { validateOAuthRedirectUri } from "../dos/org-oauth/clients.ts";
 import { apiSession } from "./shared.ts";
 
 export async function handleOAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -63,6 +64,16 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       );
     }
 
+    if (!userToken && session && !isPositivelySameOrigin(request, url)) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Cross-origin OAuth authorization requests using a browser session are not allowed.",
+        { hint: "Approve OAuth consent from the Flamingo authorization page on this origin." },
+      );
+    }
+
+    const redirectTarget = validateOAuthRedirectUri(redirectUri);
+
     const auth =
       !userToken && session
         ? await resolveAuthFromBouncerSession(env, session, {
@@ -97,7 +108,6 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       sessionId: params.session_id,
     });
 
-    const redirectTarget = new URL(redirectUri);
     redirectTarget.searchParams.set("code", code);
     if (params.state) redirectTarget.searchParams.set("state", params.state);
 

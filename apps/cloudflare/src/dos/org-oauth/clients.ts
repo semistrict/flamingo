@@ -34,6 +34,68 @@ export function pruneExpiredSync(deps: OrgOAuthDependencies, now: number): void 
   deps.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
 }
 
+const ALLOWED_OAUTH_SCOPES = new Set<string>(FLAMINGO_MCP_SCOPES);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+export interface OAuthClientPublicInfo {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  scope: string;
+}
+
+/**
+ * Validate an OAuth 2.1 `redirect_uri`: allow only `https:` with a non-empty host, or `http:` on
+ * loopback (`localhost`, `127.0.0.1`, `[::1]`). Rejects `javascript:`, `data:`, `file:`, etc.
+ */
+export function validateOAuthRedirectUri(uri: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(uri);
+  } catch {
+    throw new FlamingoError("INVALID_QUERY", `Invalid redirect_uri '${uri}'.`);
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "https:") {
+    if (!parsed.hostname) {
+      throw new FlamingoError("INVALID_QUERY", `Invalid redirect_uri '${uri}': missing hostname.`);
+    }
+    return parsed;
+  }
+  if (protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return parsed;
+  }
+  throw new FlamingoError(
+    "INVALID_QUERY",
+    `Disallowed redirect_uri '${uri}': only HTTPS or loopback HTTP redirect URIs are allowed.`,
+  );
+}
+
+/** Public metadata for a registered OAuth client (used by the consent screen). */
+export function getOAuthClientPublicInfoSync(
+  deps: OrgOAuthDependencies,
+  clientId: string,
+): OAuthClientPublicInfo | null {
+  const row = deps.sql
+    .exec<{
+      client_id: string;
+      client_name: string;
+      redirect_uris_json: string;
+      scope: string;
+    }>(
+      "SELECT client_id, client_name, redirect_uris_json, scope FROM _oauth_clients WHERE client_id = ?",
+      clientId,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  return {
+    clientId: row.client_id,
+    clientName: row.client_name,
+    redirectUris: JSON.parse(row.redirect_uris_json) as string[],
+    scope: row.scope,
+  };
+}
+
 /** RFC 7591 Dynamic Client Registration for interactive MCP OAuth 2.1 clients. */
 export async function registerOAuthClient(
   deps: OrgOAuthDependencies,
@@ -44,18 +106,34 @@ export async function registerOAuthClient(
     throw new FlamingoError("INVALID_QUERY", "redirect_uris must be a non-empty array of URLs.");
   }
   for (const uri of input.redirect_uris) {
-    try {
-      new URL(uri);
-    } catch {
-      throw new FlamingoError("INVALID_QUERY", `Invalid redirect_uri '${uri}'.`);
+    if (typeof uri !== "string") {
+      throw new FlamingoError("INVALID_QUERY", "Each redirect_uri must be a string.");
     }
+    validateOAuthRedirectUri(uri);
+  }
+
+  let scope: string;
+  if (input.scope === undefined) {
+    scope = FLAMINGO_MCP_SCOPES.join(" ");
+  } else {
+    const requested = normalizeScopes(input.scope.split(/\s+/).filter(Boolean));
+    const invalid = requested.filter((s) => !ALLOWED_OAUTH_SCOPES.has(s));
+    if (requested.length === 0 || invalid.length > 0) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        invalid.length > 0
+          ? `Disallowed OAuth scope(s): ${invalid.join(", ")}.`
+          : "OAuth client scope must include at least one allowed scope.",
+        { hint: `Allowed scopes: ${FLAMINGO_MCP_SCOPES.join(", ")}.` },
+      );
+    }
+    scope = requested.join(" ");
   }
 
   const clientId = `clt_${generateSecret(12)}`;
   const clientName = input.client_name?.trim() || "MCP Client";
   const authMethod = input.token_endpoint_auth_method ?? "none";
   const grantTypes = input.grant_types ?? ["authorization_code"];
-  const scope = input.scope ?? FLAMINGO_MCP_SCOPES.join(" ");
   const now = new Date().toISOString();
 
   deps.sql.exec(

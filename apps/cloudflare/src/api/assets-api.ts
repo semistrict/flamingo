@@ -1,6 +1,7 @@
 import { doNames, FlamingoError, hasScope, MAX_PROXY_ASSET_BYTES } from "@flamingo/protocol";
 import { ObjectBodySizeError, sha256Hex, type StoredObjectInfo } from "@flamingo/core";
 import { assetStore } from "../asset-store.ts";
+import { readBoundedBytes } from "../http.ts";
 import { sha256WhilePassing } from "../stream-digest.ts";
 import { serveStoredObject } from "../object-response.ts";
 import type { Env } from "../env.ts";
@@ -25,6 +26,33 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 
+/** Files opened directly as documents must never execute script on Flamingo's origin. */
+const ASSET_DOWNLOAD_CSP =
+  "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
+
+const SAFE_INLINE_ASSET_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "application/pdf",
+  "text/plain",
+]);
+
+function isSafeInlineAssetMimeType(contentType: string): boolean {
+  const base = contentType.split(";", 1)[0]!.trim().toLowerCase();
+  if (SAFE_INLINE_ASSET_MIME_TYPES.has(base)) return true;
+  if (base.startsWith("audio/") || base.startsWith("video/")) {
+    const subtype = base.slice(base.indexOf("/") + 1);
+    return subtype.length > 0 && !subtype.includes("xml") && !subtype.includes("html");
+  }
+  return false;
+}
+
 export async function handleAssetsRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   // Worker-Signed Asset Download (GET/HEAD /v1/assets/get/:token)
   if (url.pathname.startsWith(ASSET_DOWNLOAD_PATH_PREFIX)) {
@@ -39,7 +67,12 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     // The owning database hands out the object's key now (and refuses once its key is revoked).
     const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.target, "read");
     const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
-    headers.set("Content-Type", object.contentType || "application/octet-stream");
+    const contentType = object.contentType || "application/octet-stream";
+    headers.set("Content-Type", contentType);
+    headers.set("Content-Security-Policy", ASSET_DOWNLOAD_CSP);
+    if (!isSafeInlineAssetMimeType(contentType)) {
+      headers.set("Content-Disposition", "attachment");
+    }
     headers.set("Cache-Control", object.cacheControl);
     const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
     if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
@@ -153,9 +186,12 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
         hint: "Create an upload intent instead (createAssetIntent / assets_upload with sizeBytes), then PUT the file to its uploadUrl.",
       });
     const contentLengthHeader = request.headers.get("Content-Length");
-    if (contentLengthHeader && Number(contentLengthHeader) >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
+    if (contentLengthHeader && Number(contentLengthHeader) >= MAX_PROXY_ASSET_BYTES) {
+      await request.body?.cancel();
+      throw tooLarge();
+    }
+    const bytes = await readBoundedBytes(request.body, MAX_PROXY_ASSET_BYTES);
+    if (!bytes) throw tooLarge();
 
     const staged = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).uploadSmallAsset(auth, {
       filename: url.searchParams.get("filename") || "upload.bin",

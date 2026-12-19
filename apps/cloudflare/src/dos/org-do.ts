@@ -914,6 +914,16 @@ export class OrgDO extends FlamingoDurableObject {
     return this.oauth.registerOAuthClient(input);
   }
 
+  /** Public OAuth client metadata (name, redirect URIs, scope) for the consent page. */
+  async getOAuthClientPublicInfo(clientId: string): Promise<{
+    clientId: string;
+    clientName: string;
+    redirectUris: string[];
+    scope: string;
+  } | null> {
+    return this.oauth.getOAuthClientPublicInfo(clientId);
+  }
+
   /** Issue a single-use OAuth 2.1 Authorization Code bound to an S256 PKCE code_challenge. */
   async createAuthorizationCode(input: {
     clientId: string;
