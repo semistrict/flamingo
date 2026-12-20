@@ -89,6 +89,10 @@ export function resolveDispatchAuth(
   const rawSubAuth = store.socketAuth(target.att);
   if (!rawSubAuth) return null;
   if (isAuthExpired(rawSubAuth, nowMs)) {
+    const hadPresence = Boolean(target.att.presence);
+    if (hadPresence) {
+      target.att.presence = undefined;
+    }
     if (!target.att.authExpiredNotified) {
       target.att.authExpiredNotified = true;
       target.ws.serializeAttachment(target.att);
@@ -97,6 +101,8 @@ export function resolveDispatchAuth(
         code: "TOKEN_EXPIRED",
         message: "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
       });
+    } else if (hadPresence) {
+      target.ws.serializeAttachment(target.att);
     }
     return null;
   }
@@ -112,6 +118,10 @@ export function resolveDispatchAuth(
     (auth) => deps.rolesForAuth(auth),
   );
   if (!refreshed.ok) {
+    const hadPresence = Boolean(target.att.presence);
+    if (hadPresence) {
+      target.att.presence = undefined;
+    }
     if (!target.att.grantRevokedNotified) {
       target.att.grantRevokedNotified = true;
       target.ws.serializeAttachment(target.att);
@@ -121,6 +131,8 @@ export function resolveDispatchAuth(
         message: refreshed.error.message,
         hint: refreshed.error.hint,
       });
+    } else if (hadPresence) {
+      target.ws.serializeAttachment(target.att);
     }
     return null;
   }
@@ -166,8 +178,9 @@ export async function handleAuthFrame(
     }
     const existingAuth = store.socketAuth(attachment);
     if (existingAuth && existingAuth.uid !== freshAuth.uid) {
-      // Changing principal on a live socket must never inherit the prior caller's subscriptions.
+      // Changing principal on a live socket must never inherit the prior caller's subscriptions or presence.
       onPrincipalSwap(attachment.socketId);
+      attachment.presence = undefined;
     }
     store.storeSocketAuthSync(attachment.socketId, freshAuth);
     attachment.authExpiredNotified = false;

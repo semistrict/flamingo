@@ -6,7 +6,15 @@ import type {
   PresenceViewer,
 } from "@flamingo/protocol";
 import { applyFreshMember, fetchMembersByUid, memberLookupUid } from "./live-auth/member-refresh.ts";
-import { broadcastPresence, handlePresenceFrame, listPresenceSync } from "./live-auth/presence.ts";
+import {
+  broadcastPresence,
+  handlePresenceFrame,
+  listPresenceSync,
+  refreshAndBroadcastPresence,
+  type PresenceCollectDeps,
+  type PresenceRefreshDeps,
+  type RefreshPresenceOptions,
+} from "./live-auth/presence.ts";
 import {
   handleAuthFrame,
   liveAuth,
@@ -94,7 +102,12 @@ export class LiveSocketAuth {
     databaseId: string,
     nowMs: number,
   ): AuthContext | null {
-    return resolveDispatchAuth(this.deps, this.store, target, memberByUid, databaseId, nowMs);
+    const hadPresence = Boolean(target.att.presence);
+    const result = resolveDispatchAuth(this.deps, this.store, target, memberByUid, databaseId, nowMs);
+    if (hadPresence && !target.att.presence) {
+      this.broadcastPresence(target.att.socketId);
+    }
+    return result;
   }
 
   /** Handle an `op: "auth"` frame, invoking `onPrincipalSwap` if the authenticated principal changed. */
@@ -104,7 +117,29 @@ export class LiveSocketAuth {
     frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
     onPrincipalSwap: (socketId: string) => void,
   ): Promise<void> {
-    return handleAuthFrame(this.deps, this.store, ws, attachment, frame, onPrincipalSwap);
+    const hadPresence = Boolean(attachment.presence);
+    await handleAuthFrame(this.deps, this.store, ws, attachment, frame, onPrincipalSwap);
+    if (hadPresence && !attachment.presence) {
+      this.broadcastPresence(attachment.socketId);
+    }
+  }
+
+  private presenceCollectDeps(): PresenceCollectDeps {
+    return {
+      getWebSockets: () => this.deps.getWebSockets(),
+      socketAuth: (att) => this.socketAuth(att),
+      liveAuth: (att) => this.liveAuth(att),
+    };
+  }
+
+  private presenceRefreshDeps(): PresenceRefreshDeps {
+    return {
+      ...this.presenceCollectDeps(),
+      env: this.deps.env,
+      getMetaSync: () => this.deps.getMetaSync(),
+      rolesForAuth: (auth) => this.deps.rolesForAuth(auth),
+      storeSocketAuthSync: (socketId, auth) => this.storeSocketAuthSync(socketId, auth),
+    };
   }
 
   /** Handle an `op: "presence"` frame: refresh caller, update attachment presence, and broadcast. */
@@ -115,9 +150,9 @@ export class LiveSocketAuth {
   ): Promise<void> {
     return handlePresenceFrame(
       {
+        ...this.presenceRefreshDeps(),
         getMetaOrThrow: () => this.deps.getMetaOrThrow(),
         refreshSocketMemberAuth: (att, databaseId) => this.refreshSocketMemberAuth(att, databaseId),
-        broadcastPresence: (excludeSocketId) => this.broadcastPresence(excludeSocketId),
       },
       ws,
       attachment,
@@ -131,10 +166,14 @@ export class LiveSocketAuth {
   }
 
   listPresenceSync(): PresenceViewer[] {
-    return listPresenceSync(() => this.deps.getWebSockets());
+    return listPresenceSync(this.presenceCollectDeps());
   }
 
   broadcastPresence(excludeSocketId?: string): void {
-    broadcastPresence(() => this.deps.getWebSockets(), excludeSocketId);
+    broadcastPresence(this.presenceCollectDeps(), excludeSocketId);
+  }
+
+  async refreshAndBroadcastPresence(opts?: string | RefreshPresenceOptions): Promise<void> {
+    await refreshAndBroadcastPresence(this.presenceRefreshDeps(), opts);
   }
 }
