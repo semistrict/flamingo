@@ -178,8 +178,9 @@ export interface QueryEquality {
 }
 
 function asIndexScalar(value: unknown): IndexScalar | null {
-  if (typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const v = normalizeComparable(value);
+  if (typeof v === "string" || typeof v === "boolean") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return v;
   return null;
 }
 

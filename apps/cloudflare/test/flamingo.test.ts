@@ -3667,7 +3667,7 @@ match /approvals/{approvalId} {
         .query({
           collection: "workspaces",
           collectionGroup: false,
-          where: { analyticsDb: { $eq: db2.id } },
+          where: { analyticsDb: { $eq: { $dbRef: db2.id } } },
           limit: 10,
           explain: true,
         });

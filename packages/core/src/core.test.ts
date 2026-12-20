@@ -107,6 +107,32 @@ describe("@flamingo/core", () => {
     }
   });
 
+  it("keeps matchesWhere equality marker-kind-strict and nanosecond-accurate for $ts (M1)", () => {
+    const ms = Date.parse("2026-01-01T00:00:00.000Z");
+    const rec = makeRecord({
+      data: {
+        refField: { $ref: "users/a" },
+        dbRefField: { $dbRef: "db_1", orgId: "tnt_1", name: "Main" },
+        tsField: { $ts: "2026-01-01T00:00:00.000001Z" },
+        badTsField: { $ts: "not-a-date" },
+      },
+    });
+    // Plain strings / numbers must NEVER equal marker objects
+    expect(matchesWhere(rec, { refField: "users/a" })).toBe(false);
+    expect(matchesWhere(rec, { refField: { $eq: "users/a" } })).toBe(false);
+    expect(matchesWhere(rec, { dbRefField: "db_1" })).toBe(false);
+    expect(matchesWhere(rec, { tsField: ms })).toBe(false);
+    expect(matchesWhere(rec, { badTsField: "not-a-date" })).toBe(false);
+    // Cross-marker comparisons must also fail
+    expect(matchesWhere(rec, { refField: { $eq: { $dbRef: "users/a" } } })).toBe(false);
+    // Same-marker comparisons succeed, with nanosecond precision on $ts
+    expect(matchesWhere(rec, { refField: { $eq: { $ref: "users/a" } } })).toBe(true);
+    expect(matchesWhere(rec, { dbRefField: { $eq: { $dbRef: "db_1" } } })).toBe(true);
+    expect(matchesWhere(rec, { tsField: { $eq: { $ts: "2026-01-01T00:00:00.000Z" } } })).toBe(false);
+    expect(matchesWhere(rec, { tsField: { $eq: { $ts: "2026-01-01T00:00:00.000001000Z" } } })).toBe(true);
+    expect(matchesWhere(rec, { badTsField: { $eq: { $ts: "not-a-date" } } })).toBe(true);
+  });
+
   it("extracts and expands $asset / $ref markers and applies atomic operators", async () => {
     const doc = {
       title: "Report",
@@ -371,9 +397,10 @@ describe("@flamingo/core", () => {
       updatedBy: null,
       data: enriched,
     };
-    expect(matchesWhere(rec, { projectDb: { $eq: "db_proj1" } })).toBe(true);
-    expect(matchesWhere(rec, { relatedDbs: { $contains: "db_proj2" } })).toBe(true);
-    expect(matchesWhere(rec, { projectDb: { $eq: "db_other" } })).toBe(false);
+    expect(matchesWhere(rec, { projectDb: { $eq: { $dbRef: "db_proj1" } } })).toBe(true);
+    expect(matchesWhere(rec, { relatedDbs: { $contains: { $dbRef: "db_proj2" } } })).toBe(true);
+    expect(matchesWhere(rec, { projectDb: { $eq: { $dbRef: "db_other" } } })).toBe(false);
+    expect(matchesWhere(rec, { projectDb: { $eq: "db_proj1" } })).toBe(false);
   });
 
   it("applies atomic partial find/replace edits and slices text assets safely", () => {

@@ -214,17 +214,25 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
         }
         case "get": {
           const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
-          const [threadRecord, replySubtreeRes, threadReactionsRes, slugCtx] = await Promise.all([
+          const [threadSettled, repliesSettled, reactionsSettled, slugSettled] = await Promise.allSettled([
             db.getRecord(auth, threadPath) as Promise<RecordEnvelope | null>,
             listCommentSubtree(db, auth, `${threadPath}/replies`, { recursive: true }),
             listCommentSubtree(db, auth, `${threadPath}/reactions`, { recursive: false }),
             fetchSlugContext(),
           ]);
+          if (threadSettled.status === "rejected") throw threadSettled.reason;
+          const threadRecord = threadSettled.value;
           if (!threadRecord) {
             throw new FlamingoError("NOT_FOUND", `Comment thread '${input.threadId}' not found.`, {
               hint: "Call comments_manage({ databaseId, action: 'list', status: 'all' }) to see available threads.",
             });
           }
+          if (repliesSettled.status === "rejected") throw repliesSettled.reason;
+          if (reactionsSettled.status === "rejected") throw reactionsSettled.reason;
+          if (slugSettled.status === "rejected") throw slugSettled.reason;
+          const replySubtreeRes = repliesSettled.value;
+          const threadReactionsRes = reactionsSettled.value;
+          const slugCtx = slugSettled.value;
           const replyRecords: RecordEnvelope[] = [];
           const replyReactionsById = new Map<string, RecordEnvelope[]>();
           for (const rec of replySubtreeRes.records) {

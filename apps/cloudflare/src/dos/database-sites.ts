@@ -3,8 +3,12 @@ import type { CodeEnvGrant, CodeRunRecord, RulesDocument, StoredBinding } from "
 import { DatabaseBindingsStore } from "./database-bindings.ts";
 import {
   assertCommentsPageAccessSync,
+  assertUnrestrictedCommentsPagesSync,
   canAccessCommentsPageSync,
+  canReadUnrestrictedCommentsPagesSync,
   resolveCommentRouteSync,
+  type CommentsPageAccessOptions,
+  type UnrestrictedCommentsPagesOptions,
 } from "./sites/comments-access.ts";
 import { listPageSlugAliases, resolveSitePage } from "./sites/serving.ts";
 import {
@@ -65,23 +69,31 @@ export class DatabaseSitesStore {
   canAccessCommentsPageSync(
     hydrated: AuthContext,
     route?: string | null,
-    opts?: { cachedPages?: readonly RecordEnvelope[]; onRead?: (docPath: string) => void },
+    opts?: CommentsPageAccessOptions,
   ): boolean {
     return canAccessCommentsPageSync(this.deps, hydrated, route, opts);
+  }
+
+  canReadUnrestrictedCommentsPagesSync(
+    hydrated: AuthContext,
+    opts?: UnrestrictedCommentsPagesOptions,
+  ): boolean {
+    return canReadUnrestrictedCommentsPagesSync(this.deps, hydrated, opts);
   }
 
   assertCommentsPageAccessSync(
     hydrated: AuthContext,
     route?: string | null,
-    opts?: {
-      path?: string;
-      method?: string;
-      cachedPages?: readonly RecordEnvelope[];
-      onRead?: (docPath: string) => void;
-      hint?: string;
-    },
+    opts?: CommentsPageAccessOptions,
   ): void {
     assertCommentsPageAccessSync(this.deps, hydrated, route, opts);
+  }
+
+  assertUnrestrictedCommentsPagesSync(
+    hydrated: AuthContext,
+    opts?: UnrestrictedCommentsPagesOptions,
+  ): void {
+    assertUnrestrictedCommentsPagesSync(this.deps, hydrated, opts);
   }
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */

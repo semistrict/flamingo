@@ -5,7 +5,13 @@ import {
   type AuthContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { isAuthenticatedOrgMember, isDatabaseOwner, type RulesDocument } from "@flamingo/core";
+import {
+  isAuthenticatedOrgMember,
+  isDatabaseOwner,
+  UNKNOWN_SEGMENT,
+  type DatabaseRules,
+  type RulesDocument,
+} from "@flamingo/core";
 import { normalizePageRoute } from "../database-page-slugs.ts";
 import type { DatabaseSitesDependencies } from "./types.ts";
 
@@ -14,8 +20,43 @@ type CommentsAccessDeps = Pick<
   "records" | "rulesStore" | "hydrateLiveParticipants" | "getRecordSync"
 >;
 
-function isRootCommentsCollectionPath(path?: string): boolean {
-  return path?.replace(/^\/+|\/+$/g, "") === RESERVED_COMMENTS_COLLECTION;
+export interface CommentsPageAccessOptions {
+  path?: string;
+  method?: string;
+  hint?: string;
+  cachedPages?: readonly RecordEnvelope[];
+  onRead?: (docPath: string) => void;
+  /**
+   * ONLY for checking a missing top-level thread `getRecord("flamingo:comments/<id>")`:
+   * allows returning `NOT_FOUND` when the caller can read at least one page (or list
+   * `flamingo:pages` when empty), while denying when all pages are restricted.
+   */
+  anyReadablePage?: boolean;
+}
+
+export interface UnrestrictedCommentsPagesOptions {
+  path?: string;
+  method?: string;
+  hint?: string;
+  cachedPages?: readonly RecordEnvelope[];
+  onRead?: (docPath: string) => void;
+}
+
+function canGetPageSync(
+  deps: Pick<CommentsAccessDeps, "hydrateLiveParticipants">,
+  rules: DatabaseRules,
+  hydrated: AuthContext,
+  page: RecordEnvelope,
+  onRead?: (docPath: string) => void,
+): boolean {
+  onRead?.(page.path);
+  return rules.authorize({
+    method: "get",
+    path: page.path,
+    auth: hydrated,
+    resource: deps.hydrateLiveParticipants(page),
+    ...(onRead ? { onRead } : {}),
+  }).allowed;
 }
 
 function findSitePageForRouteSync(
@@ -62,29 +103,14 @@ export function canAccessCommentsPageSync(
   deps: CommentsAccessDeps,
   hydrated: AuthContext,
   route?: string | null,
-  opts?: {
-    path?: string;
-    method?: string;
-    hint?: string;
-    cachedPages?: readonly RecordEnvelope[];
-    onRead?: (docPath: string) => void;
-  },
+  opts?: CommentsPageAccessOptions,
 ): boolean {
   if (!isAuthenticatedOrgMember(hydrated)) return false;
   if (isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId)) return true;
 
   const pages = opts?.cachedPages ?? deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
   const rules = deps.rulesStore.rules();
-  const canGetPage = (page: RecordEnvelope): boolean => {
-    opts?.onRead?.(page.path);
-    return rules.authorize({
-      method: "get",
-      path: page.path,
-      auth: hydrated,
-      resource: deps.hydrateLiveParticipants(page),
-      ...(opts?.onRead ? { onRead: opts.onRead } : {}),
-    }).allowed;
-  };
+  const canGetPage = (page: RecordEnvelope): boolean => canGetPageSync(deps, rules, hydrated, page, opts?.onRead);
   const canListPages = (): boolean => {
     try {
       rules.assertQueryAllowed({
@@ -106,26 +132,39 @@ export function canAccessCommentsPageSync(
     const matched = findSitePageForRouteSync(pages, trimmedRoute);
     return matched ? canGetPage(matched) : false;
   }
-  // Only the pre-document root collection check on `flamingo:comments` (without a per-record
-  // `hint`) may check whether the caller can read any page; every concrete document, orphaned
-  // reply, or route-less record fails closed (owner/binding only).
-  if (isRootCommentsCollectionPath(opts?.path) && !opts?.hint) {
+  if (opts?.anyReadablePage) {
     return pages.length > 0 ? pages.some(canGetPage) : canListPages();
   }
   return false;
+}
+
+export function canReadUnrestrictedCommentsPagesSync(
+  deps: CommentsAccessDeps,
+  hydrated: AuthContext,
+  opts?: UnrestrictedCommentsPagesOptions,
+): boolean {
+  if (!isAuthenticatedOrgMember(hydrated)) return false;
+  if (isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId)) return true;
+
+  const rules = deps.rulesStore.rules();
+  const genericGetAllowed = rules.authorize({
+    method: "get",
+    path: `${RESERVED_PAGES_COLLECTION}/${UNKNOWN_SEGMENT}`,
+    auth: hydrated,
+    resource: null,
+    ...(opts?.onRead ? { onRead: opts.onRead } : {}),
+  }).allowed;
+  if (!genericGetAllowed) return false;
+
+  const pages = opts?.cachedPages ?? deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
+  return pages.every((page) => canGetPageSync(deps, rules, hydrated, page, opts?.onRead));
 }
 
 export function assertCommentsPageAccessSync(
   deps: CommentsAccessDeps,
   hydrated: AuthContext,
   route?: string | null,
-  opts?: {
-    path?: string;
-    method?: string;
-    cachedPages?: readonly RecordEnvelope[];
-    onRead?: (docPath: string) => void;
-    hint?: string;
-  },
+  opts?: CommentsPageAccessOptions,
 ): void {
   if (canAccessCommentsPageSync(deps, hydrated, route, opts)) return;
   const targetPath = opts?.path ?? RESERVED_COMMENTS_COLLECTION;
@@ -138,6 +177,27 @@ export function assertCommentsPageAccessSync(
         path: targetPath,
         method,
         ...(route ? { route } : {}),
+      },
+      ...(opts?.hint ? { hint: opts.hint } : {}),
+    },
+  );
+}
+
+export function assertUnrestrictedCommentsPagesSync(
+  deps: CommentsAccessDeps,
+  hydrated: AuthContext,
+  opts?: UnrestrictedCommentsPagesOptions,
+): void {
+  if (canReadUnrestrictedCommentsPagesSync(deps, hydrated, opts)) return;
+  const targetPath = opts?.path ?? RESERVED_COMMENTS_COLLECTION;
+  const method = opts?.method ?? "list";
+  throw new FlamingoError(
+    "RULE_DENIED",
+    `Operation '${method}' on '${targetPath}' denied: caller cannot read all pages in '${RESERVED_PAGES_COLLECTION}'.`,
+    {
+      details: {
+        path: targetPath,
+        method,
       },
       ...(opts?.hint ? { hint: opts.hint } : {}),
     },

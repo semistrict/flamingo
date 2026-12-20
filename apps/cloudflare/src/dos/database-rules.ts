@@ -167,6 +167,16 @@ class CommentsDatabaseRules extends DatabaseRules {
     }
     super.assertQueryAllowed(input);
   }
+
+  override assertQueryDocumentsAllowed(
+    input: Parameters<DatabaseRules["assertQueryDocumentsAllowed"]>[0],
+  ): void {
+    if (hasTrustedRulesBypass(input.auth)) {
+      this.trusted.assertQueryDocumentsAllowed(input);
+      return;
+    }
+    super.assertQueryDocumentsAllowed(input);
+  }
 }
 
 /** Stored form of a rules bundle: canonical source text plus index settings. */

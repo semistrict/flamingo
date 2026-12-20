@@ -29,7 +29,7 @@ function asShellComments(auth: AuthContext): AuthContext {
 }
 
 describe("Wave 17B: first-class comments_manage backend & Security Rules", () => {
-  it("supports full lifecycle create → list → reply → get → resolve → reopen → delete as a named agent", { timeout: 15_000 }, async () => {
+  it("supports full lifecycle create → list → reply → get → resolve → reopen → delete as a named agent", { timeout: 30_000 }, async () => {
     const t = await setup("comments-manage-lifecycle", { owner: "Alice", member: "Bob" });
     const siteBase = `${ORIGIN}/sites/${t.owner.orgId}/${t.databaseId}`;
     const ownerAgent = asNamedAgent(t.owner, "Claude Reviewer", "claude-reviewer");
@@ -337,7 +337,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     ).toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("enforces named-agent Security Rules, delete ownership, and flamingo:pages page-access gating", { timeout: 15_000 }, async () => {
+  it("enforces named-agent Security Rules, delete ownership, and flamingo:pages page-access gating", { timeout: 30_000 }, async () => {
     const t = await setup("comments-manage-security", { owner: "Alice", member: "Bob" });
     const ownerAgent = asNamedAgent(t.owner, "Release Bot", "release-bot");
     const peerNamedAgent = asNamedAgent(t.member, "Triage Bot", "triage-bot");

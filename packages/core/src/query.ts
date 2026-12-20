@@ -6,6 +6,7 @@ import {
   type QueryWhere,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+import { RulesTimestamp } from "./rules/values.ts";
 export { getDataFieldValue, getFieldValue, isSystemQueryField, normalizeComparable, sortRecords } from "@flamingo/protocol";
 
 const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);
@@ -55,14 +56,40 @@ export function computeQueryHash(
   return `${prefix}:${canonicalizeValue(where ?? {}, false)}`;
 }
 
+type ComparableMarkerKind = "$ts" | "$ref" | "$dbRef" | null;
+
+function markerKind(v: unknown): ComparableMarkerKind {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const obj = v as Record<string, unknown>;
+  if (typeof obj.$ts === "string" && obj.$ts.length > 0 && Object.keys(obj).length === 1) return "$ts";
+  if (typeof obj.$ref === "string" && obj.$ref.length > 0) return "$ref";
+  if (typeof obj.$dbRef === "string" && obj.$dbRef.length > 0) return "$dbRef";
+  return null;
+}
+
 function deepEquals(a: unknown, b: unknown): boolean {
-  const na = normalizeComparable(a);
-  const nb = normalizeComparable(b);
-  if (na === nb) return true;
-  if (typeof na !== "object" || typeof nb !== "object" || na === null || nb === null) {
+  const ka = markerKind(a);
+  const kb = markerKind(b);
+  if (ka !== kb) return false;
+  if (ka === "$ts") {
+    const sa = (a as { $ts: string }).$ts;
+    const sb = (b as { $ts: string }).$ts;
+    const ta = RulesTimestamp.fromIso(sa);
+    const tb = RulesTimestamp.fromIso(sb);
+    if (ta !== null && tb !== null) return ta.epochNanos === tb.epochNanos;
+    return ta === null && tb === null && sa === sb;
+  }
+  if (ka === "$ref") {
+    return (a as { $ref: string }).$ref === (b as { $ref: string }).$ref;
+  }
+  if (ka === "$dbRef") {
+    return (a as { $dbRef: string }).$dbRef === (b as { $dbRef: string }).$dbRef;
+  }
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
     return false;
   }
-  return canonicalizeValue(na) === canonicalizeValue(nb);
+  return canonicalizeValue(a) === canonicalizeValue(b);
 }
 
 function compareScalars(a: unknown, b: unknown): number {

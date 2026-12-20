@@ -777,18 +777,14 @@ describe("rules evaluation", () => {
     ).toThrow("denied by rules");
   });
 
-  it("denies empty collection-group and subtree queries only when nothing grants list", () => {
+  it("requires full wildcard span coverage for collection-group and subtree queries", () => {
     const query = { limit: 25 };
     const none = rulesFor(`match /{document=**} { allow get: if true; }`);
     expect(() =>
       none.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
     ).toThrow("Operation 'list' on 'threads' denied by rules");
-    const some = rulesFor(`match /channels/{c}/threads/{t} { allow list: if request.auth != null; }`);
-    expect(() =>
-      some.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
-    ).not.toThrow();
-    // Rules for paths outside the queried group don't count.
-    const elsewhere = rulesFor(`match /public/{id} { allow list: if true; }`);
+    // A single-location rule does NOT cover a whole collection group or subtree (uncovered paths exist).
+    const narrow = rulesFor(`match /channels/{c}/threads/{t} { allow list: if request.auth != null; }`);
     const groupQuery = (rules: DatabaseRules, collectionId: string) => () =>
       rules.assertQueryAllowed({
         auth: member("usr_alice"),
@@ -798,11 +794,19 @@ describe("rules evaluation", () => {
         documents: [],
         query,
       });
+    expect(groupQuery(narrow, "threads")).toThrow("Operation 'list' on 'threads' denied by rules");
+    // Collection-group queries require wildcard coverage across all depths (e.g. `/{path=**}/threads/{t}`).
+    const groupWildcard = rulesFor(`match /{path=**}/threads/{t} { allow list: if request.auth != null; }`);
+    expect(groupQuery(groupWildcard, "threads")).not.toThrow();
+    expect(groupQuery(groupWildcard, "secrets")).toThrow("Operation 'list' on 'secrets' denied by rules");
+    // Rules for a single top-level collection do not cover collection groups or deeper subtrees.
+    const elsewhere = rulesFor(`match /public/{id} { allow list: if true; }`);
     expect(groupQuery(elsewhere, "secrets")).toThrow("Operation 'list' on 'secrets' denied by rules");
-    expect(groupQuery(elsewhere, "public")).not.toThrow();
-    expect(groupQuery(some, "threads")).not.toThrow();
-    const subtree = (prefix: string) => () =>
-      some.assertQueryAllowed({
+    expect(groupQuery(elsewhere, "public")).toThrow("Operation 'list' on 'public' denied by rules");
+    // Subtree queries require recursive wildcard coverage under the queried prefix.
+    const subtreeWildcard = rulesFor(`match /channels/{c}/{doc=**} { allow list: if request.auth != null; }`);
+    const subtree = (rules: DatabaseRules, prefix: string) => () =>
+      rules.assertQueryAllowed({
         auth: member("usr_alice"),
         scope: prefix,
         collectionPath: null,
@@ -810,8 +814,10 @@ describe("rules evaluation", () => {
         documents: [],
         query,
       });
-    expect(subtree("channels/c1")).not.toThrow();
-    expect(subtree("private")).toThrow("denied by rules");
+    expect(subtree(subtreeWildcard, "channels/c1")).not.toThrow();
+    expect(subtree(narrow, "channels/c1")).toThrow("denied by rules");
+    expect(subtree(subtreeWildcard, "private")).toThrow("denied by rules");
+    expect(subtree(subtreeWildcard, "*")).toThrow("denied by rules");
     // A list rule that can never hold is no grant (it would otherwise reveal whether data exists).
     const denyAll = rulesFor(`match /{document=**} { allow list: if false; allow list: if request.auth.uid == 'nobody'; }`);
     expect(() =>
@@ -1708,8 +1714,29 @@ describe("query static proving (zero hidden-document oracle)", () => {
         query: { where: { amount: { $gt: 200000 } } },
       }),
     ).toThrow("denied by rules");
+    // H1: match /public/{id} does NOT cover nested paths under public (e.g. public/x/secrets/y),
+    // nor sibling collections, nor collection-group queries — all must fail statically.
+    const publicOnly = rulesFor(`match /public/{id} { allow list: if true; }`);
+    for (const span of [
+      { kind: "subtree", prefix: "*" } as const,
+      { kind: "subtree", prefix: "public" } as const,
+      { kind: "group", collectionId: "secrets" } as const,
+      { kind: "group", collectionId: "public" } as const,
+    ]) {
+      expect(() =>
+        publicOnly.assertQueryAllowed({
+          auth: mallory,
+          scope: span.kind === "group" ? span.collectionId : span.prefix,
+          collectionPath: null,
+          span,
+          documents: [],
+          query: {},
+        }),
+      ).toThrow("denied by rules");
+    }
+    const publicSubtree = rulesFor(`match /public/{document=**} { allow list: if true; }`);
     expect(() =>
-      mixed.assertQueryAllowed({
+      publicSubtree.assertQueryAllowed({
         auth: mallory,
         scope: "public",
         collectionPath: null,
@@ -1718,5 +1745,20 @@ describe("query static proving (zero hidden-document oracle)", () => {
         query: {},
       }),
     ).not.toThrow();
+
+    // M1: Dotted field paths containing a `$`-prefixed segment (e.g. "a.$ts") must stay unconstrained
+    // so they cannot fabricate a partial map where stored values are timestamps or markers.
+    const tsFieldRule = rulesFor(`match /events/{id} {
+      allow list: if resource.data.at['$ts'] == '2026-01-01T00:00:00.000Z';
+    }`);
+    expect(() =>
+      tsFieldRule.assertQueryAllowed({
+        auth: bob,
+        scope: "events",
+        collectionPath: "events",
+        documents: [],
+        query: { where: { "at.$ts": "2026-01-01T00:00:00.000Z" } },
+      }),
+    ).toThrow("denied by rules");
   });
 });

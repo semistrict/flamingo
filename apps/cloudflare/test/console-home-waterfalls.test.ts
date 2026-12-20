@@ -489,4 +489,26 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       restore();
     }
   });
+
+  it("L2: omits defaultDbAccess from OrgDO.getOverview for guest callers while keeping it for full members", async () => {
+    const orgId = "org_w39_guest_default_access";
+    const orgStub = realEnv.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "Guest Access Org", opsLimit: 100_000 });
+    await orgStub.setDefaultDbAccess("editor");
+
+    const memberOverview = (await orgStub.getOverview({
+      uid: "usr_member_l2",
+      isGuest: false,
+      member: { id: `mem_${orgId}:usr_member_l2`, roles: ["member"], dbGrants: ["*"] },
+    })) as unknown as OrgOverview;
+    expect(memberOverview.defaultDbAccess).toBe("editor");
+
+    const guestOverview = (await orgStub.getOverview({
+      uid: "usr_guest_l2",
+      isGuest: true,
+      member: { id: `mem_${orgId}:usr_guest_l2`, roles: ["guest"], isGuest: true, dbGrants: [] },
+    })) as unknown as OrgOverview;
+    expect(guestOverview.defaultDbAccess).toBeUndefined();
+    expect("defaultDbAccess" in guestOverview).toBe(false);
+  });
 });

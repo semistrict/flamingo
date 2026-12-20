@@ -155,6 +155,7 @@ function extractBranches(where: QueryWhere | undefined, depth = 0): BranchConstr
 
   for (const [key, condition] of Object.entries(where)) {
     if (key === "$and" || key === "$or" || key.startsWith("$")) continue;
+    if (key.split(".").some((seg) => seg.length === 0 || seg.startsWith("$"))) continue;
     const exact = extractExactCondition(condition);
     if (exact) {
       branches = branches.map((b) => constrainBranch(b, key, exact));

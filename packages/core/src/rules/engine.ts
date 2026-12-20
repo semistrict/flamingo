@@ -360,7 +360,6 @@ function collectSpanRepresentativePaths(
     }
   };
 
-  let needsGenericSpanPaths = false;
   const prefixSegs =
     span.kind === "subtree" ? (span.prefix === "*" || span.prefix === "" ? [] : span.prefix.split("/")) : [];
 
@@ -406,9 +405,7 @@ function collectSpanRepresentativePaths(
         if (tailCol.kind === "literal" && tailCol.value !== span.collectionId) continue;
       }
       const hasLiteralHead = head.some((seg) => seg.kind === "literal");
-      if (!hasLiteralHead) {
-        needsGenericSpanPaths = true;
-      } else {
+      if (hasLiteralHead) {
         const anchored = head.map((seg, i) => (i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT));
         if (anchored.length % 2 === 1) anchored.push(UNKNOWN_SEGMENT);
         addPath([...anchored, span.collectionId, UNKNOWN_SEGMENT]);
@@ -424,9 +421,7 @@ function collectSpanRepresentativePaths(
       }
       if (!compatible) continue;
       const tailLiteralsBeyondPrefix = head.slice(prefixSegs.length).some((seg) => seg.kind === "literal");
-      if (!tailLiteralsBeyondPrefix) {
-        needsGenericSpanPaths = true;
-      } else {
+      if (tailLiteralsBeyondPrefix) {
         const anchored = head.map((seg, i) => {
           if (i < prefixSegs.length) return prefixSegs[i]!;
           return i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT;
@@ -439,10 +434,10 @@ function collectSpanRepresentativePaths(
     }
   }
 
-  if (needsGenericSpanPaths) {
-    for (const segments of spanPaths(span, maxPatternDepth(blocks))) {
-      addPath(segments);
-    }
+  // Always include generic path shapes across the span up to rule depth + 2 so uncovered sibling
+  // collections or deeper subcollections cannot pass statically and leak via per-record denial.
+  for (const segments of spanPaths(span, maxPatternDepth(blocks) + 2)) {
+    addPath(segments);
   }
 
   return [...byPath.values()];

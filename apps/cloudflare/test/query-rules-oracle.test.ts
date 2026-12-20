@@ -340,4 +340,126 @@ describe("Security Rules query allow/deny oracle elimination", () => {
     )) as QueryResponse;
     expect(bobAllowed.records).toEqual([]);
   });
+
+  it("H1: denies subtree '*', subtree 'public', and group 'secrets' statically when only /public/{id} is allowed", async () => {
+    const ctx = await bootstrapOracleDb("h1-span");
+
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /public/{id} {
+          allow list: if true;
+        }
+      `,
+    });
+
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "public/p1/secrets",
+      { secret: "ALPHA-42" },
+      { id: "s1" },
+    );
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "private",
+      { secret: "ALPHA-42" },
+      { id: "pr1" },
+    );
+
+    // Every span query must return identical static RULE_DENIED whether hidden docs match $startsWith or not
+    const probes: Array<Partial<QueryRequest> & { collection: string }> = [
+      { collection: "*", recursive: true, where: { secret: { $startsWith: "ALPHA-" } } },
+      { collection: "*", recursive: true, where: { secret: { $startsWith: "ZZZZ-" } } },
+      { collection: "public", recursive: true, where: { secret: { $startsWith: "ALPHA-" } } },
+      { collection: "public", recursive: true, where: { secret: { $startsWith: "ZZZZ-" } } },
+      { collection: "secrets", collectionGroup: true, where: { secret: { $startsWith: "ALPHA-" } } },
+      { collection: "secrets", collectionGroup: true, where: { secret: { $startsWith: "ZZZZ-" } } },
+    ];
+    for (const probe of probes) {
+      const err = await rejection(ctx.dbStub.queryRecords(ctx.malloryAuth, queryReq(probe)));
+      expect(err).toMatchObject({ code: "RULE_DENIED" });
+    }
+  });
+
+  it("H2: denies root flamingo:comments queries without exact route statically when any page is restricted", async () => {
+    const ctx = await bootstrapOracleDb("h2-comments-oracle");
+
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /flamingo:pages/{id} {
+          allow read: if resource.data.route == '/' || request.auth.uid == '${ctx.bobId}';
+        }
+      `,
+    });
+
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "flamingo:pages",
+      { route: "/", contentType: "text/html", body: "<h1>Home</h1>" },
+      { id: "pg_home" },
+    );
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "flamingo:pages",
+      { route: "/admin", contentType: "text/html", body: "<h1>Admin</h1>" },
+      { id: "pg_admin" },
+    );
+    await ctx.dbStub.createRecord(
+      { ...ctx.ownerAuth, surface: "comments" },
+      "flamingo:comments",
+      { route: "/", status: "open", anchor: { type: "page" }, body: "Public note" },
+      { id: "thr_home" },
+    );
+    await ctx.dbStub.createRecord(
+      { ...ctx.ownerAuth, surface: "comments" },
+      "flamingo:comments",
+      { route: "/admin", status: "open", anchor: { type: "page" }, body: "Q4 layoff plan" },
+      { id: "thr_admin" },
+    );
+
+    // Mallory can read '/' but NOT '/admin'. Queries without exact route MUST fail statically
+    // identically whether matching comments exist on '/admin' or not!
+    for (const where of [
+      { body: { $startsWith: "Q4" } },
+      { body: { $startsWith: "NOPE" } },
+      { route: { $startsWith: "/admin" } },
+      { route: { $startsWith: "/nope" } },
+    ]) {
+      const err = await rejection(
+        ctx.dbStub.queryRecords(
+          ctx.malloryAuth,
+          queryReq({ collection: "flamingo:comments", where }),
+        ),
+      );
+      expect(err).toMatchObject({ code: "RULE_DENIED" });
+    }
+
+    // Exact route '/' MUST succeed for Mallory!
+    const allowed = (await ctx.dbStub.queryRecords(
+      ctx.malloryAuth,
+      queryReq({ collection: "flamingo:comments", where: { route: "/" } }),
+    )) as QueryResponse;
+    expect(allowed.records.map((r) => r.id)).toEqual(["thr_home"]);
+
+    // H1 comments overlap: collectionGroup "replies" cannot probe restricted comments
+    // even when user collections allow listing `replies`.
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /{path=**}/replies/{id} {
+          allow list: if request.auth != null;
+        }
+        match /flamingo:pages/{id} {
+          allow read: if resource.data.route == '/' || request.auth.uid == '${ctx.bobId}';
+        }
+      `,
+    });
+    for (const where of [{ body: { $startsWith: "secret" } }, { body: { $startsWith: "nope" } }]) {
+      const err = await rejection(
+        ctx.dbStub.queryRecords(
+          ctx.malloryAuth,
+          queryReq({ collection: "replies", collectionGroup: true, where }),
+        ),
+      );
+      expect(err).toMatchObject({ code: "RULE_DENIED" });
+    }
+  });
 });

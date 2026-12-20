@@ -347,13 +347,53 @@ export class DatabaseRules {
     }
 
     // 2. Defense-in-depth: also verify every matched document against `allow list`.
+    this.checkQueryDocumentsAllowed(input, access, now);
+  }
+
+  /**
+   * Defense-in-depth check of matched query documents only, without re-running the static query
+   * probes already proven by `assertQueryAllowed` before scanning storage.
+   */
+  assertQueryDocumentsAllowed(input: {
+    auth: AuthContext;
+    /** What denials name: the collection path, collection-group ID, or subtree prefix queried. */
+    scope: string;
+    documents: readonly RulesDocument[];
+    query: AuthorizeInput["query"];
+    onRead?: (docPath: string) => void;
+  }): void {
+    if (!isAuthenticatedOrgMember(input.auth)) {
+      throw ruleDenied({ method: "list", path: input.scope, auth: input.auth }, []);
+    }
+    if (this.bypassOwners && isDatabaseOwner(input.auth)) return;
+    if (input.documents.length === 0) return;
+    this.checkQueryDocumentsAllowed(input, new DocumentAccess(), new Date());
+  }
+
+  private checkQueryDocumentsAllowed(
+    input: {
+      auth: AuthContext;
+      scope: string;
+      documents: readonly RulesDocument[];
+      query: AuthorizeInput["query"];
+      onRead?: (docPath: string) => void;
+    },
+    access: DocumentAccess,
+    now: Date,
+  ): void {
+    const rulesNotFiltersHint =
+      "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.";
     for (const doc of input.documents) {
       const decision = this.evaluate(
         { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query, time: now, onRead: input.onRead },
         access,
       );
       if (!decision.allowed) {
-        throw denied(input.scope, decision.evaluations, rulesNotFiltersHint);
+        throw ruleDenied(
+          { method: "list", path: input.scope, auth: input.auth },
+          decision.evaluations.map(withoutErrorText),
+          { hint: rulesNotFiltersHint },
+        );
       }
     }
   }

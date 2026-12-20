@@ -62,6 +62,10 @@ function validReaction() {
     && request.resource.data.emojis.size() <= 20;
 }
 
+match /flamingo:comments/{document=**} {
+  allow read: if isOrgMember();
+}
+
 match /flamingo:comments/{threadId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor() && validThreadRoute() && validResolvedBy();
