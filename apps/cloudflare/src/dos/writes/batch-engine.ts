@@ -251,6 +251,13 @@ export async function batchAttempt(
       const opStartIndex = changes.length;
       if (staged.op.op === "delete") {
         const item = staged.op;
+        const latest = deps.getRecordSync(item.path);
+        if (staged.before && (!latest || latest.version !== staged.before.version)) {
+          throw new FlamingoError(
+            "VERSION_CONFLICT",
+            `Record '${item.path}' was modified or deleted by an earlier operation in this batch.`,
+          );
+        }
         const delSeq = deleteOneInBatchSync(item.path, true);
         commitSeq = Math.max(commitSeq, delSeq);
         rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
@@ -267,6 +274,13 @@ export async function batchAttempt(
           deps.assetsStore.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
         } else {
           const current = staged.before!;
+          const latest = deps.getRecordSync(item.path);
+          if (!latest || latest.version !== current.version) {
+            throw new FlamingoError(
+              "VERSION_CONFLICT",
+              `Record '${item.path}' was modified or deleted by an earlier operation in this batch.`,
+            );
+          }
           deps.records.updateSync(item.path, {
             version: after.version,
             json: dataJson,

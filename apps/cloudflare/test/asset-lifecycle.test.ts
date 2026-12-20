@@ -11,7 +11,7 @@ import {
   type ExpandedAsset,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { sha256Hex } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, sha256Hex } from "@flamingo/core";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { ORIGIN, rejection, restartFromStorage, setupOrg, type DbStub } from "./encryption-helpers.ts";
 
@@ -46,8 +46,8 @@ function assetRow(dbStub: DbStub, assetId: string) {
     dbStub,
     (_i, state) =>
       state.storage.sql
-        .exec<{ object_key: string; status: string; orphan_since: number | null }>(
-          "SELECT object_key, status, orphan_since FROM _assets WHERE id = ?",
+        .exec<{ object_key: string; status: string; ref_count: number; orphan_since: number | null }>(
+          "SELECT object_key, status, ref_count, orphan_since FROM _assets WHERE id = ?",
           assetId,
         )
         .toArray()[0] ?? null,
@@ -310,6 +310,202 @@ describe("asset GC claims what it deletes", () => {
     expect(await dbStub.getRecord(org.owner, "files/again")).toBeNull();
     expect(await assetRow(dbStub, assetId)).toBeNull();
     expect(await env.ASSETS_BUCKET.head(objectKey)).toBeNull();
+  });
+});
+
+describe("batch cascade/nullify delete with subsequent operation on affected record", () => {
+  it("rejects cascade delete followed by stale update without double-decrementing asset refs or writing ghost index/ref rows", async () => {
+    const org = await setupOrg("batch-cascade-update");
+    const { databaseId, dbStub } = await org.createDatabase("batch-cascade-update");
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      indexedFields: [{ match: "y/{id}", fields: ["tag"] }],
+    });
+
+    const assetA = await proxyUpload(org, databaseId, "victim.txt", "text/plain", "victim data");
+    await dbStub.createRecord(org.owner, "z", { file: { $asset: assetA } }, { id: "1" });
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 1 });
+
+    await dbStub.createRecord(org.owner, "x", { title: "parent" }, { id: "1" });
+    await dbStub.createRecord(
+      org.owner,
+      "y",
+      { link: { $ref: "x/1", $onDelete: "cascade" }, file: { $asset: assetA }, tag: "orig" },
+      { id: "1" },
+    );
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2 });
+
+    const seqBefore = await runInDurableObject(
+      dbStub,
+      (_i, state) =>
+        state.storage.sql.exec<{ max_seq: number | null }>("SELECT MAX(seq) AS max_seq FROM _change_log").one().max_seq,
+    );
+
+    expect(
+      await rejection(
+        dbStub.batch(org.owner, [
+          { op: "delete", path: "x/1" },
+          { op: "update", path: "y/1", data: { link: null, file: null, tag: "ghost" } },
+        ]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT" });
+
+    // Whole transaction rolled back: asset A stays committed with ref_count = 2 and survives GC.
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2, orphan_since: null });
+    expect(await runAssetGc(dbStub, Date.now() + 2 * RESTORE_WINDOW_MS)).toEqual({ deletedAssets: 0 });
+    expect(await (await SELF.fetch(await downloadUrl(dbStub, org.owner, "z/1"))).text()).toBe("victim data");
+
+    // Both x/1 and y/1 remain intact at version 1.
+    expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
+    expect(await dbStub.getRecord(org.owner, "y/1")).toMatchObject({
+      path: "y/1",
+      version: 1,
+      data: expect.objectContaining({ tag: "orig", link: { $ref: "x/1", $onDelete: "cascade" } }),
+    });
+
+    // No ghost _index_entries, _refs, or _change_log entries were written for y/1.
+    const sqlState = await runInDurableObject(dbStub, (_i, state) => ({
+      indexTags: state.storage.sql
+        .exec<{ val_text: string }>("SELECT val_text FROM _index_entries WHERE record_path = 'y/1' AND field = 'tag'")
+        .toArray()
+        .map((r) => r.val_text),
+      refs: state.storage.sql
+        .exec<{ from_path: string; to_path: string; on_delete: string }>(
+          "SELECT from_path, to_path, on_delete FROM _refs WHERE from_path = 'y/1'",
+        )
+        .toArray(),
+      ghostIndexRows: state.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM _index_entries WHERE record_path NOT IN (SELECT path FROM _records)",
+        )
+        .one().cnt,
+      ghostRefRows: state.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM _refs WHERE from_path NOT IN (SELECT path FROM _records)",
+        )
+        .one().cnt,
+      maxSeq: state.storage.sql
+        .exec<{ max_seq: number | null }>("SELECT MAX(seq) AS max_seq FROM _change_log")
+        .one().max_seq,
+    }));
+    expect(sqlState.indexTags).toEqual(["orig"]);
+    expect(sqlState.refs).toEqual([{ from_path: "y/1", to_path: "x/1", on_delete: "cascade" }]);
+    expect(sqlState.ghostIndexRows).toBe(0);
+    expect(sqlState.ghostRefRows).toBe(0);
+    expect(sqlState.maxSeq).toBe(seqBefore);
+  });
+
+  it("rejects cascade delete followed by update adding an asset with zero ref_count leak", async () => {
+    const org = await setupOrg("batch-cascade-add-asset");
+    const { databaseId, dbStub } = await org.createDatabase("batch-cascade-add-asset");
+
+    const assetA = await proxyUpload(org, databaseId, "a.txt", "text/plain", "asset a");
+    const assetB = await proxyUpload(org, databaseId, "b.txt", "text/plain", "asset b");
+    await dbStub.createRecord(org.owner, "z", { file: { $asset: assetA } }, { id: "1" });
+    await dbStub.createRecord(org.owner, "x", { title: "parent" }, { id: "1" });
+    await dbStub.createRecord(
+      org.owner,
+      "y",
+      { link: { $ref: "x/1", $onDelete: "cascade" }, file: { $asset: assetA } },
+      { id: "1" },
+    );
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2 });
+    expect(await assetRow(dbStub, assetB)).toMatchObject({ status: "staged_verified", ref_count: 0 });
+
+    expect(
+      await rejection(
+        dbStub.batch(org.owner, [
+          { op: "delete", path: "x/1" },
+          { op: "update", path: "y/1", data: { link: null, extra: { $asset: assetB } } },
+        ]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT" });
+
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2 });
+    expect(await assetRow(dbStub, assetB)).toMatchObject({ status: "staged_verified", ref_count: 0 });
+    expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
+    expect(await dbStub.getRecord(org.owner, "y/1")).toMatchObject({ path: "y/1", version: 1 });
+  });
+
+  it("rejects nullify delete followed by stale update so dangling refs are not silently rewritten", async () => {
+    const org = await setupOrg("batch-nullify-update");
+    const { dbStub } = await org.createDatabase("batch-nullify-update");
+
+    await dbStub.createRecord(org.owner, "x", { title: "parent" }, { id: "1" });
+    await dbStub.createRecord(
+      org.owner,
+      "y",
+      { link: { $ref: "x/1", $onDelete: "nullify" }, title: "before" },
+      { id: "1" },
+    );
+
+    expect(
+      await rejection(
+        dbStub.batch(org.owner, [
+          { op: "delete", path: "x/1" },
+          { op: "update", path: "y/1", data: { title: "after" } },
+        ]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT" });
+
+    expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
+    expect(await dbStub.getRecord(org.owner, "y/1")).toMatchObject({
+      path: "y/1",
+      version: 1,
+      data: { link: { $ref: "x/1", $onDelete: "nullify" }, title: "before" },
+    });
+  });
+
+  it("rejects cascade or nullify delete followed by explicit delete of the affected record with no double asset decrement", async () => {
+    const org = await setupOrg("batch-cascade-explicit-delete");
+    const { databaseId, dbStub } = await org.createDatabase("batch-cascade-explicit-delete");
+
+    const assetA = await proxyUpload(org, databaseId, "shared.txt", "text/plain", "shared");
+    await dbStub.createRecord(org.owner, "z", { file: { $asset: assetA } }, { id: "1" });
+    await dbStub.createRecord(org.owner, "x", { title: "parent-cascade" }, { id: "1" });
+    await dbStub.createRecord(
+      org.owner,
+      "y",
+      { link: { $ref: "x/1", $onDelete: "cascade" }, file: { $asset: assetA } },
+      { id: "1" },
+    );
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2 });
+
+    expect(
+      await rejection(
+        dbStub.batch(org.owner, [
+          { op: "delete", path: "x/1" },
+          { op: "delete", path: "y/1" },
+        ]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT" });
+
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2, orphan_since: null });
+    expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
+    expect(await dbStub.getRecord(org.owner, "y/1")).toMatchObject({ path: "y/1", version: 1 });
+
+    // Also verify nullify delete + explicit delete rejects with VERSION_CONFLICT against stale staged.before.
+    await dbStub.createRecord(org.owner, "x", { title: "parent-nullify" }, { id: "2" });
+    await dbStub.createRecord(
+      org.owner,
+      "y",
+      { link: { $ref: "x/2", $onDelete: "nullify" }, file: { $asset: assetA } },
+      { id: "2" },
+    );
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 3 });
+
+    expect(
+      await rejection(
+        dbStub.batch(org.owner, [
+          { op: "delete", path: "x/2" },
+          { op: "delete", path: "y/2" },
+        ]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT" });
+
+    expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 3, orphan_since: null });
+    expect(await dbStub.getRecord(org.owner, "x/2")).toMatchObject({ path: "x/2", version: 1 });
+    expect(await dbStub.getRecord(org.owner, "y/2")).toMatchObject({ path: "y/2", version: 1 });
   });
 });
 
