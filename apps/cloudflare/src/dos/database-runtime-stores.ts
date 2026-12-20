@@ -43,9 +43,9 @@ export interface DatabaseRuntimeStoreHooks {
     neededBytes: number,
   ): Promise<StorageQuotaReservation>;
   creditStorageQuotaSync(bytes: number): void;
-  recordStorageLeaseReturnSync(bytes: number): void;
+  recordStorageLeaseReturnSync(bytes: number, eventId?: string): void;
   recordStorageAddedSync(bytes: number): void;
-  recordStorageFreedSync(bytes: number): void;
+  recordStorageFreedSync(bytes: number, eventId?: string): void;
   flushUsageOutbox(): Promise<{ flushed: number }>;
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   scheduleAssetGcSync(runAt: number): void;

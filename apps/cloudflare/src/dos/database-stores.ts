@@ -167,9 +167,11 @@ export function createDatabaseStores(input: {
     reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
       lifecycle.reserveStorageQuota(dbMeta, neededBytes),
     creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
-    recordStorageLeaseReturnSync: (bytes: number) => lifecycle.recordStorageLeaseReturnSync(bytes),
+    recordStorageLeaseReturnSync: (bytes: number, eventId?: string) =>
+      lifecycle.recordStorageLeaseReturnSync(bytes, eventId),
     recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
-    recordStorageFreedSync: (bytes: number) => lifecycle.recordStorageFreedSync(bytes),
+    recordStorageFreedSync: (bytes: number, eventId?: string) =>
+      lifecycle.recordStorageFreedSync(bytes, eventId),
     flushUsageOutbox: input.flushUsageOutbox,
     chargeUsageSync: (auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean) =>
       lifecycle.chargeUsageSync(auth, metric, units, deductFromOpLease),
@@ -199,6 +201,9 @@ export function createDatabaseStores(input: {
     retireDeveloperRoleSync: () => runtime.rolesStore.retireDeveloperRoleSync(),
     startIndexRebuildSync,
     scheduleRoleSync: (runAt) => scheduleTaskSync("role_sync", runAt),
+    drainAndDiscardStorageLease: () => lifecycle.drainAndDiscardStorageLease(),
+    discardStorageLeaseSync: () => lifecycle.discardStorageLeaseSync(),
+    flushUsageOutbox: input.flushUsageOutbox,
     clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
     syncSiteSummaryToOrg: (dbMeta) => runtime.sitesStore.syncSiteSummaryToOrg(dbMeta),
     resetDatabaseSiteInfo: (dbMeta) => orgDo(dbMeta.orgId).resetDatabaseSiteInfo(dbMeta.databaseId).catch(() => {}),

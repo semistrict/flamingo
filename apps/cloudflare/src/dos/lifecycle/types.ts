@@ -77,12 +77,14 @@ export interface LifecycleRuntimeState {
   storageLeaseRefresh?: InFlightStorageLeaseRefresh;
   activeUsageFlush?: Promise<{ flushed: number }>;
   purging: boolean;
+  purgeGeneration: number;
   pendingReservedBytes: number;
 }
 
 export function createLifecycleRuntimeState(): LifecycleRuntimeState {
   return {
     purging: false,
+    purgeGeneration: 0,
     pendingReservedBytes: 0,
   };
 }

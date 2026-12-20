@@ -6,8 +6,10 @@ import {
   RESTORE_WINDOW_MS,
   type AssetIntentResponse,
   type AuthContext,
+  type QuotaLease,
 } from "@flamingo/protocol";
 import { ASSET_STAGING_TTL_MS } from "../src/dos/assets/types.ts";
+import type { DatabaseLifecycleDependencies, DatabaseLifecycleStore } from "../src/dos/database-lifecycle.ts";
 import { TEMPORARY_STORAGE_LIMIT_BYTES } from "../src/dos/org-quota.ts";
 import { env } from "./env.ts";
 import { holdAlarms, ORIGIN, rejection, type DbStub } from "./encryption-helpers.ts";
@@ -690,5 +692,344 @@ describe("end-to-end storage quota enforcement", () => {
       v2: state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'storage_lease_v2'").toArray()[0]?.v ?? null,
     }));
     expect(afterRollback).toEqual({ remaining: 0, v2: "1" });
+  });
+
+  it("H2(a): returns unused storage lease on checkpoint rollback and leaves OrgDO at 0 after delete", async () => {
+    const org = await setupCustomOrg("rollback-return", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+    });
+    const { databaseId, dbStub } = await org.createDatabase("db-rollback-return");
+
+    await dbStub.uploadSmallAsset(org.owner, {
+      filename: "file.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(500 * KiB),
+    });
+    await dbStub.flushUsageOutbox();
+
+    const cp = await dbStub.createCheckpoint(org.owner, "cp-1");
+    await dbStub.rollbackToCheckpoint(org.owner, cp.checkpointId);
+
+    const orgAfterRollback = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(orgAfterRollback.storage_leased_bytes).toBe(orgAfterRollback.storage_used_bytes);
+
+    await org.orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
+    const orgAfterDelete = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(orgAfterDelete).toEqual({ storage_used_bytes: 0, storage_leased_bytes: 0 });
+  });
+
+  it("H2(a): repeated upload -> checkpoint -> rollback cycles on a 50 MiB temporary org do not leak capacity", async () => {
+    const tempOrg = await setupCustomOrg("temp-rollback-loop", { temporary: true });
+    const tempDb = await tempOrg.createDatabase("temp-rollback-db");
+    const peerDb = await tempOrg.createDatabase("temp-peer-db");
+
+    // Peer DB occupies 35 MiB of the 50 MiB temporary org, leaving 15 MiB free.
+    // Each upload in tempDb leases a 5 MiB chunk; 4 rollbacks would leak ~19.6 MiB and fail on cycle 4 if leaked.
+    await peerDb.dbStub.createAssetIntent(tempOrg.owner, {
+      filename: "peer-35m.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 35 * MiB,
+    });
+
+    for (let i = 0; i < 4; i++) {
+      const uploaded = await tempDb.dbStub.uploadSmallAsset(tempOrg.owner, {
+        filename: `iter-${i}.bin`,
+        mimeType: "application/octet-stream",
+        bytes: new Uint8Array(100 * KiB),
+      });
+      expect(uploaded.status).toBe("staged_verified");
+      const cp = await tempDb.dbStub.createCheckpoint(tempOrg.owner, `snap-${i}`);
+      await tempDb.dbStub.rollbackToCheckpoint(tempOrg.owner, cp.checkpointId);
+    }
+
+    await tempDb.dbStub.flushUsageOutbox();
+    const tempOrgState = await runInDurableObject(tempOrg.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(tempOrgState.storage_used_bytes).toBe(4 * 100 * KiB);
+    expect(tempOrgState.storage_leased_bytes).toBe(35 * MiB + 4 * 100 * KiB);
+
+    // Remaining ~14.6 MiB of the 50 MiB temporary org must still be usable.
+    const remainingIntent = (await peerDb.dbStub.createAssetIntent(tempOrg.owner, {
+      filename: "peer-14m.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 14 * MiB,
+    })) as AssetIntentResponse;
+    expect(remainingIntent.status).toBe("staging");
+  });
+
+  it("H2(b): does not double-return storage lease when PITR rollback resurrects an aborted staging asset", async () => {
+    const partBytes = 5 * MiB;
+    const org = await setupCustomOrg("pitr-resurrect-staging", {
+      hardLimit: true,
+      storageLimitBytes: 20 * MiB,
+    });
+    const db1 = await org.createDatabase("db-pitr-1");
+    const db2 = await org.createDatabase("db-pitr-2");
+
+    await runInDurableObject(db1.dbStub, (instance) => {
+      (instance as unknown as { objects: { uploadPartBytes: number } }).objects.uploadPartBytes = partBytes;
+    });
+
+    // DB2 holds an active 6 MiB lease so OrgDO.storage_leased_bytes does not clamp at 0 on a double-return.
+    await db2.dbStub.createAssetIntent(org.owner, {
+      filename: "db2-active.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 6 * MiB,
+    });
+
+    // DB1 creates a 6 MiB multipart staging intent -> total OrgDO storage_leased_bytes = 12 MiB.
+    const victim = (await db1.dbStub.createAssetIntent(org.owner, {
+      filename: "victim.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 6 * MiB,
+    })) as AssetIntentResponse;
+    expect(victim.multipart).toBeDefined();
+
+    // Capture the staging _assets row as a PITR bookmark taken before abort would hold it.
+    const capturedRow = await runInDurableObject(db1.dbStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{
+          id: string;
+          object_key: string;
+          object_key_id: string | null;
+          uploaded_at: number | null;
+          status: string;
+          filename: SqlStorageValue;
+          mime_type: string;
+          size_bytes: number;
+          sha256: string | null;
+          ref_count: number;
+          expires_at: number | null;
+          orphan_since: number | null;
+          created_at: number;
+        }>("SELECT * FROM _assets WHERE id = ?", victim.assetId)
+        .one(),
+    );
+
+    // Abort victim upload and flush -> OrgDO.storage_leased_bytes drops from 12 MiB to 6 MiB.
+    const abortRes = await SELF.fetch(absolute(victim.multipart!.abort.url), {
+      method: victim.multipart!.abort.method,
+    });
+    expect(abortRes.status).toBe(200);
+    await db1.dbStub.flushUsageOutbox();
+
+    const leasedAfterAbort = await runInDurableObject(
+      org.orgStub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ storage_leased_bytes: number }>("SELECT storage_leased_bytes FROM _org_meta").one()
+          .storage_leased_bytes,
+    );
+    expect(leasedAfterAbort).toBe(6 * MiB);
+
+    // Simulate a PITR bookmark restore resurrecting the aborted staging row, then recordRestoredRollback.
+    await runInDurableObject(db1.dbStub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO _assets (id, object_key, object_key_id, uploaded_at, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        capturedRow.id,
+        capturedRow.object_key,
+        capturedRow.object_key_id,
+        capturedRow.uploaded_at,
+        capturedRow.status,
+        capturedRow.filename,
+        capturedRow.mime_type,
+        capturedRow.size_bytes,
+        capturedRow.sha256,
+        capturedRow.ref_count,
+        capturedRow.expires_at,
+        capturedRow.orphan_since,
+        capturedRow.created_at,
+      );
+    });
+    await db1.dbStub.recordRestoredRollback(org.owner, {
+      restored: true,
+      checkpointId: "cp_pitr_sim",
+      bookmark: "bm_pitr_sim",
+      label: "pitr-sim",
+    });
+
+    // Advance past staging expiry, run Asset GC, and flush outbox.
+    const gcNow = Math.max(Date.now() + ASSET_STAGING_TTL_MS, capturedRow.expires_at ?? 0) + 60_000;
+    const gcRes = await runAssetGc(db1.dbStub, gcNow);
+    expect(gcRes.deletedAssets).toBe(1);
+    await db1.dbStub.flushUsageOutbox();
+
+    // OrgDO.storage_leased_bytes must still equal DB2's 6 MiB lease (never decremented twice).
+    const leasedAfterGc = await runInDurableObject(
+      org.orgStub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ storage_leased_bytes: number }>("SELECT storage_leased_bytes FROM _org_meta").one()
+          .storage_leased_bytes,
+    );
+    expect(leasedAfterGc).toBe(6 * MiB);
+  });
+
+  it("M1: fences stale storage reservations across purgeAllData and database re-initialization", async () => {
+    const org = await setupCustomOrg("purge-generation-fence", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+    });
+    const { databaseId, dbStub } = await org.createDatabase("db-m1");
+
+    const outcome = await runInDurableObject(dbStub, async (instance) => {
+      const lifecycle = (instance as unknown as {
+        stores: { lifecycle: DatabaseLifecycleStore };
+      }).stores.lifecycle;
+
+      const reservation = await lifecycle.reserveStorageQuota({ orgId: org.orgId, databaseId }, 512 * KiB);
+      expect(reservation.bytes).toBe(512 * KiB);
+
+      // purgeAllData completes and resets `state.purging = false` in its finally block.
+      await lifecycle.purgeAllData();
+
+      let errorAfterPurge: unknown = null;
+      try {
+        reservation.assertActiveSync();
+      } catch (err) {
+        errorAfterPurge = err;
+      }
+
+      // Re-initialize the same DO so `_meta` exists again with 0 storage lease remaining.
+      await lifecycle.initialize({
+        orgId: org.orgId,
+        databaseId,
+        name: "recreated-db",
+        ownerId: org.ownerId,
+      });
+
+      let errorAfterReinit: unknown = null;
+      try {
+        reservation.assertActiveSync();
+      } catch (err) {
+        errorAfterReinit = err;
+      }
+
+      // Releasing the stale reservation must not credit storage quota to the re-initialized database.
+      reservation.release();
+      const remainingAfterRelease = lifecycle.remainingStorageBytesSync();
+
+      return {
+        codeAfterPurge: (errorAfterPurge as { code?: string } | null)?.code ?? null,
+        codeAfterReinit: (errorAfterReinit as { code?: string } | null)?.code ?? null,
+        remainingAfterRelease,
+      };
+    });
+
+    expect(outcome.codeAfterPurge).toBe("VERSION_CONFLICT");
+    expect(outcome.codeAfterReinit).toBe("VERSION_CONFLICT");
+    expect(outcome.remainingAfterRelease).toBe(0);
+  });
+
+  it("M2: awaits in-flight ops leaseRefresh during purgeAllData and includes granted ops in returnedOps", async () => {
+    const org = await setupCustomOrg("purge-ops-lease-drain", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+      opsLimit: 50_000,
+    });
+    const { databaseId, dbStub } = await org.createDatabase("db-m2");
+
+    const outcome = await runInDurableObject(dbStub, async (instance, state) => {
+      state.storage.sql.exec("UPDATE _meta SET v = '0' WHERE k = 'quota_ops_remaining'");
+      const lifecycle = (instance as unknown as {
+        stores: { lifecycle: DatabaseLifecycleStore };
+      }).stores.lifecycle;
+      const lifecycleDeps = (lifecycle as unknown as { deps: DatabaseLifecycleDependencies }).deps;
+
+      let resolveLease!: (lease: QuotaLease) => void;
+      let leaseResolved = false;
+      let markRequested!: () => void;
+      const leaseRequested = new Promise<void>((r) => {
+        markRequested = r;
+      });
+      const deferredLease = new Promise<QuotaLease>((r) => {
+        resolveLease = (lease) => {
+          leaseResolved = true;
+          r(lease);
+        };
+      });
+
+      const origRequestLease = lifecycleDeps.requestOrgQuotaLease;
+      lifecycleDeps.requestOrgQuotaLease = () => {
+        markRequested();
+        return deferredLease;
+      };
+
+      const futureResetsAt = new Date(Date.now() + 86_400_000).toISOString();
+      try {
+        const ensurePromise = lifecycle
+          .ensureQuota({ orgId: org.orgId, databaseId }, 10)
+          .catch((err) => err);
+        await leaseRequested;
+
+        let purgeSettledBeforeLease = false;
+        const purgePromise = lifecycle.purgeAllData().then((res) => {
+          if (!leaseResolved) purgeSettledBeforeLease = true;
+          return res;
+        });
+
+        // A concurrent ensureQuota while purging must be rejected with VERSION_CONFLICT.
+        const concurrentEnsurePromise = lifecycle
+          .ensureQuota({ orgId: org.orgId, databaseId }, 1)
+          .then(() => null)
+          .catch((err) => err);
+
+        // Give purgeAllData a chance to finish prematurely if it does not await state.leaseRefresh.
+        await new Promise((r) => setTimeout(r, 25));
+
+        resolveLease({
+          databaseId,
+          grantedOps: 5_000,
+          grantedStorageBytes: 0,
+          hardLimit: true,
+          softCapWarning: false,
+          resetsAt: futureResetsAt,
+        });
+
+        const [purgeResult, concurrentEnsureErr] = await Promise.all([
+          purgePromise,
+          concurrentEnsurePromise,
+        ]);
+        await ensurePromise;
+        return {
+          purgeSettledBeforeLease,
+          returnedOps: purgeResult.returnedOps,
+          concurrentEnsureCode: (concurrentEnsureErr as { code?: string } | null)?.code ?? null,
+        };
+      } finally {
+        lifecycleDeps.requestOrgQuotaLease = origRequestLease;
+        if (!leaseResolved) {
+          resolveLease({
+            databaseId,
+            grantedOps: 0,
+            grantedStorageBytes: 0,
+            hardLimit: true,
+            softCapWarning: false,
+            resetsAt: futureResetsAt,
+          });
+        }
+      }
+    });
+
+    expect(outcome.purgeSettledBeforeLease).toBe(false);
+    expect(outcome.returnedOps).toBe(5_000);
+    expect(outcome.concurrentEnsureCode).toBe("VERSION_CONFLICT");
   });
 });

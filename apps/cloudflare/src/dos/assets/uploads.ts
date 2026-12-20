@@ -108,7 +108,9 @@ export async function abortAssetUpload(
   // that deletes the staging row (before any async R2 abort I/O) to eliminate crash windows.
   const res = await ctx.deps.objects.uploads.abort(target, (sizeBytes) => {
     abortedBytes = sizeBytes;
-    if (sizeBytes > 0) ctx.deps.recordStorageLeaseReturnSync(sizeBytes);
+    if (sizeBytes > 0) {
+      ctx.deps.recordStorageLeaseReturnSync(sizeBytes, `lease_return:asset:${target.assetId}`);
+    }
   });
   if (abortedBytes > 0) {
     await ctx.deps.flushUsageOutbox().catch(() => {});

@@ -104,6 +104,9 @@ export interface DatabaseCheckpointsDependencies {
   retireDeveloperRoleSync(): void;
   startIndexRebuildSync(): void;
   scheduleRoleSync(runAt: number): void;
+  drainAndDiscardStorageLease(): Promise<number>;
+  discardStorageLeaseSync(): number;
+  flushUsageOutbox(): Promise<{ flushed: number }>;
   clearConnectionGrants(meta: DatabaseCheckpointsMeta): Promise<void>;
   syncSiteSummaryToOrg(meta: DatabaseCheckpointsMeta): Promise<void>;
   resetDatabaseSiteInfo(meta: DatabaseCheckpointsMeta): Promise<void>;
@@ -307,6 +310,8 @@ export class DatabaseCheckpointsStore {
     const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
     // Restored declarations must never revive a detached grant, even on a bookmark restore.
     await this.deps.clearConnectionGrants(meta);
+    // Return unused leased storage to OrgDO and flush before PITR rewinds or snapshot replaces state.
+    await this.deps.drainAndDiscardStorageLease();
     try {
       await this.deps.onNextSessionRestoreBookmark(row.bookmark);
       this.restoreArmed = true;
@@ -322,7 +327,10 @@ export class DatabaseCheckpointsStore {
       // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
       // Restored documents are encoded as the database encodes data now, whatever form they were
       // in when the checkpoint was taken, and indexes are rebuilt to match.
-      this.restoreSnapshotSync(row.snapshot);
+      const discardedBytes = this.restoreSnapshotSync(row.snapshot);
+      if (discardedBytes > 0) {
+        await this.deps.flushUsageOutbox().catch(() => {});
+      }
       this.deps.invalidateRulesCache();
       this.deps.startIndexRebuildSync();
       this.recordRollbackSync(hydrated, result);
@@ -371,17 +379,16 @@ export class DatabaseCheckpointsStore {
     };
   }
 
-  private restoreSnapshotSync(snap: CheckpointSnapshot): void {
-    this.deps.transactionSync(() => {
+  private restoreSnapshotSync(snap: CheckpointSnapshot): number {
+    return this.deps.transactionSync(() => {
       this.deps.records.deleteAllSync();
       this.deps.indexes.clearRefsSync();
       this.deps.sql.exec("DELETE FROM _rules");
       this.deps.sql.exec("DELETE FROM _db_roles");
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
-      // Discard any stale local storage lease on restore so subsequent uploads re-check OrgDO.
-      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', '0')");
-      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, '1')", STORAGE_LEASE_V2_META_KEY);
+      // Discard any local storage lease on restore (safely returning any bytes leased in the brief window).
+      const discardedBytes = this.deps.discardStorageLeaseSync();
 
       this.deps.records.restoreSync(snap.records);
       // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
@@ -440,6 +447,7 @@ export class DatabaseCheckpointsStore {
       }
       this.deps.pageSlugs.purgeSync();
       this.deps.pageSlugs.restoreAliasesSync(snap.pageSlugAliases ?? []);
+      return discardedBytes;
     });
   }
 

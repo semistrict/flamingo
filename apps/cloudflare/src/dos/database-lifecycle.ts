@@ -19,6 +19,8 @@ import { initializeDatabase, purgeAllData, setDatabaseName } from "./lifecycle/p
 import {
   acquireQuotaLease,
   creditStorageQuotaSync,
+  discardStorageLeaseSync,
+  drainAndDiscardStorageLease,
   ensureQuota,
   refreshQuotaLease,
   reserveStorageQuota,
@@ -139,16 +141,24 @@ export class DatabaseLifecycleStore {
     creditStorageQuotaSync(this.deps.sql, bytesRaw);
   }
 
-  recordStorageLeaseReturnSync(bytesRaw: number): void {
-    recordStorageLeaseReturnSync(this.deps, bytesRaw);
+  discardStorageLeaseSync(): number {
+    return discardStorageLeaseSync(this.deps);
+  }
+
+  async drainAndDiscardStorageLease(): Promise<number> {
+    return drainAndDiscardStorageLease(this.deps, this.state);
+  }
+
+  recordStorageLeaseReturnSync(bytesRaw: number, eventId?: string): void {
+    recordStorageLeaseReturnSync(this.deps, bytesRaw, eventId);
   }
 
   recordStorageAddedSync(bytesRaw: number): void {
     recordStorageAddedSync(this.deps, bytesRaw);
   }
 
-  recordStorageFreedSync(bytesRaw: number): void {
-    recordStorageFreedSync(this.deps, bytesRaw);
+  recordStorageFreedSync(bytesRaw: number, eventId?: string): void {
+    recordStorageFreedSync(this.deps, bytesRaw, eventId);
   }
 
   async ensureQuota(meta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void> {

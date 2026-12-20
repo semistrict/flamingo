@@ -13,13 +13,17 @@ import {
  * (e.g., atomically with deleting an aborted or expired staging intent) so OrgDO frees
  * `storage_leased_bytes` cleanly without double-credits or crash windows.
  */
-export function recordStorageLeaseReturnSync(deps: DatabaseLifecycleDependencies, bytesRaw: number): void {
+export function recordStorageLeaseReturnSync(
+  deps: DatabaseLifecycleDependencies,
+  bytesRaw: number,
+  eventId?: string,
+): void {
   const bytes = Math.max(0, Math.floor(bytesRaw));
   if (bytes <= 0) return;
   deps.sql.exec(
-    `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+    `INSERT OR IGNORE INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
      VALUES (?, NULL, NULL, ?, ?, ?)`,
-    createId("event"),
+    eventId ?? createId("event"),
     STORAGE_LEASE_RETURN_METRIC,
     bytes,
     Date.now(),
@@ -40,13 +44,17 @@ export function recordStorageAddedSync(deps: DatabaseLifecycleDependencies, byte
   deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
 }
 
-export function recordStorageFreedSync(deps: DatabaseLifecycleDependencies, bytesRaw: number): void {
+export function recordStorageFreedSync(
+  deps: DatabaseLifecycleDependencies,
+  bytesRaw: number,
+  eventId?: string,
+): void {
   const bytes = Math.max(0, Math.floor(bytesRaw));
   if (bytes <= 0) return;
   deps.sql.exec(
-    `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+    `INSERT OR IGNORE INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
      VALUES (?, NULL, NULL, 'asset.ingress_bytes', ?, ?)`,
-    createId("event"),
+    eventId ?? createId("event"),
     -bytes,
     Date.now(),
   );

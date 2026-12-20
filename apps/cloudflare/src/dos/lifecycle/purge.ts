@@ -100,7 +100,11 @@ export async function purgeAllData(
   quotaResetsAt: string | null;
 }> {
   state.purging = true;
+  state.purgeGeneration += 1;
   try {
+    while (state.leaseRefresh) {
+      await state.leaseRefresh.catch(() => {});
+    }
     while (state.storageLeaseRefresh) {
       await state.storageLeaseRefresh.promise.catch(() => {});
     }
@@ -171,6 +175,7 @@ export async function purgeAllData(
         if (deps.ftsAvailable()) {
           deps.sql.exec("DELETE FROM _fts_entries");
         }
+        state.pendingReservedBytes = 0;
         return { returnedOps, returnedStorageBytes, freedUsedStorageBytes, quotaResetsAt };
       });
     // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).

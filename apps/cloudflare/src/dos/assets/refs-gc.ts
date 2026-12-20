@@ -187,18 +187,20 @@ function claimCollectableAssetsSync(
   const ids = claimed.map((a) => a.id);
   let stagingBytes = 0;
   let meteredBytes = 0;
-  for (const a of claimed) {
-    const size = Math.max(0, Number(a.size_bytes));
-    if (a.status === "staging") stagingBytes += size;
-    else meteredBytes += size;
-  }
   const deletedByUploads = ctx.deps.objects.uploads.abortSync(ids);
   ctx.deps.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
   for (const a of claimed) {
     if (!deletedByUploads.has(a.object_key)) ctx.deps.objects.queueDeleteSync(a.object_key, now);
+    const size = Math.max(0, Number(a.size_bytes));
+    if (size <= 0) continue;
+    if (a.status === "staging") {
+      stagingBytes += size;
+      ctx.deps.recordStorageLeaseReturnSync(size, `lease_return:asset:${a.id}`);
+    } else {
+      meteredBytes += size;
+      ctx.deps.recordStorageFreedSync(size, `storage_freed:asset:${a.id}`);
+    }
   }
-  if (stagingBytes > 0) ctx.deps.recordStorageLeaseReturnSync(stagingBytes);
-  if (meteredBytes > 0) ctx.deps.recordStorageFreedSync(meteredBytes);
   return { claimed: claimed.length, stagingBytes, meteredBytes };
 }
 
