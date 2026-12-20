@@ -129,6 +129,35 @@ function combineVisibleTemplates(
   return [...own, ...publicFeatured, ...builtins];
 }
 
+export interface LoadedFeaturedTemplates {
+  featured: Array<DatabaseTemplateInfo | null>;
+  slugsByKey: Map<string, string[]>;
+}
+
+/**
+ * Load all featured public templates configured in `env.FEATURED_TEMPLATES`.
+ * Makes zero DO RPCs when `env.FEATURED_TEMPLATES` is unset or empty.
+ */
+export async function loadFeaturedTemplates(env: Env): Promise<LoadedFeaturedTemplates> {
+  const { uniqueRefs, slugsByKey } = featuredTemplateSpecs(env);
+  const featured =
+    uniqueRefs.size > 0
+      ? await Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref)))
+      : [];
+  return { featured, slugsByKey };
+}
+
+/**
+ * Synchronously combine an organization's already-loaded templates with pre-loaded featured
+ * templates and built-in starters (zero DO RPCs).
+ */
+export function combineLoadedTemplates(
+  own: DatabaseTemplateInfo[],
+  loaded: LoadedFeaturedTemplates,
+): DatabaseTemplateInfo[] {
+  return combineVisibleTemplates(own, loaded.featured, loaded.slugsByKey);
+}
+
 /**
  * Merge an organization's already-loaded templates with any featured public templates and built-in
  * starters. Makes zero DO RPCs when `env.FEATURED_TEMPLATES` is unset or empty.
@@ -137,22 +166,17 @@ export async function mergeVisibleTemplates(
   env: Env,
   own: DatabaseTemplateInfo[],
 ): Promise<DatabaseTemplateInfo[]> {
-  const { uniqueRefs, slugsByKey } = featuredTemplateSpecs(env);
-  const featured =
-    uniqueRefs.size > 0
-      ? await Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref)))
-      : [];
-  return combineVisibleTemplates(own, featured, slugsByKey);
+  const loaded = await loadFeaturedTemplates(env);
+  return combineLoadedTemplates(own, loaded);
 }
 
 /** An organization's own templates, any featured public templates, plus all built-in starters. */
 export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
-  const { uniqueRefs, slugsByKey } = featuredTemplateSpecs(env);
-  const [own, featured] = await Promise.all([
+  const [own, loaded] = await Promise.all([
     env.ORG_DO.getByName(doNames.org(orgId)).listTemplates() as Promise<DatabaseTemplateInfo[]>,
-    Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref))),
+    loadFeaturedTemplates(env),
   ]);
-  return combineVisibleTemplates(own, featured, slugsByKey);
+  return combineLoadedTemplates(own, loaded);
 }
 
 /** Create a database in the caller's organization, from a template when `input.template` is set. */

@@ -2,18 +2,10 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import {
   doNames,
-  type AuditActor,
-  type DatabaseFolder,
-  type DatabaseSurface,
-  type DatabaseTemplateInfo,
   type InboxFilter,
   type InboxQueryResponse,
-  type MemberDatabaseState,
-  type MemberWorkspaceState,
-  type OrgOverview,
 } from "@flamingo/protocol";
 import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
-import { mergeVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerClient,
   getBouncerIssuerUrl,
@@ -25,8 +17,12 @@ import {
   resolveSettingsSection,
   settingsSectionLoaderPlan,
 } from "@/components/console-ux-helpers.ts";
-import type { Env } from "@/env.ts";
-import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "@/lib/site-url.ts";
+import {
+  buildConsoleOverview,
+  loadConsoleOverviewBundle,
+  type ConsoleDatabaseItem,
+  type ConsoleOverview,
+} from "./console-overview-loader.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession, resolveServerFnAuth } from "./session.server.ts";
 import {
@@ -40,6 +36,8 @@ import {
 export {
   emptySettingsSectionState,
   type ConsoleBouncerClient,
+  type ConsoleDatabaseItem,
+  type ConsoleOverview,
   type ConsoleSettingsSection,
   type ResolvedOrgMember,
   type SettingsSectionState,
@@ -93,134 +91,6 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
   };
 }
 
-export interface ConsoleDatabaseItem {
-  id: string;
-  name: string;
-  slug: string | null;
-  ownerId: string | null;
-  folderId: string | null;
-  createdAt: string;
-  updatedAt: string | null;
-  lastEditedBy: AuditActor | null;
-  lastEditSummary: string | null;
-  hasSite: boolean;
-  siteRoute: string | null;
-  siteUrl: string | null;
-  siteUpdatedAt: string | null;
-  sitePreviewVersion: string | null;
-  sitePreviewCached: boolean;
-  starred: boolean;
-  starredAt: string | null;
-  lastOpenedAt: string | null;
-  lastOpenedSurface: DatabaseSurface | null;
-  openCount: number;
-  lastEditedByMeAt: string | null;
-  muted: boolean;
-}
-
-export interface ConsoleOverview {
-  orgId: string;
-  name: string;
-  orgSlug: string | null;
-  siteSubdomainBase: string | null;
-  quota: {
-    opsUsed: number;
-    opsLimit: number;
-  };
-  databases: ConsoleDatabaseItem[];
-  folders: DatabaseFolder[];
-  /** Templates new databases can start from: the org's own plus featured public ones. */
-  templates: DatabaseTemplateInfo[];
-  /** Current user's unread inbox event count in this org. */
-  unreadInboxCount: number;
-  /** Latest inbox sequence number for live watching. */
-  inboxLastSeq: number;
-  /** Initial `OrgDO` event hub sequence cursor for gap-free live watching after SSR. */
-  orgEventsSeq?: number;
-  /** Initial `OrgDO` event hub epoch paired with `orgEventsSeq`. */
-  orgEventsEpoch?: string;
-  /** Server timestamp (ms) when the overview was loaded, keeping relative views hydration-safe. */
-  loadedAt: number;
-  /** Whether the signed-in user holds the organization admin role. */
-  isOrgAdmin: boolean;
-  /** Whether the signed-in user is a guest in this organization. */
-  isGuest: boolean;
-}
-
-function buildConsoleOverview(
-  rawOverview: OrgOverview | null,
-  templates: DatabaseTemplateInfo[],
-  workspace: MemberWorkspaceState | null,
-  siteCtx: { env: Pick<Env, "SITE_SUBDOMAIN_BASE" | "PUBLIC_ORIGIN">; origin: string },
-  access?: { isOrgAdmin: boolean; isGuest: boolean },
-): ConsoleOverview | null {
-  if (!rawOverview) return null;
-  const byDbId = new Map<string, MemberDatabaseState>(
-    (workspace?.databases ?? []).map((entry) => [entry.databaseId, entry]),
-  );
-  const orgSlug = rawOverview.orgSlug ?? null;
-  const siteSubdomainBase = normalizeSubdomainBase(siteCtx.env.SITE_SUBDOMAIN_BASE);
-  return {
-    orgId: rawOverview.orgId,
-    name: rawOverview.name,
-    orgSlug,
-    siteSubdomainBase,
-    quota: {
-      opsUsed: rawOverview.quota.opsUsed,
-      opsLimit: rawOverview.quota.opsLimit,
-    },
-    databases: rawOverview.databases.map((db) => {
-      const m = byDbId.get(db.id);
-      const slug = db.slug ?? null;
-      const hasSite = Boolean(db.hasSite);
-      const siteRoute = db.siteRoute ?? null;
-      const siteUrl = resolveDatabaseSiteUrl({
-        origin: siteCtx.origin,
-        subdomainBase: siteSubdomainBase,
-        orgId: rawOverview.orgId,
-        orgSlug,
-        databaseId: db.id,
-        databaseSlug: slug,
-        siteRoute,
-        hasSite,
-      });
-      return {
-        id: db.id,
-        name: db.name,
-        slug,
-        ownerId: db.ownerId,
-        folderId: db.folderId ?? null,
-        createdAt: db.createdAt,
-        updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
-        lastEditedBy: db.lastEditedBy ?? null,
-        lastEditSummary: db.lastEditSummary ?? null,
-        hasSite,
-        siteRoute,
-        siteUrl,
-        siteUpdatedAt: db.siteUpdatedAt ?? null,
-        sitePreviewVersion: db.sitePreviewVersion ?? null,
-        sitePreviewCached: Boolean(db.sitePreviewCached),
-        starred: Boolean(m?.starred),
-        starredAt: m?.starredAt ?? null,
-        lastOpenedAt: m?.lastOpenedAt ?? null,
-        lastOpenedSurface: m?.lastOpenedSurface ?? null,
-        openCount: m?.openCount ?? 0,
-        lastEditedByMeAt: m?.lastEditedAt ?? null,
-        muted: Boolean(m?.muted),
-      };
-    }),
-    folders: rawOverview.folders ?? [],
-    templates,
-    unreadInboxCount: workspace?.unreadCount ?? 0,
-    inboxLastSeq: workspace?.inboxLastSeq ?? 0,
-    ...(typeof rawOverview.eventsSeq === "number" ? { orgEventsSeq: rawOverview.eventsSeq } : {}),
-    ...(typeof rawOverview.eventsEpoch === "string" ? { orgEventsEpoch: rawOverview.eventsEpoch } : {}),
-    loadedAt: Date.now(),
-    isOrgAdmin: Boolean(access?.isOrgAdmin),
-    isGuest: Boolean(access?.isGuest),
-  };
-}
-
 export interface HomePageState {
   origin: string;
   bouncerIssuer: string;
@@ -247,26 +117,21 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const auth = resolveServerFnAuth(request, env, session);
-    const [caller, rawOverviewResult, workspace] = await Promise.all([
-      auth,
-      auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
-      env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
-        .getWorkspaceState()
-        .catch(() => null),
-    ]);
-    const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const templates = caller.isGuest
-      ? []
-      : await mergeVisibleTemplates(env, rawOverview?.templates ?? []);
+    const bundle = await loadConsoleOverviewBundle({
+      request,
+      env,
+      session,
+      includeTemplates: true,
+      resolveAuth: resolveServerFnAuth,
+    });
     const overview = buildConsoleOverview(
-      rawOverview,
-      templates,
-      workspace,
+      bundle.rawOverview,
+      bundle.templates,
+      bundle.workspace,
       { env, origin: url.origin },
       {
-        isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
-        isGuest: Boolean(caller.isGuest),
+        isOrgAdmin: bundle.isOrgAdmin,
+        isGuest: bundle.isGuest,
       },
     );
 
@@ -331,23 +196,21 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const auth = resolveServerFnAuth(request, env, session);
-    const [caller, rawOverviewResult, workspace] = await Promise.all([
-      auth,
-      auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
-      env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
-        .getWorkspaceState()
-        .catch(() => null),
-    ]);
-    const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
+    const bundle = await loadConsoleOverviewBundle({
+      request,
+      env,
+      session,
+      includeTemplates: false,
+      resolveAuth: resolveServerFnAuth,
+    });
     const overview = buildConsoleOverview(
-      rawOverview,
-      [],
-      workspace,
+      bundle.rawOverview,
+      bundle.templates,
+      bundle.workspace,
       { env, origin: url.origin },
       {
-        isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
-        isGuest: Boolean(caller.isGuest),
+        isOrgAdmin: bundle.isOrgAdmin,
+        isGuest: bundle.isGuest,
       },
     );
 

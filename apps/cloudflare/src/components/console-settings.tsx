@@ -280,6 +280,7 @@ export function ConsoleSettingsSection({
           initialOrgs={sectionData.bouncerOrgs}
           initialMembers={sectionData.orgMembers}
           initialInvitations={sectionData.orgInvitations}
+          initialDefaultDbAccess={initialOverview.defaultDbAccess}
           trackRequest={trackRequest}
         />
       )}
