@@ -1,4 +1,4 @@
-import { createId, type AuthContext, type UsageMetric } from "@flamingo/protocol";
+import { createId, FlamingoError, type AuthContext, type UsageMetric } from "@flamingo/protocol";
 import { STORAGE_LEASE_RETURN_METRIC, type QuotaUsageEvent, type QuotaUsageMetric } from "../org-quota.ts";
 import { getMetaOrThrow, remainingOpsSync, setMetaValue } from "./meta.ts";
 import {
@@ -103,6 +103,31 @@ export async function flushUsageOutbox(
     return await run;
   } finally {
     if (state.activeUsageFlush === run) state.activeUsageFlush = undefined;
+  }
+}
+
+/**
+ * Unconditionally drain every row in `_usage_outbox` in sequential batches until empty.
+ * Throws if flushing stops making progress so a rollback never drops unbilled usage or lease returns.
+ */
+export async function flushAllUsageOutbox(
+  deps: DatabaseLifecycleDependencies,
+  state: LifecycleRuntimeState,
+): Promise<number> {
+  let total = 0;
+  while (true) {
+    const pending = Number(
+      deps.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _usage_outbox").one().cnt ?? 0,
+    );
+    if (pending <= 0) return total;
+    const { flushed } = await flushUsageOutbox(deps, state);
+    if (flushed <= 0) {
+      throw new FlamingoError(
+        "VERSION_CONFLICT",
+        "Failed to flush pending usage events before checkpoint rollback.",
+      );
+    }
+    total += flushed;
   }
 }
 

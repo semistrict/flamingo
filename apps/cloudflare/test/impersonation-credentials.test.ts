@@ -512,4 +512,52 @@ describe("Wave 38A — H1: Block impersonating admins from minting persistent cr
       fx.restore();
     }
   });
+
+  it("blocks POST /api/console/orgs/invitations while impersonating so an impersonator cannot invite themselves as org admin (M-1)", async () => {
+    const fx = await setupImpersonationFixture("invites");
+    try {
+      fakeBouncer.onApi("POST", `/api/v1/orgs/${fx.bouncerOrgId}/invitations`, () =>
+        Response.json(
+          {
+            id: "inv_imp_1",
+            email: "admin-attacker@example.com",
+            role_slugs: ["admin"],
+            status: "pending",
+            created_at: Date.now(),
+          },
+          { status: 201 },
+        ),
+      );
+      const apiCallsBefore = fakeBouncer.apiCalls.length;
+
+      const blockedRes = await SELF.fetch(`${APP_ORIGIN}/api/console/orgs/invitations`, {
+        method: "POST",
+        headers: {
+          Cookie: fx.asAliceCookie,
+          Origin: APP_ORIGIN,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email: "admin-attacker@example.com", role: "admin" }),
+      });
+      expect(blockedRes.status).toBe(403);
+      const blockedBody = (await blockedRes.json()) as { error: { code: string; hint?: string } };
+      expect(blockedBody.error.code).toBe("FORBIDDEN_SCOPE");
+      expect(blockedBody.error.hint).toBe("Stop impersonating first.");
+      expect(fakeBouncer.apiCalls.length).toBe(apiCallsBefore);
+
+      // Positive control: non-impersonated Alice can still send an org invitation.
+      const allowedRes = await SELF.fetch(`${APP_ORIGIN}/api/console/orgs/invitations`, {
+        method: "POST",
+        headers: {
+          Cookie: fx.aliceCookie,
+          Origin: APP_ORIGIN,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email: "coworker@example.com", role: "member" }),
+      });
+      expect(allowedRes.status).toBe(201);
+    } finally {
+      fx.restore();
+    }
+  });
 });

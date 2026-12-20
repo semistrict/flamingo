@@ -102,14 +102,17 @@ export async function abortAssetUpload(
   ctx: AssetStoreContext,
   target: UploadTarget,
 ): Promise<{ assetId: string; aborted: true }> {
-  ctx.deps.assertInitialized();
+  const meta = ctx.deps.getMetaOrThrow();
   let abortedBytes = 0;
   // Record the idempotent storage lease return in `_usage_outbox` inside the same transaction
   // that deletes the staging row (before any async R2 abort I/O) to eliminate crash windows.
   const res = await ctx.deps.objects.uploads.abort(target, (sizeBytes) => {
     abortedBytes = sizeBytes;
     if (sizeBytes > 0) {
-      ctx.deps.recordStorageLeaseReturnSync(sizeBytes, `lease_return:asset:${target.assetId}`);
+      ctx.deps.recordStorageLeaseReturnSync(
+        sizeBytes,
+        `lease_return:${meta.databaseId}:asset:${target.assetId}`,
+      );
     }
   });
   if (abortedBytes > 0) {

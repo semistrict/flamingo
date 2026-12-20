@@ -7,7 +7,7 @@ import {
   remainingStorageBytesSync,
   setMetaValue,
 } from "./meta.ts";
-import { flushUsageOutbox, recordStorageLeaseReturnSync } from "./usage-outbox.ts";
+import { flushAllUsageOutbox, flushUsageOutbox, recordStorageLeaseReturnSync } from "./usage-outbox.ts";
 import {
   DEFAULT_LEASE_OPS,
   STORAGE_LEASE_CHUNK_BYTES,
@@ -37,7 +37,7 @@ export function refreshQuotaLease(
   databaseId: string,
   requestedOps: number,
 ): Promise<void> {
-  if (state.purging) return Promise.resolve();
+  if (state.purging || state.restoring) return Promise.resolve();
   return (state.leaseRefresh ??= acquireQuotaLease(deps, orgId, databaseId, requestedOps, 0).finally(() => {
     state.leaseRefresh = undefined;
   }));
@@ -96,6 +96,23 @@ function storageQuotaExceededError(remaining: number, needed: number, resetsAt: 
   });
 }
 
+function assertWritableForQuotaSync(
+  deps: DatabaseLifecycleDependencies,
+  state: LifecycleRuntimeState,
+  expectedGeneration?: number,
+): void {
+  if (state.restoring) {
+    throw new FlamingoError("VERSION_CONFLICT", "Database is rolling back to a checkpoint.");
+  }
+  if (
+    state.purging ||
+    (expectedGeneration !== undefined && state.purgeGeneration !== expectedGeneration) ||
+    !getMetaSync(deps.sql)
+  ) {
+    throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
+  }
+}
+
 function createStorageReservation(
   deps: DatabaseLifecycleDependencies,
   state: LifecycleRuntimeState,
@@ -106,9 +123,7 @@ function createStorageReservation(
   return {
     bytes: deducted,
     assertActiveSync: () => {
-      if (state.purging || state.purgeGeneration !== generation || !getMetaSync(deps.sql)) {
-        throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
-      }
+      assertWritableForQuotaSync(deps, state, generation);
     },
     commit: () => {
       if (settled) return;
@@ -141,17 +156,13 @@ export async function reserveStorageQuota(
   neededBytesRaw: number,
 ): Promise<StorageQuotaReservation> {
   const startGeneration = state.purgeGeneration;
-  if (state.purging || !getMetaSync(deps.sql)) {
-    throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
-  }
+  assertWritableForQuotaSync(deps, state, startGeneration);
   const neededBytes = Math.max(0, Math.floor(neededBytesRaw));
   if (neededBytes <= 0) return createStorageReservation(deps, state, 0, startGeneration);
 
   let refreshedOnce = false;
   while (true) {
-    if (state.purging || state.purgeGeneration !== startGeneration || !getMetaSync(deps.sql)) {
-      throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
-    }
+    assertWritableForQuotaSync(deps, state, startGeneration);
     const remaining = remainingStorageBytesSync(deps.sql);
     const hardLimit = getMetaValue(deps.sql, "quota_hard_limit") !== "0";
     if (remaining >= neededBytes || (!hardLimit && refreshedOnce)) {
@@ -180,9 +191,7 @@ export async function reserveStorageQuota(
     }
     refreshedOnce = true;
 
-    if (state.purging || state.purgeGeneration !== startGeneration || !getMetaSync(deps.sql)) {
-      throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
-    }
+    assertWritableForQuotaSync(deps, state, startGeneration);
     const updatedRemaining = remainingStorageBytesSync(deps.sql);
     const updatedHardLimit = getMetaValue(deps.sql, "quota_hard_limit") !== "0";
     if (updatedRemaining >= neededBytes || !updatedHardLimit) {
@@ -212,6 +221,48 @@ export function discardStorageLeaseSync(deps: DatabaseLifecycleDependencies): nu
     recordStorageLeaseReturnSync(deps, previous);
   }
   return previous;
+}
+
+/**
+ * Fence new leases/reservations/writes, invalidate in-flight storage reservations, drain
+ * in-flight refreshes, return both unused local storage lease AND pending reserved bytes,
+ * and flush the ENTIRE usage outbox unconditionally before a checkpoint rollback.
+ */
+export async function beginRestoreRollback(
+  deps: DatabaseLifecycleDependencies,
+  state: LifecycleRuntimeState,
+): Promise<number> {
+  if (state.purging) {
+    throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
+  }
+  state.restoring = true;
+  state.purgeGeneration += 1;
+  while (state.storageLeaseRefresh) {
+    await state.storageLeaseRefresh.promise.catch(() => {});
+  }
+  while (state.leaseRefresh) {
+    await state.leaseRefresh.catch(() => {});
+  }
+  while (state.activeUsageFlush) {
+    await state.activeUsageFlush.catch(() => {});
+  }
+  const returnedBytes = deps.transactionSync(() => {
+    const localRemaining = remainingStorageBytesSync(deps.sql);
+    const totalReturn = localRemaining + state.pendingReservedBytes;
+    state.pendingReservedBytes = 0;
+    setMetaValue(deps.sql, "quota_storage_remaining", "0");
+    setMetaValue(deps.sql, STORAGE_LEASE_V2_META_KEY, "1");
+    if (totalReturn > 0) {
+      recordStorageLeaseReturnSync(deps, totalReturn);
+    }
+    return totalReturn;
+  });
+  await flushAllUsageOutbox(deps, state);
+  return returnedBytes;
+}
+
+export function endRestoreRollback(state: LifecycleRuntimeState): void {
+  state.restoring = false;
 }
 
 /**
@@ -247,9 +298,7 @@ export async function ensureQuota(
   meta: Pick<DbMeta, "orgId" | "databaseId">,
   neededOps: number,
 ): Promise<void> {
-  if (state.purging) {
-    throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
-  }
+  assertWritableForQuotaSync(deps, state);
   // Other requests may have spent or renewed the lease since this caller read its metadata.
   if (remainingOpsSync(deps.sql) >= neededOps) return;
   await refreshQuotaLease(

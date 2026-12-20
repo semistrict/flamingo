@@ -184,6 +184,7 @@ function claimCollectableAssetsSync(
     )
     .toArray();
   if (claimed.length === 0) return { claimed: 0, stagingBytes: 0, meteredBytes: 0 };
+  const meta = ctx.deps.getMetaOrThrow();
   const ids = claimed.map((a) => a.id);
   let stagingBytes = 0;
   let meteredBytes = 0;
@@ -195,10 +196,10 @@ function claimCollectableAssetsSync(
     if (size <= 0) continue;
     if (a.status === "staging") {
       stagingBytes += size;
-      ctx.deps.recordStorageLeaseReturnSync(size, `lease_return:asset:${a.id}`);
+      ctx.deps.recordStorageLeaseReturnSync(size, `lease_return:${meta.databaseId}:asset:${a.id}`);
     } else {
       meteredBytes += size;
-      ctx.deps.recordStorageFreedSync(size, `storage_freed:asset:${a.id}`);
+      ctx.deps.recordStorageFreedSync(size, `storage_freed:${meta.databaseId}:asset:${a.id}`);
     }
   }
   return { claimed: claimed.length, stagingBytes, meteredBytes };

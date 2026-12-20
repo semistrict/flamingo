@@ -1032,4 +1032,141 @@ describe("end-to-end storage quota enforcement", () => {
     expect(outcome.returnedOps).toBe(5_000);
     expect(outcome.concurrentEnsureCode).toBe("VERSION_CONFLICT");
   });
+
+  it("H-1 (review): scopes asset storage_freed event IDs per database so clones in the same org do not collide on GC", async () => {
+    const org = await setupCustomOrg("clone-asset-gc-collision", {
+      hardLimit: true,
+      storageLimitBytes: 20 * MiB,
+    });
+    const db1 = await org.createDatabase("db-clone-src");
+
+    const fileSize = 512 * KiB;
+    const uploaded = await db1.dbStub.uploadSmallAsset(org.owner, {
+      filename: "shared.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(fileSize),
+    });
+    const created = (await db1.dbStub.createRecord(org.owner, "docs", {
+      file: { $asset: uploaded.assetId },
+    })) as { path: string };
+
+    // Clone db1 -> db2 in the same org via provisionDatabase + importCopy (copyAsset reuses uploaded.assetId).
+    const importToken = "imp_tok_clone_h1";
+    const provisioned = await org.orgStub.provisionDatabase({
+      name: "db-clone-dst",
+      ownerId: org.owner.uid!,
+      importToken,
+      copiedFrom: { kind: "clone", databaseId: db1.databaseId },
+    });
+    const db2Id = provisioned.database.id;
+    const db2Stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, db2Id));
+    const manifest = await db1.dbStub.exportCloneManifest(org.owner, { databaseId: db2Id, name: "db-clone-dst" });
+    await db2Stub.importCopy(org.owner, manifest, importToken);
+    await org.orgStub.finishImport(db2Id, importToken);
+
+    await db1.dbStub.flushUsageOutbox();
+    await db2Stub.flushUsageOutbox();
+
+    const usedBeforeGc = await runInDurableObject(
+      org.orgStub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ storage_used_bytes: number }>("SELECT storage_used_bytes FROM _org_meta").one()
+          .storage_used_bytes,
+    );
+    expect(usedBeforeGc).toBe(2 * fileSize);
+
+    // Unreference and orphan-GC the same assetId in BOTH db1 and db2.
+    for (const stub of [db1.dbStub, db2Stub]) {
+      await stub.deleteRecord(org.owner, created.path);
+      const gcNow = Date.now() + 31 * 24 * 60 * 60 * 1000;
+      const gcRes = await runAssetGc(stub, gcNow);
+      expect(gcRes.deletedAssets).toBe(1);
+      await stub.flushUsageOutbox();
+    }
+
+    const usedAfterGc = await runInDurableObject(
+      org.orgStub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ storage_used_bytes: number }>("SELECT storage_used_bytes FROM _org_meta").one()
+          .storage_used_bytes,
+    );
+    expect(usedAfterGc).toBe(0);
+  });
+
+  it("M-2 & M-3 (review): rollback drains >500 outbox rows unconditionally, fences concurrent reserves/ops, and returns pendingReservedBytes", async () => {
+    const org = await setupCustomOrg("rollback-full-drain-fence", {
+      hardLimit: true,
+      storageLimitBytes: 20 * MiB,
+    });
+    const db = await org.createDatabase("db-drain-fence");
+    const cp = await db.dbStub.createCheckpoint(org.owner, "cp-empty");
+
+    // 1. Upload 100 KiB so db holds a 5 MiB lease chunk, then hold a 512 KiB pending reservation
+    //    AND insert 505 pending outbox rows (exceeding USAGE_FLUSH_BATCH = 500) before rollback.
+    await db.dbStub.uploadSmallAsset(org.owner, {
+      filename: "seed.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(100 * KiB),
+    });
+
+    const outcome = await runInDurableObject(db.dbStub, async (instance, state) => {
+      const lifecycle = (instance as unknown as {
+        stores: { lifecycle: DatabaseLifecycleStore };
+      }).stores.lifecycle;
+
+      // Queue 505 op events in _usage_outbox (> USAGE_FLUSH_BATCH = 500).
+      state.storage.transactionSync(() => {
+        const now = Date.now();
+        for (let i = 0; i < 505; i++) {
+          state.storage.sql.exec(
+            `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+             VALUES (?, NULL, NULL, 'op.read', 1, ?)`,
+            `ev_bulk_${i}`,
+            now,
+          );
+        }
+      });
+
+      // Hold an active in-flight reservation (512 KiB) across rollback.
+      const pending = await lifecycle.reserveStorageQuota(
+        { orgId: org.orgId, databaseId: db.databaseId },
+        512 * KiB,
+      );
+
+      // Run rollback via the DO method (snapshot fallback in local workerd).
+      await (instance as unknown as {
+        rollbackToCheckpoint(auth: AuthContext, checkpointId: string): Promise<unknown>;
+      }).rollbackToCheckpoint(org.owner, cp.checkpointId);
+
+      // Pending reservation must be invalidated by rollback's generation bump and must not credit back on release().
+      let assertCode: string | null = null;
+      try {
+        pending.assertActiveSync();
+      } catch (err) {
+        assertCode = (err as { code?: string }).code ?? null;
+      }
+      pending.release();
+
+      const outboxRemaining = Number(
+        state.storage.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _usage_outbox").one().cnt,
+      );
+      const localRemaining = lifecycle.remainingStorageBytesSync();
+      return { assertCode, outboxRemaining, localRemaining };
+    });
+
+    expect(outcome.assertCode).toBe("VERSION_CONFLICT");
+    expect(outcome.outboxRemaining).toBe(0);
+    expect(outcome.localRemaining).toBe(0);
+
+    const orgState = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    // Both unused local lease AND the 512 KiB pending reservation must be returned to OrgDO!
+    expect(orgState.storage_used_bytes).toBe(100 * KiB);
+    expect(orgState.storage_leased_bytes).toBe(100 * KiB);
+  });
 });

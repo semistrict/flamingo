@@ -18,9 +18,11 @@ import {
 import { initializeDatabase, purgeAllData, setDatabaseName } from "./lifecycle/purge.ts";
 import {
   acquireQuotaLease,
+  beginRestoreRollback,
   creditStorageQuotaSync,
   discardStorageLeaseSync,
   drainAndDiscardStorageLease,
+  endRestoreRollback,
   ensureQuota,
   refreshQuotaLease,
   reserveStorageQuota,
@@ -147,6 +149,14 @@ export class DatabaseLifecycleStore {
 
   async drainAndDiscardStorageLease(): Promise<number> {
     return drainAndDiscardStorageLease(this.deps, this.state);
+  }
+
+  async beginRestoreRollback(): Promise<number> {
+    return beginRestoreRollback(this.deps, this.state);
+  }
+
+  endRestoreRollback(): void {
+    endRestoreRollback(this.state);
   }
 
   recordStorageLeaseReturnSync(bytesRaw: number, eventId?: string): void {

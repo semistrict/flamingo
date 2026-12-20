@@ -104,7 +104,8 @@ export interface DatabaseCheckpointsDependencies {
   retireDeveloperRoleSync(): void;
   startIndexRebuildSync(): void;
   scheduleRoleSync(runAt: number): void;
-  drainAndDiscardStorageLease(): Promise<number>;
+  beginRestoreRollback(): Promise<number>;
+  endRestoreRollback(): void;
   discardStorageLeaseSync(): number;
   flushUsageOutbox(): Promise<{ flushed: number }>;
   clearConnectionGrants(meta: DatabaseCheckpointsMeta): Promise<void>;
@@ -310,36 +311,43 @@ export class DatabaseCheckpointsStore {
     const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
     // Restored declarations must never revive a detached grant, even on a bookmark restore.
     await this.deps.clearConnectionGrants(meta);
-    // Return unused leased storage to OrgDO and flush before PITR rewinds or snapshot replaces state.
-    await this.deps.drainAndDiscardStorageLease();
+    // Fence concurrent reserves/leases/writes, return unused + pending storage leases, and drain
+    // the entire usage outbox to OrgDO before PITR rewinds or snapshot replaces SQLite state.
     try {
-      await this.deps.onNextSessionRestoreBookmark(row.bookmark);
-      this.restoreArmed = true;
-      this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
-      this.deps.liveQuery.closeAllSocketsForRollback();
-      return { ...result, restart: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("point-in-time recovery") || !row.snapshot) {
-        throw err;
+      await this.deps.beginRestoreRollback();
+      try {
+        await this.deps.onNextSessionRestoreBookmark(row.bookmark);
+        this.restoreArmed = true;
+        this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
+        this.deps.liveQuery.closeAllSocketsForRollback();
+        return { ...result, restart: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes("point-in-time recovery") || !row.snapshot) {
+          throw err;
+        }
+        // Runtimes without SQLite point-in-time bookmarks (local development, self-hosted workerd):
+        // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
+        // Restored documents are encoded as the database encodes data now, whatever form they were
+        // in when the checkpoint was taken, and indexes are rebuilt to match.
+        const discardedBytes = this.restoreSnapshotSync(row.snapshot);
+        if (discardedBytes > 0) {
+          await this.deps.flushUsageOutbox().catch(() => {});
+        }
+        this.deps.invalidateRulesCache();
+        this.deps.startIndexRebuildSync();
+        this.recordRollbackSync(hydrated, result);
+        this.deps.scheduleRoleSync(Date.now());
+        await this.deps.syncSiteSummaryToOrg(meta);
+        await this.emitRollbackActivity(meta, hydrated, result);
+        this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
+        this.deps.liveQuery.closeAllSocketsForRollback();
+        return { ...result, restart: false };
       }
-      // Runtimes without SQLite point-in-time bookmarks (local development, self-hosted workerd):
-      // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
-      // Restored documents are encoded as the database encodes data now, whatever form they were
-      // in when the checkpoint was taken, and indexes are rebuilt to match.
-      const discardedBytes = this.restoreSnapshotSync(row.snapshot);
-      if (discardedBytes > 0) {
-        await this.deps.flushUsageOutbox().catch(() => {});
+    } finally {
+      if (!this.restoreArmed) {
+        this.deps.endRestoreRollback();
       }
-      this.deps.invalidateRulesCache();
-      this.deps.startIndexRebuildSync();
-      this.recordRollbackSync(hydrated, result);
-      this.deps.scheduleRoleSync(Date.now());
-      await this.deps.syncSiteSummaryToOrg(meta);
-      await this.emitRollbackActivity(meta, hydrated, result);
-      this.deps.liveQuery.broadcastInvalidation(["checkpoints", "records", "meta", "audit"]);
-      this.deps.liveQuery.closeAllSocketsForRollback();
-      return { ...result, restart: false };
     }
   }
 

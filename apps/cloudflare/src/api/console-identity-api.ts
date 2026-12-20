@@ -192,6 +192,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   if (url.pathname === "/api/console/orgs/invitations" && request.method === "POST") {
     const session = await requireApiSession(request, env, "invite members");
+    assertNotImpersonating(session, "invite members");
     const body = (await request.json()) as { email?: string; role?: string };
     if (!body.email?.trim()) {
       throw new FlamingoError("INVALID_QUERY", "Coworker 'email' is required.");
