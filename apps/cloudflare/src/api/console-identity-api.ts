@@ -25,9 +25,18 @@ const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
 const CONSOLE_ORG_RE = /^\/api\/console\/orgs\/([^/]+)$/;
 const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
 
+function assertNotImpersonating(session: { impersonating: unknown }, action: string): void {
+  if (session.impersonating) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Cannot ${action} while impersonating.`, {
+      hint: "Stop impersonating first.",
+    });
+  }
+}
+
 export async function handleConsoleIdentityRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === "/api/console/api-keys" && request.method === "POST") {
     const session = await requireApiSession(request, env, "issue an API key");
+    assertNotImpersonating(session, "issue an API key");
     const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
     const key = await orgStub.issueApiKey({
       principalId: session.userId,
@@ -40,6 +49,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   if (url.pathname === "/api/console/agents" && request.method === "POST") {
     const session = await requireApiSession(request, env, "register an agent");
+    assertNotImpersonating(session, "register an agent");
     const body = (await request.json()) as {
       name?: string;
       kind?: "coding" | "runtime";
@@ -86,6 +96,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
   const agentTokenMatch = CONSOLE_AGENT_TOKEN_RE.exec(url.pathname);
   if (agentTokenMatch && request.method === "POST") {
     const session = await requireApiSession(request, env, "mint agent tokens");
+    assertNotImpersonating(session, "mint agent tokens");
     const clientId = decodeURIComponent(agentTokenMatch[1]!);
     const body = (await request.json().catch(() => ({}))) as {
       clientSecret?: string;
@@ -146,13 +157,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
   // Switching organizations is Bouncer's `POST /auth/switch-org` (handleBouncerRequest).
   if (url.pathname === "/api/console/orgs" && request.method === "POST") {
     const session = await requireApiSession(request, env, "create an organization");
-    if (session.impersonating) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Cannot create an organization while impersonating.",
-        { hint: "Stop impersonating first." },
-      );
-    }
+    assertNotImpersonating(session, "create an organization");
     const input = parseBouncerOrgCreateInput(await request.json().catch(() => null));
     if ((input.domains !== undefined || input.auto_join_domains !== undefined) && !session.appAdmin) {
       throw new FlamingoError(

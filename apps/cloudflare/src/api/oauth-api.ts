@@ -72,6 +72,14 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       );
     }
 
+    if (!userToken && session?.impersonating) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Cannot approve OAuth authorization while impersonating.",
+        { hint: "Stop impersonating first." },
+      );
+    }
+
     const redirectTarget = validateOAuthRedirectUri(redirectUri);
 
     const auth =
@@ -90,6 +98,13 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
           });
     if (!auth.uid) {
       throw new FlamingoError("UNAUTHENTICATED", "User authentication required to approve OAuth consent.");
+    }
+    if (auth.claims?.act !== undefined && auth.claims.act !== null) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Cannot approve OAuth authorization while impersonating.",
+        { hint: "Stop impersonating first." },
+      );
     }
 
     const requestedScopes = (params.scope ?? "org:read data:read data:write")

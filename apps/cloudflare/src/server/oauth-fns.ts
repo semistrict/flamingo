@@ -11,6 +11,7 @@ export interface OAuthAuthorizeSessionUser {
   bouncerSub: string;
   name: string | null;
   username: string | null;
+  impersonating: boolean;
 }
 
 export interface OAuthAuthorizePageState {
@@ -83,6 +84,7 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
             bouncerSub: session.bouncerSub,
             name: session.name,
             username: session.username,
+            impersonating: Boolean(session.impersonating),
           }
         : null,
     };

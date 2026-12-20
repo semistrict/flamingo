@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { getOAuthAuthorizeState } from "@/server/oauth-fns.ts";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +23,7 @@ export const Route = createFileRoute("/oauth/authorize")({
 function OAuthAuthorizePage() {
   const data = Route.useLoaderData();
   const [submitting, setSubmitting] = useState(false);
+  const isImpersonating = Boolean(data.session?.impersonating);
 
   return (
     <div className="min-h-screen">
@@ -114,10 +115,28 @@ function OAuthAuthorizePage() {
               </Button>
             )}
 
+            {isImpersonating ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-950 dark:text-amber-100"
+              >
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                <span>
+                  OAuth consent cannot be approved while impersonating. Stop impersonating first to authorize this client.
+                </span>
+              </div>
+            ) : null}
+
             <form
               method="POST"
               action="/oauth/authorize"
-              onSubmit={() => setSubmitting(true)}
+              onSubmit={(event) => {
+                if (isImpersonating) {
+                  event.preventDefault();
+                  return;
+                }
+                setSubmitting(true);
+              }}
               className="space-y-3"
             >
               <input type="hidden" name="org_id" value={data.orgId} />
@@ -136,7 +155,11 @@ function OAuthAuthorizePage() {
                 <Button
                   type="submit"
                   className="w-full"
-                  disabled={submitting || (Boolean(data.redirectUri) && !data.redirectValid)}
+                  disabled={
+                    submitting ||
+                    isImpersonating ||
+                    (Boolean(data.redirectUri) && !data.redirectValid)
+                  }
                 >
                   {submitting ? (
                     <>
