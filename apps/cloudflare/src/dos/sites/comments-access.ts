@@ -14,6 +14,10 @@ type CommentsAccessDeps = Pick<
   "records" | "rulesStore" | "hydrateLiveParticipants" | "getRecordSync"
 >;
 
+function isRootCommentsCollectionPath(path?: string): boolean {
+  return path?.replace(/^\/+|\/+$/g, "") === RESERVED_COMMENTS_COLLECTION;
+}
+
 function findSitePageForRouteSync(
   pages: readonly RecordEnvelope[],
   rawRoute: string,
@@ -26,7 +30,7 @@ function findSitePageForRouteSync(
     );
     if (hit) return hit;
   }
-  return pages.find((page) => page.data.spaFallback === true) ?? null;
+  return null;
 }
 
 export function resolveCommentRouteSync(
@@ -58,7 +62,13 @@ export function canAccessCommentsPageSync(
   deps: CommentsAccessDeps,
   hydrated: AuthContext,
   route?: string | null,
-  opts?: { cachedPages?: readonly RecordEnvelope[]; onRead?: (docPath: string) => void },
+  opts?: {
+    path?: string;
+    method?: string;
+    hint?: string;
+    cachedPages?: readonly RecordEnvelope[];
+    onRead?: (docPath: string) => void;
+  },
 ): boolean {
   if (!isAuthenticatedOrgMember(hydrated)) return false;
   if (isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId)) return true;
@@ -91,12 +101,18 @@ export function canAccessCommentsPageSync(
     }
   };
 
-  if (route) {
-    const matched = findSitePageForRouteSync(pages, route);
-    if (matched) return canGetPage(matched);
+  const trimmedRoute = typeof route === "string" ? route.trim() : "";
+  if (trimmedRoute) {
+    const matched = findSitePageForRouteSync(pages, trimmedRoute);
+    return matched ? canGetPage(matched) : false;
   }
-  if (pages.length > 0) return pages.some(canGetPage);
-  return canListPages();
+  // Only the pre-document root collection check on `flamingo:comments` (without a per-record
+  // `hint`) may check whether the caller can read any page; every concrete document, orphaned
+  // reply, or route-less record fails closed (owner/binding only).
+  if (isRootCommentsCollectionPath(opts?.path) && !opts?.hint) {
+    return pages.length > 0 ? pages.some(canGetPage) : canListPages();
+  }
+  return false;
 }
 
 export function assertCommentsPageAccessSync(
