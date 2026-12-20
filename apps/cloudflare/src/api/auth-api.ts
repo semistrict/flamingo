@@ -1,9 +1,9 @@
 import { doNames, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { bearerTokenFrom } from "../http.ts";
+import { bearerTokenFrom, jsonError } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
-import { provisionBouncerTemporaryAccount, readBouncerSession } from "../bouncer.ts";
+import { BouncerSessionError, provisionBouncerTemporaryAccount, readBouncerSession } from "../bouncer.ts";
 
 export async function handleAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === "/auth/temporary") {
@@ -90,48 +90,62 @@ export async function handleAuthRequest(request: Request, env: Env, url: URL): P
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
     const headers = new Headers({ "Cache-Control": "no-store" });
-    for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
+    let session: Awaited<ReturnType<typeof readBouncerSession>>["session"];
+    try {
+      const result = await readBouncerSession(request, env, { refresh: true });
+      session = result.session;
+      for (const cookie of result.setCookie) headers.append("Set-Cookie", cookie);
+    } catch (err) {
+      if (err instanceof BouncerSessionError) {
+        for (const cookie of err.setCookie) headers.append("Set-Cookie", cookie);
+        return jsonError(err.cause, headers);
+      }
+      throw err;
+    }
     if (!session) {
       return Response.json(
         { authenticated: false, loginUrl: `${resolvePrimaryOrigin(env, url)}/auth/login` },
         { headers },
       );
     }
-    const auth = await resolveAuthFromBouncerSession(env, session);
-    const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(auth);
-    return Response.json(
-      {
-        authenticated: true,
-        authMethod: "bouncer_session",
-        user: {
-          id: session.userId,
-          bouncerSub: session.bouncerSub,
-          issuer: session.issuer,
-          name: session.name,
-          username: session.username,
-          roles: session.roles,
-          permissions: session.permissions,
-          bouncerOrgId: session.bouncerOrgId,
-          orgName: session.orgName,
-          superadmin: session.appAdmin,
-          sessionId: session.sessionId,
-          impersonating: session.impersonating,
-          ...(session.temporary
-            ? {
-                temporary: true,
-                temporaryExpiresAt:
-                  session.temporaryExpiresAt !== null
-                    ? new Date(session.temporaryExpiresAt * 1000).toISOString()
-                    : null,
-              }
-            : {}),
+    try {
+      const auth = await resolveAuthFromBouncerSession(env, session);
+      const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(auth);
+      return Response.json(
+        {
+          authenticated: true,
+          authMethod: "bouncer_session",
+          user: {
+            id: session.userId,
+            bouncerSub: session.bouncerSub,
+            issuer: session.issuer,
+            name: session.name,
+            username: session.username,
+            roles: session.roles,
+            permissions: session.permissions,
+            bouncerOrgId: session.bouncerOrgId,
+            orgName: session.orgName,
+            superadmin: session.appAdmin,
+            sessionId: session.sessionId,
+            impersonating: session.impersonating,
+            ...(session.temporary
+              ? {
+                  temporary: true,
+                  temporaryExpiresAt:
+                    session.temporaryExpiresAt !== null
+                      ? new Date(session.temporaryExpiresAt * 1000).toISOString()
+                      : null,
+                }
+              : {}),
+          },
+          org: overview,
         },
-        org: overview,
-      },
-      { headers },
-    );
+        { headers },
+      );
+    } catch (err) {
+      return jsonError(err, headers);
+    }
   }
   return null;
 }

@@ -7,7 +7,7 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { resolveAuthFromBouncerSession } from "./auth.ts";
-import { readBouncerSession } from "./bouncer.ts";
+import { BouncerSessionError, readBouncerSession } from "./bouncer.ts";
 import { isPositivelySameOrigin } from "./http.ts";
 import { escapeHtml } from "./sites/pages.ts";
 import { findBuiltinStarter, type BuiltinStarter } from "./starters.ts";
@@ -113,9 +113,31 @@ export async function handleTemplateUsePage(request: Request, env: Env, url: URL
   const ref = decodeURIComponent(match[1]!);
 
   // A navigation (the link, or the confirm form's POST): its response carries a refreshed cookie.
-  const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
+  let session: Awaited<ReturnType<typeof readBouncerSession>>["session"];
+  let setCookie: string[];
+  try {
+    const result = await readBouncerSession(request, env, { refresh: true });
+    session = result.session;
+    setCookie = result.setCookie;
+  } catch (err) {
+    if (err instanceof BouncerSessionError) {
+      const flg = toFlamingoError(err.cause);
+      const res = renderThemedUsePage({
+        title: "Use template",
+        status: flg.status,
+        orgTheme: null,
+        body: `<main class="card"><div class="card-head"><h1>Could not load session</h1></div><div class="card-body"><p>${escapeHtml(flg.message)}</p><div class="actions"><a href="/" class="link-muted">Back to Console</a></div></div></main>`,
+      });
+      const out = new Response(res.body, res);
+      out.headers.set("Cache-Control", "no-store");
+      for (const cookie of err.setCookie) out.headers.append("Set-Cookie", cookie);
+      return out;
+    }
+    throw err;
+  }
   const withSessionCookie = (response: Response) => {
     const out = new Response(response.body, response);
+    if (setCookie.length > 0) out.headers.set("Cache-Control", "no-store");
     for (const cookie of setCookie) out.headers.append("Set-Cookie", cookie);
     return out;
   };

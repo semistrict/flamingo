@@ -275,10 +275,21 @@ export async function dispatchChangesNow(
   if (hasWaiters) await ctx.watch.notifyWaiters(changes);
   if (liveSockets.length === 0) return false;
 
+  const nowDispatchMs = Date.now();
   const socketById = new Map<string, SocketTarget>();
   for (const ws of liveSockets) {
     const att = ws.deserializeAttachment() as LiveSocketAttachment | null;
-    if (!att || att.pendingAuth) continue;
+    if (!att) continue;
+    if (att.pendingAuth) {
+      if (typeof att.authDeadlineMs === "number" && att.authDeadlineMs <= nowDispatchMs) {
+        try {
+          ws.close(1008, "Authentication timeout");
+        } catch {
+          // already closed
+        }
+      }
+      continue;
+    }
     socketById.set(att.socketId, { ws, att });
   }
 

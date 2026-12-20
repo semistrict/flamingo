@@ -373,4 +373,44 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
     ]);
     expect(closedWith).toEqual({ code: 1008, reason: "Authentication timeout" });
   });
+
+  it("refuses unauthenticated upgrades for non-existent or malformed databases and caps concurrent pending sockets (H1)", async () => {
+    const ctx = await bootstrapDatabase("pending-auth-hardening");
+
+    // Malformed IDs rejected with 401 before touching any DO
+    const badIdRes = await SELF.fetch(
+      "https://flamingo.test/v1/orgs/not-an-org/dbs/not-a-db/realtime",
+      { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
+    );
+    expect(badIdRes.status).toBe(401);
+
+    // Non-existent database in a real org rejected with 401 before instantiating DatabaseDO
+    const missingDbRes = await SELF.fetch(
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/db_does_not_exist_12345/realtime`,
+      { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
+    );
+    expect(missingDbRes.status).toBe(401);
+
+    // Cap concurrent pending-auth sockets per DatabaseDO at 32
+    const sockets: WebSocket[] = [];
+    try {
+      for (let i = 0; i < 32; i++) {
+        const res = await SELF.fetch(
+          `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+          { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
+        );
+        expect(res.status).toBe(101);
+        const ws = res.webSocket!;
+        ws.accept();
+        sockets.push(ws);
+      }
+      const overflowRes = await SELF.fetch(
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
+      );
+      expect(overflowRes.status).toBe(429);
+    } finally {
+      for (const ws of sockets) ws.close(1000, "cleanup");
+    }
+  });
 });

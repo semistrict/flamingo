@@ -575,11 +575,20 @@ export class LiveSocketAuth {
     this.broadcastPresence();
   }
 
-  /** Drop stored callers of sockets that went away without a close event. */
+  /** Drop stored callers of sockets that went away without a close event, and sweep expired pending-auth sockets. */
   pruneDeadSocketsSync(): void {
+    const now = Date.now();
     const live = new Set<string>();
     for (const ws of this.deps.getWebSockets()) {
-      const att = ws.deserializeAttachment() as WsAttachment | null;
+      const att = ws.deserializeAttachment() as (WsAttachment & { pendingAuth?: boolean; authDeadlineMs?: number }) | null;
+      if (att?.pendingAuth && typeof att.authDeadlineMs === "number" && att.authDeadlineMs <= now) {
+        try {
+          ws.close(1008, "Authentication timeout");
+        } catch {
+          // already closed
+        }
+        continue;
+      }
       if (att) live.add(att.socketId);
     }
     for (const { socket_id } of this.deps.sql

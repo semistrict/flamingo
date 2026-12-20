@@ -239,6 +239,8 @@ export async function evictOrgSlugEdgeCache(
     await cache.delete(orgSlugEdgeCacheKey(issuer, normalized));
   } catch {
     // Best-effort edge cache eviction.
+  } finally {
+    orgSlugCacheGeneration += 1;
   }
 }
 

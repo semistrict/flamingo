@@ -19,6 +19,7 @@ import { LEGACY_KEY_ID } from "./database-keyring.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
 import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
+import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
 import type { PlainRecordRow, RecordStore } from "./record-store.ts";
 
@@ -345,6 +346,7 @@ export class DatabaseCheckpointsStore {
       // Never allow a PITR bookmark rollback to resurrect revoked folder or org-default grants.
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
+      bumpAccessResyncSeqSync(this.deps.sql);
       this.recordRollbackSync(hydrated, rollback);
       this.deps.scheduleRoleSync(Date.now());
     });
@@ -399,6 +401,7 @@ export class DatabaseCheckpointsStore {
         );
       }
       this.deps.retireDeveloperRoleSync();
+      bumpAccessResyncSeqSync(this.deps.sql);
       // Checkpoints from before `$secret` fields have no credentials: restore none.
       this.deps.sql.exec("DELETE FROM _secrets");
       this.deps.sql.exec("DELETE FROM _api_connections");

@@ -154,16 +154,33 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
     !preAuthHeader && !bindingSocket && request.headers.get(PENDING_AUTH_HEADER) === "1";
 
   if (pendingAuthRequested) {
+    const now = Date.now();
+    ctx.auth.pruneDeadSocketsSync();
+    let pendingCount = 0;
+    for (const sock of ctx.deps.getWebSockets()) {
+      const att = sock.deserializeAttachment() as LiveSocketAttachment | null;
+      if (!att?.pendingAuth) continue;
+      if (typeof att.authDeadlineMs === "number" && att.authDeadlineMs <= now) {
+        closeSocketSafe(sock, 1008, "Authentication timeout");
+        continue;
+      }
+      pendingCount += 1;
+    }
+    if (pendingCount >= 32) {
+      return jsonError(
+        new FlamingoError("RATE_LIMITED", "Too many pending unauthenticated realtime connections.", {
+          hint: "Authenticate promptly with { op: 'auth', token } after opening the WebSocket, or retry shortly.",
+        }),
+      );
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     const socketId = createId("key");
     const url = new URL(request.url);
-    const now = Date.now();
     const enforceRules = url.searchParams.get("enforceRules") === "1";
     const defaultSessionId =
       request.headers.get("X-Flamingo-Session") ?? url.searchParams.get("sessionId") ?? undefined;
 
-    ctx.auth.pruneDeadSocketsSync();
     ctx.deps.acceptWebSocket(server, [socketId]);
     // Pending-auth sockets NEVER receive inspector mode, presence, invalidations, or events.
     const attachment: LiveSocketAttachment = {

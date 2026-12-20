@@ -11,6 +11,8 @@ import { apiSession } from "./shared.ts";
 const REALTIME_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/realtime",
 });
+const REALTIME_ORG_ID_RE = /^(?:org|tnt)_[A-Za-z0-9_-]{1,80}$/;
+const REALTIME_DB_ID_RE = /^db_[A-Za-z0-9_-]{1,80}$/;
 
 export async function handleRealtimeRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   // Hibernating WebSocket LiveQuery Upgrade -> DatabaseDO
@@ -39,6 +41,16 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
 
     if (!rtToken && !preview && !session) {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
+      }
+      // Refuse unauthenticated upgrades for malformed or non-existent databases before touching DatabaseDO.
+      if (!REALTIME_ORG_ID_RE.test(orgId) || !REALTIME_DB_ID_RE.test(databaseId)) {
+        await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
+      }
+      const existingDb = await env.ORG_DO.getByName(doNames.org(orgId))
+        .getDatabaseMeta(databaseId)
+        .catch(() => null);
+      if (!existingDb) {
         await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
       }
       // Allow external/cross-origin token clients (e.g. `@flamingo/client` with `getToken`)
