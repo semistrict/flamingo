@@ -91,6 +91,23 @@ describe("scheduled tasks", () => {
 
     await runScheduledTasksNow(dbStub);
     expect(await outbox()).toBe(0);
+    // Retry state is cleared; usage_flush is rescheduled for the 5-minute idle ops-lease return.
+    const [idleFollowup] = await taskRows(dbStub);
+    expect(idleFollowup).toMatchObject({ kind: "usage_flush", attempts: 0, last_error: null });
+    expect(idleFollowup!.run_at).toBeGreaterThan(Date.now() + 60_000);
+
+    // Once the idle window elapses, running usage_flush returns the unused ops lease and removes the task.
+    await runInDurableObject(dbStub, async (instance) => {
+      const target = instance as unknown as { tasks: ScheduledTasks };
+      const prevClock = target.tasks.clock;
+      target.tasks.clock = { now: () => idleFollowup!.run_at + 1 };
+      try {
+        await target.tasks.runDue();
+      } finally {
+        target.tasks.clock = prevClock;
+      }
+    });
+    expect(await outbox()).toBe(0);
     expect((await taskRows(dbStub)).map((t) => t.kind)).not.toContain("usage_flush");
   });
 
