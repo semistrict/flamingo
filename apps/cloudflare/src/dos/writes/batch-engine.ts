@@ -256,6 +256,14 @@ export async function batchAttempt(
           throw new FlamingoError(
             "VERSION_CONFLICT",
             `Record '${item.path}' was modified or deleted by an earlier operation in this batch.`,
+            {
+              details: {
+                path: item.path,
+                expectedVersion: staged.before.version,
+                actualVersion: latest?.version ?? null,
+              },
+              hint: "An earlier delete in this batch modified or deleted this record via $onDelete; reorder the operations or split the batch, then retry.",
+            },
           );
         }
         const delSeq = deleteOneInBatchSync(item.path, true);
@@ -279,6 +287,14 @@ export async function batchAttempt(
             throw new FlamingoError(
               "VERSION_CONFLICT",
               `Record '${item.path}' was modified or deleted by an earlier operation in this batch.`,
+              {
+                details: {
+                  path: item.path,
+                  expectedVersion: current.version,
+                  actualVersion: latest?.version ?? null,
+                },
+                hint: "An earlier delete in this batch modified or deleted this record via $onDelete; reorder the operations or split the batch, then retry.",
+              },
             );
           }
           deps.records.updateSync(item.path, {

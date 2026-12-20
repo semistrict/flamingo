@@ -7,7 +7,12 @@ import {
   remainingStorageBytesSync,
   setMetaValue,
 } from "./meta.ts";
-import { flushAllUsageOutbox, flushUsageOutbox, recordStorageLeaseReturnSync } from "./usage-outbox.ts";
+import {
+  flushAllUsageOutbox,
+  flushUsageOutbox,
+  recordOpsLeaseReturnSync,
+  recordStorageLeaseReturnSync,
+} from "./usage-outbox.ts";
 import {
   DEFAULT_LEASE_OPS,
   STORAGE_LEASE_CHUNK_BYTES,
@@ -232,8 +237,21 @@ export function discardStorageLeaseSync(deps: DatabaseLifecycleDependencies): nu
 }
 
 /**
+ * Zero the local ops lease inside `transactionSync()` and durably enqueue any unused
+ * leased ops for return to `OrgDO`. Returns the number of ops returned.
+ */
+export function discardOpsLeaseSync(deps: DatabaseLifecycleDependencies): number {
+  const previous = Math.max(0, Math.floor(remainingOpsSync(deps.sql)));
+  setMetaValue(deps.sql, "quota_ops_remaining", "0");
+  if (previous > 0) {
+    recordOpsLeaseReturnSync(deps, previous);
+  }
+  return previous;
+}
+
+/**
  * Fence new leases/reservations/writes, invalidate in-flight storage reservations, drain
- * in-flight refreshes, return both unused local storage lease AND pending reserved bytes,
+ * in-flight refreshes, return unused local storage + pending reserved bytes AND unused ops lease,
  * and flush the ENTIRE usage outbox unconditionally before a checkpoint rollback.
  */
 export async function beginRestoreRollback(
@@ -262,6 +280,11 @@ export async function beginRestoreRollback(
     setMetaValue(deps.sql, STORAGE_LEASE_V2_META_KEY, "1");
     if (totalReturn > 0) {
       recordStorageLeaseReturnSync(deps, totalReturn);
+    }
+    const remainingOps = Math.max(0, Math.floor(remainingOpsSync(deps.sql)));
+    setMetaValue(deps.sql, "quota_ops_remaining", "0");
+    if (remainingOps > 0) {
+      recordOpsLeaseReturnSync(deps, remainingOps);
     }
     return totalReturn;
   });

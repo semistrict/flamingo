@@ -7,10 +7,13 @@ import {
 } from "../org-quota.ts";
 import { getMetaOrThrow, getMetaSync, remainingOpsSync, setMetaValue } from "./meta.ts";
 import {
+  IDLE_OPS_LEASE_RETURN_MS,
   USAGE_FLUSH_BATCH,
   USAGE_FLUSH_INTERVAL_MS,
   type DatabaseLifecycleDependencies,
   type LifecycleRuntimeState,
+  type ReturnUnusedOpsLeaseOptions,
+  type ReturnUnusedOpsLeaseResult,
 } from "./types.ts";
 
 /**
@@ -34,6 +37,29 @@ export function recordStorageLeaseReturnSync(
     Date.now(),
   );
   deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
+}
+
+/**
+ * Durably enqueue an idempotent ops lease return in `_usage_outbox` inside `transactionSync()`
+ * so OrgDO frees `ops_leased` cleanly without double-credits or crash windows.
+ */
+export function recordOpsLeaseReturnSync(
+  deps: DatabaseLifecycleDependencies,
+  opsRaw: number,
+  eventId?: string,
+): void {
+  const ops = Math.max(0, Math.floor(opsRaw));
+  if (ops <= 0) return;
+  const now = Date.now();
+  deps.sql.exec(
+    `INSERT OR IGNORE INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+     VALUES (?, NULL, NULL, ?, ?, ?)`,
+    eventId ?? createId("event"),
+    OPS_LEASE_RETURN_METRIC,
+    ops,
+    now,
+  );
+  deps.scheduleUsageFlush(now + USAGE_FLUSH_INTERVAL_MS);
 }
 
 export function recordStorageAddedSync(deps: DatabaseLifecycleDependencies, bytesRaw: number): void {
@@ -68,12 +94,14 @@ export function recordStorageFreedSync(
 
 export function chargeUsageSync(
   deps: DatabaseLifecycleDependencies,
+  state: LifecycleRuntimeState,
   auth: AuthContext,
   metric: UsageMetric,
   units: number,
   deductFromOpLease = true,
 ): number {
   if (units <= 0) return remainingOpsSync(deps.sql);
+  const now = Date.now();
   deps.sql.exec(
     `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
      VALUES (?, ?, ?, ?, ?, ?)`,
@@ -82,31 +110,55 @@ export function chargeUsageSync(
     auth.session?.id ?? null,
     metric,
     units,
-    Date.now(),
+    now,
   );
   let remaining = remainingOpsSync(deps.sql);
   if (deductFromOpLease) {
     remaining = Math.max(0, remaining - units);
     setMetaValue(deps.sql, "quota_ops_remaining", String(remaining));
+    state.lastOpsChargeAt = now;
   }
-  deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
+  deps.scheduleUsageFlush(now + USAGE_FLUSH_INTERVAL_MS);
   return remaining;
+}
+
+function latestOutboxOpTsSync(sql: SqlStorage): number {
+  const row = sql
+    .exec<{ latest: number | null }>(
+      `SELECT MAX(ts) AS latest FROM _usage_outbox
+       WHERE metric IN (
+         'op.read', 'op.write', 'op.delete', 'rt.event',
+         'mcp.tool_call', 'api.call', 'code.execute', 'binding.open'
+       )`,
+    )
+    .one();
+  return Number(row.latest ?? 0);
 }
 
 /**
  * Zero the local unused ops lease inside `transactionSync()` and durably enqueue an
- * idempotent `ops.lease_return` event in `_usage_outbox` so `OrgDO` reclaims idle capacity.
- * Returns the number of ops enqueued for return.
+ * idempotent `ops.lease_return` event in `_usage_outbox` once the database has been idle
+ * for at least `idleThresholdMs` (default 5 minutes), so busy databases keep their lease.
  */
 export function returnUnusedOpsLeaseSync(
   deps: DatabaseLifecycleDependencies,
   state?: LifecycleRuntimeState,
-): number {
-  if (state?.purging || state?.restoring || state?.leaseRefresh) return 0;
+  opts?: ReturnUnusedOpsLeaseOptions,
+): ReturnUnusedOpsLeaseResult {
+  const now = opts?.now ?? Date.now();
+  const idleThresholdMs = opts?.idleThresholdMs ?? IDLE_OPS_LEASE_RETURN_MS;
+  if (state?.purging || state?.restoring) return { returned: 0, nextCheckAt: null };
+  if (state?.leaseRefresh) {
+    return { returned: 0, nextCheckAt: idleThresholdMs > 0 ? now + idleThresholdMs : null };
+  }
   return deps.transactionSync(() => {
-    if (!getMetaSync(deps.sql)) return 0;
+    if (!getMetaSync(deps.sql)) return { returned: 0, nextCheckAt: null };
     const remaining = Math.max(0, Math.floor(remainingOpsSync(deps.sql)));
-    if (remaining <= 0) return 0;
+    if (remaining <= 0) return { returned: 0, nextCheckAt: null };
+    const latestChargeTs = Math.max(state?.lastOpsChargeAt ?? 0, latestOutboxOpTsSync(deps.sql));
+    if (idleThresholdMs > 0 && latestChargeTs > 0 && now - latestChargeTs < idleThresholdMs) {
+      return { returned: 0, nextCheckAt: latestChargeTs + idleThresholdMs };
+    }
     setMetaValue(deps.sql, "quota_ops_remaining", "0");
     deps.sql.exec(
       `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
@@ -116,7 +168,7 @@ export function returnUnusedOpsLeaseSync(
       remaining,
       Date.now(),
     );
-    return remaining;
+    return { returned: remaining, nextCheckAt: null };
   });
 }
 

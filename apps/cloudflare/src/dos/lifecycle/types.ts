@@ -49,10 +49,22 @@ export const USAGE_OUTBOX_TABLE_SQL = `
 export const DEFAULT_LEASE_OPS = 5_000;
 export const STORAGE_LEASE_CHUNK_BYTES = 5 * 1024 * 1024;
 export const USAGE_FLUSH_INTERVAL_MS = 60_000;
+/** Minimum idle duration since the last op charge before returning an unused ops lease to `OrgDO`. */
+export const IDLE_OPS_LEASE_RETURN_MS = 5 * 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 export const USAGE_FLUSH_BATCH = 500;
 /** `_meta` marker set once pre-v2 untracked `quota_storage_remaining` balances have been cleared. */
 export const STORAGE_LEASE_V2_META_KEY = "storage_lease_v2";
+
+export interface ReturnUnusedOpsLeaseOptions {
+  now?: number;
+  idleThresholdMs?: number;
+}
+
+export interface ReturnUnusedOpsLeaseResult {
+  returned: number;
+  nextCheckAt: number | null;
+}
 
 export interface StorageQuotaReservation {
   readonly bytes: number;
@@ -80,6 +92,7 @@ export interface LifecycleRuntimeState {
   restoring: boolean;
   purgeGeneration: number;
   pendingReservedBytes: number;
+  lastOpsChargeAt: number;
 }
 
 export function createLifecycleRuntimeState(): LifecycleRuntimeState {
@@ -88,6 +101,7 @@ export function createLifecycleRuntimeState(): LifecycleRuntimeState {
     restoring: false,
     purgeGeneration: 0,
     pendingReservedBytes: 0,
+    lastOpsChargeAt: 0,
   };
 }
 

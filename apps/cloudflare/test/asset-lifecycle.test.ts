@@ -348,7 +348,11 @@ describe("batch cascade/nullify delete with subsequent operation on affected rec
           { op: "update", path: "y/1", data: { link: null, file: null, tag: "ghost" } },
         ]),
       ),
-    ).toMatchObject({ code: "VERSION_CONFLICT" });
+    ).toMatchObject({
+      code: "VERSION_CONFLICT",
+      details: { path: "y/1", expectedVersion: 1, actualVersion: null },
+      hint: expect.stringContaining("$onDelete"),
+    });
 
     // Whole transaction rolled back: asset A stays committed with ref_count = 2 and survives GC.
     expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2, orphan_since: null });
@@ -446,7 +450,11 @@ describe("batch cascade/nullify delete with subsequent operation on affected rec
           { op: "update", path: "y/1", data: { title: "after" } },
         ]),
       ),
-    ).toMatchObject({ code: "VERSION_CONFLICT" });
+    ).toMatchObject({
+      code: "VERSION_CONFLICT",
+      details: { path: "y/1", expectedVersion: 1, actualVersion: 2 },
+      hint: expect.stringContaining("$onDelete"),
+    });
 
     expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
     expect(await dbStub.getRecord(org.owner, "y/1")).toMatchObject({
@@ -478,7 +486,11 @@ describe("batch cascade/nullify delete with subsequent operation on affected rec
           { op: "delete", path: "y/1" },
         ]),
       ),
-    ).toMatchObject({ code: "VERSION_CONFLICT" });
+    ).toMatchObject({
+      code: "VERSION_CONFLICT",
+      details: { path: "y/1", expectedVersion: 1, actualVersion: null },
+      hint: expect.stringContaining("$onDelete"),
+    });
 
     expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 2, orphan_since: null });
     expect(await dbStub.getRecord(org.owner, "x/1")).toMatchObject({ path: "x/1", version: 1 });
@@ -501,7 +513,11 @@ describe("batch cascade/nullify delete with subsequent operation on affected rec
           { op: "delete", path: "y/2" },
         ]),
       ),
-    ).toMatchObject({ code: "VERSION_CONFLICT" });
+    ).toMatchObject({
+      code: "VERSION_CONFLICT",
+      details: { path: "y/2", expectedVersion: 1, actualVersion: 2 },
+      hint: expect.stringContaining("$onDelete"),
+    });
 
     expect(await assetRow(dbStub, assetA)).toMatchObject({ status: "committed", ref_count: 3, orphan_since: null });
     expect(await dbStub.getRecord(org.owner, "x/2")).toMatchObject({ path: "x/2", version: 1 });

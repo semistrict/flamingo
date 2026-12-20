@@ -116,9 +116,12 @@ export function createDatabaseStores(input: {
     usage_flush: {
       needsKeys: false,
       run: async (now) => {
-        lifecycle.returnUnusedOpsLeaseSync();
-        if ((await input.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) {
+        const idle = lifecycle.returnUnusedOpsLeaseSync({ now });
+        const { flushed } = await input.flushUsageOutbox();
+        if (flushed === USAGE_FLUSH_BATCH) {
           scheduleTaskSync("usage_flush", now);
+        } else if (idle.nextCheckAt !== null) {
+          scheduleTaskSync("usage_flush", idle.nextCheckAt);
         }
       },
     },
@@ -205,6 +208,7 @@ export function createDatabaseStores(input: {
     beginRestoreRollback: () => lifecycle.beginRestoreRollback(),
     endRestoreRollback: () => lifecycle.endRestoreRollback(),
     discardStorageLeaseSync: () => lifecycle.discardStorageLeaseSync(),
+    discardOpsLeaseSync: () => lifecycle.discardOpsLeaseSync(),
     flushUsageOutbox: input.flushUsageOutbox,
     clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
     syncSiteSummaryToOrg: (dbMeta) => runtime.sitesStore.syncSiteSummaryToOrg(dbMeta),

@@ -20,6 +20,7 @@ import {
   acquireQuotaLease,
   beginRestoreRollback,
   creditStorageQuotaSync,
+  discardOpsLeaseSync,
   discardStorageLeaseSync,
   drainAndDiscardStorageLease,
   endRestoreRollback,
@@ -44,12 +45,15 @@ import {
   type InitializeDatabaseInput,
   type InspectOverviewOptions,
   type LifecycleRuntimeState,
+  type ReturnUnusedOpsLeaseOptions,
+  type ReturnUnusedOpsLeaseResult,
   type StorageQuotaReservation,
   type SuperadminRewritePlaintextOptions,
   type SuperadminRewritePlaintextResult,
 } from "./lifecycle/types.ts";
 
 export {
+  IDLE_OPS_LEASE_RETURN_MS,
   META_TABLE_SQL,
   STORAGE_LEASE_V2_META_KEY,
   USAGE_FLUSH_BATCH,
@@ -60,6 +64,8 @@ export {
   type DbMeta,
   type InitializeDatabaseInput,
   type InspectOverviewOptions,
+  type ReturnUnusedOpsLeaseOptions,
+  type ReturnUnusedOpsLeaseResult,
   type StorageQuotaReservation,
   type SuperadminRewritePlaintextOptions,
   type SuperadminRewritePlaintextResult,
@@ -149,6 +155,10 @@ export class DatabaseLifecycleStore {
     return discardStorageLeaseSync(this.deps);
   }
 
+  discardOpsLeaseSync(): number {
+    return discardOpsLeaseSync(this.deps);
+  }
+
   async drainAndDiscardStorageLease(): Promise<number> {
     return drainAndDiscardStorageLease(this.deps, this.state);
   }
@@ -183,11 +193,11 @@ export class DatabaseLifecycleStore {
     units: number,
     deductFromOpLease = true,
   ): number {
-    return chargeUsageSync(this.deps, auth, metric, units, deductFromOpLease);
+    return chargeUsageSync(this.deps, this.state, auth, metric, units, deductFromOpLease);
   }
 
-  returnUnusedOpsLeaseSync(): number {
-    return returnUnusedOpsLeaseSync(this.deps, this.state);
+  returnUnusedOpsLeaseSync(opts?: ReturnUnusedOpsLeaseOptions): ReturnUnusedOpsLeaseResult {
+    return returnUnusedOpsLeaseSync(this.deps, this.state, opts);
   }
 
   async flushUsageOutbox(): Promise<{ flushed: number }> {

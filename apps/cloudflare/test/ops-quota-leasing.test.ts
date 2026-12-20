@@ -12,7 +12,7 @@ import {
   TEMPORARY_MAX_DATABASES,
   TEMPORARY_OPS_LIMIT,
 } from "../src/dos/org-quota.ts";
-import { USAGE_FLUSH_INTERVAL_MS } from "../src/dos/lifecycle/types.ts";
+import { IDLE_OPS_LEASE_RETURN_MS, USAGE_FLUSH_INTERVAL_MS } from "../src/dos/lifecycle/types.ts";
 import type { ScheduledTasks } from "../src/dos/scheduled-tasks.ts";
 import { env } from "./env.ts";
 import { holdAlarms, rejection, type DbStub, type OrgStub } from "./encryption-helpers.ts";
@@ -79,17 +79,26 @@ function readDbOpsRemaining(dbStub: DbStub) {
   );
 }
 
-/** Advance the database's task clock past the 60s usage-flush interval and run its alarm. */
-async function triggerUsageFlushAlarm(dbStub: DbStub) {
+/** Advance the database's task clock by `advanceMs` and run its alarm. */
+async function triggerUsageFlushAlarm(dbStub: DbStub, advanceMs = USAGE_FLUSH_INTERVAL_MS + 1_000) {
   await runInDurableObject(dbStub, async (instance) => {
     const db = instance as unknown as { tasks: ScheduledTasks; alarm(): Promise<void> };
     const prevClock = db.tasks.clock;
-    db.tasks.clock = { now: () => Date.now() + USAGE_FLUSH_INTERVAL_MS + 1_000 };
+    db.tasks.clock = { now: () => Date.now() + advanceMs };
     try {
       await db.alarm();
     } finally {
       db.tasks.clock = prevClock;
     }
+  });
+}
+
+function readScheduledUsageFlushAt(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ run_at: number }>("SELECT run_at FROM _scheduled_tasks WHERE kind = 'usage_flush'")
+      .toArray()[0];
+    return row?.run_at ?? null;
   });
 }
 
@@ -172,10 +181,10 @@ describe("ops quota lazy leasing, fair chunking, and idle return", () => {
         expect(await readDbOpsRemaining(batch[0]!.dbStub)).toBe(999);
       }
 
-      // Trigger the 60s usage_flush alarm so idle leases return to OrgDO before the next batch.
+      // Trigger the idle usage_flush alarm (past 5m idle threshold) so idle leases return to OrgDO before the next batch.
       await Promise.all(
         batch.map(async (db) => {
-          await triggerUsageFlushAlarm(db.dbStub);
+          await triggerUsageFlushAlarm(db.dbStub, IDLE_OPS_LEASE_RETURN_MS + 1_000);
           expect(await readDbOpsRemaining(db.dbStub)).toBe(0);
         }),
       );
@@ -378,5 +387,88 @@ describe("ops quota lazy leasing, fair chunking, and idle return", () => {
     ]);
     expect(lateReplay.ingested).toBe(0);
     expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1_001);
+  });
+
+  it("Test 5 (M1): checkpoint rollback zeroes resurrected PITR ops lease and returns unused ops lease without beating ops_limit", async () => {
+    const org = await setupOpsOrg("checkpoint-rollback-ops-lease", {
+      opsLimit: 10_000,
+      hardLimit: true,
+    });
+    const db = await org.createDatabase("db-pitr-ops");
+
+    // 1. Lease 1,000 ops via first write (remaining = 999), then take a checkpoint while lease is active.
+    await db.dbStub.createRecord(org.owner, "items", { v: 1 }, { id: "a" });
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(999);
+    expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1_000);
+    const cp = await db.dbStub.createCheckpoint(org.owner, "with-active-lease");
+
+    // 2. Return unused ops lease via idle flush -> OrgDO.ops_leased drops back to 1.
+    await triggerUsageFlushAlarm(db.dbStub, IDLE_OPS_LEASE_RETURN_MS + 1_000);
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(0);
+    expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1);
+
+    // 3. Simulate a platform PITR bookmark restore rewinding _meta.quota_ops_remaining back to '1000',
+    //    then run recordRestoredRollback(). It must force quota_ops_remaining to 0 so the DB cannot
+    //    resurrect already-returned ops and bypass ops_limit.
+    await runInDurableObject(db.dbStub, (_instance, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_ops_remaining', '1000')");
+    });
+    await db.dbStub.recordRestoredRollback(org.owner, {
+      restored: true,
+      checkpointId: cp.checkpointId,
+      bookmark: cp.bookmark,
+      label: cp.label ?? null,
+    });
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(0);
+    expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1);
+
+    // 4. Local snapshot rollback path: lease a fresh 1,000 ops (remaining = 999), then roll back to checkpoint.
+    //    beginRestoreRollback + restoreSnapshotSync must return the unused 999 ops cleanly and leave
+    //    quota_ops_remaining === 0 without inflating ops_leased or beating ops_limit.
+    await db.dbStub.createRecord(org.owner, "items", { v: 2 }, { id: "b" });
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(999);
+    expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1_001);
+
+    const rb = await db.dbStub.rollbackToCheckpoint(org.owner, cp.checkpointId);
+    expect(rb).toMatchObject({ restored: true, checkpointId: cp.checkpointId });
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(0);
+    const afterRollback = await readOrgOpsState(org.orgStub);
+    expect(afterRollback.ops_used).toBe(2);
+    expect(afterRollback.ops_leased).toBe(2);
+  });
+
+  it("Test 6 (M2): usage_flush preserves ops lease on busy DB at 60s and returns it only after 5m idle", async () => {
+    const org = await setupOpsOrg("idle-threshold-ops-lease", {
+      opsLimit: 10_000,
+      hardLimit: true,
+    });
+    const db = await org.createDatabase("db-busy-vs-idle");
+
+    const opStart = Date.now();
+    await db.dbStub.createRecord(org.owner, "items", { v: 1 }, { id: "busy-1" });
+    const opEnd = Date.now();
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(999);
+    expect((await readOrgOpsState(org.orgStub)).ops_leased).toBe(1_000);
+
+    // Busy DB: running usage_flush at T + 60s must flush usage events, PRESERVE the ops lease,
+    // and reschedule usage_flush for ~T + 5m.
+    await triggerUsageFlushAlarm(db.dbStub, USAGE_FLUSH_INTERVAL_MS + 1_000);
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(999);
+    const after60s = await readOrgOpsState(org.orgStub);
+    expect(after60s.ops_used).toBe(1);
+    expect(after60s.ops_leased).toBe(1_000);
+
+    const nextFlushAt = await readScheduledUsageFlushAt(db.dbStub);
+    expect(nextFlushAt).not.toBeNull();
+    expect(nextFlushAt!).toBeGreaterThanOrEqual(opStart + IDLE_OPS_LEASE_RETURN_MS);
+    expect(nextFlushAt!).toBeLessThanOrEqual(opEnd + IDLE_OPS_LEASE_RETURN_MS + 1_000);
+
+    // Idle DB: once T + 5m + 1s elapses with no further ops, usage_flush returns the unused 999 ops.
+    await triggerUsageFlushAlarm(db.dbStub, IDLE_OPS_LEASE_RETURN_MS + 1_000);
+    expect(await readDbOpsRemaining(db.dbStub)).toBe(0);
+    const afterIdle = await readOrgOpsState(org.orgStub);
+    expect(afterIdle.ops_used).toBe(1);
+    expect(afterIdle.ops_leased).toBe(1);
+    expect(await readScheduledUsageFlushAt(db.dbStub)).toBeNull();
   });
 });
