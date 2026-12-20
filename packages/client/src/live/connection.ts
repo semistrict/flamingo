@@ -1,4 +1,4 @@
-import { FlamingoError, type LiveQueryServerFrame, type RecordEnvelope } from "@flamingo/protocol";
+import { FlamingoError, isErrorCode, type LiveQueryServerFrame, type RecordEnvelope } from "@flamingo/protocol";
 import type { FlamingoCacheStorage } from "../cache.ts";
 import type { MutationLedger } from "../mutations.ts";
 import type { CachedQuerySnapshot, LiveQueryRuntime, LiveQueryStatus } from "./types.ts";
@@ -105,7 +105,8 @@ export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
 
   if (frame.op === "synced") {
     rt.waitingForAfterSeqConfirm = false;
-    rt.serverSeq = Math.max(rt.serverSeq, frame.seq);
+    rt.serverSeq = Math.max(rt.serverSeq, frame.seq, rt.pendingEventSeq);
+    rt.pendingEventSeq = 0;
     rt.status = "live";
     rt.fromCache = false;
     rt.currentError = null;
@@ -119,6 +120,7 @@ export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
   if (frame.op === "snapshot") {
     try {
       rt.waitingForAfterSeqConfirm = false;
+      rt.pendingEventSeq = 0;
       serverStore.clear();
       for (const raw of frame.records) {
         const rec = mapRecord(raw);
@@ -146,11 +148,32 @@ export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
     try {
       if (frame.event === "create" || frame.event === "update" || frame.event === "enter") {
         const rec = mapRecord(frame.record);
-        serverStore.set(rec.path, rec);
+        const existing = serverStore.get(rec.path);
+        // Monotonic version guard: never let an older replayed event overwrite a newer record version.
+        if (
+          !existing ||
+          typeof rec.version !== "number" ||
+          typeof existing.version !== "number" ||
+          rec.version >= existing.version
+        ) {
+          serverStore.set(rec.path, rec);
+        }
       } else if (frame.event === "delete" || frame.event === "leave") {
-        serverStore.delete(frame.record.path);
+        const existing = serverStore.get(frame.record.path);
+        if (
+          !existing ||
+          typeof frame.record.version !== "number" ||
+          typeof existing.version !== "number" ||
+          frame.record.version >= existing.version
+        ) {
+          serverStore.delete(frame.record.path);
+        }
       }
-      rt.serverSeq = Math.max(rt.serverSeq, frame.seq);
+      if (rt.waitingForAfterSeqConfirm) {
+        rt.pendingEventSeq = Math.max(rt.pendingEventSeq, frame.seq);
+      } else {
+        rt.serverSeq = Math.max(rt.serverSeq, frame.seq);
+      }
       if (frame.clientMutationId) {
         // Confirm immediately so an optimistic op (e.g. $inc) is never applied twice
         // when the WebSocket event arrives before the write RPC reply.
@@ -182,7 +205,9 @@ export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
 
   if (frame.op === "error") {
     rt.waitingForAfterSeqConfirm = false;
-    rt.currentError = new FlamingoError(frame.code as FlamingoError["code"], frame.message, {
+    rt.pendingEventSeq = 0;
+    const code = isErrorCode(frame.code) ? frame.code : "INTERNAL_ERROR";
+    rt.currentError = new FlamingoError(code, frame.message, {
       hint: frame.hint,
     });
     if (frame.code === "RULE_DENIED" || frame.code === "UNAUTHENTICATED" || frame.code === "FORBIDDEN_SCOPE") {

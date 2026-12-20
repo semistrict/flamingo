@@ -121,8 +121,9 @@ export function sendOrQueueFrame(
   ws: WebSocket,
   frame: LiveQueryServerFrame,
   minSeq?: number,
+  bypassPending = false,
 ): void {
-  const pending = ctx.pendingSnapshots.get(rateKey);
+  const pending = bypassPending ? undefined : ctx.pendingSnapshots.get(rateKey);
   if (!pending) sendWsFrame(ws, frame);
   else if (minSeq === undefined || minSeq > pending.seq) pending.frames.push(frame);
 }

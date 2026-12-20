@@ -11,6 +11,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
+import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
 
 export const INHERITED_ACCESS_GEN_META_KEY = "inherited_access_gen";
 
@@ -262,22 +263,55 @@ export class DatabaseRolesStore {
           return false;
         }
       }
-      this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+      const prevSignature = JSON.stringify(
+        this.listInheritedRolesSync().map((g) => ({
+          source: g.source,
+          principalId: g.principalId,
+          roles: [...g.roles].sort(),
+        })),
+      );
+      const nextEntries: Array<{
+        source: InheritedRoleGrant["source"];
+        principalId: string;
+        cleanRoles: string[];
+        folderId: string | null;
+        folderName: string | null;
+      }> = [];
       for (const grant of grants) {
         const cleanRoles = normalizeDatabaseRoles(grant.roles);
         if (cleanRoles.length === 0) continue;
         assertAssignableDatabaseRoles(grant.principalId, cleanRoles);
+        nextEntries.push({
+          source: grant.source,
+          principalId: grant.principalId,
+          cleanRoles,
+          folderId: grant.folderId ?? null,
+          folderName: grant.folderName ?? null,
+        });
+      }
+      this.deps.sql.exec("DELETE FROM _db_inherited_roles");
+      for (const entry of nextEntries) {
         this.deps.sql.exec(
           `INSERT OR REPLACE INTO _db_inherited_roles
            (source, principal_id, roles_json, folder_id, folder_name, updated_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
-          grant.source,
-          grant.principalId,
-          JSON.stringify(cleanRoles),
-          grant.folderId ?? null,
-          grant.folderName ?? null,
+          entry.source,
+          entry.principalId,
+          JSON.stringify(entry.cleanRoles),
+          entry.folderId,
+          entry.folderName,
           now,
         );
+      }
+      const nextSignature = JSON.stringify(
+        this.listInheritedRolesSync().map((g) => ({
+          source: g.source,
+          principalId: g.principalId,
+          roles: [...g.roles].sort(),
+        })),
+      );
+      if (prevSignature !== nextSignature) {
+        bumpAccessResyncSeqSync(this.deps.sql);
       }
       if (generation !== undefined) {
         this.deps.sql.exec(
@@ -328,8 +362,17 @@ export class DatabaseRolesStore {
   async revokeDeletedTeam(teamId: string): Promise<void> {
     if (!teamId.startsWith("tm_")) throw new FlamingoError("INVALID_QUERY", "Expected a team ID.");
     this.deps.transactionSync(() => {
+      const hadDirect = this.deps.sql
+        .exec<{ c: number }>("SELECT 1 AS c FROM _db_roles WHERE principal_id = ? LIMIT 1", teamId)
+        .toArray().length > 0;
+      const hadInherited = this.deps.sql
+        .exec<{ c: number }>("SELECT 1 AS c FROM _db_inherited_roles WHERE principal_id = ? LIMIT 1", teamId)
+        .toArray().length > 0;
       this.deps.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
       this.deps.sql.exec("DELETE FROM _db_inherited_roles WHERE principal_id = ?", teamId);
+      if (hadDirect || hadInherited) {
+        bumpAccessResyncSeqSync(this.deps.sql);
+      }
     });
     this.deps.broadcastInvalidation?.(["roles", "audit"]);
   }
@@ -341,10 +384,13 @@ export class DatabaseRolesStore {
       this.deps.getOrgInheritedRoles(meta.orgId, meta.databaseId),
     ]);
     if (deleted.length) {
-      this.deps.sql.exec(
-        "DELETE FROM _db_roles WHERE principal_id IN (SELECT value FROM json_each(?))",
-        JSON.stringify(deleted),
-      );
+      this.deps.transactionSync(() => {
+        this.deps.sql.exec(
+          "DELETE FROM _db_roles WHERE principal_id IN (SELECT value FROM json_each(?))",
+          JSON.stringify(deleted),
+        );
+        bumpAccessResyncSeqSync(this.deps.sql);
+      });
     }
     this.syncInheritedRoles(inherited.grants, inherited.generation, {
       force: opts?.forceInherited,
@@ -367,9 +413,10 @@ export class DatabaseRolesStore {
     assertAssignableDatabaseRoles(principalId, cleanRoles);
     const now = new Date().toISOString();
     this.deps.transactionSync(() => {
+      const previousRoles = this.getDirectPrincipalRolesSync(principalId);
       if (
         !cleanRoles.includes("owner") &&
-        this.getDirectPrincipalRolesSync(principalId).includes("owner") &&
+        previousRoles.includes("owner") &&
         hydrated.principalType !== "service" &&
         !hydrated.member?.roles.includes("admin") &&
         !this.listRolesSync().some(
@@ -387,6 +434,12 @@ export class DatabaseRolesStore {
         JSON.stringify(cleanRoles),
         now,
       );
+      const prevSet = new Set(previousRoles);
+      const rolesChanged =
+        prevSet.size !== cleanRoles.length || cleanRoles.some((r) => !prevSet.has(r));
+      if (rolesChanged) {
+        bumpAccessResyncSeqSync(this.deps.sql);
+      }
       this.deps.audit.recordSync({
         action: "role.set",
         resourceType: "role",

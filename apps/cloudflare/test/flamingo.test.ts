@@ -1829,7 +1829,21 @@ match /channels/{channelId}/threads/{threadId} {
       expect((await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/`)).status).toBe(401);
       expect((await SELF.fetch(`${base}/apis`, { headers: { "X-Flamingo-Site": "1" } })).status).toBe(401);
       expect((await SELF.fetch(`${base}/apis/proxy/api.example.com/v1/items`, { headers: { "X-Flamingo-Site": "1" } })).status).toBe(401);
-      expect((await SELF.fetch(`${base}/realtime`, { headers: { Upgrade: "websocket" } })).status).toBe(401);
+      // Unauthenticated WebSocket upgrades enter pending-auth state and reject subscribe with UNAUTHENTICATED even under `if true` rules.
+      const anonWsRes = await SELF.fetch(`${base}/realtime`, { headers: { Upgrade: "websocket" } });
+      expect(anonWsRes.status).toBe(101);
+      const anonWs = anonWsRes.webSocket!;
+      anonWs.accept();
+      const anonFrame = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for UNAUTHENTICATED frame")), 5000);
+        anonWs.addEventListener("message", (evt) => {
+          clearTimeout(timer);
+          resolve(JSON.parse(String(evt.data)) as Record<string, unknown>);
+        }, { once: true });
+        anonWs.send(JSON.stringify({ op: "subscribe", subId: "anon", collection: "notes", includeInitial: true }));
+      });
+      expect(anonFrame).toMatchObject({ op: "error", code: "UNAUTHENTICATED" });
+      anonWs.close(1000, "done");
 
       // Authenticated org member using the site capability (via single-DB site preview cookie)
       const memberSiteToken = await mintSitePreviewToken(env, {

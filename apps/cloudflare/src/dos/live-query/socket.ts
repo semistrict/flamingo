@@ -6,12 +6,121 @@ import {
   type LiveQueryClientFrame,
 } from "@flamingo/protocol";
 import { isAuthenticatedOrgMember, isDatabaseOwner } from "@flamingo/core";
+import { assertDatabaseGrant, resolveAuthContext } from "../../auth.ts";
 import { jsonError } from "../../http.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../../realtime-headers.ts";
 import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import { handleSubscribeFrame, handleUnsubscribeFrame } from "./subscriptions.ts";
 import { clearSocketSubscriptionsSync } from "./tracking.ts";
-import type { DispatchChangesFn, LiveQueryContext, LiveSocketAttachment, LiveSocketMode } from "./types.ts";
+import {
+  PENDING_AUTH_HEADER,
+  PENDING_AUTH_TIMEOUT_MS,
+  type DispatchChangesFn,
+  type LiveQueryContext,
+  type LiveSocketAttachment,
+  type LiveSocketMode,
+} from "./types.ts";
+
+interface PendingAuthState {
+  timers: Map<string, ReturnType<typeof setTimeout>>;
+  inFlight: Map<string, Promise<void>>;
+}
+
+const pendingAuthByCtx = new WeakMap<LiveQueryContext, PendingAuthState>();
+
+function getPendingAuthState(ctx: LiveQueryContext): PendingAuthState {
+  let state = pendingAuthByCtx.get(ctx);
+  if (!state) {
+    state = { timers: new Map(), inFlight: new Map() };
+    pendingAuthByCtx.set(ctx, state);
+  }
+  return state;
+}
+
+function clearPendingAuthTimer(ctx: LiveQueryContext, socketId: string): void {
+  const state = pendingAuthByCtx.get(ctx);
+  if (!state) return;
+  const timer = state.timers.get(socketId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    state.timers.delete(socketId);
+  }
+}
+
+function closeSocketSafe(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Already closed.
+  }
+}
+
+async function handlePendingAuthFrame(
+  ctx: LiveQueryContext,
+  ws: WebSocket,
+  attachment: LiveSocketAttachment,
+  frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
+): Promise<void> {
+  const meta = ctx.deps.getMetaOrThrow();
+  try {
+    const token = typeof frame.token === "string" ? frame.token.trim() : "";
+    if (!token) {
+      throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
+    }
+    const freshAuth = await resolveAuthContext(ctx.deps.env, {
+      orgId: meta.orgId,
+      databaseId: meta.databaseId,
+      token,
+      origin: attachment.origin,
+      sessionId: frame.sessionId ?? attachment.defaultSessionId,
+    });
+    if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
+      throw new FlamingoError(
+        "UNAUTHENTICATED",
+        "Realtime connection requires a signed-in member of this organization.",
+      );
+    }
+    ctx.deps.assertOrg(freshAuth);
+    assertDatabaseGrant(freshAuth, meta.databaseId);
+    if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+        details: { requiredScope: "data:read" },
+      });
+    }
+    const effectiveAuth: AuthContext = {
+      ...freshAuth,
+      bindingId: null,
+      ...(attachment.enforceRules ? { enforceRules: true } : {}),
+    };
+    ctx.auth.storeSocketAuthSync(attachment.socketId, effectiveAuth);
+    const latest = (ws.deserializeAttachment() as LiveSocketAttachment | null) ?? attachment;
+    const nextAttachment: LiveSocketAttachment = {
+      ...latest,
+      mode: "site",
+      pendingAuth: false,
+      authExpiredNotified: false,
+      grantRevokedNotified: false,
+    };
+    delete nextAttachment.authDeadlineMs;
+    ws.serializeAttachment(nextAttachment);
+    clearPendingAuthTimer(ctx, attachment.socketId);
+    sendWsFrame(ws, {
+      op: "auth_ok",
+      principalId: effectiveAuth.uid,
+      expiresAt: effectiveAuth.expiresAt ?? null,
+    });
+  } catch (err) {
+    const flg = toFlamingoError(err);
+    clearPendingAuthTimer(ctx, attachment.socketId);
+    sendWsFrame(ws, {
+      op: "error",
+      code: flg.code,
+      message: flg.message,
+      hint: flg.hint,
+    });
+    closeSocketSafe(ws, 1008, flg.code);
+  }
+}
 
 /** Refuse a LiveQuery frame that arrived while the data keys could not be made usable. */
 export function refuseFrame(ws: WebSocket, message: string | ArrayBuffer, err: unknown): void {
@@ -41,6 +150,45 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
   // code runner opens it for a binding's watch (`this.env.DB.watch`); the public realtime route
   // strips that header from what clients send.
   const bindingSocket = request.headers.get(BINDING_SOCKET_HEADER) === "1";
+  const pendingAuthRequested =
+    !preAuthHeader && !bindingSocket && request.headers.get(PENDING_AUTH_HEADER) === "1";
+
+  if (pendingAuthRequested) {
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    const socketId = createId("key");
+    const url = new URL(request.url);
+    const now = Date.now();
+    const enforceRules = url.searchParams.get("enforceRules") === "1";
+    const defaultSessionId =
+      request.headers.get("X-Flamingo-Session") ?? url.searchParams.get("sessionId") ?? undefined;
+
+    ctx.auth.pruneDeadSocketsSync();
+    ctx.deps.acceptWebSocket(server, [socketId]);
+    // Pending-auth sockets NEVER receive inspector mode, presence, invalidations, or events.
+    const attachment: LiveSocketAttachment = {
+      socketId,
+      orgId: meta.orgId,
+      connectedAt: now,
+      origin: url.origin,
+      mode: "site",
+      pendingAuth: true,
+      authDeadlineMs: now + PENDING_AUTH_TIMEOUT_MS,
+      ...(enforceRules ? { enforceRules: true } : {}),
+      ...(defaultSessionId ? { defaultSessionId } : {}),
+    };
+    server.serializeAttachment(attachment);
+    const state = getPendingAuthState(ctx);
+    const timer = setTimeout(() => {
+      state.timers.delete(socketId);
+      const current = server.deserializeAttachment() as LiveSocketAttachment | null;
+      if (!current?.pendingAuth) return;
+      closeSocketSafe(server, 1008, "Authentication timeout");
+    }, PENDING_AUTH_TIMEOUT_MS);
+    state.timers.set(socketId, timer);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
   const parsedPreAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
   const preAuth = parsedPreAuth
     ? ({ ...parsedPreAuth, bindingId: bindingSocket ? (parsedPreAuth.bindingId ?? null) : null } satisfies AuthContext)
@@ -107,7 +255,7 @@ export async function handleMessage(
   message: string | ArrayBuffer,
   dispatchChanges: DispatchChangesFn,
 ): Promise<void> {
-  const attachment = ws.deserializeAttachment() as WsAttachment | null;
+  let attachment = ws.deserializeAttachment() as LiveSocketAttachment | null;
   if (!attachment) return;
 
   const text = typeof message === "string" ? message : new TextDecoder().decode(message);
@@ -125,6 +273,54 @@ export async function handleMessage(
   }
   if (frame.op === "ping") {
     sendWsFrame(ws, { op: "pong" });
+    return;
+  }
+
+  // If a pipelined client sent `{ op: "auth" }` immediately followed by `{ op: "subscribe" }`,
+  // serialize subsequent frames behind the in-flight pending-auth verification.
+  const pendingState = pendingAuthByCtx.get(ctx);
+  if (frame.op !== "auth" && pendingState) {
+    const inFlight = pendingState.inFlight.get(attachment.socketId);
+    if (inFlight) {
+      await inFlight;
+      if (typeof ws.readyState === "number" && ws.readyState !== 1) return;
+      attachment = ws.deserializeAttachment() as LiveSocketAttachment | null;
+      if (!attachment) return;
+    }
+  }
+
+  if (attachment.pendingAuth) {
+    const subId = "subId" in frame && typeof frame.subId === "string" ? frame.subId : undefined;
+    if (attachment.authDeadlineMs !== undefined && Date.now() > attachment.authDeadlineMs) {
+      clearPendingAuthTimer(ctx, attachment.socketId);
+      sendWsFrame(ws, {
+        op: "error",
+        ...(subId ? { subId } : {}),
+        code: "UNAUTHENTICATED",
+        message: "Authentication window expired.",
+      });
+      closeSocketSafe(ws, 1008, "Authentication timeout");
+      return;
+    }
+    if (frame.op === "auth") {
+      const state = getPendingAuthState(ctx);
+      const authPromise = handlePendingAuthFrame(ctx, ws, attachment, frame);
+      state.inFlight.set(attachment.socketId, authPromise);
+      try {
+        await authPromise;
+      } finally {
+        if (state.inFlight.get(attachment.socketId) === authPromise) {
+          state.inFlight.delete(attachment.socketId);
+        }
+      }
+      return;
+    }
+    sendWsFrame(ws, {
+      op: "error",
+      ...(subId ? { subId } : {}),
+      code: "UNAUTHENTICATED",
+      message: "Authenticate with op:'auth' before subscribing.",
+    });
     return;
   }
 
@@ -161,11 +357,13 @@ export async function handleMessage(
 /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
 export function cleanupSocket(ctx: LiveQueryContext, ws: WebSocket, chargeUsage = true): void {
   ctx.deps.views.disconnected(ws);
-  const attachment = ws.deserializeAttachment() as WsAttachment | null;
+  const attachment = ws.deserializeAttachment() as LiveSocketAttachment | null;
   if (!attachment) return;
+  clearPendingAuthTimer(ctx, attachment.socketId);
+  pendingAuthByCtx.get(ctx)?.inFlight.delete(attachment.socketId);
   clearSocketSubscriptionsSync(ctx, attachment.socketId);
   const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
-  const auth = chargeUsage ? ctx.auth.socketAuth(attachment) : null;
+  const auth = chargeUsage && !attachment.pendingAuth ? ctx.auth.socketAuth(attachment) : null;
   if (auth) ctx.deps.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
   ctx.auth.deleteSocketAuthSync(attachment.socketId);
   if (attachment.presence) ctx.auth.broadcastPresence(attachment.socketId);

@@ -13,7 +13,7 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { classifyMembershipChange, isDatabaseOwner, matchesWhere } from "@flamingo/core";
-import { isAuthExpired, sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
+import { isAuthExpired, sendWsFrame } from "../live-socket-auth.ts";
 import {
   isListAllowed,
   isLiveSubMemberSync,
@@ -32,6 +32,7 @@ import {
   type LiveQueryChange,
   type LiveQueryContext,
   type LiveSocketAttachment,
+  type PendingSnapshot,
   type SocketTarget,
   type SubIdentity,
   type SubRow,
@@ -48,9 +49,17 @@ async function deliverLiveEvent(
   payloadRecord: RecordEnvelope,
   nowMs: number,
   batchOverflow: Map<string, BatchOverflowEntry>,
-  extra?: { previousRecord?: RecordEnvelope; clientMutationId?: string },
+  extra?: {
+    previousRecord?: RecordEnvelope;
+    clientMutationId?: string;
+    bypassPending?: boolean;
+    pendingSnapshot?: PendingSnapshot;
+  },
 ): Promise<boolean> {
   const rateKey = `${sub.socket_id}:${sub.sub_id}`;
+  if (extra?.pendingSnapshot && ctx.pendingSnapshots.get(rateKey) !== extra.pendingSnapshot) {
+    return false;
+  }
   const maxPerSec = Math.max(1, sub.max_events_per_sec || DEFAULT_SUB_MAX_EVENTS_PER_SEC);
   let rate = ctx.subRateState.get(rateKey);
   if (!rate) {
@@ -91,6 +100,9 @@ async function deliverLiveEvent(
   }
 
   const record = await ctx.deps.expandRecordAssets(payloadRecord, subAuth, target.att.origin);
+  if (extra?.pendingSnapshot && ctx.pendingSnapshots.get(rateKey) !== extra.pendingSnapshot) {
+    return false;
+  }
   rate.sentInWindow += 1;
   const eventFrame: LiveQueryServerFrame = {
     op: "event",
@@ -101,7 +113,7 @@ async function deliverLiveEvent(
     ...(event === "update" && extra?.previousRecord ? { previous: extra.previousRecord } : {}),
     ...(extra?.clientMutationId ? { clientMutationId: extra.clientMutationId } : {}),
   };
-  sendOrQueueFrame(ctx, rateKey, target.ws, eventFrame, seq);
+  sendOrQueueFrame(ctx, rateKey, target.ws, eventFrame, seq, Boolean(extra?.bypassPending));
   ctx.deps.chargeUsageSync(subAuth, "rt.event", 1);
   return true;
 }
@@ -265,8 +277,8 @@ export async function dispatchChangesNow(
 
   const socketById = new Map<string, SocketTarget>();
   for (const ws of liveSockets) {
-    const att = ws.deserializeAttachment() as WsAttachment | null;
-    if (!att) continue;
+    const att = ws.deserializeAttachment() as LiveSocketAttachment | null;
+    if (!att || att.pendingAuth) continue;
     socketById.set(att.socketId, { ws, att });
   }
 
@@ -382,6 +394,8 @@ export async function dispatchChangesNow(
           const delivered = await deliverLiveEvent(ctx, target, sub, subAuth, seq, event, inAfter ? after! : before!, nowMs, batchOverflow, {
             previousRecord: event === "update" ? before! : undefined,
             clientMutationId: change.clientMutationId,
+            bypassPending: Boolean(filter?.replay),
+            pendingSnapshot: filter?.pendingSnapshot,
           });
           if (delivered && !filter?.replay) {
             if (event === "create" || event === "enter") setLiveSubMemberSync(ctx, sub.socket_id, sub.sub_id, targetPath, true);
@@ -402,7 +416,9 @@ export async function dispatchChangesNow(
   }
 
   // Emit one consolidated overflow frame per overflowed subscription for this dispatch wave
+  const bypassPending = Boolean(filter?.replay);
   for (const [rateKey, ov] of batchOverflow.entries()) {
+    if (filter?.pendingSnapshot && ctx.pendingSnapshots.get(rateKey) !== filter.pendingSnapshot) continue;
     const rate = ctx.subRateState.get(rateKey);
     if (rate) rate.reportedSkipped += ov.skippedInBatch;
     sendOrQueueFrame(
@@ -416,10 +432,13 @@ export async function dispatchChangesNow(
         "rate_limit",
         `Skipped ${ov.skippedInBatch} update(s) because subscription exceeded ${ov.maxPerSec} events/s. Re-subscribe with includeInitial: true to resync.`,
       ),
+      undefined,
+      bypassPending,
     );
   }
   for (const [rateKey, ov] of resyncOverflow.entries()) {
     if (batchOverflow.has(rateKey)) continue;
+    if (filter?.pendingSnapshot && ctx.pendingSnapshots.get(rateKey) !== filter.pendingSnapshot) continue;
     sendOrQueueFrame(
       ctx,
       rateKey,
@@ -431,6 +450,8 @@ export async function dispatchChangesNow(
         "backlog_expired",
         `Skipped ${ov.skippedInBatch} update(s) due to a transient dispatch error. Re-subscribe with includeInitial: true to resync.`,
       ),
+      undefined,
+      bypassPending,
     );
   }
 
@@ -502,7 +523,7 @@ export function broadcastInvalidationNow(
   for (const ws of liveSockets) {
     if (typeof ws.readyState === "number" && ws.readyState !== 1) continue;
     const att = ws.deserializeAttachment() as LiveSocketAttachment | null;
-    if (!att || att.mode !== "inspector" || att.view) continue;
+    if (!att || att.pendingAuth || att.mode !== "inspector" || att.view) continue;
     if (att.authExpiredNotified || att.grantRevokedNotified) continue;
     const raw = ctx.auth.socketAuth(att);
     if (!raw) continue;

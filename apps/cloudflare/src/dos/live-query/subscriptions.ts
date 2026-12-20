@@ -7,6 +7,7 @@ import {
   toFlamingoError,
   type AuthContext,
   type LiveQueryClientFrame,
+  type LiveQueryServerFrame,
   type QueryRequest,
 } from "@flamingo/protocol";
 import { computeQueryHash, matchesSubtreePrefix } from "@flamingo/core";
@@ -15,11 +16,23 @@ import { clearLiveSubTrackingSync, recordLiveSubDepsSync, setLiveSubMemberSync }
 import {
   DEFAULT_SUB_MAX_EVENTS_PER_SEC,
   overflowFrame,
+  readAccessResyncSeqSync,
   type DispatchChangesFn,
   type LiveQueryContext,
   type LiveQueryPage,
   type PendingSnapshot,
 } from "./types.ts";
+
+function flushPendingFrames(ws: WebSocket, frames: LiveQueryServerFrame[]): void {
+  if (frames.length > 1) {
+    frames.sort((a, b) => {
+      const seqA = "seq" in a && typeof a.seq === "number" ? a.seq : Number.MAX_SAFE_INTEGER;
+      const seqB = "seq" in b && typeof b.seq === "number" ? b.seq : Number.MAX_SAFE_INTEGER;
+      return seqA - seqB;
+    });
+  }
+  for (const queued of frames) sendWsFrame(ws, queued);
+}
 
 export function handleUnsubscribeFrame(
   ctx: LiveQueryContext,
@@ -164,23 +177,33 @@ export async function handleSubscribeFrame(
   );
   clearLiveSubTrackingSync(ctx, attachment.socketId, subscription.subId);
   recordLiveSubDepsSync(ctx, attachment.socketId, subscription.subId, readDeps);
-  if (wantsSnapshot) {
-    for (const recPath of initialMatchedPaths) {
-      setLiveSubMemberSync(ctx, attachment.socketId, subscription.subId, recPath, true);
-    }
-  }
   ctx.subRateState.delete(subKey);
-  // A new registration under this subId supersedes any snapshot still being prepared for an older one.
-  const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
-  if (pending) ctx.pendingSnapshots.set(subKey, pending);
-  else ctx.pendingSnapshots.delete(subKey);
-  sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
 
   if (subscription.afterSeq !== undefined) {
+    const accessResyncSeq = readAccessResyncSeqSync(ctx.deps.sql);
     const meta = ctx.deps.getMetaOrThrow();
+    if (accessResyncSeq !== null && subscription.afterSeq < accessResyncSeq) {
+      ctx.pendingSnapshots.delete(subKey);
+      sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
+      const skipped = Math.max(1, snapshotSeq - subscription.afterSeq);
+      sendWsFrame(
+        ws,
+        overflowFrame(
+          subscription.subId,
+          snapshotSeq,
+          skipped,
+          "cursor_unavailable",
+          `Security Rules or database roles changed since seq ${subscription.afterSeq}. Re-subscribe with includeInitial: true to resync.`,
+        ),
+      );
+      return;
+    }
+
     if (meta.seq > subscription.afterSeq) {
       const minSeq = ctx.deps.changeLog.minSeqSync();
       if (minSeq === null || subscription.afterSeq < minSeq - 1) {
+        ctx.pendingSnapshots.delete(subKey);
+        sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
         const skipped = meta.seq - subscription.afterSeq;
         sendWsFrame(
           ws,
@@ -194,6 +217,21 @@ export async function handleSubscribeFrame(
         );
         return;
       }
+    }
+
+    // Seed delivered-member tracking at `snapshotSeq` synchronously before awaiting replay so
+    // concurrent live writes (`seq > snapshotSeq`) observe exact membership and never get clobbered.
+    for (const recPath of initialMatchedPaths) {
+      setLiveSubMemberSync(ctx, attachment.socketId, subscription.subId, recPath, true);
+    }
+
+    // Buffer concurrent live dispatches (`seq > snapshotSeq`) until replay + `synced` finish
+    // so live writes can never overtake replayed changes.
+    const pending: PendingSnapshot = { seq: snapshotSeq, frames: [] };
+    ctx.pendingSnapshots.set(subKey, pending);
+    sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
+
+    if (snapshotSeq > subscription.afterSeq) {
       const replayChanges = ctx.deps.changeLog.rangeSync(subscription.afterSeq, snapshotSeq).filter((lr) => {
         const docPath = lr.after?.path ?? lr.before?.path ?? "";
         return isRecursive
@@ -208,19 +246,34 @@ export async function handleSubscribeFrame(
           onlySocketId: attachment.socketId,
           onlySubId: subscription.subId,
           replay: true,
+          pendingSnapshot: pending,
         }))
       ) {
+        if (ctx.pendingSnapshots.get(subKey) === pending) {
+          ctx.pendingSnapshots.delete(subKey);
+        }
         return;
       }
     }
-    // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq
-    // and seed delivered-member tracking so future related-record changes emit leave/enter.
+
+    // Superseded (re-subscribed or unsubscribed) while replaying: this resume is obsolete.
+    if (ctx.pendingSnapshots.get(subKey) !== pending) return;
+    sendWsFrame(ws, { op: "synced", subId: subscription.subId, seq: snapshotSeq });
+    flushPendingFrames(ws, pending.frames);
+    ctx.pendingSnapshots.delete(subKey);
+    return;
+  }
+
+  if (wantsSnapshot) {
     for (const recPath of initialMatchedPaths) {
       setLiveSubMemberSync(ctx, attachment.socketId, subscription.subId, recPath, true);
     }
-    sendWsFrame(ws, { op: "synced", subId: subscription.subId, seq: snapshotSeq });
-    return;
   }
+  // A new registration under this subId supersedes any snapshot still being prepared for an older one.
+  const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
+  if (pending) ctx.pendingSnapshots.set(subKey, pending);
+  else ctx.pendingSnapshots.delete(subKey);
+  sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
 
   if (page && pending) {
     try {
@@ -234,7 +287,7 @@ export async function handleSubscribeFrame(
         records: initial.records,
         ...(initial.nextCursor ? { truncated: true } : {}),
       });
-      for (const queued of pending.frames) sendWsFrame(ws, queued);
+      flushPendingFrames(ws, pending.frames);
       ctx.pendingSnapshots.delete(subKey);
     } catch (err) {
       if (ctx.pendingSnapshots.get(subKey) !== pending) return;

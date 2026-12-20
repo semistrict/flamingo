@@ -1,4 +1,5 @@
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
+import { PENDING_AUTH_HEADER } from "../dos/live-query/types.ts";
 import { THREAD_HEADER, doNames, FlamingoError, hasScope } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
@@ -28,6 +29,25 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
       !rtToken && sameOrigin
         ? await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), { orgId, databaseId })
         : null;
+    const session = !rtToken && !preview && sameOrigin ? await apiSession(request, env) : null;
+
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+    const headers = new Headers(request.headers);
+    // Only the code runner opens a binding's socket, never a client.
+    headers.delete(BINDING_SOCKET_HEADER);
+    headers.delete(PENDING_AUTH_HEADER);
+
+    if (!rtToken && !preview && !session) {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
+      }
+      // Allow external/cross-origin token clients (e.g. `@flamingo/client` with `getToken`)
+      // to upgrade into a restricted pending-auth state and authenticate via `{ op: "auth", token }`.
+      headers.delete(PRE_AUTH_HEADER);
+      headers.set(PENDING_AUTH_HEADER, "1");
+      return await dbStub.fetch(new Request(request.url, { method: request.method, headers }));
+    }
+
     const auth = rtToken
       ? await resolveAuthContext(env, {
           orgId,
@@ -38,11 +58,7 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
         })
       : preview
         ? preview.auth
-        : await siteViewerAuth(
-            env,
-            sameOrigin ? await apiSession(request, env) : null,
-            { orgId, databaseId, sessionId: rtSessionId },
-          );
+        : await siteViewerAuth(env, session, { orgId, databaseId, sessionId: rtSessionId });
 
     if (!hasScope(auth, "data:read")) {
       throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
@@ -53,13 +69,9 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
     const enforceRules = url.searchParams.get("enforceRules") === "1";
     const effectiveAuth = enforceRules ? { ...auth, enforceRules: true } : auth;
 
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-    const headers = new Headers(request.headers);
     const bind = rtToken ? threadAuth(env, effectiveAuth, request.headers.get(THREAD_HEADER)) : undefined;
     const bound = bind ? await bind(databaseId) : effectiveAuth;
     headers.set(PRE_AUTH_HEADER, JSON.stringify(bound));
-    // Only the code runner opens a binding's socket, never a client.
-    headers.delete(BINDING_SOCKET_HEADER);
     return await dbStub.fetch(new Request(request.url, { method: request.method, headers }));
   }
   return null;

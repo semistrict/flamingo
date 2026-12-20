@@ -1371,4 +1371,126 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     await vi.advanceTimersByTimeAsync(7_200_000);
     expect(MockWebSocket.instances).toHaveLength(1);
   });
+
+  it("reports an error and transitions live status to 'error' after 3 consecutive failed WebSocket handshakes (H1)", async () => {
+    vi.useFakeTimers();
+    const db = createClient({ ...config, cache: false });
+    const onError = vi.fn();
+    const unsubRaw = db.collection("tasks").subscribe({ includeInitial: true }, { onError });
+    const live = db.collection("tasks").live();
+
+    // Attempt 1 fails handshake (close fires without open ever firing)
+    expect(MockWebSocket.instances).toHaveLength(1);
+    MockWebSocket.instances[0]!.drop();
+    expect(onError).not.toHaveBeenCalled();
+    expect(live.getSnapshot().status).toBe("connecting");
+
+    // Attempt 2 fails handshake
+    await vi.advanceTimersByTimeAsync(250);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1]!.drop();
+    expect(onError).not.toHaveBeenCalled();
+    expect(live.getSnapshot().status).toBe("connecting");
+
+    // Attempt 3 fails handshake -> must notify onError and transition live query status to "error"
+    await vi.advanceTimersByTimeAsync(500);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    MockWebSocket.instances[2]!.drop();
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]![0]).toBeInstanceOf(FlamingoError);
+    expect(live.getSnapshot().status).toBe("error");
+    expect(live.getSnapshot().error).toBeInstanceOf(FlamingoError);
+
+    unsubRaw();
+    live.close();
+  });
+
+  it("ignores stale out-of-order events with older record.version and holds replayAfter until synced (H2)", async () => {
+    vi.useFakeTimers();
+    const cache = new InMemoryCacheStorage();
+    const db = createClient({ ...config, cache });
+
+    // Seed initial snapshot at seq 3 with version 1
+    const live1 = db.collection("tasks").live();
+    await flushMicrotasks();
+    const ws1 = MockWebSocket.instances[0]!;
+    ws1.open();
+    await flushMicrotasks();
+    const sub1 = JSON.parse(ws1.sent[0]!) as { subId: string };
+    ws1.deliver({
+      op: "snapshot",
+      subId: sub1.subId,
+      seq: 3,
+      records: [rec("tasks", "t1", { title: "v1" }, { version: 1 })],
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    live1.close();
+
+    // Reload: resumes from cache with afterSeq: 3
+    const db2 = createClient({ ...config, cache });
+    const live2 = db2.collection("tasks").live();
+    await flushMicrotasks();
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.open();
+    await flushMicrotasks();
+    const sub2 = JSON.parse(ws2.sent[0]!) as { subId: string; afterSeq?: number };
+    expect(sub2.afterSeq).toBe(3);
+
+    ws2.deliver({ op: "subscribed", subId: sub2.subId, queryHash: "qh", seq: 4 });
+    // Feed out-of-order newer event (seq: 5, version 3), then stale replay event (seq: 4, version 2), then synced(4)
+    ws2.deliver({
+      op: "event",
+      subId: sub2.subId,
+      seq: 5,
+      event: "update",
+      record: rec("tasks", "t1", { title: "v3" }, { version: 3 }),
+    });
+    ws2.deliver({
+      op: "event",
+      subId: sub2.subId,
+      seq: 4,
+      event: "update",
+      record: rec("tasks", "t1", { title: "v2" }, { version: 2 }),
+    });
+    ws2.deliver({ op: "synced", subId: sub2.subId, seq: 4 });
+
+    expect(live2.getSnapshot().byId.get("t1")?.version).toBe(3);
+    expect(live2.getSnapshot().byId.get("t1")?.data).toEqual({ title: "v3" });
+    expect(live2.getSnapshot().status).toBe("live");
+    expect(live2.getSnapshot().seq).toBe(5);
+
+    live2.close();
+  });
+
+  it("does not advance SharedRealtimeSocket replayAfter past an un-synced out-of-order event on reconnect (H2)", async () => {
+    vi.useFakeTimers();
+    const db = createClient({ ...config, cache: false });
+    const unsub = db.collection("tasks").subscribe({ includeInitial: false, afterSeq: 3 }, {});
+    const ws1 = MockWebSocket.instances[0]!;
+    ws1.open();
+    await flushMicrotasks();
+    const sub1 = JSON.parse(ws1.sent[0]!) as { subId: string; afterSeq?: number };
+    expect(sub1.afterSeq).toBe(3);
+
+    ws1.deliver({ op: "subscribed", subId: sub1.subId, queryHash: "qh", seq: 4 });
+    // Out-of-order event seq=5 arrives BEFORE synced(4), then socket drops before seq=4 / synced arrives
+    ws1.deliver({
+      op: "event",
+      subId: sub1.subId,
+      seq: 5,
+      event: "update",
+      record: rec("tasks", "t1", { title: "v3" }, { version: 3 }),
+    });
+    ws1.drop();
+
+    await vi.advanceTimersByTimeAsync(250);
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.open();
+    await flushMicrotasks();
+    const resumed = JSON.parse(ws2.sent[0]!) as { subId: string; afterSeq?: number };
+    expect(resumed.afterSeq).toBe(3);
+
+    unsub();
+  });
 });

@@ -39,6 +39,7 @@ import {
 import type { AuditLogStore } from "./audit-log.ts";
 import { indexSignature } from "./database-indexes.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
+import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
 
 export const RULES_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _rules (
@@ -410,6 +411,7 @@ export class DatabaseRulesStore {
           now,
         );
         this.deps.meta.set("rules_version", String(nextVersion));
+        bumpAccessResyncSeqSync(this.deps.sql);
         this.cachedRules = { version: nextVersion, bundle: next };
 
         if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
@@ -524,6 +526,7 @@ export class DatabaseRulesStore {
         serialized, nextVersion, now,
       );
       this.deps.meta.set("rules_version", String(nextVersion));
+      bumpAccessResyncSeqSync(this.deps.sql);
       this.cachedRules = { version: nextVersion, bundle: next };
 
       // New field settings change what may be indexed: no entry made under the old ones may

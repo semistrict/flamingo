@@ -1,5 +1,6 @@
 import {
   FlamingoError,
+  isErrorCode,
   type LiveQueryServerFrame,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -207,8 +208,9 @@ export function dispatchLiveQueryFrame<TData extends Record<string, unknown>>(
       });
     }
   } else if (frame.op === "error") {
+    const code = isErrorCode(frame.code) ? frame.code : "INTERNAL_ERROR";
     callbacks.onError?.(
-      new FlamingoError(frame.code as FlamingoError["code"], frame.message, { hint: frame.hint }),
+      new FlamingoError(code, frame.message, { hint: frame.hint }),
     );
   }
 }

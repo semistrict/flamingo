@@ -1,5 +1,6 @@
 import type {
   AuthContext,
+  LiveQueryOverflowReason,
   LiveQueryServerFrame,
   OrderByClause,
   QueryRequest,
@@ -122,7 +123,47 @@ export interface DatabaseLiveQueryDependencies {
 export const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;
 export const SUB_RATE_WINDOW_MS = 1_000;
 
-/** A subscription whose initial snapshot is still being sent: its live events wait here. */
+/**
+ * Worker-set header marking a WebSocket upgrade with no initial credentials that must
+ * authenticate via an in-band `{ op: "auth", token }` frame within `PENDING_AUTH_TIMEOUT_MS`.
+ */
+export const PENDING_AUTH_HEADER = "X-Flamingo-Pending-Auth";
+export const PENDING_AUTH_TIMEOUT_MS = 10_000;
+
+/** `_meta` key holding the monotonic seq floor set whenever Security Rules or database roles change. */
+export const ACCESS_RESYNC_SEQ_META_KEY = "access_resync_seq";
+
+/**
+ * Atomically advance `_meta.seq` by 1 and record `access_resync_seq = newSeq` inside the caller's
+ * SQLite transaction so any client resuming an `afterSeq` cursor older than this rules/roles change
+ * is forced to resync from a fresh snapshot (evicting revoked documents) without looping once caught up.
+ */
+export function bumpAccessResyncSeqSync(sql: SqlStorage): number {
+  const row = sql
+    .exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'seq'")
+    .toArray()[0];
+  const currentSeq = Number(row?.v ?? "0");
+  const nextSeq = (Number.isFinite(currentSeq) ? currentSeq : 0) + 1;
+  sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('seq', ?)", String(nextSeq));
+  sql.exec(
+    "INSERT OR REPLACE INTO _meta (k, v) VALUES (?, ?)",
+    ACCESS_RESYNC_SEQ_META_KEY,
+    String(nextSeq),
+  );
+  return nextSeq;
+}
+
+/** Read the current rules/roles access-resync seq floor from `_meta` (`null` if never bumped). */
+export function readAccessResyncSeqSync(sql: SqlStorage): number | null {
+  const row = sql
+    .exec<{ v: string }>("SELECT v FROM _meta WHERE k = ?", ACCESS_RESYNC_SEQ_META_KEY)
+    .toArray()[0];
+  if (!row) return null;
+  const parsed = Number(row.v);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** A subscription whose initial snapshot or `afterSeq` replay is still being sent: its live events wait here. */
 export interface PendingSnapshot {
   seq: number;
   frames: LiveQueryServerFrame[];
@@ -146,6 +187,7 @@ export interface DispatchFilter {
   onlySocketId?: string;
   onlySubId?: string;
   replay?: boolean;
+  pendingSnapshot?: PendingSnapshot;
 }
 
 export interface BatchOverflowEntry {
@@ -160,11 +202,15 @@ export type LiveSocketMode = "inspector" | "site";
 
 export type LiveSocketAttachment = WsAttachment & {
   mode?: LiveSocketMode;
+  pendingAuth?: boolean;
+  authDeadlineMs?: number;
+  enforceRules?: boolean;
+  defaultSessionId?: string;
 };
 
 export interface SocketTarget {
   ws: WebSocket;
-  att: WsAttachment;
+  att: LiveSocketAttachment;
 }
 
 export interface SubIdentity {
@@ -216,7 +262,7 @@ export function overflowFrame(
   subId: string,
   seq: number,
   skipped: number,
-  reason: "rate_limit" | "backlog_expired",
+  reason: LiveQueryOverflowReason,
   message: string,
 ): LiveQueryServerFrame {
   return { op: "overflow", subId, seq, skipped, reason, code: "SUBSCRIPTION_OVERFLOW", message, resyncRequired: true };

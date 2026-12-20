@@ -84,4 +84,5 @@ export interface LiveQueryRuntime {
   currentError: FlamingoError | null;
   closed: boolean;
   waitingForAfterSeqConfirm: boolean;
+  pendingEventSeq: number;
 }

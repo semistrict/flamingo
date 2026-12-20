@@ -75,6 +75,7 @@ export async function throwHttpError(res: Response): Promise<never> {
 }
 
 const REFRESH_TIMEOUT_MS = 30_000;
+const MAX_CONSECUTIVE_HANDSHAKE_FAILURES = 3;
 
 interface ActiveRealtimeSub {
   frame: LiveQuerySubscribeFrame;
@@ -82,6 +83,10 @@ interface ActiveRealtimeSub {
   /** Undefined until ready, null for an events-only registration on a server without a watermark. */
   replayAfter: number | undefined | null;
   awaitingRegistration: boolean;
+  /** True while an `afterSeq` resume is still waiting for `synced` (events must not advance `replayAfter` early). */
+  awaitingSync: boolean;
+  pendingReplayMaxSeq: number | undefined;
+  handshakeErrorNotified: boolean;
 }
 
 /**
@@ -94,6 +99,7 @@ class SharedRealtimeSocket {
   private authReady = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
+  private consecutiveHandshakeFailures = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refresh: "fetching" | "sent" | null = null;
   private expiresAt: number | null = null;
@@ -112,6 +118,9 @@ class SharedRealtimeSocket {
       onFrame,
       replayAfter: frame.afterSeq,
       awaitingRegistration: false,
+      awaitingSync: frame.afterSeq !== undefined,
+      pendingReplayMaxSeq: undefined,
+      handshakeErrorNotified: false,
     };
     this.subs.set(frame.subId, sub);
 
@@ -158,6 +167,8 @@ class SharedRealtimeSocket {
       const outbound = sub.replayAfter != null
         ? { ...sub.frame, includeInitial: false, afterSeq: sub.replayAfter }
         : sub.frame;
+      sub.awaitingSync = outbound.afterSeq !== undefined;
+      sub.pendingReplayMaxSeq = undefined;
       this.sendFrame(ws, outbound);
     }
   }
@@ -233,9 +244,13 @@ class SharedRealtimeSocket {
     const ws = new this.WsCtor(this.url);
     this.ws = ws;
     this.authReady = false;
+    let opened = false;
 
     ws.addEventListener("open", async () => {
       if (this.ws !== ws) return;
+      opened = true;
+      this.consecutiveHandshakeFailures = 0;
+      for (const sub of this.subs.values()) sub.handshakeErrorNotified = false;
       let token: string | null | undefined;
       try {
         token = await this.getToken?.();
@@ -335,8 +350,22 @@ class SharedRealtimeSocket {
           }
         }
         if (target.awaitingRegistration && parsed.op !== "error") return;
-        if (parsed.op === "snapshot" || parsed.op === "event" || parsed.op === "synced") {
+        if (parsed.op === "snapshot") {
+          target.awaitingSync = false;
+          target.pendingReplayMaxSeq = undefined;
           target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq);
+        } else if (parsed.op === "synced") {
+          target.awaitingSync = false;
+          target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq, target.pendingReplayMaxSeq ?? 0);
+          target.pendingReplayMaxSeq = undefined;
+        } else if (parsed.op === "event") {
+          // Hold `replayAfter` until `synced` completes so an out-of-order live event
+          // cannot skip un-replayed changes if the socket drops mid-replay.
+          if (target.awaitingSync) {
+            target.pendingReplayMaxSeq = Math.max(target.pendingReplayMaxSeq ?? 0, parsed.seq);
+          } else {
+            target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq);
+          }
         }
         target.onFrame(parsed);
         return;
@@ -353,6 +382,23 @@ class SharedRealtimeSocket {
       if (this.ws !== ws) return;
       this.ws = null;
       this.resetAuth();
+      if (!opened) {
+        this.consecutiveHandshakeFailures += 1;
+        if (this.consecutiveHandshakeFailures >= MAX_CONSECUTIVE_HANDSHAKE_FAILURES) {
+          const message = `Realtime WebSocket handshake failed ${this.consecutiveHandshakeFailures} consecutive times.`;
+          for (const sub of [...this.subs.values()]) {
+            if (sub.handshakeErrorNotified) continue;
+            sub.handshakeErrorNotified = true;
+            sub.onFrame({
+              op: "error",
+              subId: sub.frame.subId,
+              code: "UPSTREAM_UNAVAILABLE",
+              message,
+              hint: "Check network connectivity, server URL, and authentication credentials, then resync.",
+            });
+          }
+        }
+      }
       if (this.subs.size > 0) {
         this.scheduleReconnect();
       }
@@ -375,6 +421,7 @@ class SharedRealtimeSocket {
       this.reconnectTimer = null;
     }
     this.reconnectAttempts = 0;
+    this.consecutiveHandshakeFailures = 0;
     this.principalId = undefined;
     this.resetAuth();
     const ws = this.ws;

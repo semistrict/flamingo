@@ -56,6 +56,7 @@ export function createLiveQuery<TData extends Record<string, unknown> = Record<s
     currentError: null,
     closed: false,
     waitingForAfterSeqConfirm: false,
+    pendingEventSeq: 0,
   };
   let unsubscribeTransport: (() => void) | null = null;
   let generation = 0;
@@ -141,6 +142,7 @@ export function createLiveQuery<TData extends Record<string, unknown> = Record<s
     rt.status = nextStatus;
     rt.currentError = null;
     rt.waitingForAfterSeqConfirm = resumeAfterSeq !== undefined && resumeAfterSeq > 0;
+    rt.pendingEventSeq = 0;
     projectAndEmit();
 
     // Subscribe before releasing the previous handle so a multiplexed socket stays open during resync.
