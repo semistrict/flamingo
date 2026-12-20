@@ -1,8 +1,8 @@
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { doNames, parseCollectionPath, toFlamingoError } from "@flamingo/protocol";
-import { resolveAuthFromBouncerSession } from "@/auth.ts";
 import { serverFnEnv } from "../env.server.ts";
 import { readServerFnSession } from "../session.server.ts";
+import { resolveInspectorAuth } from "./load-state.ts";
 
 /** Whether `raw` names a collection (top-level or nested), with or without records of its own. */
 export function isCollectionPath(raw: string): boolean {
@@ -49,10 +49,7 @@ export async function requireInspectorContext(databaseId: string) {
   }
 
   const orgId = session.orgId;
-  const auth = await resolveAuthFromBouncerSession(env, session, {
-    orgId,
-    databaseId,
-  });
+  const auth = await resolveInspectorAuth(env, session, databaseId);
   const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
   return { env, url, session, auth, dbStub };
 }

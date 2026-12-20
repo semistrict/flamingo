@@ -77,7 +77,7 @@ function parseFieldEqualitySearch(raw: string): { field: string; value: unknown 
   return { field, value: rawValue };
 }
 
-function toInspectorPage(res: QueryResponse): InspectorRecordsPage {
+export function toInspectorPage(res: QueryResponse): InspectorRecordsPage {
   return {
     records: res.records.map(toInspectorRecordItem),
     truncated: res.nextCursor !== null,

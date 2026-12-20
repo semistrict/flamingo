@@ -2,9 +2,13 @@ import {
   createId,
   databaseCopyAuditDetails,
   FlamingoError,
+  isReservedPath,
+  parseCollectionPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
+  toFlamingoError,
+  validateQueryLimit,
   type ActiveRulesBundle,
   type ActorAgentContext,
   type AuditActor,
@@ -13,11 +17,13 @@ import {
   type DatabaseCopyOrigin,
   type DatabaseSummary,
   type PresenceViewer,
+  type QueryResponse,
   type QuotaLease,
   type UsageEvent,
   type UsageMetric,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
+import { buildCollectionIndex } from "../lib/collection-tree.ts";
 import type { AuditLogStore } from "./audit-log.ts";
 import { STORED_TABLES, type DataCodec } from "./data-codec.ts";
 import type { DatabaseAssetsStore } from "./database-assets.ts";
@@ -27,6 +33,7 @@ import type { DatabaseKeyMaterial } from "./database-key-material.ts";
 import type { DatabaseKeyring } from "./database-keyring.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
+import type { DatabaseQueryRunner } from "./database-query-runner.ts";
 import type { DatabaseRolesStore } from "./database-roles.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
 import type { DatabaseSessionsStore } from "./database-sessions.ts";
@@ -106,6 +113,12 @@ export interface SuperadminRewritePlaintextResult {
   indexesCurrent: boolean;
 }
 
+export interface InspectOverviewOptions {
+  initialCollection?: string | null;
+  includeInitialRecords?: boolean;
+  recordLimit?: number;
+}
+
 export interface DatabaseInspectorOverview {
   database: {
     id: string;
@@ -127,6 +140,11 @@ export interface DatabaseInspectorOverview {
     lastUpdatedAt: string;
   }>;
   activePresence: PresenceViewer[];
+  initialRecords?: {
+    selectedCollection: string | null;
+    response: QueryResponse | null;
+    error: string | null;
+  };
   rules?: ActiveRulesBundle;
   roles?: Array<{
     principalId: string;
@@ -184,6 +202,7 @@ export interface DatabaseLifecycleDependencies {
   pageSlugs: Pick<DatabasePageSlugsStore, "purgeSync">;
   liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresenceSync" | "broadcastInvalidation">;
   sitesStore: Pick<DatabaseSitesStore, "computeSiteSummarySync">;
+  queryRunner: Pick<DatabaseQueryRunner, "queryRecords">;
   audit: Pick<AuditLogStore, "recordSync">;
   tasks: Pick<ScheduledTasks, "clear">;
   /** Narrow DatabaseDO state, auth, scheduling, and OrgDO RPC callbacks. */
@@ -493,7 +512,10 @@ export class DatabaseLifecycleStore {
 
   /* ----------------------------- Inspector Overview & Summary ----------------------------- */
 
-  async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
+  async inspectOverview(
+    auth: AuthContext,
+    opts?: InspectOverviewOptions,
+  ): Promise<DatabaseInspectorOverview> {
     const meta = this.deps.assertOrg(auth);
     const hydrated = this.deps.hydrateAuth(auth);
     const isOwner = isDatabaseOwner(hydrated);
@@ -532,6 +554,51 @@ export class DatabaseLifecycleStore {
     const activePresence = this.deps.liveQuery.listPresenceSync();
 
     const siteSummary = this.deps.sitesStore.computeSiteSummarySync();
+    let initialRecords: DatabaseInspectorOverview["initialRecords"];
+    if (opts?.includeInitialRecords) {
+      const sorted = [...collections].sort((a, b) => {
+        const aIsSys = isReservedPath(a.path);
+        const bIsSys = isReservedPath(b.path);
+        if (aIsSys !== bIsSys) return aIsSys ? 1 : -1;
+        return a.path.localeCompare(b.path);
+      });
+      let selectedCollection: string | null = opts.initialCollection?.trim() || null;
+      if (selectedCollection) {
+        try {
+          parseCollectionPath(selectedCollection);
+        } catch {
+          selectedCollection = null;
+        }
+      }
+      if (!selectedCollection) {
+        selectedCollection =
+          buildCollectionIndex(sorted).roots.find((c) => !isReservedPath(c.path))?.path ??
+          sorted[0]?.path ??
+          null;
+      }
+      if (!selectedCollection) {
+        initialRecords = { selectedCollection: null, response: null, error: null };
+      } else {
+        try {
+          const response = await this.deps.queryRunner.queryRecords(auth, {
+            collection: selectedCollection,
+            collectionGroup: false,
+            recursive: false,
+            limit: validateQueryLimit(opts.recordLimit, 100),
+            explain: true,
+          });
+          initialRecords = { selectedCollection, response, error: null };
+        } catch (err) {
+          const flg = toFlamingoError(err);
+          initialRecords = {
+            selectedCollection,
+            response: null,
+            error: flg.hint ? `${flg.message} (${flg.hint})` : flg.message,
+          };
+        }
+      }
+    }
+
     const base: DatabaseInspectorOverview = {
       database: {
         id: meta.databaseId,
@@ -549,6 +616,7 @@ export class DatabaseLifecycleStore {
       openCommentCount,
       collections,
       activePresence,
+      ...(initialRecords ? { initialRecords } : {}),
     };
 
     if (!isOwner) {

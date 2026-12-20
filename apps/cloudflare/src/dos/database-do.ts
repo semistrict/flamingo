@@ -65,6 +65,7 @@ import type {
   DatabaseInspectorOverview,
   DatabaseSummarizeCatalog,
   InitializeDatabaseInput,
+  InspectOverviewOptions,
   SuperadminRewritePlaintextOptions,
   SuperadminRewritePlaintextResult,
 } from "./database-lifecycle.ts";
@@ -89,6 +90,7 @@ import type { SharedApiCallPlan } from "./shared-api.ts";
 export type {
   DatabaseInspectorOverview,
   DatabaseSiteSummary,
+  InspectOverviewOptions,
   ResolvedSitePage,
   RollbackResult,
   SecretRequestInfo,
@@ -393,8 +395,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.rulesStore.securityAudit(auth);
   }
 
-  async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
-    return this.stores.lifecycle.inspectOverview(auth);
+  async inspectOverview(
+    auth: AuthContext,
+    opts?: InspectOverviewOptions,
+  ): Promise<DatabaseInspectorOverview> {
+    return this.stores.lifecycle.inspectOverview(auth, opts);
   }
 
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */

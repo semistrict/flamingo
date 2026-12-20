@@ -2,7 +2,6 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import {
   doNames,
-  resolveOrgTheme,
   type AuditActor,
   type DatabaseFolder,
   type DatabaseSurface,
@@ -12,25 +11,12 @@ import {
   type MemberDatabaseState,
   type MemberWorkspaceState,
   type OrgOverview,
-  type OrgThemeRecord,
-  type ResolvedOrgTheme,
-  type Team,
 } from "@flamingo/protocol";
-import {
-  resolveOrgMembersForSession,
-  type ResolvedOrgMember,
-} from "@/api/console-databases-api.ts";
+import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
 import { mergeVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerClient,
   getBouncerIssuerUrl,
-  listBouncerClients,
-  listBouncerOrgInvitations,
-  listBouncerOrgMembers,
-  listBouncerOrgs,
-  type BouncerOrgInvitationItem,
-  type BouncerOrgItem,
-  type BouncerOrgMemberItem,
   type FlamingoImpersonation,
   type FlamingoSession,
 } from "@/bouncer.ts";
@@ -38,15 +24,26 @@ import {
   isCanonicalSettingsSection,
   resolveSettingsSection,
   settingsSectionLoaderPlan,
-  type SettingsSection,
 } from "@/components/console-ux-helpers.ts";
 import type { Env } from "@/env.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "@/lib/site-url.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession, resolveServerFnAuth } from "./session.server.ts";
+import {
+  emptySettingsSectionState,
+  loadSettingsSectionState,
+  type ConsoleBouncerClient,
+  type ConsoleSettingsSection,
+  type SettingsSectionState,
+} from "./settings-loader.ts";
 
-export type ConsoleSettingsSection = SettingsSection | "teams";
-export type { ResolvedOrgMember };
+export {
+  emptySettingsSectionState,
+  type ConsoleBouncerClient,
+  type ConsoleSettingsSection,
+  type ResolvedOrgMember,
+  type SettingsSectionState,
+};
 
 export function isCanonicalConsoleSettingsSection(
   raw: string | undefined | null,
@@ -224,17 +221,6 @@ function buildConsoleOverview(
   };
 }
 
-export interface ConsoleBouncerClient {
-  client_id: string;
-  client_name: string;
-  client_type: "public" | "confidential";
-  org_id?: string | null;
-  scopes: string[];
-  scope: string;
-  agent_name?: string | null;
-  agent_kind?: string | null;
-}
-
 export interface HomePageState {
   origin: string;
   bouncerIssuer: string;
@@ -374,32 +360,6 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
   },
 );
 
-export interface SettingsSectionState {
-  section: ConsoleSettingsSection;
-  bouncerClients: ConsoleBouncerClient[];
-  bouncerClientsError?: string;
-  bouncerOrgs: BouncerOrgItem[];
-  orgMembers: BouncerOrgMemberItem[];
-  orgInvitations: BouncerOrgInvitationItem[];
-  orgTheme: ResolvedOrgTheme | null;
-  teams: Team[];
-  resolvedMembers: ResolvedOrgMember[];
-  isGuest?: boolean;
-}
-
-export function emptySettingsSectionState(section: ConsoleSettingsSection): SettingsSectionState {
-  return {
-    section,
-    bouncerClients: [],
-    bouncerOrgs: [],
-    orgMembers: [],
-    orgInvitations: [],
-    orgTheme: null,
-    teams: [],
-    resolvedMembers: [],
-  };
-}
-
 /**
  * Route-scoped Settings section loader: fetches ONLY the backend resources required
  * by the active section so fast routes like `/settings/connections` and
@@ -414,93 +374,31 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
     const section = data.section;
     setResponseHeader("Cache-Control", "no-store");
 
-    if (section === "teams") {
-      const env = serverFnEnv();
-      const request = getRequest();
-      const url = new URL(request.url);
-      const session = await readServerFnSession(request, env);
-      if (!session) {
+    if (section !== "teams") {
+      const plan = settingsSectionLoaderPlan(section);
+      if (
+        !plan.fetchBouncerOrgs &&
+        !plan.fetchOrgMembers &&
+        !plan.fetchOrgInvitations &&
+        !plan.fetchBouncerClients &&
+        !plan.fetchOrgTheme
+      ) {
         return emptySettingsSectionState(section);
       }
-      const auth = await resolveServerFnAuth(request, env, session);
-      if (auth.isGuest) {
-        return { ...emptySettingsSectionState(section), isGuest: true };
-      }
-      const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
-      const [teams, resolvedMembers] = await Promise.all([
-        orgStub.listTeams(),
-        resolveOrgMembersForSession(env, url.origin, session),
-      ]);
-      return {
-        ...emptySettingsSectionState(section),
-        teams,
-        resolvedMembers,
-      };
-    }
-
-    const plan = settingsSectionLoaderPlan(section);
-
-    if (
-      !plan.fetchBouncerOrgs &&
-      !plan.fetchOrgMembers &&
-      !plan.fetchOrgInvitations &&
-      !plan.fetchBouncerClients &&
-      !plan.fetchOrgTheme
-    ) {
-      return emptySettingsSectionState(section);
     }
 
     const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
     const session = await readServerFnSession(request, env);
-    if (!session) {
-      return emptySettingsSectionState(section);
-    }
-
-    const auth = await resolveServerFnAuth(request, env, session);
-    if (auth.isGuest) return { ...emptySettingsSectionState(section), isGuest: true };
-    const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
-
-    const [rawOrgTheme, bouncerClientsRes, bouncerOrgsRes, orgMembersRes, orgInvitesRes] =
-      await Promise.all([
-        plan.fetchOrgTheme
-          ? (orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>)
-          : Promise.resolve(null),
-        plan.fetchBouncerClients
-          ? listBouncerClients(env, url.origin, session)
-          : Promise.resolve(null),
-        plan.fetchBouncerOrgs ? listBouncerOrgs(env, url.origin, session) : Promise.resolve(null),
-        plan.fetchOrgMembers
-          ? listBouncerOrgMembers(env, url.origin, session)
-          : Promise.resolve(null),
-        plan.fetchOrgInvitations
-          ? listBouncerOrgInvitations(env, url.origin, session)
-          : Promise.resolve(null),
-      ]);
-
-    return {
+    return loadSettingsSectionState({
+      request,
+      env,
+      url,
+      session,
       section,
-      bouncerClients: bouncerClientsRes
-        ? bouncerClientsRes.clients.map((c) => ({
-            client_id: c.client_id,
-            client_name: c.client_name,
-            client_type: c.client_type,
-            org_id: c.org_id ?? null,
-            scopes: c.scopes,
-            scope: c.scope,
-            agent_name: c.agent_name ?? null,
-            agent_kind: c.agent_kind ?? null,
-          }))
-        : [],
-      bouncerClientsError: bouncerClientsRes?.error,
-      bouncerOrgs: bouncerOrgsRes?.orgs ?? [],
-      orgMembers: orgMembersRes?.members ?? [],
-      orgInvitations: orgInvitesRes?.invitations ?? [],
-      orgTheme: plan.fetchOrgTheme ? resolveOrgTheme(rawOrgTheme) : null,
-      teams: [],
-      resolvedMembers: [],
-    };
+      resolveAuth: resolveServerFnAuth,
+    });
   });
 
 /**

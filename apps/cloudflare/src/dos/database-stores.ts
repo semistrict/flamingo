@@ -75,7 +75,7 @@ export function createDatabaseStores(input: {
       );
     }
     copyStore.assertNotImportingSync(auth);
-    if (auth.isGuest || auth.member?.isGuest) {
+    if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) {
       assertGuestGrant(auth.member, runtime.rolesStore.rolesForAuth(auth), dbMeta.databaseId);
     }
     return dbMeta;
@@ -247,6 +247,7 @@ export function createDatabaseStores(input: {
     pageSlugs: core.pageSlugs,
     liveQuery: runtime.liveQuery,
     sitesStore: runtime.sitesStore,
+    queryRunner: runtime.queryRunner,
     audit: core.audit,
     tasks: core.tasks,
     ftsAvailable,
