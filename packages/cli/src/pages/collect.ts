@@ -20,9 +20,26 @@ export interface CollectedSiteFile {
 }
 
 export const DEFAULT_IGNORES = new Set(["node_modules", "Thumbs.db", ".DS_Store"]);
+const DEFAULT_IGNORES_LOWER = new Set([...DEFAULT_IGNORES].map((name) => name.toLowerCase()));
+
+/**
+ * True when a single local path segment is unsafe in a synced site directory:
+ * empty segments, dotfiles (`.` / `..` / `.git` / `.envrc` / `.vscode` / `.npmrc` / `.DS_Store`),
+ * default-ignored entries (`node_modules`, `Thumbs.db` — case-insensitive for macOS/Windows),
+ * or segments containing path separators, NUL bytes, or colons (Windows ADS / drive letters).
+ */
+export function isUnsafeLocalPageSegment(segment: string): boolean {
+  if (!segment) return true;
+  if (segment.startsWith(".")) return true;
+  if (DEFAULT_IGNORES_LOWER.has(segment.toLowerCase())) return true;
+  if (segment.includes("\0") || segment.includes("\\") || segment.includes("/") || segment.includes(":")) {
+    return true;
+  }
+  return false;
+}
 
 function isIgnoredName(name: string, relPosix: string, extraIgnores: readonly string[]): boolean {
-  if (name.startsWith(".") || DEFAULT_IGNORES.has(name)) return true;
+  if (name.startsWith(".") || DEFAULT_IGNORES_LOWER.has(name.toLowerCase())) return true;
   for (const pattern of extraIgnores) {
     if (!pattern) continue;
     if (name === pattern || relPosix === pattern || relPosix.startsWith(`${pattern}/`)) return true;

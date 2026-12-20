@@ -146,7 +146,23 @@ describe("@flamingo/core", () => {
     expect(patched.tags).toEqual(["a", "b"]);
     expect("title" in patched).toBe(false);
     expect(patched.touchedAt).toEqual({ $ts: "2026-12-04T20:30:00.000Z" });
+  });
 
+  it("rejects $inc operations that overflow to Infinity or -Infinity", () => {
+    const now = "2026-12-04T20:30:00.000Z";
+    expect(() => applyAtomicPatch({ n: 1e308 }, { n: { $inc: 1e308 } }, now)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_QUERY",
+        message: expect.stringMatching(/finite/),
+      }),
+    );
+    expect(() => applyAtomicPatch({ n: -1e308 }, { n: { $inc: -1e308 } }, now)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_QUERY",
+        message: expect.stringMatching(/finite/),
+      }),
+    );
+    expect(applyAtomicPatch({ n: 10 }, { n: { $inc: -3 } }, now)).toEqual({ n: 7 });
   });
 
   it("canonicalizes query hashes and classifies 5-event LiveQuery transitions", () => {

@@ -253,7 +253,11 @@ export function applyAtomicPatch(
         if (cur !== undefined && typeof cur !== "number") {
           throw new FlamingoError("INVALID_QUERY", `Cannot apply $inc to non-numeric field '${key}'.`);
         }
-        next[key] = (typeof cur === "number" ? cur : 0) + rawVal.$inc;
+        const sum = (typeof cur === "number" ? cur : 0) + rawVal.$inc;
+        if (!Number.isFinite(sum)) {
+          throw new FlamingoError("INVALID_QUERY", `$inc on '${key}' overflowed to a non-finite number.`);
+        }
+        next[key] = sum;
         continue;
       }
       if ("$addUnique" in rawVal) {

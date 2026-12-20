@@ -109,9 +109,9 @@ export function normalizePageRoute(rawRoute: string): string {
 
 /**
  * Validate and normalize a user-supplied page route.
- * Rejects empty routes, path traversal segments (`.` / `..`), backslashes, encoded traversal/separators
- * (`%2e`, `%2f`, `%5c`, `%00`), query strings, hash fragments, control characters, and internal Flamingo
- * system prefixes (`/__flamingo`, `/sandbox`).
+ * Rejects empty routes, path traversal segments (`.` / `..`), hidden/dotfile segments (starting with `.`),
+ * backslashes, encoded traversal/separators (`%2e`, `%2f`, `%5c`, `%00`), query strings, hash fragments,
+ * control characters, and internal Flamingo system prefixes (`/__flamingo`, `/sandbox`).
  */
 export function validateSafePageRoute(rawRoute: string): string {
   if (CONTROL_CHAR_RE.test(rawRoute)) {
@@ -155,6 +155,17 @@ export function validateSafePageRoute(rawRoute: string): string {
       {
         details: { route: rawRoute },
         hint: "Provide an absolute page path without '.' or '..' segments.",
+      },
+    );
+  }
+  const dotSegment = segments.find((seg) => seg.startsWith("."));
+  if (dotSegment !== undefined) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid page route '${rawRoute}': hidden/dotfile segment '${dotSegment}' is not allowed.`,
+      {
+        details: { route: rawRoute, segment: dotSegment },
+        hint: "Avoid path segments starting with '.' (such as '.git', '.envrc', or '.vscode') in page routes.",
       },
     );
   }

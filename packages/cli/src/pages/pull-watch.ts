@@ -8,7 +8,7 @@ import {
 } from "@flamingo/protocol";
 import { asExpandedAsset } from "../assets.ts";
 import type { FlamingoConnection } from "../connection.ts";
-import { collectSiteFiles, DEFAULT_IGNORES, listPageRecords } from "./collect.ts";
+import { collectSiteFiles, isUnsafeLocalPageSegment, listPageRecords } from "./collect.ts";
 
 /* ----------------------------- pages list ----------------------------- */
 
@@ -77,14 +77,47 @@ export interface PullPagesResult {
 
 /** Resolve a site route (e.g. `"/"`, `"/assets/app.js"`) safely inside `targetDir`. */
 function routeToLocalPath(targetDir: string, route: string): { rel: string; abs: string } {
+  if (route.includes("\0") || route.includes("\\")) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to write unsafe route '${route}': null bytes and backslashes are not allowed.`,
+      {
+        details: { route },
+        hint: "Delete or rename the unsafe page route in flamingo:pages before running 'pages pull'.",
+      },
+    );
+  }
   const clean = route.replace(/^\/+/, "");
   const rawRel = clean === "" || clean.endsWith("/") ? `${clean}index.html` : clean;
+  const unsafeRaw = rawRel.split("/").filter(Boolean).find((seg) => isUnsafeLocalPageSegment(seg));
+  if (unsafeRaw !== undefined) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to write unsafe route '${route}': path segment '${unsafeRaw}' is not allowed in local page directories.`,
+      {
+        details: { route, segment: unsafeRaw },
+        hint: "Remove dotfiles (e.g. '.git', '.envrc', '.vscode') and ignored directories (e.g. 'node_modules') from flamingo:pages before running 'pages pull'.",
+      },
+    );
+  }
   const rootAbs = resolve(targetDir);
   const abs = resolve(rootAbs, rawRel);
-  if (abs !== rootAbs && !abs.startsWith(`${rootAbs}${sep}`)) {
+  const rootPrefix = rootAbs.endsWith(sep) ? rootAbs : `${rootAbs}${sep}`;
+  if (abs === rootAbs || !abs.startsWith(rootPrefix)) {
     throw new FlamingoError("INVALID_QUERY", `Refusing to write unsafe route '${route}' outside '${targetDir}'.`);
   }
   const rel = relative(rootAbs, abs).split(sep).join(posix.sep);
+  const unsafeRel = rel.split("/").find((seg) => isUnsafeLocalPageSegment(seg));
+  if (unsafeRel !== undefined) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Refusing to write unsafe route '${route}': path segment '${unsafeRel}' is not allowed in local page directories.`,
+      {
+        details: { route, segment: unsafeRel },
+        hint: "Remove dotfiles (e.g. '.git', '.envrc', '.vscode') and ignored directories (e.g. 'node_modules') from flamingo:pages before running 'pages pull'.",
+      },
+    );
+  }
   return { rel, abs };
 }
 
@@ -264,7 +297,7 @@ export async function watchPagesDirectory(
     };
 
     const watcher = fsWatch(dir, { recursive: true }, (_eventType, filename) => {
-      if (filename && filename.split(sep).some((part) => part.startsWith(".") || DEFAULT_IGNORES.has(part))) {
+      if (filename && filename.split(/[\\/]/).filter(Boolean).some((part) => isUnsafeLocalPageSegment(part))) {
         return;
       }
       trigger();

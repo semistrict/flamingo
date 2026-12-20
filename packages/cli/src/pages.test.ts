@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "./connection.ts";
-import { listPages, pushPagesDirectory } from "./pages.ts";
+import { listPages, pullPagesDirectory, pushPagesDirectory } from "./pages.ts";
 import { pullProject } from "./project/pull.ts";
 import { syncProject } from "./project/sync.ts";
 
@@ -333,5 +333,94 @@ describe("CLI pages title & slug support", () => {
     expect(synced.hasChanges).toBe(false);
     expect(synced.pages?.uploaded).toBe(0);
     expect(synced.pages?.unchanged).toBe(2);
+  });
+
+  it("rejects unsafe dotfiles, ignored directories, and special segments in pullPagesDirectory without writing any files", async () => {
+    const makePageRecord = (id: string, route: string, body: string): RecordEnvelope => ({
+      id,
+      path: `${RESERVED_PAGES_COLLECTION}/${id}`,
+      collection: RESERVED_PAGES_COLLECTION,
+      version: 1,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+      ownerId: "usr_1",
+      sessionId: null,
+      createdBy: null,
+      updatedBy: null,
+      data: {
+        route,
+        contentType: "text/plain; charset=utf-8",
+        body,
+      },
+    });
+
+    const unsafeRoutes = [
+      "/.git/config",
+      "/.envrc",
+      "/.vscode/tasks.json",
+      "/node_modules/.bin/tool",
+      "/NODE_MODULES/pkg/index.js",
+      "/sub/.npmrc",
+      "/Thumbs.db",
+      "/thumbs.db",
+      "/foo\\bar",
+      "/foo\0bar",
+      "/sub/stream:ads",
+    ];
+
+    for (const unsafeRoute of unsafeRoutes) {
+      const targetDir = await mkdtemp(join(tmpdir(), "flamingo-pages-unsafe-"));
+      try {
+        const { connection } = createMockPagesConnection([
+          makePageRecord("pg_valid", "/index.html", htmlV1),
+          makePageRecord("pg_evil", unsafeRoute, "malicious payload"),
+        ]);
+
+        await expect(pullPagesDirectory(connection, "db_1", targetDir)).rejects.toMatchObject({
+          code: "INVALID_QUERY",
+        } satisfies Partial<FlamingoError>);
+
+        // Planning must reject before writing anything — even valid sibling pages.
+        expect(await readdir(targetDir)).toEqual([]);
+      } finally {
+        await rm(targetDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("preserves dotfiles and node_modules directories when pulling with --clean", async () => {
+    await mkdir(join(workDir, ".git"), { recursive: true });
+    await writeFile(join(workDir, ".git", "config"), "[core]\n", "utf8");
+    await writeFile(join(workDir, ".envrc"), "export FOO=1\n", "utf8");
+    await mkdir(join(workDir, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(workDir, "node_modules", "pkg", "index.js"), "module.exports = {};\n", "utf8");
+    await writeFile(join(workDir, "stale.html"), "<h1>old</h1>", "utf8");
+
+    const { connection } = createMockPagesConnection([
+      {
+        id: "pg_home",
+        path: `${RESERVED_PAGES_COLLECTION}/pg_home`,
+        collection: RESERVED_PAGES_COLLECTION,
+        version: 1,
+        createdAt: "2026-12-19T00:00:00.000Z",
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        ownerId: "usr_1",
+        sessionId: null,
+        createdBy: null,
+        updatedBy: null,
+        data: {
+          route: "/index.html",
+          contentType: "text/html; charset=utf-8",
+          body: htmlV1,
+        },
+      },
+    ]);
+
+    const res = await pullPagesDirectory(connection, "db_1", workDir, { clean: true });
+    expect(res.pulled).toBe(1);
+    expect(res.removed).toBe(1);
+    expect(await readFile(join(workDir, ".git", "config"), "utf8")).toBe("[core]\n");
+    expect(await readFile(join(workDir, ".envrc"), "utf8")).toBe("export FOO=1\n");
+    expect(await readFile(join(workDir, "node_modules", "pkg", "index.js"), "utf8")).toBe("module.exports = {};\n");
   });
 });

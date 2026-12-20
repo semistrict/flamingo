@@ -74,6 +74,10 @@ describe("page slug helpers (database-page-slugs.ts)", () => {
       "/sandbox/foo",
       "/../etc/passwd",
       "/./here",
+      "/.git/config",
+      "/.envrc",
+      "/.vscode/tasks.json",
+      "/sub/.npmrc",
       "/foo\\bar",
       "/%2e%2e/secret",
       "/a%2fb",
@@ -232,7 +236,7 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     expect(blankTitle.data.route).toBe("/blank-title");
   });
 
-  it("tracks permanent aliases across A -> B -> C renames (beating SPA fallback), allows self-reclaim, blocks hijack, and cleans up on delete", { timeout: 15_000 }, async () => {
+  it("tracks permanent aliases across A -> B -> C renames (beating SPA fallback), allows self-reclaim, blocks hijack, and cleans up on delete", { timeout: 30_000 }, async () => {
     const t = await setup("page-slug-redirects");
 
     // Create an SPA fallback root page so we verify prior-link aliases beat SPA fallback!
@@ -744,7 +748,7 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     expect(afterDelete.pages).toEqual([]);
   });
 
-  it("rejects unsafe routes, route unset, root-page slug updates & duplicate roots, resolves /dir/index.html aliases via /dir, and ignores spoofed data.aliases", { timeout: 15_000 }, async () => {
+  it("rejects unsafe routes, route unset, root-page slug updates & duplicate roots, resolves /dir/index.html aliases via /dir, and ignores spoofed data.aliases", { timeout: 30_000 }, async () => {
     const t = await setup("page-slug-review-invariants");
     const backend = buildFlamingoBackend(env, ORIGIN);
 
@@ -752,6 +756,10 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
     for (const unsafeRoute of [
       "/__flamingo/ui.js",
       "/../etc/passwd",
+      "/.git/config",
+      "/.envrc",
+      "/.vscode/tasks.json",
+      "/sub/.npmrc",
       "/sandbox/foo",
       "/%2e%2e/etc/passwd",
       "/docs\\secret",
@@ -808,6 +816,13 @@ describe("Wave 15B: optional page titles, unique changeable slugs & permanent pr
       t.dbStub.updateRecord(t.owner, docsIndex.path, { route: "/__flamingo/ui.js" }),
     );
     expect(unsafeUpdateErr.code).toBe("INVALID_QUERY");
+
+    for (const dotRoute of ["/.git/config", "/.envrc"]) {
+      const dotUpdateErr = await failure(
+        t.dbStub.updateRecord(t.owner, docsIndex.path, { route: dotRoute }),
+      );
+      expect(dotUpdateErr.code).toBe("INVALID_QUERY");
+    }
 
     // Route is still intact after rejected updates
     const stillAtDocs = (await t.dbStub.resolveSitePage(t.owner, "/docs")) as ResolvedSitePage | null;
