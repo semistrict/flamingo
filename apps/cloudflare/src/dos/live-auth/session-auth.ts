@@ -1,0 +1,190 @@
+import {
+  FlamingoError,
+  toFlamingoError,
+  type AuthContext,
+  type LiveQueryClientFrame,
+  type MemberContext,
+} from "@flamingo/protocol";
+import { isAuthenticatedOrgMember } from "@flamingo/core";
+import { assertDatabaseGrant, assertGuestGrant, currentMember, resolveAuthContext } from "../../auth.ts";
+import { applyFreshMember, memberLookupUid } from "./member-refresh.ts";
+import { isAuthExpired, sendWsFrame } from "./protocol.ts";
+import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } from "./types.ts";
+
+export type LiveAuthDeps = Pick<LiveSocketAuthDependencies, "getMetaSync" | "hydrateAuth" | "rolesForAuth">;
+export type RefreshSocketAuthDeps = Pick<
+  LiveSocketAuthDependencies,
+  "env" | "getMetaSync" | "hydrateAuth" | "rolesForAuth"
+>;
+export type DispatchAuthDeps = Pick<LiveSocketAuthDependencies, "hydrateAuth" | "rolesForAuth">;
+export type AuthFrameDeps = Pick<LiveSocketAuthDependencies, "env" | "getMetaOrThrow">;
+
+/**
+ * A socket's caller as of now: current database roles, token expiry, database grant, and
+ * AgentSession binding (a long-lived connection must not keep revoked roles or expired tokens).
+ */
+export function liveAuth(deps: LiveAuthDeps, store: SocketAuthAccessor, att: WsAttachment): AuthContext {
+  const auth = store.socketAuth(att);
+  if (!auth) {
+    throw new FlamingoError(
+      "UNAUTHENTICATED",
+      "Realtime connection requires a signed-in member of this organization.",
+    );
+  }
+  if (isAuthExpired(auth)) {
+    throw new FlamingoError(
+      "TOKEN_EXPIRED",
+      "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+    );
+  }
+  const meta = deps.getMetaSync();
+  if (meta) {
+    assertDatabaseGrant(auth, meta.databaseId);
+    if (auth.isGuest) assertGuestGrant(auth.member, deps.rolesForAuth(auth), meta.databaseId);
+  }
+  return deps.hydrateAuth(auth);
+}
+
+/** Re-verify a live socket's token expiry, org membership, roles, and database grant via MemberDO. */
+export async function refreshSocketMemberAuth(
+  deps: RefreshSocketAuthDeps,
+  store: SocketAuthAccessor,
+  att: WsAttachment,
+  databaseId: string,
+): Promise<AuthContext> {
+  const raw = store.socketAuth(att);
+  if (!raw) {
+    throw new FlamingoError(
+      "UNAUTHENTICATED",
+      "Realtime connection requires a signed-in member of this organization.",
+    );
+  }
+  if (isAuthExpired(raw)) {
+    throw new FlamingoError(
+      "TOKEN_EXPIRED",
+      "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+    );
+  }
+  const lookupUid = memberLookupUid(raw);
+  if (lookupUid || raw.roleSimulation) {
+    const freshMember = lookupUid ? await currentMember(deps.env, raw.orgId, lookupUid) : null;
+    const checked = applyFreshMember(raw, freshMember, databaseId, (auth) => deps.rolesForAuth(auth));
+    if (!checked.ok) throw checked.error;
+    if (checked.changed) {
+      store.storeSocketAuthSync(att.socketId, checked.auth);
+    }
+  }
+  return liveAuth(deps, store, att);
+}
+
+/** Resolve a target socket's hydrated caller during a dispatch wave, notifying once on expiry/revocation. */
+export function resolveDispatchAuth(
+  deps: DispatchAuthDeps,
+  store: SocketAuthAccessor,
+  target: { ws: WebSocket; att: WsAttachment },
+  memberByUid: ReadonlyMap<string, MemberContext | null>,
+  databaseId: string,
+  nowMs: number,
+): AuthContext | null {
+  const rawSubAuth = store.socketAuth(target.att);
+  if (!rawSubAuth) return null;
+  if (isAuthExpired(rawSubAuth, nowMs)) {
+    if (!target.att.authExpiredNotified) {
+      target.att.authExpiredNotified = true;
+      target.ws.serializeAttachment(target.att);
+      sendWsFrame(target.ws, {
+        op: "error",
+        code: "TOKEN_EXPIRED",
+        message: "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+      });
+    }
+    return null;
+  }
+  const lookupUid = memberLookupUid(rawSubAuth);
+  if (lookupUid && !memberByUid.has(lookupUid)) {
+    // Transient MemberDO/OrgDO lookup failure: fail closed for this wave without sending a false revocation frame.
+    return null;
+  }
+  const refreshed = applyFreshMember(
+    rawSubAuth,
+    lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,
+    databaseId,
+    (auth) => deps.rolesForAuth(auth),
+  );
+  if (!refreshed.ok) {
+    if (!target.att.grantRevokedNotified) {
+      target.att.grantRevokedNotified = true;
+      target.ws.serializeAttachment(target.att);
+      sendWsFrame(target.ws, {
+        op: "error",
+        code: refreshed.error.code,
+        message: refreshed.error.message,
+        hint: refreshed.error.hint,
+      });
+    }
+    return null;
+  }
+  if (refreshed.changed) {
+    store.storeSocketAuthSync(target.att.socketId, refreshed.auth);
+  }
+  if (target.att.grantRevokedNotified) {
+    target.att.grantRevokedNotified = false;
+    target.ws.serializeAttachment(target.att);
+  }
+  return deps.hydrateAuth(refreshed.auth);
+}
+
+/** Handle an `op: "auth"` frame, invoking `onPrincipalSwap` if the authenticated principal changed. */
+export async function handleAuthFrame(
+  deps: AuthFrameDeps,
+  store: SocketAuthAccessor,
+  ws: WebSocket,
+  attachment: WsAttachment,
+  frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
+  onPrincipalSwap: (socketId: string) => void,
+): Promise<void> {
+  const meta = deps.getMetaOrThrow();
+  try {
+    const freshAuth = await resolveAuthContext(deps.env, {
+      orgId: meta.orgId,
+      databaseId: meta.databaseId,
+      token: frame.token,
+      origin: attachment.origin,
+      sessionId: frame.sessionId,
+    });
+    if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
+      throw new FlamingoError(
+        "UNAUTHENTICATED",
+        "Realtime connection requires a signed-in member of this organization.",
+      );
+    }
+    assertDatabaseGrant(freshAuth, meta.databaseId);
+    if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+        details: { requiredScope: "data:read" },
+      });
+    }
+    const existingAuth = store.socketAuth(attachment);
+    if (existingAuth && existingAuth.uid !== freshAuth.uid) {
+      // Changing principal on a live socket must never inherit the prior caller's subscriptions.
+      onPrincipalSwap(attachment.socketId);
+    }
+    store.storeSocketAuthSync(attachment.socketId, freshAuth);
+    attachment.authExpiredNotified = false;
+    attachment.grantRevokedNotified = false;
+    ws.serializeAttachment(attachment);
+    sendWsFrame(ws, {
+      op: "auth_ok",
+      principalId: freshAuth.uid,
+      expiresAt: freshAuth.expiresAt ?? null,
+    });
+  } catch (err) {
+    const flg = toFlamingoError(err);
+    sendWsFrame(ws, {
+      op: "error",
+      code: flg.code,
+      message: flg.message,
+      hint: flg.hint,
+    });
+  }
+}
