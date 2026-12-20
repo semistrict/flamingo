@@ -31,6 +31,7 @@ export {
 } from "./bouncer/identity.ts";
 
 export {
+  BouncerSessionError,
   handleBouncerRequest,
   provisionBouncerTemporaryAccount,
   readBouncerSession,

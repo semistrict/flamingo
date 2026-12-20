@@ -1443,4 +1443,56 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     await Promise.all(waitUntilPromises.splice(0));
     expect(listOrgsCalls).toBe(2);
   });
+
+  it("ignores stale in-flight org-slug listings that resolve after cache clear/evict (Wave 34C M1)", async () => {
+    const { edgeCache, store, putCalls } = createMockEdgeCache();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: vi.fn((p: Promise<unknown>) => {
+        waitUntilPromises.push(p);
+      }),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+
+    const cacheEnv = { ...env, BOUNCER_ISSUER };
+    const deferred = Promise.withResolvers<Array<{ slug: string; flamingoOrgId: string }>>();
+
+    // 1. Start resolving "old-slug" while listing is in flight (do not await yet).
+    const firstLookup = resolveOrgIdBySlug(cacheEnv, "old-slug", "https://flamingo.test", {
+      listOrgs: () => deferred.promise,
+      edgeCache,
+      ctx,
+    });
+
+    // Wait a microtask so edgeCache.match settles and listOrgs is actively in flight.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 2. Clear isolate cache and evict "old-slug" from edge cache while the first listing is still pending.
+    clearOrgSlugCache();
+    await evictOrgSlugEdgeCache(cacheEnv, "old-slug", edgeCache);
+
+    // 3. Stale listing now resolves with the pre-rename slug map.
+    deferred.resolve([{ slug: "old-slug", flamingoOrgId: "tnt_renamed_org_1" }]);
+    expect(await firstLookup).toBe("tnt_renamed_org_1");
+    await Promise.all(waitUntilPromises.splice(0));
+
+    // Stale result must NOT repopulate edgeCache with "old-slug".
+    expect(putCalls).toHaveLength(0);
+    expect(store.size).toBe(0);
+
+    // 4. Subsequent lookup for "new-slug" must re-list instead of returning a cached negative null.
+    let freshListCalls = 0;
+    const resolvedNew = await resolveOrgIdBySlug(cacheEnv, "new-slug", "https://flamingo.test", {
+      listOrgs: async () => {
+        freshListCalls++;
+        return [{ slug: "new-slug", flamingoOrgId: "tnt_renamed_org_1" }];
+      },
+      edgeCache,
+      ctx,
+    });
+    await Promise.all(waitUntilPromises.splice(0));
+    expect(freshListCalls).toBe(1);
+    expect(resolvedNew).toBe("tnt_renamed_org_1");
+  });
 });

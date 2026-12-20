@@ -10,7 +10,7 @@ import {
 import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant, currentMembership, databaseRoles, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
-import { readBouncerSession, type BrowserSession, type FlamingoSession } from "../bouncer.ts";
+import { BouncerSessionError, readBouncerSession, type BrowserSession, type FlamingoSession } from "../bouncer.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { assertDatabaseOwner } from "../templates.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
@@ -116,9 +116,18 @@ export async function resolveSiteViewer(
     }
   }
   // A cross-site request (e.g. a form post from another site) must not carry the viewer's authority.
-  const { session, setCookie } = sameOrigin
-    ? await (options.preloadedSession ?? readBouncerSession(request, env, options))
-    : { session: null, setCookie: [] };
+  let session: FlamingoSession | null = null;
+  let setCookie: string[] = [];
+  if (sameOrigin) {
+    try {
+      ({ session, setCookie } = await (options.preloadedSession ?? readBouncerSession(request, env, options)));
+    } catch (err) {
+      if (err instanceof BouncerSessionError && err.setCookie.length > 0) {
+        throw new SiteViewerAuthError(toFlamingoError(err.cause), err.setCookie);
+      }
+      throw err;
+    }
+  }
   try {
     return {
       auth: await siteViewerAuth(env, session, { ...scope, skipDatabaseRoles: options.skipDatabaseRoles }),

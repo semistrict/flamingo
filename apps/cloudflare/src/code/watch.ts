@@ -47,7 +47,7 @@ export async function watchDatabase(
   return { close: () => watch.close() };
 }
 
-class DatabaseWatch {
+export class DatabaseWatch {
   readonly #host: RealtimeHost;
   readonly #origin: string;
   readonly #auth: AuthContext;
@@ -58,8 +58,16 @@ class DatabaseWatch {
   #seq: number | null = null;
   #delivering: Promise<unknown> = Promise.resolve();
   #subscribed: { resolve(): void; reject(err: unknown): void } | null = null;
+  #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  #settleReconnectDelay: (() => void) | null = null;
+  #reconnectTask: Promise<void> = Promise.resolve();
   #reconnects = 0;
   #closed = false;
+
+  /** Resolves once the current reconnect loop (if any) finishes. */
+  get reconnectTask(): Promise<void> {
+    return this.#reconnectTask;
+  }
 
   constructor(host: RealtimeHost, origin: string, auth: AuthContext, query: LiveQuery, onChange: (event: WatchEvent) => unknown) {
     this.#host = host;
@@ -71,12 +79,26 @@ class DatabaseWatch {
 
   /** Open the socket and subscribe (catching up when events were seen); resolves once subscribed. */
   async connect(): Promise<void> {
+    if (this.#closed) return;
     const response = await this.#host.fetch(
       new Request(`${this.#origin}/realtime`, {
         headers: { Upgrade: "websocket", [PRE_AUTH_HEADER]: JSON.stringify(this.#auth), [BINDING_SOCKET_HEADER]: "1" },
       }),
     );
     const socket = response.webSocket;
+    if (this.#closed) {
+      if (socket) {
+        try {
+          socket.accept();
+          socket.close(1000, "watch closed");
+        } catch {
+          // Already closed or unable to accept.
+        }
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
+      return;
+    }
     if (!socket) throw await errorFromResponse(response);
     socket.accept();
     this.#socket = socket;
@@ -88,12 +110,23 @@ class DatabaseWatch {
     socket.addEventListener("error", () => this.#dropped(socket));
     this.#subscribe(socket, this.#seq === null);
     await subscribed;
+    if (this.#closed) return;
     this.#reconnects = 0;
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#reconnectTimer !== null) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    const settleDelay = this.#settleReconnectDelay;
+    this.#settleReconnectDelay = null;
+    settleDelay?.();
+    const pendingSubscribed = this.#subscribed;
+    this.#subscribed = null;
+    pendingSubscribed?.resolve();
     const socket = this.#socket;
     this.#socket = null;
     try {
@@ -185,7 +218,7 @@ class DatabaseWatch {
       this.#subscribed = null;
       return;
     }
-    void this.#reconnect();
+    this.#reconnectTask = this.#reconnect();
   }
 
   async #reconnect(): Promise<void> {
@@ -194,13 +227,21 @@ class DatabaseWatch {
         this.#fail(new FlamingoError("UPSTREAM_UNAVAILABLE", "The watch lost its connection to the database and could not get it back."));
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(RECONNECT_MIN_MS * 2 ** this.#reconnects, RECONNECT_MAX_MS)));
+      await new Promise<void>((resolve) => {
+        this.#settleReconnectDelay = resolve;
+        this.#reconnectTimer = setTimeout(() => {
+          this.#reconnectTimer = null;
+          this.#settleReconnectDelay = null;
+          resolve();
+        }, Math.min(RECONNECT_MIN_MS * 2 ** this.#reconnects, RECONNECT_MAX_MS));
+      });
       this.#reconnects += 1;
       if (this.#closed) return;
       try {
         await this.connect();
         return;
       } catch (err) {
+        if (this.#closed) return;
         const error = toFlamingoError(err);
         // Refused (no longer a member, a revoked grant): no use trying again.
         if (!error.retryable) {

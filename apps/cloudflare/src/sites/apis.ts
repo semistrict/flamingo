@@ -17,7 +17,7 @@ import { getAtFieldPath, sha256Hex, signAwsRequest, toBase64Url, validateAwsServ
 import { requestTokens, usesPkce } from "../oauth-tokens.ts";
 import type { Env } from "../env.ts";
 
-import { bearerTokenFrom, buildCookieHeader, clearCookieHeader, jsonError, parseCookies, readBoundedText } from "../http.ts";
+import { bearerTokenFrom, buildCookieHeader, clearCookieHeader, jsonError, parseCookies, readBoundedBytes, readBoundedText } from "../http.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { escapeHtml } from "./pages.ts";
 import { SITE_REQUEST_HEADER } from "./shell-config.ts";
@@ -268,8 +268,24 @@ async function proxy(
  * the API's allowlists and `allow invoke` rules, add the credential (refreshing OAuth tokens),
  * and return the API's response. Shared by the HTTP proxy and MCP `apis_fetch`.
  */
+/** Maximum request body buffered by `/apis/proxy/*` (keeps peak Worker memory well below 128 MiB). */
+export const MAX_API_PROXY_BODY_BYTES = 10 * 1024 * 1024;
 /** How much of a failed upstream response's body the database log keeps. */
 const FAILED_BODY_LOG_BYTES = 2_048;
+
+function apiProxyBodyTooLarge(byteLength?: number): FlamingoError {
+  return new FlamingoError(
+    "ASSET_TOO_LARGE",
+    `API proxy request body exceeds the ${MAX_API_PROXY_BODY_BYTES} byte limit.`,
+    {
+      details: {
+        maxBytes: MAX_API_PROXY_BODY_BYTES,
+        ...(byteLength !== undefined ? { byteLength } : {}),
+      },
+      hint: "Reduce the API proxy request body to 10 MiB or less.",
+    },
+  );
+}
 
 /** The URL as logged: without the query parameters Flamingo added (they may hold credentials). */
 function loggedUrl(target: URL, addedQuery: Record<string, string>): string {
@@ -299,11 +315,21 @@ export async function callInstalledApi(
     throw new FlamingoError("INVALID_QUERY", `Outside APIs are called over https:// on the default port (got '${target.origin}').`);
   }
   const db = databaseStub(env, scope);
-  const rawBody = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+  const hasBodyMethod = request.method !== "GET" && request.method !== "HEAD";
+  if (hasBodyMethod) {
+    const rawContentLength = request.headers.get("Content-Length");
+    if (rawContentLength !== null) {
+      const contentLength = Number(rawContentLength.trim());
+      if (Number.isFinite(contentLength) && contentLength > MAX_API_PROXY_BODY_BYTES) {
+        await request.body?.cancel().catch(() => undefined);
+        throw apiProxyBodyTooLarge(contentLength);
+      }
+    }
+  }
+  let rawBody: Uint8Array | undefined;
   const provider = matchProviderByHosts([target.hostname]);
 
   const sendAttempt = async (forceRefresh: boolean): Promise<{ credentials: SharedApiCallPlan; outgoingTarget: URL; upstream: Response }> => {
-    let body = rawBody ? rawBody.slice(0) : undefined;
     const credentials = (await db.planApiCall(auth, {
       ...(api !== undefined ? { api } : {}),
       host: target.hostname,
@@ -311,6 +337,15 @@ export async function callInstalledApi(
       method: request.method,
       ...(forceRefresh ? { forceRefresh: true } : {}),
     })) as SharedApiCallPlan;
+
+    if (hasBodyMethod && rawBody === undefined) {
+      const bytes = await readBoundedBytes(request.body, MAX_API_PROXY_BODY_BYTES + 1);
+      if (bytes === null) {
+        throw apiProxyBodyTooLarge();
+      }
+      rawBody = bytes;
+    }
+    let body: Uint8Array | undefined = rawBody;
 
     const headers = new Headers(provider?.defaultHeaders);
     for (const [name, value] of request.headers) {
@@ -335,7 +370,7 @@ export async function callInstalledApi(
       body = new TextEncoder().encode(JSON.stringify({
         jsonrpc: "2.0", id: call.id, method: "tools/call",
         params: { name: call.params.name, arguments: call.params.arguments ?? {} },
-      })).buffer;
+      }));
       headers.set("Content-Type", "application/json");
       headers.set("Accept", "application/json, text/event-stream");
     }
@@ -370,7 +405,7 @@ export async function callInstalledApi(
       const upstream = await fetch(outgoingTarget, {
         method: request.method,
         headers: outgoingHeaders,
-        body,
+        body: body as BodyInit | undefined,
         redirect: "manual",
       });
       return { credentials, outgoingTarget, upstream };

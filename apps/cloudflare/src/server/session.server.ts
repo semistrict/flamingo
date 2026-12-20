@@ -3,6 +3,7 @@ import type { AuthContext } from "@flamingo/protocol";
 import { resolveAuthFromBouncerSession } from "../auth.ts";
 import type { Env } from "@/env.ts";
 import { readBouncerSession, type FlamingoSession } from "@/bouncer.ts";
+import { BouncerSessionError } from "../bouncer/sessions.ts";
 
 const sessionCache = new WeakMap<Request, Promise<FlamingoSession | null>>();
 const authCache = new WeakMap<
@@ -24,6 +25,9 @@ export function readServerFnSession(request: Request, env: Env): Promise<Flaming
       if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
       return session;
     } catch (err) {
+      if (err instanceof BouncerSessionError && err.setCookie.length > 0) {
+        appendResponseHeader("Set-Cookie", err.setCookie);
+      }
       sessionCache.delete(request);
       throw err;
     }

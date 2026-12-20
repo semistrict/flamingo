@@ -9,7 +9,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
-import type { BrowserSession } from "../../bouncer.ts";
+import { BouncerSessionError, type BrowserSession } from "../../bouncer.ts";
 import type { Env } from "../../env.ts";
 import { htmlPage } from "../../html-page.ts";
 import { jsonError } from "../../http.ts";
@@ -67,8 +67,14 @@ export async function serveShell(
       }),
     );
   } catch (err) {
-    const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
-    const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
+    const setCookie =
+      err instanceof SiteViewerAuthError || err instanceof BouncerSessionError ? err.setCookie : [];
+    const flg =
+      err instanceof SiteViewerAuthError
+        ? err.error
+        : err instanceof BouncerSessionError
+          ? toFlamingoError(err.cause)
+          : toFlamingoError(err);
     const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
     if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
       const loginUrl = new URL("/auth/login", primaryOrigin);

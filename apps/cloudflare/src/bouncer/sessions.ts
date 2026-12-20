@@ -30,6 +30,23 @@ export async function handleBouncerRequest(request: Request, env: Env): Promise<
 }
 
 /**
+ * Thrown by {@link readBouncerSession} when identity mapping or DO provisioning fails after
+ * Bouncer already rotated or cleared the session cookie. Callers must still emit `setCookie`
+ * with `Cache-Control: no-store` so single-use refresh tokens are not lost.
+ */
+export class BouncerSessionError extends Error {
+  override readonly cause: unknown;
+  readonly setCookie: string[];
+
+  constructor(cause: unknown, setCookie: string[]) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "BouncerSessionError";
+    this.cause = cause;
+    this.setCookie = setCookie;
+  }
+}
+
+/**
  * The request's browser session (including any Bouncer-native admin impersonation).
  * With `refresh: true` an aging session is refreshed with Bouncer and the response **must** carry
  * `setCookie`: refresh tokens are single use, so dropping the new cookie ends the session at the
@@ -48,9 +65,16 @@ export async function readBouncerSession(
     getBouncerClient(env, origin).getSession(request, options),
   );
   if (!user) return { session: null, setCookie, sessionMismatch, impersonationEnded };
-  const session = await bouncerIdentity(getBouncerIssuerUrl(env), user, { sessionId, actor });
-  await provisionBouncerIdentity(env, session, origin);
-  return { session, setCookie, sessionMismatch, impersonationEnded };
+  try {
+    const session = await bouncerIdentity(getBouncerIssuerUrl(env), user, { sessionId, actor });
+    await provisionBouncerIdentity(env, session, origin);
+    return { session, setCookie, sessionMismatch, impersonationEnded };
+  } catch (err) {
+    if (setCookie.length > 0) {
+      throw new BouncerSessionError(err, setCookie);
+    }
+    throw err;
+  }
 }
 
 /* ----------------------------- Token verification ----------------------------- */

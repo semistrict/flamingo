@@ -1,4 +1,4 @@
-import { readBouncerSession, type BrowserSession } from "../bouncer.ts";
+import { BouncerSessionError, readBouncerSession, type BrowserSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "../http.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
@@ -28,6 +28,14 @@ function shouldPreloadBouncerSession(request: Request, url: URL): boolean {
     return false;
   }
   return true;
+}
+
+async function extractPreloadedCookies(preloadedSession: Promise<BrowserSession>): Promise<string[]> {
+  try {
+    return (await preloadedSession).setCookie;
+  } catch (err) {
+    return err instanceof BouncerSessionError ? err.setCookie : [];
+  }
 }
 
 /**
@@ -90,10 +98,10 @@ export async function handleSitePageRequest(
       );
     } catch (err) {
       if (preloadedSession) {
-        const settled = await preloadedSession.catch(() => null);
-        if (settled && settled.setCookie.length > 0) {
+        const cookies = await extractPreloadedCookies(preloadedSession);
+        if (cookies.length > 0) {
           const errHeaders = new Headers({ "Cache-Control": "no-store" });
-          for (const cookie of settled.setCookie) errHeaders.append("Set-Cookie", cookie);
+          for (const cookie of cookies) errHeaders.append("Set-Cookie", cookie);
           const errResponse = jsonError(err, errHeaders);
           timing.mark("total");
           errResponse.headers.set("Server-Timing", timing.header());
@@ -109,10 +117,8 @@ export async function handleSitePageRequest(
         "Cache-Control": "no-store",
       });
       if (preloadedSession) {
-        const settled = await timing.measure("viewer", () => preloadedSession.catch(() => null));
-        if (settled) {
-          for (const cookie of settled.setCookie) notFoundHeaders.append("Set-Cookie", cookie);
-        }
+        const cookies = await timing.measure("viewer", () => extractPreloadedCookies(preloadedSession));
+        for (const cookie of cookies) notFoundHeaders.append("Set-Cookie", cookie);
       }
       response = new Response("Site not found", {
         status: 404,

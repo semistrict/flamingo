@@ -160,9 +160,15 @@ const MAX_PRIMED_ENTRIES = 2_000;
 const EDGE_CACHE_TTL_SECONDS = 300;
 const EDGE_CACHE_ORIGIN = "https://flamingo-internal.cache";
 
+interface InFlightOrgSlugSnapshot {
+  gen: number;
+  promise: Promise<OrgSlugSnapshot>;
+}
+
 const orgSlugSnapshots = new Map<string, OrgSlugSnapshot>();
 const primedOrgSlugs = new Map<string, PrimedOrgSlugEntry>();
-const inFlightSnapshots = new Map<string, Promise<OrgSlugSnapshot>>();
+const inFlightSnapshots = new Map<string, InFlightOrgSlugSnapshot>();
+let orgSlugCacheGeneration = 0;
 
 function primedKey(issuer: string, orgSlug: string): string {
   return `${issuer}|${orgSlug}`;
@@ -220,9 +226,13 @@ export async function evictOrgSlugEdgeCache(
 ): Promise<void> {
   const normalized = orgSlug.trim().toLowerCase();
   if (!isValidSlug(normalized)) return;
+  orgSlugCacheGeneration += 1;
   const issuer = getBouncerIssuerUrl(env as Env);
   primedOrgSlugs.delete(primedKey(issuer, normalized));
   orgSlugSnapshots.get(issuer)?.slugs.delete(normalized);
+  for (const key of inFlightSnapshots.keys()) {
+    if (key.startsWith(`${issuer}|`)) inFlightSnapshots.delete(key);
+  }
   const cache = edgeCache !== undefined ? edgeCache : defaultEdgeCache();
   if (!cache) return;
   try {
@@ -234,6 +244,7 @@ export async function evictOrgSlugEdgeCache(
 
 /** Clear all cached org-slug snapshots, primed entries, and in-flight refreshes in this isolate. */
 export function clearOrgSlugCache(): void {
+  orgSlugCacheGeneration += 1;
   orgSlugSnapshots.clear();
   primedOrgSlugs.clear();
   inFlightSnapshots.clear();
@@ -288,12 +299,15 @@ export async function resolveOrgIdBySlug(
         : defaultEdgeCache();
 
   if (edgeCache) {
+    const edgeMatchGen = orgSlugCacheGeneration;
     try {
       const cachedRes = await edgeCache.match(orgSlugEdgeCacheKey(issuer, orgSlug));
       if (cachedRes && cachedRes.ok) {
         const cachedOrgId = (await cachedRes.text()).trim();
         if (cachedOrgId) {
-          setPrimedOrgSlug(issuer, orgSlug, cachedOrgId, now + remainingEdgeCacheTtlMs(cachedRes));
+          if (edgeMatchGen === orgSlugCacheGeneration) {
+            setPrimedOrgSlug(issuer, orgSlug, cachedOrgId, now + remainingEdgeCacheTtlMs(cachedRes));
+          }
           return cachedOrgId;
         }
       }
@@ -307,38 +321,47 @@ export async function resolveOrgIdBySlug(
   }
 
   const refreshKey = `${issuer}|${primaryOrigin}`;
-  let pending = inFlightSnapshots.get(refreshKey);
-  if (!pending) {
+  let entry = inFlightSnapshots.get(refreshKey);
+  if (!entry) {
+    const gen = orgSlugCacheGeneration;
     const loader = options?.listOrgs
       ? options.listOrgs()
       : listAllBouncerOrgs(env, primaryOrigin);
-    pending = loader
-      .then((orgs) => {
-        const stamp = options?.now ? options.now() : Date.now();
-        const slugs = new Map<string, string>();
-        for (const org of orgs) {
-          const slug = typeof org.slug === "string" ? org.slug.trim().toLowerCase() : "";
-          if (!slug || !isValidSlug(slug) || !org.flamingoOrgId) continue;
-          slugs.set(slug, org.flamingoOrgId);
-        }
-        const next: OrgSlugSnapshot = {
-          slugs,
-          relistAfter: stamp + MIN_RELIST_INTERVAL_MS,
-          expiresAt: stamp + POSITIVE_TTL_MS,
-        };
-        orgSlugSnapshots.set(issuer, next);
-        return next;
-      })
-      .finally(() => {
-        inFlightSnapshots.delete(refreshKey);
-      });
-    inFlightSnapshots.set(refreshKey, pending);
+    const created: InFlightOrgSlugSnapshot = {
+      gen,
+      promise: loader
+        .then((orgs) => {
+          const stamp = options?.now ? options.now() : Date.now();
+          const slugs = new Map<string, string>();
+          for (const org of orgs) {
+            const slug = typeof org.slug === "string" ? org.slug.trim().toLowerCase() : "";
+            if (!slug || !isValidSlug(slug) || !org.flamingoOrgId) continue;
+            slugs.set(slug, org.flamingoOrgId);
+          }
+          const next: OrgSlugSnapshot = {
+            slugs,
+            relistAfter: stamp + MIN_RELIST_INTERVAL_MS,
+            expiresAt: stamp + POSITIVE_TTL_MS,
+          };
+          if (gen === orgSlugCacheGeneration) {
+            orgSlugSnapshots.set(issuer, next);
+          }
+          return next;
+        })
+        .finally(() => {
+          if (inFlightSnapshots.get(refreshKey) === created) {
+            inFlightSnapshots.delete(refreshKey);
+          }
+        }),
+    };
+    entry = created;
+    inFlightSnapshots.set(refreshKey, entry);
   }
 
   try {
-    const refreshed = await pending;
+    const refreshed = await entry.promise;
     const resolvedOrgId = refreshed.slugs.get(orgSlug) ?? null;
-    if (resolvedOrgId && edgeCache) {
+    if (resolvedOrgId && edgeCache && entry.gen === orgSlugCacheGeneration) {
       const cacheRes = new Response(resolvedOrgId, {
         status: 200,
         headers: {

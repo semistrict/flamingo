@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthContext, LiveQueryServerFrame } from "@flamingo/protocol";
+import { DatabaseWatch, watchDatabase } from "../src/code/watch.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { setup } from "./code-setup.ts";
 import { pageEnv } from "./env-client.ts";
@@ -109,5 +110,119 @@ describe("watch: bindings push changes to their callers instead of being polled"
       expect(watch.frames).toContainEqual(expect.objectContaining({ op: "snapshot", records: [expect.objectContaining({ path: "votes/a" })] })),
     );
     watch.socket.close();
+  });
+});
+
+describe("Wave 34C (M4) — watch.close() during reconnect does not leak sockets or hang", () => {
+  const dummyAuth: AuthContext = {
+    orgId: "tnt_m4",
+    principalType: "user",
+    uid: "usr_m4",
+    issuer: null,
+    member: { id: "mem_tnt_m4:usr_m4", roles: ["member"], dbGrants: ["*"] },
+    dbRoles: [],
+    agent: null,
+    session: null,
+    claims: {},
+    scopes: ["data:read"],
+    bindingId: "TALLY",
+  };
+
+  function makeSocketPair() {
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    const received: unknown[] = [];
+    let closed = false;
+    server.addEventListener("message", (event) => {
+      received.push(JSON.parse(String(event.data)));
+    });
+    server.addEventListener("close", () => {
+      closed = true;
+    });
+    return {
+      client,
+      server,
+      received,
+      get closed() {
+        return closed;
+      },
+      response: () => new Response(null, { status: 101, webSocket: client }),
+    };
+  }
+
+  const dummyQuery = { collection: "votes", collectionGroup: false, recursive: false, limit: 50 };
+
+  it("closes the newly opened socket without subscribing when watch.close() runs while reconnect fetch is in flight", async () => {
+    const first = makeSocketPair();
+    first.server.addEventListener("message", () => {
+      first.server.send(JSON.stringify({ op: "subscribed", subId: "watch" }));
+    });
+
+    const second = makeSocketPair();
+    const secondFetch = Promise.withResolvers<Response>();
+    let fetchCount = 0;
+    const host = {
+      fetch: async () => {
+        fetchCount++;
+        if (fetchCount === 1) return first.response();
+        return secondFetch.promise;
+      },
+    };
+
+    const watch = await watchDatabase(host, "https://flamingo.test", dummyAuth, dummyQuery, () => {});
+    expect(fetchCount).toBe(1);
+
+    // Drop the initial socket to trigger reconnect, then wait until the reconnect fetch is in flight.
+    first.server.close(1011, "restarting");
+    await vi.waitFor(() => expect(fetchCount).toBe(2), { timeout: 2_000 });
+
+    // Close the watch while the reconnect host.fetch is still pending.
+    watch.close();
+
+    // Now let the pending fetch resolve with the second WebSocketPair.
+    secondFetch.resolve(second.response());
+
+    // The second socket must be closed promptly and must NEVER receive a subscribe frame.
+    await vi.waitFor(() => expect(second.closed).toBe(true), { timeout: 1_000 });
+    expect(second.received).toEqual([]);
+  });
+
+  it("settles pending reconnect immediately when watch.close() runs after fetch resolves but before subscribed arrives", async () => {
+    const first = makeSocketPair();
+    first.server.addEventListener("message", () => {
+      first.server.send(JSON.stringify({ op: "subscribed", subId: "watch" }));
+    });
+
+    // Second socket intentionally never sends `subscribed`.
+    const second = makeSocketPair();
+    let fetchCount = 0;
+    const host = {
+      fetch: async () => {
+        fetchCount++;
+        if (fetchCount === 1) return first.response();
+        return second.response();
+      },
+    };
+
+    const watch = new DatabaseWatch(host, "https://flamingo.test", dummyAuth, dummyQuery, () => {});
+    await watch.connect();
+    expect(fetchCount).toBe(1);
+
+    // Drop the initial socket to trigger reconnect; wait until socket 2 has sent `subscribe` and is waiting for `subscribed`.
+    first.server.close(1011, "restarting");
+    await vi.waitFor(() => expect(second.received).toHaveLength(1), { timeout: 2_000 });
+
+    // Close BEFORE server ever sends `subscribed`.
+    watch.close();
+
+    // Reconnect loop must settle promptly (not hang forever waiting on `subscribed`) and socket 2 must close.
+    const outcome = await Promise.race([
+      watch.reconnectTask.then(() => "settled"),
+      new Promise<string>((resolve) => setTimeout(() => resolve("HUNG"), 500)),
+    ]);
+    expect(outcome).toBe("settled");
+    await vi.waitFor(() => expect(second.closed).toBe(true), { timeout: 1_000 });
   });
 });

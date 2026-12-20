@@ -10,7 +10,7 @@ import {
 import type { Env } from "../src/env.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
-import { clearOrgSlugCache } from "../src/sites/routing.ts";
+import { clearOrgSlugCache, primeOrgSlugCache } from "../src/sites/routing.ts";
 import { SHELL_CONFIG_ELEMENT_ID, type ShellConfig } from "../src/sites/shell-config.ts";
 import { isLikelyHtmlSiteRoute } from "../src/sites/pages/shell.ts";
 import { mergeVisibleTemplates } from "../src/templates.ts";
@@ -765,6 +765,166 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
 
       const afterRefreshCount = fakeBouncer.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token").length;
       expect(afterRefreshCount - beforeRefreshCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      restore();
+      clearOrgSlugCache();
+    }
+  });
+});
+
+describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisioning throws after refresh", () => {
+  it("forwards rotated Set-Cookie with Cache-Control: no-store on matched /s/, 404 /s/, and /sites/ routes when ORG_DO.initOrg throws", async () => {
+    clearOrgSlugCache();
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+
+    try {
+      const bouncerOrgId = `org_m2_prov_${crypto.randomUUID().slice(0, 8)}`;
+      const ownerSub = `usr_m2_owner_${crypto.randomUUID().slice(0, 8)}`;
+      const viewerSub = `usr_m2_viewer_${crypto.randomUUID().slice(0, 8)}`;
+      const orgSlug = `m2-team-${crypto.randomUUID().slice(0, 6)}`;
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      // 1. Provision a real org + database + page using ownerSub.
+      const ownerCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: ownerSub,
+          name: "M2 Owner",
+          org_id: bouncerOrgId,
+          org_name: "M2 Team",
+          org_slug: orgSlug,
+          roles: ["admin"],
+          permissions: ["db:manage"],
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+        refresh_token: "rt_m2_owner_1",
+      });
+
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { Cookie: ownerCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "M2 App" }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
+      const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+      await realDb.createRecord(
+        {
+          orgId: created.orgId,
+          uid: created.ownerId,
+          principalType: "user",
+          issuer: BOUNCER_ISSUER,
+          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], dbGrants: ["*"] },
+          dbRoles: ["owner"],
+          claims: {},
+          scopes: ["*"],
+          agent: null,
+          session: null,
+        },
+        RESERVED_PAGES_COLLECTION,
+        { route: "/", contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>M2</body></html>" },
+      );
+
+      // 2. Sign in a fresh viewerSub (not yet in isolate `provisioned` cache so ORG_DO.initOrg runs).
+      const viewerToken = (expOffset = 3600) =>
+        fakeBouncer.signIdToken({
+          sub: viewerSub,
+          name: "M2 Viewer",
+          org_id: bouncerOrgId,
+          org_name: "M2 Team",
+          org_slug: orgSlug,
+          roles: ["member"],
+          iat: nowSec,
+          exp: nowSec + expOffset,
+        });
+
+      const cookie1 = await fakeBouncer.signIn({
+        id_token: viewerToken(3600),
+        refresh_token: "rt_m2_viewer_1",
+      });
+
+      // Wrap ORG_DO so initOrg throws during provisionBouncerIdentity while slug lookup still works.
+      const initOrgMock = vi.fn(async () => {
+        throw new Error("ORG_DO initOrg failed after refresh");
+      });
+      const failingEnv: Env = {
+        ...realEnv,
+        PUBLIC_ORIGIN: APP_ORIGIN,
+        BOUNCER_ISSUER,
+        ORG_DO: {
+          getByName: (name: string) => ({
+            initOrg: initOrgMock,
+            resolveDatabaseSlug: (slug: string) => realEnv.ORG_DO.getByName(name).resolveDatabaseSlug(slug),
+          }),
+        } as unknown as Env["ORG_DO"],
+      };
+      primeOrgSlugCache(failingEnv, orgSlug, created.orgId, 60 * 60 * 1000);
+
+      // Advance clock past 300s refresh threshold so Bouncer rotates the single-use refresh token.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.userTokens = {
+        access_token: "bnc_m2_access_2",
+        id_token: viewerToken(7200),
+        refresh_token: "rt_m2_viewer_2",
+      };
+
+      // (a) Matched /s/<orgSlug>/<dbSlug>/ route — preloadedSession refreshes then initOrg throws.
+      const matchedUrl = new URL(`${APP_ORIGIN}/s/${orgSlug}/${created.slug}/`);
+      const matchedRes = await handleSitePageRequest(
+        new Request(matchedUrl, { headers: { Cookie: cookie1, Accept: "text/html" } }),
+        failingEnv,
+        matchedUrl,
+      );
+      expect(initOrgMock).toHaveBeenCalledTimes(1);
+      expect(matchedRes?.status).toBe(500);
+      expect(matchedRes?.headers.get("Cache-Control")).toBe("no-store");
+      const cookie2 = sessionCookieFrom(matchedRes!);
+      expect(cookie2).not.toBeNull();
+      expect(cookie2).not.toBe(cookie1);
+
+      // (b) Missing /s/unknown-org-m2/nonexistent/ (404) — preloadedSession refreshes then initOrg throws.
+      fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ object: "list", data: [] }));
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.userTokens = {
+        access_token: "bnc_m2_access_3",
+        id_token: viewerToken(10_800),
+        refresh_token: "rt_m2_viewer_3",
+      };
+      const missingUrl = new URL(`${APP_ORIGIN}/s/unknown-org-m2/nonexistent/`);
+      const missingRes = await handleSitePageRequest(
+        new Request(missingUrl, { headers: { Cookie: cookie2!, Accept: "text/html" } }),
+        failingEnv,
+        missingUrl,
+      );
+      expect(initOrgMock).toHaveBeenCalledTimes(2);
+      expect(missingRes?.status).toBe(404);
+      expect(missingRes?.headers.get("Cache-Control")).toBe("no-store");
+      const cookie3 = sessionCookieFrom(missingRes!);
+      expect(cookie3).not.toBeNull();
+      expect(cookie3).not.toBe(cookie2);
+
+      // (c) Canonical /sites/<orgId>/<dbId>/ — direct resolveSiteViewer refreshes then initOrg throws.
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.userTokens = {
+        access_token: "bnc_m2_access_4",
+        id_token: viewerToken(14_400),
+        refresh_token: "rt_m2_viewer_4",
+      };
+      const canonicalUrl = new URL(`${APP_ORIGIN}/sites/${created.orgId}/${created.id}/`);
+      const canonicalRes = await handleSitePageRequest(
+        new Request(canonicalUrl, { headers: { Cookie: cookie3!, Accept: "text/html" } }),
+        failingEnv,
+        canonicalUrl,
+      );
+      expect(initOrgMock).toHaveBeenCalledTimes(3);
+      expect(canonicalRes?.status).toBe(500);
+      expect(canonicalRes?.headers.get("Cache-Control")).toBe("no-store");
+      const cookie4 = sessionCookieFrom(canonicalRes!);
+      expect(cookie4).not.toBeNull();
+      expect(cookie4).not.toBe(cookie3);
     } finally {
       vi.useRealTimers();
       restore();

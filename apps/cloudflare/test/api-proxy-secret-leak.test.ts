@@ -1,6 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
+import { handleApiRequest } from "../src/sites/apis.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 
@@ -277,6 +278,215 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       expect(res.headers.get("link")).toBe('<https://plain.example.com/v1/items?page=2&format=json>; rel="next"');
       expect(res.headers.get("x-version")).toBe("2024-01-01");
       expect(res.headers.get("x-leaked")).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      restoreBouncer();
+    }
+  });
+});
+
+describe("Wave 34C (M3) — API proxy authorizes before body read and bounds request body size", () => {
+  it("never pulls a single byte from the request stream when allow invoke is denied", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restoreBouncer = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    let upstreamCalls = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (reqUrl.startsWith("https://denied.example.com/")) {
+        upstreamCalls++;
+        return Response.json({ ok: true });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const bouncerOrgId = "org_m3_denied_stream";
+      const owner = await signInMember("m3-denied-owner", bouncerOrgId, ["member"]);
+      const viewer = await signInMember("m3-denied-viewer", bouncerOrgId, ["member"]);
+
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { ...owner.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "M3 Denied Stream DB" }),
+      });
+      expect(createRes.status).toBe(201);
+      const dbMeta = (await createRes.json()) as { id: string; orgId: string };
+      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+
+      await db.createRecord(
+        owner.auth,
+        "flamingo:apis",
+        {
+          name: "Denied API",
+          hosts: ["denied.example.com"],
+          paths: ["/v1/"],
+          methods: ["POST"],
+          auth: { type: "none" },
+        },
+        { id: "denied-api" },
+      );
+      await db.rulesApply(owner.auth, {
+        rules: `match /flamingo:apis/{api} {\n  allow invoke: if false;\n}\n`,
+        indexes: [],
+      });
+
+      let bytesPulled = 0;
+      const chunk = new Uint8Array(64 * 1024);
+      let remainingChunks = 4;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (remainingChunks <= 0) {
+              controller.close();
+              return;
+            }
+            remainingChunks--;
+            bytesPulled += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
+      const proxyUrl = new URL(
+        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/denied.example.com/v1/upload`,
+      );
+      const req = new Request(proxyUrl, {
+        method: "POST",
+        headers: { ...viewer.headers, "Content-Type": "application/octet-stream" },
+        body: stream,
+      });
+
+      const res = await handleApiRequest(req, env, proxyUrl);
+      expect(res).not.toBeNull();
+      expect(res!.status).toBe(403);
+      const body = (await res!.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("RULE_DENIED");
+      expect(bytesPulled).toBe(0);
+      expect(upstreamCalls).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+      restoreBouncer();
+    }
+  });
+
+  it("cancels oversized chunked request streams early with 413 and rejects oversized Content-Length before reading", { timeout: 30_000 }, async () => {
+    fakeBouncer.reset();
+    const restoreBouncer = fakeBouncer.install();
+    const origFetch = globalThis.fetch;
+    let upstreamCalls = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (reqUrl.startsWith("https://bounded.example.com/")) {
+        upstreamCalls++;
+        return Response.json({ ok: true });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const bouncerOrgId = "org_m3_bounded_stream";
+      const owner = await signInMember("m3-bounded-owner", bouncerOrgId, ["member"]);
+      const viewer = await signInMember("m3-bounded-viewer", bouncerOrgId, ["member"]);
+
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: { ...owner.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "M3 Bounded Stream DB" }),
+      });
+      expect(createRes.status).toBe(201);
+      const dbMeta = (await createRes.json()) as { id: string; orgId: string };
+      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+
+      await db.createRecord(
+        owner.auth,
+        "flamingo:apis",
+        {
+          name: "Bounded API",
+          hosts: ["bounded.example.com"],
+          paths: ["/v1/"],
+          methods: ["POST"],
+          auth: { type: "none" },
+        },
+        { id: "bounded-api" },
+      );
+      await db.rulesApply(owner.auth, {
+        rules: `match /flamingo:apis/{api} {\n  allow invoke: if true;\n}\n`,
+        indexes: [],
+      });
+
+      const proxyUrl = new URL(
+        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/bounded.example.com/v1/upload`,
+      );
+
+      // 1. Oversized chunked stream (20 MiB total, no Content-Length) must be cancelled early with 413
+      const oneMiB = 1024 * 1024;
+      const totalChunks = 20;
+      let chunksPulled = 0;
+      let streamCancelled = false;
+      const chunk = new Uint8Array(oneMiB);
+      const oversizedStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (chunksPulled >= totalChunks) {
+              controller.close();
+              return;
+            }
+            chunksPulled++;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
+      const chunkedReq = new Request(proxyUrl, {
+        method: "POST",
+        headers: { ...viewer.headers, "Content-Type": "application/octet-stream" },
+        body: oversizedStream,
+      });
+
+      const chunkedRes = await handleApiRequest(chunkedReq, env, proxyUrl);
+      expect(chunkedRes).not.toBeNull();
+      expect(chunkedRes!.status).toBe(413);
+      const chunkedErr = (await chunkedRes!.json()) as { error: { code: string } };
+      expect(chunkedErr.error.code).toBe("ASSET_TOO_LARGE");
+      expect(streamCancelled).toBe(true);
+      expect(chunksPulled).toBeLessThan(totalChunks);
+      expect(upstreamCalls).toBe(0);
+
+      // 2. Oversized Content-Length header must be rejected with 413 without pulling any bytes
+      let clBytesPulled = 0;
+      const clStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            clBytesPulled += 1024;
+            controller.enqueue(new Uint8Array(1024));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const clReq = new Request(proxyUrl, {
+        method: "POST",
+        headers: {
+          ...viewer.headers,
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(11 * oneMiB),
+        },
+        body: clStream,
+      });
+      const clRes = await handleApiRequest(clReq, env, proxyUrl);
+      expect(clRes).not.toBeNull();
+      expect(clRes!.status).toBe(413);
+      const clErr = (await clRes!.json()) as { error: { code: string } };
+      expect(clErr.error.code).toBe("ASSET_TOO_LARGE");
+      expect(clBytesPulled).toBe(0);
+      expect(upstreamCalls).toBe(0);
     } finally {
       globalThis.fetch = origFetch;
       restoreBouncer();
