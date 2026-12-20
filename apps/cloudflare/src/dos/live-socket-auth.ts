@@ -8,10 +8,13 @@ import type {
 import { applyFreshMember, fetchMembersByUid, memberLookupUid } from "./live-auth/member-refresh.ts";
 import {
   broadcastPresence,
+  consumePresenceRateToken,
   handlePresenceFrame,
   listPresenceSync,
   refreshAndBroadcastPresence,
+  refreshPresenceSockets,
   type PresenceCollectDeps,
+  type PresenceRateBucket,
   type PresenceRefreshDeps,
   type RefreshPresenceOptions,
 } from "./live-auth/presence.ts";
@@ -27,12 +30,23 @@ import type { LiveSocketAuthDependencies, WsAttachment } from "./live-auth/types
 export { computeInitials, isAuthExpired, sendWsFrame, validLiveFilter } from "./live-auth/protocol.ts";
 export type { LiveSocketAuthDependencies, WsAttachment, WsPresence } from "./live-auth/types.ts";
 
+interface PendingPresenceRefresh {
+  excludeSocketIds: Set<string>;
+  broadcast: boolean;
+  promise: Promise<ReadonlySet<string>>;
+  resolve: (excluded: ReadonlySet<string>) => void;
+  reject: (err: unknown) => void;
+}
+
 /**
  * Manages hibernating LiveQuery WebSocket caller auth (`_live_sockets`), MemberDO grant refreshes,
  * token-expiry checks, and live presence aggregation/broadcasting.
  */
 export class LiveSocketAuth {
   private readonly store: SocketAuthStore;
+  private readonly presenceRateBuckets = new Map<string, PresenceRateBucket>();
+  private presenceRefreshInFlight: Promise<void> | null = null;
+  private presenceRefreshPending: PendingPresenceRefresh | null = null;
 
   constructor(private readonly deps: LiveSocketAuthDependencies) {
     this.store = new SocketAuthStore(deps);
@@ -53,10 +67,12 @@ export class LiveSocketAuth {
 
   deleteSocketAuthSync(socketId: string): void {
     this.store.deleteSocketAuthSync(socketId);
+    this.presenceRateBuckets.delete(socketId);
   }
 
   clearCache(): void {
     this.store.clearCache();
+    this.presenceRateBuckets.clear();
   }
 
   /** Which principal's MemberDO must be checked when refreshing live membership/grants. */
@@ -102,9 +118,19 @@ export class LiveSocketAuth {
     databaseId: string,
     nowMs: number,
   ): AuthContext | null {
-    const hadPresence = Boolean(target.att.presence);
-    const result = resolveDispatchAuth(this.deps, this.store, target, memberByUid, databaseId, nowMs);
-    if (hadPresence && !target.att.presence) {
+    let presenceCleared = false;
+    const result = resolveDispatchAuth(
+      this.deps,
+      this.store,
+      target,
+      memberByUid,
+      databaseId,
+      nowMs,
+      () => {
+        presenceCleared = true;
+      },
+    );
+    if (presenceCleared) {
       this.broadcastPresence(target.att.socketId);
     }
     return result;
@@ -117,10 +143,20 @@ export class LiveSocketAuth {
     frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
     onPrincipalSwap: (socketId: string) => void,
   ): Promise<void> {
-    const hadPresence = Boolean(attachment.presence);
-    await handleAuthFrame(this.deps, this.store, ws, attachment, frame, onPrincipalSwap);
-    if (hadPresence && !attachment.presence) {
-      this.broadcastPresence(attachment.socketId);
+    let presenceCleared = false;
+    await handleAuthFrame(
+      this.deps,
+      this.store,
+      ws,
+      attachment,
+      frame,
+      onPrincipalSwap,
+      () => {
+        presenceCleared = true;
+      },
+    );
+    if (presenceCleared) {
+      await this.refreshAndBroadcastPresence(attachment.socketId);
     }
   }
 
@@ -142,7 +178,7 @@ export class LiveSocketAuth {
     };
   }
 
-  /** Handle an `op: "presence"` frame: refresh caller, update attachment presence, and broadcast. */
+  /** Handle an `op: "presence"` frame: rate-limit, refresh caller + viewers in 1 RTT, and broadcast. */
   async handlePresenceFrame(
     ws: WebSocket,
     attachment: WsAttachment,
@@ -152,7 +188,8 @@ export class LiveSocketAuth {
       {
         ...this.presenceRefreshDeps(),
         getMetaOrThrow: () => this.deps.getMetaOrThrow(),
-        refreshSocketMemberAuth: (att, databaseId) => this.refreshSocketMemberAuth(att, databaseId),
+        consumePresenceToken: (socketId) => consumePresenceRateToken(this.presenceRateBuckets, socketId),
+        refreshAndBroadcastPresence: (opts) => this.refreshAndBroadcastPresence(opts),
       },
       ws,
       attachment,
@@ -163,17 +200,129 @@ export class LiveSocketAuth {
   /** Drop stored callers of sockets that went away without a close event, and sweep expired pending-auth sockets. */
   pruneDeadSocketsSync(): void {
     this.store.pruneDeadSocketsSync();
+    if (this.presenceRateBuckets.size === 0) return;
+    const liveIds = new Set<string>();
+    for (const ws of this.deps.getWebSockets()) {
+      try {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (att) liveIds.add(att.socketId);
+      } catch {
+        // socket already closed
+      }
+    }
+    for (const socketId of this.presenceRateBuckets.keys()) {
+      if (!liveIds.has(socketId)) {
+        this.presenceRateBuckets.delete(socketId);
+      }
+    }
   }
 
   listPresenceSync(): PresenceViewer[] {
     return listPresenceSync(this.presenceCollectDeps());
   }
 
+  /** Re-verify all active presence sockets against MemberDO before returning the current viewer list. */
+  async listPresence(): Promise<PresenceViewer[]> {
+    const excluded = await this.refreshPresenceSingleFlight(false);
+    return listPresenceSync(this.presenceCollectDeps(), excluded.size > 0 ? excluded : undefined);
+  }
+
   broadcastPresence(excludeSocketId?: string): void {
     broadcastPresence(this.presenceCollectDeps(), excludeSocketId);
   }
 
+  /** Single-flight coalesced presence refresh and broadcast across all active viewers. */
   async refreshAndBroadcastPresence(opts?: string | RefreshPresenceOptions): Promise<void> {
-    await refreshAndBroadcastPresence(this.presenceRefreshDeps(), opts);
+    const normalized: RefreshPresenceOptions | undefined =
+      typeof opts === "string" ? { excludeSocketId: opts } : opts;
+    await this.refreshPresenceSingleFlight(true, normalized);
+  }
+
+  private refreshPresenceSingleFlight(
+    broadcast: boolean,
+    opts?: RefreshPresenceOptions,
+  ): Promise<ReadonlySet<string>> {
+    if (this.presenceRefreshInFlight) {
+      if (!this.presenceRefreshPending) {
+        let resolve!: (excluded: ReadonlySet<string>) => void;
+        let reject!: (err: unknown) => void;
+        const promise = new Promise<ReadonlySet<string>>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        this.presenceRefreshPending = {
+          excludeSocketIds: new Set<string>(),
+          broadcast: false,
+          promise,
+          resolve,
+          reject,
+        };
+      }
+      if (opts?.excludeSocketId) {
+        this.presenceRefreshPending.excludeSocketIds.add(opts.excludeSocketId);
+      }
+      if (opts?.excludeSocketIds) {
+        for (const id of opts.excludeSocketIds) {
+          this.presenceRefreshPending.excludeSocketIds.add(id);
+        }
+      }
+      if (broadcast) {
+        this.presenceRefreshPending.broadcast = true;
+      }
+      return this.presenceRefreshPending.promise;
+    }
+
+    let firstResolve!: (excluded: ReadonlySet<string>) => void;
+    let firstReject!: (err: unknown) => void;
+    const firstPromise = new Promise<ReadonlySet<string>>((res, rej) => {
+      firstResolve = res;
+      firstReject = rej;
+    });
+
+    const initialExcludes = new Set<string>();
+    if (opts?.excludeSocketId) initialExcludes.add(opts.excludeSocketId);
+    if (opts?.excludeSocketIds) {
+      for (const id of opts.excludeSocketIds) initialExcludes.add(id);
+    }
+
+    const loop = (async () => {
+      let currentExcludes: ReadonlySet<string> = initialExcludes;
+      let currentSkip: string | undefined = opts?.skipRefreshSocketId;
+      let currentBroadcast = broadcast;
+      let currentResolve = firstResolve;
+      let currentReject = firstReject;
+
+      while (true) {
+        try {
+          const waveOpts: RefreshPresenceOptions = {
+            excludeSocketIds: currentExcludes.size > 0 ? currentExcludes : undefined,
+            skipRefreshSocketId: currentSkip,
+          };
+          const excluded = await refreshPresenceSockets(this.presenceRefreshDeps(), waveOpts);
+          if (currentBroadcast) {
+            broadcastPresence(this.presenceCollectDeps(), excluded.size > 0 ? excluded : undefined);
+          }
+          currentResolve(excluded);
+        } catch (err) {
+          currentReject(err);
+        }
+
+        const next = this.presenceRefreshPending;
+        if (!next) break;
+        this.presenceRefreshPending = null;
+        currentExcludes = next.excludeSocketIds;
+        currentSkip = undefined;
+        currentBroadcast = next.broadcast;
+        currentResolve = next.resolve;
+        currentReject = next.reject;
+      }
+    })().finally(() => {
+      if (this.presenceRefreshInFlight === loop) {
+        this.presenceRefreshInFlight = null;
+      }
+    });
+
+    this.presenceRefreshInFlight = loop;
+    return firstPromise;
   }
 }

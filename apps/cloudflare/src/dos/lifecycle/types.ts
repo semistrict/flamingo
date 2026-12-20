@@ -240,7 +240,7 @@ export interface DatabaseLifecycleDependencies {
     "purgeSync" | "rewritePlaintextPartsSync" | "listRecentCheckpointsSync"
   >;
   pageSlugs: Pick<DatabasePageSlugsStore, "purgeSync">;
-  liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresenceSync" | "broadcastInvalidation">;
+  liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresence" | "listPresenceSync" | "broadcastInvalidation">;
   sitesStore: Pick<DatabaseSitesStore, "computeSiteSummarySync">;
   queryRunner: Pick<DatabaseQueryRunner, "queryRecords">;
   audit: Pick<AuditLogStore, "recordSync">;

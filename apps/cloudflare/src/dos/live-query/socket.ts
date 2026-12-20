@@ -372,10 +372,11 @@ export async function handleMessage(
 }
 
 /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
-export function cleanupSocket(ctx: LiveQueryContext, ws: WebSocket, chargeUsage = true): void {
+export async function cleanupSocket(ctx: LiveQueryContext, ws: WebSocket, chargeUsage = true): Promise<void> {
   ctx.deps.views.disconnected(ws);
   const attachment = ws.deserializeAttachment() as LiveSocketAttachment | null;
   if (!attachment) return;
+  const hadPresence = Boolean(attachment.presence);
   clearPendingAuthTimer(ctx, attachment.socketId);
   pendingAuthByCtx.get(ctx)?.inFlight.delete(attachment.socketId);
   clearSocketSubscriptionsSync(ctx, attachment.socketId);
@@ -383,5 +384,17 @@ export function cleanupSocket(ctx: LiveQueryContext, ws: WebSocket, chargeUsage 
   const auth = chargeUsage && !attachment.pendingAuth ? ctx.auth.socketAuth(attachment) : null;
   if (auth) ctx.deps.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
   ctx.auth.deleteSocketAuthSync(attachment.socketId);
-  if (attachment.presence) ctx.auth.broadcastPresence(attachment.socketId);
+  if (hadPresence && chargeUsage) {
+    attachment.presence = undefined;
+    try {
+      ws.serializeAttachment(attachment);
+    } catch {
+      // socket already closed
+    }
+    try {
+      await ctx.auth.refreshAndBroadcastPresence(attachment.socketId);
+    } catch (err) {
+      console.error(`[live-query] presence refresh on disconnect failed for ${attachment.socketId}`, err);
+    }
+  }
 }

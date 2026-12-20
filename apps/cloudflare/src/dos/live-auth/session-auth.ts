@@ -77,6 +77,22 @@ export async function refreshSocketMemberAuth(
   return liveAuth(deps, store, att);
 }
 
+function deserializeAttachmentSafe(ws: WebSocket): WsAttachment | null {
+  try {
+    return ws.deserializeAttachment() as WsAttachment | null;
+  } catch {
+    return null;
+  }
+}
+
+function serializeAttachmentSafe(ws: WebSocket, att: WsAttachment): void {
+  try {
+    ws.serializeAttachment(att);
+  } catch {
+    // socket already closed
+  }
+}
+
 /** Resolve a target socket's hydrated caller during a dispatch wave, notifying once on expiry/revocation. */
 export function resolveDispatchAuth(
   deps: DispatchAuthDeps,
@@ -85,25 +101,32 @@ export function resolveDispatchAuth(
   memberByUid: ReadonlyMap<string, MemberContext | null>,
   databaseId: string,
   nowMs: number,
+  onPresenceCleared?: () => void,
 ): AuthContext | null {
-  const rawSubAuth = store.socketAuth(target.att);
+  // L3: Re-read the latest attachment after awaiting `fetchMembersByUid` so concurrent presence updates are never clobbered.
+  const latest = deserializeAttachmentSafe(target.ws);
+  if (!latest || latest.socketId !== target.att.socketId) return null;
+  target.att = latest;
+
+  const rawSubAuth = store.socketAuth(latest);
   if (!rawSubAuth) return null;
   if (isAuthExpired(rawSubAuth, nowMs)) {
-    const hadPresence = Boolean(target.att.presence);
+    const hadPresence = Boolean(latest.presence);
     if (hadPresence) {
-      target.att.presence = undefined;
+      latest.presence = undefined;
     }
-    if (!target.att.authExpiredNotified) {
-      target.att.authExpiredNotified = true;
-      target.ws.serializeAttachment(target.att);
+    if (!latest.authExpiredNotified) {
+      latest.authExpiredNotified = true;
+      serializeAttachmentSafe(target.ws, latest);
       sendWsFrame(target.ws, {
         op: "error",
         code: "TOKEN_EXPIRED",
         message: "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
       });
     } else if (hadPresence) {
-      target.ws.serializeAttachment(target.att);
+      serializeAttachmentSafe(target.ws, latest);
     }
+    if (hadPresence) onPresenceCleared?.();
     return null;
   }
   const lookupUid = memberLookupUid(rawSubAuth);
@@ -118,13 +141,13 @@ export function resolveDispatchAuth(
     (auth) => deps.rolesForAuth(auth),
   );
   if (!refreshed.ok) {
-    const hadPresence = Boolean(target.att.presence);
+    const hadPresence = Boolean(latest.presence);
     if (hadPresence) {
-      target.att.presence = undefined;
+      latest.presence = undefined;
     }
-    if (!target.att.grantRevokedNotified) {
-      target.att.grantRevokedNotified = true;
-      target.ws.serializeAttachment(target.att);
+    if (!latest.grantRevokedNotified) {
+      latest.grantRevokedNotified = true;
+      serializeAttachmentSafe(target.ws, latest);
       sendWsFrame(target.ws, {
         op: "error",
         code: refreshed.error.code,
@@ -132,16 +155,17 @@ export function resolveDispatchAuth(
         hint: refreshed.error.hint,
       });
     } else if (hadPresence) {
-      target.ws.serializeAttachment(target.att);
+      serializeAttachmentSafe(target.ws, latest);
     }
+    if (hadPresence) onPresenceCleared?.();
     return null;
   }
   if (refreshed.changed) {
-    store.storeSocketAuthSync(target.att.socketId, refreshed.auth);
+    store.storeSocketAuthSync(latest.socketId, refreshed.auth);
   }
-  if (target.att.grantRevokedNotified) {
-    target.att.grantRevokedNotified = false;
-    target.ws.serializeAttachment(target.att);
+  if (latest.grantRevokedNotified) {
+    latest.grantRevokedNotified = false;
+    serializeAttachmentSafe(target.ws, latest);
   }
   return deps.hydrateAuth(refreshed.auth);
 }
@@ -154,6 +178,7 @@ export async function handleAuthFrame(
   attachment: WsAttachment,
   frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
   onPrincipalSwap: (socketId: string) => void,
+  onPresenceCleared?: () => void,
 ): Promise<void> {
   const meta = deps.getMetaOrThrow();
   try {
@@ -176,21 +201,29 @@ export async function handleAuthFrame(
         details: { requiredScope: "data:read" },
       });
     }
-    const existingAuth = store.socketAuth(attachment);
+    const latest = deserializeAttachmentSafe(ws);
+    if (!latest || latest.socketId !== attachment.socketId) return;
+    const existingAuth = store.socketAuth(latest);
+    const hadPresence = Boolean(latest.presence);
+    let presenceCleared = false;
     if (existingAuth && existingAuth.uid !== freshAuth.uid) {
       // Changing principal on a live socket must never inherit the prior caller's subscriptions or presence.
-      onPrincipalSwap(attachment.socketId);
-      attachment.presence = undefined;
+      onPrincipalSwap(latest.socketId);
+      if (hadPresence) {
+        latest.presence = undefined;
+        presenceCleared = true;
+      }
     }
-    store.storeSocketAuthSync(attachment.socketId, freshAuth);
-    attachment.authExpiredNotified = false;
-    attachment.grantRevokedNotified = false;
-    ws.serializeAttachment(attachment);
+    store.storeSocketAuthSync(latest.socketId, freshAuth);
+    latest.authExpiredNotified = false;
+    latest.grantRevokedNotified = false;
+    serializeAttachmentSafe(ws, latest);
     sendWsFrame(ws, {
       op: "auth_ok",
       principalId: freshAuth.uid,
       expiresAt: freshAuth.expiresAt ?? null,
     });
+    if (presenceCleared) onPresenceCleared?.();
   } catch (err) {
     const flg = toFlamingoError(err);
     sendWsFrame(ws, {

@@ -312,7 +312,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
     }
   });
 
-  it("excludes expired tokens from listPresenceSync() and evicts them with TOKEN_EXPIRED + close 1008 on broadcast", async () => {
+  it("excludes expired tokens from listPresenceSync(), sends TOKEN_EXPIRED without closing, and allows in-place op:'auth' resume (L1)", async () => {
     const ctx = await bootstrapDatabase("presence-expired-token");
 
     const owner = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey);
@@ -367,13 +367,11 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
 
         const expiringFrameCountBefore = expiring.reader.allFrames.length;
 
-        // Owner broadcasts a new presence page -> expired viewer receives TOKEN_EXPIRED + close 1008, no presence leak.
+        // Owner broadcasts a new presence page -> expired viewer receives TOKEN_EXPIRED, NO presence leak, and stays OPEN.
         owner.ws.send(JSON.stringify({ op: "presence", page: "/post-expiry", name: "Owner" }));
 
         const expiredErr = await expiring.reader.next();
         expect(expiredErr).toMatchObject({ op: "error", code: "TOKEN_EXPIRED" });
-        const closeEv = await expiring.reader.waitForClose();
-        expect(closeEv.code).toBe(1008);
 
         const pOwnerAfter = await owner.reader.nextPresence(
           (f) => f.viewers.length === 1 && f.viewers[0]!.page === "/post-expiry",
@@ -382,12 +380,194 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
 
         const expiringFramesAfter = expiring.reader.allFrames.slice(expiringFrameCountBefore);
         expect(expiringFramesAfter.some((f) => f.op === "presence")).toBe(false);
+
+        // L1: Socket MUST remain open so the client can refresh in place with `op: "auth"`.
+        await expiring.reader.expectNoFrame(150);
+        expect(expiring.ws.readyState).toBe(1);
+
+        const freshGrant = await ctx.orgStub.exchangeAgentClientCredentials({
+          clientId: agent.clientId,
+          clientSecret: agent.clientSecret,
+          scope: "data:read",
+        });
+        expiring.ws.send(JSON.stringify({ op: "auth", token: freshGrant.access_token }));
+        const authOk = await expiring.reader.next();
+        expect(authOk).toMatchObject({ op: "auth_ok", principalId: agent.agentId });
+
+        // After re-authenticating in place, the agent can resume presence seamlessly on the same socket.
+        expiring.ws.send(JSON.stringify({ op: "presence", page: "/resumed", name: "Agent" }));
+        const [pOwnerResumed, pAgentResumed] = await Promise.all([
+          owner.reader.nextPresence(
+            (f) => f.viewers.length === 2 && f.viewers.some((v) => v.uid === agent.agentId && v.page === "/resumed"),
+          ),
+          expiring.reader.nextPresence(
+            (f) => f.viewers.length === 2 && f.viewers.some((v) => v.uid === agent.agentId && v.page === "/resumed"),
+          ),
+        ]);
+        expect(pOwnerResumed.viewers.map((v) => v.uid).sort()).toEqual([ctx.ownerId, agent.agentId].sort());
+        expect(pAgentResumed.viewers.map((v) => v.uid).sort()).toEqual([ctx.ownerId, agent.agentId].sort());
       } finally {
         expiring.ws.close();
       }
     } finally {
       owner.ws.close();
     }
+  });
+
+  it("M3 (disconnect broadcast): evicts a revoked presence-only viewer on co-viewer disconnect instead of leaking presence", async () => {
+    const ctx = await bootstrapDatabase("presence-disconnect-revoke");
+    const owner = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey);
+    const member = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey);
+
+    try {
+      owner.ws.send(JSON.stringify({ op: "presence", page: "/home", name: "Owner" }));
+      await owner.reader.nextPresence((f) => f.viewers.length === 1);
+
+      member.ws.send(JSON.stringify({ op: "presence", page: "/home", name: "Member" }));
+      await Promise.all([
+        owner.reader.nextPresence((f) => f.viewers.length === 2),
+        member.reader.nextPresence((f) => f.viewers.length === 2),
+      ]);
+
+      // Admin revokes Member's dbGrants while Member has NO subscriptions.
+      const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.memberId));
+      await memberDo.upsertMember({
+        orgId: ctx.orgId,
+        principalId: ctx.memberId,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["db_other"],
+      });
+
+      const memberFrameCountBefore = member.reader.allFrames.length;
+
+      // Owner disconnects -> cleanupSocket MUST refresh presence and evict Member instead of sending a disconnect presence frame.
+      owner.ws.close(1000, "Owner left");
+
+      const memberErr = await member.reader.next();
+      expect(memberErr).toMatchObject({ op: "error", code: "FORBIDDEN_SCOPE" });
+      const closeEv = await member.reader.waitForClose();
+      expect(closeEv.code).toBe(1008);
+
+      const memberFramesAfter = member.reader.allFrames.slice(memberFrameCountBefore);
+      expect(memberFramesAfter.some((f) => f.op === "presence")).toBe(false);
+    } finally {
+      owner.ws.close();
+      member.ws.close();
+    }
+  });
+
+  it("M3 (listPresence): evicts a revoked presence-only viewer when liveQuery.listPresence() is called", async () => {
+    const ctx = await bootstrapDatabase("presence-list-async-revoke");
+    const owner = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey);
+    const member = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey);
+
+    try {
+      owner.ws.send(JSON.stringify({ op: "presence", page: "/home", name: "Owner" }));
+      await owner.reader.nextPresence((f) => f.viewers.length === 1);
+
+      member.ws.send(JSON.stringify({ op: "presence", page: "/home", name: "Member" }));
+      await Promise.all([
+        owner.reader.nextPresence((f) => f.viewers.length === 2),
+        member.reader.nextPresence((f) => f.viewers.length === 2),
+      ]);
+
+      // Admin revokes Member's dbGrants while Member has NO subscriptions.
+      const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.memberId));
+      await memberDo.upsertMember({
+        orgId: ctx.orgId,
+        principalId: ctx.memberId,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["db_other"],
+      });
+
+      // Call async liveQuery.listPresence() -> MUST refresh against MemberDO, evict Member, and omit Member.
+      const viewers = await runInDurableObject(ctx.dbStub, async (instance) => {
+        const stores = (
+          instance as unknown as {
+            stores: { liveQuery: { listPresence(): Promise<PresenceViewer[]> } };
+          }
+        ).stores;
+        return stores.liveQuery.listPresence();
+      });
+
+      expect(viewers.map((v) => v.uid)).toEqual([ctx.ownerId]);
+
+      const memberErr = await member.reader.next();
+      expect(memberErr).toMatchObject({ op: "error", code: "FORBIDDEN_SCOPE" });
+      const closeEv = await member.reader.waitForClose();
+      expect(closeEv.code).toBe(1008);
+    } finally {
+      owner.ws.close();
+      member.ws.close();
+    }
+  });
+
+  it("M4 (rate limit): throttles rapid presence bursts (>8 frames) without hammering MemberDO, recovers after refill, and cleans up on close", async () => {
+    const ctx = await bootstrapDatabase("presence-rate-limit");
+    const owner = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey);
+
+    try {
+      const burstCount = 12;
+      // Deliver a true instantaneous burst of 12 presence frames on the live server socket
+      // (Miniflare serializes client `ws.send` delivery at ~340ms/RPC, which masks bursts under 2/sec refill).
+      await runInDurableObject(ctx.dbStub, async (instance, state) => {
+        const [serverWs] = state.getWebSockets();
+        expect(serverWs).toBeDefined();
+        const stores = (
+          instance as unknown as {
+            stores: { liveQuery: { handleMessage(ws: WebSocket, msg: string): Promise<void> } };
+          }
+        ).stores;
+        await Promise.all(
+          Array.from({ length: burstCount }, (_, idx) =>
+            stores.liveQuery.handleMessage(
+              serverWs!,
+              JSON.stringify({ op: "presence", page: `/p${idx + 1}`, name: "Owner" }),
+            ),
+          ),
+        );
+      });
+
+      const received: LiveQueryServerFrame[] = [];
+      for (let i = 0; i < burstCount; i++) {
+        received.push(await owner.reader.next());
+      }
+
+      const presenceFrames = received.filter((f) => f.op === "presence");
+      const rateLimitErrors = received.filter(
+        (f) => f.op === "error" && f.code === "RATE_LIMITED",
+      );
+
+      // Capacity is 8: exactly 8 presence frames proceed and the 4 excess frames are throttled with RATE_LIMITED.
+      expect(presenceFrames.length).toBe(8);
+      expect(rateLimitErrors.length).toBe(burstCount - 8);
+
+      // Socket stays open and recovers once the bucket refills (2 tokens/sec -> 1 token in 500ms).
+      expect(owner.ws.readyState).toBe(1);
+      await new Promise((r) => setTimeout(r, 650));
+
+      owner.ws.send(JSON.stringify({ op: "presence", page: "/recovered", name: "Owner" }));
+      const recovered = await owner.reader.nextPresence(
+        (f) => f.viewers.length === 1 && f.viewers[0]!.page === "/recovered",
+      );
+      expect(recovered.viewers[0]!.uid).toBe(ctx.ownerId);
+    } finally {
+      owner.ws.close();
+    }
+
+    // Verify per-socket rate-limit bucket is cleaned up after socket close.
+    await new Promise((r) => setTimeout(r, 150));
+    const remainingBuckets = await runInDurableObject(ctx.dbStub, (instance) => {
+      const auth = (
+        instance as unknown as {
+          stores: { liveQuery: { auth: { presenceRateBuckets: Map<string, unknown> } } };
+        }
+      ).stores.liveQuery.auth;
+      return auth.presenceRateBuckets.size;
+    });
+    expect(remainingBuckets).toBe(0);
   });
 
   it("positive control: authorized Owner and active Member continue exchanging presence updates normally", async () => {

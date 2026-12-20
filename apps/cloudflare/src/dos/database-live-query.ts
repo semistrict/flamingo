@@ -61,6 +61,10 @@ export class DatabaseLiveQuery {
     return this.auth.listPresenceSync();
   }
 
+  listPresence(): Promise<PresenceViewer[]> {
+    return this.auth.listPresence();
+  }
+
   /** Delete all LiveQuery tables and in-memory state when a database is purged. */
   purgeSync(): void {
     this.deps.sql.exec(`
@@ -106,8 +110,8 @@ export class DatabaseLiveQuery {
   }
 
   /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
-  cleanupSocket(ws: WebSocket, chargeUsage = true): void {
-    cleanupSocket(this.ctx, ws, chargeUsage);
+  cleanupSocket(ws: WebSocket, chargeUsage = true): Promise<void> {
+    return cleanupSocket(this.ctx, ws, chargeUsage);
   }
 
   /** Push a control-plane invalidation frame to authenticated inspector sockets (never hosted-site sockets). */

@@ -892,11 +892,11 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
-    this.stores.liveQuery.cleanupSocket(ws);
+    await this.stores.liveQuery.cleanupSocket(ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    this.stores.liveQuery.cleanupSocket(ws);
+    await this.stores.liveQuery.cleanupSocket(ws);
   }
 
   /* ----------------------------- Entry points & Scheduled Tasks ----------------------------- */

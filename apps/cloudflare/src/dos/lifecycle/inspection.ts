@@ -58,7 +58,7 @@ export async function inspectOverview(
       )
     : 0;
 
-  const activePresence = deps.liveQuery.listPresenceSync();
+  const activePresence = await deps.liveQuery.listPresence();
 
   const siteSummary = deps.sitesStore.computeSiteSummarySync();
   let initialRecords: DatabaseInspectorOverview["initialRecords"];
