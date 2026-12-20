@@ -236,18 +236,23 @@ export class AssetUploads {
    * Give up the upload: its parts are discarded and the file is removed. The file still awaits its
    * upload, so no record (nor any checkpoint's record) references it.
    */
-  async abort(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
+  async abort(
+    target: UploadTarget,
+    onAbortedSync?: (sizeBytes: number) => void,
+  ): Promise<{ assetId: string; aborted: true }> {
     const upload = this.#rowSync(target.assetId);
     // Asked again (the first answer was lost, or its storage steps are still to succeed).
     if (upload?.upload_id === target.uploadId && upload.state === "aborting") {
       await this.#abortQuietly();
       return { assetId: target.assetId, aborted: true };
     }
-    // Decided in one transaction: the file goes, and its upload's row names what is left to remove.
+    // Decided in one transaction: the file goes, its upload's row names what is left to remove,
+    // and any caller-provided storage accounting hook runs atomically with the delete.
     this.#transactionSync(() => {
-      this.#awaitingSync(target);
+      const { file } = this.#awaitingSync(target);
       this.abortSync([target.assetId]);
       this.#sql.exec("DELETE FROM _assets WHERE id = ? AND status = 'staging'", target.assetId);
+      onAbortedSync?.(file.size_bytes);
     });
     await this.#abortQuietly();
     return { assetId: target.assetId, aborted: true };

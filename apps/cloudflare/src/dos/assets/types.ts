@@ -1,6 +1,7 @@
 import { RESTORE_WINDOW_MS, type AuthContext, type RecordEnvelope, type UsageMetric } from "@flamingo/protocol";
 import type { DatabaseRules } from "@flamingo/core";
 import type { ColumnCodec, DataCodec } from "../data-codec.ts";
+import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, DatabaseObjects } from "../database-objects.ts";
 
 export const ASSET_TABLES_SQL = `
@@ -72,10 +73,9 @@ export interface DatabaseAssetsDependencies {
   assertOrg(auth: AuthContext): DatabaseAssetsMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   ensureQuota(meta: DatabaseAssetsMeta, neededOps: number): Promise<void>;
-  ensureStorageQuota(meta: DatabaseAssetsMeta, neededBytes: number): Promise<void>;
-  deductStorageQuotaSync(bytes: number): void;
+  reserveStorageQuota(meta: DatabaseAssetsMeta, neededBytes: number): Promise<StorageQuotaReservation>;
   creditStorageQuotaSync(bytes: number): void;
-  releaseStorageLease(bytes: number): Promise<void>;
+  recordStorageLeaseReturnSync(bytes: number): void;
   recordStorageAddedSync(bytes: number): void;
   recordStorageFreedSync(bytes: number): void;
   flushUsageOutbox(): Promise<{ flushed: number }>;

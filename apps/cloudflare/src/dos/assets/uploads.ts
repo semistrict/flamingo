@@ -9,7 +9,7 @@ import {
 } from "@flamingo/protocol";
 import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../../asset-urls.ts";
 import { contentCacheControl } from "../../content-cache.ts";
-import type { UploadTarget } from "../asset-uploads.ts";
+import type { NewUpload, UploadTarget } from "../asset-uploads.ts";
 import type { NewObject } from "../database-objects.ts";
 import { assertCanStageAssets, assetRowSync, insertAssetSync, storeVerifiedAsset } from "./storage.ts";
 import { ASSET_STAGING_TTL_MS, type AssetStoreContext } from "./types.ts";
@@ -103,15 +103,15 @@ export async function abortAssetUpload(
   target: UploadTarget,
 ): Promise<{ assetId: string; aborted: true }> {
   ctx.deps.assertInitialized();
-  const existing = assetRowSync(ctx, { assetId: target.assetId });
-  const stagingBytes = existing?.status === "staging" ? Number(existing.size_bytes) : 0;
-  const res = await ctx.deps.objects.uploads.abort(target);
-  // Credit only when this abort actually removed the staging row (never on an idempotent retry).
-  if (stagingBytes > 0 && assetRowSync(ctx, { assetId: target.assetId }) === null) {
-    ctx.deps.transactionSync(() => {
-      ctx.deps.creditStorageQuotaSync(stagingBytes);
-    });
-    await ctx.deps.releaseStorageLease(stagingBytes);
+  let abortedBytes = 0;
+  // Record the idempotent storage lease return in `_usage_outbox` inside the same transaction
+  // that deletes the staging row (before any async R2 abort I/O) to eliminate crash windows.
+  const res = await ctx.deps.objects.uploads.abort(target, (sizeBytes) => {
+    abortedBytes = sizeBytes;
+    if (sizeBytes > 0) ctx.deps.recordStorageLeaseReturnSync(sizeBytes);
+  });
+  if (abortedBytes > 0) {
+    await ctx.deps.flushUsageOutbox().catch(() => {});
   }
   return res;
 }
@@ -143,20 +143,22 @@ export async function createAssetIntent(
   assertCanStageAssets(auth);
   ctx.deps.objects.assertAcceptsSize(req.sizeBytes);
   await ctx.deps.ensureQuota(meta, 1);
-  await ctx.deps.ensureStorageQuota(meta, req.sizeBytes);
+  const reservation = await ctx.deps.reserveStorageQuota(meta, req.sizeBytes);
 
-  // Every intent is a new file with its own object: nothing is shared between files.
-  const assetId = createId("asset");
-  const object = await ctx.deps.objects.newAsset(assetId);
-  const intent = await ctx.deps.objects.uploadIntent(assetId, object.ref, {
-    mimeType: req.mimeType,
-    sizeBytes: req.sizeBytes,
-    origin: ctx.deps.publicOrigin(),
-  });
-
+  let createdUpload: NewUpload | null = null;
   try {
+    // Every intent is a new file with its own object: nothing is shared between files.
+    const assetId = createId("asset");
+    const object = await ctx.deps.objects.newAsset(assetId);
+    const intent = await ctx.deps.objects.uploadIntent(assetId, object.ref, {
+      mimeType: req.mimeType,
+      sizeBytes: req.sizeBytes,
+      origin: ctx.deps.publicOrigin(),
+    });
+    createdUpload = intent.upload;
+
     ctx.deps.transactionSync(() => {
-      ctx.deps.deductStorageQuotaSync(req.sizeBytes);
+      reservation.assertActiveSync();
       insertAssetSync(ctx, {
         id: assetId,
         object,
@@ -171,13 +173,15 @@ export async function createAssetIntent(
       });
       if (intent.upload) ctx.deps.objects.uploads.openSync(assetId, intent.upload);
     });
+    reservation.commit();
+
+    return { assetId, status: "staging", ...intent.fields };
   } catch (err) {
+    reservation.release();
     // Not registered, so asset GC would never find it: abort the storage upload now.
-    if (intent.upload) await ctx.deps.objects.uploads.discard(intent.upload);
+    if (createdUpload) await ctx.deps.objects.uploads.discard(createdUpload);
     throw err;
   }
-
-  return { assetId, status: "staging", ...intent.fields };
 }
 
 /**

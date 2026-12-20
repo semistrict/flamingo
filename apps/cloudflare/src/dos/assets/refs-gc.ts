@@ -197,7 +197,7 @@ function claimCollectableAssetsSync(
   for (const a of claimed) {
     if (!deletedByUploads.has(a.object_key)) ctx.deps.objects.queueDeleteSync(a.object_key, now);
   }
-  if (stagingBytes > 0) ctx.deps.creditStorageQuotaSync(stagingBytes);
+  if (stagingBytes > 0) ctx.deps.recordStorageLeaseReturnSync(stagingBytes);
   if (meteredBytes > 0) ctx.deps.recordStorageFreedSync(meteredBytes);
   return { claimed: claimed.length, stagingBytes, meteredBytes };
 }
@@ -220,8 +220,7 @@ export async function runAssetGc(ctx: AssetStoreContext, now = Date.now()): Prom
     claimCollectableAssetsSync(ctx, now),
   );
   if (claimed > 0) await ctx.deps.objects.drainDeletes(now);
-  if (stagingBytes > 0) await ctx.deps.releaseStorageLease(stagingBytes);
-  if (meteredBytes > 0) await ctx.deps.flushUsageOutbox().catch(() => {});
+  if (stagingBytes > 0 || meteredBytes > 0) await ctx.deps.flushUsageOutbox().catch(() => {});
   // A full batch: more may be collectable now.
   if (claimed === ASSET_GC_BATCH) ctx.deps.scheduleAssetGcSync(now);
   // Come back when the next upload expires or the next orphan's retention ends.

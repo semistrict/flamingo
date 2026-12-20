@@ -36,7 +36,7 @@ import {
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
-import { OrgQuotaStore, QUOTA_TABLES_SQL } from "./org-quota.ts";
+import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -62,7 +62,6 @@ import {
   type QuotaLease,
   type TemplateVisibility,
   type OrgOverview,
-  type UsageEvent,
   type UsageReport,
 } from "@flamingo/protocol";
 import type { WorkerBindings } from "../env.ts";
@@ -977,16 +976,8 @@ export class OrgDO extends FlamingoDurableObject {
     return this.quotas.leaseQuota(input);
   }
 
-  /** Return unused leased storage bytes from a DatabaseDO (e.g., after an aborted/expired upload). */
-  async returnStorageLease(bytes: number): Promise<void> {
-    this.ctx.storage.transactionSync(() => {
-      if (!this.lifecycle.getMetaOrNull()) return;
-      this.quotas.returnLeasedStorageSync(bytes, 0);
-    });
-  }
-
-  /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */
-  async ingestUsageBatch(events: UsageEvent[]): Promise<{ ingested: number }> {
+  /** Idempotent ingestion of batched usage and storage lease-return events flushed from DatabaseDOs. */
+  async ingestUsageBatch(events: QuotaUsageEvent[]): Promise<{ ingested: number }> {
     return this.quotas.reportUsage(events);
   }
 

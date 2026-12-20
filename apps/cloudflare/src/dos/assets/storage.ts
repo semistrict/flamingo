@@ -7,6 +7,7 @@ import {
 import { isAuthenticatedOrgMember, MAX_EDITABLE_ASSET_BYTES, sha256Hex } from "@flamingo/core";
 import type { AssetTarget } from "../../asset-urls.ts";
 import type { CopyAssetSource } from "../database-copy.ts";
+import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, NewObject } from "../database-objects.ts";
 import {
   ASSET_HASHES_COMPUTED_META,
@@ -93,13 +94,15 @@ export async function storeVerifiedAsset(
   input: { assetId: string; filename: string; mimeType: string; bytes: Uint8Array },
 ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
   const meta = ctx.deps.getMetaOrThrow();
-  await ctx.deps.ensureStorageQuota(meta, input.bytes.byteLength);
-  const object = await ctx.deps.objects.newAsset(input.assetId);
-  const sha256 = await sha256Hex(input.bytes);
-  await ctx.deps.objects.store.put(object.ref, input.bytes, { contentType: input.mimeType });
+  const reservation = await ctx.deps.reserveStorageQuota(meta, input.bytes.byteLength);
+  let objectKey: string | null = null;
   try {
+    const object = await ctx.deps.objects.newAsset(input.assetId);
+    const sha256 = await sha256Hex(input.bytes);
+    await ctx.deps.objects.store.put(object.ref, input.bytes, { contentType: input.mimeType });
+    objectKey = object.ref.objectKey;
     ctx.deps.transactionSync(() => {
-      ctx.deps.deductStorageQuotaSync(input.bytes.byteLength);
+      reservation.assertActiveSync();
       insertAssetSync(ctx, {
         id: input.assetId,
         object,
@@ -112,12 +115,14 @@ export async function storeVerifiedAsset(
       });
       ctx.deps.chargeUsageSync(auth, "asset.ingress_bytes", input.bytes.byteLength, false);
     });
+    reservation.commit();
+    return { assetId: input.assetId, status: "staged_verified", sizeBytes: input.bytes.byteLength, sha256 };
   } catch (err) {
+    reservation.release();
     // Not registered, so asset GC would never find it: remove the object now.
-    await ctx.deps.objects.store.delete([object.ref.objectKey]);
+    if (objectKey) await ctx.deps.objects.store.delete([objectKey]);
     throw err;
   }
-  return { assetId: input.assetId, status: "staged_verified", sizeBytes: input.bytes.byteLength, sha256 };
 }
 
 /**
@@ -149,21 +154,28 @@ export function copySource(ctx: AssetStoreContext): CopyAssetSource {
  */
 export async function copyAsset(ctx: AssetStoreContext, asset: DatabaseCopyAsset): Promise<void> {
   const meta = ctx.deps.getMetaOrThrow();
-  await ctx.deps.ensureStorageQuota(meta, asset.sizeBytes);
-  const source = await ctx.deps.objects.store.get(asset.object);
-  if (!source?.body) {
-    throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
-  }
-  const actualSize = source.sizeBytes ?? asset.sizeBytes;
-  if (actualSize > asset.sizeBytes) {
-    await ctx.deps.ensureStorageQuota(meta, actualSize);
-  }
-  const target = await ctx.deps.objects.newAsset(asset.id);
-  // Stream the object (files may be far larger than the Worker's memory).
-  await ctx.deps.objects.store.put(target.ref, source.body, { contentType: asset.mimeType, sizeBytes: source.sizeBytes });
+  const reservation = await ctx.deps.reserveStorageQuota(meta, asset.sizeBytes);
+  let extraReservation: StorageQuotaReservation | null = null;
+  let targetObjectKey: string | null = null;
   try {
+    const source = await ctx.deps.objects.store.get(asset.object);
+    if (!source?.body) {
+      throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
+    }
+    const actualSize = source.sizeBytes ?? asset.sizeBytes;
+    if (actualSize > asset.sizeBytes) {
+      extraReservation = await ctx.deps.reserveStorageQuota(meta, actualSize - asset.sizeBytes);
+    }
+    const target = await ctx.deps.objects.newAsset(asset.id);
+    // Stream the object (files may be far larger than the Worker's memory).
+    await ctx.deps.objects.store.put(target.ref, source.body, {
+      contentType: asset.mimeType,
+      sizeBytes: source.sizeBytes,
+    });
+    targetObjectKey = target.ref.objectKey;
     ctx.deps.transactionSync(() => {
-      ctx.deps.deductStorageQuotaSync(actualSize);
+      reservation.assertActiveSync();
+      extraReservation?.assertActiveSync();
       insertAssetSync(ctx, {
         id: asset.id,
         object: target,
@@ -174,17 +186,25 @@ export async function copyAsset(ctx: AssetStoreContext, asset: DatabaseCopyAsset
         sha256: asset.sha256,
         expiresAt: null,
       });
+      if (actualSize < asset.sizeBytes) {
+        ctx.deps.creditStorageQuotaSync(asset.sizeBytes - actualSize);
+      }
       ctx.deps.recordStorageAddedSync(actualSize);
     });
+    reservation.commit();
+    extraReservation?.commit();
   } catch (err) {
-    await ctx.deps.objects.store.delete([target.ref.objectKey]);
+    extraReservation?.release();
+    reservation.release();
+    if (targetObjectKey) await ctx.deps.objects.store.delete([targetObjectKey]);
     throw err;
   }
 }
 
 /**
  * Delete every asset object, queued delete, and in-flight multipart upload owned by this database,
- * then clear `_assets` and `_object_deletes`. Used only when purging an entire database.
+ * then clear `_object_deletes` and upload rows. `_assets` is cleared atomically by `purgeAllData()`
+ * after snapshotting asset sizes and `_usage_outbox` for quota reconciliation.
  */
 export async function purgeAllAssets(ctx: AssetStoreContext): Promise<void> {
   const keys = [
@@ -199,10 +219,7 @@ export async function purgeAllAssets(ctx: AssetStoreContext): Promise<void> {
   await ctx.deps.objects.uploads.abortAll();
   for (let i = 0; i < keys.length; i += 1000) await ctx.deps.objects.store.delete(keys.slice(i, i + 1000));
   ctx.deps.objects.uploads.clearSync();
-  ctx.deps.sql.exec(`
-    DELETE FROM _object_deletes;
-    DELETE FROM _assets;
-  `);
+  ctx.deps.sql.exec("DELETE FROM _object_deletes");
 }
 
 export function listRecentAssetsSync(ctx: AssetStoreContext, limit = 50): RecentAssetSummary[] {

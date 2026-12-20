@@ -12,7 +12,7 @@ import { DatabaseAssetsStore } from "./database-assets.ts";
 import { DatabaseBindingsStore } from "./database-bindings.ts";
 import type { DatabaseCoreMetaAccess, DatabaseCoreStores } from "./database-core-stores.ts";
 import { DatabaseIdentityStore } from "./database-identity.ts";
-import type { DbMeta } from "./database-lifecycle.ts";
+import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import { DatabaseLiveQuery } from "./database-live-query.ts";
 import { actorFromAuth, type DatabaseActivityInput } from "./database-observability.ts";
 import { DatabaseQueryRunner } from "./database-query-runner.ts";
@@ -38,10 +38,12 @@ export interface DatabaseRuntimeStoreHooks {
   hydrateAuth(auth: AuthContext): AuthContext;
   assertNotImportingSync(auth: AuthContext | null): void;
   ensureQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void>;
-  ensureStorageQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number): Promise<void>;
-  deductStorageQuotaSync(bytes: number): void;
+  reserveStorageQuota(
+    dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
+    neededBytes: number,
+  ): Promise<StorageQuotaReservation>;
   creditStorageQuotaSync(bytes: number): void;
-  releaseStorageLease(bytes: number): Promise<void>;
+  recordStorageLeaseReturnSync(bytes: number): void;
   recordStorageAddedSync(bytes: number): void;
   recordStorageFreedSync(bytes: number): void;
   flushUsageOutbox(): Promise<{ flushed: number }>;
@@ -109,10 +111,9 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     ...quota,
-    ensureStorageQuota: hooks.ensureStorageQuota,
-    deductStorageQuotaSync: hooks.deductStorageQuotaSync,
+    reserveStorageQuota: hooks.reserveStorageQuota,
     creditStorageQuotaSync: hooks.creditStorageQuotaSync,
-    releaseStorageLease: hooks.releaseStorageLease,
+    recordStorageLeaseReturnSync: hooks.recordStorageLeaseReturnSync,
     recordStorageAddedSync: hooks.recordStorageAddedSync,
     recordStorageFreedSync: hooks.recordStorageFreedSync,
     flushUsageOutbox: hooks.flushUsageOutbox,

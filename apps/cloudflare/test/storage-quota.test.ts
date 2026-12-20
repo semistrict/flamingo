@@ -431,4 +431,264 @@ describe("end-to-end storage quota enforcement", () => {
       details: { metric: "storage", scope: "org" },
     });
   });
+
+  it("H-1: allows parallel uploads exceeding a single lease chunk without spurious QUOTA_EXCEEDED", async () => {
+    const org = await setupCustomOrg("parallel-intents", {
+      hardLimit: true,
+      storageLimitBytes: 20 * MiB,
+    });
+    const { dbStub } = await org.createDatabase("parallel-db");
+
+    // 4 parallel 2 MiB intents on a fresh DB (chunk = 5 MiB, org 10% cap = 2 MiB).
+    const intents = (await Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        dbStub.createAssetIntent(org.owner, {
+          filename: `parallel-${i}.bin`,
+          mimeType: "application/octet-stream",
+          sizeBytes: 2 * MiB,
+        }),
+      ),
+    )) as AssetIntentResponse[];
+    expect(intents.every((intent) => intent.status === "staging")).toBe(true);
+
+    const orgStateAfterIntents = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_limit_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_limit_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(orgStateAfterIntents.storage_limit_bytes - orgStateAfterIntents.storage_leased_bytes).toBe(
+      20 * MiB - 8 * MiB,
+    );
+
+    // Also test 4 parallel 500 KiB uploadSmallAsset calls when local lease has only 1.5 MiB remaining.
+    const db2 = await org.createDatabase("parallel-small-db");
+    // Prime DB2 with a 2 MiB lease and spend 500 KiB so exactly 1.5 MiB remains locally.
+    const prime = await db2.dbStub.uploadSmallAsset(org.owner, {
+      filename: "prime.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(500 * KiB),
+    });
+    expect(prime.status).toBe("staged_verified");
+    const remainingBefore = await runInDurableObject(db2.dbStub, (_instance, state) =>
+      Number(state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v),
+    );
+    expect(remainingBefore).toBe(2 * MiB - 500 * KiB);
+
+    const smallUploads = await Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        db2.dbStub.uploadSmallAsset(org.owner, {
+          filename: `small-${i}.bin`,
+          mimeType: "application/octet-stream",
+          bytes: new Uint8Array(500 * KiB),
+        }),
+      ),
+    );
+    expect(smallUploads.every((u) => u.status === "staged_verified")).toBe(true);
+  });
+
+  it("M-2: resets legacy untracked pre-v2 local storage lease before spending or purging", async () => {
+    const org = await setupCustomOrg("legacy-v2", {
+      hardLimit: true,
+      storageLimitBytes: 2 * MiB,
+    });
+    const { dbStub } = await org.createDatabase("legacy-db");
+
+    // Simulate a pre-Wave-36 database carrying an untracked 50 MiB local storage lease.
+    await runInDurableObject(dbStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _meta WHERE k = 'storage_lease_v2'");
+      state.storage.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', ?)", String(50 * MiB));
+    });
+
+    // Must NOT spend the untracked 50 MiB balance — OrgDO only has a 2 MiB limit.
+    expect(
+      await rejection(
+        dbStub.createAssetIntent(org.owner, {
+          filename: "too-big.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: 3 * MiB,
+        }),
+      ),
+    ).toMatchObject({
+      code: "QUOTA_EXCEEDED",
+      details: { metric: "storage", scope: "org" },
+    });
+
+    const migrated = await runInDurableObject(dbStub, (_instance, state) => ({
+      v2: state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'storage_lease_v2'").toArray()[0]?.v ?? null,
+      remaining: Number(
+        state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v,
+      ),
+    }));
+    expect(migrated).toEqual({ v2: "1", remaining: 0 });
+  });
+
+  it("M-3: delivers storage lease returns idempotently through the usage outbox", async () => {
+    const partBytes = 5 * MiB;
+    const org = await setupCustomOrg("idempotent-return", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+    });
+    const db1 = await org.createDatabase("db-idem-1");
+    await runInDurableObject(db1.dbStub, (instance) => {
+      (instance as unknown as { objects: { uploadPartBytes: number } }).objects.uploadPartBytes = partBytes;
+    });
+
+    const intent = (await db1.dbStub.createAssetIntent(org.owner, {
+      filename: "abort-me.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 6 * MiB,
+    })) as AssetIntentResponse;
+
+    const abortRes = await SELF.fetch(absolute(intent.multipart!.abort.url), {
+      method: intent.multipart!.abort.method,
+    });
+    expect(abortRes.status).toBe(200);
+
+    // An idempotent storage.lease_return event must have been ingested by OrgDO.
+    const recordedEvent = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event_id: string; database_id: string; metric: string; units: number; ts: number }>(
+          "SELECT event_id, database_id, metric, units, ts FROM _usage_events WHERE metric = 'storage.lease_return'",
+        )
+        .toArray(),
+    );
+    expect(recordedEvent).toHaveLength(1);
+    expect(recordedEvent[0]!.units).toBe(6 * MiB);
+
+    // Reserve another 5 MiB, then replay the exact same lease_return event -> must NOT double-credit.
+    await db1.dbStub.createAssetIntent(org.owner, {
+      filename: "keep-me.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 5 * MiB,
+    });
+    const ev = recordedEvent[0]!;
+    const replay = await org.orgStub.ingestUsageBatch([
+      {
+        eventId: ev.event_id,
+        orgId: org.orgId,
+        databaseId: ev.database_id,
+        principalId: null,
+        sessionId: null,
+        metric: ev.metric as never,
+        units: ev.units,
+        ts: ev.ts,
+      },
+    ]);
+    expect(replay.ingested).toBe(0);
+
+    const leasedAfterReplay = await runInDurableObject(
+      org.orgStub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ storage_leased_bytes: number }>("SELECT storage_leased_bytes FROM _org_meta").one()
+          .storage_leased_bytes,
+    );
+    expect(leasedAfterReplay).toBe(5 * MiB);
+  });
+
+  it("M-1: accurately returns storage on delete with mixed outbox rows and ignores late flushes for deleted DBs", async () => {
+    const org = await setupCustomOrg("purge-mixed-outbox", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+    });
+    const db1 = await org.createDatabase("db-mixed-1");
+    const db2 = await org.createDatabase("db-mixed-2");
+
+    // Upload 500 KiB and flush so OrgDO has storage_used_bytes = 500 KiB.
+    const a1 = await db1.dbStub.uploadSmallAsset(org.owner, {
+      filename: "a1.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(500 * KiB),
+    });
+    await db1.dbStub.flushUsageOutbox();
+    // Upload another 700 KiB (leaves +700 KiB unflushed in _usage_outbox).
+    await db1.dbStub.uploadSmallAsset(org.owner, {
+      filename: "a2.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(700 * KiB),
+    });
+    // Simulate a1 being GC'd (deleted from _assets, -500 KiB in _usage_outbox) BEFORE flush runs.
+    await runInDurableObject(db1.dbStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a1.assetId);
+      state.storage.sql.exec(
+        "INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts) VALUES (?, NULL, NULL, 'asset.ingress_bytes', ?, ?)",
+        createId("event"),
+        -(500 * KiB),
+        Date.now(),
+      );
+    });
+
+    // Delete DB1 while _usage_outbox has BOTH +700 KiB and -500 KiB rows.
+    await org.orgStub.deleteDatabase({ databaseId: db1.databaseId, confirmDatabaseId: db1.databaseId });
+
+    const afterDelete = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(afterDelete).toEqual({ storage_used_bytes: 0, storage_leased_bytes: 0 });
+
+    // A late in-flight usage flush from the deleted DB must be ignored for storage accounting.
+    await org.orgStub.ingestUsageBatch([
+      {
+        eventId: createId("event"),
+        orgId: org.orgId,
+        databaseId: db1.databaseId,
+        principalId: null,
+        sessionId: null,
+        metric: "asset.ingress_bytes",
+        units: 700 * KiB,
+        ts: Date.now(),
+      },
+    ]);
+    const afterLateFlush = await runInDurableObject(org.orgStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ storage_used_bytes: number; storage_leased_bytes: number }>(
+          "SELECT storage_used_bytes, storage_leased_bytes FROM _org_meta",
+        )
+        .one(),
+    );
+    expect(afterLateFlush).toEqual({ storage_used_bytes: 0, storage_leased_bytes: 0 });
+
+    // DB2 can use the entire 10 MiB org budget cleanly.
+    const full = (await db2.dbStub.createAssetIntent(org.owner, {
+      filename: "full-10m.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: 10 * MiB,
+    })) as AssetIntentResponse;
+    expect(full.status).toBe("staging");
+  });
+
+  it("M-4: resets stale local storage lease on checkpoint rollback", async () => {
+    const org = await setupCustomOrg("checkpoint-reset", {
+      hardLimit: true,
+      storageLimitBytes: 10 * MiB,
+    });
+    const { dbStub } = await org.createDatabase("db-checkpoint");
+
+    // Acquire a local storage lease (upload 500 KiB -> 1 MiB leased under 10% cap, 512 KiB left).
+    await dbStub.uploadSmallAsset(org.owner, {
+      filename: "before-cp.bin",
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array(500 * KiB),
+    });
+    const beforeRemaining = await runInDurableObject(dbStub, (_instance, state) =>
+      Number(state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v),
+    );
+    expect(beforeRemaining).toBeGreaterThan(0);
+
+    const cp = await dbStub.createCheckpoint(org.owner, "snap-1");
+    await dbStub.rollbackToCheckpoint(org.owner, cp.checkpointId);
+
+    const afterRollback = await runInDurableObject(dbStub, (_instance, state) => ({
+      remaining: Number(
+        state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v,
+      ),
+      v2: state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'storage_lease_v2'").toArray()[0]?.v ?? null,
+    }));
+    expect(afterRollback).toEqual({ remaining: 0, v2: "1" });
+  });
 });

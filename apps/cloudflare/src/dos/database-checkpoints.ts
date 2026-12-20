@@ -17,6 +17,7 @@ import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseIndexes } from "./database-indexes.ts";
 import { LEGACY_KEY_ID } from "./database-keyring.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
+import { STORAGE_LEASE_V2_META_KEY } from "./database-lifecycle.ts";
 import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
 import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
 import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
@@ -346,6 +347,9 @@ export class DatabaseCheckpointsStore {
       // Never allow a PITR bookmark rollback to resurrect revoked folder or org-default grants.
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
+      // Discard any stale pre-checkpoint local storage lease so subsequent uploads re-check OrgDO.
+      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', '0')");
+      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, '1')", STORAGE_LEASE_V2_META_KEY);
       bumpAccessResyncSeqSync(this.deps.sql);
       this.recordRollbackSync(hydrated, rollback);
       this.deps.scheduleRoleSync(Date.now());
@@ -375,6 +379,9 @@ export class DatabaseCheckpointsStore {
       this.deps.sql.exec("DELETE FROM _db_roles");
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
+      // Discard any stale local storage lease on restore so subsequent uploads re-check OrgDO.
+      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', '0')");
+      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, '1')", STORAGE_LEASE_V2_META_KEY);
 
       this.deps.records.restoreSync(snap.records);
       // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).

@@ -164,11 +164,10 @@ export function createDatabaseStores(input: {
     assertNotImportingSync: (auth) => copyStore.assertNotImportingSync(auth),
     ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
       lifecycle.ensureQuota(dbMeta, neededOps),
-    ensureStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
-      lifecycle.ensureStorageQuota(dbMeta, neededBytes),
-    deductStorageQuotaSync: (bytes: number) => lifecycle.deductStorageQuotaSync(bytes),
+    reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
+      lifecycle.reserveStorageQuota(dbMeta, neededBytes),
     creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
-    releaseStorageLease: (bytes: number) => lifecycle.releaseStorageLease(bytes),
+    recordStorageLeaseReturnSync: (bytes: number) => lifecycle.recordStorageLeaseReturnSync(bytes),
     recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
     recordStorageFreedSync: (bytes: number) => lifecycle.recordStorageFreedSync(bytes),
     flushUsageOutbox: input.flushUsageOutbox,
@@ -263,7 +262,6 @@ export function createDatabaseStores(input: {
     scheduleUsageFlush: (runAt) => scheduleTaskSync("usage_flush", runAt),
     scheduleReindex: (runAt) => scheduleTaskSync("reindex", runAt),
     requestOrgQuotaLease: (orgId, req) => orgDo(orgId).requestQuotaLease(req),
-    returnOrgStorageLease: (orgId, bytes) => orgDo(orgId).returnStorageLease(bytes),
     ingestOrgUsageBatch: (orgId, events) => orgDo(orgId).ingestUsageBatch(events),
   });
 

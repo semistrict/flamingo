@@ -18,6 +18,11 @@ export const PROMOTED_TEMPORARY_OPS_LIMIT = 250_000;
 const DEFAULT_LEASE_STORAGE_BYTES = 50 * 1024 * 1024;
 const SOFT_CAP_WARNING_RATIO = 0.8;
 
+/** Internal outbox metric returning unused leased storage bytes back to `OrgDO` idempotently. */
+export const STORAGE_LEASE_RETURN_METRIC = "storage.lease_return" as const;
+export type QuotaUsageMetric = UsageMetric | typeof STORAGE_LEASE_RETURN_METRIC;
+export type QuotaUsageEvent = Omit<UsageEvent, "metric"> & { metric: QuotaUsageMetric };
+
 export const QUOTA_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _usage_events (
     event_id TEXT PRIMARY KEY,
@@ -242,7 +247,7 @@ export class OrgQuotaStore {
   }
 
   /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */
-  reportUsage(events: UsageEvent[]): { ingested: number } {
+  reportUsage(events: readonly QuotaUsageEvent[]): { ingested: number } {
     const ingested = this.deps.transaction(() => {
       const meta = this.currentQuotaMetaSync();
       let count = 0;
@@ -251,8 +256,29 @@ export class OrgQuotaStore {
       let opDelta = 0;
       let storageDelta = 0;
       let freedStorageBytes = 0;
+      let leaseReturnBytes = 0;
+
+      const hasDbStorageEvent = events.some(
+        (ev) =>
+          ev.databaseId !== null &&
+          (ev.metric === "asset.ingress_bytes" || ev.metric === STORAGE_LEASE_RETURN_METRIC),
+      );
+      const liveDatabaseIds = hasDbStorageEvent
+        ? new Set(
+            this.deps.sql
+              .exec<{ id: string }>("SELECT id FROM _databases")
+              .toArray()
+              .map((r) => r.id),
+          )
+        : null;
 
       for (const ev of events) {
+        const isStorageEvent =
+          ev.metric === "asset.ingress_bytes" || ev.metric === STORAGE_LEASE_RETURN_METRIC;
+        // Ignore late in-flight storage flushes from databases that have already been deleted.
+        if (isStorageEvent && ev.databaseId !== null && liveDatabaseIds && !liveDatabaseIds.has(ev.databaseId)) {
+          continue;
+        }
         const res = this.deps.sql.exec(
           `INSERT OR IGNORE INTO _usage_events (event_id, database_id, principal_id, session_id, metric, units, ts)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -266,7 +292,7 @@ export class OrgQuotaStore {
         );
         if (res.rowsWritten > 0) {
           count++;
-          if (ev.units > 0) {
+          if (ev.units > 0 && ev.metric !== STORAGE_LEASE_RETURN_METRIC) {
             const hour = new Date(ev.ts).toISOString().slice(0, 13);
             this.deps.sql.exec(
               `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
@@ -290,14 +316,16 @@ export class OrgQuotaStore {
           } else if (ev.metric === "asset.ingress_bytes") {
             storageDelta += ev.units;
             if (ev.units < 0) freedStorageBytes += -ev.units;
+          } else if (ev.metric === STORAGE_LEASE_RETURN_METRIC) {
+            if (ev.units > 0) leaseReturnBytes += ev.units;
           }
         }
       }
 
-      if (opDelta !== 0 || storageDelta !== 0 || freedStorageBytes !== 0) {
+      if (opDelta !== 0 || storageDelta !== 0 || freedStorageBytes !== 0 || leaseReturnBytes !== 0) {
         const nextUsed = Math.max(0, meta.storage_used_bytes + storageDelta);
         const currentLeased = Math.max(meta.storage_used_bytes, meta.storage_leased_bytes ?? 0);
-        const nextLeased = Math.max(nextUsed, currentLeased - freedStorageBytes);
+        const nextLeased = Math.max(nextUsed, currentLeased - freedStorageBytes - leaseReturnBytes);
         this.deps.sql.exec(
           `UPDATE _org_meta
            SET ops_used = ops_used + ?,
