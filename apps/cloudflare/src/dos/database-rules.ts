@@ -388,60 +388,20 @@ export class DatabaseRulesStore {
   async rulesApplySource(auth: AuthContext, rulesSource: string): Promise<ActiveRulesBundle> {
     this.deps.assertOrg(auth);
     this.deps.assertOwner(auth, "modify database rules");
-    const now = new Date().toISOString();
-    const hydrated = this.deps.hydrateAuth(auth);
-    const actor = this.deps.actorFromAuth(hydrated);
-    let applied: { version: number; bundle: ActiveRulesBundle };
-    try {
-      applied = this.deps.transactionSync(() => {
-        const cur = this.loadRulesSync();
+    const applied = await this.commitRulesApply(auth, {
+      includeBundle: true,
+      resolveNext: (current) => {
         const next = this.prepareRulesOrThrow({
           rules: rulesSource,
-          indexes: cur.bundle.indexes,
-          indexedFields: cur.bundle.indexedFields,
-          fullTextFields: cur.bundle.fullTextFields,
-          vectorFields: cur.bundle.vectorFields,
+          indexes: current.indexes,
+          indexedFields: current.indexedFields,
+          fullTextFields: current.fullTextFields,
+          vectorFields: current.vectorFields,
         });
-        const serialized = serializeRulesBundle(next);
-        const nextVersion = cur.version + 1;
-        this.deps.sql.exec(
-          "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
-          serialized,
-          nextVersion,
-          now,
-        );
-        this.deps.meta.set("rules_version", String(nextVersion));
-        bumpAccessResyncSeqSync(this.deps.sql);
-        this.cachedRules = { version: nextVersion, bundle: next };
-
-        if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
-
-        const dbMeta = this.deps.getMetaSync();
-        this.deps.audit.recordSync({
-          action: "rules.apply",
-          resourceType: "rules",
-          resourceId: dbMeta?.databaseId ?? "rules",
-          resourceName: dbMeta?.name ?? null,
-          actor,
-          details: {
-            version: nextVersion,
-            indexesCount: next.indexes.length,
-            indexedFieldsCount: next.indexedFields.length,
-            fullTextFieldsCount: next.fullTextFields.length,
-            vectorFieldsCount: next.vectorFields.length,
-          },
-          nowIso: now,
-        });
-
-        return { version: nextVersion, bundle: this.activeRulesBundle() };
-      });
-    } catch (err) {
-      // The transaction rolled back; the in-memory rules must not outlive it.
-      this.cachedRules = null;
-      throw err;
-    }
-    await this.finalizeRulesApply(hydrated, applied.version, now);
-    return applied.bundle;
+        return { next, serialized: serializeRulesBundle(next) };
+      },
+    });
+    return applied.bundle!;
   }
 
   /** Compile and install a rules bundle for an already-authorized owner (e.g. copy import). */
@@ -488,68 +448,92 @@ export class DatabaseRulesStore {
     opts?: { idempotencyKey?: string },
   ): Promise<RulesApplyResult> {
     const serialized = serializeRulesBundle(prepared);
-    const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
+    const idempotency = opts?.idempotencyKey
+      ? { key: opts.idempotencyKey, reqHash: await sha256Hex(serialized) }
+      : null;
+    const { version } = await this.commitRulesApply(auth, {
+      idempotency,
+      resolveNext: () => ({ next: prepared, serialized }),
+    });
+    return { version };
+  }
+
+  /**
+   * Single source of truth for persisting a rules update: runs the atomic SQLite transaction
+   * (idempotency check/save, `_rules` persistence, `_meta.rules_version` bump, `access_resync_seq`
+   * bump, index-rebuild reset on signature change, and `rules.apply` audit record), clears the
+   * in-memory cache on rollback, and finalizes post-commit side effects.
+   */
+  private async commitRulesApply(
+    auth: AuthContext,
+    options: {
+      idempotency?: { key: string; reqHash: string } | null;
+      includeBundle?: boolean;
+      resolveNext(current: PreparedRulesBundle): { next: PreparedRulesBundle; serialized: string };
+    },
+  ): Promise<{ version: number; bundle?: ActiveRulesBundle }> {
     const now = new Date().toISOString();
     const hydrated = this.deps.hydrateAuth(auth);
-    let result: { version: number };
+    const actor = this.deps.actorFromAuth(hydrated);
+    let applied: { version: number; bundle?: ActiveRulesBundle };
     try {
-      result = this.applyRulesBundleSync(
-        hydrated, prepared, serialized, now, opts?.idempotencyKey ?? null, reqHash, this.deps.actorFromAuth(hydrated),
-      );
+      applied = this.deps.transactionSync(() => {
+        if (options.idempotency) {
+          const hit = this.deps.checkIdempotencySync<{ version: number }>(
+            hydrated,
+            options.idempotency.key,
+            options.idempotency.reqHash,
+          );
+          if (hit) return hit;
+        }
+        const cur = this.loadRulesSync();
+        const { next, serialized } = options.resolveNext(cur.bundle);
+        const nextVersion = cur.version + 1;
+        this.deps.sql.exec(
+          "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
+          serialized,
+          nextVersion,
+          now,
+        );
+        this.deps.meta.set("rules_version", String(nextVersion));
+        bumpAccessResyncSeqSync(this.deps.sql);
+        this.cachedRules = { version: nextVersion, bundle: next };
+
+        // New field settings change what may be indexed: no entry made under the old ones may
+        // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
+        // rebuilt under the new ones.
+        if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
+
+        const dbMeta = this.deps.getMetaSync();
+        this.deps.audit.recordSync({
+          action: "rules.apply",
+          resourceType: "rules",
+          resourceId: dbMeta?.databaseId ?? "rules",
+          resourceName: dbMeta?.name ?? null,
+          actor,
+          details: {
+            version: nextVersion,
+            indexesCount: next.indexes.length,
+            indexedFieldsCount: next.indexedFields.length,
+            fullTextFieldsCount: next.fullTextFields.length,
+            vectorFieldsCount: next.vectorFields.length,
+          },
+          nowIso: now,
+        });
+
+        const result = { version: nextVersion };
+        if (options.idempotency) {
+          this.deps.saveIdempotencySync(hydrated, options.idempotency.key, options.idempotency.reqHash, result);
+        }
+        return options.includeBundle ? { version: nextVersion, bundle: this.activeRulesBundle() } : result;
+      });
     } catch (err) {
       // The transaction rolled back; the in-memory rules must not outlive it.
       this.cachedRules = null;
       throw err;
     }
-    await this.finalizeRulesApply(hydrated, result.version, now);
-    return result;
-  }
-
-  private applyRulesBundleSync(
-    auth: AuthContext,
-    next: PreparedRulesBundle,
-    serialized: string,
-    now: string,
-    idempotencyKey: string | null,
-    reqHash: string | null,
-    actor?: AuditActor | null,
-  ): { version: number } {
-    return this.deps.transactionSync(() => {
-      if (idempotencyKey && reqHash) {
-        const hit = this.deps.checkIdempotencySync<{ version: number }>(auth, idempotencyKey, reqHash);
-        if (hit) return hit;
-      }
-      const cur = this.loadRulesSync();
-      const nextVersion = cur.version + 1;
-      this.deps.sql.exec(
-        "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
-        serialized, nextVersion, now,
-      );
-      this.deps.meta.set("rules_version", String(nextVersion));
-      bumpAccessResyncSeqSync(this.deps.sql);
-      this.cachedRules = { version: nextVersion, bundle: next };
-
-      // New field settings change what may be indexed: no entry made under the old ones may
-      // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
-      // rebuilt under the new ones.
-      if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
-
-      if (actor) {
-        const dbMeta = this.deps.getMetaSync();
-        this.deps.audit.recordSync({
-          action: "rules.apply", resourceType: "rules", resourceId: dbMeta?.databaseId ?? "rules", resourceName: dbMeta?.name ?? null, actor,
-          details: {
-            version: nextVersion, indexesCount: next.indexes.length, indexedFieldsCount: next.indexedFields.length,
-            fullTextFieldsCount: next.fullTextFields.length, vectorFieldsCount: next.vectorFields.length,
-          },
-          nowIso: now,
-        });
-      }
-
-      const result = { version: nextVersion };
-      if (idempotencyKey && reqHash) this.deps.saveIdempotencySync(auth, idempotencyKey, reqHash, result);
-      return result;
-    });
+    await this.finalizeRulesApply(hydrated, applied.version, now);
+    return applied;
   }
 
   /**

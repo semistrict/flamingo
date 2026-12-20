@@ -1,0 +1,250 @@
+import {
+  BindingScheduleCreateSchema,
+  BindingScheduleUpdateSchema,
+  FlamingoError,
+  MAX_SCHEDULES_PER_DATABASE,
+  computeNextRunAt,
+  parseInput,
+  type AuthContext,
+  type BindingSchedule,
+  type BindingScheduleCreateInput,
+  type BindingScheduleUpdateInput,
+} from "@flamingo/protocol";
+import { getScheduleRowSync, syncNextAlarmSync } from "./queries.ts";
+import { assertBindingMethodExists } from "./runner.ts";
+import { generateSortableId, rowToSchedule, type ScheduleStoreContext } from "./types.ts";
+
+export async function createSchedule(
+  ctx: ScheduleStoreContext,
+  auth: AuthContext,
+  rawInput: BindingScheduleCreateInput,
+): Promise<BindingSchedule> {
+  const meta = ctx.deps.assertOrg(auth);
+  const hydrated = ctx.deps.assertOwner(auth, "create scheduled bindings");
+  const input = parseInput(BindingScheduleCreateSchema, rawInput, "schedule");
+  ctx.ensureColumnsSync();
+  await assertBindingMethodExists(ctx.deps, meta, hydrated, input.bindingName, input.method);
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const id = generateSortableId("sch", nowMs);
+  const nextRunAt = input.enabled ? computeNextRunAt(input.schedule, nowMs) : null;
+  const actor = ctx.deps.actorFromAuth(hydrated);
+  const createdBy = actor.id;
+  const createdByOrgAdmin = hydrated.member?.roles.includes("admin") ? 1 : 0;
+
+  const created = ctx.deps.transactionSync(() => {
+    const countRow = ctx.deps.sql
+      .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _binding_schedules")
+      .toArray()[0];
+    if (Number(countRow?.cnt ?? 0) >= MAX_SCHEDULES_PER_DATABASE) {
+      throw new FlamingoError(
+        "QUOTA_EXCEEDED",
+        `A database can have at most ${MAX_SCHEDULES_PER_DATABASE} scheduled automations.`,
+        {
+          details: { maxSchedules: MAX_SCHEDULES_PER_DATABASE },
+          hint: "Delete an unused schedule before creating a new one.",
+        },
+      );
+    }
+
+    ctx.deps.sql.exec(
+      `INSERT INTO _binding_schedules
+        (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_by, created_by_org_admin, consecutive_failures, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
+      id,
+      input.name,
+      input.bindingName,
+      input.method,
+      JSON.stringify(input.args),
+      input.schedule,
+      input.enabled ? 1 : 0,
+      nextRunAt,
+      createdBy,
+      createdByOrgAdmin,
+      nowIso,
+      nowIso,
+    );
+
+    if (nextRunAt !== null) {
+      ctx.deps.scheduleBindingAlarmSync(nextRunAt);
+    }
+
+    ctx.deps.audit.recordSync({
+      action: "bindings.install",
+      resourceType: "binding",
+      resourceId: id,
+      resourceName: input.name,
+      actor,
+      details: {
+        scheduleOperation: "create",
+        scheduleId: id,
+        bindingName: input.bindingName,
+        method: input.method,
+        schedule: input.schedule,
+        enabled: input.enabled,
+        createdBy,
+      },
+      nowIso,
+    });
+
+    return getScheduleRowSync(ctx, id)!;
+  });
+
+  ctx.deps.broadcastInvalidation?.(["schedules", "audit"]);
+  return rowToSchedule(created);
+}
+
+export async function updateSchedule(
+  ctx: ScheduleStoreContext,
+  auth: AuthContext,
+  scheduleId: string,
+  rawPatch: BindingScheduleUpdateInput,
+): Promise<BindingSchedule> {
+  const meta = ctx.deps.assertOrg(auth);
+  const hydrated = ctx.deps.assertOwner(auth, "update scheduled bindings");
+  const patch = parseInput(BindingScheduleUpdateSchema, rawPatch, "schedule update");
+  ctx.ensureColumnsSync();
+
+  const preExisting = getScheduleRowSync(ctx, scheduleId);
+  if (!preExisting) {
+    throw new FlamingoError("NOT_FOUND", `Schedule '${scheduleId}' was not found.`, {
+      details: { scheduleId },
+    });
+  }
+
+  const candidateBindingName = patch.bindingName ?? preExisting.binding_name;
+  const candidateMethod = patch.method ?? preExisting.method;
+  if (
+    patch.bindingName !== undefined ||
+    patch.method !== undefined ||
+    (patch.enabled === true && !preExisting.enabled)
+  ) {
+    await assertBindingMethodExists(ctx.deps, meta, hydrated, candidateBindingName, candidateMethod);
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const updated = ctx.deps.transactionSync(() => {
+    const existing = getScheduleRowSync(ctx, scheduleId);
+    if (!existing) {
+      throw new FlamingoError("NOT_FOUND", `Schedule '${scheduleId}' was not found.`, {
+        details: { scheduleId },
+      });
+    }
+
+    const nextName = patch.name ?? existing.name;
+    const nextBindingName = patch.bindingName ?? existing.binding_name;
+    const nextMethod = patch.method ?? existing.method;
+    const nextArgsJson =
+      patch.args !== undefined ? JSON.stringify(patch.args) : existing.args_json;
+    const nextSchedule = patch.schedule ?? existing.schedule_expr;
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : Boolean(existing.enabled);
+    const reEnabling = patch.enabled === true && !existing.enabled;
+    const nextConsecutiveFailures = reEnabling ? 0 : Number(existing.consecutive_failures ?? 0);
+
+    let nextRunAt: number | null;
+    if (!nextEnabled) {
+      nextRunAt = null;
+    } else if (
+      patch.schedule !== undefined ||
+      !existing.enabled ||
+      existing.next_run_at === null
+    ) {
+      nextRunAt = computeNextRunAt(nextSchedule, nowMs);
+    } else {
+      nextRunAt = Number(existing.next_run_at);
+    }
+
+    ctx.deps.sql.exec(
+      `UPDATE _binding_schedules
+       SET name = ?,
+           binding_name = ?,
+           method = ?,
+           args_json = ?,
+           schedule_expr = ?,
+           enabled = ?,
+           next_run_at = ?,
+           consecutive_failures = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      nextName,
+      nextBindingName,
+      nextMethod,
+      nextArgsJson,
+      nextSchedule,
+      nextEnabled ? 1 : 0,
+      nextRunAt,
+      nextConsecutiveFailures,
+      nowIso,
+      scheduleId,
+    );
+
+    syncNextAlarmSync(ctx);
+
+    ctx.deps.audit.recordSync({
+      action: "bindings.install",
+      resourceType: "binding",
+      resourceId: scheduleId,
+      resourceName: nextName,
+      actor: ctx.deps.actorFromAuth(hydrated),
+      details: {
+        scheduleOperation: "update",
+        scheduleId,
+        bindingName: nextBindingName,
+        method: nextMethod,
+        schedule: nextSchedule,
+        enabled: nextEnabled,
+        ...(existing.created_by ? { createdBy: existing.created_by } : {}),
+      },
+      nowIso,
+    });
+
+    return getScheduleRowSync(ctx, scheduleId)!;
+  });
+
+  ctx.deps.broadcastInvalidation?.(["schedules", "audit"]);
+  return rowToSchedule(updated);
+}
+
+export async function deleteSchedule(
+  ctx: ScheduleStoreContext,
+  auth: AuthContext,
+  scheduleId: string,
+): Promise<{ deleted: true; id: string }> {
+  ctx.deps.assertOrg(auth);
+  const hydrated = ctx.deps.assertOwner(auth, "delete scheduled bindings");
+  const nowIso = new Date().toISOString();
+
+  ctx.deps.transactionSync(() => {
+    const existing = getScheduleRowSync(ctx, scheduleId);
+    if (!existing) {
+      throw new FlamingoError("NOT_FOUND", `Schedule '${scheduleId}' was not found.`, {
+        details: { scheduleId },
+      });
+    }
+
+    ctx.deps.sql.exec("DELETE FROM _binding_schedule_runs WHERE schedule_id = ?", scheduleId);
+    ctx.deps.sql.exec("DELETE FROM _binding_schedules WHERE id = ?", scheduleId);
+    syncNextAlarmSync(ctx);
+
+    ctx.deps.audit.recordSync({
+      action: "bindings.remove",
+      resourceType: "binding",
+      resourceId: scheduleId,
+      resourceName: existing.name,
+      actor: ctx.deps.actorFromAuth(hydrated),
+      details: {
+        scheduleOperation: "delete",
+        scheduleId,
+        bindingName: existing.binding_name,
+        method: existing.method,
+      },
+      nowIso,
+    });
+  });
+
+  ctx.deps.broadcastInvalidation?.(["schedules", "audit"]);
+  return { deleted: true, id: scheduleId };
+}
