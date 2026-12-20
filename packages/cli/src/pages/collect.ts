@@ -22,16 +22,22 @@ export interface CollectedSiteFile {
 export const DEFAULT_IGNORES = new Set(["node_modules", "Thumbs.db", ".DS_Store"]);
 const DEFAULT_IGNORES_LOWER = new Set([...DEFAULT_IGNORES].map((name) => name.toLowerCase()));
 
+const WINDOWS_SHORT_NAME_RE = /~[0-9]+(?:\.|$)/;
+const WINDOWS_DEVICE_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
 /**
  * True when a single local path segment is unsafe in a synced site directory:
  * empty segments, dotfiles (`.` / `..` / `.git` / `.envrc` / `.vscode` / `.npmrc` / `.DS_Store`),
- * default-ignored entries (`node_modules`, `Thumbs.db` — case-insensitive for macOS/Windows),
+ * trailing dots/spaces (stripped by Windows), Windows 8.3 short names (`NODE_M~1`) & device names
+ * (`CON`, `NUL`, `COM1`...), default-ignored entries (`node_modules`, `Thumbs.db` — case-insensitive),
  * or segments containing path separators, NUL bytes, or colons (Windows ADS / drive letters).
  */
 export function isUnsafeLocalPageSegment(segment: string): boolean {
   if (!segment) return true;
-  if (segment.startsWith(".")) return true;
-  if (DEFAULT_IGNORES_LOWER.has(segment.toLowerCase())) return true;
+  if (segment.startsWith(".") || /[. ]$/.test(segment)) return true;
+  const trimmed = segment.replace(/[. ]+$/, "");
+  if (!trimmed || DEFAULT_IGNORES_LOWER.has(trimmed.toLowerCase())) return true;
+  if (WINDOWS_SHORT_NAME_RE.test(trimmed) || WINDOWS_DEVICE_NAME_RE.test(trimmed)) return true;
   if (segment.includes("\0") || segment.includes("\\") || segment.includes("/") || segment.includes(":")) {
     return true;
   }
