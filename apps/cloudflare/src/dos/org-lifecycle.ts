@@ -32,6 +32,7 @@ export const ORG_META_TABLE_SQL = `
     ops_leased INTEGER NOT NULL DEFAULT 0,
     ops_used INTEGER NOT NULL DEFAULT 0,
     storage_limit_bytes INTEGER NOT NULL DEFAULT ${DEFAULT_STORAGE_LIMIT_BYTES},
+    storage_leased_bytes INTEGER NOT NULL DEFAULT 0,
     storage_used_bytes INTEGER NOT NULL DEFAULT 0,
     hard_limit INTEGER NOT NULL DEFAULT 1,
     period_start TEXT NOT NULL,
@@ -56,6 +57,7 @@ export const ORG_META_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: s
   ["_org_meta", "org_slug", "TEXT"],
   ["_org_meta", "default_db_access", "TEXT NOT NULL DEFAULT 'none'"],
   ["_org_meta", "inherited_access_gen", "INTEGER NOT NULL DEFAULT 0"],
+  ["_org_meta", "storage_leased_bytes", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 export type OrgMetaRow = {
@@ -66,6 +68,7 @@ export type OrgMetaRow = {
   ops_leased: number;
   ops_used: number;
   storage_limit_bytes: number;
+  storage_leased_bytes: number;
   storage_used_bytes: number;
   hard_limit: number;
   period_start: string;
@@ -287,8 +290,8 @@ export class OrgLifecycleStore {
       if (!existing) {
         this.deps.sql.exec(
           `INSERT INTO _org_meta
-           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, org_slug, created_at)
-           VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_leased_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, org_slug, created_at)
+           VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           input.orgId,
           input.name,
           isTemporary ? "temporary" : permanentPlan,

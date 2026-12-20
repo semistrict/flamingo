@@ -182,7 +182,13 @@ export class DatabaseDO extends FlamingoDurableObject {
    * Answers with the operations still leased to it (`returnedOps`, for the period ending
    * `quotaResetsAt`), which the organization takes back.
    */
-  async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
+  async purgeAllData(): Promise<{
+    purged: true;
+    returnedOps: number;
+    returnedStorageBytes: number;
+    freedUsedStorageBytes: number;
+    quotaResetsAt: string | null;
+  }> {
     this.stores.schedulesStore.purgeSync();
     return this.stores.lifecycle.purgeAllData();
   }

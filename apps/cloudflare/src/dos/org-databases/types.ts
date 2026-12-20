@@ -122,7 +122,10 @@ export interface OrgDatabasesDependencies {
     "findByIdSync" | "assertExistsSync" | "listSync" | "getEffectiveInheritedRolesForDatabaseSync"
   >;
   teams: Pick<OrgTeamStore, "guestDatabases" | "syncUserGrant" | "clearDatabase">;
-  quotas: Pick<OrgQuotaStore, "assertCanCreateDatabaseSync" | "returnLeasedOpsSync" | "formatQuotaSummary">;
+  quotas: Pick<
+    OrgQuotaStore,
+    "assertCanCreateDatabaseSync" | "returnLeasedOpsSync" | "returnLeasedStorageSync" | "formatQuotaSummary"
+  >;
   oauth: {
     listAgentSummariesSync(): AgentSummary[];
     listOidcProviderSummariesSync(): Array<{ id: string; issuer: string }>;
@@ -147,7 +150,16 @@ export interface OrgDatabasesDependencies {
   cancelDatabaseImport(orgId: string, databaseId: string, token: string): Promise<boolean>;
   initializeDatabase(orgId: string, databaseId: string, input: OrgDatabaseInitializeInput): Promise<{ initialized: true; databaseId: string }>;
   syncDatabaseInheritedRoles(orgId: string, databaseId: string, grants: InheritedRoleGrant[]): Promise<void>;
-  purgeDatabaseData(orgId: string, databaseId: string): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }>;
+  purgeDatabaseData(
+    orgId: string,
+    databaseId: string,
+  ): Promise<{
+    purged: true;
+    returnedOps: number;
+    returnedStorageBytes: number;
+    freedUsedStorageBytes: number;
+    quotaResetsAt: string | null;
+  }>;
   setDatabaseName(orgId: string, databaseId: string, name: string, actor?: AuditActor | null): Promise<void>;
   recordDatabaseExternalAudit(orgId: string, databaseId: string, entry: AuditEntryInput): Promise<void>;
   reportDatabaseActivity(input: OrgDatabaseActivityInput): Promise<void>;

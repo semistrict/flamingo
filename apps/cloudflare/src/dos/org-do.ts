@@ -972,8 +972,17 @@ export class OrgDO extends FlamingoDurableObject {
     databaseId: string;
     requestedOps: number;
     requestedStorageBytes?: number;
+    minStorageBytes?: number;
   }): Promise<QuotaLease> {
     return this.quotas.leaseQuota(input);
+  }
+
+  /** Return unused leased storage bytes from a DatabaseDO (e.g., after an aborted/expired upload). */
+  async returnStorageLease(bytes: number): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (!this.lifecycle.getMetaOrNull()) return;
+      this.quotas.returnLeasedStorageSync(bytes, 0);
+    });
   }
 
   /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */

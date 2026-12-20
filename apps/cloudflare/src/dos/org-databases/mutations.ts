@@ -39,8 +39,9 @@ export async function deleteDatabase(
   const resolvedDeleteActor = input.actor ?? deps.fallbackActor(null);
   const deleteNow = new Date().toISOString();
   deps.transactionSync(() => {
-    // Operations still leased to the database come back to the organization (this period's only).
+    // Operations and storage still leased/used by the database come back to the organization.
     deps.quotas.returnLeasedOpsSync(purged.returnedOps, purged.quotaResetsAt);
+    deps.quotas.returnLeasedStorageSync(purged.returnedStorageBytes, purged.freedUsedStorageBytes);
     const prevFolder = existing.folder_id ? deps.folders.findByIdSync(existing.folder_id) : null;
     deps.templates.deleteDatabaseTemplateSync(input.databaseId);
     deps.clearConnectionGrantsSync(input.databaseId);

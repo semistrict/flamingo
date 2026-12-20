@@ -103,7 +103,17 @@ export async function abortAssetUpload(
   target: UploadTarget,
 ): Promise<{ assetId: string; aborted: true }> {
   ctx.deps.assertInitialized();
-  return ctx.deps.objects.uploads.abort(target);
+  const existing = assetRowSync(ctx, { assetId: target.assetId });
+  const stagingBytes = existing?.status === "staging" ? Number(existing.size_bytes) : 0;
+  const res = await ctx.deps.objects.uploads.abort(target);
+  // Credit only when this abort actually removed the staging row (never on an idempotent retry).
+  if (stagingBytes > 0 && assetRowSync(ctx, { assetId: target.assetId }) === null) {
+    ctx.deps.transactionSync(() => {
+      ctx.deps.creditStorageQuotaSync(stagingBytes);
+    });
+    await ctx.deps.releaseStorageLease(stagingBytes);
+  }
+  return res;
 }
 
 /** For the Worker rendering this database's site preview: where to write it, and under which key. */
@@ -133,6 +143,7 @@ export async function createAssetIntent(
   assertCanStageAssets(auth);
   ctx.deps.objects.assertAcceptsSize(req.sizeBytes);
   await ctx.deps.ensureQuota(meta, 1);
+  await ctx.deps.ensureStorageQuota(meta, req.sizeBytes);
 
   // Every intent is a new file with its own object: nothing is shared between files.
   const assetId = createId("asset");
@@ -145,6 +156,7 @@ export async function createAssetIntent(
 
   try {
     ctx.deps.transactionSync(() => {
+      ctx.deps.deductStorageQuotaSync(req.sizeBytes);
       insertAssetSync(ctx, {
         id: assetId,
         object,

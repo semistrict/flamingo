@@ -168,10 +168,13 @@ export async function expandRecordAssets(
  * remove their rows, and queue their objects for deletion (an unfinished upload's object through
  * its abort, which aborts the storage upload first). Returns how many were claimed.
  */
-function claimCollectableAssetsSync(ctx: AssetStoreContext, now: number): number {
+function claimCollectableAssetsSync(
+  ctx: AssetStoreContext,
+  now: number,
+): { claimed: number; stagingBytes: number; meteredBytes: number } {
   const claimed = ctx.deps.sql
-    .exec<{ id: string; object_key: string }>(
-      `SELECT id, object_key FROM _assets
+    .exec<{ id: string; object_key: string; status: string; size_bytes: number }>(
+      `SELECT id, object_key, status, size_bytes FROM _assets
        WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
           OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)
        LIMIT ?`,
@@ -180,14 +183,23 @@ function claimCollectableAssetsSync(ctx: AssetStoreContext, now: number): number
       ASSET_GC_BATCH,
     )
     .toArray();
-  if (claimed.length === 0) return 0;
+  if (claimed.length === 0) return { claimed: 0, stagingBytes: 0, meteredBytes: 0 };
   const ids = claimed.map((a) => a.id);
+  let stagingBytes = 0;
+  let meteredBytes = 0;
+  for (const a of claimed) {
+    const size = Math.max(0, Number(a.size_bytes));
+    if (a.status === "staging") stagingBytes += size;
+    else meteredBytes += size;
+  }
   const deletedByUploads = ctx.deps.objects.uploads.abortSync(ids);
   ctx.deps.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
   for (const a of claimed) {
     if (!deletedByUploads.has(a.object_key)) ctx.deps.objects.queueDeleteSync(a.object_key, now);
   }
-  return claimed.length;
+  if (stagingBytes > 0) ctx.deps.creditStorageQuotaSync(stagingBytes);
+  if (meteredBytes > 0) ctx.deps.recordStorageFreedSync(meteredBytes);
+  return { claimed: claimed.length, stagingBytes, meteredBytes };
 }
 
 /**
@@ -204,8 +216,12 @@ function claimCollectableAssetsSync(ctx: AssetStoreContext, now: number): number
 export async function runAssetGc(ctx: AssetStoreContext, now = Date.now()): Promise<{ deletedAssets: number }> {
   // What earlier runs, re-encryption and aborted uploads left to storage.
   await ctx.deps.objects.drainDeletes(now);
-  const claimed = ctx.deps.transactionSync(() => claimCollectableAssetsSync(ctx, now));
+  const { claimed, stagingBytes, meteredBytes } = ctx.deps.transactionSync(() =>
+    claimCollectableAssetsSync(ctx, now),
+  );
   if (claimed > 0) await ctx.deps.objects.drainDeletes(now);
+  if (stagingBytes > 0) await ctx.deps.releaseStorageLease(stagingBytes);
+  if (meteredBytes > 0) await ctx.deps.flushUsageOutbox().catch(() => {});
   // A full batch: more may be collectable now.
   if (claimed === ASSET_GC_BATCH) ctx.deps.scheduleAssetGcSync(now);
   // Come back when the next upload expires or the next orphan's retention ends.

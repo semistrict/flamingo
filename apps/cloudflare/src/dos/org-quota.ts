@@ -53,6 +53,7 @@ export interface OrgQuotaMetaRow {
   ops_leased: number;
   ops_used: number;
   storage_limit_bytes: number;
+  storage_leased_bytes: number;
   storage_used_bytes: number;
   hard_limit: number;
   period_start: string;
@@ -146,6 +147,23 @@ export class OrgQuotaStore {
     }
   }
 
+  /** Return unused or purged leased storage (and optionally freed used storage) from a database to the org. */
+  returnLeasedStorageSync(returnedStorageRaw: number | undefined, freedUsedStorageRaw = 0): void {
+    const currentMeta = this.deps.getQuotaMetaOrThrow();
+    const returnedStorage = Math.max(0, Math.floor(returnedStorageRaw ?? 0));
+    const freedUsed = Math.max(0, Math.floor(freedUsedStorageRaw ?? 0));
+    if (returnedStorage <= 0 && freedUsed <= 0) return;
+    const nextUsed = Math.max(0, currentMeta.storage_used_bytes - freedUsed);
+    const currentLeased = Math.max(currentMeta.storage_used_bytes, currentMeta.storage_leased_bytes ?? 0);
+    const nextLeased = Math.max(nextUsed, currentLeased - returnedStorage);
+    this.deps.sql.exec(
+      "UPDATE _org_meta SET storage_used_bytes = ?, storage_leased_bytes = ? WHERE org_id = ?",
+      nextUsed,
+      nextLeased,
+      currentMeta.org_id,
+    );
+  }
+
   /** One-time migration from legacy `__tenant__` rollup bucket to `__org__`. */
   migrateTenantRollupBucketSync(): void {
     this.deps.sql.exec("UPDATE _usage_rollups SET database_id = '__org__' WHERE database_id = '__tenant__'");
@@ -159,24 +177,54 @@ export class OrgQuotaStore {
     databaseId: string;
     requestedOps: number;
     requestedStorageBytes?: number;
+    minStorageBytes?: number;
   }): QuotaLease {
     return this.deps.transaction(() => {
       const meta = this.currentQuotaMetaSync();
+      const requestedOps = Math.max(0, Math.floor(input.requestedOps));
       const remainingOps = Math.max(0, meta.ops_limit - meta.ops_leased);
       const grantedOps =
         meta.hard_limit === 1
-          ? Math.min(input.requestedOps, remainingOps)
-          : input.requestedOps;
+          ? Math.min(requestedOps, remainingOps)
+          : requestedOps;
 
-      const remainingStorage = Math.max(0, meta.storage_limit_bytes - meta.storage_used_bytes);
-      const requestedStorage = input.requestedStorageBytes ?? DEFAULT_LEASE_STORAGE_BYTES;
-      const grantedStorageBytes =
-        meta.hard_limit === 1 ? Math.min(requestedStorage, remainingStorage) : requestedStorage;
+      const leasedOrUsed = Math.max(meta.storage_used_bytes, meta.storage_leased_bytes ?? 0);
+      const remainingStorage = Math.max(0, meta.storage_limit_bytes - leasedOrUsed);
+      const requestedStorage = Math.max(
+        0,
+        Math.floor(input.requestedStorageBytes ?? DEFAULT_LEASE_STORAGE_BYTES),
+      );
+      const minStorage = Math.max(0, Math.floor(input.minStorageBytes ?? 0));
+      let grantedStorageBytes: number;
+      if (meta.hard_limit === 1) {
+        if (minStorage > 0 && remainingStorage < minStorage) {
+          // Never hoard a partial lease that cannot satisfy the caller's immediate need.
+          grantedStorageBytes = 0;
+        } else {
+          const cappedRequest =
+            minStorage > 0
+              ? Math.min(
+                  requestedStorage,
+                  Math.max(minStorage, Math.floor(meta.storage_limit_bytes * 0.1)),
+                )
+              : requestedStorage;
+          grantedStorageBytes = Math.min(cappedRequest, remainingStorage);
+        }
+      } else {
+        grantedStorageBytes = requestedStorage;
+      }
 
       if (grantedOps > 0) {
         this.deps.sql.exec(
           "UPDATE _org_meta SET ops_leased = ops_leased + ? WHERE org_id = ?",
           grantedOps,
+          meta.org_id,
+        );
+      }
+      if (grantedStorageBytes > 0) {
+        this.deps.sql.exec(
+          "UPDATE _org_meta SET storage_leased_bytes = MAX(storage_used_bytes, storage_leased_bytes) + ? WHERE org_id = ?",
+          grantedStorageBytes,
           meta.org_id,
         );
       }
@@ -202,6 +250,7 @@ export class OrgQuotaStore {
       const end = Date.parse(meta.period_end);
       let opDelta = 0;
       let storageDelta = 0;
+      let freedStorageBytes = 0;
 
       for (const ev of events) {
         const res = this.deps.sql.exec(
@@ -217,16 +266,18 @@ export class OrgQuotaStore {
         );
         if (res.rowsWritten > 0) {
           count++;
-          const hour = new Date(ev.ts).toISOString().slice(0, 13);
-          this.deps.sql.exec(
-            `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
-            hour,
-            ev.databaseId ?? "__org__",
-            ev.metric,
-            ev.units,
-          );
+          if (ev.units > 0) {
+            const hour = new Date(ev.ts).toISOString().slice(0, 13);
+            this.deps.sql.exec(
+              `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
+              hour,
+              ev.databaseId ?? "__org__",
+              ev.metric,
+              ev.units,
+            );
+          }
           if (
             ev.metric === "op.read" ||
             ev.metric === "op.write" ||
@@ -238,18 +289,24 @@ export class OrgQuotaStore {
             if (ev.ts >= start && ev.ts < end) opDelta += ev.units;
           } else if (ev.metric === "asset.ingress_bytes") {
             storageDelta += ev.units;
+            if (ev.units < 0) freedStorageBytes += -ev.units;
           }
         }
       }
 
-      if (opDelta !== 0 || storageDelta !== 0) {
+      if (opDelta !== 0 || storageDelta !== 0 || freedStorageBytes !== 0) {
+        const nextUsed = Math.max(0, meta.storage_used_bytes + storageDelta);
+        const currentLeased = Math.max(meta.storage_used_bytes, meta.storage_leased_bytes ?? 0);
+        const nextLeased = Math.max(nextUsed, currentLeased - freedStorageBytes);
         this.deps.sql.exec(
           `UPDATE _org_meta
            SET ops_used = ops_used + ?,
-               storage_used_bytes = MAX(0, storage_used_bytes + ?)
+               storage_used_bytes = ?,
+               storage_leased_bytes = ?
            WHERE org_id = ?`,
           opDelta,
-          storageDelta,
+          nextUsed,
+          nextLeased,
           meta.org_id,
         );
       }

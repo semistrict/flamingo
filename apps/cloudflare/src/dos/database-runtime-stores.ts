@@ -38,6 +38,13 @@ export interface DatabaseRuntimeStoreHooks {
   hydrateAuth(auth: AuthContext): AuthContext;
   assertNotImportingSync(auth: AuthContext | null): void;
   ensureQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void>;
+  ensureStorageQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number): Promise<void>;
+  deductStorageQuotaSync(bytes: number): void;
+  creditStorageQuotaSync(bytes: number): void;
+  releaseStorageLease(bytes: number): Promise<void>;
+  recordStorageAddedSync(bytes: number): void;
+  recordStorageFreedSync(bytes: number): void;
+  flushUsageOutbox(): Promise<{ flushed: number }>;
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   scheduleAssetGcSync(runAt: number): void;
   scheduleRoleSync(runAt: number): void;
@@ -99,8 +106,16 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     assertInitialized: () => {
       hooks.getMetaOrThrow();
     },
+    getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     ...quota,
+    ensureStorageQuota: hooks.ensureStorageQuota,
+    deductStorageQuotaSync: hooks.deductStorageQuotaSync,
+    creditStorageQuotaSync: hooks.creditStorageQuotaSync,
+    releaseStorageLease: hooks.releaseStorageLease,
+    recordStorageAddedSync: hooks.recordStorageAddedSync,
+    recordStorageFreedSync: hooks.recordStorageFreedSync,
+    flushUsageOutbox: hooks.flushUsageOutbox,
     rules: () => rulesStore.rules(),
     getRecordSync,
     updateRecord: (auth, rawPath, patch, opts) => writes.updateRecord(auth, rawPath, patch, opts),

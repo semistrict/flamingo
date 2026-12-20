@@ -61,6 +61,7 @@ export const USAGE_OUTBOX_TABLE_SQL = `
 `;
 
 const DEFAULT_LEASE_OPS = 5_000;
+const STORAGE_LEASE_CHUNK_BYTES = 5 * 1024 * 1024;
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 export const USAGE_FLUSH_BATCH = 500;
@@ -213,8 +214,14 @@ export interface DatabaseLifecycleDependencies {
   scheduleReindex(runAt: number): void;
   requestOrgQuotaLease(
     orgId: string,
-    input: { databaseId: string; requestedOps: number },
+    input: {
+      databaseId: string;
+      requestedOps: number;
+      requestedStorageBytes?: number;
+      minStorageBytes?: number;
+    },
   ): Promise<QuotaLease>;
+  returnOrgStorageLease(orgId: string, bytes: number): Promise<void>;
   ingestOrgUsageBatch(orgId: string, events: UsageEvent[]): Promise<{ ingested: number }>;
 }
 
@@ -224,6 +231,7 @@ export interface DatabaseLifecycleDependencies {
  */
 export class DatabaseLifecycleStore {
   private leaseRefresh?: Promise<void>;
+  private storageLeaseRefresh?: Promise<void>;
 
   constructor(private readonly deps: DatabaseLifecycleDependencies) {}
 
@@ -263,9 +271,7 @@ export class DatabaseLifecycleStore {
       ownerId: this.getMetaValue("owner_id") || null,
       seq: Number(this.getMetaValue("seq") ?? "0"),
       quotaOpsRemaining: this.remainingOpsSync(quotaResetsAt),
-      quotaStorageRemaining: Date.parse(quotaResetsAt) > Date.now()
-        ? Number(this.getMetaValue("quota_storage_remaining") ?? "0")
-        : 0,
+      quotaStorageRemaining: this.remainingStorageBytesSync(),
       quotaHardLimit: this.getMetaValue("quota_hard_limit") !== "0",
       quotaResetsAt,
       rulesVersion: Number(this.getMetaValue("rules_version") ?? "1"),
@@ -342,8 +348,37 @@ export class DatabaseLifecycleStore {
    * Answers with the operations still leased to it (`returnedOps`, for the period ending
    * `quotaResetsAt`), which the organization takes back.
    */
-  async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
+  async purgeAllData(): Promise<{
+    purged: true;
+    returnedOps: number;
+    returnedStorageBytes: number;
+    freedUsedStorageBytes: number;
+    quotaResetsAt: string | null;
+  }> {
     const returnedOps = Math.max(0, Math.floor(this.remainingOpsSync() || 0));
+    const unusedStorage = Math.max(0, Math.floor(this.remainingStorageBytesSync() || 0));
+    const stagingBytes = Number(
+      this.deps.sql
+        .exec<{ total: number }>("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM _assets WHERE status = 'staging'")
+        .toArray()[0]?.total ?? 0,
+    );
+    const meteredAssetsBytes = Number(
+      this.deps.sql
+        .exec<{ total: number }>(
+          "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM _assets WHERE status IN ('staged_verified', 'committed', 'orphan')",
+        )
+        .toArray()[0]?.total ?? 0,
+    );
+    const unflushedNetBytes = Number(
+      this.deps.sql
+        .exec<{ total: number }>(
+          "SELECT COALESCE(SUM(units), 0) AS total FROM _usage_outbox WHERE metric = 'asset.ingress_bytes'",
+        )
+        .toArray()[0]?.total ?? 0,
+    );
+    const freedUsedStorageBytes = Math.max(0, meteredAssetsBytes - unflushedNetBytes);
+    const returnedStorageBytes =
+      unusedStorage + stagingBytes + meteredAssetsBytes + Math.max(0, -unflushedNetBytes);
     const quotaResetsAt = this.getMetaValue("quota_resets_at");
     await this.deps.assetsStore.purgeAllAssets();
     this.deps.sql.exec(`
@@ -373,7 +408,7 @@ export class DatabaseLifecycleStore {
     }
     // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).
     await this.deps.tasks.clear();
-    return { purged: true, returnedOps, quotaResetsAt };
+    return { purged: true, returnedOps, returnedStorageBytes, freedUsedStorageBytes, quotaResetsAt };
   }
 
   async setName(name: string, actor?: AuditActor | null): Promise<void> {
@@ -406,8 +441,22 @@ export class DatabaseLifecycleStore {
       : 0;
   }
 
+  /** Storage quota is cumulative across billing periods and never expires at `quota_resets_at`. */
+  remainingStorageBytesSync(): number {
+    return Math.max(0, Number(this.getMetaValue("quota_storage_remaining") ?? "0"));
+  }
+
+  private applyQuotaLeaseSync(lease: QuotaLease): void {
+    const curOps = this.getMetaValue("quota_resets_at") === lease.resetsAt ? this.remainingOpsSync() : 0;
+    const curStorage = this.remainingStorageBytesSync();
+    this.setMetaValue("quota_ops_remaining", String(curOps + lease.grantedOps));
+    this.setMetaValue("quota_storage_remaining", String(curStorage + lease.grantedStorageBytes));
+    this.setMetaValue("quota_hard_limit", lease.hardLimit ? "1" : "0");
+    this.setMetaValue("quota_resets_at", lease.resetsAt);
+  }
+
   refreshQuotaLease(orgId: string, databaseId: string, requestedOps: number): Promise<void> {
-    return (this.leaseRefresh ??= this.acquireQuotaLease(orgId, databaseId, requestedOps).finally(() => {
+    return (this.leaseRefresh ??= this.acquireQuotaLease(orgId, databaseId, requestedOps, 0).finally(() => {
       this.leaseRefresh = undefined;
     }));
   }
@@ -416,15 +465,136 @@ export class DatabaseLifecycleStore {
     orgId: string,
     databaseId: string,
     requestedOps: number,
+    requestedStorageBytes = 0,
   ): Promise<void> {
-    const lease = await this.deps.requestOrgQuotaLease(orgId, { databaseId, requestedOps });
-    this.deps.transactionSync(() => {
-      const cur = this.getMetaValue("quota_resets_at") === lease.resetsAt ? this.remainingOpsSync() : 0;
-      this.setMetaValue("quota_ops_remaining", String(cur + lease.grantedOps));
-      this.setMetaValue("quota_storage_remaining", String(lease.grantedStorageBytes));
-      this.setMetaValue("quota_hard_limit", lease.hardLimit ? "1" : "0");
-      this.setMetaValue("quota_resets_at", lease.resetsAt);
+    const lease = await this.deps.requestOrgQuotaLease(orgId, {
+      databaseId,
+      requestedOps,
+      requestedStorageBytes,
     });
+    this.deps.transactionSync(() => this.applyQuotaLeaseSync(lease));
+  }
+
+  private async acquireStorageLease(
+    orgId: string,
+    databaseId: string,
+    requestedStorageBytes: number,
+    minStorageBytes: number,
+  ): Promise<void> {
+    const lease = await this.deps.requestOrgQuotaLease(orgId, {
+      databaseId,
+      requestedOps: 0,
+      requestedStorageBytes,
+      minStorageBytes,
+    });
+    this.deps.transactionSync(() => this.applyQuotaLeaseSync(lease));
+  }
+
+  private storageQuotaExceededError(remaining: number, needed: number, resetsAt: string): FlamingoError {
+    return new FlamingoError("QUOTA_EXCEEDED", "Organization storage quota exhausted.", {
+      details: {
+        metric: "storage",
+        remaining,
+        needed,
+        scope: "org",
+        resetsAt,
+      },
+      hint: "Delete unused files or databases to free storage, or upgrade your organization's storage limit.",
+    });
+  }
+
+  async ensureStorageQuota(meta: Pick<DbMeta, "orgId" | "databaseId">, neededBytesRaw: number): Promise<void> {
+    const neededBytes = Math.max(0, Math.floor(neededBytesRaw));
+    if (neededBytes <= 0) return;
+    if (this.remainingStorageBytesSync() >= neededBytes) return;
+    if (this.storageLeaseRefresh) {
+      await this.storageLeaseRefresh;
+      if (this.remainingStorageBytesSync() >= neededBytes) return;
+    }
+    const shortfall = Math.max(0, neededBytes - this.remainingStorageBytesSync());
+    if (shortfall <= 0) return;
+    const requested = Math.max(STORAGE_LEASE_CHUNK_BYTES, shortfall);
+    const refresh = this.acquireStorageLease(meta.orgId, meta.databaseId, requested, shortfall);
+    this.storageLeaseRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (this.storageLeaseRefresh === refresh) this.storageLeaseRefresh = undefined;
+    }
+    const updated = this.getMetaOrThrow();
+    if (updated.quotaHardLimit && updated.quotaStorageRemaining < neededBytes) {
+      throw this.storageQuotaExceededError(updated.quotaStorageRemaining, neededBytes, updated.quotaResetsAt);
+    }
+  }
+
+  /** Atomically deduct leased storage bytes inside `transactionSync()` (TOCTOU guard for concurrent uploads). */
+  deductStorageQuotaSync(bytesRaw: number): void {
+    const bytes = Math.max(0, Math.floor(bytesRaw));
+    if (bytes <= 0) return;
+    const hardLimit = this.getMetaValue("quota_hard_limit") !== "0";
+    const cur = this.remainingStorageBytesSync();
+    if (hardLimit && cur < bytes) {
+      const resetsAt = this.getMetaValue("quota_resets_at") ?? new Date().toISOString();
+      throw this.storageQuotaExceededError(cur, bytes, resetsAt);
+    }
+    this.setMetaValue("quota_storage_remaining", String(Math.max(0, cur - bytes)));
+  }
+
+  /** Credit unused leased storage bytes back to this database inside `transactionSync()`. */
+  creditStorageQuotaSync(bytesRaw: number): void {
+    const bytes = Math.max(0, Math.floor(bytesRaw));
+    if (bytes <= 0) return;
+    const cur = this.remainingStorageBytesSync();
+    this.setMetaValue("quota_storage_remaining", String(cur + bytes));
+  }
+
+  /** Return unused local storage lease bytes back to `OrgDO` so sibling databases can use them. */
+  async releaseStorageLease(bytesRaw: number): Promise<void> {
+    const bytes = Math.max(0, Math.floor(bytesRaw));
+    if (bytes <= 0) return;
+    const meta = this.getMetaSync();
+    if (!meta) return;
+    const toReturn = this.deps.transactionSync(() => {
+      const cur = this.remainingStorageBytesSync();
+      const release = Math.min(cur, bytes);
+      if (release <= 0) return 0;
+      this.setMetaValue("quota_storage_remaining", String(cur - release));
+      return release;
+    });
+    if (toReturn <= 0) return;
+    try {
+      await this.deps.returnOrgStorageLease(meta.orgId, toReturn);
+    } catch {
+      this.deps.transactionSync(() => {
+        this.creditStorageQuotaSync(toReturn);
+      });
+    }
+  }
+
+  recordStorageAddedSync(bytesRaw: number): void {
+    const bytes = Math.max(0, Math.floor(bytesRaw));
+    if (bytes <= 0) return;
+    this.deps.sql.exec(
+      `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+       VALUES (?, NULL, NULL, 'asset.ingress_bytes', ?, ?)`,
+      createId("event"),
+      bytes,
+      Date.now(),
+    );
+    this.deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
+  }
+
+  recordStorageFreedSync(bytesRaw: number): void {
+    const bytes = Math.max(0, Math.floor(bytesRaw));
+    if (bytes <= 0) return;
+    this.deps.sql.exec(
+      `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+       VALUES (?, NULL, NULL, 'asset.ingress_bytes', ?, ?)`,
+      createId("event"),
+      -bytes,
+      Date.now(),
+    );
+    this.deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
   }
 
   async ensureQuota(meta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void> {

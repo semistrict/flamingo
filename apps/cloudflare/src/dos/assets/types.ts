@@ -68,9 +68,17 @@ export interface DatabaseAssetsDependencies {
   scheduleAssetGcSync(runAt: number): void;
   /** Narrow DatabaseDO metadata, auth, rules, record, quota, and page-validation callbacks. */
   assertInitialized(): void;
+  getMetaOrThrow(): DatabaseAssetsMeta;
   assertOrg(auth: AuthContext): DatabaseAssetsMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   ensureQuota(meta: DatabaseAssetsMeta, neededOps: number): Promise<void>;
+  ensureStorageQuota(meta: DatabaseAssetsMeta, neededBytes: number): Promise<void>;
+  deductStorageQuotaSync(bytes: number): void;
+  creditStorageQuotaSync(bytes: number): void;
+  releaseStorageLease(bytes: number): Promise<void>;
+  recordStorageAddedSync(bytes: number): void;
+  recordStorageFreedSync(bytes: number): void;
+  flushUsageOutbox(): Promise<{ flushed: number }>;
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   rules(): DatabaseRules;
   getRecordSync(docPath: string): RecordEnvelope | null;
