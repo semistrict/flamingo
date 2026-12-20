@@ -74,7 +74,7 @@ function DatabaseInspectorLayoutRoute() {
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-5">
         <Card className="w-full">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-rose-300">
+            <CardTitle className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
               <ShieldAlert className="size-4" />
               Unable to inspect database
             </CardTitle>

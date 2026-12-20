@@ -75,7 +75,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
             </Link>
             <span className="text-border">/</span>
             <Link to="/docs" className="inline-flex items-center gap-1.5">
-              <Badge variant="outline" className="border-primary/40 bg-primary/10 text-pink-200">
+              <Badge variant="outline" className="border-primary/40 bg-primary/10 text-primary dark:text-pink-200">
                 <BookOpen className="mr-1 size-3" />
                 Docs
               </Badge>
@@ -244,7 +244,7 @@ export function DocsIndexView({
     <DocsShell activeSlug={null} rawUrl="/llms.txt">
       <div className="space-y-8">
         <div className="space-y-4 border-b border-border/80 pb-6">
-          <Badge variant="outline" className="border-primary/40 text-pink-200">
+          <Badge variant="outline" className="border-primary/40 text-primary dark:text-pink-200">
             Flamingo Documentation
           </Badge>
           <h1 className="text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
@@ -261,7 +261,7 @@ export function DocsIndexView({
               /llms.txt
             </a>{" "}
             or{" "}
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-pink-200">
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary dark:text-pink-200">
               /docs/&lt;slug&gt;.md
             </code>
             .
@@ -293,13 +293,13 @@ export function DocsIndexView({
               <Card className="h-full border-primary/35 bg-primary/5 transition-colors group-hover:border-primary/65 group-hover:bg-primary/10">
                 <CardHeader className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <Badge variant="outline" className="border-primary/40 text-pink-200 text-[10px]">
+                    <Badge variant="outline" className="border-primary/40 text-[10px] text-primary dark:text-pink-200">
                       <Bot className="mr-1 size-3" />
                       Developer = User · Pure Skills
                     </Badge>
                     <ArrowRight className="size-4 text-primary transition-transform group-hover:translate-x-0.5" />
                   </div>
-                  <CardTitle className="text-base text-foreground group-hover:text-pink-100">
+                  <CardTitle className="text-base text-foreground group-hover:text-primary dark:group-hover:text-pink-100">
                     Build an Agent Task Board (Zero Code)
                   </CardTitle>
                   <CardDescription className="text-xs leading-relaxed">

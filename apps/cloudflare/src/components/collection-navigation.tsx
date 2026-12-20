@@ -29,7 +29,7 @@ function CollectionButton({
       onClick={() => onOpen(node.path)}
       className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
         active
-          ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
+          ? "bg-primary/15 font-medium text-primary ring-1 ring-primary/35 dark:text-pink-100"
           : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
       }`}
     >

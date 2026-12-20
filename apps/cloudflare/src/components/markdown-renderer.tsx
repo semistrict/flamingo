@@ -79,7 +79,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[0.84em] break-words text-pink-200"
+          className="rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[0.84em] break-words text-primary dark:text-pink-200"
         >
           {match[1]}
         </code>,
