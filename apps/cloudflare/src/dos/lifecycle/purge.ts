@@ -1,5 +1,5 @@
 import { databaseCopyAuditDetails, type AuditActor } from "@flamingo/protocol";
-import { STORAGE_LEASE_RETURN_METRIC } from "../org-quota.ts";
+import { billingPeriod, OPS_LEASE_RETURN_METRIC, STORAGE_LEASE_RETURN_METRIC } from "../org-quota.ts";
 import {
   getMetaSync,
   getMetaValue,
@@ -7,9 +7,7 @@ import {
   remainingStorageBytesSync,
   setMetaValue,
 } from "./meta.ts";
-import { refreshQuotaLease } from "./quota.ts";
 import {
-  DEFAULT_LEASE_OPS,
   STORAGE_LEASE_V2_META_KEY,
   type DatabaseLifecycleDependencies,
   type InitializeDatabaseInput,
@@ -18,7 +16,7 @@ import {
 
 export async function initializeDatabase(
   deps: DatabaseLifecycleDependencies,
-  state: LifecycleRuntimeState,
+  _state: LifecycleRuntimeState,
   input: InitializeDatabaseInput,
 ): Promise<{ initialized: true; databaseId: string }> {
   // A retry (the database exists): nothing to create, so no call to the key provider either.
@@ -26,9 +24,9 @@ export async function initializeDatabase(
   const now = new Date().toISOString();
   // Creates the database's data key with its organization's provider (external I/O: before the transaction).
   const identityKeys = await deps.keyMaterial.generate({ orgId: input.orgId, databaseId: input.databaseId });
-  const created = deps.transactionSync(() => {
+  deps.transactionSync(() => {
     // A concurrent call initialized it meanwhile.
-    if (getMetaValue(deps.sql, "org_id")) return false;
+    if (getMetaValue(deps.sql, "org_id")) return;
     setMetaValue(deps.sql, "org_id", input.orgId);
     setMetaValue(deps.sql, "database_id", input.databaseId);
     setMetaValue(deps.sql, "name", input.name);
@@ -75,11 +73,9 @@ export async function initializeDatabase(
       },
       nowIso: now,
     });
-    return true;
   });
 
-  // Request initial quota lease from OrgDO via Workers RPC (a database without one leases on first use).
-  if (created) await refreshQuotaLease(deps, state, input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
+  // Ops and storage leases are acquired lazily on first actual use in `ensureQuota` / `reserveStorageQuota`.
   return { initialized: true, databaseId: input.databaseId };
 }
 
@@ -114,7 +110,10 @@ export async function purgeAllData(
     await deps.assetsStore.purgeAllAssets();
     const { returnedOps, returnedStorageBytes, freedUsedStorageBytes, quotaResetsAt } =
       deps.transactionSync(() => {
-        const returnedOps = Math.max(0, Math.floor(remainingOpsSync(deps.sql) || 0));
+        const quotaResetsAt = getMetaValue(deps.sql, "quota_resets_at");
+        const endMs = quotaResetsAt ? Date.parse(quotaResetsAt) : Number.NaN;
+        const periodActive = Number.isFinite(endMs) && endMs > Date.now();
+        const startMs = periodActive ? Date.parse(billingPeriod(new Date(endMs - 1)).periodStart) : 0;
         const remainingStorage =
           Math.max(0, Math.floor(remainingStorageBytesSync(deps.sql) || 0)) + state.pendingReservedBytes;
         const stagingBytes = Number(
@@ -132,22 +131,34 @@ export async function purgeAllData(
             .toArray()[0]?.total ?? 0,
         );
         const outbox = deps.sql
-          .exec<{ pos_ingress: number; neg_ingress: number; pending_lease_returns: number }>(
+          .exec<{
+            pos_ingress: number;
+            neg_ingress: number;
+            pending_lease_returns: number;
+            pending_ops_lease_returns: number;
+          }>(
             `SELECT
                COALESCE(SUM(CASE WHEN metric = 'asset.ingress_bytes' AND units > 0 THEN units ELSE 0 END), 0) AS pos_ingress,
                COALESCE(SUM(CASE WHEN metric = 'asset.ingress_bytes' AND units < 0 THEN -units ELSE 0 END), 0) AS neg_ingress,
-               COALESCE(SUM(CASE WHEN metric = ? AND units > 0 THEN units ELSE 0 END), 0) AS pending_lease_returns
+               COALESCE(SUM(CASE WHEN metric = ? AND units > 0 THEN units ELSE 0 END), 0) AS pending_lease_returns,
+               COALESCE(SUM(CASE WHEN metric = ? AND units > 0 AND ? = 1 AND ts >= ? AND ts < ? THEN units ELSE 0 END), 0) AS pending_ops_lease_returns
              FROM _usage_outbox`,
             STORAGE_LEASE_RETURN_METRIC,
+            OPS_LEASE_RETURN_METRIC,
+            periodActive ? 1 : 0,
+            startMs,
+            periodActive ? endMs : 0,
           )
           .one();
         const posIngress = Number(outbox.pos_ingress ?? 0);
         const negIngress = Number(outbox.neg_ingress ?? 0);
         const pendingLeaseReturns = Number(outbox.pending_lease_returns ?? 0);
+        const pendingOpsLeaseReturns = Number(outbox.pending_ops_lease_returns ?? 0);
+        const returnedOps =
+          Math.max(0, Math.floor(remainingOpsSync(deps.sql, quotaResetsAt) || 0)) + pendingOpsLeaseReturns;
         const returnedStorageBytes =
           remainingStorage + stagingBytes + meteredBytes + negIngress + pendingLeaseReturns;
         const freedUsedStorageBytes = Math.max(0, meteredBytes - posIngress + negIngress);
-        const quotaResetsAt = getMetaValue(deps.sql, "quota_resets_at");
 
         deps.sql.exec(`
           DELETE FROM _assets;

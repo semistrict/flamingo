@@ -30,15 +30,20 @@ function applyQuotaLeaseSync(sql: SqlStorage, lease: QuotaLease): void {
   setMetaValue(sql, "quota_resets_at", lease.resetsAt);
 }
 
+type OrgQuotaLeaseRequest = Parameters<DatabaseLifecycleDependencies["requestOrgQuotaLease"]>[1] & {
+  minOps?: number;
+};
+
 export function refreshQuotaLease(
   deps: DatabaseLifecycleDependencies,
   state: LifecycleRuntimeState,
   orgId: string,
   databaseId: string,
   requestedOps: number,
+  minOps?: number,
 ): Promise<void> {
   if (state.purging || state.restoring) return Promise.resolve();
-  return (state.leaseRefresh ??= acquireQuotaLease(deps, orgId, databaseId, requestedOps, 0).finally(() => {
+  return (state.leaseRefresh ??= acquireQuotaLease(deps, orgId, databaseId, requestedOps, 0, minOps).finally(() => {
     state.leaseRefresh = undefined;
   }));
 }
@@ -49,12 +54,15 @@ export async function acquireQuotaLease(
   databaseId: string,
   requestedOps: number,
   requestedStorageBytes = 0,
+  minOps?: number,
 ): Promise<void> {
-  const lease = await deps.requestOrgQuotaLease(orgId, {
+  const request: OrgQuotaLeaseRequest = {
     databaseId,
     requestedOps,
+    ...(minOps !== undefined ? { minOps } : {}),
     requestedStorageBytes,
-  });
+  };
+  const lease = await deps.requestOrgQuotaLease(orgId, request);
   if (getMetaSync(deps.sql)) {
     deps.transactionSync(() => applyQuotaLeaseSync(deps.sql, lease));
   }
@@ -300,16 +308,34 @@ export async function ensureQuota(
 ): Promise<void> {
   assertWritableForQuotaSync(deps, state);
   // Other requests may have spent or renewed the lease since this caller read its metadata.
-  if (remainingOpsSync(deps.sql) >= neededOps) return;
+  const current = remainingOpsSync(deps.sql);
+  if (current >= neededOps) return;
+  const joined = Boolean(state.leaseRefresh);
   await refreshQuotaLease(
     deps,
     state,
     meta.orgId,
     meta.databaseId,
     Math.max(DEFAULT_LEASE_OPS, neededOps * 2),
+    Math.max(1, neededOps - current),
   );
   if (state.purging) {
     throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
+  }
+  // If we joined a smaller in-flight refresh that could not satisfy our larger batch, try once more with our shortfall.
+  const afterFirst = remainingOpsSync(deps.sql);
+  if (joined && afterFirst < neededOps) {
+    await refreshQuotaLease(
+      deps,
+      state,
+      meta.orgId,
+      meta.databaseId,
+      Math.max(DEFAULT_LEASE_OPS, neededOps * 2),
+      Math.max(1, neededOps - afterFirst),
+    );
+    if (state.purging) {
+      throw new FlamingoError("VERSION_CONFLICT", "Database is being deleted.");
+    }
   }
   const updated = getMetaOrThrow(deps.sql);
   if (updated.quotaHardLimit && updated.quotaOpsRemaining < neededOps) {

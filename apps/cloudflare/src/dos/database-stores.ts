@@ -116,6 +116,7 @@ export function createDatabaseStores(input: {
     usage_flush: {
       needsKeys: false,
       run: async (now) => {
+        lifecycle.returnUnusedOpsLeaseSync();
         if ((await input.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) {
           scheduleTaskSync("usage_flush", now);
         }

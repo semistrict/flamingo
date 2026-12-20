@@ -242,6 +242,7 @@ export interface DatabaseLifecycleDependencies {
     input: {
       databaseId: string;
       requestedOps: number;
+      minOps?: number;
       requestedStorageBytes?: number;
       minStorageBytes?: number;
     },

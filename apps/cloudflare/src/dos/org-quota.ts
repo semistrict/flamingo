@@ -20,7 +20,12 @@ const SOFT_CAP_WARNING_RATIO = 0.8;
 
 /** Internal outbox metric returning unused leased storage bytes back to `OrgDO` idempotently. */
 export const STORAGE_LEASE_RETURN_METRIC = "storage.lease_return" as const;
-export type QuotaUsageMetric = UsageMetric | typeof STORAGE_LEASE_RETURN_METRIC;
+/** Internal outbox metric returning unused leased ops back to `OrgDO` idempotently. */
+export const OPS_LEASE_RETURN_METRIC = "ops.lease_return" as const;
+export type QuotaUsageMetric =
+  | UsageMetric
+  | typeof STORAGE_LEASE_RETURN_METRIC
+  | typeof OPS_LEASE_RETURN_METRIC;
 export type QuotaUsageEvent = Omit<UsageEvent, "metric"> & { metric: QuotaUsageMetric };
 
 export const QUOTA_TABLES_SQL = `
@@ -141,7 +146,7 @@ export class OrgQuotaStore {
 
   /** Return unused leased ops from a deleted database to the org (current period only). */
   returnLeasedOpsSync(returnedOpsRaw: number | undefined, quotaResetsAt: string | null | undefined): void {
-    const currentMeta = this.deps.getQuotaMetaOrThrow();
+    const currentMeta = this.currentQuotaMetaSync();
     const returnedOps = Math.max(0, Math.floor(returnedOpsRaw ?? 0));
     if (returnedOps > 0 && (!quotaResetsAt || quotaResetsAt === currentMeta.period_end)) {
       this.deps.sql.exec(
@@ -181,17 +186,30 @@ export class OrgQuotaStore {
   leaseQuota(input: {
     databaseId: string;
     requestedOps: number;
+    minOps?: number;
     requestedStorageBytes?: number;
     minStorageBytes?: number;
   }): QuotaLease {
     return this.deps.transaction(() => {
       const meta = this.currentQuotaMetaSync();
       const requestedOps = Math.max(0, Math.floor(input.requestedOps));
+      const minOps = Math.max(0, Math.floor(input.minOps ?? 0));
       const remainingOps = Math.max(0, meta.ops_limit - meta.ops_leased);
-      const grantedOps =
-        meta.hard_limit === 1
-          ? Math.min(requestedOps, remainingOps)
-          : requestedOps;
+      let grantedOps: number;
+      if (meta.hard_limit === 1) {
+        if (minOps > 0 && remainingOps < minOps) {
+          // Never hoard a partial lease that cannot satisfy the caller's immediate op.
+          grantedOps = 0;
+        } else {
+          const cappedOps =
+            minOps > 0
+              ? Math.min(requestedOps, Math.max(minOps, Math.floor(meta.ops_limit * 0.1)))
+              : Math.min(requestedOps, Math.max(1, Math.floor(meta.ops_limit * 0.1)));
+          grantedOps = Math.min(cappedOps, remainingOps);
+        }
+      } else {
+        grantedOps = requestedOps;
+      }
 
       const leasedOrUsed = Math.max(meta.storage_used_bytes, meta.storage_leased_bytes ?? 0);
       const remainingStorage = Math.max(0, meta.storage_limit_bytes - leasedOrUsed);
@@ -254,16 +272,19 @@ export class OrgQuotaStore {
       const start = Date.parse(meta.period_start);
       const end = Date.parse(meta.period_end);
       let opDelta = 0;
+      let opsLeaseReturn = 0;
       let storageDelta = 0;
       let freedStorageBytes = 0;
       let leaseReturnBytes = 0;
 
-      const hasDbStorageEvent = events.some(
+      const hasDbScopedLeaseEvent = events.some(
         (ev) =>
           ev.databaseId !== null &&
-          (ev.metric === "asset.ingress_bytes" || ev.metric === STORAGE_LEASE_RETURN_METRIC),
+          (ev.metric === "asset.ingress_bytes" ||
+            ev.metric === STORAGE_LEASE_RETURN_METRIC ||
+            ev.metric === OPS_LEASE_RETURN_METRIC),
       );
-      const liveDatabaseIds = hasDbStorageEvent
+      const liveDatabaseIds = hasDbScopedLeaseEvent
         ? new Set(
             this.deps.sql
               .exec<{ id: string }>("SELECT id FROM _databases")
@@ -273,10 +294,12 @@ export class OrgQuotaStore {
         : null;
 
       for (const ev of events) {
-        const isStorageEvent =
-          ev.metric === "asset.ingress_bytes" || ev.metric === STORAGE_LEASE_RETURN_METRIC;
-        // Ignore late in-flight storage flushes from databases that have already been deleted.
-        if (isStorageEvent && ev.databaseId !== null && liveDatabaseIds && !liveDatabaseIds.has(ev.databaseId)) {
+        const isDbScopedLeaseEvent =
+          ev.metric === "asset.ingress_bytes" ||
+          ev.metric === STORAGE_LEASE_RETURN_METRIC ||
+          ev.metric === OPS_LEASE_RETURN_METRIC;
+        // Ignore late in-flight storage or lease-return flushes from databases that have already been deleted.
+        if (isDbScopedLeaseEvent && ev.databaseId !== null && liveDatabaseIds && !liveDatabaseIds.has(ev.databaseId)) {
           continue;
         }
         const res = this.deps.sql.exec(
@@ -292,7 +315,11 @@ export class OrgQuotaStore {
         );
         if (res.rowsWritten > 0) {
           count++;
-          if (ev.units > 0 && ev.metric !== STORAGE_LEASE_RETURN_METRIC) {
+          if (
+            ev.units > 0 &&
+            ev.metric !== STORAGE_LEASE_RETURN_METRIC &&
+            ev.metric !== OPS_LEASE_RETURN_METRIC
+          ) {
             const hour = new Date(ev.ts).toISOString().slice(0, 13);
             this.deps.sql.exec(
               `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
@@ -313,6 +340,8 @@ export class OrgQuotaStore {
           ) {
             // Late outbox deliveries still belong in the ledger and their original hourly bucket.
             if (ev.ts >= start && ev.ts < end) opDelta += ev.units;
+          } else if (ev.metric === OPS_LEASE_RETURN_METRIC) {
+            if (ev.units > 0 && ev.ts >= start && ev.ts < end) opsLeaseReturn += ev.units;
           } else if (ev.metric === "asset.ingress_bytes") {
             storageDelta += ev.units;
             if (ev.units < 0) freedStorageBytes += -ev.units;
@@ -322,17 +351,27 @@ export class OrgQuotaStore {
         }
       }
 
-      if (opDelta !== 0 || storageDelta !== 0 || freedStorageBytes !== 0 || leaseReturnBytes !== 0) {
+      if (
+        opDelta !== 0 ||
+        opsLeaseReturn !== 0 ||
+        storageDelta !== 0 ||
+        freedStorageBytes !== 0 ||
+        leaseReturnBytes !== 0
+      ) {
+        const nextOpsUsed = meta.ops_used + opDelta;
+        const nextOpsLeased = Math.max(nextOpsUsed, meta.ops_leased - opsLeaseReturn);
         const nextUsed = Math.max(0, meta.storage_used_bytes + storageDelta);
         const currentLeased = Math.max(meta.storage_used_bytes, meta.storage_leased_bytes ?? 0);
         const nextLeased = Math.max(nextUsed, currentLeased - freedStorageBytes - leaseReturnBytes);
         this.deps.sql.exec(
           `UPDATE _org_meta
-           SET ops_used = ops_used + ?,
+           SET ops_used = ?,
+               ops_leased = ?,
                storage_used_bytes = ?,
                storage_leased_bytes = ?
            WHERE org_id = ?`,
-          opDelta,
+          nextOpsUsed,
+          nextOpsLeased,
           nextUsed,
           nextLeased,
           meta.org_id,

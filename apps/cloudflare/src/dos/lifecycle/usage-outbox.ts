@@ -1,6 +1,11 @@
 import { createId, FlamingoError, type AuthContext, type UsageMetric } from "@flamingo/protocol";
-import { STORAGE_LEASE_RETURN_METRIC, type QuotaUsageEvent, type QuotaUsageMetric } from "../org-quota.ts";
-import { getMetaOrThrow, remainingOpsSync, setMetaValue } from "./meta.ts";
+import {
+  OPS_LEASE_RETURN_METRIC,
+  STORAGE_LEASE_RETURN_METRIC,
+  type QuotaUsageEvent,
+  type QuotaUsageMetric,
+} from "../org-quota.ts";
+import { getMetaOrThrow, getMetaSync, remainingOpsSync, setMetaValue } from "./meta.ts";
 import {
   USAGE_FLUSH_BATCH,
   USAGE_FLUSH_INTERVAL_MS,
@@ -86,6 +91,33 @@ export function chargeUsageSync(
   }
   deps.scheduleUsageFlush(Date.now() + USAGE_FLUSH_INTERVAL_MS);
   return remaining;
+}
+
+/**
+ * Zero the local unused ops lease inside `transactionSync()` and durably enqueue an
+ * idempotent `ops.lease_return` event in `_usage_outbox` so `OrgDO` reclaims idle capacity.
+ * Returns the number of ops enqueued for return.
+ */
+export function returnUnusedOpsLeaseSync(
+  deps: DatabaseLifecycleDependencies,
+  state?: LifecycleRuntimeState,
+): number {
+  if (state?.purging || state?.restoring || state?.leaseRefresh) return 0;
+  return deps.transactionSync(() => {
+    if (!getMetaSync(deps.sql)) return 0;
+    const remaining = Math.max(0, Math.floor(remainingOpsSync(deps.sql)));
+    if (remaining <= 0) return 0;
+    setMetaValue(deps.sql, "quota_ops_remaining", "0");
+    deps.sql.exec(
+      `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
+       VALUES (?, NULL, NULL, ?, ?, ?)`,
+      createId("event"),
+      OPS_LEASE_RETURN_METRIC,
+      remaining,
+      Date.now(),
+    );
+    return remaining;
+  });
 }
 
 export async function flushUsageOutbox(

@@ -970,13 +970,14 @@ export class OrgDO extends FlamingoDurableObject {
   async requestQuotaLease(input: {
     databaseId: string;
     requestedOps: number;
+    minOps?: number;
     requestedStorageBytes?: number;
     minStorageBytes?: number;
   }): Promise<QuotaLease> {
     return this.quotas.leaseQuota(input);
   }
 
-  /** Idempotent ingestion of batched usage and storage lease-return events flushed from DatabaseDOs. */
+  /** Idempotent ingestion of batched usage and ops/storage lease-return events flushed from DatabaseDOs. */
   async ingestUsageBatch(events: QuotaUsageEvent[]): Promise<{ ingested: number }> {
     return this.quotas.reportUsage(events);
   }

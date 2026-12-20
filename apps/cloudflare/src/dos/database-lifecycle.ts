@@ -33,6 +33,7 @@ import {
   recordStorageAddedSync,
   recordStorageFreedSync,
   recordStorageLeaseReturnSync,
+  returnUnusedOpsLeaseSync,
 } from "./lifecycle/usage-outbox.ts";
 import {
   createLifecycleRuntimeState,
@@ -119,8 +120,8 @@ export class DatabaseLifecycleStore {
     return remainingStorageBytesSync(this.deps.sql);
   }
 
-  refreshQuotaLease(orgId: string, databaseId: string, requestedOps: number): Promise<void> {
-    return refreshQuotaLease(this.deps, this.state, orgId, databaseId, requestedOps);
+  refreshQuotaLease(orgId: string, databaseId: string, requestedOps: number, minOps?: number): Promise<void> {
+    return refreshQuotaLease(this.deps, this.state, orgId, databaseId, requestedOps, minOps);
   }
 
   async acquireQuotaLease(
@@ -128,8 +129,9 @@ export class DatabaseLifecycleStore {
     databaseId: string,
     requestedOps: number,
     requestedStorageBytes = 0,
+    minOps?: number,
   ): Promise<void> {
-    return acquireQuotaLease(this.deps, orgId, databaseId, requestedOps, requestedStorageBytes);
+    return acquireQuotaLease(this.deps, orgId, databaseId, requestedOps, requestedStorageBytes, minOps);
   }
 
   async reserveStorageQuota(
@@ -182,6 +184,10 @@ export class DatabaseLifecycleStore {
     deductFromOpLease = true,
   ): number {
     return chargeUsageSync(this.deps, auth, metric, units, deductFromOpLease);
+  }
+
+  returnUnusedOpsLeaseSync(): number {
+    return returnUnusedOpsLeaseSync(this.deps, this.state);
   }
 
   async flushUsageOutbox(): Promise<{ flushed: number }> {

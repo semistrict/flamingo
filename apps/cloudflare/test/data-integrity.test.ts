@@ -212,7 +212,10 @@ it("discards an expired local balance and shares one lease across concurrent rea
   const { dbStub } = await org.createDatabase("lease");
   const leased = () => runInDurableObject(org.orgStub, (_, state) =>
     state.storage.sql.exec<{ ops_leased: number }>("SELECT ops_leased FROM _org_meta").one().ops_leased);
+  // Trigger initial lazy lease before expiring quota_resets_at.
+  await dbStub.getRecord(org.owner, "docs/initial-lease");
   const initial = await leased();
+  expect(initial).toBeGreaterThan(0);
   await runInDurableObject(dbStub, async (instance, state) => {
     state.storage.sql.exec("UPDATE _meta SET v = '2000-01-01T00:00:00.000Z' WHERE k = 'quota_resets_at'");
     const db = instance as unknown as DatabaseDO;

@@ -471,7 +471,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
   });
 
   it("#16269: deleting a database reclaims its unused quota lease back to the org", async () => {
-    // Org with 10_000 ops limit (each new DB leases DEFAULT_LEASE_OPS = 5_000).
+    // Org with 10_000 ops limit: DBs lease lazily on first op, capped at 10% (1_000) per chunk.
     const ctx = await bootstrapOrg("quota-reclaim", { opsLimit: 10_000 });
     const readOpsLeased = () =>
       runInDurableObject(ctx.orgStub, async (_instance, state) => {
@@ -480,19 +480,23 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
           .toArray()[0];
         return row?.ops_leased ?? -1;
       });
-    expect(await readOpsLeased()).toBe(5_000);
+    // First op on DB 1 leases a 1_000-op chunk lazily.
+    expect(await readOpsLeased()).toBe(0);
+    await ctx.dbStub.getRecord(ctx.ownerAuth, "items/probe");
+    expect(await readOpsLeased()).toBe(1_000);
 
-    // Create a second DB -> leases another 5_000 (total 10_000 leased).
+    // Create a second DB and perform one op -> leases another 1_000 (total 2_000 leased).
     const secondDb = await ctx.orgStub.createDatabase({ name: "temp-db", ownerId: ctx.ownerId });
-    expect(await readOpsLeased()).toBe(10_000);
+    const secondStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, secondDb.id));
+    await secondStub.getRecord(ctx.ownerAuth, "items/probe");
+    expect(await readOpsLeased()).toBe(2_000);
 
-    // Delete the second DB -> unused 5_000 lease must be returned to the org.
+    // Delete the second DB -> its unused 999 ops lease must be returned to the org.
     await ctx.orgStub.deleteDatabase({ databaseId: secondDb.id, confirmDatabaseId: secondDb.id });
-    expect(await readOpsLeased()).toBe(5_000);
+    expect(await readOpsLeased()).toBe(1_001);
 
-    // A third DB can now lease the reclaimed 5_000 ops and write normally under the hard cap.
+    // A third DB can lease ops and write normally under the hard cap.
     const thirdDb = await ctx.orgStub.createDatabase({ name: "third-db", ownerId: ctx.ownerId });
-    expect(await readOpsLeased()).toBe(10_000);
     const thirdStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, thirdDb.id));
     const rec = (await thirdStub.createRecord(
       ctx.ownerAuth,
@@ -501,6 +505,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       { id: "r1" },
     )) as unknown as RecordEnvelope;
     expect(rec.id).toBe("r1");
+    expect(await readOpsLeased()).toBe(2_001);
   });
 
   it("#16590: rulesTest simulates actorAgent and reports which function/condition failed", async () => {
