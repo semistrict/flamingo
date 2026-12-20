@@ -9,8 +9,11 @@ import {
   RulesPath,
   RulesSet,
   RulesTimestamp,
+  UNKNOWN_RULES_VALUE,
+  UNKNOWN_SEGMENT,
   checkInt,
   isOfType,
+  isUnknownValue,
   rulesCompare,
   rulesEquals,
   typeOf,
@@ -18,23 +21,16 @@ import {
   type WorkBudget,
 } from "./values.ts";
 
+export { UNKNOWN_SEGMENT } from "./values.ts";
+
 /** Limits: expressions per evaluation, function call depth, and distinct documents read per request. */
 export const MAX_EXPRESSIONS = 1_000;
 export const MAX_CALL_DEPTH = 20;
 export const MAX_DOCUMENT_ACCESS = 10;
 
-/**
- * A path segment whose value is unknown: checking a query that matched no documents binds the
- * document-ID wildcard to it. Reading a variable bound to it is an evaluation error, so a condition
- * that depends on the ID is inconclusive instead of definitively `false`. (`\0` never appears in
- * a real document ID.)
- */
-export const UNKNOWN_SEGMENT = "\u0000unknown";
-const UNKNOWN_VALUE: unique symbol = Symbol("unknown");
-
 /** The value a match wildcard binds for a path segment (`UNKNOWN_SEGMENT` binds an unknown). */
 export function segmentValue(segment: string): RulesValue {
-  return segment === UNKNOWN_SEGMENT ? (UNKNOWN_VALUE as unknown as RulesValue) : segment;
+  return segment === UNKNOWN_SEGMENT ? UNKNOWN_RULES_VALUE : segment;
 }
 
 /** Reads documents for `get()`, `exists()`, `getAfter()`, and `existsAfter()`. */
@@ -182,8 +178,8 @@ export class Evaluator {
       case "ident": {
         const found = scope.lookupVar(expr.name);
         if (!found.found) throw new RulesEvalError(`Unknown variable '${expr.name}'`, expr.pos);
-        if ((found.value as unknown) === UNKNOWN_VALUE) {
-          throw new RulesEvalError(`'${expr.name}' is not known for a query that matched no documents`, expr.pos);
+        if (isUnknownValue(found.value)) {
+          throw new RulesEvalError(`'${expr.name}' is not constrained by the query`, expr.pos);
         }
         return found.value;
       }
@@ -383,6 +379,9 @@ export class Evaluator {
       if (parts.length === 1 && parts[0]!.kind === "expr") {
         const value = this.evaluate(parts[0]!.expr, scope);
         if (value instanceof RulesPath) {
+          if (value.segments.includes(UNKNOWN_SEGMENT)) {
+            throw new RulesEvalError("Path contains a segment not constrained by the query", parts[0]!.expr.pos);
+          }
           segments.push(...value.segments);
           continue;
         }
@@ -413,7 +412,11 @@ export class Evaluator {
   private member(object: RulesValue, name: string, pos: RulesSourcePos | undefined): RulesValue {
     if (object instanceof RulesMap) {
       if (!object.has(name)) throw new RulesEvalError(`Property '${name}' is undefined on object`, pos);
-      return object.get(name)!;
+      const value = object.get(name)!;
+      if (isUnknownValue(value)) {
+        throw new RulesEvalError(`Property '${name}' is not constrained by the query`, pos);
+      }
+      return value;
     }
     throw new RulesEvalError(`Cannot read property '${name}' of ${typeOf(object)}`, pos);
   }
@@ -422,7 +425,11 @@ export class Evaluator {
     if (object instanceof RulesMap) {
       if (typeof index !== "string") throw new RulesEvalError(`Map index must be a string`, pos);
       if (!object.has(index)) throw new RulesEvalError(`Key '${index}' is undefined on map`, pos);
-      return object.get(index)!;
+      const value = object.get(index)!;
+      if (isUnknownValue(value)) {
+        throw new RulesEvalError(`Key '${index}' is not constrained by the query`, pos);
+      }
+      return value;
     }
     if (Array.isArray(object) || typeof object === "string" || object instanceof RulesPath) {
       if (typeof index !== "bigint") throw new RulesEvalError(`Index must be an int, got ${typeOf(index)}`, pos);
@@ -434,7 +441,11 @@ export class Evaluator {
           : object.segments;
       const i = Number(index);
       if (i < 0 || i >= items.length) throw new RulesEvalError(`Index ${i} out of range`, pos);
-      return items[i]!;
+      const value = items[i]!;
+      if (object instanceof RulesPath && value === UNKNOWN_SEGMENT) {
+        throw new RulesEvalError(`Path segment [${i}] is not constrained by the query`, pos);
+      }
+      return value;
     }
     throw new RulesEvalError(`Cannot index into ${typeOf(object)}`, pos);
   }
@@ -575,7 +586,16 @@ export class Evaluator {
   private contains(container: RulesValue, item: RulesValue, pos: RulesSourcePos | undefined): boolean {
     if (container instanceof RulesMap) {
       if (typeof item !== "string") throw new RulesEvalError("Map membership requires a string key", pos);
-      return container.has(item);
+      if (container.has(item)) {
+        if (isUnknownValue(container.get(item))) {
+          throw new RulesEvalError(`Key '${item}' is not constrained by the query`, pos);
+        }
+        return true;
+      }
+      if (container.partial) {
+        throw new RulesEvalError(`Key '${item}' is not constrained by the query`, pos);
+      }
+      return false;
     }
     if (Array.isArray(container)) return container.some((v) => rulesEquals(v, item, this.budget.work));
     if (container instanceof RulesSet) return container.has(item, this.budget.work);

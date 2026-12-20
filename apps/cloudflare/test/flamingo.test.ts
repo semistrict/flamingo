@@ -765,18 +765,24 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         return { ws, frameAt };
       };
 
-      // Same collection and filter, different limits: each listener is checked with its own request.query.
+      // Same collection, different limits and filters: each listener is checked with its own request.query.
+      // `limit: 50` without `where: { public: true }` is statically rejected even on an empty collection (no oracle).
       const small = await connect();
       const large = await connect();
+      const largePublic = await connect();
       small.ws.send(JSON.stringify({ op: "subscribe", subId: "s", collection: "posts", limit: 5 }));
       large.ws.send(JSON.stringify({ op: "subscribe", subId: "l", collection: "posts", limit: 50 }));
+      largePublic.ws.send(
+        JSON.stringify({ op: "subscribe", subId: "lp", collection: "posts", where: { public: true }, limit: 50 }),
+      );
       expect((await small.frameAt(1)).op).toBe("subscribed");
-      expect((await large.frameAt(1)).op).toBe("subscribed");
+      expect(await large.frameAt(1)).toMatchObject({ op: "error", subId: "l", code: "RULE_DENIED" });
+      expect((await largePublic.frameAt(1)).op).toBe("subscribed");
       await owner().create("posts", { public: false, title: "draft" });
       const smallEvent = await small.frameAt(2);
       expect(smallEvent.op === "event" && smallEvent.record.data.title).toBe("draft");
-      large.ws.send(JSON.stringify({ op: "ping" }));
-      expect((await large.frameAt(2)).op).toBe("pong");
+      largePublic.ws.send(JSON.stringify({ op: "ping" }));
+      expect((await largePublic.frameAt(2)).op).toBe("pong");
 
       // An owner role taken away stops bypassing the rules on an already-open socket.
       await owner().admin().setRole(ctx.endUserId, ["owner"]);
@@ -787,7 +793,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       await owner().create("posts", { public: false, title: "secret" });
       dev.ws.send(JSON.stringify({ op: "ping" }));
       expect((await dev.frameAt(2)).op).toBe("pong");
-      for (const c of [small, large, dev]) c.ws.close();
+      for (const c of [small, large, largePublic, dev]) c.ws.close();
     } finally {
       globalThis.fetch = origFetch;
     }

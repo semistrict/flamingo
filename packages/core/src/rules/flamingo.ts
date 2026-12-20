@@ -6,6 +6,7 @@ import {
   type AllowEvaluation,
   type AuthContext,
   type OrderByClause,
+  type QueryWhere,
   type RecordEnvelope,
   type RuleMethod,
   type RulesDiagnostic,
@@ -27,6 +28,7 @@ import {
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { indexedFieldsDiagnostics } from "../indexing.ts";
 import { printRules } from "./printer.ts";
+import { buildQueryProbeResources } from "./query-probe.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
 
 /**
@@ -210,7 +212,7 @@ export interface AuthorizeInput {
   resource: RulesDocument | null;
   /** Document data after a create/update (`request.resource.data`). */
   requestData?: Record<string, unknown> | null;
-  query?: { limit?: number; orderBy?: OrderByClause[] };
+  query?: { limit?: number; orderBy?: OrderByClause[]; where?: QueryWhere };
   time?: Date;
   /** When true (used by `rules_test`), attach failing sub-condition/function checks to evaluations. */
   trace?: boolean;
@@ -258,17 +260,18 @@ export class DatabaseRules {
   }
 
   /**
-   * Rules are not filters: a query succeeds only if `allow list` holds for every
-   * document it matches. With no matching documents, the query is denied only when every
-   * applicable `allow list` condition is definitively `false` without reading `resource`.
+   * Rules are not filters: a query is statically proven from the caller's auth, `request.query`,
+   * and exact equality constraints in `where` BEFORE inspecting stored documents, so authorization
+   * never leaks whether hidden documents exist or match. After the static proof passes, every
+   * matched document is also checked against `allow list` as defense-in-depth.
    */
   assertQueryAllowed(input: {
     auth: AuthContext;
     /** What denials name: the collection path, collection-group ID, or subtree prefix queried. */
     scope: string;
-    /** The single collection queried, if any; used to decide queries that match no documents. */
+    /** The single collection queried, if any. */
     collectionPath: string | null;
-    /** For collection-group and subtree queries: what they span (decides when they match nothing). */
+    /** For collection-group and subtree queries: what they span. */
     span?: QuerySpan;
     documents: readonly RulesDocument[];
     query: AuthorizeInput["query"];
@@ -278,6 +281,8 @@ export class DatabaseRules {
       throw ruleDenied({ method: "list", path: input.scope, auth: input.auth }, []);
     }
     if (this.bypassOwners && isDatabaseOwner(input.auth)) return;
+    const rulesNotFiltersHint =
+      "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.";
     // Denials name the queried collection, never the offending document: its ID may be private.
     const denied = (path: string, evaluations: AllowEvaluation[], hint?: string) =>
       ruleDenied(
@@ -285,46 +290,71 @@ export class DatabaseRules {
         evaluations.map(withoutErrorText),
         hint ? { hint } : undefined,
       );
-    // One request: every document's evaluation shares the get()/exists() budget and cache.
+    // One request: static probes and every matched document share the get()/exists() budget and cache.
     const access = new DocumentAccess();
+    const now = new Date();
+    const authValue = authToRulesValue(input.auth);
+    const queryValue = rulesQuery(input.query);
+    const timeValue = RulesTimestamp.fromMillis(now.getTime());
+    const probes = buildQueryProbeResources(input.query?.where, input.collectionPath);
+
+    // 1. Static proof FIRST (independent of whether any documents exist or match):
+    //    every probe combination derived from `where` must evaluate to `allowed: true`.
+    if (input.collectionPath !== null) {
+      for (const probe of probes) {
+        const probePath = `${input.collectionPath}/${probe.docId ?? UNKNOWN_SEGMENT}`;
+        const decision = evaluateRules(
+          this.compiled,
+          {
+            method: "list",
+            path: probePath,
+            auth: authValue,
+            resource: probe.resource,
+            requestResource: null,
+            time: timeValue,
+            query: queryValue,
+          },
+          this.reader(probePath, "list", null, { onRead: input.onRead }),
+          access,
+        );
+        if (!decision.allowed) {
+          throw denied(
+            input.scope,
+            decision.evaluations,
+            decision.evaluations.length > 0 ? rulesNotFiltersHint : undefined,
+          );
+        }
+      }
+    } else {
+      const span = input.span ?? { kind: "subtree", prefix: "*" };
+      const reader = this.reader(null, null, null, { onRead: input.onRead });
+      for (const probe of probes) {
+        const decision = evaluateListForSpan(
+          this.compiled,
+          span,
+          { auth: authValue, resource: probe.resource, time: timeValue, query: queryValue },
+          reader,
+          access,
+        );
+        if (!decision.allowed) {
+          throw denied(
+            input.scope,
+            decision.evaluations,
+            decision.evaluations.length > 0 ? rulesNotFiltersHint : undefined,
+          );
+        }
+      }
+    }
+
+    // 2. Defense-in-depth: also verify every matched document against `allow list`.
     for (const doc of input.documents) {
       const decision = this.evaluate(
-        { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query, onRead: input.onRead },
+        { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query, time: now, onRead: input.onRead },
         access,
       );
       if (!decision.allowed) {
-        throw denied(
-          input.scope,
-          decision.evaluations,
-          "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.",
-        );
+        throw denied(input.scope, decision.evaluations, rulesNotFiltersHint);
       }
-    }
-    if (input.documents.length === 0 && input.collectionPath !== null) {
-      const decision = this.evaluate(
-        {
-          method: "list",
-          path: `${input.collectionPath}/${UNKNOWN_SEGMENT}`,
-          auth: input.auth,
-          resource: null,
-          query: input.query,
-          onRead: input.onRead,
-        },
-        access,
-      );
-      if (!couldAdmitSomeDocument(decision)) throw denied(input.scope, decision.evaluations);
-    }
-    // Collection groups and subtrees span paths of any depth, so no single probe stands for them:
-    // with no matches they are denied unless an `allow list` for a path in the span could hold.
-    if (input.documents.length === 0 && input.collectionPath === null) {
-      const decision = evaluateListForSpan(
-        this.compiled,
-        input.span ?? { kind: "subtree", prefix: "*" },
-        { auth: authToRulesValue(input.auth), time: RulesTimestamp.fromMillis(Date.now()), query: rulesQuery(input.query) },
-        this.reader(null, null, null, { onRead: input.onRead }),
-        access,
-      );
-      if (!couldAdmitSomeDocument(decision)) throw denied(input.scope, decision.evaluations);
     }
   }
 
@@ -413,14 +443,6 @@ export class DatabaseRules {
     return path.segments.join("/");
   }
 
-}
-
-/**
- * For a query that matched nothing: a condition that held, or that errored on the unknown
- * document, could admit some document. One cut short by a work limit proves nothing: deny.
- */
-function couldAdmitSomeDocument(decision: RulesDecision): boolean {
-  return decision.allowed || (!decision.exhausted && decision.evaluations.some((e) => e.error !== undefined));
 }
 
 /** `request.query` for a `list` request. */

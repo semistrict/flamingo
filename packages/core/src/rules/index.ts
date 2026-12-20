@@ -3,6 +3,7 @@ export * from "./parser.ts";
 export * from "./printer.ts";
 export * from "./evaluate.ts";
 export * from "./engine.ts";
+export * from "./query-probe.ts";
 export * from "./flamingo.ts";
 export * from "./audit.ts";
 export * from "./defaults.ts";

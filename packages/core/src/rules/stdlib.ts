@@ -9,6 +9,7 @@ import {
   RulesSet,
   RulesTimestamp,
   checkInt,
+  isUnknownValue,
   stringify,
   typeOf,
   type RulesValue,
@@ -301,19 +302,25 @@ function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSo
   switch (name) {
     case "size":
       arity(name, args, 0, pos);
+      if (map.partial) throw new RulesEvalError("Cannot call 'size()' on an unconstrained query map", pos);
       return BigInt(map.size);
     case "keys":
       arity(name, args, 0, pos);
+      if (map.partial) throw new RulesEvalError("Cannot call 'keys()' on an unconstrained query map", pos);
       work.charge(map.size);
       return map.keys();
     case "values":
       arity(name, args, 0, pos);
+      if (map.partial) throw new RulesEvalError("Cannot call 'values()' on an unconstrained query map", pos);
       work.charge(map.size);
       return map.values();
     case "diff": {
       arity(name, args, 1, pos);
       const other = args[0];
       if (!(other instanceof RulesMap)) throw new RulesEvalError("diff() expects a map", pos);
+      if (map.partial || other.partial) {
+        throw new RulesEvalError("Cannot call 'diff()' on an unconstrained query map", pos);
+      }
       return new RulesMapDiff(map, other, work);
     }
     case "get": {
@@ -327,8 +334,18 @@ function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSo
       }
       let cur: RulesValue = map;
       for (const k of keys as string[]) {
-        if (!(cur instanceof RulesMap) || !cur.has(k)) return fallback;
-        cur = cur.get(k)!;
+        if (!(cur instanceof RulesMap)) return fallback;
+        if (!cur.has(k)) {
+          if (cur.partial) {
+            throw new RulesEvalError(`Key '${k}' is not constrained by the query`, pos);
+          }
+          return fallback;
+        }
+        const next: RulesValue = cur.get(k)!;
+        if (isUnknownValue(next)) {
+          throw new RulesEvalError(`Key '${k}' is not constrained by the query`, pos);
+        }
+        cur = next;
       }
       return cur;
     }

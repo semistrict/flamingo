@@ -295,33 +295,157 @@ export function evaluateRules(
 export type QuerySpan = { kind: "group"; collectionId: string } | { kind: "subtree"; prefix: string };
 
 /**
- * For a collection-group or subtree query that matched no documents: evaluate the `allow list`
- * statements of every match block that some document in the span could reach, with the document
- * path's unknown segments (and so its wildcards) unknown and no `resource`. A condition that is
- * `true`, or that depends on the unknowns (an evaluation error), could admit some document;
- * definitively `false` ones cannot, and rules for paths outside the span never count.
+ * Statically evaluate `allow list` across every representative path a collection-group or subtree
+ * query span overlaps. Requires at least one overlapping path and requires EVERY overlapping path
+ * to evaluate to `allowed: true` so a permissive rule on one collection cannot mask a restricted
+ * collection in the same span.
  */
 export function evaluateListForSpan(
   rules: CompiledRules,
   span: QuerySpan,
-  request: Omit<RulesRequest, "method" | "path" | "resource" | "requestResource">,
+  request: Omit<RulesRequest, "method" | "path" | "resource" | "requestResource"> & { resource?: RulesValue },
   reader: DocumentReader,
   access: DocumentAccess = new DocumentAccess(),
 ): RulesDecision {
-  const candidates: MatchedAllow[] = [];
-  const budget = { bindings: 0 };
-  try {
-    for (const segments of spanPaths(span, maxPatternDepth(rules.ast.matches))) {
-      const path = segments.join("/");
-      const listRequest: RulesRequest = { ...request, method: "list", path, resource: null, requestResource: null };
-      const root = rootScope(rules, listRequest, documentRulesPath(path));
-      collectMatchingAllows(rules.ast.matches, segments, root, "", "list", candidates, budget);
-    }
-  } catch (err) {
-    if (!(err instanceof MatchLimitExceeded)) throw err;
-    return { allowed: false, evaluations: [{ match: "/", methods: [], result: false, error: err.message }], exhausted: true };
+  const repPaths = collectSpanRepresentativePaths(rules.ast.matches, span);
+  if (repPaths.length === 0) {
+    return { allowed: false, evaluations: [] };
   }
-  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(access.work), access));
+
+  let lastEvaluations: AllowEvaluation[] = [];
+  for (const segments of repPaths) {
+    const decision = evaluateRules(
+      rules,
+      {
+        ...request,
+        method: "list",
+        path: segments.join("/"),
+        resource: request.resource ?? null,
+        requestResource: null,
+      },
+      reader,
+      access,
+    );
+    lastEvaluations = decision.evaluations;
+    if (decision.exhausted || !decision.allowed) {
+      return decision;
+    }
+  }
+  return { allowed: true, evaluations: lastEvaluations };
+}
+
+function collectRulePatterns(
+  blocks: readonly RulesMatchBlock[],
+  prefix: readonly RulesPathPatternSegment[],
+  out: RulesPathPatternSegment[][],
+): void {
+  for (const block of blocks) {
+    const full = [...prefix, ...block.segments];
+    if (block.allows.length > 0) out.push(full);
+    collectRulePatterns(block.matches, full, out);
+  }
+}
+
+function collectSpanRepresentativePaths(
+  blocks: readonly RulesMatchBlock[],
+  span: QuerySpan,
+): string[][] {
+  const patterns: RulesPathPatternSegment[][] = [];
+  collectRulePatterns(blocks, [], patterns);
+
+  const byPath = new Map<string, string[]>();
+  const addPath = (segments: string[]) => {
+    if (segments.length >= 2 && segments.length % 2 === 0) {
+      byPath.set(segments.join("/"), segments);
+    }
+  };
+
+  let needsGenericSpanPaths = false;
+  const prefixSegs =
+    span.kind === "subtree" ? (span.prefix === "*" || span.prefix === "" ? [] : span.prefix.split("/")) : [];
+
+  for (const pattern of patterns) {
+    const recIdx = pattern.findIndex((seg) => seg.kind === "recursive");
+    if (recIdx === -1) {
+      if (pattern.length < 2 || pattern.length % 2 !== 0) continue;
+      if (span.kind === "group") {
+        const colSeg = pattern[pattern.length - 2]!;
+        if (colSeg.kind === "literal" && colSeg.value !== span.collectionId) continue;
+        const rep = pattern.map((seg, i) => {
+          if (i === pattern.length - 2) return span.collectionId;
+          if (i % 2 === 0 && seg.kind === "literal") return seg.value;
+          return UNKNOWN_SEGMENT;
+        });
+        addPath(rep);
+      } else {
+        if (pattern.length < prefixSegs.length) continue;
+        let compatible = true;
+        for (let i = 0; i < prefixSegs.length; i++) {
+          const seg = pattern[i]!;
+          if (seg.kind === "literal" && seg.value !== prefixSegs[i]) {
+            compatible = false;
+            break;
+          }
+        }
+        if (!compatible) continue;
+        const rep = pattern.map((seg, i) => {
+          if (i < prefixSegs.length) return prefixSegs[i]!;
+          if (i % 2 === 0 && seg.kind === "literal") return seg.value;
+          return UNKNOWN_SEGMENT;
+        });
+        addPath(rep);
+      }
+      continue;
+    }
+
+    const head = pattern.slice(0, recIdx);
+    const tail = pattern.slice(recIdx + 1);
+    if (span.kind === "group") {
+      if (tail.length >= 2) {
+        const tailCol = tail[tail.length - 2]!;
+        if (tailCol.kind === "literal" && tailCol.value !== span.collectionId) continue;
+      }
+      const hasLiteralHead = head.some((seg) => seg.kind === "literal");
+      if (!hasLiteralHead) {
+        needsGenericSpanPaths = true;
+      } else {
+        const anchored = head.map((seg, i) => (i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT));
+        if (anchored.length % 2 === 1) anchored.push(UNKNOWN_SEGMENT);
+        addPath([...anchored, span.collectionId, UNKNOWN_SEGMENT]);
+      }
+    } else {
+      let compatible = true;
+      for (let i = 0; i < Math.min(head.length, prefixSegs.length); i++) {
+        const seg = head[i]!;
+        if (seg.kind === "literal" && seg.value !== prefixSegs[i]) {
+          compatible = false;
+          break;
+        }
+      }
+      if (!compatible) continue;
+      const tailLiteralsBeyondPrefix = head.slice(prefixSegs.length).some((seg) => seg.kind === "literal");
+      if (!tailLiteralsBeyondPrefix) {
+        needsGenericSpanPaths = true;
+      } else {
+        const anchored = head.map((seg, i) => {
+          if (i < prefixSegs.length) return prefixSegs[i]!;
+          return i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT;
+        });
+        if (anchored.length % 2 === 1) anchored.push(UNKNOWN_SEGMENT);
+        if (anchored.length === 0) anchored.push(UNKNOWN_SEGMENT, UNKNOWN_SEGMENT);
+        addPath(anchored);
+        addPath([...anchored, UNKNOWN_SEGMENT, UNKNOWN_SEGMENT]);
+      }
+    }
+  }
+
+  if (needsGenericSpanPaths) {
+    for (const segments of spanPaths(span, maxPatternDepth(blocks))) {
+      addPath(segments);
+    }
+  }
+
+  return [...byPath.values()];
 }
 
 /** Longest chain of path-pattern segments through nested match blocks. */
@@ -478,8 +602,7 @@ function bindPattern(
     const actual = segments[p];
     if (actual === undefined) return [];
     if (seg.kind === "literal") {
-      // An unknown segment (an empty query's document ID) could be any ID, literal ones included.
-      if (seg.value !== actual && actual !== UNKNOWN_SEGMENT) return [];
+      if (seg.value !== actual) return [];
     } else {
       bindings.push([seg.name, segmentValue(actual)]);
     }

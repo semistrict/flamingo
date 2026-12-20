@@ -23,6 +23,23 @@ export type RulesValue =
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
 
+/**
+ * Sentinel path segment for static query proving when a document ID or wildcard segment is not
+ * constrained by the query. (`\0` never appears in real document IDs.)
+ */
+export const UNKNOWN_SEGMENT = "\u0000unknown";
+
+/** Sentinel value for fields and path wildcards not statically constrained by a query. */
+export const UNKNOWN_VALUE: unique symbol = Symbol("unknown");
+
+/** `UNKNOWN_VALUE` typed as `RulesValue` for storing inside partial probe maps and scopes. */
+export const UNKNOWN_RULES_VALUE: RulesValue = UNKNOWN_VALUE as unknown as RulesValue;
+
+/** Whether `value` is the static-proving unknown sentinel. */
+export function isUnknownValue(value: unknown): boolean {
+  return value === UNKNOWN_VALUE;
+}
+
 /** Evaluation error. Inside an `allow` condition it means "deny". */
 export class RulesEvalError extends Error {
   readonly pos: RulesSourcePos | null;
@@ -43,11 +60,17 @@ export class RulesLimitError extends RulesEvalError {
 
 export class RulesMap {
   readonly entries: ReadonlyMap<string, RulesValue>;
-  constructor(entries: Iterable<[string, RulesValue]> = []) {
+  /**
+   * When true, unmentioned keys represent unknown values (static query probe) rather than absent
+   * keys. Operations that rely on absence or the complete key set throw `RulesEvalError`.
+   */
+  readonly partial: boolean;
+  constructor(entries: Iterable<[string, RulesValue]> = [], opts?: { partial?: boolean }) {
     this.entries = new Map(entries);
+    this.partial = opts?.partial === true;
   }
-  static of(obj: Record<string, RulesValue>): RulesMap {
-    return new RulesMap(Object.entries(obj));
+  static of(obj: Record<string, RulesValue>, opts?: { partial?: boolean }): RulesMap {
+    return new RulesMap(Object.entries(obj), opts);
   }
   has(key: string): boolean {
     return this.entries.has(key);
@@ -239,6 +262,9 @@ function isNumeric(v: RulesValue): v is bigint | number {
 
 export function rulesEquals(a: RulesValue, b: RulesValue, work?: WorkBudget): boolean {
   work?.charge(1);
+  if (isUnknownValue(a) || isUnknownValue(b)) {
+    throw new RulesEvalError("Cannot compare a value not constrained by the query");
+  }
   if (isNumeric(a) && isNumeric(b)) {
     return typeof a === typeof b ? a === b : Number(a) === Number(b);
   }
@@ -249,7 +275,11 @@ export function rulesEquals(a: RulesValue, b: RulesValue, work?: WorkBudget): bo
     return Array.isArray(b) && a.length === b.length && a.every((item, i) => rulesEquals(item, b[i]!, work));
   }
   if (a instanceof RulesMap) {
-    if (!(b instanceof RulesMap) || a.size !== b.size) return false;
+    if (!(b instanceof RulesMap)) return false;
+    if (a.partial || b.partial) {
+      throw new RulesEvalError("Cannot compare an unconstrained query map for equality");
+    }
+    if (a.size !== b.size) return false;
     for (const [key, value] of a.entries) {
       if (!b.has(key) || !rulesEquals(value, b.get(key)!, work)) return false;
     }
@@ -259,12 +289,19 @@ export function rulesEquals(a: RulesValue, b: RulesValue, work?: WorkBudget): bo
     return b instanceof RulesSet && a.items.length === b.items.length && a.items.every((i) => b.has(i, work));
   }
   if (a instanceof RulesPath) {
+    if (!(b instanceof RulesPath)) return false;
     work?.charge(a.segments.length);
-    return (
-      b instanceof RulesPath &&
-      a.segments.length === b.segments.length &&
-      a.segments.every((s, i) => s === b.segments[i])
-    );
+    if (a.segments.length !== b.segments.length) return false;
+    let sawUnknown = false;
+    for (let i = 0; i < a.segments.length; i++) {
+      if (a.segments[i] === UNKNOWN_SEGMENT || b.segments[i] === UNKNOWN_SEGMENT) {
+        sawUnknown = true;
+      } else if (a.segments[i] !== b.segments[i]) {
+        return false;
+      }
+    }
+    if (sawUnknown) throw new RulesEvalError("Cannot compare a path with unconstrained segments");
+    return true;
   }
   if (a instanceof RulesTimestamp) return b instanceof RulesTimestamp && a.epochNanos === b.epochNanos;
   if (a instanceof RulesDuration) return b instanceof RulesDuration && a.nanos === b.nanos;
@@ -274,6 +311,9 @@ export function rulesEquals(a: RulesValue, b: RulesValue, work?: WorkBudget): bo
 /** Three-way comparison for `<`, `<=`, `>`, `>=`. Throws for incomparable operands. */
 export function rulesCompare(a: RulesValue, b: RulesValue, pos: RulesSourcePos | undefined, work?: WorkBudget): number {
   work?.charge(1);
+  if (isUnknownValue(a) || isUnknownValue(b)) {
+    throw new RulesEvalError("Cannot compare a value not constrained by the query", pos);
+  }
   if (isNumeric(a) && isNumeric(b)) {
     if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
     const x = Number(a);
@@ -322,11 +362,13 @@ export function fromJson(value: unknown): RulesValue {
 
 /** Convert a rules value back into plain JSON (used for traces and debug output). */
 export function toJson(value: RulesValue, work?: WorkBudget): unknown {
+  if (isUnknownValue(value)) throw new RulesEvalError("Cannot convert an unconstrained query value to JSON");
   work?.charge(typeof value === "string" ? value.length + 1 : 1);
   if (typeof value === "bigint") return Number(value);
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((v) => toJson(v, work));
   if (value instanceof RulesMap) {
+    if (value.partial) throw new RulesEvalError("Cannot convert an unconstrained query map to JSON");
     work?.charge(value.size);
     return Object.fromEntries(value.keys().map((k) => [k, toJson(value.get(k)!, work)]));
   }
@@ -343,11 +385,17 @@ export function toJson(value: RulesValue, work?: WorkBudget): unknown {
 
 /** `string(value)` conversion. */
 export function stringify(value: RulesValue, work?: WorkBudget): string {
+  if (isUnknownValue(value)) throw new RulesEvalError("Cannot convert an unconstrained query value to string");
   if (typeof value === "string") return value;
   if (value === null) return "null";
   if (typeof value === "boolean" || typeof value === "bigint") return String(value);
   if (typeof value === "number") return Number.isInteger(value) ? value.toFixed(1) : String(value);
-  if (value instanceof RulesPath) return value.toString();
+  if (value instanceof RulesPath) {
+    if (value.segments.includes(UNKNOWN_SEGMENT)) {
+      throw new RulesEvalError("Cannot convert a path with unconstrained segments to string");
+    }
+    return value.toString();
+  }
   if (value instanceof RulesTimestamp) return value.toDate().toISOString();
   return JSON.stringify(toJson(value, work));
 }

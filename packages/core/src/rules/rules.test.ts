@@ -697,12 +697,14 @@ describe("rules evaluation", () => {
     const alice = member("usr_alice");
     const mine = doc("notes/n1", { owner: "usr_alice" });
     const theirs = doc("notes/n2", { owner: "usr_bob" });
-    const query = { limit: 25 };
+    const constrained = { limit: 25, where: { owner: "usr_alice" } };
+    const unconstrained = { limit: 25 };
 
-    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine], query })).not.toThrow();
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine], query: constrained })).not.toThrow();
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [], query: constrained })).not.toThrow();
     let err: FlamingoError | null = null;
     try {
-      rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine, theirs], query });
+      rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine, theirs], query: constrained });
     } catch (e) {
       err = e as FlamingoError;
     }
@@ -720,29 +722,58 @@ describe("rules evaluation", () => {
       "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.",
     );
 
-    // Empty results: allowed unless every applicable condition is definitively false.
-    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [], query })).not.toThrow();
-    expect(() => rules.assertQueryAllowed({ auth: unauthenticated, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
+    // Unconstrained queries fail statically even when 0 documents match (no existence oracle).
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [], query: unconstrained })).toThrow(
+      "Operation 'list' on 'notes' denied by rules: no 'allow list' condition evaluated to true.",
+    );
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine], query: unconstrained })).toThrow(
+      "Operation 'list' on 'notes' denied by rules: no 'allow list' condition evaluated to true.",
+    );
+    expect(() => rules.assertQueryAllowed({ auth: unauthenticated, scope: "public", collectionPath: "public", documents: [], query: unconstrained })).toThrow(
       "Operation 'list' on 'public' denied by rules: a signed-in member of this organization is required.",
     );
-    expect(() => rules.assertQueryAllowed({ auth: nonMember, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
+    expect(() => rules.assertQueryAllowed({ auth: nonMember, scope: "public", collectionPath: "public", documents: [], query: unconstrained })).toThrow(
       "Operation 'list' on 'public' denied by rules: a signed-in member of this organization is required.",
     );
-    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "secret", collectionPath: "secret", documents: [], query })).toThrow(
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "secret", collectionPath: "secret", documents: [], query: unconstrained })).toThrow(
       "Operation 'list' on 'secret' denied by rules: no 'allow list' statement matches 'secret'.",
     );
   });
 
-  it("decides empty queries from what does not depend on the unknown document", () => {
-    // Listing your own document by ID: unknown until a document exists, so an empty result is allowed.
+  it("requires static proof for wildcard-dependent rules instead of admitting unconstrained empty queries", () => {
+    // Listing by document ID wildcard requires constraining `id` to the caller's uid.
     const own = rulesFor(`match /profiles/{uid} { allow list: if uid == request.auth.uid; }`);
     expect(() =>
       own.assertQueryAllowed({ auth: member("usr_alice"), scope: "profiles", collectionPath: "profiles", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      own.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "profiles",
+        collectionPath: "profiles",
+        documents: [],
+        query: { where: { id: "usr_alice" } },
+      }),
     ).not.toThrow();
-    // A part that does not involve the ID still decides on its own (`unknown && false` is false).
+    expect(() =>
+      own.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "profiles",
+        collectionPath: "profiles",
+        documents: [],
+        query: { where: { id: "usr_bob" } },
+      }),
+    ).toThrow("denied by rules");
+    // A part that does not involve the ID still decides on its own.
     const closed = rulesFor(`match /profiles/{uid} { allow list: if uid == request.auth.uid && request.time == null; }`);
     expect(() =>
-      closed.assertQueryAllowed({ auth: member("usr_alice"), scope: "profiles", collectionPath: "profiles", documents: [], query: {} }),
+      closed.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "profiles",
+        collectionPath: "profiles",
+        documents: [],
+        query: { where: { id: "usr_alice" } },
+      }),
     ).toThrow("denied by rules");
   });
 
@@ -804,16 +835,37 @@ describe("rules evaluation", () => {
     ).toThrow("denied by rules");
   });
 
-  it("admits empty queries that a rule for one fixed document could satisfy", () => {
+  it("requires an id constraint when a rule matches only one fixed document", () => {
     const rules = rulesFor(`match /settings/global { allow list: if request.auth != null; }`);
     expect(() =>
       rules.assertQueryAllowed({ auth: member("usr_alice"), scope: "settings", collectionPath: "settings", documents: [], query: {} }),
-    ).not.toThrow();
-    expect(() =>
-      rules.assertQueryAllowed({ auth: unauthenticated, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
     ).toThrow("denied by rules");
     expect(() =>
-      rules.assertQueryAllowed({ auth: nonMember, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
+      rules.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "settings",
+        collectionPath: "settings",
+        documents: [],
+        query: { where: { id: "global" } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      rules.assertQueryAllowed({
+        auth: unauthenticated,
+        scope: "settings",
+        collectionPath: "settings",
+        documents: [],
+        query: { where: { id: "global" } },
+      }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      rules.assertQueryAllowed({
+        auth: nonMember,
+        scope: "settings",
+        collectionPath: "settings",
+        documents: [],
+        query: { where: { id: "global" } },
+      }),
     ).toThrow("denied by rules");
   });
 
@@ -832,8 +884,9 @@ describe("rules evaluation", () => {
 
   it("shares regex work across documents while giving each query a fresh budget", () => {
     const rules = rulesFor("match /tasks/{t} { allow list: if resource.data.name.matches('a+'); }");
-    const input = { auth: member("usr_alice"), scope: "tasks", collectionPath: "tasks", query: {} };
-    const documents = ["a", "b", "c"].map((id) => doc(`tasks/${id}`, { name: "a".repeat(200_000) }));
+    const name = "a".repeat(100_000);
+    const input = { auth: member("usr_alice"), scope: "tasks", collectionPath: "tasks", query: { where: { name } } };
+    const documents = ["a", "b", "c"].map((id) => doc(`tasks/${id}`, { name }));
     expect(() => rules.assertQueryAllowed({ ...input, documents })).toThrow("denied by rules");
     for (const document of documents) {
       expect(() => rules.assertQueryAllowed({ ...input, documents: [document] })).not.toThrow();
@@ -851,8 +904,14 @@ describe("rules evaluation", () => {
     );
     const tasks = (n: number) => Array.from({ length: n }, (_, i) => doc(`tasks/t${i}`, { project: `p${i}` }));
     const run = (documents: RulesDocument[]) => () =>
-      rules.assertQueryAllowed({ auth: member("usr_alice"), scope: "tasks", collectionPath: "tasks", documents, query: {} });
-    // settings/global (read once) + 9 projects = 10 distinct documents.
+      rules.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "tasks",
+        collectionPath: "tasks",
+        documents,
+        query: { where: { project: { $in: documents.map((d) => d.data.project as string) } } },
+      });
+    // settings/global (read once) + 9 projects = 10 distinct documents (cached across probe + doc checks).
     expect(run(tasks(9))).not.toThrow();
     expect(run(tasks(10))).toThrow("denied by rules");
   });
@@ -1407,5 +1466,257 @@ describe("built-in flamingo:comments rules", () => {
         requestData: { emojis: "not-a-list" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("query static proving (zero hidden-document oracle)", () => {
+  it("produces identical RULE_DENIED for Mallory regardless of whether Bob's document matches or is absent", () => {
+    const rules = rulesFor(`match /salaries/{id} {
+      allow get, list: if resource.data.owner == request.auth.uid;
+    }`);
+    const bob = member("usr_bob");
+    const mallory = member("usr_mallory");
+    const bobDoc = doc("salaries/s_bob", { owner: "usr_bob", amount: 182000 });
+
+    const captureCode = (auth: AuthContext, where: Record<string, unknown> | undefined, documents: RulesDocument[]) => {
+      try {
+        rules.assertQueryAllowed({
+          auth,
+          scope: "salaries",
+          collectionPath: "salaries",
+          documents,
+          query: { limit: 25, ...(where ? { where } : {}) },
+        });
+        return "ALLOWED";
+      } catch (err) {
+        return (err as FlamingoError).code;
+      }
+    };
+
+    // Every unauthorized query by Mallory must yield RULE_DENIED identically for [bobDoc] AND [].
+    const malloryQueries: Array<Record<string, unknown> | undefined> = [
+      undefined,
+      { owner: "usr_bob", amount: { $gt: 150000 } },
+      { owner: "usr_bob", amount: { $gt: 200000 } },
+      { amount: { $gt: 150000 } },
+      { amount: { $gt: 200000 } },
+      { owner: { $eq: "usr_bob" }, amount: { $gt: 200000 } },
+      { owner: { $in: ["usr_mallory", "usr_bob"] } },
+      { owner: { $in: [] } },
+      { owner: { $startsWith: "usr_" } },
+      { owner: { $ne: "usr_alice" } },
+      { $or: [{ owner: "usr_mallory" }, { amount: { $gt: 200000 } }] },
+    ];
+    for (const where of malloryQueries) {
+      expect(captureCode(mallory, where, [bobDoc])).toBe("RULE_DENIED");
+      expect(captureCode(mallory, where, [])).toBe("RULE_DENIED");
+    }
+
+    // Bob's properly constrained queries succeed whether matching docs exist or not.
+    expect(captureCode(bob, { owner: "usr_bob", amount: { $gt: 150000 } }, [bobDoc])).toBe("ALLOWED");
+    expect(captureCode(bob, { owner: "usr_bob", amount: { $gt: 200000 } }, [])).toBe("ALLOWED");
+    expect(captureCode(bob, { owner: { $eq: "usr_bob" }, amount: { $gt: 200000 } }, [])).toBe("ALLOWED");
+    expect(captureCode(bob, { owner: { $in: ["usr_bob"] } }, [])).toBe("ALLOWED");
+    expect(captureCode(bob, { $and: [{ owner: "usr_bob" }, { amount: { $gt: 200000 } }] }, [])).toBe("ALLOWED");
+  });
+
+  it("supports $eq, $in, dotted nested fields, $ts timestamps, system fields, and 3-valued || with request.query", () => {
+    const bob = member("usr_bob");
+    const mallory = member("usr_mallory");
+
+    // Dotted nested field paths
+    const nested = rulesFor(`match /records/{id} {
+      allow list: if resource.data.meta.owner == request.auth.uid;
+    }`);
+    expect(() =>
+      nested.assertQueryAllowed({
+        auth: bob,
+        scope: "records",
+        collectionPath: "records",
+        documents: [],
+        query: { where: { "meta.owner": "usr_bob" } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      nested.assertQueryAllowed({
+        auth: mallory,
+        scope: "records",
+        collectionPath: "records",
+        documents: [],
+        query: { where: { "meta.owner": "usr_bob" } },
+      }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      nested.assertQueryAllowed({
+        auth: bob,
+        scope: "records",
+        collectionPath: "records",
+        documents: [],
+        query: { where: { "meta.other": "x" } },
+      }),
+    ).toThrow("denied by rules");
+
+    // $in with multiple allowed values vs one disallowed value
+    const tagged = rulesFor(`match /posts/{id} {
+      allow list: if resource.data.status in ['published', 'featured'];
+    }`);
+    expect(() =>
+      tagged.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { where: { status: { $in: ["published", "featured"] } } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      tagged.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { where: { status: { $in: ["published", "draft"] } } },
+      }),
+    ).toThrow("denied by rules");
+    // Oversized $in (> 64 combinations) falls back to unconstrained -> denied
+    expect(() =>
+      tagged.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { where: { status: { $in: Array.from({ length: 65 }, () => "published") } } },
+      }),
+    ).toThrow("denied by rules");
+
+    // 3-valued || with request.query.limit
+    const posts = rulesFor(`match /posts/{id} {
+      allow list: if resource.data.public == true || request.query.limit <= 10;
+    }`);
+    expect(() =>
+      posts.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { limit: 5 },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      posts.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { limit: 50 },
+      }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      posts.assertQueryAllowed({
+        auth: mallory,
+        scope: "posts",
+        collectionPath: "posts",
+        documents: [],
+        query: { limit: 50, where: { public: true } },
+      }),
+    ).not.toThrow();
+
+    // $ts timestamp equality
+    const dated = rulesFor(`match /events/{id} {
+      allow list: if resource.data.at == timestamp.date(2026, 1, 1);
+    }`);
+    expect(() =>
+      dated.assertQueryAllowed({
+        auth: bob,
+        scope: "events",
+        collectionPath: "events",
+        documents: [],
+        query: { where: { at: { $eq: { $ts: "2026-01-01T00:00:00.000Z" } } } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      dated.assertQueryAllowed({
+        auth: bob,
+        scope: "events",
+        collectionPath: "events",
+        documents: [],
+        query: { where: { at: { $eq: { $ts: "2026-01-02T00:00:00.000Z" } } } },
+      }),
+    ).toThrow("denied by rules");
+
+    // Unknown resource.id / resource.flamingo / map.get() / 'in' must NOT bypass rules!
+    const byId = rulesFor(`match /items/{id} { allow list: if resource.id == request.auth.uid; }`);
+    expect(() =>
+      byId.assertQueryAllowed({ auth: bob, scope: "items", collectionPath: "items", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      byId.assertQueryAllowed({
+        auth: bob,
+        scope: "items",
+        collectionPath: "items",
+        documents: [],
+        query: { where: { id: "usr_bob" } },
+      }),
+    ).not.toThrow();
+
+    const byOwnerMeta = rulesFor(`match /items/{id} { allow list: if resource.flamingo.owner_id == request.auth.uid; }`);
+    expect(() =>
+      byOwnerMeta.assertQueryAllowed({ auth: bob, scope: "items", collectionPath: "items", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      byOwnerMeta.assertQueryAllowed({
+        auth: bob,
+        scope: "items",
+        collectionPath: "items",
+        documents: [],
+        query: { where: { ownerId: "usr_bob" } },
+      }),
+    ).not.toThrow();
+
+    // Partial map guards: get(key, default) and !(key in resource.data) must NOT treat unconstrained keys as absent!
+    const byDefault = rulesFor(`match /docs/{id} { allow list: if resource.data.get('restricted', false) == false; }`);
+    expect(() =>
+      byDefault.assertQueryAllowed({ auth: mallory, scope: "docs", collectionPath: "docs", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      byDefault.assertQueryAllowed({
+        auth: mallory,
+        scope: "docs",
+        collectionPath: "docs",
+        documents: [],
+        query: { where: { restricted: false } },
+      }),
+    ).not.toThrow();
+
+    const byAbsent = rulesFor(`match /docs/{id} { allow list: if !('secret' in resource.data); }`);
+    expect(() =>
+      byAbsent.assertQueryAllowed({ auth: mallory, scope: "docs", collectionPath: "docs", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+
+    // Subtree '*' must NOT allow bypassing a restricted collection when another collection is public!
+    const mixed = rulesFor(`
+      match /public/{id} { allow list: if true; }
+      match /salaries/{id} { allow list: if resource.data.owner == request.auth.uid; }
+    `);
+    expect(() =>
+      mixed.assertQueryAllowed({
+        auth: mallory,
+        scope: "*",
+        collectionPath: null,
+        span: { kind: "subtree", prefix: "*" },
+        documents: [],
+        query: { where: { amount: { $gt: 200000 } } },
+      }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      mixed.assertQueryAllowed({
+        auth: mallory,
+        scope: "public",
+        collectionPath: null,
+        span: { kind: "subtree", prefix: "public" },
+        documents: [],
+        query: {},
+      }),
+    ).not.toThrow();
   });
 });

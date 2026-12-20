@@ -9,6 +9,7 @@ import {
   RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
   validateQueryLimit,
+  validateQueryWhere,
   type AuthContext,
   type OperationCounts,
   type QueryKey,
@@ -21,6 +22,7 @@ import {
   type UsageMetric,
 } from "@flamingo/protocol";
 import {
+  extractQueryStringFieldValues,
   fromBase64Url,
   isDatabaseOwner,
   matchesWhere,
@@ -244,38 +246,60 @@ export class DatabaseQueryRunner {
     onRead?: (docPath: string) => void,
   ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string } {
     const scope = queryScopeOf(req);
-    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.deps.query.candidatesSync(scope, req);
-    const matched = candidates.map((rec) => this.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
+    validateQueryWhere(req.where);
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
-    this.deps.rulesStore.rulesForPath(req.collection).assertQueryAllowed({
+    const rulesScope =
+      scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix;
+    const rules = this.deps.rulesStore.rulesForPath(req.collection);
+    const queryAuth = { limit: req.limit, orderBy: req.orderBy, where: req.where };
+    // Statically prove query authorization BEFORE reading candidates so denied queries never leak
+    // hidden document existence, values, or scan limits.
+    rules.assertQueryAllowed({
       auth: hydrated,
-      scope: scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix,
+      scope: rulesScope,
       collectionPath,
       ...(scope.kind === "collection" ? {} : { span: scope }),
-      documents: matched,
-      query: { limit: req.limit, orderBy: req.orderBy },
+      documents: [],
+      query: queryAuth,
       ...(onRead ? { onRead } : {}),
     });
+    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.deps.query.candidatesSync(scope, req);
+    const matched = candidates.map((rec) => this.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
+    if (matched.length > 0) {
+      rules.assertQueryAllowed({
+        auth: hydrated,
+        scope: rulesScope,
+        collectionPath,
+        ...(scope.kind === "collection" ? {} : { span: scope }),
+        documents: matched,
+        query: queryAuth,
+        ...(onRead ? { onRead } : {}),
+      });
+    }
     if (isCommentsPath(req.collection)) {
       if (!isDatabaseOwner(hydrated) && !hydrated.bindingId) {
         const pages = this.deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
         const threadRouteCache = new Map<string, string | null>();
         const colSegs = req.collection.replace(/^\/+|\/+$/g, "").split("/");
-        const scopedThreadRoute =
+        const scopedRoutes =
           colSegs.length >= 2
-            ? this.deps.sitesStore.resolveCommentRouteSync(
-                `${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`,
-                null,
-                undefined,
-                threadRouteCache,
-              )
-            : null;
-        this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, scopedThreadRoute, {
-          path: req.collection,
-          method: "list",
-          cachedPages: pages,
-          onRead,
-        });
+            ? [
+                this.deps.sitesStore.resolveCommentRouteSync(
+                  `${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`,
+                  null,
+                  undefined,
+                  threadRouteCache,
+                ),
+              ]
+            : extractQueryStringFieldValues(req.where, "route");
+        for (const scopedRoute of scopedRoutes) {
+          this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, scopedRoute, {
+            path: req.collection,
+            method: "list",
+            cachedPages: pages,
+            onRead,
+          });
+        }
         for (const rec of matched) {
           if (!isCommentsPath(rec.path)) continue;
           const route = this.deps.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
