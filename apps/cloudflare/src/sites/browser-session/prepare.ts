@@ -101,6 +101,12 @@ export function isNavigationTimeout(err: unknown): boolean {
 
 export function mapBrowserError(err: unknown): FlamingoError {
   if (err instanceof FlamingoError) return err;
+  if (err instanceof Error && err.message.trim().startsWith("{")) {
+    const unwrapped = toFlamingoError(err);
+    if (unwrapped.code !== "INTERNAL_ERROR" || unwrapped.message !== err.message) {
+      return unwrapped;
+    }
+  }
   const message = err instanceof Error ? err.message : String(err);
   if (/\b429\b|rate limit|browser time limit|too many/i.test(message)) {
     return new FlamingoError("RATE_LIMITED", `Browser rendering rate limit reached: ${message}`, {

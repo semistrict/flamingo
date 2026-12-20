@@ -36,15 +36,20 @@ import type { Env } from "../../env.ts";
 import { defaultConnector, type PreviewBrowserConnector } from "./connector.ts";
 import * as diagnostics from "./diagnostics.ts";
 import * as interactions from "./interactions.ts";
-import { PreviewSessionRunner } from "./lease-runner.ts";
+import { PreviewSessionRunner, type PreviewBrowserServiceOptions } from "./lease-runner.ts";
 import * as navigation from "./navigation.ts";
 import { tabs as runTabs } from "./tabs.ts";
 
 export class PreviewBrowserService {
   private readonly runner: PreviewSessionRunner;
 
-  constructor(env: Env, origin: string, connector: PreviewBrowserConnector = defaultConnector) {
-    this.runner = new PreviewSessionRunner(env, origin, connector);
+  constructor(
+    env: Env,
+    origin: string,
+    connector: PreviewBrowserConnector = defaultConnector,
+    options?: PreviewBrowserServiceOptions,
+  ) {
+    this.runner = new PreviewSessionRunner(env, origin, connector, options);
   }
 
   /* ----------------------------- Navigation ----------------------------- */

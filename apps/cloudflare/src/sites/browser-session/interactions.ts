@@ -325,7 +325,7 @@ export async function handleDialog(
     };
     await runner.saveSession(auth, state, {
       leaseId,
-      expectedVersion: state.version,
+      expectedVersion: state.version ?? 0,
       releaseLease: true,
     });
     leaseHeld = false;

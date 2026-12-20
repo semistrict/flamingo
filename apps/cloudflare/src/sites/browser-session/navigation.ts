@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from "@cloudflare/puppeteer";
 import {
   createId,
+  FlamingoError,
   resolvePreviewDevice,
   type AuthContext,
   type BrowserNavigateInput,
@@ -44,15 +45,22 @@ export async function navigate(
   input: BrowserNavigateInput,
 ): Promise<BrowserSnapshotResult> {
   const member = memberStub(runner.env, auth);
-  const { leaseId, state: existing } = await runner.acquireSessionLease(auth, input.sessionId);
-  const leasedSessionId = existing?.sessionId ?? null;
-  let leaseHeld = leasedSessionId !== null;
+  const acquiredLease = await runner.acquireSessionLease(auth, input.sessionId, { createIfMissing: true });
+  let leaseId = acquiredLease.leaseId;
+  const existing = acquiredLease.state;
+  let leasedSessionId = existing?.sessionId ?? acquiredLease.reservedSessionId!;
+  let leasedExpectedVersion = existing ? (existing.version ?? 0) : 0;
+  let leaseHeld = true;
+  let stopHeartbeat = runner.startLeaseHeartbeat(auth, leasedSessionId, leaseId);
   const existingTab = existing ? existing.tabs[existing.activeTabIndex] : undefined;
 
   let browser: Browser | undefined;
   let backend: BrowserBackendAdapter | undefined;
   let newlyAcquiredBrowser = false;
+  let newlyAcquiredCdpSessionId: string | undefined;
   let newlyCreatedContext: BrowserContext | null = null;
+  let newlyCreatedContextId: string | undefined;
+  let state: PreviewBrowserSessionState | null = existing;
   try {
     const target = parseNavigateTarget(runner.origin, auth, input, existingTab);
     validateDraftHtmlSize(target.html);
@@ -94,7 +102,6 @@ export async function navigate(
       { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
     );
 
-    let state: PreviewBrowserSessionState | null = existing;
     let page: Page | null = null;
 
     if (state) {
@@ -113,6 +120,7 @@ export async function navigate(
               const created = await existingBackend.openContext(browser);
               page = created.page;
               newlyCreatedContext = created.context;
+              newlyCreatedContextId = created.browserContextId;
               if (created.browserContextId) tab.browserContextId = created.browserContextId;
             }
           }
@@ -122,17 +130,32 @@ export async function navigate(
           throw err;
         }
         // Permanently gone remote session — cleanly spin up a fresh one while queuing surviving handles for disposal.
+        await stopHeartbeat();
         await existingBackend.disconnect(browser);
         browser = undefined;
         await member
           .deletePreviewSession(state.sessionId, {
             leaseId,
-            expectedVersion: state.version,
+            expectedVersion: leasedExpectedVersion,
             queueDisposal: true,
           })
           .catch(() => {});
         leaseHeld = false;
         state = null;
+
+        const replacement = await runner.acquireSessionLease(auth, leasedSessionId, { createIfMissing: true });
+        leaseId = replacement.leaseId;
+        leasedSessionId = replacement.state?.sessionId ?? replacement.reservedSessionId!;
+        leasedExpectedVersion = replacement.state ? (replacement.state.version ?? 0) : 0;
+        leaseHeld = true;
+        stopHeartbeat = runner.startLeaseHeartbeat(auth, leasedSessionId, leaseId);
+        if (replacement.state) {
+          throw new FlamingoError(
+            "VERSION_CONFLICT",
+            `Preview browser session '${leasedSessionId}' was recreated by another operation.`,
+            { retryable: true, hint: "Retry browser_navigate against the refreshed session." },
+          );
+        }
       }
     }
 
@@ -142,13 +165,15 @@ export async function navigate(
       const acquired = await backend.connect({ allowedDomains: [originUrl.hostname] });
       browser = acquired.browser;
       newlyAcquiredBrowser = true;
+      newlyAcquiredCdpSessionId = acquired.cdpSessionId;
       const created = await backend.openContext(browser);
       page = created.page;
       newlyCreatedContext = created.context;
+      newlyCreatedContextId = created.browserContextId;
       const now = Date.now();
       const tabId = createId("session");
       state = {
-        sessionId: input.sessionId?.trim() || createId("session"),
+        sessionId: leasedSessionId,
         orgId: auth.orgId,
         ownerUid: auth.uid!,
         backendKind: backend.kind,
@@ -214,26 +239,60 @@ export async function navigate(
         turnDialogs: hooks.turnDialogs,
       });
       await runner.saveSession(auth, state, {
-        ...(leaseHeld ? { leaseId, expectedVersion: state.version, releaseLease: true } : {}),
+        leaseId,
+        expectedVersion: leasedExpectedVersion,
+        releaseLease: true,
       });
       leaseHeld = false;
       newlyAcquiredBrowser = false;
+      newlyAcquiredCdpSessionId = undefined;
       newlyCreatedContext = null;
+      newlyCreatedContextId = undefined;
       return result;
     } finally {
       hooks.detach();
     }
   } catch (err) {
     if (backend) {
-      await backend.closeContext(newlyCreatedContext);
+      let contextClosed = true;
+      if (newlyCreatedContext) {
+        try {
+          await backend.closeContext(newlyCreatedContext, { throwOnTransient: true });
+        } catch {
+          contextClosed = false;
+        }
+      }
       if (newlyAcquiredBrowser && browser) {
-        await backend.closeBrowser(browser);
-        browser = undefined;
+        try {
+          await backend.closeBrowser(browser, { throwOnTransient: true });
+          browser = undefined;
+        } catch {
+          if (newlyAcquiredCdpSessionId || (!contextClosed && newlyCreatedContextId)) {
+            await member
+              .enqueuePreviewDisposal({
+                sessionId: leasedSessionId,
+                backendKind: backend.kind,
+                ...(newlyAcquiredCdpSessionId ? { cdpSessionId: newlyAcquiredCdpSessionId } : {}),
+                browserContextIds: newlyCreatedContextId ? [newlyCreatedContextId] : [],
+              })
+              .catch(() => {});
+          }
+        }
+      } else if (!contextClosed && newlyCreatedContextId && state) {
+        await member
+          .enqueuePreviewDisposal({
+            sessionId: `${state.sessionId}:ctx:${newlyCreatedContextId}`,
+            backendKind: backend.kind,
+            ...(state.cdpSessionId ? { cdpSessionId: state.cdpSessionId } : {}),
+            browserContextIds: [newlyCreatedContextId],
+          })
+          .catch(() => {});
       }
     }
     throw mapBrowserError(err);
   } finally {
-    if (leaseHeld && leasedSessionId) {
+    await stopHeartbeat();
+    if (leaseHeld) {
       await member.releasePreviewSessionLease(leasedSessionId, leaseId).catch(() => {});
     }
     await (backend ? backend.disconnect(browser) : disconnectBrowser(browser));

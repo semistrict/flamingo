@@ -1215,7 +1215,7 @@ describe("Playwright-MCP preview browser tools", () => {
     await expect(
       (async () => {
         try {
-          return await member.savePreviewSession(lease1State, { leaseId: "lease_a", expectedVersion: lease1State.version });
+          return await member.savePreviewSession(lease1State, { leaseId: "lease_a", expectedVersion: lease1State.version ?? 0 });
         } catch (err) {
           throw toFlamingoError(err);
         }
@@ -1253,7 +1253,11 @@ describe("Playwright-MCP preview browser tools", () => {
       sessionId: "ses_expired_test",
       expiresAt: Date.now() - 1_000,
     };
-    await member.savePreviewSession(expiredSession);
+    const expiredLease = await member.acquirePreviewSessionLease("ses_expired_test", "lease_exp", 10_000, {
+      createIfMissing: true,
+    });
+    expect(expiredLease.acquired).toBe(true);
+    await member.savePreviewSession(expiredSession, { leaseId: "lease_exp", expectedVersion: 0 });
     expect(await member.getPreviewSession("ses_expired_test")).toBeNull();
     const pendingDisposals = await member.listPendingPreviewDisposals();
     expect(pendingDisposals.map((h) => h.sessionId)).toContain("ses_expired_test");
@@ -1282,7 +1286,7 @@ describe("Playwright-MCP preview browser tools", () => {
     await expect(
       (async () => {
         try {
-          return await member.savePreviewSession(lease1State, { leaseId: "lease_a" });
+          return await member.savePreviewSession(lease1State, { leaseId: "lease_a", expectedVersion: lease1State.version ?? 0 });
         } catch (err) {
           throw toFlamingoError(err);
         }
@@ -1301,5 +1305,194 @@ describe("Playwright-MCP preview browser tools", () => {
     const queuedHandle = queuedAfterDisappear.find((h) => h.sessionId === nav2.sessionId);
     expect(queuedHandle).toBeDefined();
     expect(queuedHandle!.browserContextIds.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("atomically fences concurrent new session creates and enforces MAX_PREVIEW_SESSIONS_PER_MEMBER without leaking browsers (M5)", async () => {
+    const { orgId, ownerAuth } = await seedOrgWithMembers();
+    const fake = createFakeStatefulConnector();
+    const service = new PreviewBrowserService({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", fake.connector);
+    const member = env.MEMBER_DO.getByName(doNames.member(orgId, ownerAuth.uid!));
+
+    // 1. Two concurrent browser_navigate calls for the SAME new sessionId must not both allocate remote browsers.
+    const [r1, r2] = await Promise.allSettled([
+      service.navigate(ownerAuth, { sessionId: "s_race", html: "<!doctype html><h1>A</h1>" }),
+      service.navigate(ownerAuth, { sessionId: "s_race", html: "<!doctype html><h1>B</h1>" }),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === "fulfilled");
+    const rejected = [r1, r2].filter((r) => r.status === "rejected");
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(toFlamingoError((rejected[0] as PromiseRejectedResult).reason).code).toBe("VERSION_CONFLICT");
+    expect(fake.state().acquireCount).toBe(1);
+    expect(fake.state().browserCloseCount).toBe(0);
+    expect(await member.listPendingPreviewDisposals()).toEqual([]);
+
+    // Close s_race cleanly before testing quota on 5 distinct concurrent creates.
+    await service.close(ownerAuth, { sessionId: "s_race" });
+    expect(fake.state().browserCloseCount).toBe(1);
+
+    // 2. Five concurrent creates for distinct session IDs must strictly enforce MAX_PREVIEW_SESSIONS_PER_MEMBER = 4.
+    const acquireBefore = fake.state().acquireCount;
+    const distinctResults = await Promise.allSettled([
+      service.navigate(ownerAuth, { sessionId: "s_cap_1", html: "<!doctype html><h1>1</h1>" }),
+      service.navigate(ownerAuth, { sessionId: "s_cap_2", html: "<!doctype html><h1>2</h1>" }),
+      service.navigate(ownerAuth, { sessionId: "s_cap_3", html: "<!doctype html><h1>3</h1>" }),
+      service.navigate(ownerAuth, { sessionId: "s_cap_4", html: "<!doctype html><h1>4</h1>" }),
+      service.navigate(ownerAuth, { sessionId: "s_cap_5", html: "<!doctype html><h1>5</h1>" }),
+    ]);
+    const distinctFulfilled = distinctResults.filter((r) => r.status === "fulfilled");
+    const distinctRejected = distinctResults.filter((r) => r.status === "rejected");
+
+    expect(distinctFulfilled).toHaveLength(4);
+    expect(distinctRejected).toHaveLength(1);
+    expect(toFlamingoError((distinctRejected[0] as PromiseRejectedResult).reason).code).toBe("QUOTA_EXCEEDED");
+    expect(fake.state().acquireCount - acquireBefore).toBe(4);
+    expect(await member.listPreviewSessions()).toHaveLength(4);
+
+    // 3. Reclaiming an expired placeholder reservation atomically succeeds under a new leaseId,
+    // and saving without a valid leaseId is always rejected with VERSION_CONFLICT.
+    for (const s of await member.listPreviewSessions()) {
+      await service.close(ownerAuth, { sessionId: s.sessionId });
+    }
+    const shortPlaceholder = await member.acquirePreviewSessionLease("s_reclaim", "lease_old", 1_000, {
+      createIfMissing: true,
+    });
+    expect(shortPlaceholder).toMatchObject({ acquired: true, state: null, reservedSessionId: "s_reclaim" });
+    expect(await member.getPreviewSession("s_reclaim")).toBeNull();
+    // While active, another caller sees creating=true
+    const busyPlaceholder = await member.acquirePreviewSessionLease("s_reclaim", "lease_contender", 1_000, {
+      createIfMissing: true,
+    });
+    expect(busyPlaceholder).toMatchObject({ acquired: false, sessionId: "s_reclaim", creating: true });
+    // After expiry, a new caller atomically reclaims the placeholder
+    await new Promise((r) => setTimeout(r, 1_100));
+    const reclaimed = await member.acquirePreviewSessionLease("s_reclaim", "lease_new", 10_000, {
+      createIfMissing: true,
+    });
+    expect(reclaimed).toMatchObject({ acquired: true, state: null, reservedSessionId: "s_reclaim" });
+    // Unleased save is rejected even for initial version 0 -> 1
+    await expect(
+      (async () => {
+        try {
+          return await member.savePreviewSession({
+            sessionId: "s_reclaim",
+            orgId,
+            ownerUid: ownerAuth.uid!,
+            backendKind: "cf_browser",
+            cdpSessionId: "cf_unleased",
+            activeTabIndex: 0,
+            tabs: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            expiresAt: Date.now() + 60_000,
+          });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    // Releasing a placeholder lease deletes the placeholder row cleanly
+    await member.releasePreviewSessionLease("s_reclaim", "lease_new");
+    const afterRelease = await member.acquirePreviewSessionLease("s_reclaim", "lease_fresh", 10_000);
+    expect(afterRelease).toMatchObject({ acquired: true, state: null });
+
+    // 4. If backend.connect fails after acquiring a placeholder, the placeholder is deleted;
+    // if savePreviewSession fails after acquiring a remote browser, the newly created browser is closed (zero leaks).
+    const failConnectService = new PreviewBrowserService(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      {
+        ...fake.connector,
+        acquireAndConnect: async () => {
+          throw new Error("HTTP 503 transient launch failure");
+        },
+      },
+    );
+    await expect(
+      failConnectService.navigate(ownerAuth, { sessionId: "s_connect_fail", html: "<!doctype html><h1>Fail</h1>" }),
+    ).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    expect(await member.getPreviewSession("s_connect_fail")).toBeNull();
+    const afterConnectFail = await member.acquirePreviewSessionLease("s_connect_fail", "lease_check", 10_000);
+    expect(afterConnectFail).toMatchObject({ acquired: true, state: null });
+
+    // Simulate lease loss before savePreviewSession after a remote browser was already acquired -> browser must be closed!
+    const closesBeforeSaveFail = fake.state().browserCloseCount;
+    const realMember = env.MEMBER_DO.getByName(doNames.member(orgId, ownerAuth.uid!));
+    const saveConflictEnv = {
+      ...env,
+      BROWSER: FAKE_BROWSER,
+      MEMBER_DO: {
+        ...env.MEMBER_DO,
+        getByName: () =>
+          new Proxy(realMember, {
+            get(target, prop) {
+              if (prop === "savePreviewSession") {
+                return async () => {
+                  throw new Error(
+                    JSON.stringify({
+                      error: {
+                        code: "VERSION_CONFLICT",
+                        message: "Simulated lost lease on save.",
+                        retryable: true,
+                        details: {},
+                      },
+                    }),
+                  );
+                };
+              }
+              return (...args: unknown[]) =>
+                (target as unknown as Record<string, (...a: unknown[]) => unknown>)[String(prop)]!(...args);
+            },
+          }),
+      } as unknown as typeof env.MEMBER_DO,
+    };
+    const saveFailService = new PreviewBrowserService(saveConflictEnv, "https://flamingo.test", fake.connector);
+    await expect(
+      saveFailService.navigate(ownerAuth, { sessionId: "s_save_fail", html: "<!doctype html><h1>Lost</h1>" }),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect(fake.state().browserCloseCount).toBe(closesBeforeSaveFail + 1);
+  });
+
+  it("renews active preview session leases during long-running actions so concurrent callers cannot steal them (M6)", async () => {
+    const { orgId, ownerAuth } = await seedOrgWithMembers();
+    const fake = createFakeStatefulConnector();
+    const member = env.MEMBER_DO.getByName(doNames.member(orgId, ownerAuth.uid!));
+
+    // Configure short 1_000ms lease TTL (auto-renewed every 250ms) so the test exercises real DO SQLite renewal timing.
+    const service = new PreviewBrowserService(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      fake.connector,
+      { leaseTtlMs: 1_000, leaseRenewIntervalMs: 250, leaseAcquireAttempts: 2, leaseRetryMaxDelayMs: 100 },
+    );
+    const nav = await service.navigate(ownerAuth, {
+      sessionId: "s_long_lease",
+      html: "<!doctype html><button>Go</button>",
+    });
+
+    // Long action holds the lease well past the 1_000ms TTL (2.2s > 2x TTL) while heartbeats renew it every 250ms.
+    const longActionPromise = service.waitFor(ownerAuth, { sessionId: nav.sessionId, time: 2.2 });
+
+    // Midway past initial lease TTL (1_200ms > 1_000ms), attempt a concurrent click on the same session.
+    await new Promise((r) => setTimeout(r, 1_200));
+    const concurrentClickPromise = service.click(ownerAuth, { sessionId: nav.sessionId, ref: "e7" });
+
+    const [longResult, clickResult] = await Promise.allSettled([longActionPromise, concurrentClickPromise]);
+
+    expect(longResult.status).toBe("fulfilled");
+    expect(clickResult.status).toBe("rejected");
+    expect(toFlamingoError((clickResult as PromiseRejectedResult).reason).code).toBe("VERSION_CONFLICT");
+
+    // Verify renewPreviewSessionLease is strictly fenced: wrong leaseId or expired lease cannot renew/steal.
+    const held = await member.acquirePreviewSessionLease(nav.sessionId, "lease_owner", 1_000);
+    expect(held.acquired).toBe(true);
+    const wrongRenew = await member.renewPreviewSessionLease(nav.sessionId, "lease_wrong", 5_000);
+    expect(wrongRenew.renewed).toBe(false);
+    const okRenew = await member.renewPreviewSessionLease(nav.sessionId, "lease_owner", 250);
+    expect(okRenew.renewed).toBe(true);
+    await new Promise((r) => setTimeout(r, 350));
+    const expiredRenew = await member.renewPreviewSessionLease(nav.sessionId, "lease_owner", 5_000);
+    expect(expiredRenew.renewed).toBe(false);
   });
 });

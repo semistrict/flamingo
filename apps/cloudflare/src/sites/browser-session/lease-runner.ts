@@ -8,6 +8,11 @@ import {
   type BrowserSessionInput,
 } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
+import {
+  DEFAULT_PREVIEW_LEASE_MS,
+  type PreviewSessionLeaseOptions,
+  type PreviewSessionSaveOptions,
+} from "../../dos/member-preview-sessions.ts";
 import type {
   PreviewBrowserDisposableHandle,
   PreviewBrowserSessionState,
@@ -64,19 +69,80 @@ export interface WithActiveTabOptions<P = undefined> {
   }>;
 }
 
+export interface PreviewBrowserServiceOptions {
+  /** Override per-session lease TTL in milliseconds (defaults to 60_000ms). */
+  leaseTtlMs?: number;
+  /** Override heartbeat lease renewal interval in milliseconds (defaults to Math.floor(leaseTtlMs / 3)). */
+  leaseRenewIntervalMs?: number;
+  /** Override max lease acquire attempts before throwing VERSION_CONFLICT (defaults to 6). */
+  leaseAcquireAttempts?: number;
+  /** Override max delay between lease acquire retries in milliseconds (defaults to 250ms). */
+  leaseRetryMaxDelayMs?: number;
+}
+
 export class PreviewSessionRunner {
   readonly env: Env;
   readonly origin: string;
   readonly connector: PreviewBrowserConnector;
+  readonly leaseTtlMs: number;
+  readonly leaseRenewIntervalMs: number;
+  readonly leaseAcquireAttempts: number;
+  readonly leaseRetryMaxDelayMs: number;
 
-  constructor(env: Env, origin: string, connector: PreviewBrowserConnector) {
+  constructor(
+    env: Env,
+    origin: string,
+    connector: PreviewBrowserConnector,
+    options?: PreviewBrowserServiceOptions,
+  ) {
     this.env = env;
     this.origin = origin;
     this.connector = connector;
+    this.leaseTtlMs = Math.max(20, options?.leaseTtlMs ?? DEFAULT_PREVIEW_LEASE_MS);
+    this.leaseRenewIntervalMs = Math.max(
+      10,
+      options?.leaseRenewIntervalMs ?? Math.floor(this.leaseTtlMs / 3),
+    );
+    this.leaseAcquireAttempts = Math.max(1, options?.leaseAcquireAttempts ?? 6);
+    this.leaseRetryMaxDelayMs = Math.max(10, options?.leaseRetryMaxDelayMs ?? 250);
   }
 
   backendFor(session?: { backendKind?: BrowserBackendKind }): BrowserBackendAdapter {
     return resolveBrowserBackend(this.env, this.connector, session?.backendKind);
+  }
+
+  startLeaseHeartbeat(
+    auth: AuthContext,
+    sessionId: string,
+    leaseId: string,
+  ): () => Promise<void> {
+    const ttlMs = this.leaseTtlMs;
+    const intervalMs = this.leaseRenewIntervalMs;
+    const member = memberStub(this.env, auth);
+    let stopped = false;
+    let pending: Promise<void> | null = null;
+    const timer = setInterval(() => {
+      if (stopped || pending) return;
+      pending = member
+        .renewPreviewSessionLease(sessionId, leaseId, ttlMs)
+        .then((res) => {
+          if (!res.renewed) stopped = true;
+        })
+        .catch(() => {
+          // Transient RPC failure: retry on next tick while lease is still held.
+        })
+        .finally(() => {
+          pending = null;
+        });
+    }, intervalMs);
+
+    return async () => {
+      stopped = true;
+      clearInterval(timer);
+      if (pending) {
+        await pending.catch(() => {});
+      }
+    };
   }
 
   async disposeRemoteHandles(
@@ -113,11 +179,12 @@ export class PreviewSessionRunner {
   async acquireSessionLease(
     auth: AuthContext,
     sessionId: string | undefined,
-  ): Promise<{ leaseId: string; state: PreviewBrowserSessionState | null }> {
+    opts?: PreviewSessionLeaseOptions,
+  ): Promise<{ leaseId: string; state: PreviewBrowserSessionState | null; reservedSessionId?: string }> {
     const member = memberStub(this.env, auth);
     const leaseId = createId("session");
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const res = await member.acquirePreviewSessionLease(sessionId, leaseId);
+    for (let attempt = 0; attempt < this.leaseAcquireAttempts; attempt += 1) {
+      const res = await member.acquirePreviewSessionLease(sessionId, leaseId, this.leaseTtlMs, opts);
       if (res.evicted.length > 0) {
         await this.disposeRemoteHandles(auth, res.evicted).catch(() => {});
       }
@@ -125,10 +192,21 @@ export class PreviewSessionRunner {
         return {
           leaseId,
           state: res.state ? (structuredClone(res.state) as PreviewBrowserSessionState) : null,
+          ...(res.reservedSessionId ? { reservedSessionId: res.reservedSessionId } : {}),
         };
       }
-      if (attempt < 5) {
-        await sleep(Math.min(250, res.retryAfterMs));
+      if (res.creating) {
+        throw new FlamingoError(
+          "VERSION_CONFLICT",
+          `Preview browser session '${res.sessionId}' is already being created by another browser_navigate call.`,
+          {
+            retryable: true,
+            hint: "Wait for the initial browser_navigate call to finish or pass a distinct sessionId for parallel sessions.",
+          },
+        );
+      }
+      if (attempt < this.leaseAcquireAttempts - 1) {
+        await sleep(Math.min(this.leaseRetryMaxDelayMs, res.retryAfterMs));
       }
     }
     throw new FlamingoError(
@@ -144,7 +222,7 @@ export class PreviewSessionRunner {
   async saveSession(
     auth: AuthContext,
     state: PreviewBrowserSessionState,
-    opts?: { leaseId?: string; expectedVersion?: number; releaseLease?: boolean },
+    opts: PreviewSessionSaveOptions,
   ): Promise<void> {
     const now = Date.now();
     state.updatedAt = now;
@@ -180,6 +258,7 @@ export class PreviewSessionRunner {
 
     const member = memberStub(this.env, auth);
     let leaseHeld = true;
+    const stopHeartbeat = this.startLeaseHeartbeat(auth, state.sessionId, leaseId);
     let browser: Browser | undefined;
     let backend: BrowserBackendAdapter | undefined;
     try {
@@ -264,7 +343,7 @@ export class PreviewSessionRunner {
         const result = await fn({ browser, state, tab, page, frame, hooks, roleInfo, preparedData });
         await this.saveSession(auth, state, {
           leaseId,
-          expectedVersion: state.version,
+          expectedVersion: state.version ?? 0,
           releaseLease: true,
         });
         leaseHeld = false;
@@ -275,6 +354,7 @@ export class PreviewSessionRunner {
     } catch (err) {
       throw mapBrowserError(err);
     } finally {
+      await stopHeartbeat();
       if (leaseHeld) {
         await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       }
@@ -289,6 +369,7 @@ export class PreviewSessionRunner {
   ): Promise<void> {
     const member = memberStub(this.env, auth);
     let leaseHeld = true;
+    const stopHeartbeat = this.startLeaseHeartbeat(auth, state.sessionId, leaseId);
     let browser: Browser | undefined;
     let backend: BrowserBackendAdapter | undefined;
     try {
@@ -308,9 +389,10 @@ export class PreviewSessionRunner {
         }
       }
 
-      await member.deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version });
+      await member.deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version ?? 0 });
       leaseHeld = false;
     } finally {
+      await stopHeartbeat();
       if (leaseHeld) {
         await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       }

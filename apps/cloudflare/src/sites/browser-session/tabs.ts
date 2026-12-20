@@ -69,7 +69,7 @@ async function selectTab(
     state.activeTabIndex = input.index;
     await runner.saveSession(auth, state, {
       leaseId,
-      expectedVersion: state.version,
+      expectedVersion: state.version ?? 0,
       releaseLease: true,
     });
     leaseHeld = false;
@@ -105,6 +105,7 @@ async function openNewTab(
     throw noActiveSessionError(input.sessionId);
   }
   let leaseHeld = true;
+  const stopHeartbeat = runner.startLeaseHeartbeat(auth, state.sessionId, leaseId);
   let browser: Browser | undefined;
   let backend: BrowserBackendAdapter | undefined;
   let createdContext: BrowserContext | null = null;
@@ -208,7 +209,7 @@ async function openNewTab(
     }
     await runner.saveSession(auth, state, {
       leaseId,
-      expectedVersion: state.version,
+      expectedVersion: state.version ?? 0,
       releaseLease: true,
     });
     leaseHeld = false;
@@ -231,6 +232,7 @@ async function openNewTab(
     }
     throw mapBrowserError(err);
   } finally {
+    await stopHeartbeat();
     if (leaseHeld) {
       await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
     }
@@ -265,6 +267,7 @@ async function closeTab(
   }
 
   const backend = runner.backendFor(state);
+  const stopHeartbeat = runner.startLeaseHeartbeat(auth, state.sessionId, leaseId);
   let browser: Browser | undefined;
   try {
     browser = await backend.connectExisting(state.cdpSessionId);
@@ -293,7 +296,7 @@ async function closeTab(
     }
     await runner.saveSession(auth, state, {
       leaseId,
-      expectedVersion: state.version,
+      expectedVersion: state.version ?? 0,
       releaseLease: true,
     });
     leaseHeld = false;
@@ -305,6 +308,7 @@ async function closeTab(
   } catch (err) {
     throw mapBrowserError(err);
   } finally {
+    await stopHeartbeat();
     if (leaseHeld) {
       await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
     }

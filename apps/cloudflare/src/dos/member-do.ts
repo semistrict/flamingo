@@ -22,6 +22,8 @@ import {
   migratePreviewSessionsSchema,
   PREVIEW_SESSIONS_TABLES_SQL,
   type PreviewSessionDeleteOptions,
+  type PreviewSessionLeaseOptions,
+  type PreviewSessionLeaseRenewResult,
   type PreviewSessionLeaseResult,
   type PreviewSessionSaveOptions,
 } from "./member-preview-sessions.ts";
@@ -460,6 +462,9 @@ export class MemberDO extends FlamingoDurableObject {
   async ackPreviewDisposals(sessionIds: string[]): Promise<void> {
     this.previewSessions.ackPreviewDisposals(sessionIds);
   }
+  async enqueuePreviewDisposal(handle: PreviewBrowserDisposableHandle): Promise<void> {
+    this.previewSessions.enqueuePreviewDisposal(handle);
+  }
   async listPendingPreviewDisposals(): Promise<PreviewBrowserDisposableHandle[]> {
     return this.previewSessions.listPendingPreviewDisposals();
   }
@@ -470,8 +475,16 @@ export class MemberDO extends FlamingoDurableObject {
     sessionId: string | undefined,
     leaseId: string,
     ttlMs?: number,
+    opts?: PreviewSessionLeaseOptions,
   ): Promise<PreviewSessionLeaseResult> {
-    return this.previewSessions.acquirePreviewSessionLease(sessionId, leaseId, ttlMs);
+    return this.previewSessions.acquirePreviewSessionLease(sessionId, leaseId, ttlMs, opts);
+  }
+  async renewPreviewSessionLease(
+    sessionId: string,
+    leaseId: string,
+    ttlMs?: number,
+  ): Promise<PreviewSessionLeaseRenewResult> {
+    return this.previewSessions.renewPreviewSessionLease(sessionId, leaseId, ttlMs);
   }
   async releasePreviewSessionLease(sessionId: string, leaseId: string): Promise<void> {
     this.previewSessions.releasePreviewSessionLease(sessionId, leaseId);
