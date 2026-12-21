@@ -79,14 +79,14 @@ const CHECKBOX_CSS = `${SHARED_SHADOW_RESET}
   padding: 0;
   border: 1px solid var(--input);
   border-radius: 5px;
-  background: color-mix(in oklch, var(--background) 85%, var(--card));
+  background: color-mix(in oklab, var(--background) 85%, var(--card));
   color: var(--primary-foreground);
   cursor: inherit;
   flex-shrink: 0;
   transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
 }
 :host(:hover:not([disabled])) .box {
-  border-color: color-mix(in oklch, var(--input) 55%, var(--foreground));
+  border-color: color-mix(in oklab, var(--input) 55%, var(--foreground));
 }
 .box[aria-checked="true"],
 .box[aria-checked="mixed"] {

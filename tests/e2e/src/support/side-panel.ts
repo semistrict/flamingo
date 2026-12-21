@@ -14,6 +14,7 @@ export const SIDE_PANEL_HTML = `<!doctype html>
   <p id="viewer"></p>
   <p id="context"></p>
   <ul id="items"></ul>
+  <form id="add"><input id="item-text" class="fl-input" aria-label="New item" placeholder="Add an item"></form>
   <button id="ask" class="fl-btn">Ask the agent to finish it</button>
   <output id="asked"></output>
   <script type="module">
@@ -37,6 +38,14 @@ export const SIDE_PANEL_HTML = `<!doctype html>
         item.textContent = data.text;
         return item;
       }));
+    });
+
+    byId("add").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = byId("item-text").value.trim();
+      if (!text) return;
+      await items.create({ text });
+      byId("add").reset();
     });
 
     byId("ask").addEventListener("click", () => {

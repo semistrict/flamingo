@@ -137,6 +137,16 @@ test("the app's agent uses the page's tools, and the page suggests a prompt only
   );
   await expect(site(page).locator("#context")).toHaveText("In Plan the launch (light)");
   await expect(site(page).locator("body")).toHaveCSS("color", "rgb(1, 2, 3)");
+
+  // Flamingo's controls take the app's tint: cream here, never pink.
+  await page.evaluate(() =>
+    (window as unknown as HostWindow).panels[0]!.send({
+      type: "theme",
+      appearance: "light",
+      tokens: { background: "#f3f0e6", card: "#fbf9f2" },
+    }),
+  );
+  await expect(site(page).locator("#item-text")).toHaveCSS("background-color", /^oklab\(0\.9\d+ -0\.000\d+ 0\.01\d+\)$/);
 });
 
 test("copying a panel gives its viewer their own, even when the page's own code is broken", async ({ page, context, stack }) => {
