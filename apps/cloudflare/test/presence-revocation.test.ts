@@ -1,5 +1,5 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createId,
   doNames,
@@ -9,6 +9,10 @@ import {
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 async function bootstrapDatabase(label: string) {
   const orgId = createId("org");
@@ -334,7 +338,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         scope: "data:read",
       });
       const expiresAt = await runInDurableObject(ctx.orgStub, async (_instance, state) => {
-        const exp = Date.now() + 6000;
+        const exp = Date.now() + 60_000;
         state.storage.sql.exec("UPDATE _oauth_tokens SET expires_at = ?", exp);
         return exp;
       });
@@ -355,9 +359,8 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
           [ctx.ownerId, agent.agentId].sort(),
         );
 
-        // Wait for token expiry.
-        const waitMs = Math.max(0, expiresAt - Date.now()) + 150;
-        await new Promise((r) => setTimeout(r, waitMs));
+        // The token expires.
+        vi.useFakeTimers({ now: expiresAt + 150, toFake: ["Date"] });
 
         // After expiry: listPresenceSync() MUST already exclude the expired socket.
         const overviewExpired = (await ctx.dbStub.inspectOverview(
