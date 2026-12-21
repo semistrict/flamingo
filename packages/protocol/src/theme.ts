@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UNSAFE_CSS_VALUE_RE } from "./embed.ts";
 
 export type ThemeAppearance = "dark" | "light" | "system";
 export type PageThemeMode = "inherit" | "flamingo" | "none";
@@ -246,10 +247,10 @@ export const SITE_THEME_GUIDE = [
   "--background, --foreground, --card, --popover, --primary, --secondary, --muted, --accent, --destructive, --warning, --success, --info, --code-background",
   "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
   "For tinted panels use --accent-surface, --warning-surface, --destructive-surface, --info-surface or --success-surface with their matching -foreground.",
+  "A page may also be shown as a narrow side panel of another app, which then sets light/dark and the variables: rely on them, lay out for 320 to 480 px, and see 'Side Panels' in the hosted-sites guide for `site.host` and WebMCP tools (`document.modelContext.registerTool`).",
   "Call `org_inspect({ section: 'theme' })` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
 ].join(" ");
 
-const UNSAFE_CSS_VALUE_RE = /[;{}<>\\\r\n]|\/\*|\*\/|url\s*\(|expression\s*\(/i;
 const SAFE_RADIUS_RE = /^(?:0|(?:0?\.[0-9]+|[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|%))$/;
 const GOOGLE_FONT_SPEC_RE = /^[A-Za-z0-9 +:@;,._-]{1,120}$/;
 const NPM_STYLESHEET_PATH_RE =
@@ -422,6 +423,8 @@ export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme
 /** Minimal zero-specificity base CSS applied before a page's own styles, matching T3 Code's lightweight approach. */
 export const SITE_THEME_BASE_CSS =
   ":where(html){box-sizing:border-box;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}" +
+  // Shown inside another app (`embed.ts`): the app's own surface shows through.
+  ":where(html[data-flamingo-embed]){background:transparent}" +
   ":where(*,*::before,*::after){box-sizing:inherit}" +
   ":where(body){margin:0;background:transparent;color:var(--foreground)}" +
   ":where(code,kbd,pre,samp){font-family:var(--font-mono)}" +

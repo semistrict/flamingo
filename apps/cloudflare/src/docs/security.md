@@ -37,6 +37,7 @@ Each credential resolves to one identity: the principal (a `user`, an `agent` or
 | Credential | Accepted on | Notes |
 | :--- | :--- | :--- |
 | Bouncer session | Console, hosted pages, `/rpc` | A sealed `__Host-bouncer_session` cookie. Pages never see it: the shell holds it, not the page. |
+| App grant | Hosted pages shown [inside another app](hosted-sites.md#side-panels-pages-inside-another-app) | Given by a member to one app (by its web address) for one organization, for 30 days. Good for what a page can do as that member, and nothing else: not the Console, MCP or the API. Held by Flamingo's frame; neither the app nor the page sees it. Ends when revoked, or when the member leaves the organization. |
 | OAuth 2.1 token | `/mcp` (required), `/rpc`, WebSockets | Interactive agents sign in with PKCE; headless agents use client credentials, with exactly the scopes they were registered with ([MCP](mcp.md)). |
 | API key | `/rpc`, HTTP | `flg_<orgId>_<keyId>_<secret>`. Rejected on `/mcp`. |
 

@@ -4,10 +4,8 @@ import {
   resolveOrgTheme,
   resolveShellBackgroundCss,
   toFlamingoError,
-  type AuthContext,
   type PageThemeMode,
 } from "@flamingo/protocol";
-import { isDatabaseOwner } from "@flamingo/core";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import { BouncerSessionError, type BrowserSession } from "../../bouncer.ts";
 import type { Env } from "../../env.ts";
@@ -22,15 +20,11 @@ import type { ShellConfig } from "../shell-config.ts";
 import {
   resolveSiteViewer,
   resolveViewerName,
-  shellCachePartition,
   SiteViewerAuthError,
 } from "../viewer.ts";
 import { renderShell } from "./html.ts";
+import { shellConfigFor } from "./shell-config.ts";
 import { databaseStub, escapeHtml, isHtml, loadTheme } from "./shared.ts";
-
-function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
-  return { uid: auth.uid!, name, principalType: auth.principalType };
-}
 
 /**
  * Predict whether a hosted site route is likely to resolve to an HTML page (so shell metadata
@@ -213,8 +207,6 @@ export async function serveShell(
     return new Response(null, { status: 302, headers });
   }
 
-  const siteBase = site.siteBase;
-  const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const [themeState, viewerName, memberDbState] = await (async () => {
     if (eagerMetadata) {
@@ -238,23 +230,19 @@ export async function serveShell(
 
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
-  const viewerIsOwner = page.viewerIsOwner ?? isDatabaseOwner(auth);
-  const cachePartition = shellCachePartition(auth);
   const config: ShellConfig = {
-    orgId: site.orgId,
-    databaseId: site.databaseId,
-    databaseName: page.databaseName,
-    viewer: viewerOf(auth, viewerName),
-    viewerIsOwner,
-    chrome: !page.hideChrome && !previewHideChrome,
+    ...shellConfigFor({
+      origin: url.origin,
+      site,
+      page,
+      auth,
+      viewerName,
+      sandboxBase,
+      chrome: !page.hideChrome && !previewHideChrome,
+    }),
     ...(page.comments === false ? { comments: false } : {}),
     ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
-    ...(cachePartition ? { cachePartition } : {}),
-    siteBase,
-    sandboxBase,
-    apiBase,
-    realtimeUrl: `${url.origin.replace(/^http/, "ws")}${apiBase}/realtime`,
   };
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Content-Security-Policy", shellCsp(url));

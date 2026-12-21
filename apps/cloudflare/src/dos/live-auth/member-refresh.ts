@@ -186,7 +186,12 @@ export function applyFreshMember(
       ),
     };
   }
-  const fresh = refreshedMember(raw, freshMember);
+  let fresh: ReturnType<typeof refreshedMember>;
+  try {
+    fresh = refreshedMember(raw, freshMember);
+  } catch (error) {
+    return { ok: false, error: toFlamingoError(error) };
+  }
   const { teams, isGuest } = fresh;
   if (isGuest) {
     try {

@@ -1,8 +1,14 @@
-import { FlamingoError, SITE_SCROLL_MESSAGE, type PageApiStatus, type ThemeAppearance } from "@flamingo/protocol";
+import {
+  SITE_SCROLL_MESSAGE,
+  type ApiAccessRequestOptions,
+  type PageApiStatus,
+  type ThemeAppearance,
+} from "@flamingo/protocol";
 import type { ShellConfig } from "../../sites/shell-config.ts";
 import { mountChrome, type ChromeHandle, type ShellRealtime } from "../chrome.ts";
 import { openAccessModal, setAccessModalAppearance } from "../shell-access-modal.ts";
-import { assertValidApiId, connectApiPopup, disconnectApiConnection } from "./api-connections.ts";
+import type { ShellAccess } from "./access.ts";
+import type { ApiConnections } from "./api-connections.ts";
 import type { ShellAppearanceController } from "./appearance.ts";
 
 function viewAsMemberStorageKey(databaseId: string): string {
@@ -36,26 +42,34 @@ export interface ShellChromeOptions {
   realtime: ShellRealtime | null;
   viewAsMember: boolean;
   appearance: ShellAppearanceController;
-  isSharedViewActive: () => boolean;
+  access: ShellAccess;
+  apis: ApiConnections;
   getFrame: () => HTMLIFrameElement;
 }
 
 export interface ShellChromeMount {
   chrome: ChromeHandle | null;
-  openShellAccessModal: (opts: Parameters<typeof openAccessModal>[0]) => Promise<PageApiStatus>;
+  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<PageApiStatus>;
 }
 
 export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
-  const { config, realtime, viewAsMember, appearance, isSharedViewActive, getFrame } = opts;
+  const { config, realtime, viewAsMember, appearance, access, apis, getFrame } = opts;
 
   let chrome: ChromeHandle | null = null;
 
-  async function openShellAccessModal(
-    modalOpts: Parameters<typeof openAccessModal>[0],
-  ): Promise<PageApiStatus> {
+  async function requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+    apis.assertMayChange(apiId, "connecting");
     chrome?.setPinned("access-modal", true);
     try {
-      return await openAccessModal(modalOpts);
+      return await openAccessModal({
+        access,
+        apiBase: config.apiBase,
+        databaseName: config.databaseName,
+        apiId,
+        options,
+        appearance: appearance.effective(),
+        connect: (signal) => apis.connect(apiId, signal),
+      });
     } finally {
       chrome?.setPinned("access-modal", false);
     }
@@ -109,25 +123,8 @@ export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
           ...(config.viewer.principalType === "user" && !config.cachePartition
             ? {
                 apisUrl: `${config.apiBase}/apis`,
-                onOpenApiAccess: async (apiId: string) => {
-                  if (isSharedViewActive()) {
-                    throw new FlamingoError(
-                      "FORBIDDEN_SCOPE",
-                      "Stop sharing this tab before connecting an account.",
-                    );
-                  }
-                  assertValidApiId(apiId);
-                  return await openShellAccessModal({
-                    apiBase: config.apiBase,
-                    databaseName: config.databaseName,
-                    apiId,
-                    appearance: appearance.effective(),
-                    connectPopup: () =>
-                      connectApiPopup({ apiBase: config.apiBase, databaseId: config.databaseId }, apiId),
-                  });
-                },
-                onDisconnectApi: (apiId) =>
-                  disconnectApiConnection({ apiBase: config.apiBase, isSharedViewActive }, apiId),
+                onOpenApiAccess: (apiId: string) => requestApiAccess(apiId),
+                onDisconnectApi: (apiId) => apis.disconnect(apiId),
               }
             : {}),
           onCollapsedChange: (nextCollapsed) => {
@@ -142,5 +139,5 @@ export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
         })
       : null;
 
-  return { chrome, openShellAccessModal };
+  return { chrome, requestApiAccess };
 }

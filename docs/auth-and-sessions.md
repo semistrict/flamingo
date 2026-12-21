@@ -82,6 +82,19 @@ Control is a separate, opt-in grant at invitation creation. Database ownership a
 
 The controlled tab uses the same socket and page bridge. A click dispatches a DOM event. JavaScript runs in the hosted page's opaque frame with the same powers as the page's own scripts, including access to inputs and operations available through the site client. Only bounded JSON values cross back. The shell and Worker never evaluate the expression. Stopping sharing prevents further requests but cannot cancel page code already running.
 
+### Pages inside another app
+
+A hosted page at `<its address>?flamingo_embed=1` may be framed by any app (`packages/protocol/src/embed.ts` is the contract). That document is the same for everyone and ignores cookies: a frame may be same-site with Flamingo (`d7.semistrict.com`), where the browser would send them, and a session must not reach a page an arbitrary app frames. Its shell (`src/browser/embed.ts`) authenticates with an **embed grant** instead:
+
+1. The app answers the frame's `ready` message; the frame takes the app's origin from that message's `event.origin`, never from a parameter.
+2. `POST /v1/embed/sign-in` seals a request (organization, origin, a six-letter code, 10 minutes) twice: once for the approval link, once as the poll token only the frame holds.
+3. The viewer opens `/embed/approve` as a page of its own (`frame-ancestors 'none'`), signs in with Bouncer if needed, compares the origin and the code, and answers with a same-origin form post. The answer waits in the `OrgDO` (`org-embed-sign-ins.ts`). The two windows never talk to each other, because a desktop app opens the link in the system's browser.
+4. The frame polls `POST /v1/embed/sign-in/poll` and gets the grant once: sealed by the Worker, bound to member, organization and origin, 30 days, recorded in the `MemberDO` (`member-embed-grants.ts`).
+
+The frame sends the grant with the origin it sees now (`X-Flamingo-Embed`, `root.embeddedSite()`, or a socket's `auth` frame, which must be repeated every 5 minutes). `resolveEmbedAuth` (`src/embed/grants.ts`) checks the seal, expiry, origin, organization, that the `MemberDO` still lists it, and membership. Nothing but the hosted-site data plane, `clone` and asset uploads accepts it. Because Bouncer manages members and a grant has no session to refresh, `src/embed/membership.ts` asks Bouncer again when the last answer is over 5 minutes old; while Bouncer is unreachable, a confirmed membership holds for an hour. The origin in the credential is only as good as the frame that reports it: it keeps one app's grant from working in another app's frame, and is no defense against whoever steals the grant from the browser itself.
+
+Members end a grant under Settings → Connections (`DELETE /api/console/embedding-apps?origin=`).
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

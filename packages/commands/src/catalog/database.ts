@@ -52,7 +52,7 @@ export const DATABASE_COMMANDS = [
     description: [
       "Create, clone, update, delete, checkpoint/rollback databases, or manage shared organization folders (`db:manage`):",
       "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`);",
-      "`clone` — copy a database you own/develop (`databaseId`, optional `name`, `id`, `folderId`; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
+      "`clone` — copy a database into a new one you own (`databaseId`, optional `name`, `id`, `folderId`; of a database you don't own, only the documents and files Security Rules let you read, with `partial: true` when some were left out; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
       "`update` — rename (`name`), update URL slug (`slug`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
       "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
       "`checkpoint` — save a checkpoint before risky writes or rule updates (`databaseId`, optional `label`);",

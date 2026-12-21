@@ -39,7 +39,7 @@ A few things are never copied: who has which database role, agent sessions, hist
 
 ## Clone a Database in Your Organization
 
-To duplicate one of your own databases (a staging copy, an experiment, a fresh start for another team) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, and its live app. You own the clone; the source is untouched.
+To duplicate a database (a staging copy, an experiment, a fresh start for another team, your own copy of a colleague's side panel) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, and its live app. You own the clone; the source is untouched.
 
 - **From the console:** under **Databases**, use **Clone** on the database and name the copy.
 - **From an agent:**
@@ -52,6 +52,6 @@ To duplicate one of your own databases (a staging copy, an experiment, a fresh s
 
 - **From the SDK:** `const { database, copied } = await client.org.cloneDatabase({ databaseId: "db_..." })`.
 - **From the CLI:** `npx @semistrict/flamingo database clone "billing (staging)" --db db_...`.
+- **From an app that shows a page as its side panel:** see [Side Panels](hosted-sites.md#side-panels-pages-inside-another-app).
 
-
-Cloning copies everything, so only the source's owners can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `apis_manage({ action: "request_secret" })`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.
+**What you get depends on what you may read.** An owner's clone has every document. Any other member can clone a database too, and gets the documents and files its Security Rules let them read, one by one and as part of their collection (`allow get` and `allow list`). The result says `partial: true` when something was left out, without saying what. The clone also has the source's rules and pages. A member who may read none of it gets `RULE_DENIED`. The source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `apis_manage({ action: "request_secret" })`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

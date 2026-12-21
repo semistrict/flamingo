@@ -21,7 +21,9 @@ export default defineConfig((ctx) => {
       // keep Preview URLs on (production itself stays off `workers.dev`).
       previewUrls: true,
       env: {
-        BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
+        // End-to-end tests and the embed demo sign people in with a stand-in, at an address of its own
+        // each run (`tests/e2e/src/support/fake-bouncer.ts`).
+        BOUNCER_ISSUER: ctx.mode === "e2e" ? bindings.secret() : bindings.text("https://bouncer.semistrict.com"),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
         FEATURED_TEMPLATES: bindings.text(

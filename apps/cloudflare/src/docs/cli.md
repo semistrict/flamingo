@@ -458,7 +458,7 @@ npx @semistrict/flamingo inbox mark-read --all                                  
 npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
 npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
 npx @semistrict/flamingo database create "billing" --folder fld_...                        # Create a DB inside a folder
-npx @semistrict/flamingo database clone "billing-staging" --db db_...                      # Clone a DB (rules, docs, files)
+npx @semistrict/flamingo database clone "billing-staging" --db db_...                      # Clone a DB (rules, docs, files: what you may read)
 npx @semistrict/flamingo database update --db db_... --name "billing-prod"                 # Rename a database
 npx @semistrict/flamingo database update --db db_... --folder-id fld_...                   # Move one DB into a folder
 npx @semistrict/flamingo database update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs

@@ -1,5 +1,7 @@
 import { newHttpBatchRpcSession, newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
+  EMBED_CREDENTIAL_HEADER,
+  EMBED_PARAMETER,
   errorFromResponse,
   FlamingoError,
   toFlamingoError,
@@ -436,8 +438,9 @@ class SharedRealtimeSocket {
  * Promise-pipelined Cap'n Web HTTP batch RPC for control and data operations, binary HTTP for
  * `<1 MiB` asset uploads (upload intents above that), and a multiplexed WebSocket for live queries.
  *
- * `mode: "site"` (used by a hosted site's shell) reaches the database as the site's viewer
- * through `root.site()`, with the browser session cookie instead of a token.
+ * Two modes are for the shell of a hosted site, which reaches the database as the site's viewer:
+ * `"site"` through `root.site()`, with the browser session cookie instead of a token, and `"embed"`
+ * (the page is inside another app) through `root.embeddedSite()`, `getToken` returning its credential.
  */
 export class HttpTransport implements FlamingoTransport {
   private readonly baseUrl: string;
@@ -447,7 +450,7 @@ export class HttpTransport implements FlamingoTransport {
   readonly cache?: FlamingoCacheStorage;
 
   constructor(
-    private readonly config: FlamingoClientConfig & { mode?: "token" | "site"; enforceRules?: boolean },
+    private readonly config: FlamingoClientConfig & { mode?: "token" | "site" | "embed"; enforceRules?: boolean },
   ) {
     this.baseUrl = config.url.replace(/\/+$/, "");
     this.fetchFn = config.fetch ?? globalThis.fetch.bind(globalThis);
@@ -456,7 +459,7 @@ export class HttpTransport implements FlamingoTransport {
       this.cache = undefined;
     } else if (config.cache) {
       this.cache = config.cache;
-    } else if (config.mode !== "site" && config.cacheScope && typeof indexedDB !== "undefined") {
+    } else if ((config.mode ?? "token") === "token" && config.cacheScope && typeof indexedDB !== "undefined") {
       this.cache = new IndexedDBCacheStorage(this.baseUrl, config.orgId, config.databaseId, config.cacheScope);
     }
   }
@@ -482,18 +485,20 @@ export class HttpTransport implements FlamingoTransport {
     return root.authenticate({ orgId: this.config.orgId, token, sessionId: this.config.sessionId });
   }
 
+  private database(root: RpcStub<FlamingoRpcRootApi>, token: string): DatabaseHandle {
+    const { orgId, databaseId, sessionId, enforceRules } = this.config;
+    switch (this.config.mode) {
+      case "site":
+        return root.site({ orgId, databaseId, ...(enforceRules ? { enforceRules } : {}) }) as unknown as DatabaseHandle;
+      case "embed":
+        return root.embeddedSite({ orgId, databaseId, credential: token }).database() as unknown as DatabaseHandle;
+      default:
+        return this.authenticate(root, token).database(databaseId, { sessionId });
+    }
+  }
+
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {
-    return this.withRoot((root, token) => {
-      if (this.config.mode === "site") {
-        const site = root.site({
-          orgId: this.config.orgId,
-          databaseId: this.config.databaseId,
-          ...(this.config.enforceRules ? { enforceRules: true } : {}),
-        });
-        return fn(site as unknown as DatabaseHandle);
-      }
-      return fn(this.authenticate(root, token).database(this.config.databaseId, { sessionId: this.config.sessionId }));
-    });
+    return this.withRoot((root, token) => fn(this.database(root, token)));
   }
 
   withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T> {
@@ -504,10 +509,7 @@ export class HttpTransport implements FlamingoTransport {
   async openDatabase(): Promise<EnvConnection> {
     const token = (await this.config.getToken?.()) ?? "";
     const root = newWebSocketRpcSession<FlamingoRpcRootApi>(new this.WsCtor(`${this.baseUrl.replace(/^http/, "ws")}/rpc`));
-    const db =
-      this.config.mode === "site"
-        ? root.site({ orgId: this.config.orgId, databaseId: this.config.databaseId, ...(this.config.enforceRules ? { enforceRules: true } : {}) })
-        : this.authenticate(root, token).database(this.config.databaseId, { sessionId: this.config.sessionId });
+    const db = this.database(root, token);
     return {
       db: db as unknown as EnvConnection["db"],
       close: () => {
@@ -530,7 +532,8 @@ export class HttpTransport implements FlamingoTransport {
     if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
       const headers: Record<string, string> = { "Content-Type": mimeType };
       const token = await this.config.getToken?.();
-      if (token) headers.Authorization = `Bearer ${token}`;
+      if (token && this.config.mode === "embed") headers[EMBED_CREDENTIAL_HEADER] = token;
+      else if (token) headers.Authorization = `Bearer ${token}`;
       if (this.config.sessionId) headers["X-Flamingo-Session"] = this.config.sessionId;
       const res = await this.fetchFn(`${this.dbUrl("/assets/upload")}?${new URLSearchParams({ filename })}`, {
         method: "POST",
@@ -550,12 +553,9 @@ export class HttpTransport implements FlamingoTransport {
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
     validateLiveQueryOptions(frame);
     if (!this.realtime) {
-      const rtUrl = this.dbUrl(this.config.enforceRules ? "/realtime?enforceRules=1" : "/realtime").replace(
-        /^http/,
-        "ws",
-      );
+      const query = this.config.enforceRules ? "?enforceRules=1" : this.config.mode === "embed" ? `?${EMBED_PARAMETER}=1` : "";
       this.realtime = new SharedRealtimeSocket(
-        rtUrl,
+        this.dbUrl(`/realtime${query}`).replace(/^http/, "ws"),
         this.WsCtor,
         this.config.getToken,
         this.config.sessionId,

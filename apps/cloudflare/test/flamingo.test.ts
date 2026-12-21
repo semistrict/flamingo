@@ -1081,19 +1081,13 @@ match /channels/{channelId}/threads/{threadId} {
       await sourceDb().admin().setRole(ctx.endUserId, []);
       const sourceRecords = await recordCount(ctx.databaseId);
 
-      // 2. Cloning copies everything, so only the source's owners may.
-      const databasesBefore = (await org(ctx.ownerKey).overview()).databases.length;
-      await expect(Promise.resolve(org(ctx.endUserKey).cloneDatabase({ databaseId: ctx.databaseId }))).rejects.toThrow(
-        "FORBIDDEN_SCOPE",
-      );
-      expect((await org(ctx.ownerKey).overview()).databases.length).toBe(databasesBefore);
-
-      // 3. The clone: owned by the caller, named after the source, in its folder.
+      // 2. The clone: owned by the caller, named after the source, in its folder.
       const folder = await org(ctx.ownerKey).createFolder({ name: "Boards" });
       await org(ctx.ownerKey).moveDatabase({ databaseId: ctx.databaseId, folderId: folder.id });
-      const { database: clone, copied } = await org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId });
+      const { database: clone, copied, partial } = await org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId });
       expect(clone).toMatchObject({ orgId: ctx.orgId, name: "app-clone-source (copy)", ownerId: ctx.ownerUserId, folderId: folder.id });
-      expect(copied).toEqual({ records: sourceRecords, assets: 1, clearedIdentities: 1 });
+      expect(copied).toEqual({ records: sourceRecords, assets: 1, clearedIdentities: 1, partial: false });
+      expect(partial).toBe(false);
       expect(await recordCount(clone.id)).toBe(sourceRecords);
 
       const cloneDb = () => org(ctx.ownerKey).database(clone.id);
@@ -1123,7 +1117,7 @@ match /channels/{channelId}/threads/{threadId} {
       // Roles are not copied: the caller owns the clone alone.
       expect(await cloneDb().admin().listRoles()).toEqual([{ principalId: ctx.ownerUserId, roles: ["owner"] }]);
 
-      // 4. Both sides are audited; the source is untouched.
+      // 3. Both sides are audited; the source is untouched.
       const sourceAudit = await sourceDb().admin().auditLog({ action: "database.clone" });
       expect(sourceAudit.entries).toMatchObject([
         { action: "database.clone", resourceId: ctx.databaseId, details: { cloneId: clone.id, cloneName: clone.name } },
@@ -1132,11 +1126,11 @@ match /channels/{channelId}/threads/{threadId} {
       expect(orgAudit.entries).toMatchObject([{ details: { clonedFrom: ctx.databaseId, folderId: folder.id } }]);
       expect(await recordCount(ctx.databaseId)).toBe(sourceRecords);
 
-      // 5. An explicit id makes retries safe; an explicit name and `folderId: null` override the defaults.
+      // 4. An explicit id makes retries safe; an explicit name and `folderId: null` override the defaults.
       const named = await org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId, id: "db_clone_named", name: "Staging", folderId: null });
       expect(named.database).toMatchObject({ id: "db_clone_named", name: "Staging", folderId: null });
       const retried = await org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId, id: "db_clone_named", name: "Other" });
-      expect(retried).toEqual({ database: expect.objectContaining({ id: "db_clone_named", name: "Staging" }), copied: null });
+      expect(retried).toEqual({ database: expect.objectContaining({ id: "db_clone_named", name: "Staging" }), copied: null, partial: false });
       await expect(
         Promise.resolve(org(ctx.ownerKey).cloneDatabase({ databaseId: ctx.databaseId, id: ctx.databaseId })),
       ).rejects.toThrow("A clone needs an id of its own");

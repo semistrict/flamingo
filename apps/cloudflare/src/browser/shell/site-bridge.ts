@@ -11,13 +11,12 @@ import {
   type SiteDatabaseRpcApi,
   type SiteInfo,
   type SiteSubscription,
-  type ThemeAppearance,
 } from "@flamingo/protocol";
-import { SITE_REQUEST_HEADER, type ShellConfig } from "../../sites/shell-config.ts";
+import type { ShellConfig } from "../../sites/shell-config.ts";
 import type { createScopedShellCache } from "../cache.ts";
 import { promptOpenLink } from "../link-prompt.ts";
-import type { openAccessModal } from "../shell-access-modal.ts";
-import { assertValidApiId, connectApiPopup, disconnectApiConnection } from "./api-connections.ts";
+import type { ShellAccess } from "./access.ts";
+import type { ApiConnections } from "./api-connections.ts";
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
@@ -60,13 +59,14 @@ class Subscription extends RpcTarget implements SiteSubscription {
 
 export interface SiteBridgeDeps {
   config: ShellConfig;
-  viewAsMember: boolean;
+  access: ShellAccess;
   http: HttpTransport;
   server: ServerConnection;
   shellCache: ReturnType<typeof createScopedShellCache>;
   isSharedViewActive: () => boolean;
-  effectiveAppearance: () => ThemeAppearance;
-  openShellAccessModal: (opts: Parameters<typeof openAccessModal>[0]) => Promise<PageApiStatus>;
+  apis: ApiConnections;
+  /** Ask the viewer, in Flamingo's own dialog, to let the page use an outside API. */
+  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<PageApiStatus>;
 }
 
 export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
@@ -89,15 +89,9 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   database(): SiteDatabaseRpcApi {
-    const { config, viewAsMember, server } = this.#deps;
+    const { access, server } = this.#deps;
     // Forwarded to the server's `site()` capability, which enforces what pages may do.
-    return server
-      .root()
-      .site({
-        orgId: config.orgId,
-        databaseId: config.databaseId,
-        ...(viewAsMember ? { enforceRules: true } : {}),
-      }) as unknown as SiteDatabaseRpcApi;
+    return access.site(server.root()) as unknown as SiteDatabaseRpcApi;
   }
 
   uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
@@ -126,26 +120,20 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   apis(): Promise<PageApiStatus[]> {
-    const { config } = this.#deps;
-    return guard(async () => {
-      const res = await fetch(`${config.apiBase}/apis`, { headers: { [SITE_REQUEST_HEADER]: "1" } });
-      if (!res.ok) await throwHttpError(res);
-      return ((await res.json()) as { apis: PageApiStatus[] }).apis;
-    });
+    return guard(() => this.#deps.apis.list());
   }
 
   fetch(request: Request, api?: string): Promise<Response> {
-    const { config, isSharedViewActive } = this.#deps;
+    const { config, access, isSharedViewActive } = this.#deps;
     return guard(async () => {
       const target = new URL(request.url);
       if (target.protocol !== "https:" || target.username || target.password || target.port) {
         throw new FlamingoError("INVALID_QUERY", `site.fetch() only calls https:// outside APIs (got '${target.origin}').`);
       }
       const headers = new Headers(request.headers);
-      headers.set(SITE_REQUEST_HEADER, "1");
       if (isSharedViewActive()) headers.set("X-Flamingo-Shared-View", "1");
       if (api !== undefined) headers.set("X-Flamingo-Api", api);
-      const res = await fetch(`${config.apiBase}/apis/proxy/${target.hostname}${target.pathname}${target.search}`, {
+      const res = await access.fetch(`${config.apiBase}/apis/proxy/${target.hostname}${target.pathname}${target.search}`, {
         method: request.method,
         headers,
         body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
@@ -158,32 +146,17 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   connectApi(apiId: string): Promise<PageApiStatus> {
-    const { config, isSharedViewActive } = this.#deps;
+    const { apis } = this.#deps;
     return guard(async () => {
-      if (isSharedViewActive()) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
-      await connectApiPopup({ apiBase: config.apiBase, databaseId: config.databaseId }, apiId);
-      const status = (await this.apis()).find((a) => a.id === apiId);
+      await apis.connect(apiId);
+      const status = (await apis.list()).find((a) => a.id === apiId);
       if (!status) throw new FlamingoError("NOT_FOUND", `Outside API '${apiId}' is not available to this viewer.`);
       return status;
     });
   }
 
   requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
-    const { config, isSharedViewActive, effectiveAppearance, openShellAccessModal } = this.#deps;
-    return guard(async () => {
-      if (isSharedViewActive()) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
-      }
-      assertValidApiId(apiId);
-      return await openShellAccessModal({
-        apiBase: config.apiBase,
-        databaseName: config.databaseName,
-        apiId,
-        options,
-        appearance: effectiveAppearance(),
-        connectPopup: () => connectApiPopup({ apiBase: config.apiBase, databaseId: config.databaseId }, apiId),
-      });
-    });
+    return guard(() => this.#deps.requestApiAccess(apiId, options));
   }
 
   async download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void> {
@@ -232,8 +205,7 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   disconnectApi(apiId: string): Promise<void> {
-    const { config, isSharedViewActive } = this.#deps;
-    return guard(() => disconnectApiConnection({ apiBase: config.apiBase, isSharedViewActive }, apiId));
+    return guard(() => this.#deps.apis.disconnect(apiId));
   }
 
   /** The page went away: stop its live queries. */

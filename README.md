@@ -120,6 +120,7 @@ pnpm install
 pnpm typecheck
 pnpm test        # unit + Worker tests (vitest, workerd)
 pnpm test:e2e    # Playwright end-to-end
+pnpm embed:demo  # Flamingo, a side panel and a sample app that shows it
 pnpm dev:cf      # local Worker at http://127.0.0.1:8787
 ```
 

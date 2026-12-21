@@ -32,6 +32,7 @@ import {
   FlamingoError,
   type AppendInboxEventInput,
   type DatabaseSurface,
+  type EmbeddingApp,
   type InboxEvent,
   type InboxEventKind,
   type InboxQueryInput,
@@ -47,6 +48,7 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import type { PreviewBrowserDisposableHandle, PreviewBrowserSessionState } from "../sites/browser-session-types.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
+import { EMBED_GRANT_TABLES_SQL, MemberEmbedGrantsStore, type EmbedMembership } from "./member-embed-grants.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameColumn } from "./sql-schema.ts";
 
@@ -92,9 +94,15 @@ export class MemberDO extends FlamingoDurableObject {
     super(ctx, bindings);
     this.workspace = new MemberWorkspaceStore(ctx.storage);
     this.previewSessions = new MemberPreviewSessionsStore(ctx.storage);
+    this.embedGrants = new MemberEmbedGrantsStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(
-        KEY_TABLES_SQL + ACCOUNT_TABLES + PERSONAL_CONNECTION_TABLES + WORKSPACE_TABLES_SQL + PREVIEW_SESSIONS_TABLES_SQL,
+        KEY_TABLES_SQL +
+          ACCOUNT_TABLES +
+          PERSONAL_CONNECTION_TABLES +
+          WORKSPACE_TABLES_SQL +
+          PREVIEW_SESSIONS_TABLES_SQL +
+          EMBED_GRANT_TABLES_SQL,
       );
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
       // The member's org was first stored as `tenant_id`.
@@ -125,6 +133,7 @@ export class MemberDO extends FlamingoDurableObject {
   private personalConns?: PersonalConnectionsStore;
   private readonly workspace: MemberWorkspaceStore;
   private readonly previewSessions: MemberPreviewSessionsStore;
+  private readonly embedGrants: MemberEmbedGrantsStore;
 
   /* ----------------------------- Workspace & Inbox ----------------------------- */
 
@@ -407,7 +416,9 @@ export class MemberDO extends FlamingoDurableObject {
     }>("SELECT member_id, roles_json, db_grants_json, teams_json FROM _member_meta LIMIT 1").toArray()[0];
     if (!row) return null;
     const roles = JSON.parse(row.roles_json) as string[];
+    const embedGrants = this.embedGrants.activeIds();
     return {
+      ...(embedGrants.length > 0 ? { embedGrants } : {}),
       id: row.member_id, roles, dbGrants: JSON.parse(row.db_grants_json) as string[],
       teams: JSON.parse(row.teams_json) as MemberTeamSummary[],
       isGuest: roles.includes("guest"),
@@ -456,6 +467,16 @@ export class MemberDO extends FlamingoDurableObject {
       return { allowed: true, opsUsed: next, limit: row.ops_quota_limit };
     });
   }
+
+  /* ----------------------------- Embedding Apps ----------------------------- */
+
+  async addEmbedGrant(grant: { id: string; origin: string; expiresAt: number }): Promise<void> {
+    this.embedGrants.add(grant);
+  }
+  async checkEmbedGrant(id: string): Promise<EmbedMembership | null> { return this.embedGrants.check(id); }
+  async recordEmbedMembership(active: boolean): Promise<void> { this.embedGrants.recordMembership(active); }
+  async listEmbeddingApps(): Promise<EmbeddingApp[]> { return this.embedGrants.listApps(); }
+  async revokeEmbeddingApp(origin: string): Promise<boolean> { return this.embedGrants.revokeApp(origin); }
 
   /* ----------------------------- Preview Browser Sessions ----------------------------- */
 

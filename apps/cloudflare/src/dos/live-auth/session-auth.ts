@@ -7,6 +7,8 @@ import {
 } from "@flamingo/protocol";
 import { isAuthenticatedOrgMember } from "@flamingo/core";
 import { assertDatabaseGrant, assertGuestGrant, currentMember, resolveAuthContext } from "../../auth.ts";
+import { isEmbedCredential } from "../../embed/credential.ts";
+import { resolveEmbedAuth } from "../../embed/grants.ts";
 import { applyFreshMember, memberLookupUid } from "./member-refresh.ts";
 import { isAuthExpired, sendWsFrame } from "./protocol.ts";
 import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } from "./types.ts";
@@ -170,6 +172,54 @@ export function resolveDispatchAuth(
   return deps.hydrateAuth(refreshed.auth);
 }
 
+/** How long an embedded page's socket goes before it must present its grant again. */
+const EMBED_SOCKET_TTL_MS = 5 * 60 * 1000;
+
+/** Whom a credential sent over a socket stands for: an embedded page's viewer, or a token's principal. */
+async function resolveSocketCredential(
+  deps: AuthFrameDeps,
+  { origin, token, sessionId }: { origin?: string; token: string; sessionId?: string },
+): Promise<AuthContext> {
+  const { orgId, databaseId } = deps.getMetaOrThrow();
+  if (!isEmbedCredential(token)) {
+    return resolveAuthContext(deps.env, { orgId, databaseId, token, origin, sessionId });
+  }
+  const auth = await resolveEmbedAuth(deps.env, token, { orgId, databaseId }, origin ?? "");
+  return { ...auth, expiresAt: Math.min(auth.expiresAt ?? Infinity, Date.now() + EMBED_SOCKET_TTL_MS) };
+}
+
+/**
+ * The caller an `op: "auth"` frame names, once they may follow this database: whether it is a
+ * socket's first credential or a fresh one for a caller it already has.
+ */
+export async function authenticateSocket(
+  deps: AuthFrameDeps,
+  { origin, frame, sessionId }: {
+    origin?: string;
+    frame: Extract<LiveQueryClientFrame, { op: "auth" }>;
+    /** The session named when the socket was opened, unless the frame names one. */
+    sessionId?: string;
+  },
+): Promise<AuthContext> {
+  const meta = deps.getMetaOrThrow();
+  const token = typeof frame.token === "string" ? frame.token.trim() : "";
+  if (!token) throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
+  const auth = await resolveSocketCredential(deps, { origin, token, sessionId: frame.sessionId ?? sessionId });
+  if (!isAuthenticatedOrgMember(auth) || auth.orgId !== meta.orgId) {
+    throw new FlamingoError(
+      "UNAUTHENTICATED",
+      "Realtime connection requires a signed-in member of this organization.",
+    );
+  }
+  assertDatabaseGrant(auth, meta.databaseId);
+  if (!auth.scopes.includes("*") && !auth.scopes.includes("data:read")) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+      details: { requiredScope: "data:read" },
+    });
+  }
+  return auth;
+}
+
 /** Handle an `op: "auth"` frame, invoking `onPrincipalSwap` if the authenticated principal changed. */
 export async function handleAuthFrame(
   deps: AuthFrameDeps,
@@ -180,27 +230,8 @@ export async function handleAuthFrame(
   onPrincipalSwap: (socketId: string) => void,
   onPresenceCleared?: () => void,
 ): Promise<void> {
-  const meta = deps.getMetaOrThrow();
   try {
-    const freshAuth = await resolveAuthContext(deps.env, {
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      token: frame.token,
-      origin: attachment.origin,
-      sessionId: frame.sessionId,
-    });
-    if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        "Realtime connection requires a signed-in member of this organization.",
-      );
-    }
-    assertDatabaseGrant(freshAuth, meta.databaseId);
-    if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
-        details: { requiredScope: "data:read" },
-      });
-    }
+    const freshAuth = await authenticateSocket(deps, { origin: attachment.origin, frame });
     const latest = deserializeAttachmentSafe(ws);
     if (!latest || latest.socketId !== attachment.socketId) return;
     const existingAuth = store.socketAuth(latest);

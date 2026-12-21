@@ -1,5 +1,6 @@
 import type { PageApiStatus } from "./apis.ts";
 import type { BrowserRoleInfo, PreviewRoleUserInput } from "./browser.ts";
+import type { EmbedAppearance, EmbedContext, EmbedHostInfo, EmbedTool } from "./embed.ts";
 import type { DatabaseRpcApi } from "./rpc.ts";
 import type { PageLogInput } from "./logs.ts";
 import type { DatabaseAgentInfo, LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
@@ -39,6 +40,31 @@ export const SITE_LOG_MESSAGE = "flamingo:log";
 export const SITE_SCROLL_MESSAGE = "flamingo:site:scroll";
 /** Sent by the Flamingo Page Bridge inside the page iframe with its Cap'n Web MessagePort. */
 export const SITE_PAGE_BRIDGE_CONNECT_MESSAGE = "flamingo:page-bridge-connect";
+/** Sent by the shell of an embedded page (`embed.ts`): the app around it, and again whenever its look changes. */
+export const SITE_HOST_MESSAGE = "flamingo:host";
+/** Sent by a page with every WebMCP tool it offers now, on each change. */
+export const SITE_TOOLS_MESSAGE = "flamingo:tools";
+/** Sent by the shell to run one of the page's tools. */
+export const SITE_TOOL_CALL_MESSAGE = "flamingo:tool-call";
+/** Sent by a page with the outcome of a {@link SITE_TOOL_CALL_MESSAGE}. */
+export const SITE_TOOL_RESULT_MESSAGE = "flamingo:tool-result";
+/** Sent by a page suggesting a prompt for the app around it. */
+export const SITE_SUGGEST_PROMPT_MESSAGE = "flamingo:suggest-prompt";
+
+/** What the shell and a page say about the app around them (each with the page's `sandboxBase`). */
+export type SiteHostMessage = { type: typeof SITE_HOST_MESSAGE; host: EmbedHostInfo };
+export type SiteToolsMessage = { type: typeof SITE_TOOLS_MESSAGE; tools: EmbedTool[] };
+export type SiteToolCallMessage = {
+  type: typeof SITE_TOOL_CALL_MESSAGE;
+  id: number;
+  name: string;
+  arguments: Record<string, unknown>;
+};
+export type SiteToolResultMessage = { type: typeof SITE_TOOL_RESULT_MESSAGE; id: number } & (
+  | { ok: true; result: unknown }
+  | { ok: false; error: string }
+);
+export type SiteSuggestPromptMessage = { type: typeof SITE_SUGGEST_PROMPT_MESSAGE; text: string; label?: string };
 
 /**
  * Every message a sandboxed page sends its shell carries the page's sandbox base
@@ -63,8 +89,9 @@ const SCHEME_OR_PROTO_REL_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/;
 export const RESERVED_SHELL_HASH_RE = /^#(?:fl-comment|fl-view|flamingo-view)=/i;
 /** Maximum UTF-8 byte size for JSON-serialized page `history.state` (128 KiB). */
 export const MAX_HISTORY_STATE_BYTES = 128 * 1024;
-/** Internal `window.name` payload key used by the Shell to pass initial `history.state` synchronously. */
+/** Internal `window.name` payload keys the Shell uses to pass a page what it needs before its first script. */
 export const INIT_STATE_FRAME_NAME_KEY = "__flInitState";
+export const INIT_HOST_FRAME_NAME_KEY = "__flInitHost";
 
 export interface ResolvedSiteRoute {
   path: string;
@@ -189,38 +216,43 @@ export function sanitizePageState(value: unknown, maxBytes: number = MAX_HISTORY
   }
 }
 
-/** Encodes initial `pageState` for synchronous transfer via `iframe.name` (capped at `maxBytes` UTF-8 bytes). */
-export function encodeInitFrameName(pageState: unknown, maxBytes: number = MAX_HISTORY_STATE_BYTES): string {
-  const clean = sanitizePageState(pageState, maxBytes);
-  if (clean === null) return "";
-  try {
-    const encoded = JSON.stringify({ [INIT_STATE_FRAME_NAME_KEY]: clean });
-    if (typeof encoded === "string" && utf8Encoder.encode(encoded).byteLength <= maxBytes) {
-      return encoded;
-    }
-  } catch {
-    // Fall back to empty name.
-  }
-  return "";
+/**
+ * What a page is told synchronously, via `iframe.name`: its initial `history.state` (left out when
+ * it is over {@link MAX_HISTORY_STATE_BYTES}) and, when embedded, the app around it.
+ */
+export function encodeInitFrameName(pageState: unknown, host: EmbedHostInfo | null = null): string {
+  const state = { [INIT_STATE_FRAME_NAME_KEY]: sanitizePageState(pageState) };
+  const passState =
+    state[INIT_STATE_FRAME_NAME_KEY] !== null &&
+    utf8Encoder.encode(JSON.stringify(state)).byteLength <= MAX_HISTORY_STATE_BYTES;
+  if (!passState && !host) return "";
+  return JSON.stringify({ ...(passState ? state : {}), ...(host ? { [INIT_HOST_FRAME_NAME_KEY]: host } : {}) });
 }
 
-/** Decodes initial `pageState` passed synchronously via `window.name` by the Shell. */
-export function decodeInitFrameName(
-  rawName: string,
-  maxBytes: number = MAX_HISTORY_STATE_BYTES,
-): { found: true; state: unknown } | { found: false } {
+export interface InitFrameName {
+  /** Whether an initial `history.state` was passed. */
+  found: boolean;
+  state?: unknown;
+  host?: EmbedHostInfo;
+}
+
+/** Decodes what the Shell passed via `window.name`; `found: false` alone for a name that is not its own. */
+export function decodeInitFrameName(rawName: string): InitFrameName {
   if (!rawName || !rawName.startsWith("{")) return { found: false };
-  if (utf8Encoder.encode(rawName).byteLength > maxBytes) return { found: false };
   try {
     const parsed = JSON.parse(rawName, (key, v: unknown) => (key === "__proto__" ? undefined : v)) as Record<
       string,
       unknown
-    > | null;
-    if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, INIT_STATE_FRAME_NAME_KEY)) {
-      return { found: true, state: sanitizePageState(parsed[INIT_STATE_FRAME_NAME_KEY], maxBytes) };
-    }
+    >;
+    const host = parsed[INIT_HOST_FRAME_NAME_KEY] as EmbedHostInfo | undefined;
+    return {
+      ...(Object.hasOwn(parsed, INIT_STATE_FRAME_NAME_KEY)
+        ? { found: true, state: sanitizePageState(parsed[INIT_STATE_FRAME_NAME_KEY]) }
+        : { found: false }),
+      ...(host && typeof host === "object" ? { host } : {}),
+    };
   } catch {
-    // Ignore non-Flamingo window.name values.
+    // Not a name the Shell gave.
   }
   return { found: false };
 }
@@ -236,6 +268,12 @@ export const SANDBOX_URL_IN_TEXT = /(?:https?:\/\/[^/\s)'"]+)?\/sandbox\/[^/\s):
 export function stripSandboxUrls(text: string): string {
   return text.replace(SANDBOX_URL_IN_TEXT, (_match, slash: string) => slash || "/");
 }
+/**
+ * Carries the credential of an embedded page's shell on its requests (see `embed.ts`): once sent,
+ * cookies are ignored.
+ */
+export const EMBED_CREDENTIAL_HEADER = "X-Flamingo-Embed";
+
 /** Sent by the OAuth callback page to the window that opened it. */
 export const API_CONNECTED_MESSAGE = "flamingo:api-connected";
 
@@ -390,6 +428,23 @@ export interface SiteNavigateOptions {
   replace?: boolean;
   state?: unknown;
   reload?: boolean;
+}
+
+/** The app a page is shown inside of, if any (`site.host`). Harmless to use in a page opened normally. */
+export interface SiteHost {
+  /** Whether the page is shown inside another app. */
+  readonly embedded: boolean;
+  /** Where in that app: what it says about itself, never proof of anything. `null` when not embedded. */
+  readonly context: EmbedContext | null;
+  /** The app's light or dark look, which the page's theme already follows. `null` when not embedded. */
+  readonly appearance: EmbedAppearance | null;
+  /**
+   * Suggest a prompt for the app's thread (up to 8,000 characters; `label` names the button). The
+   * viewer decides whether to send it. Returns whether there was an app to suggest it to.
+   */
+  suggestPrompt(text: string, options?: { label?: string }): boolean;
+  /** Told when `context` or `appearance` changes. Returns the function that stops it. */
+  onChange(listener: (host: SiteHost) => void): () => void;
 }
 
 export type LiveQuerySubscribeFrame = Extract<LiveQueryClientFrame, { op: "subscribe" }>;

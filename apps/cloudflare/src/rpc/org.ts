@@ -13,6 +13,7 @@ import {
   type DatabaseRpcApi,
   type DatabaseSummary,
   type DatabaseTemplateInfo,
+  type EmbeddedSiteRpcApi,
   type FlamingoRpcRootApi,
   type OrgOverview,
   type OrgRpcApi,
@@ -39,6 +40,7 @@ import type { FlamingoSession } from "../bouncer.ts";
 import { resolveSitePreviewCookie, siteViewerAuth } from "../sites/viewer.ts";
 import { rpcGuard } from "../rpc-errors.ts";
 import { DatabaseCapability } from "./database.ts";
+import { EmbeddedSiteCapability } from "./embed.ts";
 import { CommentsDatabaseCapability, SiteDatabaseCapability } from "./site.ts";
 
 export class OrgCapability extends RpcTarget implements OrgRpcApi {
@@ -210,6 +212,13 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
         ...(input.enforceRules ? { enforceRules: true } : {}),
       };
       return new SiteDatabaseCapability(this.env, auth, input.databaseId, this.origin);
+    });
+  }
+
+  embeddedSite(input: { orgId: string; databaseId: string; credential: string }): Promise<EmbeddedSiteRpcApi> {
+    return rpcGuard(async () => {
+      const { orgId, databaseId, credential } = input;
+      return new EmbeddedSiteCapability(this.env, { orgId, databaseId }, String(credential), this.origin ?? "");
     });
   }
 

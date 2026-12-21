@@ -73,6 +73,7 @@ import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
+import { EMBED_SIGN_IN_TABLES_SQL, OrgEmbedSignInStore, type EmbedSignInAnswer } from "./org-embed-sign-ins.ts";
 import { AuditLogStore, orgAuditColumns, ORG_AUDIT_SQL } from "./audit-log.ts";
 import {
   OrgEventHub,
@@ -110,9 +111,11 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly lifecycle: OrgLifecycleStore;
   private readonly templates: OrgTemplatesStore;
   private readonly databases: OrgDatabasesStore;
+  private readonly embedSignIns: OrgEmbedSignInStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.embedSignIns = new OrgEmbedSignInStore(ctx.storage);
     this.lifecycle = new OrgLifecycleStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
@@ -277,6 +280,7 @@ export class OrgDO extends FlamingoDurableObject {
         ctx.storage.sql.exec(FOLDER_TABLES_SQL);
         ctx.storage.sql.exec(QUOTA_TABLES_SQL);
         ctx.storage.sql.exec(OAUTH_TABLES_SQL);
+        ctx.storage.sql.exec(EMBED_SIGN_IN_TABLES_SQL);
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
@@ -1004,6 +1008,16 @@ export class OrgDO extends FlamingoDurableObject {
     const res = await this.theme.setOrgTheme(input, updatedBy, actor);
     this.events.emit(["theme", "audit"]);
     return res;
+  }
+
+  /* ----------------------------- Embedded Pages' Sign-ins ----------------------------- */
+
+  async answerEmbedSignIn(requestId: string, answer: EmbedSignInAnswer, expiresAt: number): Promise<void> {
+    this.embedSignIns.answer(requestId, answer, expiresAt);
+  }
+
+  async collectEmbedSignIn(requestId: string): Promise<EmbedSignInAnswer | null> {
+    return this.embedSignIns.collect(requestId);
   }
 
   async alarm(): Promise<void> {

@@ -30,6 +30,7 @@ import {
 } from "./connections/panel-shared";
 import { PendingRequestsCard } from "./connections/pending-requests-card";
 import { ViewerAccountsCard } from "./connections/viewer-accounts-card";
+import { EmbeddingAppsCard } from "./settings/embedding-apps-card";
 import { PersonalConnectionsCard } from "./settings/personal-connections-card";
 
 export { ConnectionCard } from "./connections/connection-card";
@@ -365,6 +366,7 @@ export function ConnectionsPanel({
       )}
 
       <PersonalConnectionsCard session={session} />
+      <EmbeddingAppsCard session={session} />
 
       <ConnectionActionDialog
         edit={edit}

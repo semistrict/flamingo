@@ -6,9 +6,9 @@ import {
   type LiveQueryClientFrame,
 } from "@flamingo/protocol";
 import { isAuthenticatedOrgMember, isDatabaseOwner } from "@flamingo/core";
-import { assertDatabaseGrant, resolveAuthContext } from "../../auth.ts";
 import { jsonError } from "../../http.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../../realtime-headers.ts";
+import { authenticateSocket } from "../live-auth/session-auth.ts";
 import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import { handleSubscribeFrame, handleUnsubscribeFrame } from "./subscriptions.ts";
 import { clearSocketSubscriptionsSync } from "./tracking.ts";
@@ -61,32 +61,13 @@ async function handlePendingAuthFrame(
   attachment: LiveSocketAttachment,
   frame: Extract<LiveQueryClientFrame, { op: "auth" }>,
 ): Promise<void> {
-  const meta = ctx.deps.getMetaOrThrow();
   try {
-    const token = typeof frame.token === "string" ? frame.token.trim() : "";
-    if (!token) {
-      throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
-    }
-    const freshAuth = await resolveAuthContext(ctx.deps.env, {
-      orgId: meta.orgId,
-      databaseId: meta.databaseId,
-      token,
+    const freshAuth = await authenticateSocket(ctx.deps, {
       origin: attachment.origin,
-      sessionId: frame.sessionId ?? attachment.defaultSessionId,
+      frame,
+      sessionId: attachment.defaultSessionId,
     });
-    if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        "Realtime connection requires a signed-in member of this organization.",
-      );
-    }
     ctx.deps.assertOrg(freshAuth);
-    assertDatabaseGrant(freshAuth, meta.databaseId);
-    if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
-        details: { requiredScope: "data:read" },
-      });
-    }
     const effectiveAuth: AuthContext = {
       ...freshAuth,
       bindingId: null,

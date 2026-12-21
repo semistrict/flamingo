@@ -4,6 +4,7 @@ import { bearerTokenFrom, isSameOriginRequest, jsonError } from "../http.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 import { sitePreviewCookieFrom } from "./preview-token.ts";
+import { isEmbedRequest, serveEmbedDocument } from "../embed/document.ts";
 import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "./routing.ts";
 import { serveSandbox } from "./pages/sandbox.ts";
 import { serveShell } from "./pages/shell.ts";
@@ -44,6 +45,7 @@ async function extractPreloadedCookies(preloadedSession: Promise<BrowserSession>
  * - `/s/<orgSlug>/<appSlug>/<route>`: zero-config short-path shell (localhost & self-hosted).
  * - `/sites/<orgId>/<databaseId>/<route>`: permanent canonical immutable shell fallback.
  * - `/sandbox/<token>/<route>`: the site's own files, served with an opaque-origin sandbox CSP.
+ * Any of the first three with `?flamingo_embed=1` is the page's frame inside another app.
  */
 
 export async function handleSitePageRequest(
@@ -63,6 +65,8 @@ export async function handleSitePageRequest(
     }
     return null;
   }
+
+  if (parsed.kind !== "sandbox" && isEmbedRequest(url)) return serveEmbedDocument(request, url, parsed);
 
   const timing = new ServerTiming();
   let response: Response;

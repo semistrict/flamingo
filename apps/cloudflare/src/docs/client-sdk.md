@@ -48,6 +48,11 @@ await site.apis.disconnect("github");
 // Pages cannot start downloads or open popups themselves
 await site.download(csvText, "tasks.csv", "text/csv");
 await site.open("https://github.com/org/repo/pull/42"); // shows Flamingo confirm dialog for off-site URLs
+
+// The app this page is a side panel of, if any (see Live Apps: Side Panels)
+site.host.embedded; // false when opened on its own; everything below then does nothing
+site.host.context; // { threadId, title } | null
+site.host.suggestPrompt("Finish the checklist", { label: "Finish it" }); // from a click handler
 ```
 
 `db` supports everything on this page except `db.org.*` and `db.admin.*`, and it cannot write the `flamingo:` collections.

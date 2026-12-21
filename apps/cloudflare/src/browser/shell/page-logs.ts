@@ -5,6 +5,7 @@ import {
   type FlamingoRpcRootApi,
   type PageLogInput,
 } from "@flamingo/protocol";
+import type { ShellAccess } from "./access.ts";
 
 /** How long the shell gathers a page's log entries before sending them. */
 const PAGE_LOG_FLUSH_MS = 2_000;
@@ -27,12 +28,10 @@ function isPageLogInput(value: unknown): value is PageLogInput {
 export class PageLogBuffer {
   #entries: PageLogInput[] = [];
   #timer: ReturnType<typeof setTimeout> | null = null;
-  readonly #orgId: string;
-  readonly #databaseId: string;
+  readonly #access: ShellAccess;
 
-  constructor(opts: { orgId: string; databaseId: string }) {
-    this.#orgId = opts.orgId;
-    this.#databaseId = opts.databaseId;
+  constructor(access: ShellAccess) {
+    this.#access = access;
   }
 
   add(entry: unknown): void {
@@ -52,8 +51,8 @@ export class PageLogBuffer {
     this.#timer = null;
     const batch = this.#entries.splice(0);
     if (batch.length === 0) return;
-    newHttpBatchRpcSession<FlamingoRpcRootApi>(`${location.origin}/rpc`)
-      .site({ orgId: this.#orgId, databaseId: this.#databaseId })
+    this.#access
+      .site(newHttpBatchRpcSession<FlamingoRpcRootApi>(`${location.origin}/rpc`))
       .reportLogs(batch)
       .catch(() => undefined);
   }

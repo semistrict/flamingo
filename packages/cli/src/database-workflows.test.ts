@@ -224,6 +224,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
         siteUrl: subdomainUrl,
       }),
       copied: null,
+      partial: false,
     }));
     const cloned = await runTestCli(["database", "clone", "Staging Copy", "--db", "db_sprint"], {
       backend: { databaseClone },
@@ -246,6 +247,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
         folderId: input.folderId ?? null,
       }),
       copied: null,
+      partial: false,
     }));
 
     const dryOffline = await runTestCli(["database", "clone", "Staging Copy", "--folder", "fld_2", "--id", "db_stage", "--dry-run"], {

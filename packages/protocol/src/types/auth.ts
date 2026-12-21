@@ -38,6 +38,15 @@ export interface MemberContext {
   id: string;
   roles: string[];
   dbGrants: string[];
+  /** The member's live embed grants, as their MemberDO reports them (see {@link AuthContext.embedGrantId}). */
+  embedGrants?: string[];
+}
+
+/** An app a member has allowed to show Flamingo pages signed in as them. */
+export interface EmbeddingApp {
+  origin: string;
+  allowedAt: string;
+  expiresAt: string;
 }
 
 export type AgentSessionStatus = "active" | "paused" | "closed";
@@ -74,6 +83,11 @@ export interface AuthContext {
   isGuest?: boolean;
   /** Set by the outside API broker only for a real browser session. */
   personalSession?: boolean;
+  /**
+   * Set for a page's viewer inside another app: the grant they gave that app. Every membership
+   * refresh requires it to be live still, so revoking it ends open pages too.
+   */
+  embedGrantId?: string;
   orgId: string;
   principalType: PrincipalType;
   uid: string | null;
