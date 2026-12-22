@@ -334,7 +334,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         scope: "data:read",
       });
       const expiresAt = await runInDurableObject(ctx.orgStub, async (_instance, state) => {
-        const exp = Date.now() + 6000;
+        const exp = Date.now() + 2000;
         state.storage.sql.exec("UPDATE _oauth_tokens SET expires_at = ?", exp);
         return exp;
       });
