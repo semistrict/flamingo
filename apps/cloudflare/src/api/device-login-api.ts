@@ -29,7 +29,8 @@ import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
  * `readSession`, and nothing here may depend on Bouncer.
  *
  * 1. `POST /oauth/device_authorization`: the client gets a device code and a code to show.
- * 2. `/device` (page) and `POST /oauth/device`: a signed-in person approves or refuses that code.
+ * 2. `/device` (page) and `POST /oauth/device/approve`: a signed-in person types that code. It is in
+ *    no link, so nobody approves a login by following one.
  * 3. `POST /oauth/token`: the client polls with its device code, and later refreshes its tokens.
  * 4. `POST /oauth/revoke`: the client signs out.
  */
@@ -61,8 +62,8 @@ export async function handleDeviceLoginRequest(
   switch (url.pathname) {
     case DEVICE_LOGIN_METADATA.authorizationPath:
       return Response.json(await startDeviceLogin(request, env, url), NO_STORE);
-    case "/oauth/device":
-      return Response.json(await decideDeviceLogin(request, env, url, readSession), NO_STORE);
+    case "/oauth/device/approve":
+      return Response.json(await approveDeviceLogin(request, env, url, readSession), NO_STORE);
     case DEVICE_LOGIN_METADATA.revocationPath: {
       const { token } = await readOAuthParams(request);
       const orgId = token && parseRefreshToken(token)?.orgId;
@@ -98,33 +99,26 @@ async function startDeviceLogin(request: Request, env: Env, url: URL): Promise<D
     });
     // Another login is using this code: draw a new one.
     if (!opened) continue;
-    const page = new URL("/device", resolvePrimaryOrigin(env, url));
-    const direct = new URL(page);
-    direct.searchParams.set("user_code", formatUserCode(userCode));
     return {
       device_code: deviceCode,
       user_code: formatUserCode(userCode),
-      verification_uri: page.href,
-      verification_uri_complete: direct.href,
+      verification_uri: `${resolvePrimaryOrigin(env, url)}/device`,
       expires_in: CODE_LIFETIME_SECONDS,
       interval: POLL_INTERVAL_SECONDS,
     };
   }
 }
 
-/** Approve or refuse a login, from the `/device` page or with a bearer credential. */
-async function decideDeviceLogin(
+/** Approve a login, from the `/device` page or with a bearer credential. */
+async function approveDeviceLogin(
   request: Request,
   env: Env,
   url: URL,
   readSession: ReadSession,
-): Promise<{ status: "approved" | "denied" }> {
+): Promise<{ deviceName: string }> {
   const params = await readOAuthParams(request);
   const userCode = parseUserCode(params.user_code ?? "");
   if (!userCode) throw unknownUserCodeError();
-  if (params.action !== "approve" && params.action !== "deny") {
-    throw new FlamingoError("INVALID_QUERY", "'action' must be 'approve' or 'deny'.");
-  }
   const token = bearerTokenFrom(request) ?? (params.user_token?.trim() || null);
   const { auth, uid } = await resolveApprover(env, request, url, {
     session: token ? null : await readSession(request, env),
@@ -135,11 +129,6 @@ async function decideDeviceLogin(
   const code = env.USER_DO.getByName(doNames.deviceCode(userCode));
   const pending = await code.pendingDeviceCode();
   if (!pending) throw unknownUserCodeError();
-  if (params.action === "deny") {
-    if (!(await code.decideDeviceCode(null))) throw unknownUserCodeError();
-    return { status: "denied" };
-  }
-
   assertMayApprove(auth, token);
   const scopes = pending.scopes.filter((scope) => mayGrant(auth, scope));
   if (scopes.length === 0) {
@@ -149,10 +138,10 @@ async function decideDeviceLogin(
   }
   const userName =
     authDisplayName(auth) ?? (await env.USER_DO.getByName(doNames.user(uid)).getUser())?.displayName ?? null;
-  if (!(await code.decideDeviceCode({ orgId: auth.orgId, userId: uid, userName, scopes }))) {
+  if (!(await code.approveDeviceCode({ orgId: auth.orgId, userId: uid, userName, scopes }))) {
     throw unknownUserCodeError();
   }
-  return { status: "approved" };
+  return { deviceName: pending.deviceName };
 }
 
 /**
@@ -211,8 +200,6 @@ async function redeemDeviceCode(env: Env, deviceCode: string): Promise<DeviceLog
       throw deviceCodeError("authorization_pending");
     case "slow_down":
       throw deviceCodeError("slow_down");
-    case "denied":
-      throw deviceCodeError("access_denied");
     case "unknown":
       throw deviceCodeError("expired_token");
   }
@@ -256,11 +243,6 @@ function deviceCodeError(oauthError: DeviceLoginOAuthError): FlamingoError {
       return new FlamingoError("RATE_LIMITED", "Polling too fast.", {
         details,
         hint: "Wait 5 seconds longer between polls.",
-      });
-    case "access_denied":
-      return new FlamingoError("FORBIDDEN_SCOPE", "The login was refused.", {
-        details,
-        hint: "If that was a mistake, run 'npx @semistrict/flamingo login --device' again.",
       });
     default:
       return new FlamingoError("TOKEN_EXPIRED", "This login code has expired or was already used.", {

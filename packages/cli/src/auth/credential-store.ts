@@ -19,10 +19,8 @@ export interface TemporaryAccountMetadata {
 export interface PendingDeviceLogin {
   deviceCode: string;
   userCode: string;
-  /** The page to enter the user code on. */
+  /** The page to type the user code on. */
   verificationUrl: string;
-  /** The same page with the user code already entered. */
-  verificationUrlComplete: string;
   expiresAt: string;
   intervalSeconds: number;
 }

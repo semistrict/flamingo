@@ -1,5 +1,5 @@
 /**
- * Device login (RFC 8628): the client shows a code, the user approves it in a browser on any
+ * Device login (RFC 8628): the client shows a code, the user types it in a browser on any
  * machine, and the client polls for its tokens. Flamingo issues the codes and tokens itself.
  */
 
@@ -18,7 +18,6 @@ export const MAX_DEVICE_NAME_LENGTH = 80;
 export type DeviceLoginOAuthError =
   | "authorization_pending"
   | "slow_down"
-  | "access_denied"
   | "expired_token"
   | "invalid_grant";
 
@@ -27,7 +26,6 @@ export interface DeviceAuthorizationResponse {
   device_code: string;
   user_code: string;
   verification_uri: string;
-  verification_uri_complete: string;
   expires_in: number;
   interval: number;
 }

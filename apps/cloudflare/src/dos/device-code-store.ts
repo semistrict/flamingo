@@ -10,14 +10,14 @@ export interface DeviceApproval {
 
 export interface OpenDeviceCodeInput {
   secret: string;
-  /** What the client calls itself. Self-reported: the approval page says so. */
+  /** What the client calls itself. Self-reported, so nothing is decided by it. */
   deviceName: string;
   scopes: string[];
   expiresAt: number;
   intervalMs: number;
 }
 
-/** What the approval page shows. */
+/** What an approver grants, and to whom. */
 export interface PendingDeviceCode {
   deviceName: string;
   scopes: string[];
@@ -25,14 +25,14 @@ export interface PendingDeviceCode {
 }
 
 export type DeviceCodeRedemption =
-  | { status: "pending" | "slow_down" | "denied" | "unknown" }
+  | { status: "pending" | "slow_down" | "unknown" }
   | { status: "approved"; deviceName: string; approval: DeviceApproval };
 
 interface DeviceCodeRecord extends PendingDeviceCode {
   secretHash: string;
   intervalMs: number;
-  /** `null` until the user decides. */
-  decision: { approval: DeviceApproval | null } | null;
+  /** Absent until someone approves. */
+  approval?: DeviceApproval;
 }
 
 const RECORD_KEY = "device-code";
@@ -41,7 +41,7 @@ const POLL_TOLERANCE_MS = 1_000;
 
 /**
  * One pending device login: the only data of the Durable Object named after its user code. The
- * object erases itself once the login is redeemed, refused or expired, so codes leave nothing behind.
+ * object erases itself once the login is redeemed or expired, so codes leave nothing behind.
  */
 export class DeviceCodeStore {
   /** In memory only: losing it when the object is evicted merely forgives one early poll. */
@@ -54,12 +54,12 @@ export class DeviceCodeStore {
     const { secret, ...request } = input;
     const secretHash = await sha256Hex(secret);
     if (this.#read()) return false;
-    this.storage.kv.put<DeviceCodeRecord>(RECORD_KEY, { ...request, secretHash, decision: null });
+    this.storage.kv.put<DeviceCodeRecord>(RECORD_KEY, { ...request, secretHash });
     await this.storage.setAlarm(input.expiresAt);
     return true;
   }
 
-  /** The login waiting for a decision, or `null`. */
+  /** The login waiting for approval, or `null`. */
   async pending(): Promise<PendingDeviceCode | null> {
     const record = this.#read();
     if (!record) {
@@ -67,19 +67,19 @@ export class DeviceCodeStore {
       await this.erase();
       return null;
     }
-    if (record.decision) return null;
+    if (record.approval) return null;
     return { deviceName: record.deviceName, scopes: record.scopes, expiresAt: record.expiresAt };
   }
 
-  /** Approve the login, or refuse it with `null`. Returns `false` when nothing is waiting any more. */
-  async decide(approval: DeviceApproval | null): Promise<boolean> {
+  /** Returns `false` when nothing is waiting for approval any more. */
+  async approve(approval: DeviceApproval): Promise<boolean> {
     const record = this.#read();
-    if (!record || record.decision) return false;
-    this.storage.kv.put<DeviceCodeRecord>(RECORD_KEY, { ...record, decision: { approval } });
+    if (!record || record.approval) return false;
+    this.storage.kv.put<DeviceCodeRecord>(RECORD_KEY, { ...record, approval });
     return true;
   }
 
-  /** The device asks for the outcome. A decision is handed out once. */
+  /** The device asks for the outcome. An approval is handed out once. */
   async redeem(secret: string): Promise<DeviceCodeRedemption> {
     const secretHash = await sha256Hex(secret);
     const matches = await timingSafeEqualStrings(this.#read()?.secretHash ?? "", secretHash);
@@ -89,7 +89,7 @@ export class DeviceCodeStore {
     if (!record) await this.erase();
     if (!record || !matches) return { status: "unknown" };
 
-    if (!record.decision) {
+    if (!record.approval) {
       const now = Date.now();
       const early = now - this.#lastPolledAt < record.intervalMs - POLL_TOLERANCE_MS;
       this.#lastPolledAt = now;
@@ -97,8 +97,7 @@ export class DeviceCodeStore {
     }
     this.storage.kv.delete(RECORD_KEY);
     await this.erase();
-    const { approval } = record.decision;
-    return approval ? { status: "approved", deviceName: record.deviceName, approval } : { status: "denied" };
+    return { status: "approved", deviceName: record.deviceName, approval: record.approval };
   }
 
   /** The alarm set by `open`. Erases nothing in an object that never held a code. */

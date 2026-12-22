@@ -130,10 +130,9 @@ async function runDeviceLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServe
       profile: ctx.profile,
       status: "pending",
       verificationUrl: pending.verificationUrl,
-      verificationUrlComplete: pending.verificationUrlComplete,
       userCode: pending.userCode,
       expiresAt: pending.expiresAt,
-      next: `Ask the user to open verificationUrl and enter userCode (or open verificationUrlComplete and compare the code), then approve. Then run: ${sameCommand}`,
+      next: `Ask the user to open verificationUrl, enter userCode and approve. Then run: ${sameCommand}`,
     });
     return;
   }
@@ -147,7 +146,6 @@ async function runDeviceLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServe
       "",
       `  ${pending.userCode}`,
       "",
-      `Or open ${pending.verificationUrlComplete} and check that it shows the same code.`,
       `Waiting until ${pending.expiresAt}. If this command is interrupted, run it again to keep waiting.`,
     ].join("\n"),
   );
@@ -179,12 +177,12 @@ export const loginCommand: CliCommand = {
   category: "Setup & Context",
   summary: "Sign in with your browser (--device when it is on another machine, or --temporary) and save the server URL",
   description:
-    "Requires an explicit Flamingo server base URL (--server <url>, a positional <server> argument, or FLAMINGO_URL) and saves it to your user config on success. By default it opens a browser on this machine and receives the sign-in there (OAuth 2.1 authorization code + PKCE). Over SSH, in a container or on a remote agent, pass --device: it prints a link and a code to approve in a browser on any machine. An agent that can only show output once a command ends should pass --device --no-wait, give the user the link, then run the same command without --no-wait. Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
+    "Requires an explicit Flamingo server base URL (--server <url>, a positional <server> argument, or FLAMINGO_URL) and saves it to your user config on success. By default it opens a browser on this machine and receives the sign-in there (OAuth 2.1 authorization code + PKCE). Over SSH, in a container or on a remote agent, pass --device: it prints a link and a code to enter there in a browser on any machine. An agent that can only show output once a command ends should pass --device --no-wait, give the user the link and the code, then run the same command without --no-wait. Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
   positionals: [{ name: "server", optional: true }],
   options: {
     device: {
       type: "boolean",
-      description: "Print a link and a code to approve in a browser on any machine (for SSH, containers and remote agents)",
+      description: "Print a link and a code to enter there in a browser on any machine (for SSH, containers and remote agents)",
     },
     "no-wait": {
       type: "boolean",

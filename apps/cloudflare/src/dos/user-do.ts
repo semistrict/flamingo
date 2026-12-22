@@ -187,8 +187,8 @@ export class UserDO extends FlamingoDurableObject {
     return this.deviceCode.pending();
   }
 
-  async decideDeviceCode(approval: DeviceApproval | null): Promise<boolean> {
-    return this.deviceCode.decide(approval);
+  async approveDeviceCode(approval: DeviceApproval): Promise<boolean> {
+    return this.deviceCode.approve(approval);
   }
 
   async redeemDeviceCode(secret: string): Promise<DeviceCodeRedemption> {

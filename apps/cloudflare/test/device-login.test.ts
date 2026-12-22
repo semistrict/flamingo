@@ -86,7 +86,7 @@ async function member(roles: string[], scopes: string[]) {
 
 async function signIn(send: Send, apiKey: string): Promise<DeviceLoginTokenResponse> {
   const login = await start(send);
-  const approval = await post(send, "/oauth/device", { user_code: login.user_code, action: "approve", user_token: apiKey });
+  const approval = await post(send, "/oauth/device/approve", { user_code: login.user_code, user_token: apiKey });
   expect(approval.status, await approval.clone().text()).toBe(200);
   const res = await redeem(send, login);
   expect(res.status).toBe(200);
@@ -118,14 +118,15 @@ describe("device login without Bouncer", () => {
 
     const login = await start(withoutBouncer);
     expect(login.user_code).toMatch(/^[B-Z]{4}-[B-Z]{4}$/);
-    expect(login.verification_uri_complete).toBe(`${APP_ORIGIN}/device?user_code=${login.user_code}`);
+    expect(login.verification_uri).toBe(`${APP_ORIGIN}/device`);
+    expect(login).not.toHaveProperty("verification_uri_complete");
     expect(await oauthError(await redeem(withoutBouncer, login))).toBe("authorization_pending");
     expect(await oauthError(await redeem(withoutBouncer, login))).toBe("slow_down");
 
-    const approval = await post(withoutBouncer, "/oauth/device", {
-      user_code: login.user_code, action: "approve", user_token: ownerApiKey,
+    const approval = await post(withoutBouncer, "/oauth/device/approve", {
+      user_code: login.user_code, user_token: ownerApiKey,
     });
-    expect(await approval.json()).toEqual({ status: "approved" });
+    expect(await approval.json()).toEqual({ deviceName: "Claude Code on build-box" });
 
     const tokens = (await (await redeem(withoutBouncer, login)).json()) as DeviceLoginTokenResponse;
     expect(tokens.access_token).toMatch(new RegExp(`^flgo_${orgId}_`));
@@ -172,24 +173,23 @@ describe("approving a device", () => {
 
     const login = await start(withBouncer);
     for (const credential of [apiKey, agentKey.apiKey, access.access_token]) {
-      const res = await post(withBouncer, "/oauth/device", {
-        user_code: login.user_code, action: "approve", user_token: credential,
+      const res = await post(withBouncer, "/oauth/device/approve", {
+        user_code: login.user_code, user_token: credential,
       });
       expect(res.status, credential.slice(0, 5)).toBe(403);
     }
-    expect((await post(withBouncer, "/oauth/device", { user_code: login.user_code, action: "approve" })).status).toBe(401);
+    expect((await post(withBouncer, "/oauth/device/approve", { user_code: login.user_code })).status).toBe(401);
     expect(await oauthError(await redeem(withBouncer, login))).toBe("authorization_pending");
   });
 
-  it("tells the device when the user refuses, and accepts no second decision", async () => {
+  it("accepts one approval for a code", async () => {
     const { apiKey } = await member(["member"], ["*"]);
     const login = await start(withBouncer);
-    const decide = (action: string) =>
-      post(withBouncer, "/oauth/device", { user_code: login.user_code, action, user_token: apiKey });
-    expect(await (await decide("deny")).json()).toEqual({ status: "denied" });
-    expect((await decide("approve")).status).toBe(404);
-    expect(await oauthError(await redeem(withBouncer, login))).toBe("access_denied");
-    expect(await oauthError(await redeem(withBouncer, login))).toBe("expired_token");
+    const approve = () => post(withBouncer, "/oauth/device/approve", { user_code: login.user_code, user_token: apiKey });
+    expect((await approve()).status).toBe(200);
+    expect((await approve()).status).toBe(404);
+    expect((await redeem(withBouncer, login)).status).toBe(200);
+    expect((await approve()).status).toBe(404);
   });
 
   it("cannot be redeemed with the user code alone", async () => {
@@ -233,7 +233,7 @@ describe("approving a device", () => {
 describe("approving a device from the browser", () => {
   beforeEach(() => fakeBouncer.reset());
 
-  it("shows the request to the signed-in user and accepts their approval from this origin only", async () => {
+  it("lets the signed-in user type the code, and accepts their approval from this origin only", async () => {
     const restore = fakeBouncer.install();
     try {
       const cookie = await fakeBouncer.signIn({
@@ -244,18 +244,20 @@ describe("approving a device from the browser", () => {
       });
       const login = await start(withBouncer);
 
-      const page = await withBouncer(`/device?user_code=${login.user_code}`, { headers: { Cookie: cookie } });
+      const page = await withBouncer("/device", { headers: { Cookie: cookie } });
       expect(page.status).toBe(200);
       expect(page.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
       const html = await page.text();
-      for (const text of [login.user_code, "Claude Code on build-box", "Alice Browser", "Browser Org"]) {
-        expect(html).toContain(text);
-      }
-      const signedOut = await (await withBouncer(`/device?user_code=${login.user_code}`)).text();
-      expect(signedOut).toContain(`/auth/login?return_to=${encodeURIComponent(`/device?user_code=${login.user_code}`)}`);
+      for (const text of ["Alice Browser", "Browser Org", 'name="user_code"']) expect(html).toContain(text);
+
+      // The code is typed, never linked: a link that carries it fills in and shows nothing.
+      const linked = await (await withBouncer(`/device?user_code=${login.user_code}`, { headers: { Cookie: cookie } })).text();
+      expect(linked).not.toContain(`value="${login.user_code}"`);
+      expect(linked).not.toContain("Claude Code on build-box");
+      expect(await (await withBouncer("/device")).text()).toContain("/auth/login?return_to=%2Fdevice");
 
       const approve = (headers: Record<string, string>) =>
-        post(withBouncer, "/oauth/device", { user_code: login.user_code, action: "approve" }, { Cookie: cookie, ...headers });
+        post(withBouncer, "/oauth/device/approve", { user_code: login.user_code }, { Cookie: cookie, ...headers });
       expect((await approve({ Origin: "https://evil.example" })).status).toBe(403);
       expect((await approve({})).status).toBe(403);
       expect((await approve({ Origin: APP_ORIGIN })).status).toBe(200);
@@ -279,7 +281,7 @@ describe("approving a device from the browser", () => {
       });
       const login = await start(withBouncer);
       const res = await post(
-        withBouncer, "/oauth/device", { user_code: login.user_code, action: "approve" }, { Cookie: cookie, Origin: APP_ORIGIN },
+        withBouncer, "/oauth/device/approve", { user_code: login.user_code }, { Cookie: cookie, Origin: APP_ORIGIN },
       );
       expect(res.status).toBe(403);
       expect(await res.text()).toContain("temporary workspace");
