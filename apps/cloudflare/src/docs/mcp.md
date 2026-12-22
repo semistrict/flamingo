@@ -18,7 +18,7 @@ https://flamingo.semistrict.com/mcp
 The Flamingo CLI exposes every MCP capability plus local-file, realtime WebSocket, and offline docs workflows, so scripts and people can do anything an agent can:
 
 ```sh
-npx @semistrict/flamingo login --server https://flamingo.semistrict.com   # OAuth 2.1 sign-in in your browser
+npx @semistrict/flamingo login --server https://flamingo.semistrict.com   # OAuth 2.1 sign-in in your browser (--device: on any machine)
 export FLAMINGO_URL=https://flamingo.semistrict.com FLAMINGO_DATABASE_ID=db_...
 npx @semistrict/flamingo org inspect
 npx @semistrict/flamingo records query --collection tasks --limit 5

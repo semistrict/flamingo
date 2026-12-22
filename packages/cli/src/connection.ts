@@ -16,6 +16,7 @@ import {
   type ScopeRequirement,
 } from "@flamingo/commands";
 import { FlamingoError, MAX_VIEW_EVAL_TIMEOUT_MS, parseErrorEnvelope } from "@flamingo/protocol";
+import { loginServerFlag, signInHint } from "./auth/sign-in-hint.ts";
 import type { CommandDescriptorInspection } from "./commands/discovery.ts";
 import pkg from "../package.json" with { type: "json" };
 
@@ -72,15 +73,9 @@ function parseJson(text: string): unknown {
   }
 }
 
-function loginServerFlag(serverUrl: string | undefined): string {
-  const origin = serverUrl && URL.canParse(serverUrl) ? new URL(serverUrl).origin : undefined;
-  return origin && origin !== "null" ? ` --server ${origin}` : " --server <url>";
-}
-
 function unauthenticatedError(serverUrl?: string): FlamingoError {
-  const serverFlag = loginServerFlag(serverUrl);
   return new FlamingoError("UNAUTHENTICATED", "The server rejected this credential.", {
-    hint: `Run 'npx @semistrict/flamingo login${serverFlag}' (or 'npx @semistrict/flamingo login --temporary${serverFlag}' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).`,
+    hint: `${signInHint(serverUrl)}, or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).`,
   });
 }
 

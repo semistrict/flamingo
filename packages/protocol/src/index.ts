@@ -20,6 +20,7 @@ export * from "./browser.ts";
 export * from "./theme.ts";
 export * from "./project.ts";
 export * from "./scopes.ts";
+export * from "./device-login.ts";
 export * from "./logs.ts";
 export * from "./asset-upload.ts";
 export * from "./restore-window.ts";

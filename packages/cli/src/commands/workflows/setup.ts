@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { FLAMINGO_COMMANDS, isCommandPermitted, type ScopeRequirement } from "@flamingo/commands";
 import { FlamingoError, normalizeScopes, type OrgOverview } from "@flamingo/protocol";
-import { resolveAgentName } from "../../agent-context.ts";
 import type { ServerCredentials } from "../../auth/credential-store.ts";
-import { login, temporaryLogin } from "../../auth/login.ts";
+import { revokeDeviceLogin } from "../../auth/device-login.ts";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { missingServerUrlError, parseServerUrl, PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
 import { commandPath } from "../server-commands.ts";
+import { loginCommand } from "./login.ts";
 
 /** Decode scopes locally (zero network) from stored OAuth tokens or an explicit JWT bearer token. */
 export function extractStoredScopes(
@@ -107,137 +107,6 @@ function summarizeGroupPermissions(scopes: readonly string[], serverUrl?: string
   return { permittedGroups, requiresRelogin };
 }
 
-function resolveExplicitLoginServer(args: {
-  positional?: string;
-  flag?: string;
-  env?: string;
-  configured?: string;
-}): { serverUrl: string; mcpUrl: string } {
-  const pos = args.positional?.trim() || undefined;
-  const flag = args.flag?.trim() || undefined;
-  if (pos && flag) {
-    throw new FlamingoError("INVALID_QUERY", "Pass the server URL either as a positional argument or with --server, not both.", {
-      details: { flag: "server" },
-      hint: "Example: npx @semistrict/flamingo login --server https://flamingo.semistrict.com",
-    });
-  }
-  const explicit = pos ?? flag ?? (args.env?.trim() || undefined);
-  if (!explicit) {
-    const hint = args.configured
-      ? `Pass an explicit server URL, for example: npx @semistrict/flamingo login --server ${args.configured}`
-      : "Pass an explicit server URL with --server <url> (for example: npx @semistrict/flamingo login --server https://flamingo.semistrict.com), as a positional argument, or via FLAMINGO_URL.";
-    throw new FlamingoError(
-      "INVALID_QUERY",
-      "Missing explicit server URL: 'login' requires --server <url>, a positional server URL, or FLAMINGO_URL.",
-      {
-        details: { flag: "server" },
-        hint,
-      },
-    );
-  }
-  const serverUrl = parseServerUrl(explicit);
-  return { serverUrl, mcpUrl: new URL("/mcp", serverUrl).toString() };
-}
-
-const loginCommand: CliCommand = {
-  path: ["login"],
-  category: "Setup & Context",
-  summary: "Sign in with OAuth 2.1 in your browser (or --temporary / --no-browser) and save the server URL",
-  description:
-    "Requires an explicit Flamingo server base URL (--server <url>, a positional <server> argument, or FLAMINGO_URL) and saves it to your user config on success. Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --no-browser to print the sign-in URL without launching a local browser (ideal over SSH). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
-  positionals: [{ name: "server", optional: true }],
-  options: {
-    connections: { type: "boolean", description: "Also request permission to manage API connections" },
-    "no-browser": {
-      type: "boolean",
-      description: "Print the authorize URL to stderr without launching a local browser (ideal for SSH/remote hosts)",
-    },
-    temporary: {
-      type: "boolean",
-      description: "Provision an instant temporary workspace without a browser (solves a PoW challenge and prints a Claim URL)",
-    },
-    "workspace-name": {
-      type: "string",
-      valueName: "name",
-      description: "Initial workspace name when using --temporary (1-80 chars)",
-    },
-  },
-  async run(ctx, { positionals: [positionalServer], options }) {
-    const { serverUrl, mcpUrl } = resolveExplicitLoginServer({
-      positional: positionalServer,
-      flag: typeof options.server === "string" ? options.server : undefined,
-      env: ctx.io.env.FLAMINGO_URL,
-      configured: ctx.resolvedConfig.server.value,
-    });
-
-    if (options.temporary === true) {
-      if (options.connections) throw new Error("Connection management requires a permanent user login.");
-      const existing = await ctx.store.get(mcpUrl);
-      if ((ctx.token || existing.tokens) && options.force !== true) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Already signed in to ${serverUrl}; refusing to overwrite credentials with a temporary workspace.`,
-          {
-            hint: "Run 'npx @semistrict/flamingo logout' first (or pass --force to replace the stored login with a temporary workspace).",
-          },
-        );
-      }
-      const workspaceName = typeof options["workspace-name"] === "string" ? options["workspace-name"].trim() || undefined : undefined;
-      const agentName =
-        resolveAgentName(typeof options.agent === "string" ? options.agent : undefined, ctx.io.env) ??
-        "Flamingo CLI";
-      const result = await temporaryLogin({
-        mcpUrl,
-        store: ctx.store,
-        workspaceName,
-        agentName,
-        issuer: ctx.io.env.BOUNCER_ISSUER,
-        fetch: ctx.fetch,
-        signal: ctx.signal,
-        onProgress: (msg) => ctx.io.stderr(msg),
-      });
-      await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: serverUrl });
-      ctx.io.stderr(
-        [
-          `Temporary workspace created on ${serverUrl} (expires ${result.expiresAt}; saved as default server).`,
-          `Claim it permanently in your browser:`,
-          "",
-          `  ${result.claimUrl}`,
-          "",
-        ].join("\n"),
-      );
-      printJson(ctx.io, {
-        server: serverUrl,
-        profile: ctx.profile,
-        temporary: true,
-        claimUrl: result.claimUrl,
-        expiresAt: result.expiresAt,
-        ...(result.bouncerOrgId ? { bouncerOrgId: result.bouncerOrgId } : {}),
-      });
-      return;
-    }
-
-    const noBrowser = options["no-browser"] === true;
-    await login({
-      connections: options.connections === true,
-      noBrowser,
-      mcpUrl,
-      store: ctx.store,
-      showAuthorizationUrl: (url) => {
-        if (noBrowser) {
-          ctx.io.stderr(`Open this URL in your browser to sign in:\n\n  ${url}\n`);
-        } else {
-          ctx.io.stderr(`Opening your browser to sign in. If it does not open, visit:\n\n  ${url}\n`);
-          ctx.io.openUrl?.(url.toString());
-        }
-      },
-    });
-    await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: serverUrl });
-    const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
-    ctx.io.stderr(`Signed in to ${serverUrl}${profileNote} (saved as default server).`);
-  },
-};
-
 const logoutCommand: CliCommand = {
   path: ["logout"],
   category: "Setup & Context",
@@ -245,7 +114,13 @@ const logoutCommand: CliCommand = {
   async run(ctx) {
     const serverUrl = ctx.requireServerUrl();
     const mcpUrl = ctx.requireMcpUrl();
+    const { deviceLogin, tokens } = await ctx.store.get(mcpUrl);
     await ctx.store.remove(mcpUrl);
+    if (deviceLogin && tokens?.refresh_token) {
+      await revokeDeviceLogin({ mcpUrl, store: ctx.store, fetch: ctx.fetch }, tokens.refresh_token).catch((err: unknown) => {
+        ctx.io.stderr(`The server could not be told, so this sign-in stays valid there until it expires: ${String(err)}`);
+      });
+    }
     const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
     ctx.io.stderr(`Signed out of ${serverUrl}${profileNote}.`);
   },

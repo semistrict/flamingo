@@ -85,7 +85,7 @@ export async function resolveFlamingoOAuthAuth(
     databaseId: opts.databaseId ?? verified.databaseId,
     sessionId: opts.sessionId ?? verified.sessionId,
     skipDatabaseRoles: opts.skipDatabaseRoles,
-    claims: {},
+    claims: verified.principalName ? { name: verified.principalName } : {},
     expiresAt: verified.expiresAt ?? null,
     agentHint: opts.agentHint,
   });

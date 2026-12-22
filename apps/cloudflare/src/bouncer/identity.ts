@@ -12,7 +12,7 @@ import {
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { getBouncerClient, resolveAppOrigin } from "./client.ts";
+import { getBouncerClient, isBouncerConfigured, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
 /* ----------------------------- Identity and provisioning ----------------------------- */
@@ -202,7 +202,7 @@ export async function resolveBouncerOrgSlug(
   if (cached && cached.expiresAt > now) {
     return cached.slug;
   }
-  if (!resolvedOrigin || !env.BOUNCER_ORIGIN_SEED?.trim()) {
+  if (!resolvedOrigin || !isBouncerConfigured(env)) {
     return cached?.slug ?? null;
   }
 

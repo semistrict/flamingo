@@ -12,6 +12,54 @@ import type {
   VerifiedCredential,
 } from "./types.ts";
 
+const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 3_600;
+
+interface AccessTokenGrant {
+  principalId: string;
+  principalType: "user" | "agent";
+  agentKind?: string;
+  scopes: string[];
+  databaseId?: string | null;
+  sessionId?: string | null;
+  /** The device login the token belongs to, revoked with it. */
+  deviceLoginId?: string;
+  ttlSeconds?: number;
+}
+
+/**
+ * Make an access token (`flgo_<orgId>_<secret>`, routed by its own prefix). `storeSync` records it,
+ * so callers can do that in one transaction with consuming whatever the token was exchanged for.
+ */
+export async function mintAccessToken(
+  deps: OrgOAuthDependencies,
+  grant: AccessTokenGrant,
+): Promise<{ response: OAuthTokenResponse; storeSync(): void }> {
+  const ttl = Math.min(Math.max(grant.ttlSeconds ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS, 60), 86400);
+  const token = `flgo_${deps.getOrgId()}_${generateSecret(24)}`;
+  const tokenHash = await sha256Hex(token);
+  return {
+    response: { access_token: token, token_type: "Bearer", expires_in: ttl, scope: grant.scopes.join(" ") },
+    storeSync() {
+      const now = Date.now();
+      deps.sql.exec(
+        `INSERT INTO _oauth_tokens
+           (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, device_login_id, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        tokenHash,
+        grant.principalId,
+        grant.principalType,
+        grant.agentKind ?? null,
+        JSON.stringify(grant.scopes),
+        grant.databaseId ?? null,
+        grant.sessionId ?? null,
+        grant.deviceLoginId ?? null,
+        now + ttl * 1000,
+        new Date(now).toISOString(),
+      );
+    },
+  };
+}
+
 /**
  * OAuth 2.1 Client Credentials token exchange for registered Agents (and M2M MCP clients).
  * Returns an org-prefixed opaque OAuth 2.1 bearer token (`flgo_<orgId>_<secret>`)
@@ -21,7 +69,7 @@ export async function exchangeAgentClientCredentials(
   deps: OrgOAuthDependencies,
   input: ExchangeAgentClientCredentialsInput,
 ): Promise<OAuthTokenResponse> {
-  const orgId = deps.getOrgId();
+  deps.getOrgId();
   const agent = deps.sql
     .exec<{
       id: string;
@@ -45,32 +93,17 @@ export async function exchangeAgentClientCredentials(
     ? requestedScopes
     : requestedScopes.filter((s) => allowedScopes.includes(s));
 
-  const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
-  const expiresAt = Date.now() + ttl * 1000;
-  const rawSecret = generateSecret(24);
-  const token = `flgo_${orgId}_${rawSecret}`;
-  const tokenHash = await sha256Hex(token);
-
-  deps.sql.exec(
-    `INSERT INTO _oauth_tokens
-       (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
-       VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?)`,
-    tokenHash,
-    agent.id,
-    agent.kind,
-    JSON.stringify(grantedScopes),
-    input.databaseId ?? null,
-    input.sessionId ?? null,
-    expiresAt,
-    new Date().toISOString(),
-  );
-
-  return {
-    access_token: token,
-    token_type: "Bearer",
-    expires_in: ttl,
-    scope: grantedScopes.join(" "),
-  };
+  const token = await mintAccessToken(deps, {
+    principalId: agent.id,
+    principalType: "agent",
+    agentKind: agent.kind,
+    scopes: grantedScopes,
+    databaseId: input.databaseId,
+    sessionId: input.sessionId,
+    ttlSeconds: input.ttlSeconds,
+  });
+  token.storeSync();
+  return token.response;
 }
 
 /** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow). */
@@ -78,31 +111,10 @@ export async function issueUserOAuthToken(
   deps: OrgOAuthDependencies,
   input: IssueUserOAuthTokenInput,
 ): Promise<OAuthTokenResponse> {
-  const orgId = deps.getOrgId();
-  const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
-  const expiresAt = Date.now() + ttl * 1000;
-  const token = `flgo_${orgId}_${generateSecret(24)}`;
-  const tokenHash = await sha256Hex(token);
-
-  deps.sql.exec(
-    `INSERT INTO _oauth_tokens
-       (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
-       VALUES (?, ?, 'user', NULL, ?, ?, ?, ?, ?)`,
-    tokenHash,
-    input.userId,
-    JSON.stringify(input.scopes),
-    input.databaseId ?? null,
-    input.sessionId ?? null,
-    expiresAt,
-    new Date().toISOString(),
-  );
-
-  return {
-    access_token: token,
-    token_type: "Bearer",
-    expires_in: ttl,
-    scope: input.scopes.join(" "),
-  };
+  const { userId, ...grant } = input;
+  const token = await mintAccessToken(deps, { ...grant, principalId: userId, principalType: "user" });
+  token.storeSync();
+  return token.response;
 }
 
 export async function verifyOAuthToken(
@@ -120,7 +132,13 @@ export async function verifyOAuthToken(
       database_id: string | null;
       session_id: string | null;
       expires_at: number;
-    }>("SELECT * FROM _oauth_tokens WHERE token_hash = ?", tokenHash)
+      user_name: string | null;
+    }>(
+      `SELECT t.*, d.user_name FROM _oauth_tokens t
+         LEFT JOIN _device_logins d ON d.id = t.device_login_id
+         WHERE t.token_hash = ?`,
+      tokenHash,
+    )
     .toArray()[0];
 
   if (!row) return null;
@@ -131,6 +149,7 @@ export async function verifyOAuthToken(
     orgId,
     principalId: row.principal_id,
     principalType: row.principal_type as PrincipalType,
+    principalName: row.user_name ?? undefined,
     agentKind: (row.agent_kind as "coding" | "runtime" | null) ?? undefined,
     scopes: JSON.parse(row.scopes_json) as string[],
     databaseId: row.database_id ?? undefined,

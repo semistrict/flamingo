@@ -1,6 +1,7 @@
 import { FLAMINGO_MCP_SCOPES, FlamingoError, generateSecret, normalizeScopes } from "@flamingo/protocol";
 import { sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
 import { validateOAuthRedirectUri } from "./clients.ts";
+import { mintAccessToken } from "./tokens.ts";
 import type {
   CreateAuthorizationCodeInput,
   ExchangeAuthorizationCodeInput,
@@ -81,7 +82,7 @@ export async function exchangeAuthorizationCode(
   deps: OrgOAuthDependencies,
   input: ExchangeAuthorizationCodeInput,
 ): Promise<OAuthTokenResponse> {
-  const orgId = deps.getOrgId();
+  deps.getOrgId();
   const codeHash = await sha256Hex(input.code);
 
   const row = deps.sql
@@ -117,12 +118,14 @@ export async function exchangeAuthorizationCode(
     throw new FlamingoError("UNAUTHENTICATED", "Invalid PKCE code_verifier.");
   }
 
-  const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
-  const expiresAt = Date.now() + ttl * 1000;
-  const token = `flgo_${orgId}_${generateSecret(24)}`;
-  const tokenHash = await sha256Hex(token);
-  const scopes = JSON.parse(row.scopes_json) as string[];
-  const now = Date.now();
+  const token = await mintAccessToken(deps, {
+    principalId: row.user_id,
+    principalType: "user",
+    scopes: JSON.parse(row.scopes_json) as string[],
+    databaseId: row.database_id,
+    sessionId: row.session_id,
+    ttlSeconds: input.ttlSeconds,
+  });
 
   deps.transactionSync(() => {
     const check = deps.sql
@@ -136,29 +139,13 @@ export async function exchangeAuthorizationCode(
     }
     deps.sql.exec(
       "UPDATE _oauth_auth_codes SET used_at = ? WHERE code_hash = ?",
-      now,
+      Date.now(),
       codeHash,
     );
-    deps.sql.exec(
-      `INSERT INTO _oauth_tokens
-         (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
-         VALUES (?, ?, 'user', NULL, ?, ?, ?, ?, ?)`,
-      tokenHash,
-      row.user_id,
-      row.scopes_json,
-      row.database_id,
-      row.session_id,
-      expiresAt,
-      new Date(now).toISOString(),
-    );
+    token.storeSync();
   });
 
-  return {
-    access_token: token,
-    token_type: "Bearer",
-    expires_in: ttl,
-    scope: scopes.join(" "),
-  };
+  return token.response;
 }
 
 async function pkceS256Challenge(verifier: string): Promise<string> {

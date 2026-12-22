@@ -15,6 +15,16 @@ export interface TemporaryAccountMetadata {
   clientId: string;
 }
 
+/** A `flamingo login --device` that waits for the user's approval. */
+export interface PendingDeviceLogin {
+  deviceCode: string;
+  userCode: string;
+  /** The approval page, with the user code filled in. */
+  verificationUrl: string;
+  expiresAt: string;
+  intervalSeconds: number;
+}
+
 /** What `flamingo login` keeps for one server. */
 export interface ServerCredentials {
   /** The CLI's OAuth client registration with the server's authorization server. */
@@ -22,6 +32,13 @@ export interface ServerCredentials {
   tokens?: StoredOAuthTokens;
   /** Present when credentials were created via `flamingo login --temporary` and not yet seen as claimed. */
   temporary?: TemporaryAccountMetadata;
+  /** The tokens came from `flamingo login --device`: the Flamingo server itself refreshes and revokes them. */
+  deviceLogin?: true;
+  pendingDeviceLogin?: PendingDeviceLogin;
+}
+
+function isEmpty(credentials: ServerCredentials): boolean {
+  return !credentials.client && !credentials.tokens && !credentials.pendingDeviceLogin;
 }
 
 export const DEFAULT_PROFILE = "default";
@@ -195,13 +212,13 @@ export class CredentialStore {
     const current = this.bucketFor(file)[server] ?? {};
     const next = change(current);
     if (this.profile === DEFAULT_PROFILE) {
-      if (next.client || next.tokens) file.servers[server] = next;
-      else delete file.servers[server];
+      if (isEmpty(next)) delete file.servers[server];
+      else file.servers[server] = next;
     } else {
       const profiles = file.profiles ?? {};
       const bucket = { ...(profiles[this.profile] ?? {}) };
-      if (next.client || next.tokens) bucket[server] = next;
-      else delete bucket[server];
+      if (isEmpty(next)) delete bucket[server];
+      else bucket[server] = next;
       if (Object.keys(bucket).length > 0) {
         profiles[this.profile] = bucket;
       } else {

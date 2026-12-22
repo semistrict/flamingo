@@ -48,6 +48,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `shared.ts` | Shared HTTP helpers, CORS/header guards, and auth extraction |
 | `auth-api.ts` | Bouncer OIDC/PKCE browser login, logout, session refresh, and temporary workspace PoW provisioning/claiming |
 | `oauth-api.ts` | OAuth 2.1 authorization server metadata, token issuance, dynamic client registration, and external provider OAuth callbacks |
+| `device-login-api.ts`, `oauth-shared.ts` | Device login (`/oauth/device_authorization`, `/oauth/device`, `/oauth/revoke`, and its `/oauth/token` grants); request parsing and approver checks shared with `oauth-api.ts` |
 | `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
 | `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
 | `docs-api.ts` | Markdown docs (`/docs/*`), `/llms.txt`, and public command catalog endpoints (`/v1/commands/*`) |
@@ -96,9 +97,9 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
   - `project/pull.ts` (live database-to-disk export with secret redaction and page manifest inference)
   - `project/init-watch.ts` (project scaffolding templates and debounced recursive watch mode)
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
-- **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`).
+- **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).
 - **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:
-  - `setup.ts` (`login`, `logout`, `use`, `status`)
+  - `login.ts` (`login`) & `setup.ts` (`logout`, `use`, `status`)
   - `project.ts` (`init`, `sync`, `diff`, `pull` for `flamingo.jsonc`)
   - `cli-meta.ts` & `complete.ts` (`search`, `schema`, and shell completion generation)
   - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)

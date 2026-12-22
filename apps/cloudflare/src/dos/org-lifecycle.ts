@@ -458,6 +458,7 @@ export class OrgLifecycleStore {
         "_agents",
         "_api_keys",
         "_oauth_tokens",
+        "_device_logins",
         "_oauth_auth_codes",
         "_oauth_clients",
         "_oidc_providers",

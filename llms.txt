@@ -12,7 +12,7 @@ npx @semistrict/flamingo skill
 npx @semistrict/flamingo docs cli
 ```
 
-For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package prompt.
+To sign in as a user, replace `--temporary` with `--device`: it prints a link and code to approve in a browser on any machine (add `--no-wait` to get them as JSON at once, give them to the user, then run it again without `--no-wait`). Omit both when the browser is on this machine. For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package prompt.
 
 ## Instant Start with Pure `curl` (No CLI, No MCP Required)
 

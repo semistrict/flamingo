@@ -103,6 +103,11 @@ function isPrivateAppOrigin(origin: string, explicit: boolean | undefined): bool
   return !(parsed.protocol === "https:" && parsed.port === "");
 }
 
+/** Whether this deployment signs people in with Bouncer. Without it they use API keys or their own OIDC provider. */
+export function isBouncerConfigured(env: Pick<Env, "BOUNCER_ORIGIN_SEED">): boolean {
+  return Boolean(env.BOUNCER_ORIGIN_SEED?.trim());
+}
+
 const clientCache = new Map<string, BouncerClient>();
 
 /**

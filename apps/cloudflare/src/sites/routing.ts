@@ -1,6 +1,6 @@
 import { doNames, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { getBouncerIssuerUrl, listAllBouncerOrgs } from "../bouncer.ts";
+import { getBouncerIssuerUrl, isBouncerConfigured, listAllBouncerOrgs } from "../bouncer.ts";
 import { parseSubdomainHost } from "../lib/site-url.ts";
 
 const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
@@ -318,7 +318,7 @@ export async function resolveOrgIdBySlug(
     }
   }
 
-  if (!options?.listOrgs && !env.BOUNCER_ORIGIN_SEED?.trim()) {
+  if (!options?.listOrgs && !isBouncerConfigured(env)) {
     return null;
   }
 

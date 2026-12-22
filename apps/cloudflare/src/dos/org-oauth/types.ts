@@ -32,6 +32,20 @@ export const OAUTH_TABLES_SQL = `
     scopes_json TEXT NOT NULL,
     database_id TEXT,
     session_id TEXT,
+    device_login_id TEXT,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS _device_logins (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    user_name TEXT,
+    device_name TEXT NOT NULL,
+    scopes_json TEXT NOT NULL,
+    refresh_hash TEXT NOT NULL,
+    previous_refresh_hash TEXT,
+    refreshed_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     created_at TEXT NOT NULL
   );
@@ -67,10 +81,16 @@ export const OAUTH_TABLES_SQL = `
   );
 `;
 
+export const OAUTH_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
+  ["_oauth_tokens", "device_login_id", "TEXT"],
+];
+
 export interface VerifiedCredential {
   orgId: string;
   principalId: string;
   principalType: PrincipalType;
+  /** The person's display name, when the credential recorded it (device logins). */
+  principalName?: string;
   scopes: string[];
   agentKind?: "coding" | "runtime";
   databaseId?: string;
@@ -187,4 +207,11 @@ export interface IssueUserOAuthTokenInput {
   databaseId?: string;
   sessionId?: string;
   ttlSeconds?: number;
+}
+
+export interface CreateDeviceLoginInput {
+  userId: string;
+  userName: string | null;
+  deviceName: string;
+  scopes: string[];
 }

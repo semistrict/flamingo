@@ -1,4 +1,11 @@
 import type { WorkerBindings } from "../env.ts";
+import {
+  DeviceCodeStore,
+  type DeviceApproval,
+  type DeviceCodeRedemption,
+  type OpenDeviceCodeInput,
+  type PendingDeviceCode,
+} from "./device-code-store.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameTable } from "./sql-schema.ts";
@@ -17,11 +24,16 @@ export interface UserProfile {
  * Global per-user SQLite Durable Object (`usr:<userId>`).
  * Maps delegated external OIDC identity `(issuer, sub)` to a global Flamingo user
  * and tracks which Orgs the user belongs to without any global registry DO.
- * Also holds the user's browser sessions (Bouncer tokens are too large for a cookie).
+ *
+ * A pending device login also gets an instance of its own (`dev:<userCode>`), which holds only that
+ * login until it is redeemed or expires: whose login it is stays unknown until someone approves it.
  */
 export class UserDO extends FlamingoDurableObject {
+  private readonly deviceCode: DeviceCodeStore;
+
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.deviceCode = new DeviceCodeStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       // The orgs a user belongs to were first stored as `_tenant_links(tenant_id)`.
       renameTable(this.ctx.storage.sql, "_tenant_links", "_org_links", [["tenant_id", "org_id"]]);
@@ -163,6 +175,29 @@ export class UserDO extends FlamingoDurableObject {
       )
       .toArray()
       .map((r) => ({ orgId: r.org_id, joinedAt: r.joined_at }));
+  }
+
+  /* ----------------------------- Pending device login (`dev:<userCode>` instances) ----------------------------- */
+
+  async openDeviceCode(input: OpenDeviceCodeInput): Promise<boolean> {
+    return this.deviceCode.open(input);
+  }
+
+  async pendingDeviceCode(): Promise<PendingDeviceCode | null> {
+    return this.deviceCode.pending();
+  }
+
+  async decideDeviceCode(approval: DeviceApproval | null): Promise<boolean> {
+    return this.deviceCode.decide(approval);
+  }
+
+  async redeemDeviceCode(secret: string): Promise<DeviceCodeRedemption> {
+    return this.deviceCode.redeem(secret);
+  }
+
+  /** Only device codes set an alarm: theirs is the code's expiry. */
+  async alarm(): Promise<void> {
+    await this.deviceCode.erase();
   }
 }
 

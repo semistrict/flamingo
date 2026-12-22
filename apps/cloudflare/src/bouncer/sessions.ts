@@ -7,6 +7,7 @@ import {
   getBouncerClient,
   getBouncerIssuerUrl,
   inFlamingoEnvelope,
+  isBouncerConfigured,
   resolveAppOrigin,
 } from "./client.ts";
 import { bouncerIdentity, provisionBouncerIdentity, syncBouncerAccessTokenToDos } from "./identity.ts";
@@ -18,9 +19,10 @@ import type { BrowserSession, TemporaryWorkspaceProvisionResult } from "./types.
  * Serve every route Bouncer needs: `/.well-known/bouncer.json`, the RFC 9728 metadata for `/mcp`,
  * and `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/session`, `/auth/switch-org`,
  * `/auth/impersonate`, `/auth/impersonate/stop`.
- * Returns `null` for any other request. Failures come back in Flamingo's error envelope.
+ * Returns `null` for any other request, and for all of them without Bouncer. Failures come back in Flamingo's error envelope.
  */
 export async function handleBouncerRequest(request: Request, env: Env): Promise<Response | null> {
+  if (!isBouncerConfigured(env)) return null;
   const response = await bouncerAuth(
     "Bouncer sign-in",
     getBouncerClient(env, resolveAppOrigin(env, request)).handleRequest(request),
@@ -59,6 +61,7 @@ export async function readBouncerSession(
   env: Env,
   options: { refresh: boolean; expectSessionId?: string },
 ): Promise<BrowserSession> {
+  if (!isBouncerConfigured(env)) return { session: null, setCookie: [], sessionMismatch: false, impersonationEnded: false };
   const origin = resolveAppOrigin(env, request);
   const { user, actor, sessionId, setCookie, sessionMismatch, impersonationEnded } = await bouncerAuth(
     "Bouncer session",
