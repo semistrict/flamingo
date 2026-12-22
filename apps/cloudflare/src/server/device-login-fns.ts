@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
+import { getRequest } from "@tanstack/react-start/server";
 import { doNames } from "@flamingo/protocol";
 import { formatUserCode, parseUserCode } from "@/device-codes.ts";
+import { approvalPageHeaders } from "./approval-page.server.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -25,7 +26,7 @@ export const getDeviceLoginState = createServerFn({ method: "GET" })
   .validator((input: { userCode: string }) => ({ userCode: String(input.userCode).slice(0, 32) }))
   .handler(async ({ data }): Promise<DeviceLoginPageState> => {
     const env = serverFnEnv();
-    setResponseHeader("Cache-Control", "no-store");
+    approvalPageHeaders();
 
     const userCode = parseUserCode(data.userCode);
     const [session, pending] = await Promise.all([

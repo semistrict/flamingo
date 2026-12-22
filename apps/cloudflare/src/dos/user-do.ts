@@ -197,7 +197,7 @@ export class UserDO extends FlamingoDurableObject {
 
   /** Only device codes set an alarm: theirs is the code's expiry. */
   async alarm(): Promise<void> {
-    await this.deviceCode.erase();
+    await this.deviceCode.expire();
   }
 }
 

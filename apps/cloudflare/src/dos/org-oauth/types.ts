@@ -43,6 +43,7 @@ export const OAUTH_TABLES_SQL = `
     user_name TEXT,
     device_name TEXT NOT NULL,
     scopes_json TEXT NOT NULL,
+    family_hash TEXT,
     refresh_hash TEXT NOT NULL,
     previous_refresh_hash TEXT,
     refreshed_at INTEGER NOT NULL,
@@ -83,6 +84,7 @@ export const OAUTH_TABLES_SQL = `
 
 export const OAUTH_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
   ["_oauth_tokens", "device_login_id", "TEXT"],
+  ["_device_logins", "family_hash", "TEXT"],
 ];
 
 export interface VerifiedCredential {

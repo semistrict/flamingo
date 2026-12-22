@@ -18,7 +18,7 @@ const DEVICE_LOGIN_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
  */
 const REFRESH_RETRY_MS = 60_000;
 
-const REFRESH_TOKEN_RE = /^flgr_((?:org|tnt)_[A-Za-z0-9]+)_(dvl_[A-Za-z0-9]+)_[a-f0-9]{64}$/;
+const REFRESH_TOKEN_RE = /^flgr_((?:org|tnt)_[A-Za-z0-9]+)_(dvl_[A-Za-z0-9]+)_([a-f0-9]{32})[a-f0-9]{32}$/;
 
 type DeviceLoginRow = {
   id: string;
@@ -26,16 +26,22 @@ type DeviceLoginRow = {
   user_name: string | null;
   device_name: string;
   scopes_json: string;
+  /** `null` for logins from before it was recorded, until their next refresh. */
+  family_hash: string | null;
   refresh_hash: string;
   previous_refresh_hash: string | null;
   refreshed_at: number;
   expires_at: number;
 };
 
-/** The organization and device login a refresh token (`flgr_<orgId>_<loginId>_<secret>`) belongs to. */
-export function parseRefreshToken(token: string): { orgId: string; loginId: string } | null {
+/**
+ * The parts of a refresh token: `flgr_<orgId>_<loginId>_<family><secret>`. The family is a secret all
+ * tokens of one login share, so an outdated token is told from an invented one: login ids are no
+ * secret (the audit log shows them).
+ */
+export function parseRefreshToken(token: string): { orgId: string; loginId: string; family: string } | null {
   const match = REFRESH_TOKEN_RE.exec(token);
-  return match ? { orgId: match[1]!, loginId: match[2]! } : null;
+  return match ? { orgId: match[1]!, loginId: match[2]!, family: match[3]! } : null;
 }
 
 export function invalidRefreshTokenError(): FlamingoError {
@@ -51,7 +57,8 @@ export async function createDeviceLogin(
   input: CreateDeviceLoginInput,
 ): Promise<DeviceLoginTokenResponse> {
   const id = createId("deviceLogin");
-  const refresh = await mintRefreshToken(deps.getOrgId(), id);
+  const family = generateSecret(16);
+  const [familyHash, refresh] = await Promise.all([sha256Hex(family), mintRefreshToken(deps.getOrgId(), id, family)]);
   const access = await mintAccessToken(deps, {
     principalId: input.userId,
     principalType: "user",
@@ -63,13 +70,14 @@ export async function createDeviceLogin(
     pruneExpiredSync(deps, now);
     deps.sql.exec(
       `INSERT INTO _device_logins
-         (id, user_id, user_name, device_name, scopes_json, refresh_hash, refreshed_at, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, user_name, device_name, scopes_json, family_hash, refresh_hash, refreshed_at, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.userId,
       input.userName,
       input.deviceName,
       JSON.stringify(input.scopes),
+      familyHash,
       refresh.hash,
       now,
       now + DEVICE_LOGIN_LIFETIME_MS,
@@ -93,13 +101,14 @@ export async function refreshDeviceLogin(
   refreshToken: string,
 ): Promise<DeviceLoginTokenResponse> {
   const orgId = deps.getOrgId();
-  const loginId = parseRefreshToken(refreshToken)?.loginId;
-  const presented = loginId ? deviceLoginSync(deps, loginId) : undefined;
-  if (!presented) throw invalidRefreshTokenError();
+  const parsed = parseRefreshToken(refreshToken);
+  const presented = parsed ? deviceLoginSync(deps, parsed.loginId) : undefined;
+  if (!parsed || !presented) throw invalidRefreshTokenError();
 
-  const [hash, next, access] = await Promise.all([
+  const [hash, familyHash, next, access] = await Promise.all([
     sha256Hex(refreshToken),
-    mintRefreshToken(orgId, presented.id),
+    sha256Hex(parsed.family),
+    mintRefreshToken(orgId, presented.id, parsed.family),
     mintAccessToken(deps, {
       principalId: presented.user_id,
       principalType: "user",
@@ -114,12 +123,14 @@ export async function refreshDeviceLogin(
     const now = Date.now();
     const retry = hash === login.previous_refresh_hash && now - login.refreshed_at <= REFRESH_RETRY_MS;
     if (hash !== login.refresh_hash && !retry) {
-      endDeviceLoginSync(deps, login);
+      // Only a token this login once had shows that two parties hold it.
+      if (familyHash === login.family_hash) endDeviceLoginSync(deps, login);
       return false;
     }
     pruneExpiredSync(deps, now);
     deps.sql.exec(
-      "UPDATE _device_logins SET refresh_hash = ?, previous_refresh_hash = ?, refreshed_at = ? WHERE id = ?",
+      "UPDATE _device_logins SET family_hash = ?, refresh_hash = ?, previous_refresh_hash = ?, refreshed_at = ? WHERE id = ?",
+      familyHash,
       next.hash,
       hash,
       // A retry does not extend the time in which the old token works.
@@ -156,8 +167,12 @@ function endDeviceLoginSync(deps: OrgOAuthDependencies, login: DeviceLoginRow): 
   recordAuditSync(deps, "device_login.revoke", login);
 }
 
-async function mintRefreshToken(orgId: string, loginId: string): Promise<{ token: string; hash: string }> {
-  const token = `flgr_${orgId}_${loginId}_${generateSecret(32)}`;
+async function mintRefreshToken(
+  orgId: string,
+  loginId: string,
+  family: string,
+): Promise<{ token: string; hash: string }> {
+  const token = `flgr_${orgId}_${loginId}_${family}${generateSecret(16)}`;
   return { token, hash: await sha256Hex(token) };
 }
 
