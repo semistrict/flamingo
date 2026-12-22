@@ -35,7 +35,13 @@ import {
 } from "./org-templates.ts";
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
-import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
+import {
+  OAUTH_COLUMN_MIGRATIONS,
+  OAUTH_TABLES_SQL,
+  OrgOAuthStore,
+  type IssueUserOAuthTokenInput,
+  type VerifiedCredential,
+} from "./org-oauth.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
@@ -73,7 +79,6 @@ import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
-import { EMBED_SIGN_IN_TABLES_SQL, OrgEmbedSignInStore, type EmbedSignInAnswer } from "./org-embed-sign-ins.ts";
 import { AuditLogStore, orgAuditColumns, ORG_AUDIT_SQL } from "./audit-log.ts";
 import {
   OrgEventHub,
@@ -111,11 +116,9 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly lifecycle: OrgLifecycleStore;
   private readonly templates: OrgTemplatesStore;
   private readonly databases: OrgDatabasesStore;
-  private readonly embedSignIns: OrgEmbedSignInStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
-    this.embedSignIns = new OrgEmbedSignInStore(ctx.storage);
     this.lifecycle = new OrgLifecycleStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
@@ -280,7 +283,6 @@ export class OrgDO extends FlamingoDurableObject {
         ctx.storage.sql.exec(FOLDER_TABLES_SQL);
         ctx.storage.sql.exec(QUOTA_TABLES_SQL);
         ctx.storage.sql.exec(OAUTH_TABLES_SQL);
-        ctx.storage.sql.exec(EMBED_SIGN_IN_TABLES_SQL);
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
@@ -296,6 +298,7 @@ export class OrgDO extends FlamingoDurableObject {
           ...ORG_META_COLUMN_MIGRATIONS,
           ...DATABASE_COLUMN_MIGRATIONS,
           ...SITE_COLUMN_MIGRATIONS,
+          ...OAUTH_COLUMN_MIGRATIONS,
         ]);
         migrateLegacyConnectionGrantsSync(this.ctx.storage.sql);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
@@ -889,13 +892,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   /** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow). */
-  async issueUserOAuthToken(input: {
-    userId: string;
-    scopes: string[];
-    databaseId?: string;
-    sessionId?: string;
-    ttlSeconds?: number;
-  }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+  async issueUserOAuthToken(
+    input: IssueUserOAuthTokenInput,
+  ): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
     return this.oauth.issueUserOAuthToken(input);
   }
 
@@ -1008,16 +1007,6 @@ export class OrgDO extends FlamingoDurableObject {
     const res = await this.theme.setOrgTheme(input, updatedBy, actor);
     this.events.emit(["theme", "audit"]);
     return res;
-  }
-
-  /* ----------------------------- Embedded Pages' Sign-ins ----------------------------- */
-
-  async answerEmbedSignIn(requestId: string, answer: EmbedSignInAnswer, expiresAt: number): Promise<void> {
-    this.embedSignIns.answer(requestId, answer, expiresAt);
-  }
-
-  async collectEmbedSignIn(requestId: string): Promise<EmbedSignInAnswer | null> {
-    return this.embedSignIns.collect(requestId);
   }
 
   async alarm(): Promise<void> {

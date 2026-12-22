@@ -1,6 +1,6 @@
 /**
- * How an embedded page's shell proves who its viewer is: a sealed grant (issued when they allowed
- * the embedding app, see `grants.ts`) and the embedding origin the browser reports now. Neither the
+ * How an embedded page's shell proves who its viewer is: a sealed grant (given for an assertion
+ * the embedding app brings, see `grants.ts`) and the embedding origin the browser reports now. Neither the
  * app nor the page ever sees it. The shell's bundle shares this file.
  */
 

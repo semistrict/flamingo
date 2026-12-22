@@ -21,8 +21,8 @@ const BASE_ENV: Record<string, string> = {
   ...E2E_SECRETS,
   // Test-only origin key seed (32 bytes of 0x07), so `/.well-known/bouncer.json` publishes a key.
   BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
-  // Nobody signs in unless a test starts a `FakeBouncer` and names it here: nothing answers there.
-  BOUNCER_ISSUER: "http://127.0.0.1:9",
+  // Nobody is vouched for unless a test starts a `FakeIssuer` and names it here.
+  TRUSTED_ISSUERS: "",
 };
 
 const live = new Set<ChildProcess>();

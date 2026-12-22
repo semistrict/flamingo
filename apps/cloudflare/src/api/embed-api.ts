@@ -1,8 +1,7 @@
 import { EMBED_CREDENTIAL_HEADER, FlamingoError } from "@flamingo/protocol";
-import { handleEmbedApprovePage } from "../embed/approve-page.ts";
-import { noSuchPage, openEmbeddedPage, siteAt } from "../embed/open-page.ts";
-import { pollEmbedSignIn, startEmbedSignIn } from "../embed/sign-in.ts";
-import { EMBED_OPEN_PATH, EMBED_SIGN_IN_PATH, EMBED_SIGN_IN_POLL_PATH } from "../embed/wire.ts";
+import { grantForAssertion } from "../embed/grants.ts";
+import { openEmbeddedPage } from "../embed/open-page.ts";
+import { EMBED_GRANT_PATH, EMBED_OPEN_PATH } from "../embed/wire.ts";
 import type { Env } from "../env.ts";
 import { readBoundedBytes } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
@@ -10,29 +9,18 @@ import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 const MAX_BODY_BYTES = 16 * 1024;
 
 /**
- * Pages shown inside other apps: the sign-in their frame starts, the page where the viewer answers
- * it, and opening the page itself. Only that page reads cookies: everything a frame calls goes by
- * what it sends.
+ * Pages shown inside other apps: access for the viewer an app's trusted issuer vouches for, and
+ * opening the page. Nothing here reads cookies: everything a frame calls goes by what it sends.
  */
 export async function handleEmbedRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
-  const approvePage = await handleEmbedApprovePage(request, env, url);
-  if (approvePage) return approvePage;
-  if (!url.pathname.startsWith("/v1/embed/") || request.method !== "POST") return null;
-
-  if (url.pathname === EMBED_SIGN_IN_PATH) {
-    const body = await readBody(request);
-    const site = await siteAt(env, body.url, url.origin);
-    if (!site) throw noSuchPage();
-    return answer(
-      await startEmbedSignIn(env, { orgId: site.orgId, origin: body.origin }, resolvePrimaryOrigin(env, url)),
-    );
-  }
-  if (url.pathname === EMBED_SIGN_IN_POLL_PATH) {
-    return answer(await pollEmbedSignIn(env, (await readBody(request)).pollToken));
+  if (request.method !== "POST") return null;
+  if (url.pathname === EMBED_GRANT_PATH) {
+    const { organization, origin, assertion } = await readBody(request);
+    return answer(await grantForAssertion(env, { organization, origin, assertion }, resolvePrimaryOrigin(env, url)));
   }
   if (url.pathname === EMBED_OPEN_PATH) {
     const credential = request.headers.get(EMBED_CREDENTIAL_HEADER);
-    if (!credential) throw new FlamingoError("UNAUTHENTICATED", "Sign in to Flamingo to see this page.");
+    if (!credential) throw new FlamingoError("UNAUTHENTICATED", "Nobody has vouched for this page's viewer.");
     return answer(await openEmbeddedPage(env, { url: (await readBody(request)).url, credential, origin: url.origin }));
   }
   return null;

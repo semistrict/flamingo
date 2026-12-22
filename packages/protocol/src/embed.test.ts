@@ -100,6 +100,28 @@ describe("parseEmbedHostMessage", () => {
     });
   });
 
+  it("reads who is looking, and takes any answer it can't make out for not being able to say", () => {
+    const read = (answer: Record<string, unknown>) => parseEmbedHostMessage({ type: "identity", id: "1", ...answer });
+    const says = (answer: Record<string, unknown>) => ({ ok: true, message: { type: "identity", id: "1", ...answer } });
+    expect(read({ ok: true, assertion: "a.b.c", extra: 1 })).toEqual(says({ ok: true, assertion: "a.b.c" }));
+    for (const reason of ["signed-out", "not-member", "unavailable"]) {
+      expect(read({ ok: false, reason })).toEqual(says({ ok: false, reason }));
+    }
+    for (const answer of [
+      {},
+      { ok: true },
+      { ok: true, assertion: "" },
+      { ok: true, assertion: { jwt: "a.b.c" } },
+      { ok: true, assertion: "x".repeat(EMBED_LIMITS.assertionChars + 1) },
+      { ok: "true", assertion: "a.b.c" },
+      { ok: false, reason: "tired" },
+      { reason: "signed-out" },
+    ]) {
+      expect(read(answer)).toEqual(says({ ok: false, reason: "unavailable" }));
+    }
+    expect(parseEmbedHostMessage({ type: "identity", ok: true, assertion: "a.b.c" })).toBeNull();
+  });
+
   it("answers malformed requests that say who is waiting, and ignores the rest", () => {
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;

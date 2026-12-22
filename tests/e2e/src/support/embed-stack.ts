@@ -1,18 +1,17 @@
 import path from "node:path";
 import { createClient, type FlamingoClient } from "@flamingo/client";
 import { startEmbedHost, type EmbedHost } from "./embed-host.ts";
-import { FakeBouncer, type FakePerson } from "./fake-bouncer.ts";
-import { errorOf } from "./flamingo.ts";
+import { FakeIssuer, type VouchedPerson } from "./fake-issuer.ts";
+import { errorOf, McpClient } from "./flamingo.ts";
 import { SIDE_PANEL_HTML } from "./side-panel.ts";
 import { WorkerProcess } from "./worker-process.ts";
 
-const ACME = { id: "org_acme", name: "Acme" };
-/** Owns the panels. */
-export const OLIVE: FakePerson = { sub: "sub_olive", name: "Olive", org: ACME };
+/** Makes the panels. */
+export const OLIVE: VouchedPerson = { sub: "gh:1", name: "Olive", org: { id: "gh_org_1", name: "Acme", role: "admin" } };
 /** In the same organization: may read them. */
-export const REMY: FakePerson = { sub: "sub_remy", name: "Remy", org: ACME };
+export const REMY: VouchedPerson = { sub: "gh:2", name: "Remy", org: { id: "gh_org_1", name: "Acme", role: "member" } };
 /** In another organization. */
-export const SAM: FakePerson = { sub: "sub_sam", name: "Sam", org: { id: "org_other", name: "Elsewhere" } };
+export const SAM: VouchedPerson = { sub: "gh:3", name: "Sam", org: { id: "gh_org_2", name: "Elsewhere", role: "admin" } };
 
 export interface Panel {
   orgId: string;
@@ -23,12 +22,12 @@ export interface Panel {
   db: FlamingoClient;
 }
 
-/** Flamingo, somebody to sign in with, and an app of another site that shows Flamingo pages. */
+/** Flamingo, and an app of another site that shows Flamingo pages and vouches for its own users. */
 export interface EmbedStack {
-  bouncer: FakeBouncer;
+  issuer: FakeIssuer;
   flamingo: WorkerProcess;
   host: EmbedHost;
-  /** A new database of Olive's, with `html` as its home page. */
+  /** A new database, made and published to by Olive's agent, with `html` as its home page. */
   createPanel(name: string, html?: string): Promise<Panel>;
   stop(): Promise<void>;
 }
@@ -36,64 +35,43 @@ export interface EmbedStack {
 export async function startEmbedStack({ dir, ports = {} }: {
   /** State and logs. */
   dir: string;
-  ports?: { bouncer?: number; flamingo?: number; host?: number };
+  ports?: { issuer?: number; flamingo?: number; host?: number };
 }): Promise<EmbedStack> {
-  const [bouncer, host] = await Promise.all([
-    FakeBouncer.start([OLIVE, REMY, SAM], ports.bouncer),
-    startEmbedHost(ports.host),
-  ]);
+  const issuer = await FakeIssuer.start(ports.issuer);
+  const host = await startEmbedHost(issuer, [OLIVE, REMY, SAM], ports.host);
   const flamingo = await WorkerProcess.start({
     name: "embed",
     stateDir: path.join(dir, "state"),
     logFile: path.join(dir, "worker.log"),
-    env: { BOUNCER_ISSUER: bouncer.url },
+    env: { TRUSTED_ISSUERS: issuer.url },
     port: ports.flamingo,
   });
-  const olive = await signInWithoutBrowser(flamingo.url, OLIVE);
+  /** An access token for Olive's agent: an assertion, exchanged. */
+  const agentToken = async (): Promise<string> => {
+    const res = await fetch(`${flamingo.url}/oauth/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: issuer.assertion(OLIVE, `${flamingo.url}/oauth/token`),
+      }),
+    });
+    if (!res.ok) throw await errorOf(res);
+    return ((await res.json()) as { access_token: string }).access_token;
+  };
   return {
-    bouncer,
+    issuer,
     flamingo,
     host,
     async createPanel(name, html = SIDE_PANEL_HTML) {
-      const { id: databaseId } = await olive.post<{ id: string }>("/api/console/databases", { name });
-      const db = createClient({ url: flamingo.url, orgId: olive.orgId, databaseId, getToken: () => olive.apiKey, cache: false });
+      const mcp = new McpClient(flamingo.url, await agentToken());
+      const orgId = issuer.organizationId(OLIVE.org.id);
+      const { id: databaseId } = await mcp.call<{ id: string }>("database_manage", { action: "create", name });
+      const db = createClient({ url: flamingo.url, orgId, databaseId, getToken: agentToken, cache: false });
       await db.collection("flamingo:pages").create({ route: "/", title: name, body: html }, { id: "home" });
-      return { orgId: olive.orgId, databaseId, url: `${flamingo.url}/sites/${olive.orgId}/${databaseId}/`, db };
+      return { orgId, databaseId, url: `${flamingo.url}/sites/${orgId}/${databaseId}/`, db };
     },
     async stop() {
-      await Promise.all([flamingo.stop(), bouncer.stop(), host.stop()]);
+      await Promise.all([flamingo.stop(), issuer.stop(), host.stop()]);
     },
   };
-}
-
-/** Sign `person` in through Flamingo's own sign-in, following its redirects by hand. */
-async function signInWithoutBrowser(baseUrl: string, person: FakePerson) {
-  const login = await fetch(`${baseUrl}/auth/login`, { redirect: "manual" });
-  const chooser = await (await fetch(login.headers.get("Location")!)).text();
-  const link = new RegExp(`href="([^"]+)">Continue as ${person.name}<`).exec(chooser);
-  if (!link) throw new Error(`Bouncer's stand-in does not know ${person.name}: ${chooser}`);
-  const callback = await fetch(link[1]!.replaceAll("&amp;", "&"), { redirect: "manual", headers: { Cookie: cookiesOf(login) } });
-  const headers = { Cookie: cookiesOf(callback), Origin: baseUrl };
-  const post = async <T>(pathname: string, body: unknown): Promise<T> => {
-    const res = await fetch(baseUrl + pathname, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw await errorOf(res);
-    return (await res.json()) as T;
-  };
-  const me = await fetch(`${baseUrl}/auth/me`, { headers });
-  if (!me.ok) throw await errorOf(me);
-  const { org } = (await me.json()) as { org: { orgId: string } };
-  const { apiKey } = await post<{ apiKey: string }>("/api/console/api-keys", {});
-  return { orgId: org.orgId, apiKey, post };
-}
-
-function cookiesOf(res: Response): string {
-  return res.headers
-    .getSetCookie()
-    .map((cookie) => cookie.split(";")[0]!)
-    .filter((pair) => !pair.endsWith("="))
-    .join("; ");
 }

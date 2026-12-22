@@ -7,8 +7,8 @@ import {
   type AuthContext,
   type OidcProviderConfig,
 } from "@flamingo/protocol";
-import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { deriveUserId } from "../identity-ids.ts";
 import { buildAuthFromVerified, type ResolveAuthOptions } from "./context.ts";
 import { decodeJwtHeaderUnsafe, ML_DSA_65_ALG } from "./tokens.ts";
 
@@ -93,9 +93,7 @@ export async function resolveExternalOidcAuth(
     throw new FlamingoError("UNAUTHENTICATED", "OIDC token is missing subject claim.");
   }
 
-  // Deterministic global UserDO ID derived from (issuer, sub) so zero global lookup DO is needed
-  const userHash = (await sha256Hex(`${verifiedJwt.provider.issuer}|${externalSub}`)).slice(0, 24);
-  const userId = `usr_${userHash}`;
+  const userId = await deriveUserId(verifiedJwt.provider.issuer, externalSub);
 
   const userStub = env.USER_DO.getByName(doNames.user(userId));
   await userStub.upsertUser({

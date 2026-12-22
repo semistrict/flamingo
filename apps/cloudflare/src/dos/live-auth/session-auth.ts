@@ -10,7 +10,7 @@ import { assertDatabaseGrant, assertGuestGrant, currentMember, resolveAuthContex
 import { isEmbedCredential } from "../../embed/credential.ts";
 import { resolveEmbedAuth } from "../../embed/grants.ts";
 import { applyFreshMember, memberLookupUid } from "./member-refresh.ts";
-import { isAuthExpired, sendWsFrame } from "./protocol.ts";
+import { authOkFrame, isAuthExpired, sendWsFrame } from "./protocol.ts";
 import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } from "./types.ts";
 
 export type LiveAuthDeps = Pick<LiveSocketAuthDependencies, "getMetaSync" | "hydrateAuth" | "rolesForAuth">;
@@ -172,20 +172,15 @@ export function resolveDispatchAuth(
   return deps.hydrateAuth(refreshed.auth);
 }
 
-/** How long an embedded page's socket goes before it must present its grant again. */
-const EMBED_SOCKET_TTL_MS = 5 * 60 * 1000;
-
 /** Whom a credential sent over a socket stands for: an embedded page's viewer, or a token's principal. */
 async function resolveSocketCredential(
   deps: AuthFrameDeps,
   { origin, token, sessionId }: { origin?: string; token: string; sessionId?: string },
 ): Promise<AuthContext> {
   const { orgId, databaseId } = deps.getMetaOrThrow();
-  if (!isEmbedCredential(token)) {
-    return resolveAuthContext(deps.env, { orgId, databaseId, token, origin, sessionId });
-  }
-  const auth = await resolveEmbedAuth(deps.env, token, { orgId, databaseId }, origin ?? "");
-  return { ...auth, expiresAt: Math.min(auth.expiresAt ?? Infinity, Date.now() + EMBED_SOCKET_TTL_MS) };
+  return isEmbedCredential(token)
+    ? resolveEmbedAuth(deps.env, token, { orgId, databaseId })
+    : resolveAuthContext(deps.env, { orgId, databaseId, token, origin, sessionId });
 }
 
 /**
@@ -249,11 +244,7 @@ export async function handleAuthFrame(
     latest.authExpiredNotified = false;
     latest.grantRevokedNotified = false;
     serializeAttachmentSafe(ws, latest);
-    sendWsFrame(ws, {
-      op: "auth_ok",
-      principalId: freshAuth.uid,
-      expiresAt: freshAuth.expiresAt ?? null,
-    });
+    sendWsFrame(ws, authOkFrame(freshAuth));
     if (presenceCleared) onPresenceCleared?.();
   } catch (err) {
     const flg = toFlamingoError(err);

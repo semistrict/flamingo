@@ -104,6 +104,8 @@ class SharedRealtimeSocket {
   private consecutiveHandshakeFailures = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refresh: "fetching" | "sent" | null = null;
+  /** When the server's authentication of this socket ends, by the server's clock and by this one. */
+  private serverExpiresAt: number | null = null;
   private expiresAt: number | null = null;
   private principalId: string | null | undefined;
 
@@ -180,9 +182,10 @@ class SharedRealtimeSocket {
     this.refreshTimer = null;
   }
 
-  private scheduleRefresh(ws: WebSocket, expiresAt: number | null): void {
+  private scheduleRefresh(ws: WebSocket, serverExpiresAt: number | null, expiresAt: number | null): void {
     this.cancelRefreshTimer();
-    const unchanged = this.expiresAt === expiresAt;
+    const unchanged = this.serverExpiresAt === serverExpiresAt;
+    this.serverExpiresAt = serverExpiresAt;
     this.expiresAt = expiresAt;
     if (!this.getToken || expiresAt === null || !Number.isFinite(expiresAt)) return;
     const ttl = expiresAt - Date.now();
@@ -225,8 +228,10 @@ class SharedRealtimeSocket {
       if (!token) throw new Error("Missing token");
       this.refresh = "sent";
       ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
-    } catch {
+    } catch (err) {
       if (this.ws !== ws) return;
+      // No token for now, by its getter's own account: go on once there is one, missing nothing.
+      if (err instanceof FlamingoError && err.retryable) return this.reconnectLater(ws);
       this.failAuth({
         op: "error", code: "TOKEN_EXPIRED", message: "Could not refresh the live query token.",
         hint: "Sign in again and resync the live query.",
@@ -237,6 +242,7 @@ class SharedRealtimeSocket {
   private resetAuth(): void {
     this.authReady = false;
     this.refresh = null;
+    this.serverExpiresAt = null;
     this.expiresAt = null;
     this.cancelRefreshTimer();
   }
@@ -258,17 +264,7 @@ class SharedRealtimeSocket {
         token = await this.getToken?.();
       } catch {
         // Transient token refresh failure: close this stalled socket and retry with backoff.
-        if (this.ws !== ws) return;
-        this.ws = null;
-        this.resetAuth();
-        try {
-          ws.close();
-        } catch {
-          // Ignore close errors.
-        }
-        if (this.subs.size > 0) {
-          this.scheduleReconnect();
-        }
+        this.reconnectLater(ws);
         return;
       }
       if (this.ws !== ws) return;
@@ -306,16 +302,17 @@ class SharedRealtimeSocket {
         }
         this.principalId = parsed.principalId;
         const oldExpiry = this.expiresAt;
+        const expiresAt = typeof parsed.ttlMs === "number" ? Date.now() + parsed.ttlMs : parsed.expiresAt;
         const refreshed = this.refresh === "sent";
         if (refreshed) this.refresh = null;
-        if (refreshed && parsed.expiresAt !== null && parsed.expiresAt <= Date.now()) {
+        if (refreshed && expiresAt !== null && expiresAt <= Date.now()) {
           this.failAuth({
             op: "error", code: "TOKEN_EXPIRED", message: "The refreshed token has already expired.",
             hint: "Return a fresh token from getToken().",
           });
           return;
         }
-        this.scheduleRefresh(ws, parsed.expiresAt);
+        this.scheduleRefresh(ws, parsed.expiresAt, expiresAt);
         // Same-principal auth preserves registrations. Only replay if delivery may have paused.
         if (refreshed && (!this.authReady || (oldExpiry !== null && oldExpiry <= Date.now()))) {
           this.resume(ws, true);
@@ -405,6 +402,19 @@ class SharedRealtimeSocket {
         this.scheduleReconnect();
       }
     });
+  }
+
+  /** Give up `ws`, if it is still the current socket, for a new one after a while. */
+  private reconnectLater(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    this.resetAuth();
+    try {
+      ws.close();
+    } catch {
+      // Ignore close errors.
+    }
+    this.scheduleReconnect();
   }
 
   private scheduleReconnect(): void {

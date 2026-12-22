@@ -3,6 +3,8 @@ import type { Env } from "../env.ts";
 import { bearerTokenFrom, isPositivelySameOrigin } from "../http.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { validateOAuthRedirectUri } from "../dos/org-oauth/clients.ts";
+import { resolvePrimaryOrigin } from "../lib/site-url.ts";
+import { JWT_BEARER_GRANT, tokenForAssertion } from "../trusted-issuers/token.ts";
 import { apiSession } from "./shared.ts";
 
 export async function handleOAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -13,7 +15,7 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       token_endpoint: `${url.origin}/oauth/token`,
       registration_endpoint: `${url.origin}/oauth/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "client_credentials"],
+      grant_types_supported: ["authorization_code", "client_credentials", JWT_BEARER_GRANT],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       scopes_supported: [...FLAMINGO_MCP_SCOPES],
@@ -137,6 +139,10 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
 
   if (url.pathname === "/oauth/token" && request.method === "POST") {
     const body = await readOAuthParams(request);
+    if (body.grant_type === JWT_BEARER_GRANT) {
+      const token = await tokenForAssertion(env, body.assertion, resolvePrimaryOrigin(env, url));
+      return Response.json(token, { headers: { "Cache-Control": "no-store" } });
+    }
     if (!body.org_id) {
       throw new FlamingoError("INVALID_QUERY", "org_id is required on /oauth/token.");
     }
@@ -177,7 +183,7 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
 
     throw new FlamingoError(
       "INVALID_QUERY",
-      "Unsupported grant_type. Use 'authorization_code' (with S256 PKCE) or 'client_credentials'.",
+      `Unsupported grant_type. Use 'authorization_code' (with S256 PKCE), 'client_credentials' or '${JWT_BEARER_GRANT}'.`,
     );
   }
   return null;

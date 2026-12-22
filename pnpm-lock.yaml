@@ -243,15 +243,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/protocol
     devDependencies:
-      '@noble/post-quantum':
-        specifier: ^0.7.1
-        version: 0.7.1
       '@playwright/test':
         specifier: ^1.65.2
         version: 1.65.2
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
+      jiti:
+        specifier: ^2.7.0
+        version: 2.7.0
 
 packages:
 

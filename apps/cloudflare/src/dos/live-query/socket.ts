@@ -8,6 +8,7 @@ import {
 import { isAuthenticatedOrgMember, isDatabaseOwner } from "@flamingo/core";
 import { jsonError } from "../../http.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../../realtime-headers.ts";
+import { authOkFrame } from "../live-auth/protocol.ts";
 import { authenticateSocket } from "../live-auth/session-auth.ts";
 import { sendWsFrame, type WsAttachment } from "../live-socket-auth.ts";
 import { handleSubscribeFrame, handleUnsubscribeFrame } from "./subscriptions.ts";
@@ -85,11 +86,7 @@ async function handlePendingAuthFrame(
     delete nextAttachment.authDeadlineMs;
     ws.serializeAttachment(nextAttachment);
     clearPendingAuthTimer(ctx, attachment.socketId);
-    sendWsFrame(ws, {
-      op: "auth_ok",
-      principalId: effectiveAuth.uid,
-      expiresAt: effectiveAuth.expiresAt ?? null,
-    });
+    sendWsFrame(ws, authOkFrame(effectiveAuth));
   } catch (err) {
     const flg = toFlamingoError(err);
     clearPendingAuthTimer(ctx, attachment.socketId);

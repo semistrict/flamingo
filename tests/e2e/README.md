@@ -26,14 +26,14 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 
 ## Trying an embed by hand
 
-`pnpm embed:demo` builds and serves Flamingo on `http://127.0.0.1:8787` with a side panel, a sample host app on `http://localhost:8788` and a stand-in for Bouncer, and prints their addresses. An app under development can frame the printed page address. `FLAMINGO_PORT`, `HOST_PORT` and `BOUNCER_PORT` change the ports; `FLAMINGO_E2E_SKIP_BUILD=1` reuses the last build.
+`pnpm embed:demo` builds and serves Flamingo on `http://127.0.0.1:8787` with a side panel, a sample host app on `http://localhost:8788` and the issuer that vouches for the app's users on `http://localhost:8789`, and prints their addresses. Choose in the sample app who is signed in to it. An app under development can frame the printed page address. `FLAMINGO_PORT`, `HOST_PORT` and `ISSUER_PORT` change the ports; `FLAMINGO_E2E_SKIP_BUILD=1` reuses the last build.
 
 ## Specs
 
 | Spec | What it proves |
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
-| `embed.spec.ts` | Hosted pages as another site's side panels: sign-in through Bouncer (a local stand-in) and Flamingo's approval page, the app's look, WebMCP tools, prompts, copies, reload on push, revocation, other origins and outsiders |
+| `embed.spec.ts` | Hosted pages as another site's side panels: an app that vouches for its viewers, access renewed and lost while a page is open, the app's look, WebMCP tools, prompts, copies, reload on push, outsiders and signed-out viewers |
 | `views.spec.ts` | Single-use links, concurrent shared tabs, scroll and selection reads, transient highlighting, ARIA refs, live text previews, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |

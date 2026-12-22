@@ -11,6 +11,10 @@
  * 3. Everything else goes over the port: {@link EmbedHostMessage} to the frame,
  *    {@link EmbedFrameMessage} to the host. A reload starts over, with a new port.
  *
+ * 4. The viewer never signs in to Flamingo here. The frame asks the app who they are
+ *    ({@link EmbedFrameMessage} `identity-request`), and the app answers with an assertion from the
+ *    issuer that Flamingo trusts to vouch for its users ("Trusted issuers" in Flamingo's auth docs).
+ *
  * The page itself stays in its opaque-origin sandbox and never talks to the host: Flamingo's shell
  * relays, checks and bounds every message in both directions.
  */
@@ -55,12 +59,24 @@ export type EmbedHostMessage =
    * Copy the page's database into a new one its viewer owns (see `clone-result`). `key` is the
    * idempotency key: the same viewer repeating it for the same page gets the first copy's URL.
    */
-  | { type: "clone"; id: string; name: string; key: string };
+  | { type: "clone"; id: string; name: string; key: string }
+  /** The answer to `identity-request`: `assertion` says who is looking, as a member of the organization asked about. */
+  | { type: "identity"; id: string; ok: true; assertion: string }
+  | { type: "identity"; id: string; ok: false; reason: EmbedIdentityRefusal };
 
 /**
- * - `sign-in`: the frame shows Flamingo's own sign-in; the app only has to make it visible.
+ * - `signed-out`: nobody is signed in to the app.
+ * - `not-member`: whoever is, is not a member of that organization, or the app does not know it.
+ * - `unavailable`: the app can't say right now. The frame asks again.
+ */
+export type EmbedIdentityRefusal = "signed-out" | "not-member" | "unavailable";
+
+/**
+ * - `loading`: nothing to show yet, or Flamingo or the app can't be reached (the frame says so).
+ * - `sign-in`: nobody is signed in to the app. The frame shows nothing: the app offers its own
+ *   sign-in in its place, and reloads the frame after it.
  * - `no-access`: the viewer is not a member of the page's organization (any more), or may not read it.
- * - `ready`: signed in, and the page has loaded. `clone` works even if the page's own code crashed.
+ * - `ready`: the page has loaded. `clone` works even if the page's own code crashed.
  */
 export type EmbedState = "loading" | "sign-in" | "no-access" | "not-found" | "ready";
 
@@ -84,6 +100,12 @@ export interface EmbedTool {
 export type EmbedFrameMessage =
   /** Sent once after `init`, then on every change. */
   | { type: "state"; state: EmbedState }
+  /**
+   * Who is looking? Asked once `init` has arrived, and again every few minutes for as long as the
+   * page is open. Answered by one `identity` with the same `id`, within ten seconds: later than
+   * that, it counts as `unavailable`. `organization` is the one that owns the page.
+   */
+  | { type: "identity-request"; id: string; organization: string }
   /** Every tool the page offers now, on each change. */
   | { type: "tools"; tools: EmbedTool[] }
   | { type: "call-result"; id: string; ok: true; result?: unknown }
@@ -113,6 +135,7 @@ export const EMBED_LIMITS = {
   contextIdChars: 256,
   contextTitleChars: 512,
   errorChars: 2_000,
+  assertionChars: 8_192,
 } as const;
 
 /* ----------------------------- Embedding origins ----------------------------- */
@@ -204,6 +227,9 @@ export function parseEmbedHostMessage(data: unknown): ParsedEmbedHostMessage | n
     const theme = parseTheme(data);
     return theme && { ok: true, message: { type: "theme", ...theme } };
   }
+  if (data.type === "identity") {
+    return boundedString(data.id, EMBED_LIMITS.idChars) ? { ok: true, message: parseIdentity(data.id, data) } : null;
+  }
   if ((data.type !== "call" && data.type !== "clone") || !boundedString(data.id, EMBED_LIMITS.idChars)) return null;
   const id = data.id;
   const refuse = (error: string): ParsedEmbedHostMessage => ({
@@ -222,6 +248,15 @@ export function parseEmbedHostMessage(data: unknown): ParsedEmbedHostMessage | n
   if (!args) return refuse("The arguments are not JSON, or are too large.");
   if (!isObject(args.value)) return refuse("'arguments' must be an object.");
   return { ok: true, message: { type: "call", id, name: data.name, arguments: args.value } };
+}
+
+/** Whatever is not an answer the contract has says nothing about the viewer: ask again. */
+function parseIdentity(id: string, data: Record<string, unknown>): Extract<EmbedHostMessage, { type: "identity" }> {
+  if (data.ok === true && boundedString(data.assertion, EMBED_LIMITS.assertionChars)) {
+    return { type: "identity", id, ok: true, assertion: data.assertion };
+  }
+  const reason = data.ok === false && (data.reason === "signed-out" || data.reason === "not-member") ? data.reason : "unavailable";
+  return { type: "identity", id, ok: false, reason };
 }
 
 export function isToolName(name: unknown): name is string {

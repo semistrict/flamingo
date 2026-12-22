@@ -22,12 +22,11 @@ export {
   getBouncerClient,
   getBouncerIssuerUrl,
   isBouncerAppAdmin,
-  resolveAppOrigin,
 } from "./bouncer/client.ts";
 
+export { deriveOrgId, deriveUserId } from "./identity-ids.ts";
+
 export {
-  deriveOrgId,
-  deriveUserId,
   syncBouncerAccessTokenToDos,
   syncBouncerIdentityToDos,
 } from "./bouncer/identity.ts";

@@ -6,19 +6,16 @@ import {
   type EmbedHostInfo,
   type EmbedHostMessage,
 } from "@flamingo/protocol";
-import { formatEmbedCredential } from "../../embed/credential.ts";
+import type { OpenedEmbed } from "../../embed/wire.ts";
 import { applyHostTheme } from "../host-theme.ts";
-import { ServerConnection } from "../shell/site-bridge.ts";
-import { openPage } from "./api.ts";
-import { GrantStore } from "./grant-store.ts";
+import { ServerConnection } from "../shell/server-connection.ts";
+import { openPage, requestGrant } from "./api.ts";
 import type { HostChannel, HostRequests } from "./host-channel.ts";
 import { EmbeddedPage } from "./page.ts";
 import { clearScreen, showScreen, type Screen } from "./screen.ts";
-import { SignIn } from "./sign-in.ts";
 import { ToolRelay } from "./tool-relay.ts";
+import { EmbedViewer } from "./viewer.ts";
 
-/** How often to ask whether an open page may still be shown, besides what its live queries say. */
-const CHECK_OPEN_MS = 5 * 60 * 1000;
 /** How often to look again for a page that was not there, or not for this viewer. */
 const CHECK_CLOSED_MS = 15_000;
 const LONGEST_RETRY_MS = 30_000;
@@ -30,15 +27,17 @@ const CLONE_ATTEMPTS = 45;
 const PROMPTS_PER_WINDOW = 10;
 const PROMPT_WINDOW_MS = 10_000;
 
-/** One panel: decides what it shows (sign-in, the page, or why there is none) and answers its app. */
+/** One panel: decides what it shows (the page, or why there is none) and answers its app. */
 export class EmbedSession implements HostRequests {
   readonly #channel: HostChannel;
-  readonly #organization: string;
-  readonly #grants: GrantStore;
+  readonly #viewer: EmbedViewer;
   readonly #server = new ServerConnection();
   readonly #tools: ToolRelay;
   #page: EmbeddedPage | null = null;
-  #signIn: SignIn | null = null;
+  /** The open page has loaded. */
+  #shown = false;
+  /** The open page is hidden: right now nobody is known to be allowed to see it. */
+  #covered = false;
   #undoTheme: () => void;
   #checking = false;
   #checkAgain = false;
@@ -48,22 +47,28 @@ export class EmbedSession implements HostRequests {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #prompts: number[] = [];
 
-  /** `organization`: the id or slug in the page's address. */
-  constructor(channel: HostChannel, organization: string) {
+  /** `organization`: whose page it is, or `null` when nobody could vouch for a member of it. */
+  constructor(channel: HostChannel, organization: string | null) {
     this.#channel = channel;
-    this.#organization = organization;
-    this.#grants = new GrantStore(channel.origin);
+    const { origin } = channel;
+    this.#viewer = new EmbedViewer({
+      origin,
+      ask: async () => (organization ? channel.askIdentity(organization) : { ok: false, reason: "not-member" }),
+      exchange: (assertion) => requestGrant({ organization: organization!, origin, assertion }),
+      onChange: () => this.#follow(),
+    });
     this.#tools = new ToolRelay({
       postToPage: (message) => this.#page?.postToPage(message),
       onTools: (tools) => channel.setTools(tools),
     });
     this.#undoTheme = applyHostTheme(document.documentElement, channel.info);
     channel.requests = this;
-    this.#grants.onChange(() => this.#check());
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && Date.now() - this.#checkedAt > CHECK_CLOSED_MS) this.#check();
+      if (document.visibilityState !== "visible" || Date.now() - this.#checkedAt < CHECK_CLOSED_MS) return;
+      if (this.#viewer.status === "no-access") void this.#viewer.ask();
+      else this.#check();
     });
-    this.#check();
+    void this.#viewer.ask();
   }
 
   onInfo(info: EmbedHostInfo): void {
@@ -72,9 +77,13 @@ export class EmbedSession implements HostRequests {
     this.#page?.pushInfo();
   }
 
+  onReconnected(): void {
+    void this.#viewer.ask();
+  }
+
   async onCall(call: Extract<EmbedHostMessage, { type: "call" }>): Promise<EmbedFrameMessage> {
     const { state } = this.#channel;
-    if (state !== "ready" && state !== "loading") {
+    if (this.#covered || (state !== "ready" && state !== "loading")) {
       return { type: "call-result", id: call.id, ok: false, error: "The page is not open." };
     }
     return this.#tools.call(call);
@@ -84,14 +93,8 @@ export class EmbedSession implements HostRequests {
     try {
       const page = this.#page;
       if (!page) throw new FlamingoError("UNAUTHENTICATED", "The page is not open, so it can't be copied.");
-      const { databaseId, partial } = await this.#clone(page, { name, key });
-      return {
-        type: "clone-result",
-        id,
-        ok: true,
-        url: page.addressIn(page.orgId, databaseId),
-        ...(partial ? { partial } : {}),
-      };
+      const { url, partial } = await this.#clone(page, { name, key });
+      return { type: "clone-result", id, ok: true, url, ...(partial ? { partial } : {}) };
     } catch (err) {
       return { type: "clone-result", id, ok: false, error: toFlamingoError(err).message };
     }
@@ -99,10 +102,9 @@ export class EmbedSession implements HostRequests {
 
   /** The same `key` always means the same copy, so asking again is safe. */
   async #clone(page: EmbeddedPage, input: { name: string; key: string }) {
-    const { orgId, databaseId, credential } = page;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.#server.root().embeddedSite({ orgId, databaseId, credential }).clone(input);
+        return await page.clone(input);
       } catch (err) {
         const { code, retryable } = toFlamingoError(err);
         if (attempt === CLONE_ATTEMPTS || !(code === "VERSION_CONFLICT" || retryable)) throw err;
@@ -118,6 +120,32 @@ export class EmbedSession implements HostRequests {
     if (!suggestion || this.#prompts.length >= PROMPTS_PER_WINDOW) return;
     this.#prompts.push(now);
     this.#channel.send({ type: "suggest-prompt", ...suggestion });
+  }
+
+  /** Who is looking changed, or their access was renewed. */
+  #follow(): void {
+    clearTimeout(this.#timer);
+    this.#checkedAt = Date.now();
+    switch (this.#viewer.status) {
+      case "granted":
+        if (this.#page && this.#page.uid !== this.#viewer.uid) {
+          this.#leavePage();
+          this.#channel.setState("loading");
+        }
+        this.#page?.renewAccess();
+        this.#uncover();
+        return this.#check();
+      case "signed-out":
+        this.#leavePage();
+        clearScreen();
+        return this.#channel.setState("sign-in");
+      case "no-access":
+        return this.#showNoAccess();
+      case "asking":
+        return this.#cover({ title: "One moment…", text: "Checking your access to this page." });
+      case "unavailable":
+        return this.#cover({ title: "Can't open this page right now", text: "Trying again…" });
+    }
   }
 
   /** Ask Flamingo what this panel may show now, one question at a time; `reload` an open page too. */
@@ -142,57 +170,61 @@ export class EmbedSession implements HostRequests {
 
   async #checkOnce(): Promise<void> {
     clearTimeout(this.#timer);
-    const stored = this.#grants.get(this.#organization);
-    if (!stored) return this.#askToSignIn();
-    const credential = formatEmbedCredential({ grant: stored.grant, origin: this.#channel.origin });
+    const credential = this.#viewer.current();
+    // It says when there is one again.
+    if (!credential) return;
     const reload = this.#reload;
     this.#reload = false;
     try {
       const opened = await openPage(location.href, credential);
+      // Someone else may be looking by now, or nobody: that has been, or is being, seen to.
+      if (this.#viewer.uid !== opened.config.viewer.uid) {
+        this.#reload ||= reload;
+        return;
+      }
       this.#failures = 0;
       this.#checkedAt = Date.now();
-      this.#grants.put(opened.config.orgId, stored);
-      if (this.#page?.credential !== credential) {
-        this.#leavePage();
-        this.#closeSignIn();
-        clearScreen();
-        this.#channel.setState("loading");
-        this.#page = new EmbeddedPage({
-          opened,
-          credential,
-          channel: this.#channel,
-          server: this.#server,
-          tools: this.#tools,
-          onShown: () => this.#channel.setState("ready"),
-          onOutdated: () => this.#check({ reload: true }),
-          onExpired: () => this.#recheck({ reload: true }),
-          onRefused: () => this.#recheck(),
-          onSuggestPrompt: (text, label) => this.#suggestPrompt(text, label),
-        });
-      } else {
+      if (!this.#page) this.#open(opened);
+      else {
         if (reload) this.#page.reload(opened);
         this.#page.followPages();
       }
-      this.#checkIn(CHECK_OPEN_MS);
     } catch (err) {
       this.#reload ||= reload;
       this.#checkedAt = Date.now();
-      this.#onRefused(toFlamingoError(err), stored.grant);
+      if (this.#viewer.current() === credential) this.#onRefused(toFlamingoError(err), credential);
     }
   }
 
-  #onRefused(err: FlamingoError, grant: string | null): void {
+  #open(opened: OpenedEmbed): void {
+    clearScreen();
+    this.#channel.setState("loading");
+    this.#page = new EmbeddedPage({
+      opened,
+      credentials: this.#viewer,
+      channel: this.#channel,
+      server: this.#server,
+      tools: this.#tools,
+      onShown: () => {
+        this.#shown = true;
+        if (!this.#covered) this.#channel.setState("ready");
+      },
+      onOutdated: () => this.#check({ reload: true }),
+      onExpired: () => this.#recheck({ reload: true }),
+      onRefused: () => this.#recheck(),
+      onSuggestPrompt: (text, label) => this.#suggestPrompt(text, label),
+    });
+  }
+
+  #onRefused(err: FlamingoError, credential: string): void {
     switch (err.code) {
       case "UNAUTHENTICATED":
       case "TOKEN_EXPIRED":
+        return this.#viewer.refused(credential);
       case "ORG_MISMATCH":
-        // Another panel may hold a newer one already: look again.
-        if (grant) this.#grants.drop(grant);
-        this.#checkAgain = true;
-        return;
       case "FORBIDDEN_SCOPE":
       case "RULE_DENIED":
-        this.#showNoAccess(grant);
+        this.#showNoAccess();
         return this.#checkIn(CHECK_CLOSED_MS);
       case "NOT_FOUND":
         this.#showInstead("not-found", {
@@ -217,62 +249,39 @@ export class EmbedSession implements HostRequests {
     }, Math.max(0, ms));
   }
 
-  #askToSignIn(): void {
-    if (this.#signIn) return;
-    this.#leavePage();
-    this.#signIn = new SignIn({
-      url: location.href,
-      origin: this.#channel.origin,
-      onOffered: () => this.#channel.setState("sign-in"),
-      onApproved: ({ grant, expiresAt, orgId, orgSlug }) => {
-        for (const organization of new Set([this.#organization, orgId, orgSlug])) {
-          if (organization) this.#grants.put(organization, { grant, expiresAt });
-        }
-        this.#closeSignIn();
-        this.#check();
-      },
-      onNoAccess: () => this.#showNoAccess(null),
-      onRefused: (err) => {
-        this.#closeSignIn();
-        this.#onRefused(err, null);
-      },
-    });
+  /** Hide the open page behind `screen`, as it is, until its viewer is known again. */
+  #cover(screen: Screen): void {
+    this.#covered = this.#page !== null;
+    showScreen(screen);
+    this.#channel.setState("loading");
   }
 
-  #closeSignIn(): void {
-    this.#signIn?.close();
-    this.#signIn = null;
+  #uncover(): void {
+    if (!this.#covered) return;
+    this.#covered = false;
+    if (!this.#page) return;
+    clearScreen();
+    if (this.#shown) this.#channel.setState("ready");
   }
 
   #leavePage(): void {
     if (!this.#page) return;
     this.#page.dispose();
     this.#page = null;
+    this.#shown = false;
+    this.#covered = false;
     this.#tools.close();
   }
 
-  #showNoAccess(grant: string | null): void {
+  #showNoAccess(): void {
     this.#showInstead("no-access", {
       title: "You don't have access to this page",
-      text: "Ask someone in its organization for access, or use another account.",
-      actions: [
-        {
-          label: "Use another account",
-          quiet: true,
-          onClick: () => {
-            if (grant) this.#grants.drop(grant);
-            this.#closeSignIn();
-            this.#check();
-          },
-        },
-      ],
+      text: "Ask someone in its organization for access.",
     });
   }
 
   #showInstead(state: "loading" | "no-access" | "not-found", screen: Screen): void {
     this.#leavePage();
-    // Kept (closed) when it was a sign-in that led here: checking again would only start it over.
-    this.#signIn?.close();
     showScreen(screen);
     this.#channel.setState(state);
   }

@@ -3,9 +3,6 @@ import { API_CONNECTED_MESSAGE, FlamingoError, isValidApiId, type PageApiStatus 
 import type { ShellConfig } from "../../sites/shell-config.ts";
 import type { ShellAccess } from "./access.ts";
 
-/** How long to look out for a sign-in whose window cannot be watched. */
-const UNWATCHED_SIGN_IN_MS = 5 * 60 * 1000;
-
 export interface ApiConnectionDeps {
   config: Pick<ShellConfig, "apiBase" | "databaseId">;
   access: ShellAccess;
@@ -30,23 +27,19 @@ export class ApiConnections {
   /** The provider's sign-in in a window of its own. Resolves when it is over, done or not. */
   async connect(apiId: string, signal?: AbortSignal): Promise<void> {
     this.assertMayChange(apiId, "connecting");
-    const { config, access } = this.#deps;
-    // Asked first: afterwards, no window may also mean that it opened outside this browser.
-    const allowed = navigator.userActivation?.isActive ?? true;
+    const { config } = this.#deps;
     // Open first, while the click still counts as user activation for the shell.
     const popup = window.open(
       this.#url(apiId, "connect"),
       `flamingo-connect-${config.databaseId}-${apiId}`,
       "popup,width=560,height=720",
     );
-    if (!popup && (access.windowsReportBack || !allowed)) {
+    if (!popup) {
       throw new FlamingoError("INVALID_QUERY", "The sign-in popup was blocked.", {
         hint: "Call site.apis.connect() directly from a click handler.",
       });
     }
-    await (access.windowsReportBack
-      ? this.#untilReported(apiId, popup!, signal)
-      : this.#untilConnected(apiId, popup, signal));
+    await this.#untilReported(apiId, popup, signal);
   }
 
   async disconnect(apiId: string): Promise<void> {
@@ -55,9 +48,22 @@ export class ApiConnections {
     if (!res.ok) await throwHttpError(res);
   }
 
+  /** The API as it is, if the viewer needn't do anything to use it. */
+  async requireReady(apiId: string): Promise<PageApiStatus> {
+    const api = (await this.list()).find(({ id }) => id === apiId);
+    if (!api) throw new FlamingoError("NOT_FOUND", `This page has no outside API '${apiId}'.`);
+    if (api.needsGrant || api.connected === false) this.assertMayChange(apiId, "connecting");
+    return api;
+  }
+
   assertMayChange(apiId: string, doing: "connecting" | "disconnecting"): void {
     if (this.#deps.isSharedViewActive()) {
       throw new FlamingoError("FORBIDDEN_SCOPE", `Stop sharing this tab before ${doing} an account.`);
+    }
+    if (!this.#deps.access.canConnectAccounts) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Accounts can't be connected from inside another app.", {
+        hint: "Let the page use an API whose credential belongs to the organization.",
+      });
     }
     if (typeof apiId !== "string" || !isValidApiId(apiId)) {
       throw new FlamingoError("INVALID_QUERY", "Invalid API identifier.", {
@@ -93,18 +99,5 @@ export class ApiConnections {
       }, 500);
       signal?.addEventListener("abort", done);
     });
-  }
-
-  /** Nothing reaches this window from the one that opened: ask Flamingo instead. */
-  async #untilConnected(apiId: string, popup: Window | null, signal?: AbortSignal): Promise<void> {
-    const connected = async () => (await this.list().catch(() => [])).find((api) => api.id === apiId)?.connected;
-    // Connecting again changes nothing that could be asked for: then only the window tells.
-    const reconnecting = await connected();
-    if (reconnecting && !popup) return;
-    const deadline = Date.now() + UNWATCHED_SIGN_IN_MS;
-    while (!signal?.aborted && !popup?.closed && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      if (!reconnecting && (await connected())) return;
-    }
   }
 }

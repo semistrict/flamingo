@@ -28,7 +28,6 @@ import { handleConsoleInboxRequest } from "./api/console-inbox-api.ts";
 import { handleConsoleOrgWatchApi } from "./api/console-org-watch-api.ts";
 import { handleConsoleIdentityRequest } from "./api/console-identity-api.ts";
 import { handleConsolePersonalConnectionsRequest } from "./api/console-personal-connections-api.ts";
-import { handleConsoleEmbeddingAppsRequest } from "./api/console-embedding-apps-api.ts";
 import { handleOAuthRequest } from "./api/oauth-api.ts";
 import { handleDocsRequest } from "./api/docs-api.ts";
 import { handleAssetsRequest } from "./api/assets-api.ts";
@@ -72,7 +71,6 @@ export async function handleWorkerApiRequest(
         (await handleConsoleInboxRequest(request, env, url)) ??
         (await handleConsoleOrgWatchApi(request, env, url)) ??
         (await handleConsolePersonalConnectionsRequest(request, env, url)) ??
-        (await handleConsoleEmbeddingAppsRequest(request, env, url)) ??
         (await handleConsoleLogsAndFoldersRequest(request, env, url)) ??
         (await handleConsoleIdentityRequest(request, env, url));
       if (consoleResponse) return consoleResponse;

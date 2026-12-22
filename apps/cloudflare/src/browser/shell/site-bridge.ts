@@ -1,10 +1,9 @@
-import { newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import { RpcTarget, type RpcStub } from "capnweb";
 import { HttpTransport, throwHttpError, type SiteBridgeRpc } from "@flamingo/client";
 import {
   FlamingoError,
   toFlamingoError,
   type ApiAccessRequestOptions,
-  type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
   type PageApiStatus,
@@ -27,22 +26,6 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A long-lived RPC connection to Flamingo, re-opened after it breaks. */
-export class ServerConnection {
-  #root: RpcStub<FlamingoRpcRootApi> | null = null;
-
-  root(): RpcStub<FlamingoRpcRootApi> {
-    if (!this.#root) {
-      const root = newWebSocketRpcSession<FlamingoRpcRootApi>(`${location.origin.replace(/^http/, "ws")}/rpc`);
-      root.onRpcBroken(() => {
-        if (this.#root === root) this.#root = null;
-      });
-      this.#root = root;
-    }
-    return this.#root;
-  }
-}
-
 class Subscription extends RpcTarget implements SiteSubscription {
   constructor(private readonly onClose: () => void) {
     super();
@@ -61,7 +44,6 @@ export interface SiteBridgeDeps {
   config: ShellConfig;
   access: ShellAccess;
   http: HttpTransport;
-  server: ServerConnection;
   shellCache: ReturnType<typeof createScopedShellCache>;
   isSharedViewActive: () => boolean;
   apis: ApiConnections;
@@ -89,9 +71,8 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   }
 
   database(): SiteDatabaseRpcApi {
-    const { access, server } = this.#deps;
-    // Forwarded to the server's `site()` capability, which enforces what pages may do.
-    return access.site(server.root()) as unknown as SiteDatabaseRpcApi;
+    // Forwarded to the server's capability for sites, which enforces what pages may do.
+    return this.#deps.access.site() as unknown as SiteDatabaseRpcApi;
   }
 
   uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {

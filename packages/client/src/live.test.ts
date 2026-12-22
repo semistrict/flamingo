@@ -181,6 +181,28 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     expect(getToken).toHaveBeenCalledTimes(3);
   });
 
+  it("goes by how long a token lasts, whatever this computer's clock says", async () => {
+    vi.useFakeTimers();
+    let rotation = 0;
+    const getToken = vi.fn(() => `token_${++rotation}`);
+    const live = createClient({ ...config, getToken }).collection("issues").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    // The server is an hour behind: by this clock its tokens ended long ago.
+    const frame = () => ({ op: "auth_ok", principalId: "usr_1", expiresAt: Date.now() - 3_600_000 + 180_000, ttlMs: 180_000 });
+    ws.deliver(frame());
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    ws.deliver(frame());
+    expect(live.getSnapshot().error).toBeNull();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    live.close();
+  });
+
   it("coalesces expiry signals and resumes each active subscription only after authentication", async () => {
     vi.useFakeTimers();
     let release!: (token: string) => void;
@@ -353,6 +375,36 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     second.drop();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(getToken).toHaveBeenCalledTimes(3);
+    live.close();
+  });
+
+  it("goes on, missing nothing, once a getter that can't answer for now can again", async () => {
+    vi.useFakeTimers();
+    const unavailable = new FlamingoError("UPSTREAM_UNAVAILABLE", "Not now");
+    const getToken = vi.fn<() => Promise<string>>(async () => "next")
+      .mockResolvedValueOnce("initial").mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable);
+    const live = createClient({ ...config, getToken }).collection("tasks").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const { subId } = JSON.parse(ws.sent[1]!) as { subId: string };
+    ws.deliver(authenticated(2_000));
+    ws.deliver({ op: "snapshot", subId, seq: 7, records: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ws.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    MockWebSocket.instances[1]!.open();
+    await flushMicrotasks();
+    expect(MockWebSocket.instances[1]!.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    const third = MockWebSocket.instances[2]!;
+    third.open();
+    await flushMicrotasks();
+    expect(third.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { op: "auth", token: "next" },
+      { op: "subscribe", afterSeq: 7, includeInitial: false },
+    ]);
+    expect(live.getSnapshot().error).toBeFalsy();
     live.close();
   });
 

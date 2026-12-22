@@ -13,6 +13,7 @@ import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
 import { discoverOAuthIssuer } from "./oidc-discovery.ts";
 import { canonicalWorkloadIssuer } from "../workload-identity.ts";
+import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Accept, Cookie" };
 
@@ -113,6 +114,7 @@ async function openDraft(env: Env, auth: AuthContext, token: string) {
 }
 
 function commandUser(env: Env, auth: AuthContext, personal = false) {
+  requireFlamingoSignIn(env, auth, "Connecting outside accounts");
   if (auth.issuer !== getBouncerIssuerUrl(env) || auth.temporary || !auth.scopes.includes("connections:manage")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Connection management requires explicit user authorization.", {
       hint: "Sign in with flamingo login --connections or request connections:manage through OAuth.",
@@ -148,6 +150,7 @@ export function managerUrl(origin: string, auth: AuthContext) {
 }
 
 export async function connectLink(env: Env, origin: string, auth: AuthContext, input: { databaseId: string; api: string }) {
+  requireFlamingoSignIn(env, auth, "Connecting outside accounts");
   assertDatabaseGrant(auth, input.databaseId);
   const db = env.DATABASE_DO.getByName(doNames.database(auth.orgId, input.databaseId));
   const consumer = await db.viewerConnection(auth, input.api);

@@ -97,6 +97,8 @@ export interface InitOrgInput {
   temporaryExpiresAt?: number | null;
   bouncerOrgId?: string | null;
   appOrigin?: string | null;
+  /** `name` is what the organization's identity provider calls it now: rename an existing one to it. */
+  followName?: boolean;
 }
 
 export interface InitOrgResult {
@@ -361,6 +363,10 @@ export class OrgLifecycleStore {
           scheduleCleanupAt = nextExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
         }
         return;
+      }
+
+      if (input.followName && existing.name !== input.name) {
+        this.deps.sql.exec("UPDATE _org_meta SET name = ? WHERE org_id = ?", input.name, existing.org_id);
       }
 
       // Permanent org re-init: mirror Bouncer's organization.slug when explicitly provided.

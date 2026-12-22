@@ -15,8 +15,6 @@ export type SealPurpose =
   | "connection-draft"
   | "site-preview"
   | "embed-grant"
-  | "embed-request"
-  | "embed-poll"
   | "asset-download"
   | "asset-upload"
   | "asset-upload-part"

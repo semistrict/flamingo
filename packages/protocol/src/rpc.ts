@@ -83,11 +83,13 @@ export interface ClonedDatabase {
 }
 
 /**
- * A page shown inside another app, as the viewer who allowed it there. Only Flamingo's own shell
+ * A page shown inside another app, as the viewer that app vouches for. Only Flamingo's own shell
  * around the page holds this; the page gets no more than its `database()`.
  */
 export interface EmbeddedSiteRpcApi {
   database(): Promise<SiteDatabaseRpcApi>;
+  /** Go on with the same viewer's next credential, here and in every capability got from here. */
+  renew(credential: string): Promise<void>;
   /**
    * Copy the page's database into a new one the viewer owns (see {@link CloneDatabaseInput}).
    * The same `key` from the same viewer always means the same copy.

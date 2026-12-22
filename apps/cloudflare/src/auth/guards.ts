@@ -47,15 +47,7 @@ export function requireScope(auth: AuthContext, scope: string): void {
 /** Keep a verified credential restriction separate from membership changes between refreshes.
  * Older sealed viewers only have the effective flag, so preserve their restriction until reauthentication.
  */
-export function refreshedMember(
-  snapshot: AuthContext & { credentialGuest?: boolean },
-  { embedGrants, ...member }: MemberContext,
-) {
-  if (snapshot.embedGrantId && !embedGrants?.includes(snapshot.embedGrantId)) {
-    throw new FlamingoError("UNAUTHENTICATED", "This app's access to Flamingo pages was revoked.", {
-      hint: "Sign in to Flamingo again from the app that shows the page.",
-    });
-  }
+export function refreshedMember(snapshot: AuthContext & { credentialGuest?: boolean }, member: MemberContext) {
   const credentialGuest = snapshot.credentialGuest ?? Boolean(snapshot.isGuest || snapshot.member?.isGuest);
   const teams = member.teams ?? [];
   const isGuest = credentialGuest || Boolean(member.isGuest) || member.roles.includes("guest");

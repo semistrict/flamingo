@@ -4,8 +4,7 @@
     "types": ["node"],
     // Run by Playwright's loader (never Node's type stripping); `@flamingo/client` sources use parameter properties.
     "erasableSyntaxOnly": false,
-    // `src/support/fake-bouncer.ts` shares its token signing with the Worker's tests.
-    "rootDir": "../.."
+    "rootDir": "."
   },
   "include": ["src/**/*.ts", "playwright.config.ts"]
 }

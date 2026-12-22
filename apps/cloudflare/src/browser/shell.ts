@@ -15,7 +15,8 @@ import { createAppearanceController } from "./shell/appearance.ts";
 import { mountShellChrome, readViewAsMember } from "./shell/chrome-wiring.ts";
 import { createFrameBridge } from "./shell/frame-bridge.ts";
 import { PageLogBuffer } from "./shell/page-logs.ts";
-import { ServerConnection, SiteBridge } from "./shell/site-bridge.ts";
+import { ServerConnection } from "./shell/server-connection.ts";
+import { SiteBridge } from "./shell/site-bridge.ts";
 
 /**
  * The shell of a hosted site (`/sites/<orgId>/<databaseId>/...`). It holds the viewer's
@@ -60,7 +61,7 @@ const shellCache = createScopedShellCache(
 );
 
 const server = new ServerConnection();
-const access = sessionAccess(config, { enforceRules: viewAsMember });
+const access = sessionAccess(config, server, { enforceRules: viewAsMember });
 const isSharedViewActive = () => Boolean(sharedView?.active);
 const apis = new ApiConnections({ config, access, isSharedViewActive });
 const pageLogs = new PageLogBuffer(access);
@@ -112,7 +113,6 @@ const frameBridge = createFrameBridge({
       config,
       access,
       http,
-      server,
       shellCache,
       isSharedViewActive,
       apis,

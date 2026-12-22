@@ -15,9 +15,7 @@ body{font:16px/1.5 system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:1
 h1{font-size:1.3rem;line-height:1.3}code{background:#f1f2f6;padding:.1em .35em;border-radius:4px;overflow-wrap:anywhere}a{color:#c8336a}
 form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:1.5rem}input{flex:1 1 12rem;min-width:0;padding:.55rem .7rem;font:inherit;font-size:16px;border:1px solid #c8cbd6;border-radius:8px}
 button{padding:.55rem 1rem;font:inherit;border:0;border-radius:8px;background:#e5487f;color:#fff;cursor:pointer}
-button.secondary{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #c8cbd6}
-.code{font:600 1.6rem/1.2 ui-monospace,monospace;letter-spacing:.08em}
-@media (prefers-color-scheme: dark){body{background:#12131a;color:#e7e8ee}code{background:#23252f}a{color:#f07aa3}input{background:#1b1d26;color:inherit;border-color:#383b49}button.secondary{box-shadow:inset 0 0 0 1px #383b49}}
+@media (prefers-color-scheme: dark){body{background:#12131a;color:#e7e8ee}code{background:#23252f}a{color:#f07aa3}input{background:#1b1d26;color:inherit;border-color:#383b49}}
 </style></head><body>${input.body}</body></html>`;
   return new Response(html, {
     status: input.status ?? 200,

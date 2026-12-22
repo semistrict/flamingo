@@ -23,7 +23,7 @@ export function decodeJwtHeaderUnsafe(jwt: string): { alg?: string; typ?: string
   return decodeJwtSegmentJsonUnsafe<{ alg?: string; typ?: string; kid?: string }>(jwt, 0);
 }
 
-function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> | null {
+export function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> | null {
   return decodeJwtSegmentJsonUnsafe<Record<string, unknown>>(jwt, 1);
 }
 

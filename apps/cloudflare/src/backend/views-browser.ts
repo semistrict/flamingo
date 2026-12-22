@@ -2,6 +2,7 @@ import type { FlamingoBackend } from "@flamingo/commands";
 import { createId, FlamingoError } from "@flamingo/protocol";
 import { PreviewBrowserService } from "../sites/browser-session.ts";
 import { preparePageExpression } from "../sites/page-expression.ts";
+import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
 import type { BackendContext } from "./helpers.ts";
 
 type ViewsBrowserMethods = Pick<
@@ -48,6 +49,7 @@ export function buildViewsBrowserBackend(ctx: BackendContext): ViewsBrowserMetho
       const db = dbStub(auth, databaseId);
       return {
         open: async (route, name, control) => {
+          requireFlamingoSignIn(env, auth, "Opening a page in a browser of its own");
           const base = "/sites/" + encodeURIComponent(auth.orgId) + "/" + encodeURIComponent(databaseId);
           const url = new URL(base + route, origin);
           const { invitation, ...view } = await db.inviteView(auth, url.pathname.slice(base.length), name, control);

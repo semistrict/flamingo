@@ -125,7 +125,9 @@ pnpm dev:cf      # local Worker at http://127.0.0.1:8787
 ```
 
 `@bouncer/client` installs from Bouncer's own registry, configured in [`.npmrc`](.npmrc). For local
-development, put the three secrets above in `apps/cloudflare/.dev.vars`.
+development, put the three secrets above in `apps/cloudflare/.dev.vars`. To trust an app under
+development to vouch for its users, name it: `TRUSTED_ISSUERS=http://localhost:8790 pnpm dev:cf`
+([Trusted Issuers](docs/auth-and-sessions.md#trusted-issuers)).
 
 ## Documentation
 

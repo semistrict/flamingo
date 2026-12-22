@@ -1,8 +1,6 @@
-import { newHttpBatchRpcSession } from "capnweb";
 import {
   LOG_LEVELS,
   MAX_PAGE_LOG_BATCH,
-  type FlamingoRpcRootApi,
   type PageLogInput,
 } from "@flamingo/protocol";
 import type { ShellAccess } from "./access.ts";
@@ -52,7 +50,7 @@ export class PageLogBuffer {
     const batch = this.#entries.splice(0);
     if (batch.length === 0) return;
     this.#access
-      .site(newHttpBatchRpcSession<FlamingoRpcRootApi>(`${location.origin}/rpc`))
+      .siteOnce()
       .reportLogs(batch)
       .catch(() => undefined);
   }

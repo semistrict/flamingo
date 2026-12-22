@@ -17,6 +17,7 @@ import { readBoundedText } from "../http.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "../sites/apis.ts";
 import { connectLink, inspectConnections, manageConnection, managerUrl } from "../sites/connections.ts";
 import { secretRequestUrl } from "../sites/secret-requests.ts";
+import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
 import type { BackendContext } from "./helpers.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
@@ -52,10 +53,13 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
   const { env, origin, source, dbStub } = ctx;
 
   return {
-    orgConnections: async (auth) => ({
-      url: managerUrl(origin, auth).href, callbackUrl: new URL(API_OAUTH_CALLBACK_PATH, origin).href,
-      management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
-    }),
+    orgConnections: async (auth) => {
+      requireFlamingoSignIn(env, auth, "Connecting outside accounts");
+      return {
+        url: managerUrl(origin, auth).href, callbackUrl: new URL(API_OAUTH_CALLBACK_PATH, origin).href,
+        management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
+      };
+    },
     connectionsCatalog: async () => ({
       providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, awsOidc, setup }) => ({
         id, name, category: providerCategories[id], hosts, docsUrls: setup,
@@ -90,6 +94,9 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       };
     },
     apisInstall: async (auth, input) => {
+      if (input.api.auth.type === "connection" || input.api.auth.type === "oauth2") {
+        requireFlamingoSignIn(env, auth, "Connecting outside accounts");
+      }
       const db = dbStub(auth, input.databaseId);
       const path = `${RESERVED_APIS_COLLECTION}/${input.id}`;
       const data = input.api as unknown as Record<string, unknown>;
@@ -226,6 +233,7 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       return { deleted: res.deleted, path: res.path };
     },
     secretsRequest: async (auth, input) => {
+      requireFlamingoSignIn(env, auth, "Entering a secret");
       const request = await dbStub(auth, input.databaseId).createSecretRequest(auth, {
         path: input.path,
         field: input.field,

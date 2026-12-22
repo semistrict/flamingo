@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EMBED_LIMITS,
+  FlamingoError,
   SITE_POPSTATE_MESSAGE,
   SITE_TOOL_CALL_MESSAGE,
   type EmbedTool,
+  type PageApiStatus,
   type SiteToolCallMessage,
 } from "@flamingo/protocol";
-import { GrantStore } from "../src/browser/embed/grant-store.ts";
 import { EmbedHistory } from "../src/browser/embed/history.ts";
 import { TOOL_CALL_TIMEOUT_MS, TOOL_REGISTRATION_GRACE_MS, ToolRelay } from "../src/browser/embed/tool-relay.ts";
+import { EmbedViewer, type EmbedIdentityAnswer } from "../src/browser/embed/viewer.ts";
+import { ApiConnections } from "../src/browser/shell/api-connections.ts";
 import { PageTools, type PageToolDefinition } from "../src/browser/page-tools.ts";
 
 const call = (name: string, input: Record<string, unknown> = {}, id = 1): SiteToolCallMessage => ({
@@ -212,53 +215,180 @@ describe("an embedded page's history", () => {
   });
 });
 
-describe("the grants a browser holds", () => {
-  /** `localStorage`: its keys are its own properties, its methods are not. */
-  class FakeStorage {
-    [key: string]: unknown;
-    getItem(key: string) {
-      return (this[key] as string | undefined) ?? null;
-    }
-    setItem(key: string, value: string) {
-      this[key] = value;
-    }
-    removeItem(key: string) {
-      delete this[key];
-    }
+describe("who is looking at an embedded page", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const MINUTE = 60_000;
+
+  function setup() {
+    const seen: string[] = [];
+    const app = {
+      answer: { ok: true, assertion: "Ada" } as EmbedIdentityAnswer | "silent",
+      asked: 0,
+      exchange: async (assertion: string) => ({ grant: `${assertion}-${app.asked}`, expiresIn: 900, uid: assertion }),
+    };
+    const viewer = new EmbedViewer({
+      origin: "https://app.example",
+      ask: () => {
+        app.asked++;
+        const { answer } = app;
+        if (answer !== "silent") return Promise.resolve(answer);
+        return new Promise((resolve) => setTimeout(() => resolve({ ok: false, reason: "unavailable" }), 10_000));
+      },
+      exchange: (assertion) => app.exchange(assertion),
+      onChange: () => seen.push(viewer.status),
+    });
+    return { app, viewer, seen };
   }
-  afterEach(() => vi.unstubAllGlobals());
-  const later = () => Date.now() + 60_000;
 
-  it("are kept per app and organization, until they run out or are dropped", () => {
-    vi.stubGlobal("localStorage", new FakeStorage());
-    new GrantStore("https://a.example").put("org_1", { grant: "g1", expiresAt: later() });
-    // Another panel of the same app has it too; another app, or organization, does not.
-    const panel = new GrantStore("https://a.example");
-    expect(panel.get("org_1")?.grant).toBe("g1");
-    expect(new GrantStore("https://b.example").get("org_1")).toBeNull();
-    expect(panel.get("org_2")).toBeNull();
+  it("is asked again before access ends, and everything goes on with the new one", async () => {
+    const { app, viewer, seen } = setup();
+    expect([viewer.status, viewer.current()]).toEqual(["asking", null]);
+    const waiting = viewer.ask();
+    // Whoever needs it meanwhile gets it once it is there.
+    const first = await viewer.credential();
+    await waiting;
+    expect(first).toContain("Ada-1");
+    expect([viewer.status, viewer.uid, viewer.current()]).toEqual(["granted", "Ada", first]);
 
-    panel.put("acme", { grant: "g1", expiresAt: later() });
-    panel.put("org_2", { grant: "g2", expiresAt: later() });
-    panel.drop("g1");
-    expect([panel.get("org_1"), panel.get("acme"), panel.get("org_2")?.grant]).toEqual([null, null, "g2"]);
-    panel.put("org_3", { grant: "g3", expiresAt: Date.now() - 1 });
-    expect(panel.get("org_3")).toBeNull();
+    await vi.advanceTimersByTimeAsync(10 * MINUTE - 1_000);
+    expect(app.asked).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(app.asked).toBe(2);
+    expect(viewer.current()).toContain("Ada-2");
+    await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE);
+    expect(app.asked).toBeGreaterThan(140);
+    expect(app.asked).toBeLessThan(150);
+    expect(new Set(seen)).toEqual(new Set(["granted"]));
   });
 
-  it("survive storage that is missing or holds something else", () => {
-    vi.stubGlobal("localStorage", undefined);
-    const store = new GrantStore("https://a.example");
-    store.put("org_1", { grant: "g1", expiresAt: later() });
-    expect(store.get("org_1")?.grant).toBe("g1");
-    store.drop("g1");
-    expect(store.get("org_1")).toBeNull();
+  it("stays as it was while the app can't say, until access has ended, and is asked for all along", async () => {
+    const { app, viewer, seen } = setup();
+    await viewer.ask();
+    app.answer = "silent";
+    await vi.advanceTimersByTimeAsync(15 * MINUTE - 1_000);
+    expect(viewer.current()).toContain("Ada-1");
+    expect(seen).toEqual(["granted"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect([viewer.status, viewer.current(), viewer.uid]).toEqual(["unavailable", null, null]);
+    const asked = app.asked;
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    // Every half a minute, besides the ten seconds each takes.
+    expect(app.asked - asked).toBeGreaterThan(12);
+    expect(app.asked - asked).toBeLessThan(18);
+    app.answer = { ok: true, assertion: "Ada" };
+    await vi.advanceTimersByTimeAsync(41_000);
+    expect(viewer.status).toBe("granted");
+  });
 
-    const storage = new FakeStorage();
-    vi.stubGlobal("localStorage", storage);
-    for (const value of ["{", "7", '{"grant":7}']) {
-      storage["flamingo:embed-grant:https://a.example:org_1"] = value;
-      expect(store.get("org_1")).toBeNull();
+  it("is an error for whoever needs access when there is none, said as it is", async () => {
+    const { app, viewer } = setup();
+    for (const [reason, status, code] of [
+      ["unavailable", "unavailable", "UPSTREAM_UNAVAILABLE"],
+      ["signed-out", "signed-out", "UNAUTHENTICATED"],
+      ["not-member", "no-access", "FORBIDDEN_SCOPE"],
+    ] as const) {
+      app.answer = { ok: false, reason };
+      await viewer.ask();
+      expect(viewer.status).toBe(status);
+      await expect(viewer.credential()).rejects.toMatchObject({ code });
     }
+    // Neither is worth asking about again: the app says when somebody signed in, by reloading the frame.
+    const { asked } = app;
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(app.asked).toBe(asked);
+  });
+
+  it("may turn out to be nobody, or somebody else, the next time", async () => {
+    const { app, viewer, seen } = setup();
+    await viewer.ask();
+    app.answer = { ok: true, assertion: "Bob" };
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(viewer.uid).toBe("Bob");
+    app.answer = { ok: false, reason: "signed-out" };
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect([viewer.uid, viewer.current()]).toEqual([null, null]);
+    expect(seen).toEqual(["granted", "granted", "signed-out"]);
+  });
+
+  it("has no access when Flamingo finds the app speaks of another organization, and may when it can't tell", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { app, viewer } = setup();
+    const { exchange } = app;
+    app.exchange = () => Promise.reject(new FlamingoError("ORG_MISMATCH", "Another one"));
+    await viewer.ask();
+    expect(viewer.status).toBe("no-access");
+    for (const code of ["UNAUTHENTICATED", "RATE_LIMITED", "UPSTREAM_UNAVAILABLE", "INTERNAL_ERROR"] as const) {
+      app.exchange = () => Promise.reject(new FlamingoError(code, "Not now"));
+      await viewer.ask();
+      expect(viewer.status).toBe("unavailable");
+    }
+    app.exchange = exchange;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(viewer.status).toBe("granted");
+    warn.mockRestore();
+  });
+
+  it("is asked at once when Flamingo refuses access that worked, but not over and over", async () => {
+    const { app, viewer, seen } = setup();
+    await viewer.ask();
+    const first = viewer.current()!;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    viewer.refused(first);
+    expect([viewer.status, viewer.current()]).toEqual(["asking", null]);
+    const second = await viewer.credential();
+    expect(second).toContain("Ada-2");
+    // Late news about the one before.
+    viewer.refused(first);
+    expect(viewer.current()).toBe(second);
+
+    viewer.refused(second);
+    expect(viewer.status).toBe("unavailable");
+    await expect(viewer.credential()).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(app.asked).toBe(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(app.asked).toBe(3);
+    expect(seen).toEqual(["granted", "asking", "granted", "unavailable", "granted"]);
+  });
+
+  it("is asked for on waking up from a sleep that outlasted access", async () => {
+    const { app, viewer, seen } = setup();
+    await viewer.ask();
+    vi.setSystemTime(Date.now() + 8 * 60 * MINUTE);
+    expect(viewer.current()).toBeNull();
+    expect(await viewer.credential()).toContain("Ada-2");
+    vi.setSystemTime(Date.now() + 8 * 60 * MINUTE);
+    // Nobody needs it, and it is noticed all the same.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(viewer.current()).toContain("Ada-3");
+    expect(app.asked).toBe(3);
+    expect(seen).toEqual(["granted", "asking", "granted", "asking", "granted"]);
+  });
+});
+
+describe("outside APIs in an embedded page", () => {
+  it("work with the organization's credentials, and never ask the viewer for an account", async () => {
+    const api = (id: string, more: Partial<PageApiStatus>) => ({ id, name: null, hosts: [], auth: "headers", tokens: null, connected: null, connectUrl: null, ...more });
+    const apis = new ApiConnections({
+      config: { apiBase: "/v1/orgs/org_1/dbs/db_1", databaseId: "db_1" },
+      access: {
+        canConnectAccounts: false,
+        fetch: async () => Response.json({ apis: [api("shared", {}), api("mine", { auth: "oauth2", connected: false }), api("pending", { needsGrant: true })] }),
+        site: () => Promise.reject(new Error("unused")),
+        siteOnce: () => { throw new Error("unused"); },
+      },
+      isSharedViewActive: () => false,
+    });
+    expect(await apis.requireReady("shared")).toMatchObject({ id: "shared" });
+    for (const attempt of [
+      () => apis.requireReady("mine"),
+      () => apis.requireReady("pending"),
+      () => apis.connect("mine"),
+      () => apis.disconnect("mine"),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE", message: expect.stringContaining("inside another app") });
+    }
+    await expect(apis.requireReady("nope")).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });

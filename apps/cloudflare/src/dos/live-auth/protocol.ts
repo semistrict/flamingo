@@ -17,6 +17,12 @@ export function isAuthExpired(auth: AuthContext, nowMs = Date.now()): boolean {
   return expMs !== null && expMs <= nowMs;
 }
 
+/** What a socket is told once `auth` is its caller. */
+export function authOkFrame(auth: AuthContext): Extract<LiveQueryServerFrame, { op: "auth_ok" }> {
+  const expiresAt = auth.expiresAt ?? null;
+  return { op: "auth_ok", principalId: auth.uid, expiresAt, ttlMs: expiresAt === null ? null : expiresAt - Date.now() };
+}
+
 export function sendWsFrame(ws: WebSocket, frame: LiveQueryServerFrame): void {
   try {
     ws.send(JSON.stringify(frame));

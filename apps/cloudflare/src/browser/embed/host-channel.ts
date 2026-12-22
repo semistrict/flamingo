@@ -10,10 +10,18 @@ import {
   type EmbedState,
   type EmbedTool,
 } from "@flamingo/protocol";
+import type { EmbedIdentityAnswer } from "./viewer.ts";
+
+/** An app that hasn't answered by then can't say, for now. */
+export const IDENTITY_TIMEOUT_MS = 10_000;
+
+type IdentityRequest = Extract<EmbedFrameMessage, { type: "identity-request" }>;
 
 export interface HostRequests {
   /** The app's look or context changed. */
   onInfo(info: EmbedHostInfo): void;
+  /** The app reloaded its side: whoever is signed in to it may be someone else now. */
+  onReconnected(): void;
   onCall(call: Extract<EmbedHostMessage, { type: "call" }>): Promise<EmbedFrameMessage>;
   onClone(clone: Extract<EmbedHostMessage, { type: "clone" }>): Promise<EmbedFrameMessage>;
 }
@@ -27,6 +35,7 @@ export class HostChannel {
   #port: MessagePort;
   #state: EmbedState = "loading";
   #tools: EmbedTool[] = [];
+  readonly #identityRequests = new Map<string, { message: IdentityRequest; answer(answer: EmbedIdentityAnswer): void }>();
 
   /**
    * Announce this frame to the page around it, and wait for that page to introduce itself.
@@ -77,6 +86,22 @@ export class HostChannel {
     this.send({ type: "tools", tools });
   }
 
+  /** Ask the app who is looking, as a member of `organization`. */
+  askIdentity(organization: string): Promise<EmbedIdentityAnswer> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const answer = (given: EmbedIdentityAnswer) => {
+        clearTimeout(timeout);
+        this.#identityRequests.delete(id);
+        resolve(given);
+      };
+      const timeout = setTimeout(() => answer({ ok: false, reason: "unavailable" }), IDENTITY_TIMEOUT_MS);
+      const message: IdentityRequest = { type: "identity-request", id, organization };
+      this.#identityRequests.set(id, { message, answer });
+      this.send(message);
+    });
+  }
+
   send(message: EmbedFrameMessage): void {
     this.#port.postMessage(message);
   }
@@ -86,6 +111,7 @@ export class HostChannel {
     this.#port = port;
     this.#listen();
     this.#setInfo(info);
+    this.requests?.onReconnected();
   }
 
   #listen(): void {
@@ -99,11 +125,15 @@ export class HostChannel {
         this.#setInfo({ ...this.#info, appearance: message.appearance, tokens: message.tokens ?? {} });
         return;
       }
+      // One that comes too late, or twice, is nobody's any more.
+      if (message.type === "identity") return this.#identityRequests.get(message.id)?.answer(message);
       const answer = message.type === "call" ? this.requests?.onCall(message) : this.requests?.onClone(message);
       void answer?.then((reply) => port.postMessage(reply));
     };
     this.send({ type: "state", state: this.#state });
     if (this.#tools.length > 0) this.send({ type: "tools", tools: this.#tools });
+    // What the last port did not get answered.
+    for (const { message } of this.#identityRequests.values()) this.send(message);
   }
 
   #setInfo(info: EmbedHostInfo): void {

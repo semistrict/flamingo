@@ -9,6 +9,7 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 - **Discovery (RFC 9728):** `/.well-known/oauth-protected-resource/mcp` (and `/.well-known/oauth-protected-resource`) points `authorization_servers: ["https://bouncer.semistrict.com"]` and declares authoritative `bouncer: { orgs: true, ... }` metadata verified over HTTPS by Bouncer.
 - **Interactive coding agents:** MCP clients dynamically register (RFC 7591 DCR) or use Client ID Metadata Documents (CIMD) against Bouncer, open Bouncer's `/oauth/authorize` with `resource=https://flamingo.semistrict.com/mcp` (showing Bouncer's Organization Picker), and receive a Post-Quantum ML-DSA-65 (`kty: "AKP"`) `at+jwt` access token mapped to the exact same `UserDO` + `OrgDO` as web login.
 - **Headless runtime agents:** Register a static confidential client in Bouncer (supporting `client_credentials` with HTTP Basic or form body) or an org-local Agent in Flamingo (`flgo_...`) to obtain an OAuth 2.1 access token scoped to the target org.
+- **Agents inside an app that vouches for its users:** Exchange the app's assertion about the user for a 15-minute access token (RFC 7523 JWT bearer grant at `/oauth/token`). See [Trusted Issuers](auth-and-sessions.md#trusted-issuers).
 - **Scopes:** `org:read`, `org:manage`, `connections:manage`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
 - Tool visibility is filtered dynamically per request via `getMcpAuthContext()` so agents only see tools their OAuth scopes permit.
 

@@ -1,11 +1,12 @@
-import { test as base, expect, type BrowserContext, type FrameLocator, type Page } from "@playwright/test";
+import { test as base, expect, type FrameLocator, type Page } from "@playwright/test";
 import path from "node:path";
-import { startEmbedHost } from "./support/embed-host.ts";
+import type { VouchedPerson } from "./support/fake-issuer.ts";
+import { signInToSite } from "./support/site.ts";
 import { OLIVE, REMY, SAM, startEmbedStack, type EmbedStack, type Panel } from "./support/embed-stack.ts";
 
 /**
  * Hosted pages as another app's side panels (`packages/protocol/src/embed.ts`): the app is a page
- * of another site, and people sign in by clicking through Flamingo's own pages.
+ * of another site, which vouches for whoever is signed in to it. Nobody ever signs in to Flamingo.
  */
 const test = base.extend<object, { stack: EmbedStack }>({
   stack: [
@@ -29,7 +30,7 @@ interface HostPanel {
   send(message: unknown): void;
   request(message: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
-type HostWindow = { panels: HostPanel[] };
+type HostWindow = { panels: HostPanel[]; viewer: string };
 
 const shell = (page: Page, n = 0) => page.frameLocator("iframe").nth(n);
 const site = (page: Page, n = 0): FrameLocator => shell(page, n).frameLocator("#flamingo-site");
@@ -40,46 +41,29 @@ const request = (page: Page, message: Record<string, unknown>, n = 0) =>
   page.evaluate(([m, i]) => (window as unknown as HostWindow).panels[i as number]!.request(m as Record<string, unknown>), [message, n] as const);
 const state = (page: Page, n = 0) => expect.poll(() => read(page, "state", n), { timeout: 20_000 });
 
-/** Sign in from a panel, through the page it opens; `person` picks themselves at the identity provider if asked to. */
-async function signIn(page: Page, context: BrowserContext, person: string, { n = 0, origin = "" } = {}): Promise<void> {
-  await state(page, n).toBe("sign-in");
-  const opening = context.waitForEvent("page");
-  await shell(page, n).getByRole("link", { name: "Sign in to Flamingo" }).click();
-  const popup = await opening;
-  await popup.waitForLoadState();
-  const chooser = popup.getByRole("link", { name: `Continue as ${person}` });
-  await chooser.or(popup.getByRole("button", { name: "Allow" })).first().waitFor();
-  if (await chooser.isVisible()) await chooser.click();
-  await popup.getByRole("button", { name: "Allow" }).waitFor();
-  const code = await shell(page, n).locator(".code").textContent();
-  await expect(popup.locator(".code")).toHaveText(code!);
-  if (origin) await expect(popup.locator("code").first()).toHaveText(origin);
-  await popup.getByRole("button", { name: "Allow" }).click();
-  await popup.getByText("You're signed in").waitFor();
-  await popup.close();
-}
+/** Who is looking from now on, as far as the app is concerned (see `embed-host.ts`). */
+const setViewer = (page: Page, viewer: string) =>
+  page.evaluate((name) => void ((window as unknown as HostWindow).viewer = name), viewer);
+const asked = async (page: Page) => (await read(page, "messages")).filter((message) => message.type === "identity-request").length;
 
 async function openPanel(
   page: Page,
-  context: BrowserContext,
   stack: EmbedStack,
   panel: Panel,
-  person: string,
+  viewer: VouchedPerson,
   { sandboxed = false } = {},
 ): Promise<void> {
-  await page.goto(stack.host.showing(panel.url) + (sandboxed ? "&sandbox=1" : ""));
-  await signIn(page, context, person, { origin: stack.host.origin });
+  await page.goto(stack.host.showing(viewer, panel.url) + (sandboxed ? "&sandbox=1" : ""));
   await state(page).toBe("ready");
 }
 
-test("a teammate signs in from the panel once, and sees it live, in the app's look, without being able to change it", async ({
+test("a teammate sees a panel at once, live and in the app's look, without being able to change it", async ({
   page,
-  context,
   stack,
 }) => {
   const panel = await stack.createPanel("Launch checklist");
   await panel.db.collection("items").create({ text: "Write the post" });
-  await openPanel(page, context, stack, panel, REMY.name);
+  await openPanel(page, stack, panel, REMY);
 
   await expect(site(page).locator("#viewer")).toHaveText("Signed in as Remy");
   await expect(site(page).locator("#context")).toHaveText("In Plan the launch (dark)");
@@ -99,17 +83,21 @@ test("a teammate signs in from the panel once, and sees it live, in the app's lo
   const refused = await request(page, { type: "call", name: "add_item", arguments: { text: "Sneak in" } });
   expect(refused).toMatchObject({ type: "call-result", ok: false, error: expect.stringContaining("denied by rules") });
 
-  // Neither a reload nor another panel of the same app asks again.
-  await page.goto(stack.host.showing(panel.url, (await stack.createPanel("Another")).url));
+  // The app was asked who is looking, by the id of the page's organization; no cookie of Flamingo's came of it.
+  expect((await read(page, "messages")).filter((message) => message.type === "identity-request")).toEqual([
+    { type: "identity-request", id: expect.any(String), organization: panel.orgId },
+  ]);
+  expect((await page.context().cookies()).map(({ name }) => name)).toEqual([]);
+  await page.goto(stack.host.showing(REMY, panel.url, (await stack.createPanel("Another")).url));
   await state(page, 0).toBe("ready");
   await state(page, 1).toBe("ready");
   expect(await read(page, "states", 0)).toEqual(["loading", "ready"]);
 });
 
-test("the app's agent uses the page's tools, and the page suggests a prompt only when clicked", async ({ page, context, stack }) => {
+test("the app's agent uses the page's tools, and the page suggests a prompt only when clicked", async ({ page, stack }) => {
   const panel = await stack.createPanel("Tools");
   // In a frame the app sandboxes, too.
-  await openPanel(page, context, stack, panel, OLIVE.name, { sandboxed: true });
+  await openPanel(page, stack, panel, OLIVE, { sandboxed: true });
   await expect.poll(async () => (await read(page, "tools")).map((tool) => tool.name)).toEqual(["add_item", "list_items"]);
 
   expect(await request(page, { type: "call", name: "add_item", arguments: { text: "From the agent" } })).toMatchObject({ ok: true });
@@ -149,10 +137,10 @@ test("the app's agent uses the page's tools, and the page suggests a prompt only
   await expect(site(page).locator("#item-text")).toHaveCSS("background-color", /^oklab\(0\.9\d+ -0\.000\d+ 0\.01\d+\)$/);
 });
 
-test("copying a panel gives its viewer their own, even when the page's own code is broken", async ({ page, context, stack }) => {
+test("copying a panel gives its viewer their own, even when the page's own code is broken", async ({ page, stack }) => {
   const panel = await stack.createPanel("Broken", "<!doctype html><title>Broken</title><script>throw new Error('crashed')</script>");
   await panel.db.collection("items").create({ text: "Kept" });
-  await openPanel(page, context, stack, panel, REMY.name);
+  await openPanel(page, stack, panel, REMY);
 
   const copy = await request(page, { type: "clone", name: "Fork", key: "thread-2" });
   expect(copy).toMatchObject({ type: "clone-result", ok: true, url: expect.stringMatching(/\/sites\/[^/]+\/db_[^/]+\/$/) });
@@ -160,17 +148,17 @@ test("copying a panel gives its viewer their own, even when the page's own code 
   expect((await request(page, { type: "clone", name: "Fork", key: "thread-2" })).url).toBe(copy.url);
   expect(await request(page, { type: "clone", name: "Fork" })).toMatchObject({ type: "clone-result", ok: false });
 
-  await page.goto(stack.host.showing(copy.url as string));
+  await page.goto(stack.host.showing(REMY, copy.url as string));
   await state(page).toBe("ready");
 });
 
-test("an open panel follows its files, once per push, and stays where it was", async ({ page, context, stack }) => {
+test("an open panel follows its files, once per push, and stays where it was", async ({ page, stack }) => {
   const html = (version: number) => `<!doctype html><title>V</title><h1>Version ${version}</h1><script type="module">
     import { createSiteClient } from "/__flamingo/client.js"; await createSiteClient();
     document.modelContext.registerTool({ name: "version_${version}", description: "v", execute: () => ${version} });
   </script>`;
   const panel = await stack.createPanel("Pushed", html(1));
-  await openPanel(page, context, stack, panel, REMY.name);
+  await openPanel(page, stack, panel, REMY);
   await expect(site(page).locator("h1")).toHaveText("Version 1");
   await expect.poll(async () => (await read(page, "tools")).map((tool) => tool.name)).toEqual(["version_1"]);
 
@@ -181,65 +169,95 @@ test("an open panel follows its files, once per push, and stays where it was", a
   const listed = (await read(page, "messages")).filter((message) => message.type === "tools") as unknown as { tools: { name: string }[] }[];
   expect(listed.flatMap((message) => message.tools.map((tool) => tool.name))).not.toContain("version_2");
   expect(await read(page, "readies")).toBe(1);
-  expect(await read(page, "states")).toEqual(["loading", "sign-in", "loading", "ready"]);
+  expect(await read(page, "states")).toEqual(["loading", "ready"]);
 });
 
-test("access ends in an open panel when its viewer removes the app", async ({ page, context, stack }) => {
-  const panel = await stack.createPanel("Revoked");
-  await openPanel(page, context, stack, panel, REMY.name);
-  const removed = await context.request.delete(
-    `${stack.flamingo.url}/api/console/embedding-apps?origin=${encodeURIComponent(stack.host.origin)}`,
-    { headers: { Origin: stack.flamingo.url } },
-  );
-  expect(removed.status()).toBe(200);
-  await panel.db.collection("items").create({ text: "Not for Remy's panel" });
-  await panel.db.collection("flamingo:pages").update("home", { title: "Changed" });
+test("an open panel goes on for hours as it is, and is covered only while nobody can say who is looking", async ({ page, stack }) => {
+  const panel = await stack.createPanel("Kept open");
+  await page.clock.install();
+  await openPanel(page, stack, panel, OLIVE);
+  await site(page).locator("#item-text").fill("Half a thought");
+
+  // Access is renewed before it ends, unseen.
+  const before = await asked(page);
+  await page.clock.fastForward("11:00");
+  await expect.poll(() => asked(page)).toBe(before + 1);
+  await page.clock.fastForward("11:00");
+  await expect.poll(() => asked(page)).toBe(before + 2);
+  await panel.db.collection("items").create({ text: "Hours later" });
+  await expect(site(page).locator("#items li")).toHaveText(["Hours later"]);
+
+  // The app can't say for a while, and then does not even answer.
+  await setViewer(page, "unavailable");
+  await page.clock.fastForward("11:00");
+  await expect.poll(() => asked(page)).toBeGreaterThan(before + 2);
+  expect(await read(page, "states")).toEqual(["loading", "ready"]);
+  await setViewer(page, "silent");
+  await page.clock.fastForward("05:00");
+  await expect(shell(page).locator("#flamingo-site")).toBeHidden();
+  await page.clock.fastForward("00:11");
+  await expect(shell(page).getByText("Trying again")).toBeVisible();
+  await state(page).toBe("loading");
+  expect(await request(page, { type: "call", name: "list_items", arguments: {} })).toMatchObject({ ok: false });
+
+  await setViewer(page, OLIVE.name);
+  await expect(async () => {
+    await page.clock.fastForward("00:30");
+    expect(await read(page, "state")).toBe("ready");
+  }).toPass();
+  // The very same page: it never loaded again.
+  await expect(site(page).locator("#item-text")).toHaveValue("Half a thought");
+  await expect(shell(page).locator("flamingo-embed-screen")).toHaveCount(0);
+  await site(page).locator("#item-text").press("Enter");
+  await expect(site(page).locator("#items li")).toHaveText(["Hours later", "Half a thought"]);
+  expect(await read(page, "states")).toEqual(["loading", "ready", "loading", "ready"]);
+  expect(await read(page, "readies")).toBe(1);
+});
+
+test("an open panel closes when its viewer signs out of the app or leaves, and is another's when they sign in", async ({ page, stack }) => {
+  const panel = await stack.createPanel("Handed over");
+  await page.clock.install();
+  await openPanel(page, stack, panel, REMY);
+  await expect(site(page).locator("#viewer")).toHaveText("Signed in as Remy");
+  await setViewer(page, OLIVE.name);
+  await page.clock.fastForward("11:00");
+  await expect(site(page).locator("#viewer")).toHaveText("Signed in as Olive");
+
+  await setViewer(page, "signed-out");
+  await page.clock.fastForward("11:00");
   await state(page).toBe("sign-in");
+  // Nothing of Flamingo's own: the app offers its sign-in instead.
+  await expect(shell(page).locator("body")).toHaveText("");
+  await expect(shell(page).locator("iframe")).toHaveCount(0);
   expect(await read(page, "tools")).toEqual([]);
   expect(await request(page, { type: "clone", name: "Fork", key: "late" })).toMatchObject({ ok: false });
+
+  await openPanel(page, stack, panel, REMY);
+  await setViewer(page, "not-member");
+  await page.clock.fastForward("11:00");
+  await state(page).toBe("no-access");
+  await expect(shell(page).getByText("You don't have access to this page")).toBeVisible();
 });
 
-test("every app asks for itself, outsiders get nowhere, and refusing is an answer", async ({ page, context, stack, browser }) => {
+test("a panel is closed to outsiders and to whoever is not signed in to the app, and says when there is no page", async ({ page, stack }) => {
   const panel = await stack.createPanel("Apart");
-  await openPanel(page, context, stack, panel, REMY.name);
-
-  const other = await startEmbedHost();
-  try {
-    await page.goto(other.showing(panel.url));
-    // Flamingo's own cookie is there by now, and changes nothing.
-    await state(page).toBe("sign-in");
-    const opening = context.waitForEvent("page");
-    await shell(page).getByRole("link", { name: "Sign in to Flamingo" }).click();
-    const popup = await opening;
-    await expect(popup.locator("code").first()).toHaveText(other.origin);
-    await popup.getByRole("button", { name: "Cancel" }).click();
-    await popup.getByText("Not allowed").waitFor();
-    await expect(shell(page).getByText("You chose not to allow this app.")).toBeVisible();
-    expect(await read(page, "state")).toBe("sign-in");
-  } finally {
-    await other.stop();
-  }
-
-  const elsewhere = await browser.newContext();
-  const theirs = await elsewhere.newPage();
-  await theirs.goto(stack.host.showing(panel.url));
-  await state(theirs).toBe("sign-in");
-  const opening = elsewhere.waitForEvent("page");
-  await shell(theirs).getByRole("link", { name: "Sign in to Flamingo" }).click();
-  const popup = await opening;
-  await popup.getByRole("link", { name: `Continue as ${SAM.name}` }).click();
-  await popup.getByText("You don't have access to this page").waitFor();
-  await state(theirs).toBe("no-access");
-  await elsewhere.close();
-
-  await page.goto(stack.host.showing(`${stack.flamingo.url}/sites/${panel.orgId}/db_missing/`));
+  await page.goto(stack.host.showing(null, panel.url));
+  await state(page).toBe("sign-in");
+  await expect(shell(page).locator("body")).toHaveText("");
+  await page.goto(stack.host.showing(SAM, panel.url));
+  await state(page).toBe("no-access");
+  // Nobody could vouch for a member of an organization from Bouncer: by its slug it is not even asked about.
+  await page.goto(stack.host.showing(REMY, `${stack.flamingo.url}/s/acme/launch/`));
+  await state(page).toBe("no-access");
+  expect(await asked(page)).toBe(0);
+  await page.goto(stack.host.showing(REMY, `${stack.flamingo.url}/sites/${panel.orgId}/db_missing/`));
   await state(page).toBe("not-found");
 });
 
 test("the same page opened on its own has nobody around it, and works", async ({ page, context, stack }) => {
   const panel = await stack.createPanel("Alone");
+  await signInToSite(page, { ...panel, baseUrl: stack.flamingo.url, ownerUserId: stack.issuer.userId(OLIVE) }, panel.databaseId);
   await page.goto(panel.url);
-  await page.getByRole("link", { name: `Continue as ${OLIVE.name}` }).click();
   const alone = page.frameLocator("iframe").first();
   await expect(alone.locator("#context")).toHaveText("On its own");
   await alone.getByRole("button", { name: "Ask the agent" }).click();

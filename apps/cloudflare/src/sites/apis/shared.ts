@@ -50,9 +50,7 @@ export async function apiCaller(
       details: { requiredScope },
     });
   }
-  // An embedded page's viewer signed in themselves, like one with a browser session.
-  const signedIn = Boolean(session || auth.embedGrantId);
-  return { ...auth, personalSession: signedIn && !request.headers.has("X-Flamingo-Shared-View") };
+  return { ...auth, personalSession: Boolean(session) && !request.headers.has("X-Flamingo-Shared-View") };
 }
 
 /** Connecting an account stores credentials others may use: it needs `data:write`. */

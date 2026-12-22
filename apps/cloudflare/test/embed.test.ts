@@ -1,5 +1,5 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
-import { newHttpBatchRpcSession } from "capnweb";
+import { newHttpBatchRpcSession, newWebSocketRpcSession } from "capnweb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   doNames,
@@ -10,60 +10,70 @@ import {
 import { EMBED_GRANT_TTL_MS } from "../src/embed/grants.ts";
 import { env } from "./env.ts";
 import {
-  answerSignIn,
   createPanel,
   databaseOwner,
   embedCredential,
   HOST,
   openEmbed,
-  pollSignIn,
+  person,
   post,
-  setMembers,
-  signInPerson,
-  startSignIn,
+  requestGrant,
   type Person,
 } from "./embed-setup.ts";
-import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+import { APP_ORIGIN } from "./fake-bouncer.ts";
+import { agentToken, callTool, fakeIssuer, TOKEN_AUDIENCE } from "./fake-issuer.ts";
 
 let restore: () => void;
 let nth = 0;
 
 beforeEach(() => {
-  fakeBouncer.reset();
-  restore = fakeBouncer.install();
+  restore = fakeIssuer.install();
 });
 
 afterEach(() => {
   vi.useRealTimers();
   restore();
+  // Bouncer knows nothing of these people and organizations, and is never asked.
+  expect(fakeIssuer.strays).toEqual([]);
 });
 
 /** An owner, a member who does not own the panel, and the panel. */
 async function setup() {
-  const org = `org_embed_${++nth}`;
-  const owner = await signInPerson(`sub_owner_${nth}`, org);
-  const reader = await signInPerson(`sub_reader_${nth}`, org);
-  setMembers(org, [owner.sub, reader.sub]);
+  const org = `gh_org_embed_${++nth}`;
+  const owner = await person(`gh:owner_${nth}`, org);
+  const reader = await person(`gh:reader_${nth}`, org);
   return { org, owner, reader, panel: await createPanel(owner) };
+}
+
+/** Everything goes by the clock: only `Date` moves. */
+function later(ms: number): void {
+  vi.useFakeTimers({ now: Date.now() + ms, toFake: ["Date"] });
 }
 
 function rpc() {
   return newHttpBatchRpcSession<FlamingoRpcRootApi>(`${APP_ORIGIN}/rpc`);
 }
 
-/** Pretend Flamingo last heard from Bouncer about this member `ms` ago. */
-async function ageMembership({ orgId, uid }: Person, ms: number): Promise<void> {
-  await runInDurableObject(env.MEMBER_DO.getByName(doNames.member(orgId, uid)), (_instance, state) => {
-    state.storage.sql.exec("UPDATE _embed_membership SET checked_at = checked_at - ?", ms);
+/** A connection that stays open, as an embedded page's shell has. */
+function connectRpc() {
+  const { 0: client, 1: server } = new WebSocketPair();
+  void SELF.fetch(`${APP_ORIGIN}/rpc`, { headers: { Upgrade: "websocket", Origin: APP_ORIGIN } }).then((res) => {
+    const ws = res.webSocket!;
+    ws.accept();
+    server.accept();
+    ws.addEventListener("message", ({ data }) => server.send(data));
+    server.addEventListener("message", ({ data }) => ws.send(data));
   });
+  client.accept();
+  return newWebSocketRpcSession<FlamingoRpcRootApi>(client as unknown as WebSocket);
 }
 
 describe("the embed document", () => {
-  it("is the same for everyone, may be framed by any app, and never reads cookies", async () => {
+  it("is the same for everyone and every page, and may be framed by any app", async () => {
     const { owner, panel } = await setup();
     const [signedOut, signedIn, missing] = await Promise.all([
       SELF.fetch(panel.url),
-      SELF.fetch(panel.url, { headers: owner.headers }),
+      SELF.fetch(panel.url, { headers: { Authorization: `Bearer ${panel.token}`, Cookie: "__Host-bouncer_session=x" } }),
       SELF.fetch(`${APP_ORIGIN}/sites/${owner.orgId}/db_missing/?flamingo_embed=1`),
     ]);
     const html = await signedOut.text();
@@ -71,6 +81,7 @@ describe("the embed document", () => {
     expect(await missing.text()).toBe(html);
     expect(signedIn.headers.getSetCookie()).toEqual([]);
     expect(html).not.toContain(panel.id);
+    expect(html).toContain(`data-flamingo-organization="${owner.orgId}"`);
     expect(html).toContain("/__flamingo/embed.js?v=");
     const ancestors = /frame-ancestors ([^;]+)/.exec(signedOut.headers.get("Content-Security-Policy")!)![1];
     expect(ancestors).toBe("http: https: dockyard7: dockyard7-dev:");
@@ -78,99 +89,80 @@ describe("the embed document", () => {
   });
 
   it("leaves the normal shell framable by Flamingo only", async () => {
-    const { owner, panel } = await setup();
-    const res = await SELF.fetch(panel.url.replace("?flamingo_embed=1", ""), { headers: owner.headers });
+    const { panel } = await setup();
+    const res = await SELF.fetch(panel.url.replace("?flamingo_embed=1", ""), {
+      headers: { Authorization: `Bearer ${panel.token}` },
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'self'");
   });
 });
 
-describe("signing in from inside an app", () => {
-  it("needs a grant, whatever cookies come along", async () => {
+describe("the grant for an app's word", () => {
+  it("is what a page needs, whatever else comes along", async () => {
     const { owner, panel } = await setup();
-    expect(await openEmbed(panel.url, null, owner.headers)).toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
-    expect(await openEmbed(panel.url, "flgembed.made.up.x", owner.headers)).toMatchObject({ code: "UNAUTHENTICATED" });
+    const bearer = { Authorization: `Bearer ${panel.token}` };
+    expect(await openEmbed(panel.url, null, bearer)).toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
+    expect(await openEmbed(panel.url, "flgembed.made.up.x", bearer)).toMatchObject({ code: "UNAUTHENTICATED" });
     await expect(
       Promise.resolve(rpc().embeddedSite({ orgId: owner.orgId, databaseId: panel.id, credential: "" }).database().query({ collection: "x" })),
     ).rejects.toThrow("UNAUTHENTICATED");
   });
 
-  it("shows the app's origin and the frame's code, and hands the grant to whoever holds the poll token", async () => {
-    const { reader, panel } = await setup();
-    const started = await startSignIn(panel.url);
-    expect(started.code).toMatch(/^[A-Z]{3}-[A-Z]{3}$/);
-    expect(new URL(started.approveUrl).pathname).toBe("/embed/approve");
-    expect(started.approveUrl).not.toContain(started.pollToken);
-    expect(await pollSignIn(started.pollToken)).toEqual({ status: "pending" });
+  it("lasts a quarter of an hour, and is for the page's organization only", async () => {
+    const { reader } = await setup();
+    const res = await requestGrant(reader);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({ grant: expect.any(String), expiresIn: 900, uid: reader.uid });
 
-    const signedOut = await SELF.fetch(started.approveUrl, { redirect: "manual" });
-    expect(signedOut.status).toBe(302);
-    expect(signedOut.headers.get("Location")).toMatch(/^\/auth\/login\?return_to=%2Fembed%2Fapprove/);
-
-    const page = await SELF.fetch(started.approveUrl, { headers: reader.headers });
-    const html = await page.text();
-    expect(html).toContain(HOST);
-    expect(html).toContain(started.code);
-    expect(page.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
-    // Looking is not allowing.
-    expect(await pollSignIn(started.pollToken)).toEqual({ status: "pending" });
-
-    expect((await answerSignIn(started, reader, "allow")).status).toBe(200);
-    const answer = await pollSignIn(started.pollToken);
-    expect(answer).toMatchObject({ status: "approved", orgId: reader.orgId });
-    // The approval link is worth nothing to a poll.
-    const sealed = new URL(started.approveUrl).searchParams.get("request");
-    expect((await post("/v1/embed/sign-in/poll", { pollToken: sealed })).status).toBe(400);
-  });
-
-  it("refuses an answer posted from another site, and an app without an origin", async () => {
-    const { reader, panel } = await setup();
-    const started = await startSignIn(panel.url);
-    const forged = await answerSignIn(started, reader, "allow", { Origin: HOST, "Sec-Fetch-Site": "cross-site" });
-    expect(forged.status).toBe(403);
-    expect(await pollSignIn(started.pollToken)).toEqual({ status: "pending" });
-    for (const origin of ["null", "file://", "https://a.example/path", "javascript:alert(1)", undefined, 7]) {
-      expect((await post("/v1/embed/sign-in", { url: panel.url, origin })).status).toBe(400);
+    const elsewhere = await person("gh:stranger", `gh_org_new_${nth}`);
+    for (const organization of [reader.orgId, "tnt_00000000000000000000", "acme", 7, null]) {
+      const refused = await requestGrant(elsewhere, { organization });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: { code: "ORG_MISMATCH" } });
     }
+    // Nothing was made for them on the way.
+    const made = await runInDurableObject(env.ORG_DO.getByName(doNames.org(elsewhere.orgId)), (_org, state) =>
+      state.storage.sql.exec("SELECT org_id FROM _org_meta").toArray(),
+    );
+    expect(made).toEqual([]);
   });
 
-  it("accepts the origins Dockyard 7 runs on", async () => {
+  it("is not given for an agent's assertion, a bad request, or an app without an origin", async () => {
+    const { reader } = await setup();
+    const forAgents = await requestGrant(reader, { audience: TOKEN_AUDIENCE });
+    expect([forAgents.status, await forAgents.json()]).toMatchObject([401, { error: { code: "UNAUTHENTICATED" } }]);
+    for (const origin of ["null", "file://", "https://a.example/path", "javascript:alert(1)", null, 7]) {
+      expect((await requestGrant(reader, { origin })).status).toBe(400);
+    }
+    expect((await post("/v1/embed/grant", "text")).status).toBe(400);
+    expect((await post("/v1/embed/grant", { assertion: "x".repeat(20_000) })).status).toBe(400);
+    expect((await SELF.fetch(`${APP_ORIGIN}/v1/embed/grant`)).status).toBe(404);
+  });
+
+  it("is given on the origins Dockyard 7 runs on", async () => {
     const { reader, panel } = await setup();
     for (const origin of ["http://localhost:5733", "http://127.0.0.1:3773", "http://studio.lan:3773", "dockyard7://app", "dockyard7-dev://app"]) {
-      const { opened } = await openEmbed(panel.url, await embedCredential(panel.url, reader, origin));
+      const { opened } = await openEmbed(panel.url, await embedCredential(reader, origin));
       expect(opened?.config.viewer.uid).toBe(reader.uid);
     }
-  });
-
-  it("says when the viewer refused, ran out of time, or belongs elsewhere", async () => {
-    const { reader, panel } = await setup();
-    const refused = await startSignIn(panel.url);
-    await answerSignIn(refused, reader, "cancel");
-    expect(await pollSignIn(refused.pollToken)).toEqual({ status: "denied" });
-
-    const stranger = await signInPerson(`sub_stranger_${nth}`, `org_elsewhere_${nth}`);
-    fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ data: [] }));
-    const elsewhere = await startSignIn(panel.url);
-    const page = await SELF.fetch(elsewhere.approveUrl, { headers: stranger.headers });
-    expect(page.status).toBe(403);
-    expect(await pollSignIn(elsewhere.pollToken)).toEqual({ status: "no-access" });
-
-    const late = await startSignIn(panel.url);
-    vi.useFakeTimers({ now: Date.now() + 11 * 60 * 1000, toFake: ["Date"] });
-    expect(await pollSignIn(late.pollToken)).toEqual({ status: "expired" });
-    expect((await SELF.fetch(late.approveUrl, { headers: reader.headers })).status).toBe(410);
   });
 });
 
 describe("an embed grant", () => {
   it("opens the page as its viewer, with their own rights, in a frame the app may contain", async () => {
     const { owner, reader, panel } = await setup();
-    const credential = await embedCredential(panel.url, reader);
+    const credential = await embedCredential(reader);
     const { opened } = await openEmbed(panel.url, credential);
     expect(opened).toMatchObject({
       title: "Panel",
       route: "",
-      config: { databaseId: panel.id, viewer: { uid: reader.uid }, viewerIsOwner: false, chrome: false },
+      config: {
+        databaseId: panel.id,
+        viewer: { uid: reader.uid, name: reader.who.name },
+        viewerIsOwner: false,
+        chrome: false,
+      },
     });
     const page = await SELF.fetch(`${APP_ORIGIN}${opened!.sandboxUrl}`);
     expect(page.headers.get("Content-Security-Policy")).toContain("frame-ancestors http: https:");
@@ -179,17 +171,17 @@ describe("an embed grant", () => {
     const site = { orgId: owner.orgId, databaseId: panel.id, credential };
     // Default rules: members read, only owners write.
     await expect(Promise.resolve(rpc().embeddedSite(site).database().create("notes", { a: 1 }))).rejects.toThrow("RULE_DENIED");
-    const asOwner = { ...site, credential: await embedCredential(panel.url, owner) };
+    const asOwner = { ...site, credential: await embedCredential(owner) };
     const note = await rpc().embeddedSite(asOwner).database().create("notes", { a: 1 });
     expect((await rpc().embeddedSite(site).database().get(note.path))?.data).toEqual({ a: 1 });
   });
 
   it("does nothing outside embeds: not the Console, the API, MCP, or the normal page", async () => {
     const { owner, panel } = await setup();
-    const credential = await embedCredential(panel.url, owner);
+    const credential = await embedCredential(owner);
     const bearer = { Authorization: `Bearer ${credential}` };
     const statuses = await Promise.all([
-      SELF.fetch(`${APP_ORIGIN}/api/console/embedding-apps`, { headers: { ...bearer, [EMBED_CREDENTIAL_HEADER]: credential } }),
+      post("/api/console/databases", { name: "x" }, { ...bearer, Origin: APP_ORIGIN, [EMBED_CREDENTIAL_HEADER]: credential }),
       post(`/v1/orgs/${owner.orgId}/dbs/${panel.id}/assets/upload?filename=a.txt`, "text", bearer),
       post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, bearer),
     ]).then((all) => all.map((res) => res.status));
@@ -199,7 +191,7 @@ describe("an embed grant", () => {
 
   it("is only good for the app, the organization and the time it was given for", async () => {
     const { reader, panel } = await setup();
-    const credential = await embedCredential(panel.url, reader);
+    const credential = await embedCredential(reader);
     const [prefix] = credential.split(encodeURIComponent(HOST));
     const replayed = `${prefix}${encodeURIComponent("https://evil.example")}`;
     expect(await openEmbed(panel.url, replayed)).toMatchObject({ code: "UNAUTHENTICATED" });
@@ -207,62 +199,43 @@ describe("an embed grant", () => {
     const other = await setup();
     expect(await openEmbed(other.panel.url, credential)).toMatchObject({ code: "ORG_MISMATCH" });
 
-    vi.useFakeTimers({ now: Date.now() + EMBED_GRANT_TTL_MS + 1_000, toFake: ["Date"] });
+    later(EMBED_GRANT_TTL_MS + 1_000);
     expect(await openEmbed(panel.url, credential)).toMatchObject({ code: "TOKEN_EXPIRED" });
   });
 
-  it("ends for every panel of an app once its viewer removes the app", async () => {
-    const { owner, reader, panel } = await setup();
-    const [first, second, elsewhere] = [
-      await embedCredential(panel.url, reader),
-      await embedCredential(panel.url, reader),
-      await embedCredential(panel.url, reader, "http://localhost:5733"),
-    ];
-    const apps = `${APP_ORIGIN}/api/console/embedding-apps`;
-    const listed = await (await SELF.fetch(apps, { headers: reader.headers })).json<{ apps: { origin: string }[] }>();
-    expect(listed.apps.map((app) => app.origin)).toEqual(["http://localhost:5733", HOST]);
-    const removal = `${apps}?origin=${encodeURIComponent(HOST)}`;
-    // Not someone else's to remove, nor another site's.
-    await SELF.fetch(removal, { method: "DELETE", headers: owner.headers });
-    expect((await SELF.fetch(removal, { method: "DELETE", headers: { ...reader.headers, Origin: HOST } })).status).toBe(403);
-    expect((await openEmbed(panel.url, first)).status).toBe(200);
-
-    expect(await (await SELF.fetch(removal, { method: "DELETE", headers: reader.headers })).json()).toMatchObject({ revoked: true });
-    expect(await openEmbed(panel.url, first)).toMatchObject({ code: "UNAUTHENTICATED" });
-    expect(await openEmbed(panel.url, second)).toMatchObject({ code: "UNAUTHENTICATED" });
-    expect((await openEmbed(panel.url, elsewhere)).status).toBe(200);
+  it("has no more rights than the app last gave its viewer", async () => {
+    const { org, reader, panel } = await setup();
+    const promoted = await person(reader.who.sub, org, "admin");
+    const asAdmin = await embedCredential(promoted);
+    expect((await openEmbed(panel.url, asAdmin)).opened?.config.viewerIsOwner).toBe(true);
+    later(2_000);
+    await embedCredential(reader);
+    // The grant from before says so too: roles are looked up, never carried along.
+    expect((await openEmbed(panel.url, asAdmin)).opened?.config.viewerIsOwner).toBe(false);
   });
 
-  it("ends when the viewer leaves the organization, and holds for a while when Bouncer can't say", async () => {
-    const { org, owner, reader, panel } = await setup();
-    const credential = await embedCredential(panel.url, reader);
-    const site = { orgId: owner.orgId, databaseId: panel.id, credential };
-    setMembers(org, [owner.sub]);
-    // Just confirmed by their own sign-in.
-    expect((await openEmbed(panel.url, credential)).status).toBe(200);
+  it("is taken over by the next one in a page that is open, for the same viewer only", async () => {
+    const { owner, reader, panel } = await setup();
+    const site = { orgId: owner.orgId, databaseId: panel.id };
+    const embedded = await connectRpc().embeddedSite({ ...site, credential: await embedCredential(reader) });
+    const database = await embedded.database();
+    await expect(Promise.resolve(embedded.renew(await embedCredential(owner)))).rejects.toThrow("another viewer");
+    await expect(Promise.resolve(embedded.renew("flgembed.made.up.x"))).rejects.toThrow("UNAUTHENTICATED");
+    expect((await database.query({ collection: "notes" })).records).toEqual([]);
 
-    fakeBouncer.onApi("GET", `/api/v1/orgs/${org}/members`, () => new Response("down", { status: 503 }));
-    await ageMembership(reader, 10 * 60 * 1000);
-    expect((await openEmbed(panel.url, credential)).status).toBe(200);
-    await ageMembership(reader, 60 * 60 * 1000);
-    expect(await openEmbed(panel.url, credential)).toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
-
-    // Bouncer answers again, and Flamingo asks it again once it has left it alone for a moment.
-    vi.useFakeTimers({ now: Date.now() + 20_000, toFake: ["Date"] });
-    setMembers(org, [owner.sub]);
-    expect(await openEmbed(panel.url, credential)).toMatchObject({ status: 403, code: "FORBIDDEN_SCOPE" });
-    await expect(Promise.resolve(rpc().embeddedSite(site).database().query({ collection: "notes" }))).rejects.toThrow("FORBIDDEN_SCOPE");
-    await expect(Promise.resolve(rpc().embeddedSite(site).clone({ name: "Mine", key: "k" }))).rejects.toThrow("FORBIDDEN_SCOPE");
-
-    // Added back: the same grant works again.
-    setMembers(org, [owner.sub, reader.sub]);
-    await ageMembership(reader, 2 * 60 * 1000);
-    expect((await openEmbed(panel.url, credential)).status).toBe(200);
+    later(EMBED_GRANT_TTL_MS - 1_000);
+    const next = await embedCredential(reader);
+    later(2_000);
+    await expect(Promise.resolve(database.query({ collection: "notes" }))).rejects.toThrow("TOKEN_EXPIRED");
+    // Without waiting for the renewal's answer.
+    const renewed = embedded.renew(next);
+    expect((await database.query({ collection: "notes" })).records).toEqual([]);
+    await renewed;
   });
 
   it("tells a missing page from one that is not the viewer's", async () => {
     const { reader, panel } = await setup();
-    const credential = await embedCredential(panel.url, reader);
+    const credential = await embedCredential(reader);
     expect(await openEmbed(panel.url.replace("/?", "/nowhere?"), credential)).toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect(await openEmbed(`${APP_ORIGIN}/elsewhere`, credential)).toMatchObject({ code: "NOT_FOUND" });
     expect(await openEmbed("https://evil.example/", credential)).toMatchObject({ code: "NOT_FOUND" });
@@ -272,9 +245,9 @@ describe("an embed grant", () => {
 });
 
 describe("live queries of an embedded page", () => {
-  async function connect(panel: Awaited<ReturnType<typeof createPanel>>, headers: Record<string, string> = {}) {
+  async function connect(panel: Awaited<ReturnType<typeof createPanel>>) {
     const res = await SELF.fetch(`${APP_ORIGIN}/v1/orgs/${panel.auth.orgId}/dbs/${panel.id}/realtime?flamingo_embed=1`, {
-      headers: { Upgrade: "websocket", Origin: APP_ORIGIN, ...headers },
+      headers: { Upgrade: "websocket", Origin: APP_ORIGIN },
     });
     expect(res.status).toBe(101);
     const ws = res.webSocket!;
@@ -285,45 +258,44 @@ describe("live queries of an embedded page", () => {
   }
   const subscribe = { op: "subscribe", subId: "pages", collection: "flamingo:pages", includeInitial: false };
 
-  it("go by the grant, never by the cookie, and see the site's own files change", async () => {
-    const { owner, reader, panel } = await setup();
-    const cookieOnly = await connect(panel, owner.headers);
-    cookieOnly.ws.send(JSON.stringify(subscribe));
-    await vi.waitFor(() => expect(cookieOnly.frames).toContainEqual(expect.objectContaining({ op: "error", code: "UNAUTHENTICATED" })));
+  it("go by the grant, and see the site's own files change", async () => {
+    const { reader, panel } = await setup();
+    const nobody = await connect(panel);
+    nobody.ws.send(JSON.stringify(subscribe));
+    await vi.waitFor(() => expect(nobody.frames).toContainEqual(expect.objectContaining({ op: "error", code: "UNAUTHENTICATED" })));
+    nobody.ws.close();
 
     const { ws, frames } = await connect(panel);
-    const credential = await embedCredential(panel.url, reader);
-    ws.send(JSON.stringify({ op: "auth", token: credential }));
+    ws.send(JSON.stringify({ op: "auth", token: await embedCredential(reader) }));
     ws.send(JSON.stringify(subscribe));
     await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "subscribed" })));
-    const ok = frames.find((frame) => frame.op === "auth_ok");
-    expect(ok).toMatchObject({ principalId: reader.uid });
+    expect(frames.find((frame) => frame.op === "auth_ok")).toMatchObject({ principalId: reader.uid });
     await panel.db.updateRecord(panel.auth, "flamingo:pages/home", { body: "<h1>New</h1>" });
     await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "event", subId: "pages" })));
-
-    // The same socket takes the grant again when asked to, and nothing once it is revoked.
-    ws.send(JSON.stringify({ op: "auth", token: credential }));
-    await vi.waitFor(() => expect(frames.filter((frame) => frame.op === "auth_ok")).toHaveLength(2));
-    await env.MEMBER_DO.getByName(doNames.member(reader.orgId, reader.uid)).revokeEmbeddingApp(HOST);
-    const seen = frames.length;
-    await panel.db.updateRecord(panel.auth, "flamingo:pages/home", { body: "<h1>Newer</h1>" });
-    await vi.waitFor(() => expect(frames.slice(seen)).toContainEqual(expect.objectContaining({ op: "error" })));
-    expect(frames.slice(seen).filter((frame) => frame.op === "event")).toEqual([]);
     ws.close();
-    cookieOnly.ws.close();
   });
 
-  it("refuse a grant that was revoked", async () => {
+  it("go on with the next grant on the same socket, and stop at the end of the last one", async () => {
     const { reader, panel } = await setup();
-    const credential = await embedCredential(panel.url, reader);
-    await env.MEMBER_DO.getByName(doNames.member(reader.orgId, reader.uid)).revokeEmbeddingApp(HOST);
     const { ws, frames } = await connect(panel);
-    ws.send(JSON.stringify({ op: "auth", token: credential }));
-    await vi.waitFor(() =>
-      expect(frames).toContainEqual(
-        expect.objectContaining({ op: "error", code: "UNAUTHENTICATED", message: expect.stringContaining("revoked") }),
-      ),
-    );
+    const events = () => frames.filter((frame) => frame.op === "event").length;
+    const publish = (body: string) => panel.db.updateRecord(panel.auth, "flamingo:pages/home", { body });
+    ws.send(JSON.stringify({ op: "auth", token: await embedCredential(reader) }));
+    ws.send(JSON.stringify(subscribe));
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "subscribed" })));
+
+    later(EMBED_GRANT_TTL_MS - 60_000);
+    ws.send(JSON.stringify({ op: "auth", token: await embedCredential(reader) }));
+    await vi.waitFor(() => expect(frames.filter((frame) => frame.op === "auth_ok")).toHaveLength(2));
+    later(2 * 60_000);
+    await publish("after the first grant's end");
+    await vi.waitFor(() => expect(events()).toBe(1));
+
+    later(EMBED_GRANT_TTL_MS);
+    await publish("after the second grant's end");
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "error", code: "TOKEN_EXPIRED" })));
+    expect(events()).toBe(1);
+    ws.close();
   });
 });
 
@@ -349,7 +321,7 @@ match /unlisted/{id} {
     const file = async (name: string, text: string) => {
       const res = await SELF.fetch(
         `${APP_ORIGIN}/v1/orgs/${auth.orgId}/dbs/${base.panel.id}/assets/upload?filename=${name}`,
-        { method: "POST", headers: { ...base.owner.headers, "Content-Type": "text/plain", "X-Flamingo-Site": "1" }, body: text },
+        { method: "POST", headers: { Authorization: `Bearer ${base.panel.token}`, "Content-Type": "text/plain" }, body: text },
       );
       expect(res.status).toBeLessThan(300);
       return { $asset: ((await res.json()) as { assetId: string }).assetId };
@@ -382,7 +354,7 @@ match /unlisted/{id} {
 
   it("gives a member what they can read, and says something was left out", async () => {
     const { reader, panel } = await setupCopy();
-    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(panel.url, reader) };
+    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(reader) };
     const copy = await rpc().embeddedSite(site).clone({ name: "Fork", key: "fork:1" });
     expect(copy.partial).toBe(true);
     const { paths, dump, rules } = await contents(reader, copy.databaseId);
@@ -404,7 +376,7 @@ match /unlisted/{id} {
 
   it("gives an owner everything but secrets and identities", async () => {
     const { owner, panel } = await setupCopy();
-    const site = { orgId: owner.orgId, databaseId: panel.id, credential: await embedCredential(panel.url, owner) };
+    const site = { orgId: owner.orgId, databaseId: panel.id, credential: await embedCredential(owner) };
     const copy = await rpc().embeddedSite(site).clone({ name: "Fork", key: "fork:1" });
     expect(copy.partial).toBe(false);
     const { paths, dump } = await contents(owner, copy.databaseId);
@@ -412,15 +384,25 @@ match /unlisted/{id} {
     expect(dump).not.toContain("hush_4242");
   });
 
+  it("opens for its viewer by its own address, in the panel and for their agent", async () => {
+    const { reader, panel } = await setupCopy();
+    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(reader) };
+    const { databaseId } = await rpc().embeddedSite(site).clone({ name: "Fork", key: "fork:1" });
+    const url = panel.url.replace(panel.id, databaseId);
+    expect((await openEmbed(url, site.credential)).opened?.config).toMatchObject({ databaseId, viewerIsOwner: true });
+    const { rules } = await callTool<{ rules: string }>(await agentToken(reader.who), "rules_inspect", { databaseId });
+    expect(rules).toContain("match /private/{id}");
+  });
+
   it("makes one copy per viewer and key, however often it is asked for", async () => {
     const { owner, reader, panel } = await setupCopy();
-    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(panel.url, reader) };
+    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(reader) };
     const first = await rpc().embeddedSite(site).clone({ name: "Fork", key: "k" });
     expect(await rpc().embeddedSite(site).clone({ name: "Other name", key: "k" })).toEqual(first);
     const another = await rpc().embeddedSite(site).clone({ name: "Fork", key: "k2" });
     expect(another.databaseId).not.toBe(first.databaseId);
     const owners = await rpc()
-      .embeddedSite({ ...site, credential: await embedCredential(panel.url, owner) })
+      .embeddedSite({ ...site, credential: await embedCredential(owner) })
       .clone({ name: "Fork", key: "k" });
     expect(owners.databaseId).not.toBe(first.databaseId);
     for (const key of ["", "x".repeat(257), 7 as unknown as string]) {
@@ -430,7 +412,7 @@ match /unlisted/{id} {
 
   it("leaves nothing behind when it fails halfway, and a retry starts over", async () => {
     const { reader, panel } = await setupCopy();
-    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(panel.url, reader) };
+    const site = { orgId: reader.orgId, databaseId: panel.id, credential: await embedCredential(reader) };
     const databases = () =>
       runInDurableObject(env.ORG_DO.getByName(doNames.org(reader.orgId)), (_instance, state) =>
         state.storage.sql.exec<{ id: string }>("SELECT id FROM _databases ORDER BY id").toArray().map(({ id }) => id),
@@ -448,7 +430,7 @@ match /unlisted/{id} {
 
   it("refuses whoever may read none of it, or is not a member", async () => {
     const { reader, panel } = await setupCopy();
-    const credential = await embedCredential(panel.url, reader);
+    const credential = await embedCredential(reader);
     const site = { orgId: reader.orgId, databaseId: panel.id, credential };
     await panel.db.rulesApply(panel.auth, { rules: "match /{path=**} { allow read: if false; }", indexes: [] });
     await expect(Promise.resolve(rpc().embeddedSite(site).clone({ name: "Fork", key: "k" }))).rejects.toThrow("RULE_DENIED");
@@ -457,7 +439,7 @@ match /unlisted/{id} {
     await expect(
       Promise.resolve(
         rpc()
-          .embeddedSite({ ...site, credential: await embedCredential(outsider.panel.url, outsider.reader) })
+          .embeddedSite({ ...site, credential: await embedCredential(outsider.reader) })
           .clone({ name: "Fork", key: "k" }),
       ),
     ).rejects.toThrow("ORG_MISMATCH");

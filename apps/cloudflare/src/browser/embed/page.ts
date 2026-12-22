@@ -5,21 +5,19 @@ import {
   SITE_SUGGEST_PROMPT_MESSAGE,
   SITE_TOOL_RESULT_MESSAGE,
   SITE_TOOLS_MESSAGE,
-  type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
-  type PageApiStatus,
   type SiteHostMessage,
 } from "@flamingo/protocol";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "../../sites/shell-config.ts";
 import type { OpenedEmbed } from "../../embed/wire.ts";
 import { createScopedShellCache } from "../cache.ts";
-import { openAccessModal } from "../shell-access-modal.ts";
 import { stripReservedShellHash, type ShellRoute } from "../shell-history.ts";
-import { embedAccess } from "../shell/access.ts";
+import { EmbedAccess, type EmbedCredentials } from "../shell/access.ts";
 import { ApiConnections } from "../shell/api-connections.ts";
 import { createFrameBridge, type FrameBridge } from "../shell/frame-bridge.ts";
 import { PageLogBuffer } from "../shell/page-logs.ts";
-import { SiteBridge, type ServerConnection } from "../shell/site-bridge.ts";
+import type { ServerConnection } from "../shell/server-connection.ts";
+import { SiteBridge } from "../shell/site-bridge.ts";
 import type { HostChannel } from "./host-channel.ts";
 import { EmbedHistory } from "./history.ts";
 import type { ToolRelay } from "./tool-relay.ts";
@@ -30,8 +28,8 @@ const PAGES_LONGEST_WAIT_MS = 5_000;
 
 export interface EmbeddedPageDeps {
   opened: OpenedEmbed;
-  /** Whose page this is, for as long as it is open. */
-  credential: string;
+  /** Its viewer's, who stays the same for as long as it is open. */
+  credentials: EmbedCredentials;
   channel: HostChannel;
   server: ServerConnection;
   tools: ToolRelay;
@@ -57,10 +55,10 @@ function embedAddress(siteBase: string, { path, search, hash }: ShellRoute): str
 
 /** An open page: its sandboxed frame, and Flamingo's side of it, acting as the viewer. */
 export class EmbeddedPage {
-  readonly credential: string;
   readonly #deps: EmbeddedPageDeps;
   /** Its `sandboxBase` changes with each {@link reload}. */
   readonly #config: ShellConfig;
+  readonly #access: EmbedAccess;
   readonly #http: HttpTransport;
   readonly #frame: FrameBridge;
   readonly #history: EmbedHistory;
@@ -71,32 +69,19 @@ export class EmbeddedPage {
 
   constructor(deps: EmbeddedPageDeps) {
     this.#deps = deps;
-    this.credential = deps.credential;
     this.#config = deps.opened.config;
     const config = this.#config;
     const { channel, server, tools } = deps;
-    const access = embedAccess(config, deps.credential);
+    const access = (this.#access = new EmbedAccess(config, server, deps.credentials));
     const isSharedViewActive = () => false;
     this.#http = new HttpTransport({
       url: location.origin,
       orgId: config.orgId,
       databaseId: config.databaseId,
       mode: "embed",
-      getToken: () => deps.credential,
+      getToken: () => deps.credentials.credential(),
     });
     const apis = new ApiConnections({ config, access, isSharedViewActive });
-    const requestApiAccess = async (apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> => {
-      apis.assertMayChange(apiId, "connecting");
-      return await openAccessModal({
-        access,
-        apiBase: config.apiBase,
-        databaseName: config.databaseName,
-        apiId,
-        options,
-        appearance: channel.info.appearance,
-        connect: (signal) => apis.connect(apiId, signal),
-      });
-    };
     const shellCache = createScopedShellCache(
       config.orgId,
       config.databaseId,
@@ -115,7 +100,15 @@ export class EmbeddedPage {
       comments: null,
       getSharedView: () => null,
       createSiteBridge: () =>
-        new SiteBridge({ config, access, http: this.#http, server, shellCache, isSharedViewActive, apis, requestApiAccess }),
+        new SiteBridge({
+          config,
+          access,
+          http: this.#http,
+          shellCache,
+          isSharedViewActive,
+          apis,
+          requestApiAccess: (apiId) => apis.requireReady(apiId),
+        }),
       embed: {
         hostInfo: () => channel.info,
         pageShown: () => {
@@ -148,19 +141,22 @@ export class EmbeddedPage {
     this.followPages();
   }
 
-  /** The page's address outside the app. */
-  addressIn(orgId: string, databaseId: string): string {
-    const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
+  /** Who it is open for. */
+  get uid(): string {
+    return this.#config.viewer.uid;
+  }
+
+  /** Its viewer has a new credential: go on with that. */
+  renewAccess(): void {
+    this.#access.renew();
+  }
+
+  /** Copy its database into a new one of its viewer's. Answers with this page's address in the copy. */
+  async clone(input: { name: string; key: string }): Promise<{ url: string; partial: boolean }> {
+    const { databaseId, partial } = await this.#access.clone(input);
     const { path, search, hash } = this.#history.route;
-    return new URL(`${base}${path}${search}${hash}`, location.origin).href;
-  }
-
-  get orgId(): string {
-    return this.#config.orgId;
-  }
-
-  get databaseId(): string {
-    return this.#config.databaseId;
+    const base = `/sites/${encodeURIComponent(this.#config.orgId)}/${encodeURIComponent(databaseId)}`;
+    return { url: new URL(`${base}${path}${search}${hash}`, location.origin).href, partial };
   }
 
   postToPage(message: object): void {

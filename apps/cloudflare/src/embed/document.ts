@@ -13,16 +13,16 @@ export function isEmbedRequest(url: URL): boolean {
 /**
  * The document of an embedded page's frame. The same for everyone and every page: any site may
  * frame it, so it is served without looking at cookies or at whether the page exists. Its script
- * finds out who is embedding it and asks for the page as the viewer that app was granted.
+ * finds out who is embedding it, and asks for the page as the viewer that app vouches for.
  */
 export function serveEmbedDocument(
   request: Request,
   url: URL,
   site: Exclude<ParsedSiteRoute, { kind: "sandbox" }>,
 ): Response {
-  const organization = site.kind === "canonical" ? site.orgId : site.orgSlug;
+  const organization = site.kind === "canonical" ? ` ${EMBED_ORGANIZATION_ATTRIBUTE}="${escapeHtml(site.orgId)}"` : "";
   const html = `<!doctype html>
-<html lang="en" ${EMBED_ORGANIZATION_ATTRIBUTE}="${escapeHtml(organization)}">
+<html lang="en"${organization}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -31,6 +31,7 @@ export function serveEmbedDocument(
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
 iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+body:has(> flamingo-embed-screen) > iframe { visibility: hidden; }
 </style>
 </head>
 <body>

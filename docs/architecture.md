@@ -34,7 +34,7 @@ Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /si
   ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> database -> admin/CRUD)
   ├── /mcp: OAuth 2.1-only Streamable HTTP MCP server
   ├── /sites/:orgId/:databaseId/*: Hosted site shell (holds the viewer's session) framing `flamingo:pages` in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
-  ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) signed in by an embed grant (`src/embed/`, docs/auth-and-sessions.md), relaying WebMCP tools, prompts and `clone` over the app's MessagePort (`packages/protocol/src/embed.ts`)
+  ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools, prompts and `clone` over the app's MessagePort (`packages/protocol/src/embed.ts`)
   ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client}.js browser bundles
   ├── /v1/orgs/:org/dbs/:d/apis/*: Outside API proxy (`flamingo:apis`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
   ├── Verifies OAuth 2.1 tokens (`flgo_<orgId>_...`), API keys (`flg_<orgId>_...`), or OIDC/JWKS JWTs (`jose`)

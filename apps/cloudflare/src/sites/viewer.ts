@@ -102,7 +102,7 @@ export async function resolveSiteViewer(
 ): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[]; previewHideChrome?: boolean }> {
   const embed = request.headers.get(EMBED_CREDENTIAL_HEADER);
   if (embed !== null) {
-    return { auth: await resolveEmbedAuth(env, embed, scope, new URL(request.url).origin), session: null, setCookie: [] };
+    return { auth: await resolveEmbedAuth(env, embed, scope), session: null, setCookie: [] };
   }
   const bearer = bearerTokenFrom(request);
   if (bearer) {

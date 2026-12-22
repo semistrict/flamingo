@@ -4,8 +4,8 @@ import { SITE_SANDBOX_FLAGS } from "./shell-config.ts";
 export { SITE_SANDBOX_FLAGS };
 
 /**
- * Any app may show an embedded page: its frame ignores cookies, and shows nothing until the viewer
- * has allowed that app by its origin. (`http:` covers `https:`; custom schemes must be named.)
+ * Any app may show an embedded page: its frame ignores cookies, and shows nothing until an issuer
+ * Flamingo trusts has vouched for the viewer to it. (`http:` covers `https:`; custom schemes must be named.)
  */
 const EMBED_ANCESTORS = ["http:", "https:", ...EMBED_APP_SCHEMES].join(" ");
 

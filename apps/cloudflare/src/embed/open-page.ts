@@ -14,7 +14,7 @@ import type { OpenedEmbed } from "./wire.ts";
 const MAX_REDIRECTS = 5;
 
 /** The site a URL on this origin names, whether or not it exists; `null` when none does. */
-export async function siteAt(env: Env, rawUrl: unknown, origin: string): Promise<ResolvedSiteTarget | null> {
+async function siteAt(env: Env, rawUrl: unknown, origin: string): Promise<ResolvedSiteTarget | null> {
   if (typeof rawUrl !== "string" || !URL.canParse(rawUrl)) return null;
   const url = new URL(rawUrl);
   const parsed = url.origin === origin ? parseSiteRoute(url, env.SITE_SUBDOMAIN_BASE) : null;
@@ -29,7 +29,7 @@ export async function siteAt(env: Env, rawUrl: unknown, origin: string): Promise
   };
 }
 
-export function noSuchPage(): FlamingoError {
+function noSuchPage(): FlamingoError {
   return new FlamingoError("NOT_FOUND", "There is no page at this address.");
 }
 
@@ -39,9 +39,11 @@ export async function openEmbeddedPage(
 ): Promise<OpenedEmbed> {
   const site = await siteAt(env, input.url, input.origin);
   if (!site) throw noSuchPage();
-  const auth = await resolveEmbedAuth(env, input.credential, site, input.origin);
+  const auth = await resolveEmbedAuth(env, input.credential, site);
   const [{ page, route }, viewerName] = await Promise.all([resolvePage(env, site, auth), resolveViewerName(env, auth)]);
-  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, { hideChrome: true, embed: true })}`;
+  // The page's files outlast the grant they were opened with, as its next grants do not reload it.
+  const filesFor = { ...auth, expiresAt: null };
+  const sandboxBase = `/sandbox/${await mintSandboxToken(env, filesFor, site.databaseId, { hideChrome: true, embed: true })}`;
   return {
     config: shellConfigFor({ origin: input.origin, site, page, auth, viewerName, sandboxBase, chrome: false }),
     title: page.title ?? null,

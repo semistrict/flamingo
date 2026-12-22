@@ -131,7 +131,11 @@ export const DATABASE_CHANGE_AREAS = [
 export type DatabaseChangeArea = (typeof DATABASE_CHANGE_AREAS)[number];
 
 export type LiveQueryServerFrame =
-  | { op: "auth_ok"; principalId: string | null; expiresAt: number | null }
+  /**
+   * `ttlMs` is how long the authentication still lasts, for a client whose clock is not the
+   * server's; `null` when it does not end. Older servers omit it.
+   */
+  | { op: "auth_ok"; principalId: string | null; expiresAt: number | null; ttlMs?: number | null }
   /** Registration watermark. Older servers may omit it. Replay is complete only at `synced`. */
   | { op: "subscribed"; subId: string; queryHash: string; seq?: number }
   | { op: "synced"; subId: string; seq: number }

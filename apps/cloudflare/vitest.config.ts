@@ -54,6 +54,8 @@ export default defineConfig({
           BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
           // Test-only RS256 key: workload identity tokens for customer-managed encryption keys (fake STS/KMS).
           WORKLOAD_IDENTITY_KEY: TEST_WORKLOAD_IDENTITY_KEY,
+          // Stood in for by `test/fake-issuer.ts`.
+          TRUSTED_ISSUERS: "https://d7.semistrict.com, http://localhost:8790",
         },
       },
     }),
