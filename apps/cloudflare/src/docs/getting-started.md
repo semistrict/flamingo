@@ -25,7 +25,7 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo org inspect
 ```
 
-If your browser is on another machine (SSH, a container, a remote agent), add `--device` and approve the printed code there. For a fresh 60-minute workspace without a browser, run `npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com`.
+If your browser is on another machine (SSH, a container, a remote agent), add `--device` and enter the printed code there. For a fresh 60-minute workspace without a browser, run `npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com`.
 
 ## Connect a Stock MCP Agent in 60 Seconds
 

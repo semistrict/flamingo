@@ -350,7 +350,7 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
     const device = await (await post("/oauth/device_authorization", { client_id: FLAMINGO_CLI_CLIENT_ID })).json<{ user_code: string }>();
     for (const [path, body] of [
       ["/oauth/authorize", authorize],
-      ["/oauth/device", { user_code: device.user_code, action: "approve" }],
+      ["/oauth/device/approve", { user_code: device.user_code }],
     ] as const) {
       const refused = await post(path, body, token);
       expect(refused.status, path).toBe(403);

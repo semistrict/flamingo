@@ -61,7 +61,7 @@ npx @semistrict/flamingo status
 Plain `login` receives the sign-in on `127.0.0.1`, so its browser must run on the same machine as the CLI (with or without `--no-browser`). Everywhere else, use `login --device`:
 
 1. The CLI prints a link and a code, then waits.
-2. Open the link in a browser on any machine, enter the code, and approve. (The CLI also prints a link with the code already entered: check that it shows the same code.)
+2. Open the link in a browser on any machine, sign in, enter the code and approve. The code is never part of a link: enter only one that you or your agent asked for.
 3. The CLI stores the sign-in and exits. It refreshes itself for up to 90 days; then sign in again. `flamingo logout` ends it at once, on the server too.
 
 A code is valid for 15 minutes. If the command is interrupted, run it again to keep waiting for the same code.

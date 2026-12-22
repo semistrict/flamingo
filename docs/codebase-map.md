@@ -48,7 +48,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `shared.ts` | Shared HTTP helpers, CORS/header guards, and auth extraction |
 | `auth-api.ts` | Bouncer OIDC/PKCE browser login, logout, session refresh, and temporary workspace PoW provisioning/claiming |
 | `oauth-api.ts` | OAuth 2.1 authorization server metadata, token issuance, dynamic client registration, and external provider OAuth callbacks |
-| `device-login-api.ts`, `oauth-shared.ts` | Device login (`/oauth/device_authorization`, `/oauth/device`, `/oauth/revoke`, and its `/oauth/token` grants); request parsing and approver checks shared with `oauth-api.ts` |
+| `device-login-api.ts`, `oauth-shared.ts` | Device login (`/oauth/device_authorization`, `/oauth/device/approve`, `/oauth/revoke`, and its `/oauth/token` grants); request parsing and approver checks shared with `oauth-api.ts` |
 | `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
 | `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
 | `embed-api.ts` | Hosted pages inside other apps: a grant for the app's assertion about its viewer, and opening the page (`src/embed/`) |

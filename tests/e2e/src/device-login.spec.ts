@@ -40,20 +40,22 @@ test("signs a remote CLI in with a code entered in a browser elsewhere, on a ser
     await expect.poll(waiting.output).toContain(userCode);
 
     await page.goto(verificationUrl);
-    await page.getByLabel("Enter the code shown in your terminal.").fill(userCode.toLowerCase());
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page.getByText(userCode)).toBeVisible();
-    await expect(page.getByText(`Remote Agent on ${hostname()}`)).toBeVisible();
     // The page offers this site's sign-in whatever that is, and other credentials beside it.
-    const returnTo = encodeURIComponent(`/device?user_code=${userCode}`);
-    await expect(page.getByText("Sign in to approve")).toHaveAttribute("href", `/auth/login?return_to=${returnTo}`);
+    await expect(page.getByText("Sign in to enter your code")).toHaveAttribute("href", "/auth/login?return_to=%2Fdevice");
     await page.getByText("Or use an API key or ID token").click();
-    await page.getByLabel("API key or ID token").fill("flg_wrong");
-    await page.getByRole("button", { name: "Approve" }).click();
+    const approve = async (code: string, credential: string) => {
+      await page.getByLabel("Enter the code shown in your terminal.").fill(code);
+      await page.getByLabel("API key or ID token").fill(credential);
+      await page.getByRole("button", { name: "Approve" }).click();
+    };
+    await approve(userCode, "flg_wrong");
     await expect(page.getByRole("alert")).toHaveText("This is not a valid API key or token.");
-    await page.getByLabel("API key or ID token").fill(org.ownerApiKey);
-    await page.getByRole("button", { name: "Approve" }).click();
-    await expect(page.getByRole("status")).toContainText("is signed in");
+    await approve("BCDF-GHJK", org.ownerApiKey);
+    await expect(page.getByRole("alert")).toHaveText("This code is wrong, has expired or was already used.");
+    await approve(userCode.toLowerCase(), org.ownerApiKey);
+    await expect(page.getByRole("status")).toContainText(`Remote Agent on ${hostname()} is signed in`);
+    // Neither the code nor the key was ever in the address.
+    expect(page.url()).toBe(verificationUrl);
 
     expect(await waiting.exited, waiting.output()).toBe(0);
     const inspect = cli("org", "inspect");
@@ -65,10 +67,6 @@ test("signs a remote CLI in with a code entered in a browser elsewhere, on a ser
     const after = cli("org", "inspect");
     expect(await after.exited).toBe(1);
     expect(after.output()).toContain("--device");
-
-    // A used code is refused, and the page asks for another.
-    await page.goto(`${verificationUrl}?user_code=${userCode}`);
-    await expect(page.getByLabel("Enter the code shown in your terminal.")).toBeVisible();
   } finally {
     await server.stop();
   }

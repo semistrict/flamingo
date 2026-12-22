@@ -43,7 +43,7 @@ function fakeServer() {
       const n = state.requests.filter((r) => r.path === path).length;
       return Response.json({
         device_code: `flgd_${n}`, user_code: "BCDF-GHJK", verification_uri: `${server}/device`,
-        verification_uri_complete: `${server}/device?user_code=BCDF-GHJK`, expires_in: 900, interval: 0,
+        expires_in: 900, interval: 0,
       });
     }
     if (path === "/oauth/revoke") return Response.json({});
@@ -93,7 +93,6 @@ describe("flamingo login --device", () => {
     expect(await login(), stderr.join("\n")).toBe(0);
 
     expect(stderr.join("\n")).toMatch(/\n  https:\/\/flamingo\.example\.org\/device\n[^]*\n  BCDF-GHJK\n/);
-    expect(stderr.join("\n")).toContain(`${server}/device?user_code=BCDF-GHJK`);
     expect(stderr.join("\n")).toContain("Signed in to");
     expect(openUrl).not.toHaveBeenCalled();
     expect(fake.sent("/oauth/device_authorization")[0]).toMatchObject({
@@ -110,7 +109,6 @@ describe("flamingo login --device", () => {
     expect(JSON.parse(stdout.join("\n"))).toMatchObject({
       status: "pending",
       verificationUrl: `${server}/device`,
-      verificationUrlComplete: `${server}/device?user_code=BCDF-GHJK`,
       userCode: "BCDF-GHJK",
       next: expect.stringContaining(`login --device --server ${server}`),
     });
@@ -122,10 +120,10 @@ describe("flamingo login --device", () => {
     expect((await stored()).tokens?.access_token).toBe("flgo_1");
   });
 
-  it("keeps the previous sign-in when the user refuses, and starts over next time", async () => {
+  it("keeps the previous sign-in when nobody approves, and starts over next time", async () => {
     const previous = { access_token: "old", token_type: "Bearer" };
     await new CredentialStore(dir).update(mcpUrl, () => ({ tokens: previous }));
-    fake.state.polls = [failure("access_denied", 403, false)];
+    fake.state.polls = [failure("expired_token", 401, false)];
     expect(await login()).toBe(1);
     expect(await stored()).toEqual({ tokens: previous });
 

@@ -1,50 +1,43 @@
 import { useState, type FormEvent } from "react";
 import { errorFromResponse } from "@flamingo/protocol";
-import type { DeviceLoginPageState, DeviceLoginRequest } from "@/server/device-login-fns.ts";
+import type { DeviceLoginPageState } from "@/server/device-login-fns.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-type Decision = "approve" | "deny";
-type Outcome = "approved" | "denied";
-
-async function submitDecision(request: DeviceLoginRequest, action: Decision, form: FormData): Promise<Outcome> {
-  const res = await fetch("/oauth/device", {
+async function approve(form: FormData): Promise<string> {
+  const res = await fetch("/oauth/device/approve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...Object.fromEntries(form), user_code: request.userCode, action }),
+    body: JSON.stringify(Object.fromEntries(form)),
   });
   if (!res.ok) throw await errorFromResponse(res);
-  return ((await res.json()) as { status: Outcome }).status;
+  return ((await res.json()) as { deviceName: string }).deviceName;
 }
 
-/** Shows which device asks for access, and lets the viewer approve or refuse it. */
-export function DeviceApproval({
-  request,
-  signInUrl,
-  viewer,
-}: Pick<DeviceLoginPageState, "signInUrl" | "viewer"> & { request: DeviceLoginRequest }) {
+/**
+ * Signs a device in from the code its terminal shows. The code is always typed here, never taken
+ * from a link: a link could come from anyone.
+ */
+export function DeviceApproval({ signInUrl, viewer }: DeviceLoginPageState) {
   const [submitting, setSubmitting] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [signedIn, setSignedIn] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (outcome) {
+  if (signedIn) {
     return (
-      <p role="status" className="text-sm">
-        {outcome === "approved"
-          ? `${request.deviceName} is signed in. You can close this page and return to your terminal.`
-          : `You refused the sign-in. ${request.deviceName} has no access.`}
+      <p role="status" className="text-sm break-words">
+        {signedIn} is signed in. You can close this page and return to your terminal.
       </p>
     );
   }
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const form = new FormData(event.currentTarget);
     setSubmitting(true);
     setError(null);
     try {
-      setOutcome(await submitDecision(request, button?.value === "deny" ? "deny" : "approve", form));
+      setSignedIn(await approve(form));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -52,56 +45,62 @@ export function DeviceApproval({
     }
   };
 
+  // `method="post"`: submitted before the page's script runs, the fields still stay out of the URL.
+  const form = (
+    <form method="post" onSubmit={onSubmit} className="space-y-3">
+      <label htmlFor="user_code" className="block">
+        Enter the code shown in your terminal.
+      </label>
+      <Input
+        id="user_code"
+        name="user_code"
+        placeholder="XXXX-XXXX"
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck={false}
+        required
+        className="font-mono uppercase"
+      />
+      {viewer ? null : <CredentialFields />}
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        The device can use Flamingo as you for up to 90 days. Approve only a sign-in that you or your agent started.
+      </p>
+      <Button type="submit" className="w-full" disabled={submitting || viewer?.impersonating}>
+        Approve
+      </Button>
+      {error ? (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+
+  if (!viewer) {
+    return (
+      <div className="space-y-4 text-sm">
+        <Button className="w-full" render={<a href={signInUrl} />}>
+          Sign in to enter your code
+        </Button>
+        <details className="rounded-lg border border-border p-3">
+          <summary className="cursor-pointer text-xs text-muted-foreground">Or use an API key or ID token</summary>
+          <div className="mt-3">{form}</div>
+        </details>
+      </div>
+    );
+  }
   return (
     <div className="space-y-4 text-sm">
       <p>
-        <strong className="font-semibold break-words">{request.deviceName}</strong> wants to use Flamingo as you.
+        Signed in as <strong className="font-semibold">{viewer.name}</strong> in{" "}
+        <strong className="font-semibold">{viewer.orgName}</strong>.
       </p>
-      <div className="rounded-lg border border-border bg-muted/40 p-3 text-center">
-        <div className="font-mono text-2xl tracking-widest">{request.userCode}</div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Approve only if you started this sign-in and your terminal shows the same code.
-        </p>
-      </div>
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        The device name is self-reported. Access lasts up to 90 days and covers those of these permissions you hold:{" "}
-        <span className="font-mono text-foreground">{request.scopes.join(", ")}</span>
-      </p>
-
-      {viewer ? (
-        <p>
-          Signed in as <strong className="font-semibold">{viewer.name}</strong> in{" "}
-          <strong className="font-semibold">{viewer.orgName}</strong>.
-        </p>
-      ) : (
-        <Button className="w-full" render={<a href={signInUrl} />}>
-          Sign in to approve
-        </Button>
-      )}
-      {viewer?.impersonating ? (
+      {viewer.impersonating ? (
         <p role="alert" className="text-destructive">
           You cannot approve a device while impersonating. Stop impersonating first.
         </p>
       ) : null}
-
-      <form onSubmit={onSubmit} className="space-y-3">
-        {viewer ? (
-          <DecisionButtons disabled={submitting || viewer.impersonating} />
-        ) : (
-          <details className="rounded-lg border border-border p-3">
-            <summary className="cursor-pointer text-xs text-muted-foreground">Or use an API key or ID token</summary>
-            <div className="mt-3 space-y-3">
-              <CredentialFields />
-              <DecisionButtons disabled={submitting} />
-            </div>
-          </details>
-        )}
-        {error ? (
-          <p role="alert" className="text-destructive">
-            {error}
-          </p>
-        ) : null}
-      </form>
+      {form}
     </div>
   );
 }
@@ -112,18 +111,5 @@ function CredentialFields() {
       <Input type="password" name="user_token" aria-label="API key or ID token" placeholder="API key or ID token" autoComplete="off" required />
       <Input name="org_id" aria-label="Organization ID" placeholder="Organization ID (only for an ID token)" autoComplete="off" />
     </>
-  );
-}
-
-function DecisionButtons({ disabled }: { disabled: boolean }) {
-  return (
-    <div className="flex gap-2">
-      <Button type="submit" name="action" value="approve" className="flex-1" disabled={disabled}>
-        Approve
-      </Button>
-      <Button type="submit" name="action" value="deny" variant="outline" className="flex-1" disabled={disabled}>
-        Refuse
-      </Button>
-    </div>
   );
 }

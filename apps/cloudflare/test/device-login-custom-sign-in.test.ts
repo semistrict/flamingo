@@ -48,7 +48,7 @@ describe("device login on a site with its own sign-in", () => {
       client_id: FLAMINGO_CLI_CLIENT_ID, scope: "data:read org:manage",
     }) as Promise<DeviceAuthorizationResponse>;
   const approve = (login: DeviceAuthorizationResponse, headers: Record<string, string>) =>
-    post("/oauth/device", { user_code: login.user_code, action: "approve" }, { Origin: APP_ORIGIN, ...headers });
+    post("/oauth/device/approve", { user_code: login.user_code }, { Origin: APP_ORIGIN, ...headers });
   const token = async (params: Record<string, string>) => {
     const res = await redeemDeviceLoginGrant(acmeEnv, { client_id: FLAMINGO_CLI_CLIENT_ID, ...params });
     return (await res!.json()) as DeviceLoginTokenResponse;
@@ -60,7 +60,7 @@ describe("device login on a site with its own sign-in", () => {
     await expect(approve(login, { Cookie: COOKIE, Origin: "https://evil.example" })).rejects.toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
-    expect(await approve(login, { Cookie: COOKIE })).toEqual({ status: "approved" });
+    expect(await approve(login, { Cookie: COOKIE })).toEqual({ deviceName: "Unnamed device" });
 
     const tokens = await token({ grant_type: DEVICE_CODE_GRANT_TYPE, device_code: login.device_code });
     // Not org:manage: the site's session says Dana is no admin.
