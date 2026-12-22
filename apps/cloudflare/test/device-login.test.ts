@@ -208,7 +208,9 @@ describe("approving a device", () => {
 
     const mistyped = env.USER_DO.getByName(doNames.deviceCode(generateUserCode()));
     expect(await mistyped.pendingDeviceCode()).toBeNull();
-    for (const stub of [code, mistyped]) {
+    const invented = env.USER_DO.getByName(doNames.deviceCode(generateUserCode()));
+    expect(await invented.redeemDeviceCode("0".repeat(64))).toEqual({ status: "unknown" });
+    for (const stub of [code, mistyped, invented]) {
       await runInDurableObject(stub, (_instance, state) => {
         const tables = state.storage.sql
           .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('_user_meta', '_org_links')")
@@ -244,6 +246,7 @@ describe("approving a device from the browser", () => {
 
       const page = await withBouncer(`/device?user_code=${login.user_code}`, { headers: { Cookie: cookie } });
       expect(page.status).toBe(200);
+      expect(page.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
       const html = await page.text();
       for (const text of [login.user_code, "Claude Code on build-box", "Alice Browser", "Browser Org"]) {
         expect(html).toContain(text);
@@ -301,6 +304,35 @@ describe("refreshing a device login", () => {
     expect(await oauthError(await refresh(withBouncer, first.refresh_token))).toBe("invalid_grant");
     expect(await oauthError(await refresh(withBouncer, retried.refresh_token))).toBe("invalid_grant");
     expect((await listTools(withBouncer, retried.access_token)).status).toBe(401);
+  });
+
+  it("survives invented tokens for its id, which the audit log shows", async () => {
+    const { apiKey } = await member(["member"], ["*"]);
+    const tokens = await signIn(withBouncer, apiKey);
+    const invented = tokens.refresh_token.replace(/[a-f0-9]{64}$/, "0".repeat(64));
+    expect(await oauthError(await refresh(withBouncer, invented))).toBe("invalid_grant");
+    expect((await listTools(withBouncer, tokens.access_token)).status).toBe(200);
+
+    // A token from several refreshes ago is no invention: someone copied it.
+    let latest = tokens;
+    for (let i = 0; i < 3; i++) latest = (await (await refresh(withBouncer, latest.refresh_token)).json()) as DeviceLoginTokenResponse;
+    expect(await oauthError(await refresh(withBouncer, tokens.refresh_token))).toBe("invalid_grant");
+    expect((await listTools(withBouncer, latest.access_token)).status).toBe(401);
+  });
+
+  it("keeps logins from before token families working, and starts one at their next refresh", async () => {
+    const { org, apiKey } = await member(["member"], ["*"]);
+    const tokens = await signIn(withBouncer, apiKey);
+    const family = () =>
+      runInDurableObject(org, (_instance, state) =>
+        state.storage.sql.exec<{ family_hash: string | null }>("SELECT family_hash FROM _device_logins").one().family_hash,
+      );
+    const recorded = await family();
+    await runInDurableObject(org, (_instance, state) => {
+      state.storage.sql.exec("UPDATE _device_logins SET family_hash = NULL");
+    });
+    expect((await refresh(withBouncer, tokens.refresh_token)).status).toBe(200);
+    expect(await family()).toBe(recorded);
   });
 
   it("ends 90 days after approval, however often it was refreshed", async () => {

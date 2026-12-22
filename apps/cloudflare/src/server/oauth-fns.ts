@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
+import { getRequest } from "@tanstack/react-start/server";
 import { doNames } from "@flamingo/protocol";
 import { validateOAuthRedirectUri } from "@/dos/org-oauth/clients.ts";
+import { approvalPageHeaders } from "./approval-page.server.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -46,7 +47,7 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
     const url = new URL(request.url);
     const params = url.searchParams;
 
-    setResponseHeader("Cache-Control", "no-store");
+    approvalPageHeaders();
 
     const session = await readServerFnSession(request, env);
     const orgId = params.get("org_id") ?? session?.orgId ?? "";

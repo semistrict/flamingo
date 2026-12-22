@@ -23,7 +23,6 @@ export {
   getBouncerIssuerUrl,
   isBouncerAppAdmin,
   isBouncerConfigured,
-  resolveAppOrigin,
 } from "./bouncer/client.ts";
 
 export { deriveOrgId, deriveUserId } from "./identity-ids.ts";

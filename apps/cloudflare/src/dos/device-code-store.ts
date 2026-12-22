@@ -85,6 +85,8 @@ export class DeviceCodeStore {
     const matches = await timingSafeEqualStrings(this.#read()?.secretHash ?? "", secretHash);
     // Read again: another request may have run while hashing. From here to the erase nothing waits.
     const record = this.#read();
+    // Polling with an invented code created this object: do not keep it.
+    if (!record) await this.erase();
     if (!record || !matches) return { status: "unknown" };
 
     if (!record.decision) {
@@ -99,7 +101,12 @@ export class DeviceCodeStore {
     return approval ? { status: "approved", deviceName: record.deviceName, approval } : { status: "denied" };
   }
 
-  async erase(): Promise<void> {
+  /** The alarm set by `open`. Erases nothing in an object that never held a code. */
+  async expire(): Promise<void> {
+    if (this.storage.kv.get(RECORD_KEY)) await this.erase();
+  }
+
+  private async erase(): Promise<void> {
     await this.storage.deleteAll();
   }
 
