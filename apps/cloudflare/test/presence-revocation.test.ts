@@ -1,5 +1,5 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createId,
   doNames,
@@ -322,7 +322,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
       owner.ws.send(JSON.stringify({ op: "presence", page: "/start", name: "Owner" }));
       await owner.reader.nextPresence((f) => f.viewers.length === 1);
 
-      // Issue a short-lived OAuth 2.1 token for a runtime agent and expire it shortly after joining presence.
+      // Issue a short-lived OAuth 2.1 token for a runtime agent and advance the clock past its TTL after joining presence.
       const agent = await ctx.orgStub.registerAgent({
         name: "short-lived-presence-agent",
         kind: "runtime",
@@ -332,11 +332,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         clientId: agent.clientId,
         clientSecret: agent.clientSecret,
         scope: "data:read",
-      });
-      const expiresAt = await runInDurableObject(ctx.orgStub, async (_instance, state) => {
-        const exp = Date.now() + 2000;
-        state.storage.sql.exec("UPDATE _oauth_tokens SET expires_at = ?", exp);
-        return exp;
+        ttlSeconds: 60,
       });
 
       const expiring = await openRealtimeSocket(ctx.orgId, ctx.databaseId, shortGrant.access_token);
@@ -355,9 +351,9 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
           [ctx.ownerId, agent.agentId].sort(),
         );
 
-        // Wait for token expiry.
-        const waitMs = Math.max(0, expiresAt - Date.now()) + 150;
-        await new Promise((r) => setTimeout(r, waitMs));
+        // Advance Date past the 60s token TTL without sleeping past Vitest's 5s default timeout.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 61_000);
 
         // After expiry: listPresenceSync() MUST already exclude the expired socket.
         const overviewExpired = (await ctx.dbStub.inspectOverview(
@@ -407,6 +403,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         expect(pOwnerResumed.viewers.map((v) => v.uid).sort()).toEqual([ctx.ownerId, agent.agentId].sort());
         expect(pAgentResumed.viewers.map((v) => v.uid).sort()).toEqual([ctx.ownerId, agent.agentId].sort());
       } finally {
+        vi.useRealTimers();
         expiring.ws.close();
       }
     } finally {

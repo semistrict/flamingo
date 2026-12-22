@@ -39,6 +39,9 @@ export default defineConfig({
     // 1 MiB frame limit (close 1009) once the shared module graph grows past ~1 MiB.
     // Storage (DO SQLite, R2, KV) stays isolated per test via isolatedStorage (default true).
     isolate: false,
+    // Workerd DO/R2 integration tests (e.g. multipart uploads, scan-budget, lease renewal)
+    // routinely take 2-4s and can exceed Vitest's 5s default under parallel worker contention.
+    testTimeout: 15_000,
   },
   plugins: [
     startersBundle(),
