@@ -21,10 +21,12 @@ import {
   stripSiteBasePrefix,
   type ResolvedSiteRoute,
   type SiteLocation,
+  type EmbedHostInfo,
   type SiteNavigateOptions,
   type SiteRouteContext,
 } from "@flamingo/protocol";
 import { createScrollCollapseController } from "./chrome/scroll-collapse.ts";
+import { installPageHost } from "./page-host.ts";
 
 export interface SandboxBootstrapConfig {
   siteBase: string;
@@ -81,13 +83,15 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
 
   let currentState: unknown = null;
   let stateInitializedFromName = false;
+  let host: EmbedHostInfo | undefined;
   try {
     const decoded = decodeInitFrameName(window.name);
+    host = decoded.host;
     if (decoded.found) {
       currentState = decoded.state;
       stateInitializedFromName = true;
-      window.name = "";
     }
+    if (decoded.found || host) window.name = "";
   } catch {
     // Ignore restricted window.name access.
   }
@@ -100,9 +104,11 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
   const shellOrigin = new URL(location.href).origin;
   const origReplace = history.replaceState;
 
-  const send = (msg: Record<string, unknown>): void => {
+  const send = (msg: object): void => {
     parent.postMessage({ ...msg, sandboxBase }, shellOrigin);
   };
+
+  const pageHost = installPageHost({ host, send });
 
   // Safari-style scroll-to-collapse / scroll-up-to-reveal controller (rAF-throttled, state-change-only messages).
   const scrollCollapse = createScrollCollapseController();
@@ -341,6 +347,8 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
         fireHashchange(`${prevPath}${prevSearch}${prevHash}`, `${currentPath}${currentSearch}${currentHash}`);
         scrollToHash(currentHash);
       }
+    } else {
+      pageHost.handleMessage(msg);
     }
   });
 

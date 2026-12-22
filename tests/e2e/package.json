@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "playwright test"
+    "test": "playwright test",
+    "embed:demo": "jiti src/embed-demo.ts"
   },
   "dependencies": {
     "@flamingo/protocol": "workspace:*",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "jiti": "^2.7.0"
   }
 }

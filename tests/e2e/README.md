@@ -24,12 +24,17 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 - **No fixed sleeps.** Waits poll a condition with a deadline (`eventually`); retryable errors such
   as `INDEX_REBUILDING` are retried with backoff (`retryWhile`), as a client would.
 
+## Trying an embed by hand
+
+`pnpm embed:demo` builds and serves Flamingo on `http://127.0.0.1:8787` with a side panel, a sample host app on `http://localhost:8788` and the issuer that vouches for the app's users on `http://localhost:8789`, and prints their addresses. Choose in the sample app who is signed in to it. An app under development can frame the printed page address. `FLAMINGO_PORT`, `HOST_PORT` and `ISSUER_PORT` change the ports; `FLAMINGO_E2E_SKIP_BUILD=1` reuses the last build.
+
 ## Specs
 
 | Spec | What it proves |
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
 | `device-login.spec.ts` | `login --device` on a Worker without Bouncer: the CLI waits, a browser elsewhere approves with an API key, then the session works and `logout` ends it |
+| `embed.spec.ts` | Hosted pages as another site's side panels: an app that vouches for its viewers, access renewed and lost while a page is open, the app's look, WebMCP tools, prompts, copies, reload on push, outsiders and signed-out viewers |
 | `views.spec.ts` | Single-use links, concurrent shared tabs, scroll and selection reads, transient highlighting, ARIA refs, live text previews, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |

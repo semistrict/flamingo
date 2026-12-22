@@ -42,6 +42,8 @@ docker compose down -v    # stop and delete all data
 - **No bootstrap endpoint.** `PLATFORM_ADMIN_SECRET` is unset, so `/_admin/bootstrap` (creating
   organizations without signing in) is off.
 - **No waitlist.** `BOUNCER_WAITLIST=false`: your team signs in without waiting for approval.
+- **No trusted apps.** `TRUSTED_ISSUERS` is unset: only Bouncer says who people are. Set it to let an app
+  vouch for its own users ([Trusted Issuers](../../docs/auth-and-sessions.md#trusted-issuers)).
 
 ### Reaching it from other machines
 

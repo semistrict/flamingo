@@ -5,13 +5,13 @@ import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 import {
   clearBouncerIdentityCaches,
-  deriveOrgId,
   invalidateBouncerOrgSlugCache,
   provisionBouncerIdentity,
   resolveBouncerOrgSlug,
   setCachedBouncerOrgSlug,
   syncBouncerIdentityToDos,
 } from "../src/bouncer/identity.ts";
+import { deriveOrgId } from "../src/identity-ids.ts";
 import {
   createBouncerOrg,
   deleteBouncerOrgAsApp,

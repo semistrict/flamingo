@@ -32,6 +32,7 @@ import { handleOAuthRequest } from "./api/oauth-api.ts";
 import { handleDocsRequest } from "./api/docs-api.ts";
 import { handleAssetsRequest } from "./api/assets-api.ts";
 import { handleRealtimeRequest } from "./api/realtime-api.ts";
+import { handleEmbedRequest } from "./api/embed-api.ts";
 
 /**
  * Handles all native Flamingo backend/protocol/site/auth/MCP/RPC routes directly
@@ -98,6 +99,7 @@ export async function handleWorkerApiRequest(
       (await handleNpmRequest(request, url)) ??
       (await handleFontsRequest(request, url)) ??
       (await handleSitePageRequest(request, env, url, ctx)) ??
+      (await handleEmbedRequest(request, env, url)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??
       (await handleAssetsRequest(request, env, url)) ??

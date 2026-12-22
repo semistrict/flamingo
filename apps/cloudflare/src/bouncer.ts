@@ -26,8 +26,9 @@ export {
   resolveAppOrigin,
 } from "./bouncer/client.ts";
 
+export { deriveOrgId, deriveUserId } from "./identity-ids.ts";
+
 export {
-  deriveUserId,
   syncBouncerAccessTokenToDos,
   syncBouncerIdentityToDos,
 } from "./bouncer/identity.ts";

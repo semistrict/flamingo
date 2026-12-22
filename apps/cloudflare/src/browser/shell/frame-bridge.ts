@@ -12,6 +12,7 @@ import {
   SITE_READY_MESSAGE,
   SITE_SCROLL_MESSAGE,
   SITE_UNLOAD_MESSAGE,
+  type EmbedHostInfo,
   type PageBridgeRpcApi,
 } from "@flamingo/protocol";
 import {
@@ -25,23 +26,36 @@ import type { CommentsHandle } from "../comments/index.ts";
 import { promptOpenLink } from "../link-prompt.ts";
 import type { shareView } from "../shared-view.ts";
 import { dismissAccessModal } from "../shell-access-modal.ts";
-import { isReservedShellHash, type createShellHistory } from "../shell-history.ts";
+import { isReservedShellHash, type ShellHistoryHandle } from "../shell-history.ts";
 import type { ShellAppearanceController } from "./appearance.ts";
 import type { PageLogBuffer } from "./page-logs.ts";
 import type { SiteBridge } from "./site-bridge.ts";
 
 type SharedViewHandle = ReturnType<typeof shareView>;
-type ShellHistoryHandle = ReturnType<typeof createShellHistory>;
+
+/** What the shell of a page inside another app does with its frame (see `../embed/page.ts`). */
+export interface EmbeddedFrame {
+  /** Told to each document before its first script. */
+  hostInfo(): EmbedHostInfo;
+  /** A document is there: its bootstrap ran, or (not an HTML page) it loaded. */
+  pageShown(): void;
+  pageGone(): void;
+  /** A message only the app around the page has a use for. */
+  pageMessage(message: Record<string, unknown>): void;
+  sandboxExpired(): void;
+}
 
 export interface FrameBridgeOptions {
   initialFrame: HTMLIFrameElement;
   config: ShellConfig;
-  appearance: ShellAppearanceController;
+  appearance: Pick<ShellAppearanceController, "pushToFrame">;
   pageLogs: PageLogBuffer;
   chrome: ChromeHandle | null;
   comments: CommentsHandle | null;
   getSharedView: () => SharedViewHandle | null;
   createSiteBridge: () => SiteBridge;
+  /** Set in another app's page. */
+  embed?: EmbeddedFrame;
 }
 
 export interface FrameBridge {
@@ -51,10 +65,12 @@ export interface FrameBridge {
   replaceFrame(sandboxUrl: string, initialPageState: unknown): void;
   mountInitialFrame(sandboxUrl: string, initialPageState: unknown): void;
   attachMessageListener(shellHistory: ShellHistoryHandle): void;
+  /** Take the frame away, with everything its page had open. */
+  dispose(): void;
 }
 
 export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
-  const { config, appearance, pageLogs, chrome, comments, getSharedView, createSiteBridge } = opts;
+  const { config, appearance, pageLogs, chrome, comments, getSharedView, createSiteBridge, embed } = opts;
   let frame = opts.initialFrame;
   const frameTitle = frame.title;
   const frameAllow = frame.getAttribute("allow");
@@ -64,6 +80,7 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
   let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
   let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
   let frameReady = false;
+  const listening = new AbortController();
 
   function loadPageBridge(): void {
     if (getSharedView()?.active) {
@@ -95,6 +112,7 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
     pageBridge = null;
     getSharedView()?.connect(null);
     comments?.pageUnloaded();
+    embed?.pageGone();
   }
 
   /**
@@ -108,8 +126,11 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
     nextFrame.setAttribute("sandbox", SITE_SANDBOX_FLAGS);
     if (frameAllow) nextFrame.setAttribute("allow", frameAllow);
     if (frameClassName) nextFrame.className = frameClassName;
-    nextFrame.name = encodeInitFrameName(initialPageState);
-    nextFrame.addEventListener("load", () => appearance.pushToFrame());
+    nextFrame.name = encodeInitFrameName(initialPageState, embed?.hostInfo());
+    nextFrame.addEventListener("load", () => {
+      appearance.pushToFrame();
+      embed?.pageShown();
+    });
     nextFrame.src = sandboxUrl;
     return nextFrame;
   }
@@ -154,6 +175,7 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
           loadPageBridge();
           appearance.pushToFrame();
           shellHistory.handleFrameReady();
+          embed?.pageShown();
           break;
         case SITE_SCROLL_MESSAGE: {
           const requestedCollapsed = Boolean(message.collapsed);
@@ -194,7 +216,8 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
           shellHistory.handleHistoryGoMessage(message.delta);
           break;
         case SANDBOX_EXPIRED_MESSAGE:
-          if (!frameReady) {
+          if (embed) embed.sandboxExpired();
+          else if (!frameReady) {
             if (isReservedShellHash(location.hash)) {
               try {
                 const cleanUrl = new URL(location.href);
@@ -210,8 +233,16 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
         case SITE_OPEN_LINK_MESSAGE:
           if (typeof message.url === "string") promptOpenLink(message.url);
           break;
+        default:
+          embed?.pageMessage(message as Record<string, unknown>);
       }
-    });
+    }, { signal: listening.signal });
+  }
+
+  function dispose(): void {
+    listening.abort();
+    teardownPage();
+    frame.remove();
   }
 
   return {
@@ -221,5 +252,6 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
     replaceFrame,
     mountInitialFrame,
     attachMessageListener,
+    dispose,
   };
 }

@@ -4,6 +4,11 @@ export default defineConfig((ctx) => {
   // Where this build runs. `cf previews deploy` builds a Preview (one per pull request, see
   // `.github/workflows/preview.yml`) in Vite's `production` mode, so only `isPreview` tells it apart.
   const target = ctx.isPreview ? "preview" : ctx.mode === "production" ? "production" : "local";
+  const trustedIssuers = {
+    production: "https://d7.semistrict.com",
+    preview: "",
+    local: process.env.TRUSTED_ISSUERS ?? "",
+  };
   return {
     worker: {
       name: "flamingo",
@@ -22,6 +27,9 @@ export default defineConfig((ctx) => {
       previewUrls: true,
       env: {
         BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
+        // Apps that vouch for their own users (docs/auth-and-sessions.md, "Trusted issuers"). End-to-end
+        // tests start one of their own, at another address each run (`tests/e2e/src/support/fake-issuer.ts`).
+        TRUSTED_ISSUERS: ctx.mode === "e2e" ? bindings.secret() : bindings.text(trustedIssuers[target]),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
         FEATURED_TEMPLATES: bindings.text(

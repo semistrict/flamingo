@@ -9,11 +9,14 @@ import { ShellRealtime } from "./chrome.ts";
 import { mountComments, type CommentsHandle } from "./comments/index.ts";
 import { shareView, takeViewInvitation } from "./shared-view.ts";
 import { createShellHistory, isReservedShellHash } from "./shell-history.ts";
+import { sessionAccess } from "./shell/access.ts";
+import { ApiConnections } from "./shell/api-connections.ts";
 import { createAppearanceController } from "./shell/appearance.ts";
 import { mountShellChrome, readViewAsMember } from "./shell/chrome-wiring.ts";
 import { createFrameBridge } from "./shell/frame-bridge.ts";
 import { PageLogBuffer } from "./shell/page-logs.ts";
-import { ServerConnection, SiteBridge } from "./shell/site-bridge.ts";
+import { ServerConnection } from "./shell/server-connection.ts";
+import { SiteBridge } from "./shell/site-bridge.ts";
 
 /**
  * The shell of a hosted site (`/sites/<orgId>/<databaseId>/...`). It holds the viewer's
@@ -58,7 +61,10 @@ const shellCache = createScopedShellCache(
 );
 
 const server = new ServerConnection();
-const pageLogs = new PageLogBuffer({ orgId: config.orgId, databaseId: config.databaseId });
+const access = sessionAccess(config, server, { enforceRules: viewAsMember });
+const isSharedViewActive = () => Boolean(sharedView?.active);
+const apis = new ApiConnections({ config, access, isSharedViewActive });
+const pageLogs = new PageLogBuffer(access);
 // Best effort: send what the page logged before the viewer leaves.
 addEventListener("pagehide", () => pageLogs.flush());
 
@@ -71,12 +77,13 @@ const appearance = createAppearanceController({
 });
 appearance.applyShell();
 
-const { chrome, openShellAccessModal } = mountShellChrome({
+const { chrome, requestApiAccess } = mountShellChrome({
   config,
   realtime,
   viewAsMember,
   appearance,
-  isSharedViewActive: () => Boolean(sharedView?.active),
+  access,
+  apis,
   getFrame: () => getFrame(),
 });
 
@@ -104,13 +111,12 @@ const frameBridge = createFrameBridge({
   createSiteBridge: () =>
     new SiteBridge({
       config,
-      viewAsMember,
+      access,
       http,
-      server,
       shellCache,
-      isSharedViewActive: () => Boolean(sharedView?.active),
-      effectiveAppearance: () => appearance.effective(),
-      openShellAccessModal,
+      isSharedViewActive,
+      apis,
+      requestApiAccess,
     }),
 });
 getFrame = frameBridge.getFrame;

@@ -149,7 +149,7 @@ If you connect directly over WebSockets instead of `@flamingo/client`:
   `{ "op": "ping" }`
 
 ### Server → Client
-- `{ "op": "auth_ok", "principalId": "usr_...", "expiresAt": null }`
+- `{ "op": "auth_ok", "principalId": "usr_...", "expiresAt": null, "ttlMs": null }` (when the token ends, and how many milliseconds from now: go by `ttlMs`, since your clock may differ from the server's)
 - `{ "op": "subscribed", "subId": "s1", "queryHash": "..." }`
 - `{ "op": "synced", "subId": "s1", "seq": 14 }` (emitted once an `afterSeq` replay completes without overflow)
 - `{ "op": "snapshot", "subId": "s1", "seq": 13, "records": [...], "truncated": false }`

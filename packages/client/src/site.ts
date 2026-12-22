@@ -9,6 +9,7 @@ import {
   type PageApiGrantState,
   type PageApiStatus,
   type SiteBridgeApi,
+  type SiteHost,
   type SiteInfo,
   type SiteLocation,
   type SiteNavigateOptions,
@@ -21,7 +22,7 @@ import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
-export type { ApiAccessRequestOptions, PageApiGrantState, PageApiStatus, SiteLocation, SiteNavigateOptions };
+export type { ApiAccessRequestOptions, PageApiGrantState, PageApiStatus, SiteHost, SiteLocation, SiteNavigateOptions };
 
 const SITE_HISTORY_BRIDGE_KEY = Symbol.for("flamingo.siteHistory");
 
@@ -46,6 +47,20 @@ function getSiteHistoryBridge(): SiteHistoryBridge | null {
     typeof bridge.subscribe === "function"
     ? (bridge as SiteHistoryBridge)
     : null;
+}
+
+/** Outside a Flamingo shell, nothing embeds the page. */
+const NO_HOST: SiteHost = Object.freeze({
+  embedded: false,
+  context: null,
+  appearance: null,
+  suggestPrompt: () => false,
+  onChange: () => () => {},
+});
+
+/** The page's head bootstrap (`apps/cloudflare/src/browser/page-host.ts`) puts it there. */
+function getSiteHost(): SiteHost {
+  return ((globalThis as Record<symbol, unknown>)[Symbol.for("flamingo.siteHost")] as SiteHost | undefined) ?? NO_HOST;
 }
 
 function fallbackSiteLocation(): SiteLocation {
@@ -182,6 +197,8 @@ export interface FlamingoSite {
   readonly viewer: SiteViewer;
   /** Clean site-relative location (never includes `/sandbox/<token>`). */
   readonly location: SiteLocation;
+  /** The app the page is shown inside of, if any: its context, its look, and suggesting prompts to it. */
+  readonly host: SiteHost;
   /** Navigate to another route, query, or hash within this site (updates real browser history). */
   navigate(to: string, options?: SiteNavigateOptions): void;
   /** Step back one entry in browser history. */
@@ -352,6 +369,10 @@ class SiteHandle implements FlamingoSite {
         }, 0);
       }
     }
+  }
+
+  get host(): SiteHost {
+    return getSiteHost();
   }
 
   get location(): SiteLocation {

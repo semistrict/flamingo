@@ -1,6 +1,7 @@
 import { BouncerError } from "@bouncer/client";
 import { doNames, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import { deriveOrgId, deriveUserId } from "../identity-ids.ts";
 import { clearOrgSlugCache, evictOrgSlugEdgeCache, primeOrgSlugCache } from "../sites/routing.ts";
 import {
   actingFor,
@@ -10,13 +11,7 @@ import {
   getBouncerIssuerUrl,
   requireSessionOrg,
 } from "./client.ts";
-import {
-  deriveOrgId,
-  deriveUserId,
-  getCachedBouncerOrgSlug,
-  invalidateBouncerOrgSlugCache,
-  setCachedBouncerOrgSlug,
-} from "./identity.ts";
+import { getCachedBouncerOrgSlug, invalidateBouncerOrgSlugCache, setCachedBouncerOrgSlug } from "./identity.ts";
 import type {
   BouncerOrgCreateInput,
   BouncerOrgInvitationItem,

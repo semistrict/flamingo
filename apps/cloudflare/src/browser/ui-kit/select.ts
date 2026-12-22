@@ -41,7 +41,7 @@ const SELECT_CSS = `${SHARED_SHADOW_RESET}
   padding: 0 10px;
   border: 1px solid var(--input);
   border-radius: calc(var(--radius) - 2px);
-  background: color-mix(in oklch, var(--background) 82%, var(--card));
+  background: color-mix(in oklab, var(--background) 82%, var(--card));
   color: var(--foreground);
   font: inherit;
   font-size: 13px;
@@ -59,12 +59,12 @@ const SELECT_CSS = `${SHARED_SHADOW_RESET}
   gap: 6px;
 }
 .trigger:hover:not(:disabled) {
-  border-color: color-mix(in oklch, var(--input) 65%, var(--foreground));
-  background: color-mix(in oklch, var(--accent) 45%, var(--card));
+  border-color: color-mix(in oklab, var(--input) 65%, var(--foreground));
+  background: color-mix(in oklab, var(--accent) 45%, var(--card));
 }
 .trigger[aria-expanded="true"] {
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
 }
 .trigger:disabled {
   cursor: not-allowed;

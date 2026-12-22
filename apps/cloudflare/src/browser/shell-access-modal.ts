@@ -1,11 +1,11 @@
 import { throwHttpError } from "@flamingo/client";
 import {
-  API_CONNECTED_MESSAGE, FlamingoError, isValidApiId, toFlamingoError,
+  FlamingoError, isValidApiId, toFlamingoError,
   type ApiAccessContext, type ApiAccessRequestOptions, type ApiApproveBody,
   type ApiPersonalConnectBody, type ApiRequestAdminBody, type PageApiStatus,
   type ThemeAppearance,
 } from "@flamingo/protocol";
-import { SITE_REQUEST_HEADER } from "../sites/shell-config.ts";
+import type { ShellAccess } from "./shell/access.ts";
 import { buildPersonalConnectionSection, PERSONAL_SECTION_STYLES } from "./shell-access-personal.ts";
 
 /**
@@ -15,12 +15,14 @@ import { buildPersonalConnectionSection, PERSONAL_SECTION_STYLES } from "./shell
  */
 
 export interface OpenAccessModalParams {
+  access: ShellAccess;
   apiBase: string;
   databaseName: string;
   apiId: string;
   options?: ApiAccessRequestOptions;
   appearance: ThemeAppearance;
-  connectPopup: () => Promise<void>;
+  /** The provider's sign-in, in a window of its own; stops waiting for it on `signal`. */
+  connect: (signal: AbortSignal) => Promise<void>;
 }
 
 interface ActiveModal {
@@ -160,20 +162,9 @@ function safeUrl(raw: string | null, allowHttps: boolean): string | null {
   return null;
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  headers.set(SITE_REQUEST_HEADER, "1");
-  if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const res = await fetch(url, { ...init, credentials: "same-origin", headers });
-  if (!res.ok) await throwHttpError(res);
-  return (await res.json()) as T;
-}
-
 function mountModal(params: OpenAccessModalParams, reason?: string): Promise<PageApiStatus> {
-  const { apiBase, apiId, databaseName, connectPopup } = params;
+  const { access, apiBase, apiId, databaseName, connect } = params;
   const apiUrl = `${apiBase}/apis/${encodeURIComponent(apiId)}`;
-  const dbMatch = /\/dbs\/([^/]+)/.exec(apiBase);
-  const expectedDbId = dbMatch ? decodeURIComponent(dbMatch[1]!) : null;
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const host = document.createElement("flamingo-access-modal");
@@ -202,9 +193,16 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   let settled = false;
   let closing = false;
   let lastAccess: ApiAccessContext | null = null;
-  const cleanups = new Set<() => void>();
+  const closed = new AbortController();
   let resolvePromise!: (status: PageApiStatus) => void;
   const promise = new Promise<PageApiStatus>((r) => { resolvePromise = r; });
+
+  async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const headers: HeadersInit = init?.body ? { "Content-Type": "application/json" } : {};
+    const res = await access.fetch(url, { ...init, headers });
+    if (!res.ok) await throwHttpError(res);
+    return (await res.json()) as T;
+  }
 
   async function fetchAccess(): Promise<ApiAccessContext> {
     const ctx = await fetchJson<ApiAccessContext>(`${apiUrl}/access`);
@@ -231,8 +229,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   async function closeModal(): Promise<void> {
     if (settled || closing) return;
     closing = true;
-    for (const fn of cleanups) fn();
-    cleanups.clear();
+    closed.abort();
     const status = await latestStatus();
     if (settled) return;
     settled = true;
@@ -340,23 +337,6 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     return built.primaryFocus;
   }
 
-  async function runConnectPopup(connectUrl: string | null): Promise<void> {
-    const safe = safeUrl(connectUrl, false);
-    if (!safe) { await connectPopup(); return; }
-    const popup = window.open(safe, `flamingo-connect-${apiId}`, "popup,width=560,height=720");
-    if (!popup) throw new FlamingoError("INVALID_QUERY", "The sign-in popup was blocked.", { hint: "Allow popups for this site and try again." });
-    await new Promise<void>((resolve) => {
-      const channel = new BroadcastChannel(API_CONNECTED_MESSAGE);
-      const done = () => { clearInterval(poll); channel.close(); cleanups.delete(done); resolve(); };
-      cleanups.add(done);
-      channel.onmessage = (ev: MessageEvent) => {
-        const reply = ev.data as { apiId?: unknown; databaseId?: unknown } | null;
-        if (reply?.apiId === apiId && (!expectedDbId || !reply.databaseId || reply.databaseId === expectedDbId)) done();
-      };
-      const poll = setInterval(() => { if (popup.closed) done(); }, 500);
-    });
-  }
-
   function renderNeedsSetup(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
     const db = ctx.databaseTitle.trim() || databaseName;
@@ -456,15 +436,15 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     appendCollapsiblePersonalSection(ctx, db, statusEl, Boolean(ctx.personalConnection?.hasSaved));
     bodyEl.append(statusEl);
     if (notice) statusEl.append(el("div", "callout", notice));
-    const connect = makeBtn(`Sign in with ${label}`, "primary", () => runAction(connect, "Waiting for sign-in…", statusEl, async () => {
+    const signIn = makeBtn(`Sign in with ${label}`, "primary", () => runAction(signIn, "Waiting for sign-in…", statusEl, async () => {
       statusEl.append(el("div", "callout", "Complete sign-in in the popup window to continue."));
-      await runConnectPopup(ctx.connectUrl);
+      await connect(closed.signal);
       if (settled || closing) return;
       const next = await fetchAccess();
       if (next.grantState === "needs_connect") renderNeedsConnect(next, "Sign-in was not completed. Try again when ready.");
       else await route(next, true);
     }));
-    footerEl.append(makeBtn("Cancel", "ghost", closeModal), connect); connect.focus();
+    footerEl.append(makeBtn("Cancel", "ghost", closeModal), signIn); signIn.focus();
   }
 
   function renderReady(ctx: ApiAccessContext): void {
@@ -491,7 +471,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     }
     if (ctx.auth === "oauth2" && ctx.connectUrl) {
       const reconnect = makeBtn("Reconnect", "secondary", () => runAction(reconnect, "Reconnecting…", statusEl, async () => {
-        await runConnectPopup(ctx.connectUrl);
+        await connect(closed.signal);
         if (!settled && !closing) await route(await fetchAccess(), false);
       }));
       footerEl.append(reconnect);

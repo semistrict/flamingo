@@ -78,6 +78,23 @@ export interface DatabaseMeta {
 export interface ClonedDatabase {
   database: DatabaseMeta;
   copied: DatabaseCopyResult | null;
+  /** The clone lacks documents of its source that its owner could not read (also said on a retry). */
+  partial: boolean;
+}
+
+/**
+ * A page shown inside another app, as the viewer that app vouches for. Only Flamingo's own shell
+ * around the page holds this; the page gets no more than its `database()`.
+ */
+export interface EmbeddedSiteRpcApi {
+  database(): Promise<SiteDatabaseRpcApi>;
+  /** Go on with the same viewer's next credential, here and in every capability got from here. */
+  renew(credential: string): Promise<void>;
+  /**
+   * Copy the page's database into a new one the viewer owns (see {@link CloneDatabaseInput}).
+   * The same `key` from the same viewer always means the same copy.
+   */
+  clone(input: { name: string; key: string }): Promise<{ databaseId: string; partial: boolean }>;
 }
 
 export interface OrgOverview {
@@ -249,6 +266,11 @@ export interface FlamingoRpcRootApi {
    * organization (via same-origin browser session or preview cookie). Data-plane only (see `SiteDatabaseRpcApi`).
    */
   site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi>;
+  /**
+   * A hosted site's page inside another app, as the viewer `credential` stands for (never the
+   * browser session: its frame may be on any site).
+   */
+  embeddedSite(input: { orgId: string; databaseId: string; credential: string }): Promise<EmbeddedSiteRpcApi>;
   /**
    * An attenuated database capability minted for the built-in Shell Comments UI.
    * Scoped strictly to `flamingo:comments` (and its `replies`/`reactions` subcollections) plus `actors()`,

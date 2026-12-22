@@ -51,6 +51,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `device-login-api.ts`, `oauth-shared.ts` | Device login (`/oauth/device_authorization`, `/oauth/device`, `/oauth/revoke`, and its `/oauth/token` grants); request parsing and approver checks shared with `oauth-api.ts` |
 | `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
 | `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
+| `embed-api.ts` | Hosted pages inside other apps: a grant for the app's assertion about its viewer, and opening the page (`src/embed/`) |
 | `docs-api.ts` | Markdown docs (`/docs/*`), `/llms.txt`, and public command catalog endpoints (`/v1/commands/*`) |
 | `console-databases-api.ts`, `console-identity-api.ts`, `console-inbox-api.ts` | Console data APIs for databases/folders/Inspector, org/member identity & themes, and personal inbox/workspace state |
 | `superadmin-api.ts` | Superadmin org administration endpoints |
@@ -58,6 +59,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 
 Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - `src/command-api.ts` (HTTP command dispatch), `src/mcp-handler.ts` (`/mcp` Streamable HTTP), `src/rpc-gateway.ts` (Cap'n Web RPC), and `src/backend.ts` (`FlamingoBackend` implementation).
+- `src/trusted-issuers/` (apps that vouch for their own users: assertions, keys, provisioning, the JWT bearer grant) and `src/identity-ids.ts` (ids derived from an issuer).
 - `src/workload-identity.ts` (short-lived RS256 OIDC workload identity token issuer for keyless AWS/cloud federation) and `src/lib/startup-secrets.ts` (fail-closed startup validation of deployment secrets and forbidden dev defaults).
 - `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`).
 - `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox, `flamingo:apis` Connections Hub broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, `/npm/` & `/fonts/` proxies, and headless Chromium `pages_preview` / `browser_*`).
@@ -68,6 +70,7 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - **Feature views:** Modularized Console surfaces including `provider-picker.tsx` / `connections-panel.tsx` / `connection-setup.tsx` (curated Connections Hub including Cloudflare & keyless `aws_oidc`), `command-palette.tsx` (`Cmd+K` switcher), `console-ux-helpers.ts`, `inbox-view.tsx`, `console-home.tsx` + `home/` (`database-card.tsx`, `share-database-popover.tsx`, `home-dialogs.tsx`), `database-inspector.tsx` + `inspector/`, and `console-settings.tsx` + `settings/` (`settings-panels.tsx`, `teams-panel.tsx`).
 - **`browser/` & `browser/ui-kit/`:** Client scripts bundled into the Worker for hosted sites:
   - `shell.ts`, `chrome.ts`, `comments/`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
+  - `embed.ts` & `embed/` (`/__flamingo/embed.js`): the shell of a page inside another app (host channel, who is looking, tool relay, history). `page-host.ts`, `page-tools.ts` and `host-theme.ts` are the page's side (`site.host`, WebMCP).
   - `ui-kit.css` (`/__flamingo/ui.css`) and `ui-kit.ts` (`/__flamingo/ui.js`), composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
 
 ## Command Registry (`packages/commands/src/catalog/`)
@@ -125,6 +128,8 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | Change Security Rules syntax or evaluation | `packages/core/src/rules/` |
 | Change `flamingo.jsonc` load, diff, sync, pull, or init/watch | `packages/cli/src/project/` (`project.ts` thin barrel) |
 | Add a local CLI workflow or global CLI flag | `packages/cli/src/commands/workflows/` & `packages/cli/src/cli.ts` |
+| Change what an app and an embedded page say to each other | `packages/protocol/src/embed.ts`, then `apps/cloudflare/src/browser/embed/`; try it with `pnpm embed:demo` |
+| Let an app vouch for its own users (`TRUSTED_ISSUERS`) | `apps/cloudflare/src/trusted-issuers/`, `docs/auth-and-sessions.md#trusted-issuers` |
 | Add a hosted-page UI component (`<fl-*>`) | `apps/cloudflare/src/browser/ui-kit/` + `ui-kit.css` |
 | Update Console UI primitives or views | `apps/cloudflare/src/components/ui/` & `components/` |
 | Update user/agent guides (and CLI offline docs) | Edit `apps/cloudflare/src/docs/*.md`, then run `pnpm --filter @flamingo/cli sync:docs` |

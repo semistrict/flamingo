@@ -26,6 +26,7 @@ import { createSiteClient } from '/__flamingo/client.js';
 
 const { db, site } = await createSiteClient();
 site.viewer;                                       // { uid, name, principalType }
+site.host.embedded;                                // shown inside another app? (context, appearance, suggestPrompt, onChange)
 await site.fetch('https://api.github.com/user');   // outside API installed in flamingo:apis
 await site.apis.connect('github');                 // Flamingo-run OAuth: the shell opens the popup
 await site.download(csv, 'tasks.csv', 'text/csv');  // pages cannot start downloads themselves

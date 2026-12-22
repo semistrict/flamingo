@@ -1,4 +1,5 @@
 import {
+  EMBED_CREDENTIAL_HEADER,
   doNames,
   FlamingoError,
   toFlamingoError,
@@ -11,6 +12,7 @@ import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant, currentMembership, databaseRoles, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { BouncerSessionError, readBouncerSession, type BrowserSession, type FlamingoSession } from "../bouncer.ts";
+import { resolveEmbedAuth } from "../embed/grants.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { assertDatabaseOwner } from "../templates.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
@@ -84,8 +86,8 @@ export async function resolveSitePreviewCookie(
 }
 
 /**
- * {@link siteViewerAuth} for a request; a bearer token, when sent, authenticates instead of the
- * cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`),
+ * {@link siteViewerAuth} for a request; an embedded page's credential or a bearer token, when sent,
+ * authenticates instead of the cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`),
  * including when auth fails with `setCookie` attached on `SiteViewerAuthFailure`.
  */
 export async function resolveSiteViewer(
@@ -98,6 +100,10 @@ export async function resolveSiteViewer(
     preloadedSession?: Promise<BrowserSession>;
   } = { refresh: false },
 ): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[]; previewHideChrome?: boolean }> {
+  const embed = request.headers.get(EMBED_CREDENTIAL_HEADER);
+  if (embed !== null) {
+    return { auth: await resolveEmbedAuth(env, embed, scope), session: null, setCookie: [] };
+  }
   const bearer = bearerTokenFrom(request);
   if (bearer) {
     const auth = await resolveAuthContext(env, {

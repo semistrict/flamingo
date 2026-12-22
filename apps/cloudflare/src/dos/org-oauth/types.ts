@@ -83,7 +83,16 @@ export const OAUTH_TABLES_SQL = `
 
 export const OAUTH_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
   ["_oauth_tokens", "device_login_id", "TEXT"],
+  // Tokens given for a trusted issuer's assertion: who said so, and what it said of the user.
+  ["_oauth_tokens", "issuer", "TEXT"],
+  ["_oauth_tokens", "claims_json", "TEXT"],
 ];
+
+/** Who vouched for a user, and what it said of them (`src/trusted-issuers/`). */
+export interface Vouched {
+  issuer: string;
+  claims: { sub: string; name?: string };
+}
 
 export interface VerifiedCredential {
   orgId: string;
@@ -96,6 +105,8 @@ export interface VerifiedCredential {
   databaseId?: string;
   sessionId?: string;
   expiresAt?: number;
+  /** For a token given for a trusted issuer's assertion. */
+  vouched?: Vouched;
 }
 
 export interface OrgOAuthDependencies {
@@ -207,6 +218,8 @@ export interface IssueUserOAuthTokenInput {
   databaseId?: string;
   sessionId?: string;
   ttlSeconds?: number;
+  /** The trusted issuer whose assertion the token is given for, and what it said of the user. */
+  vouched?: Vouched;
 }
 
 export interface CreateDeviceLoginInput {

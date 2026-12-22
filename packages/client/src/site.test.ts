@@ -9,7 +9,7 @@ import {
   type RecordEnvelope,
   type SiteBridgeApi,
 } from "@flamingo/protocol";
-import { BridgeTransport, createSiteClient, FlamingoClient } from "./index.ts";
+import { BridgeTransport, createSiteClient, FlamingoClient, type SiteHost } from "./index.ts";
 
 function record(collection: string, data: Record<string, unknown>): RecordEnvelope {
   return {
@@ -487,6 +487,24 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       expect(historyMock.back).toHaveBeenCalledTimes(1);
       expect(historyMock.forward).toHaveBeenCalledTimes(1);
       expect(historyMock.go).toHaveBeenCalledWith(-2);
+    });
+  });
+
+  it("offers site.host everywhere: the app around the page, or nobody", async () => {
+    await withShell(new FakeShellBridge(), async ({ site }) => {
+      expect(site.host).toMatchObject({ embedded: false, context: null, appearance: null });
+      expect(site.host.suggestPrompt("Hello", { label: "Say hello" })).toBe(false);
+      expect(site.host.onChange(() => {})).toBeTypeOf("function");
+
+      const host: SiteHost = {
+        embedded: true,
+        context: { threadId: "t1", title: "Thread" },
+        appearance: "dark",
+        suggestPrompt: () => true,
+        onChange: () => () => {},
+      };
+      vi.stubGlobal(Symbol.for("flamingo.siteHost") as unknown as string, host);
+      expect(site.host).toBe(host);
     });
   });
 });

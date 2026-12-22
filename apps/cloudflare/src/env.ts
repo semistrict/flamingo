@@ -48,6 +48,11 @@ export interface Env {
   BOUNCER_INSECURE_HTTP?: string;
   /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`): Flamingo's identity to Bouncer, published in `/.well-known/bouncer.json`. */
   BOUNCER_ORIGIN_SEED?: string;
+  /**
+   * Comma-separated origins trusted to vouch for their own users (`src/trusted-issuers/`), e.g.
+   * `https://d7.semistrict.com`; `http://localhost:<port>` for local development.
+   */
+  TRUSTED_ISSUERS?: string;
   /** Seals browser sessions and the Worker-signed URLs every file is uploaded and downloaded through. */
   SESSION_SECRET?: string;
   /**

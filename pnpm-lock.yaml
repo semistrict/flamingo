@@ -249,6 +249,9 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
+      jiti:
+        specifier: ^2.7.0
+        version: 2.7.0
 
 packages:
 

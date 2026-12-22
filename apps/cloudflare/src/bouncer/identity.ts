@@ -12,6 +12,7 @@ import {
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { deriveOrgId, deriveUserId } from "../identity-ids.ts";
 import { getBouncerClient, isBouncerConfigured, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
@@ -45,19 +46,6 @@ function resolveMcpScopesFromBouncerClaims(
     return isOrgAdmin ? [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES] : [...FLAMINGO_MCP_SCOPES];
   }
   return ["org:read", "data:read"];
-}
-
-/**
- * The Flamingo org for a Bouncer workspace (`org|<id>`, `personal|<sub>` or `agent|<sub>`).
- * The `tnt_` prefix dates from when organizations were called tenants; it stays because the
- * id names the org's stored data, so a new prefix would start every organization over empty.
- */
-export async function deriveUserId(issuer: string, bouncerSub: string): Promise<string> {
-  return `usr_${(await sha256Hex(`${issuer}|${bouncerSub}`)).slice(0, 24)}`;
-}
-
-export async function deriveOrgId(issuer: string, workspace: string): Promise<string> {
-  return `tnt_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
 }
 
 function normalizeOrgSlug(raw: unknown): string | null {

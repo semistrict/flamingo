@@ -5,6 +5,8 @@ import { isBouncerConfigured } from "../bouncer.ts";
 import { validateOAuthRedirectUri } from "../dos/org-oauth/clients.ts";
 import { DEVICE_LOGIN_METADATA, handleDeviceLoginRequest, redeemDeviceLoginGrant } from "./device-login-api.ts";
 import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
+import { resolvePrimaryOrigin } from "../lib/site-url.ts";
+import { JWT_BEARER_GRANT, tokenForAssertion } from "../trusted-issuers/token.ts";
 import { apiSession } from "./shared.ts";
 
 export async function handleOAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -20,7 +22,7 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       response_types_supported: ["code"],
       device_authorization_endpoint: `${url.origin}${DEVICE_LOGIN_METADATA.authorizationPath}`,
       revocation_endpoint: `${url.origin}${DEVICE_LOGIN_METADATA.revocationPath}`,
-      grant_types_supported: ["authorization_code", "client_credentials", ...DEVICE_LOGIN_METADATA.grantTypes],
+      grant_types_supported: ["authorization_code", "client_credentials", JWT_BEARER_GRANT, ...DEVICE_LOGIN_METADATA.grantTypes],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       scopes_supported: [...FLAMINGO_MCP_SCOPES],
@@ -115,6 +117,10 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
     const body = await readOAuthParams(request);
     const deviceTokens = await redeemDeviceLoginGrant(env, body);
     if (deviceTokens) return deviceTokens;
+    if (body.grant_type === JWT_BEARER_GRANT) {
+      const token = await tokenForAssertion(env, body.assertion, resolvePrimaryOrigin(env, url));
+      return Response.json(token, { headers: { "Cache-Control": "no-store" } });
+    }
     if (!body.org_id) {
       throw new FlamingoError("INVALID_QUERY", "org_id is required on /oauth/token.");
     }
@@ -155,7 +161,7 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
 
     throw new FlamingoError(
       "INVALID_QUERY",
-      "Unsupported grant_type. Use 'authorization_code' (with S256 PKCE), 'client_credentials', a device code, or 'refresh_token' (device logins).",
+      `Unsupported grant_type. Use 'authorization_code' (with S256 PKCE), 'client_credentials', '${JWT_BEARER_GRANT}', a device code, or 'refresh_token' (device logins).`,
     );
   }
   return null;

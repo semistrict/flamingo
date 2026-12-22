@@ -148,6 +148,8 @@ export interface DatabaseCopyManifest {
   bundle: DatabaseRulesBundle;
   /** Documents in the source when the manifest was read. */
   records: number;
+  /** The copy's owner does not own the source: it holds only what Security Rules let them read. */
+  readableOnly?: boolean;
 }
 
 /** A file a copied document references (copied object by object in R2). */
@@ -168,6 +170,8 @@ export interface DatabaseCopyPage {
   assets: DatabaseCopyAsset[];
   /** `$identity` values left out of these documents (sealed to the source, so not copyable). */
   clearedIdentities: number;
+  /** Documents were left out because the copy's owner may not read them. */
+  partial: boolean;
   /** Pass to the next page request; `null` after the last page. */
   nextCursor: string | null;
 }
@@ -177,6 +181,8 @@ export interface DatabaseCopyResult {
   records: number;
   assets: number;
   clearedIdentities: number;
+  /** Documents were left out because the copy's owner may not read them in the source. */
+  partial: boolean;
 }
 
 /** Maximum documents a template may hold. */

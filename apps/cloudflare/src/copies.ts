@@ -89,9 +89,10 @@ export async function createDatabaseCopy(
 }
 
 /**
- * Clone one of the caller's organization's databases, which they must develop: rules, documents,
- * and files are copied into a new database they own. Secrets and `$identity` values
- * are bound to the source and are not copied; nor are its roles, sessions, checkpoints or audit log.
+ * Clone one of the caller's organization's databases into a new one they own: its rules, documents
+ * and files if they own the source, else its rules and the documents (with their files) that
+ * Security Rules let them read. Secrets and `$identity` values are bound to the source and are not
+ * copied; nor are its roles, sessions, checkpoints or audit log.
  */
 export async function cloneDatabase(
   env: Env,
@@ -118,15 +119,19 @@ export async function cloneDatabase(
     caller,
     input.folderId === undefined ? (sourceMeta.folderId ?? null) : input.folderId,
   );
-  // Checks the caller develops the source (and audits the clone there) before anything is created.
+  // Decides what the caller may copy (and audits the clone there) before anything is created.
   const manifest = await env.DATABASE_DO.getByName(doNames.database(caller.orgId, sourceMeta.id)).exportCloneManifest(
     caller,
     { databaseId: id, name },
   );
-  return createDatabaseCopy(
+  const { database, copied } = await createDatabaseCopy(
     env,
     caller,
     { name, id, folderId, manifest, copiedFrom: { kind: "clone", databaseId: sourceMeta.id } },
     source,
   );
+  const partial = copied
+    ? copied.partial
+    : await env.DATABASE_DO.getByName(doNames.database(caller.orgId, database.id)).isPartialCopy();
+  return { database, copied, partial };
 }

@@ -82,6 +82,9 @@ type MemberMetaRow = {
   updated_at: string;
 };
 
+const ASSERTIONS_PER_WINDOW = 120;
+const ASSERTION_WINDOW_MS = 60_000;
+
 /**
  * Per-(Org, Principal) SQLite Durable Object (`mem:<orgId>:<principalId>`).
  * Models org membership for both human Users and first-class Agents, holding
@@ -94,7 +97,11 @@ export class MemberDO extends FlamingoDurableObject {
     this.previewSessions = new MemberPreviewSessionsStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(
-        KEY_TABLES_SQL + ACCOUNT_TABLES + PERSONAL_CONNECTION_TABLES + WORKSPACE_TABLES_SQL + PREVIEW_SESSIONS_TABLES_SQL,
+        KEY_TABLES_SQL +
+          ACCOUNT_TABLES +
+          PERSONAL_CONNECTION_TABLES +
+          WORKSPACE_TABLES_SQL +
+          PREVIEW_SESSIONS_TABLES_SQL,
       );
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
       // The member's org was first stored as `tenant_id`.
@@ -116,6 +123,8 @@ export class MemberDO extends FlamingoDurableObject {
       addMissingColumns(ctx.storage.sql, [
         ["_member_meta", "teams_json", "TEXT NOT NULL DEFAULT '[]'"],
         ["_member_meta", "teams_revision", "INTEGER NOT NULL DEFAULT 0"],
+        // When a trusted issuer last said what the roles are (Unix ms).
+        ["_member_meta", "roles_asserted_at", "INTEGER NOT NULL DEFAULT 0"],
       ]);
       migratePreviewSessionsSchema(ctx.storage.sql);
     });
@@ -372,6 +381,47 @@ export class MemberDO extends FlamingoDurableObject {
         updatedAt: now,
       };
     });
+  }
+
+  /**
+   * Hold the roles a trusted issuer asserted for this user, unless it has said something newer
+   * since: an assertion lives for minutes, and must not bring back a role taken away meanwhile.
+   */
+  async followIssuer(input: {
+    orgId: string;
+    principalId: string;
+    roles: string[];
+    /** When the issuer said so, in Unix milliseconds. */
+    assertedAt: number;
+  }): Promise<void> {
+    this.limitAssertions();
+    const { assertedAt, ...member } = input;
+    const { sql } = this.ctx.storage;
+    const known = sql
+      .exec<{ roles_json: string; roles_asserted_at: number }>("SELECT roles_json, roles_asserted_at FROM _member_meta LIMIT 1")
+      .toArray()[0];
+    if (known && assertedAt <= known.roles_asserted_at) {
+      const wouldRaise = input.roles.some((role) => !(JSON.parse(known.roles_json) as string[]).includes(role));
+      if (assertedAt < known.roles_asserted_at || wouldRaise) return;
+    }
+    if (!known || known.roles_json !== JSON.stringify(input.roles)) {
+      await this.upsertMember({ ...member, principalType: "user" });
+    }
+    sql.exec("UPDATE _member_meta SET roles_asserted_at = ?", assertedAt);
+  }
+
+  private assertionTimes: number[] = [];
+
+  /** One person's panels and agents ask every few minutes; many more than that is a loop. */
+  private limitAssertions(): void {
+    const now = Date.now();
+    this.assertionTimes = this.assertionTimes.filter((at) => now - at < ASSERTION_WINDOW_MS);
+    if (this.assertionTimes.length >= ASSERTIONS_PER_WINDOW) {
+      throw new FlamingoError("RATE_LIMITED", "Too many sign-ins with assertions for one person.", {
+        hint: "Use the grant or token you have until shortly before it expires.",
+      });
+    }
+    this.assertionTimes.push(now);
   }
 
   async getMember(): Promise<MemberRecord | null> {

@@ -23,12 +23,22 @@ import {
   type PageApi,
   type PageThemeMode,
   type ProjectSeedDocument,
+  type RecordEnvelope,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
-import { clearIdentityValues, extractAssetIds, extractDbRefs, mapDbRefs, sha256Hex, stripSecrets } from "@flamingo/core";
+import {
+  clearIdentityValues,
+  extractAssetIds,
+  extractDbRefs,
+  isDatabaseOwner,
+  mapDbRefs,
+  sha256Hex,
+  stripSecrets,
+} from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
 import type { ColumnCodec } from "./data-codec.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
+import type { DatabaseQueryRunner } from "./database-query-runner.ts";
 import type { RecordStore } from "./record-store.ts";
 
 /**
@@ -95,6 +105,9 @@ export interface DatabaseCopyDependencies {
   getMetaOrThrow(): DatabaseCopyMeta;
   assertOrg(auth: AuthContext): DatabaseCopyMeta;
   assertOwner(auth: AuthContext, action: string): AuthContext;
+  hydrateAuth(auth: AuthContext): AuthContext;
+  /** What a copy for someone who does not own this database may hold. */
+  queryRunner: Pick<DatabaseQueryRunner, "canReadAndListSync">;
   actorFromAuth(auth: AuthContext): AuditActor;
   loadRulesBundleSync(): DatabaseRulesBundle;
   installRulesBundle(auth: AuthContext, bundle: DatabaseRulesBundle): Promise<unknown>;
@@ -102,7 +115,7 @@ export interface DatabaseCopyDependencies {
   openCopySource(
     orgId: string,
     databaseId: string,
-  ): { exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> };
+  ): { exportCopyPage(cursor: string | null, reader: AuthContext | null): Promise<DatabaseCopyPage> };
   createRecord(
     auth: AuthContext,
     rawCollection: string,
@@ -176,24 +189,28 @@ export class DatabaseCopyStore {
   }
 
   /**
-   * Manifest for cloning this database into `clone` in the same organization. Cloning copies
-   * everything, so the caller must be this database's owner; it is audited here.
+   * Manifest for cloning this database into `clone` in the same organization. An owner's clone
+   * holds everything; any other member's holds what Security Rules let them read. Audited here.
    */
   async exportCloneManifest(
     auth: AuthContext,
     clone: { databaseId: string; name: string },
   ): Promise<DatabaseCopyManifest> {
     const meta = this.deps.assertOrg(auth);
-    const hydrated = this.deps.assertOwner(auth, "clone this database");
+    const hydrated = this.deps.hydrateAuth(auth);
+    if (!hydrated.uid || hydrated.isGuest) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Only members of this organization can clone its databases.");
+    }
+    const readableOnly = !isDatabaseOwner(hydrated);
     this.deps.audit.recordSync({
       action: "database.clone",
       resourceType: "database",
       resourceId: meta.databaseId,
       resourceName: meta.name,
       actor: this.deps.actorFromAuth(hydrated),
-      details: { cloneId: clone.databaseId, cloneName: clone.name },
+      details: { cloneId: clone.databaseId, cloneName: clone.name, ...(readableOnly ? { readableOnly } : {}) },
     });
-    return this.copyManifestSync(meta, "clone");
+    return { ...this.copyManifestSync(meta, "clone"), ...(readableOnly ? { readableOnly } : {}) };
   }
 
   private copyManifestSync(meta: DatabaseCopyMeta, kind: DatabaseCopyKind): DatabaseCopyManifest {
@@ -207,10 +224,25 @@ export class DatabaseCopyStore {
     };
   }
 
-  /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
-  async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
-    this.deps.getMetaOrThrow();
-    return readCopyPage(this.deps.records, this.deps.assetsStore.copySource(), cursor);
+  /**
+   * The page after `cursor` of this database's documents, read by a copy being filled from it:
+   * all of them, or only those `reader` may read now.
+   */
+  async exportCopyPage(cursor: string | null, reader: AuthContext | null = null): Promise<DatabaseCopyPage> {
+    if (!reader) {
+      this.deps.getMetaOrThrow();
+      return readCopyPage(this.deps.records, this.deps.assetsStore.copySource(), cursor);
+    }
+    this.deps.assertOrg(reader);
+    const hydrated = this.deps.hydrateAuth(reader);
+    return readCopyPage(this.deps.records, this.deps.assetsStore.copySource(), cursor, (record) =>
+      this.deps.queryRunner.canReadAndListSync(hydrated, record),
+    );
+  }
+
+  /** Whether this database is a copy that lacks documents its owner could not read in the source. */
+  async isPartialCopy(): Promise<boolean> {
+    return this.deps.meta.get("import_partial") === "1";
   }
 
   /**
@@ -239,6 +271,7 @@ export class DatabaseCopyStore {
         }
         this.deps.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
         this.deps.meta.set("import_completed", importToken);
+        if (result.partial) this.deps.meta.set("import_partial", "1");
       });
       return result;
     } finally {
@@ -259,10 +292,10 @@ export class DatabaseCopyStore {
     const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
       ref.$dbRef === manifest.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
     const copiedAssets = new Set<string>();
-    const result: DatabaseCopyResult = { records: 0, assets: 0, clearedIdentities: 0 };
+    const result: DatabaseCopyResult = { records: 0, assets: 0, clearedIdentities: 0, partial: false };
     let cursor: string | null = null;
     do {
-      const page: DatabaseCopyPage = await source.exportCopyPage(cursor);
+      const page: DatabaseCopyPage = await source.exportCopyPage(cursor, manifest.readableOnly ? auth : null);
       for (const asset of page.assets) {
         if (copiedAssets.has(asset.id)) continue;
         await this.deps.assetsStore.copyAsset(asset);
@@ -277,8 +310,14 @@ export class DatabaseCopyStore {
       }
       result.records += page.records.length;
       result.clearedIdentities += page.clearedIdentities;
+      result.partial ||= page.partial;
       cursor = page.nextCursor;
     } while (cursor !== null);
+    if (result.partial && result.records === 0) {
+      throw new FlamingoError("RULE_DENIED", "You can't read any document of this database, so there is nothing to copy.", {
+        hint: "Ask one of the database's owners for access, or for a copy.",
+      });
+    }
     result.assets = copiedAssets.size;
     await this.deps.syncSiteSummaryToOrg(meta);
     return result;
@@ -438,31 +477,41 @@ export function assertTemplateCopyable(records: RecordStore, databaseId: string)
  * The documents after `cursor` (a document path; `null` = from the start), in path order, ready to
  * copy: secrets stripped (they are sealed to this database and never leave it) and `$identity`
  * values cleared, with the committed files they reference (and the keys to read their objects).
+ * Documents (and the files only they reference) that are not `readable` are left out.
  */
 export async function readCopyPage(
   records: RecordStore,
   assets: CopyAssetSource,
   cursor: string | null,
+  readable?: (record: RecordEnvelope) => boolean,
 ): Promise<DatabaseCopyPage> {
   const rows = records.pageSync(cursor ?? "", COPY_PAGE_RECORDS);
 
   const page: DatabaseCopyPage["records"] = [];
   let bytes = 0;
   let clearedIdentities = 0;
+  let partial = false;
+  let seen = 0;
   for (const { record, json } of rows) {
     if (page.length > 0 && bytes >= COPY_PAGE_BYTES) break;
+    seen += 1;
+    if (readable && !readable(record)) {
+      partial = true;
+      continue;
+    }
     bytes += json.length;
     const { data, cleared } = clearIdentityValues(stripSecrets(record.data));
     clearedIdentities += cleared;
     page.push({ collection: record.collection, id: record.id, data });
   }
 
-  const morePages = page.length < rows.length || rows.length === COPY_PAGE_RECORDS;
+  const morePages = seen < rows.length || rows.length === COPY_PAGE_RECORDS;
   return {
     records: page,
     assets: await readReferencedAssets(assets, page),
     clearedIdentities,
-    nextCursor: morePages ? rows[page.length - 1]!.record.path : null,
+    partial,
+    nextCursor: morePages ? rows[seen - 1]!.record.path : null,
   };
 }
 

@@ -18,7 +18,7 @@ async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<
 }
 
 /** Give `page` a site preview cookie for one database of `org`, as its owner (a non-admin member). */
-export async function signInToSite(page: Page, org: Org, databaseId: string, ttlMs = 5 * 60_000): Promise<void> {
+export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">, databaseId: string, ttlMs = 5 * 60_000): Promise<void> {
   const uid = org.ownerUserId;
   const token = await sealSitePreviewCookie(E2E_SECRETS.SESSION_SECRET, {
     v: 1,

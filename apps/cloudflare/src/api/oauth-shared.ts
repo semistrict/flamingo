@@ -3,6 +3,7 @@ import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { isPositivelySameOrigin } from "../http.ts";
+import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
 
 /** The string parameters of an OAuth request, sent as a form or as JSON. */
 export async function readOAuthParams(request: Request): Promise<Record<string, string | undefined>> {
@@ -21,6 +22,7 @@ export async function readOAuthParams(request: Request): Promise<Record<string, 
 /**
  * Who is approving access for a client: the person signed in to this browser, or the holder of
  * `token`. Refuses requests other sites make with the browser's session, and impersonated users.
+ * Refuses users a trusted issuer vouches for: what they approved would outlast its word for them.
  */
 export async function resolveApprover(
   env: Env,
@@ -52,6 +54,7 @@ export async function resolveApprover(
     throw new FlamingoError("UNAUTHENTICATED", "User authentication required to approve OAuth consent.");
   }
   if (auth.claims?.act !== undefined && auth.claims.act !== null) throw impersonatingError();
+  requireFlamingoSignIn(env, auth, "Approving access for a client");
   return { auth, uid: auth.uid };
 }
 

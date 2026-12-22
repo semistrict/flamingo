@@ -1,6 +1,6 @@
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { PENDING_AUTH_HEADER } from "../dos/live-query/types.ts";
-import { THREAD_HEADER, doNames, FlamingoError, hasScope } from "@flamingo/protocol";
+import { EMBED_PARAMETER, THREAD_HEADER, doNames, FlamingoError, hasScope } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { resolveAuthContext, threadAuth } from "../auth.ts";
@@ -26,7 +26,8 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
       url.searchParams.get("sessionId") ??
       undefined;
     // Browsers let any site open WebSockets: only same-origin pages may use the session cookie.
-    const sameOrigin = isSameOriginRequest(request, url);
+    // An embedded page's shell never goes by the cookie: it authenticates with its grant once open.
+    const sameOrigin = isSameOriginRequest(request, url) && !url.searchParams.has(EMBED_PARAMETER);
     const preview =
       !rtToken && sameOrigin
         ? await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), { orgId, databaseId })

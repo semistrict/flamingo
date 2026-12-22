@@ -40,6 +40,8 @@ export interface DatabaseGuardPolicy {
 
 /** @internal Shared only between apps/cloudflare/src/rpc/* submodules; never re-exported. */
 export const DB_INTERNAL = Symbol("dbInternal");
+/** @internal Stops the bindings a capability's `env` started; asking for `env` again starts new ones. */
+export const STOP_BINDINGS = Symbol("stopBindings");
 
 export interface DatabaseCapabilityContext {
   readonly worker: Env;
@@ -304,6 +306,11 @@ export abstract class ConnectedDatabaseCapability extends GuardedDatabaseCapabil
       }
       return (await this.#connection(auth)).binding(name);
     });
+  }
+
+  [STOP_BINDINGS](): void {
+    this.#code?.close();
+    this.#code = undefined;
   }
 
   /** Released (the connection ended, or its holder let go): stop its bindings. */

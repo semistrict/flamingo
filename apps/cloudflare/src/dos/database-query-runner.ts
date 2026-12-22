@@ -124,6 +124,19 @@ export class DatabaseQueryRunner {
     return this.deps.assetsStore.expandRecordAssets(rec, hydrated);
   }
 
+  /**
+   * Whether the caller could come by `record` unaided: Security Rules let them both read it and
+   * find it in a listing. (A document they may only `get` is one they must already know of.)
+   */
+  canReadAndListSync(hydrated: AuthContext, record: RecordEnvelope): boolean {
+    const rules = this.deps.rulesStore.rulesForPath(record.path);
+    const input = { path: record.path, auth: hydrated, resource: this.deps.hydrateLiveParticipants(record) };
+    return (
+      rules.authorize({ ...input, method: "get" }).allowed &&
+      rules.authorize({ ...input, method: "list", query: { limit: 1 } }).allowed
+    );
+  }
+
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
     const meta = this.deps.assertOrg(auth);
     const hydrated = this.deps.hydrateAuth(auth);

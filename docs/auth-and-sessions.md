@@ -89,6 +89,55 @@ Control is a separate, opt-in grant at invitation creation. Database ownership a
 
 The controlled tab uses the same socket and page bridge. A click dispatches a DOM event. JavaScript runs in the hosted page's opaque frame with the same powers as the page's own scripts, including access to inputs and operations available through the site client. Only bounded JSON values cross back. The shell and Worker never evaluate the expression. Stopping sharing prevents further requests but cannot cancel page code already running.
 
+### Pages inside another app
+
+A hosted page at `<its address>?flamingo_embed=1` may be framed by any app (`packages/protocol/src/embed.ts` is the contract). That document is the same for everyone and ignores cookies: a frame may be same-site with Flamingo (`d7.semistrict.com`), where the browser would send them, and a session must not reach a page an arbitrary app frames. Nobody signs in to Flamingo in it, ever. The app says who is looking, through a [trusted issuer](#trusted-issuers), and the shell (`src/browser/embed.ts`) goes by an **embed grant** made for that:
+
+1. The app answers the frame's `ready` message; the frame takes the app's origin from that message's `event.origin`, never from a parameter.
+2. The frame asks for an assertion about its viewer (`identity-request`), as a member of the organization that owns the page. Flamingo's document names that organization, from the page's address. An address with a slug names none: only organizations from Bouncer have slugs, so nobody could vouch for a member, and the answer is `no-access` without asking.
+3. `POST /v1/embed/grant` (`{ organization, origin, assertion }`) checks the assertion, refuses one for another organization (`ORG_MISMATCH`), and returns `{ grant, expiresIn, uid }`: sealed by the Worker, bound to member, organization and origin, 15 minutes.
+4. The frame keeps the grant in memory only, and asks for the next one 5 minutes before it ends, or at once when it is refused (`src/browser/embed/viewer.ts`). An open page goes on with it as it is: `EmbeddedSiteCapability.renew()` for its RPC connection and what the page holds from it, an `auth` frame for its live queries.
+
+While the app or Flamingo can't say who is looking, an open page stays until its grant ends, and is then hidden (not unloaded) until there is one again.
+
+The frame sends the grant with the origin it sees now (`X-Flamingo-Embed`, `root.embeddedSite()`, or a socket's `auth` frame). `resolveEmbedAuth` (`src/embed/grants.ts`) checks the seal, expiry, origin and organization, and reads the member's roles as they are now. Nothing but the hosted-site data plane, `clone` and asset uploads accepts it. Grants are not stored, so there is nothing to revoke: access ends with the last one, at most 15 minutes after the app stops vouching, plus the 5 its last assertion may still be exchanged in. Page files load from addresses with a token of their own (12 hours, as in the normal shell), which reads that page's files and nothing else. The origin in the credential is only as good as the frame that reports it: it keeps one app's grant from working in another app's frame, and is no defense against whoever steals the grant from the browser itself.
+
+## Trusted Issuers
+
+An app can vouch for its own users, who then see and make Flamingo pages without an account here. `TRUSTED_ISSUERS` lists such apps by origin (comma-separated; https, or http on loopback for development). An issuer publishes Ed25519 keys at `<origin>/.well-known/jwks.json` (`kty: "OKP"`, `alg: "EdDSA"`, `kid`) and signs **assertions** (`src/trusted-issuers/`):
+
+```json
+{
+  "iss": "https://d7.semistrict.com",
+  "aud": "https://flamingo.semistrict.com/v1/embed",
+  "sub": "gh:123",
+  "name": "Ada L",
+  "org": { "id": "gh_org_42", "name": "Acme", "role": "admin" },
+  "iat": 1798000000, "nbf": 1798000000, "exp": 1798000300, "jti": "..."
+}
+```
+
+- **Header:** `{ "alg": "EdDSA", "typ": "JWT", "kid": "..." }`. No other algorithm is accepted.
+- **`iss`** is the listed origin exactly, without a trailing slash. Keys are only ever fetched for a listed issuer.
+- **`aud`** is one string, the use it is made for: `<Flamingo's origin>/v1/embed` for a panel, `<Flamingo's origin>/oauth/token` for an agent. Each is refused in place of the other.
+- **`org.role`** is `admin` or `member`. `name` and `org.name` are optional, and shown to colleagues. Never send an email address.
+- **Time:** good for 5 minutes from `iat`, whatever `exp` says, with 60 seconds of tolerance between clocks. `jti` is not checked: an assertion can be used again in that time, for the same use.
+
+**Ids** are derived from the issuer, so an issuer can only name organizations and users of its own, never one from Bouncer or from another issuer. Issuers compute the organization's id too, so this is part of the contract:
+
+| | Formula | For the issuer `https://d7.semistrict.com` |
+| :--- | :--- | :--- |
+| Organization | `tnt_` + first 20 hex digits of SHA-256(`<iss>\|org\|<org.id>`) | `gh_org_42` → `tnt_720a7b4e152f8ed98f18` |
+| User | `usr_` + first 24 hex digits of SHA-256(`<iss>\|<sub>`) | `gh:123` → `usr_881ff47b00f8dac05655c4fe` |
+
+**Agents** exchange theirs for an access token (RFC 7523): `POST /oauth/token`, form-encoded, `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=...`. The answer is an opaque bearer token for `/mcp`, acting as the user, with the default MCP scopes (never `org:manage` or `connections:manage`), for 15 minutes and without a refresh token: the next assertion is one.
+
+**Provisioning:** each exchange creates the organization, user and member if they are new, and otherwise follows changed names and roles. Of two assertions about one member the later `iat` counts, so an old one can't bring back a role that was taken away. Roles are read on every request, so a lowered one applies to grants and tokens given before. One person's assertions are taken 120 times a minute (`RATE_LIMITED`). Flamingo never hears of a member who left: they lose access when their last grant or token ends, and stay in the member list.
+
+**What they can't do:** whatever takes a browser signed in to Flamingo: the Console, a page opened outside the app, connecting outside accounts, entering secrets. They can't approve access for a client either (`/oauth/authorize`, `/oauth/device`): it would outlast their app's word for them. Commands that lead there fail with `FORBIDDEN_SCOPE` and say so (`requireFlamingoSignIn`). Bouncer is never asked about these organizations and people. They have no slug, so their addresses stay `/sites/<orgId>/<databaseId>/`.
+
+**Locally:** `TRUSTED_ISSUERS=http://localhost:8790 pnpm dev:cf` serves Flamingo on `http://localhost:8787`, trusting an issuer on port 8790. `pnpm embed:demo` starts Flamingo with an issuer and an app of its own (`tests/e2e/README.md`).
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

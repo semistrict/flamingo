@@ -1,6 +1,7 @@
 /**
  * Build the browser bundles the Worker serves to hosted sites (embedded with `?raw` imports):
  * - `dist-browser/shell.js`: the site shell's script (classic script, IIFE).
+ * - `dist-browser/embed.js`: the shell's script for a page shown inside another app (IIFE).
  * - `dist-browser/sandbox-bootstrap.js`: inline `<head>` bootstrap for sandboxed pages (IIFE).
  * - `dist-browser/client.js`: the Flamingo client SDK for sandboxed pages (ES module).
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
@@ -21,13 +22,14 @@ const entries: Array<{
   alias?: Record<string, string>;
 }> = [
   { entry: "src/browser/shell.ts", fileName: "shell.js", format: "iife" },
+  { entry: "src/browser/embed.ts", fileName: "embed.js", format: "iife" },
   {
     entry: "src/browser/sandbox-bootstrap.ts",
     fileName: "sandbox-bootstrap.js",
     format: "iife",
     name: "__flBoot",
-    // Resolve `@flamingo/protocol` straight to `site.ts` so the inline `<head>` bootstrap never pulls Zod.
-    alias: { "@flamingo/protocol": resolve("../../packages/protocol/src/site.ts") },
+    // Resolve `@flamingo/protocol` straight to `page.ts` so the inline `<head>` bootstrap never pulls Zod.
+    alias: { "@flamingo/protocol": resolve("../../packages/protocol/src/page.ts") },
   },
   { entry: "src/browser/client.ts", fileName: "client.js", format: "es" },
   { entry: "src/browser/page-bridge.ts", fileName: "page-bridge.js", format: "iife" },

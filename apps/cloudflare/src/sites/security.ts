@@ -1,8 +1,24 @@
+import { EMBED_APP_SCHEMES } from "@flamingo/protocol";
 import { SITE_SANDBOX_FLAGS } from "./shell-config.ts";
 
 export { SITE_SANDBOX_FLAGS };
 
+/**
+ * Any app may show an embedded page: its frame ignores cookies, and shows nothing until an issuer
+ * Flamingo trusts has vouched for the viewer to it. (`http:` covers `https:`; custom schemes must be named.)
+ */
+const EMBED_ANCESTORS = ["http:", "https:", ...EMBED_APP_SCHEMES].join(" ");
+
 export function shellCsp(url: URL): string {
+  return shellPolicy(url, "'self'");
+}
+
+/** For the document of an embedded page's frame, in place of the shell. */
+export function embedCsp(url: URL): string {
+  return shellPolicy(url, EMBED_ANCESTORS);
+}
+
+function shellPolicy(url: URL, frameAncestors: string): string {
   const wsOrigin = url.origin.replace(/^http/, "ws");
   return [
     "default-src 'none'",
@@ -13,13 +29,14 @@ export function shellCsp(url: URL): string {
     // The shell talks to Flamingo for the page: RPC, live queries, uploads (files go through Flamingo, never straight to storage).
     `connect-src 'self' ${wsOrigin}`,
     "frame-src 'self'",
-    "frame-ancestors 'self'",
+    `frame-ancestors ${frameAncestors}`,
     "base-uri 'none'",
     "form-action 'none'",
   ].join("; ");
 }
 
-export function sandboxCsp(): string {
+/** `embed`: the page is framed by an embedding app's page too, not only by Flamingo's shell. */
+export function sandboxCsp(embed = false): string {
   return [
     `sandbox ${SITE_SANDBOX_FLAGS}`,
     "default-src 'none'",
@@ -33,7 +50,7 @@ export function sandboxCsp(): string {
     "manifest-src 'self'",
     "connect-src 'none'",
     "frame-src 'none'",
-    "frame-ancestors 'self'",
+    `frame-ancestors ${embed ? EMBED_ANCESTORS : "'self'"}`,
     "form-action 'none'",
     "base-uri 'self'",
   ].join("; ");

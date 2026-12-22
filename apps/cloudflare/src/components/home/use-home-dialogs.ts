@@ -227,7 +227,7 @@ export function useHomeDialogs(params: {
         setCloneDbError(formatApiError(data, res.status));
         return;
       }
-      const { database, copied } = data as ClonedDatabase;
+      const { database, copied, partial } = data as ClonedDatabase;
       setReferenceNowMs(Date.now());
       setDatabases((prev) => [toConsoleItem(database), ...prev]);
       setNewDbIds((prev) => new Set(prev).add(database.id));
@@ -240,6 +240,7 @@ export function useHomeDialogs(params: {
               copied.clearedIdentities > 0
                 ? `${copied.clearedIdentities} signed $identity ${copied.clearedIdentities === 1 ? "value" : "values"} left out`
                 : null,
+              partial ? "What you may not read was left out" : null,
             ]
               .filter(Boolean)
               .join(" · ")

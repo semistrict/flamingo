@@ -2,6 +2,10 @@
  * Flamingo Hosted-Page UI Kit (`/__flamingo/ui.css`)
  * Zero-dependency, theme-integrated CSS primitives driven by Flamingo's injected `:root` tokens.
  * Outer wrappers stay transparent so org themes (colors, gradients, dark/light modes) shine through.
+ *
+ * Mix theme colors `in oklab`. A neutral with a slight tint has no hue of its own `in oklch`, so a mix
+ * of two (or of one with transparent) keeps the tint's strength without its hue, and is painted pink.
+ * Only an accent blended into a neutral stays `in oklch`: it has a hue, and Flamingo's look follows it.
  */
 
 /* Zero-specificity fallback tokens (overridden whenever `#flamingo-theme` or an org theme is present). */
@@ -216,7 +220,7 @@
   font-size: 13px;
   border: 1px dashed var(--border);
   border-radius: var(--radius);
-  background: color-mix(in oklch, var(--card) 55%, transparent);
+  background: color-mix(in oklab, var(--card) 55%, transparent);
 }
 
 /* ----------------------------- Controls ----------------------------- */
@@ -253,7 +257,7 @@
 .fl-btn:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-foreground);
-  border-color: color-mix(in oklch, var(--border) 70%, var(--foreground));
+  border-color: color-mix(in oklab, var(--border) 70%, var(--foreground));
 }
 
 .fl-btn:active:not(:disabled) {
@@ -276,7 +280,7 @@
   color: var(--primary-foreground);
   border-color: transparent;
   box-shadow:
-    0 1px 2px color-mix(in oklch, var(--primary) 28%, transparent),
+    0 1px 2px color-mix(in oklab, var(--primary) 28%, transparent),
     inset 0 1px 0 color-mix(in oklch, white 18%, transparent);
 }
 
@@ -294,7 +298,7 @@
 }
 
 .fl-btn-secondary:hover:not(:disabled) {
-  background: color-mix(in oklch, var(--secondary) 84%, var(--foreground));
+  background: color-mix(in oklab, var(--secondary) 84%, var(--foreground));
   color: var(--secondary-foreground);
   border-color: transparent;
 }
@@ -317,12 +321,12 @@
   color: var(--destructive-foreground);
   border-color: transparent;
   box-shadow:
-    0 1px 2px color-mix(in oklch, var(--destructive) 25%, transparent),
+    0 1px 2px color-mix(in oklab, var(--destructive) 25%, transparent),
     inset 0 1px 0 color-mix(in oklch, white 15%, transparent);
 }
 
 .fl-btn-destructive:hover:not(:disabled) {
-  background: color-mix(in oklch, var(--destructive) 88%, black);
+  background: color-mix(in oklab, var(--destructive) 88%, black);
   color: var(--destructive-foreground);
   border-color: transparent;
 }
@@ -374,7 +378,7 @@
   width: 100%;
   border: 1px solid var(--input);
   border-radius: calc(var(--radius) - 2px);
-  background: color-mix(in oklch, var(--background) 82%, var(--card));
+  background: color-mix(in oklab, var(--background) 82%, var(--card));
   color: var(--foreground);
   font-family: inherit;
   font-size: 13px;
@@ -425,7 +429,7 @@
 .fl-input:hover:not(:disabled),
 .fl-textarea:hover:not(:disabled),
 .fl-select:hover:not(:disabled) {
-  border-color: color-mix(in oklch, var(--input) 65%, var(--foreground));
+  border-color: color-mix(in oklab, var(--input) 65%, var(--foreground));
 }
 
 .fl-input:focus,
@@ -433,7 +437,7 @@
 .fl-select:focus {
   outline: none;
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
 }
 
 .fl-input:disabled,
@@ -489,31 +493,31 @@
 .fl-badge-primary {
   background: color-mix(in oklch, var(--primary) 14%, var(--background));
   color: var(--primary);
-  border-color: color-mix(in oklch, var(--primary) 34%, transparent);
+  border-color: color-mix(in oklab, var(--primary) 34%, transparent);
 }
 
 .fl-badge-success {
   background: var(--success-surface);
   color: var(--success);
-  border-color: color-mix(in oklch, var(--success) 34%, transparent);
+  border-color: color-mix(in oklab, var(--success) 34%, transparent);
 }
 
 .fl-badge-warning {
   background: var(--warning-surface);
   color: var(--warning);
-  border-color: color-mix(in oklch, var(--warning) 34%, transparent);
+  border-color: color-mix(in oklab, var(--warning) 34%, transparent);
 }
 
 .fl-badge-info {
   background: var(--info-surface);
   color: var(--info);
-  border-color: color-mix(in oklch, var(--info) 34%, transparent);
+  border-color: color-mix(in oklab, var(--info) 34%, transparent);
 }
 
 .fl-badge-destructive {
   background: var(--destructive-surface);
   color: var(--destructive);
-  border-color: color-mix(in oklch, var(--destructive) 34%, transparent);
+  border-color: color-mix(in oklab, var(--destructive) 34%, transparent);
 }
 
 .fl-table-wrap {
@@ -538,14 +542,14 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--muted-foreground);
-  background: color-mix(in oklch, var(--muted) 55%, var(--card));
+  background: color-mix(in oklab, var(--muted) 55%, var(--card));
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
 .fl-table td {
   padding: 10px 14px;
-  border-bottom: 1px solid color-mix(in oklch, var(--border) 70%, transparent);
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
   vertical-align: middle;
 }
 
@@ -554,7 +558,7 @@
 }
 
 .fl-table tbody tr:hover {
-  background: color-mix(in oklch, var(--muted) 45%, transparent);
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
 }
 
 .fl-divider {
@@ -589,7 +593,7 @@
   background: linear-gradient(
     90deg,
     var(--muted) 20%,
-    color-mix(in oklch, var(--muted) 65%, var(--foreground)) 50%,
+    color-mix(in oklab, var(--muted) 65%, var(--foreground)) 50%,
     var(--muted) 80%
   );
   background-size: 200% 100%;

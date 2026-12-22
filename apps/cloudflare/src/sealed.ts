@@ -14,6 +14,7 @@ export type SealPurpose =
   | "api-consent"
   | "connection-draft"
   | "site-preview"
+  | "embed-grant"
   | "asset-download"
   | "asset-upload"
   | "asset-upload-part"

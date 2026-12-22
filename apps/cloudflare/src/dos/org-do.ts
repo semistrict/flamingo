@@ -35,7 +35,13 @@ import {
 } from "./org-templates.ts";
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
-import { OAUTH_COLUMN_MIGRATIONS, OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
+import {
+  OAUTH_COLUMN_MIGRATIONS,
+  OAUTH_TABLES_SQL,
+  OrgOAuthStore,
+  type IssueUserOAuthTokenInput,
+  type VerifiedCredential,
+} from "./org-oauth.ts";
 import type { CreateDeviceLoginInput } from "./org-oauth/types.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
@@ -888,13 +894,9 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   /** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow). */
-  async issueUserOAuthToken(input: {
-    userId: string;
-    scopes: string[];
-    databaseId?: string;
-    sessionId?: string;
-    ttlSeconds?: number;
-  }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+  async issueUserOAuthToken(
+    input: IssueUserOAuthTokenInput,
+  ): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
     return this.oauth.issueUserOAuthToken(input);
   }
 

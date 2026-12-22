@@ -7,7 +7,7 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 - Endpoint: `wss://<host>/v1/orgs/:orgId/dbs/:databaseId/realtime`
 - Authenticate on upgrade via `Authorization: Bearer <token>` (OIDC JWT, OAuth 2.1 token, or agent key) or immediately on open via an `{ "op": "auth", "token": "..." }` frame (required for browser WebSockets that cannot set custom headers).
 - Optional session binding: `{ "op": "auth", "token": "...", "sessionId": "ses_..." }`.
-- **Token refresh:** Before a short-lived OIDC/OAuth JWT expires, send `{ "op": "auth", "token": "<fresh-jwt>" }` on the live socket; expired tokens pause event delivery and emit `{ "op": "error", "code": "TOKEN_EXPIRED" }`.
+- **Token refresh:** Before a short-lived OIDC/OAuth JWT expires, send `{ "op": "auth", "token": "<fresh-jwt>" }` on the live socket; expired tokens pause event delivery and emit `{ "op": "error", "code": "TOKEN_EXPIRED" }`. `auth_ok` says how long the token still lasts (`ttlMs`), so a client whose clock is wrong renews in time too.
 
 ## Wire Protocol (Client ↔ `DatabaseDO`)
 

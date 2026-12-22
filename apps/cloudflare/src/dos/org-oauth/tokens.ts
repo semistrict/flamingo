@@ -10,6 +10,7 @@ import type {
   OAuthTokenResponse,
   OrgOAuthDependencies,
   VerifiedCredential,
+  Vouched,
 } from "./types.ts";
 
 const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 3_600;
@@ -23,6 +24,8 @@ interface AccessTokenGrant {
   sessionId?: string | null;
   /** The device login the token belongs to, revoked with it. */
   deviceLoginId?: string;
+  /** Who vouched for the user, for a token given for an assertion. */
+  vouched?: Vouched;
   ttlSeconds?: number;
 }
 
@@ -43,8 +46,8 @@ export async function mintAccessToken(
       const now = Date.now();
       deps.sql.exec(
         `INSERT INTO _oauth_tokens
-           (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, device_login_id, expires_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, device_login_id, issuer, claims_json, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         tokenHash,
         grant.principalId,
         grant.principalType,
@@ -53,6 +56,8 @@ export async function mintAccessToken(
         grant.databaseId ?? null,
         grant.sessionId ?? null,
         grant.deviceLoginId ?? null,
+        grant.vouched?.issuer ?? null,
+        grant.vouched ? JSON.stringify(grant.vouched.claims) : null,
         now + ttl * 1000,
         new Date(now).toISOString(),
       );
@@ -106,7 +111,10 @@ export async function exchangeAgentClientCredentials(
   return token.response;
 }
 
-/** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow). */
+/** The live tokens a user may hold from assertions: past this, the oldest go. */
+const MAX_VOUCHED_TOKENS = 200;
+
+/** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow, or an assertion). */
 export async function issueUserOAuthToken(
   deps: OrgOAuthDependencies,
   input: IssueUserOAuthTokenInput,
@@ -114,7 +122,20 @@ export async function issueUserOAuthToken(
   const { userId, ...grant } = input;
   const token = await mintAccessToken(deps, { ...grant, principalId: userId, principalType: "user" });
   token.storeSync();
+  if (input.vouched) pruneVouchedTokensSync(deps, userId);
   return token.response;
+}
+
+/** These are replaced every few minutes, by many agents at once: keep no more than are of use. */
+function pruneVouchedTokensSync(deps: OrgOAuthDependencies, userId: string): void {
+  deps.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at <= ?", Date.now());
+  deps.sql.exec(
+    `DELETE FROM _oauth_tokens WHERE principal_id = ?1 AND issuer IS NOT NULL AND token_hash NOT IN (
+       SELECT token_hash FROM _oauth_tokens WHERE principal_id = ?1 AND issuer IS NOT NULL
+       ORDER BY expires_at DESC, rowid DESC LIMIT ?2)`,
+    userId,
+    MAX_VOUCHED_TOKENS,
+  );
 }
 
 export async function verifyOAuthToken(
@@ -132,6 +153,8 @@ export async function verifyOAuthToken(
       database_id: string | null;
       session_id: string | null;
       expires_at: number;
+      issuer: string | null;
+      claims_json: string | null;
       user_name: string | null;
     }>(
       `SELECT t.*, d.user_name FROM _oauth_tokens t
@@ -155,5 +178,8 @@ export async function verifyOAuthToken(
     databaseId: row.database_id ?? undefined,
     sessionId: row.session_id ?? undefined,
     expiresAt: row.expires_at,
+    ...(row.issuer !== null && row.claims_json !== null
+      ? { vouched: { issuer: row.issuer, claims: JSON.parse(row.claims_json) as Vouched["claims"] } }
+      : {}),
   };
 }

@@ -298,11 +298,54 @@ Hosted pages come with **native built-in Comments** rendered directly inside the
 - **Agent & CLI interoperability (`comments_manage`):** Use the first-class `comments_manage` MCP tool (or `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`) to list open/resolved threads (filter by `route`, `status`, or `@mention`), inspect a thread with replies and aggregated reactions, post new threads or replies, resolve/reopen, or delete threads and replies in one call — `author` and `resolvedBy` are stamped automatically by Flamingo. Pass `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when writing as a named agent, or use `records_watch` (`collection: "flamingo:comments"`, `recursive: true`) to long-poll for new mentions in real time.
 - **Opt-out:** Set `comments: false` (or `hideChrome: true`) on a `flamingo:pages` document to turn off the Comments UI for that page.
 
+## Side Panels: Pages Inside Another App
+
+An app can show a hosted page next to its own content, for example as a side panel of a conversation with an agent. The page is the same page, at the same address with `?flamingo_embed=1`: no Flamingo top bar or comments, a transparent background, and the app's light or dark look. Everything on this page still applies, and a page written for a panel also works opened on its own.
+
+What changes for the page is that somebody is around it, and an agent may be working with whoever looks at it:
+
+```html
+<script type="module">
+  import { createSiteClient } from "/__flamingo/client.js";
+  const { db, site } = await createSiteClient();
+  const items = db.collection("items");
+
+  // 1. State lives in the database: every viewer, and the agent, sees the same thing live.
+  items.live({ orderBy: [{ field: "createdAt", dir: "asc" }] }).subscribe(({ records }) => render(records));
+
+  // 2. Tools the app's agent can call (WebMCP).
+  document.modelContext.registerTool({
+    name: "add_item",
+    description: "Add an item to the checklist",
+    inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+    execute: async ({ text }) => (await items.create({ text })).id,
+  });
+
+  // 3. A prompt for the agent, which the person sends (or not) with a click in the app.
+  askButton.hidden = !site.host.embedded;
+  askButton.onclick = () => site.host.suggestPrompt("Finish the checklist", { label: "Finish it" });
+</script>
+```
+
+- **`site.host`** is the app around the page. `embedded` says whether there is one; `context` is `{ threadId, title }` (`null` outside an app); `appearance` is `"dark"` or `"light"` (`null` outside); `onChange(listener)` reports changes and returns a function that stops it; `suggestPrompt(text, { label })` offers up to 8,000 characters of text and returns whether it was passed on. A suggestion is never sent by itself, so call it from a click. Outside an app all of it is there and does nothing.
+- **`context` comes from the app, not from Flamingo.** Use it to label things. Never decide what someone may do by it: `site.viewer` and Security Rules do that.
+- **Tools** follow WebMCP: `document.modelContext.registerTool({ name, description, inputSchema, annotations, execute })` (also on `navigator.modelContext`). It returns `{ unregister() }` and takes `{ signal }` to go with an `AbortSignal`. Up to 64 tools; arguments and results are JSON of at most 1 MiB. What `execute` returns is the result, and what it throws is the error the agent reads. A call that takes over a minute fails. Tools act as the person looking at the page, under Security Rules. Set `annotations: { readOnlyHint: true }` on tools that change nothing.
+- **Prefer data to tools.** An agent with access to the database can already read and write its records over MCP, whether or not anyone has the page open. Register a tool for what only the open page can do, or to spare the agent from learning your schema.
+- **Who may use it:** with the default Security Rules, colleagues see the panel and only the database's owners change it, so show others a page they can read, without inputs that fail. To take input from several people, allow it in the rules; each record's `createdBy` / `updatedBy`, stamped by Flamingo, says whose it is.
+- **Panels are narrow:** often 320 to 480 px. Lay out in one column, let the page scroll, and don't use `position: fixed` bars. Leave the background unset, and take colors from the theme's CSS variables, which carry the app's values here.
+- **Changes appear by themselves:** an open panel reloads, where it was, about a second after its `flamingo:pages` files stop changing. Keep what must survive that in the database or in the URL.
+- **Copies:** copying a conversation can copy its panel. The copy is a new database of whoever asked for it, with what they may read: see [Clone a Database](templates.md#clone-a-database-in-your-organization).
+
+**No sign-in:** the app tells Flamingo who is looking, so a panel never asks anyone to sign in to Flamingo. That works for apps the Flamingo deployment trusts, and for organizations that come from those apps; a page of any other organization shows that the viewer has no access. The app never holds a key to the page, and the browser's own Flamingo session is not used. When someone signs out of the app or leaves the organization there, their panels close within about 20 minutes. Because these viewers have no Flamingo sign-in, a page in a panel can't have them connect accounts to [outside APIs](page-apis.md) or enter secrets (`site.apis.connect()` rejects with `FORBIDDEN_SCOPE`); stored bindings and APIs with the organization's own credential work.
+
+**Building an app that shows pages:** the messages between the app and the frame are defined in `packages/protocol/src/embed.ts` in Flamingo's source, which has no dependencies and can be copied; how the app vouches for its users is under "Trusted Issuers" in `docs/auth-and-sessions.md` there. Give the frame `allow="clipboard-write; fullscreen"` and the same `color-scheme` as the app's current look (otherwise browsers paint an opaque background behind it), and if it has a `sandbox` attribute, include `allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms`.
+
 ## Browser Details
 
 - **Address bar & history:** client-side routing (`history.pushState`/`replaceState`, `site.navigate`, hash changes, root-relative `<a href="/...">`) and the page title are backed by real shell-owned browser history, so Back/Forward, reloads, and deep links work (set `spaFallback: true` on your HTML entry page).
 - **Allowed in pages:** inline and module scripts, `eval`, WebAssembly, forms with JavaScript submit handlers, `alert`/`confirm`, and links between the site's own pages.
 - **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Call `site.open(url)` (or click `http://` / `https://` links to other sites) to show a Flamingo prompt with the full URL, opening in a new tab only when the viewer clicks **Open**. Non-HTTP schemes such as `mailto:` and `tel:` are not opened by the shell prompt and remain blocked by the sandbox. Save files with `site.download(data, filename)`.
 - **Not available in pages:** network requests (use the database and `site.fetch()`), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.
+- **Framing:** only Flamingo frames a page at its normal address. Other apps show it [as a side panel](#side-panels-pages-inside-another-app).
 - **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or database ends their access to the site immediately.
 - **Security headers:** the shell and the page are each served with a strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and a no-leak `Referrer-Policy`.

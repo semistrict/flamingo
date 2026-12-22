@@ -49,6 +49,7 @@ import type {
 export {
   OAUTH_COLUMN_MIGRATIONS,
   OAUTH_TABLES_SQL,
+  type IssueUserOAuthTokenInput,
   type OrgOAuthDependencies,
   type VerifiedCredential,
 } from "./org-oauth/types.ts";

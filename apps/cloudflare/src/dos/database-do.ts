@@ -304,8 +304,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /**
-   * Manifest for cloning this database into `clone` in the same organization. Cloning copies
-   * everything, so the caller must be this database's owner; it is audited here.
+   * Manifest for cloning this database into `clone` in the same organization: all of it for an
+   * owner, what Security Rules let them read for another member. Audited here.
    */
   async exportCloneManifest(
     auth: AuthContext,
@@ -314,9 +314,16 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.copyStore.exportCloneManifest(auth, clone);
   }
 
-  /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
-  async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
-    return this.stores.copyStore.exportCopyPage(cursor);
+  /**
+   * The page after `cursor` of this database's documents, read by a copy being filled from it
+   * (only what `reader` may read, when given).
+   */
+  async exportCopyPage(cursor: string | null, reader: AuthContext | null = null): Promise<DatabaseCopyPage> {
+    return this.stores.copyStore.exportCopyPage(cursor, reader);
+  }
+
+  async isPartialCopy(): Promise<boolean> {
+    return this.stores.copyStore.isPartialCopy();
   }
 
   /**

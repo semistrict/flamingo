@@ -1,4 +1,4 @@
-import { FlamingoError, renderSiteThemeHeadMarkup, type PageThemeMode } from "@flamingo/protocol";
+import { FlamingoError, renderSiteThemeHeadMarkup, type OrgThemeRecord, type PageThemeMode } from "@flamingo/protocol";
 import { assetStore } from "../../asset-store.ts";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
@@ -10,6 +10,11 @@ import { currentSiteAuth } from "../viewer.ts";
 import { expiredSandboxHtml, injectSandboxBootstrap } from "./html.ts";
 import { databaseStub, isHtml, loadTheme } from "./shared.ts";
 
+/** Inside another app, that app decides between light and dark, whatever the organization's theme says. */
+function followingApp(record: OrgThemeRecord | null): OrgThemeRecord | null {
+  return record && { ...record, theme: { ...record.theme, appearance: "system" } };
+}
+
 export async function serveSandbox(
   request: Request,
   env: Env,
@@ -18,9 +23,11 @@ export async function serveSandbox(
   search: string,
   timing: ServerTiming,
 ): Promise<Response> {
-  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
   const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(sandbox?.embed) });
   if (!sandbox) {
+    // Whether it was an embed's can no longer be told; the document holds nothing but a request to reload.
+    headers.set("Content-Security-Policy", sandboxCsp(true));
     headers.set("Content-Type", "text/html; charset=utf-8");
     headers.set("Cache-Control", "no-store");
     return new Response(expiredSandboxHtml(), { status: 403, headers });
@@ -65,7 +72,7 @@ export async function serveSandbox(
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
   const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox8-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox9-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -97,7 +104,10 @@ export async function serveSandbox(
   if (inject && typeof body === "string") {
     const sandboxBase = `/sandbox/${token}`;
     const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
-    const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
+    const themeMarkup = renderSiteThemeHeadMarkup(
+      sandbox.embed ? followingApp(themeState.record) : themeState.record,
+      themeMode,
+    );
     body = injectSandboxBootstrap(body, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup);
   }
   return new Response(body, { headers });

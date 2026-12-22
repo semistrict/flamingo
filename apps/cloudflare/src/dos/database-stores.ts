@@ -225,13 +225,15 @@ export function createDatabaseStores(input: {
     getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
     assertOrg,
     assertOwner: (auth, action) => runtime.rolesStore.assertOwner(auth, action),
+    hydrateAuth: authDeps.hydrateAuth,
+    queryRunner: runtime.queryRunner,
     actorFromAuth,
     loadRulesBundleSync: () => runtime.rulesStore.loadRulesBundleSync(),
     installRulesBundle: (auth, bundle) => runtime.rulesStore.installRulesBundle(auth, bundle),
     rulesApply: (auth, bundle) => runtime.rulesStore.rulesApply(auth, bundle),
     openCopySource: (orgId, databaseId) => {
       const source = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-      return { exportCopyPage: (cursor) => source.exportCopyPage(cursor) };
+      return { exportCopyPage: (cursor, reader) => source.exportCopyPage(cursor, reader) };
     },
     createRecord: (auth, rawCollection, rawData, opts) => runtime.writes.createRecord(auth, rawCollection, rawData, opts),
     batch: (auth, operations) => runtime.writes.batch(auth, operations),
