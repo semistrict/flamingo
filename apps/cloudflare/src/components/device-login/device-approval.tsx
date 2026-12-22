@@ -73,11 +73,11 @@ export function DeviceApproval({
           Signed in as <strong className="font-semibold">{viewer.name}</strong> in{" "}
           <strong className="font-semibold">{viewer.orgName}</strong>.
         </p>
-      ) : signInUrl ? (
+      ) : (
         <Button className="w-full" render={<a href={signInUrl} />}>
           Sign in to approve
         </Button>
-      ) : null}
+      )}
       {viewer?.impersonating ? (
         <p role="alert" className="text-destructive">
           You cannot approve a device while impersonating. Stop impersonating first.
@@ -87,7 +87,7 @@ export function DeviceApproval({
       <form onSubmit={onSubmit} className="space-y-3">
         {viewer ? (
           <DecisionButtons disabled={submitting || viewer.impersonating} />
-        ) : signInUrl ? (
+        ) : (
           <details className="rounded-lg border border-border p-3">
             <summary className="cursor-pointer text-xs text-muted-foreground">Or use an API key or ID token</summary>
             <div className="mt-3 space-y-3">
@@ -95,11 +95,6 @@ export function DeviceApproval({
               <DecisionButtons disabled={submitting} />
             </div>
           </details>
-        ) : (
-          <>
-            <CredentialFields />
-            <DecisionButtons disabled={submitting} />
-          </>
         )}
         {error ? (
           <p role="alert" className="text-destructive">

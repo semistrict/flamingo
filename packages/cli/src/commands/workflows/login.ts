@@ -130,9 +130,10 @@ async function runDeviceLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServe
       profile: ctx.profile,
       status: "pending",
       verificationUrl: pending.verificationUrl,
+      verificationUrlComplete: pending.verificationUrlComplete,
       userCode: pending.userCode,
       expiresAt: pending.expiresAt,
-      next: `Ask the user to open verificationUrl, check the code and approve. Then run: ${sameCommand}`,
+      next: `Ask the user to open verificationUrl and enter userCode (or open verificationUrlComplete and compare the code), then approve. Then run: ${sameCommand}`,
     });
     return;
   }
@@ -142,7 +143,11 @@ async function runDeviceLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServe
       "",
       `  ${pending.verificationUrl}`,
       "",
-      `Check that it shows ${pending.userCode}, then approve.`,
+      "and enter this code:",
+      "",
+      `  ${pending.userCode}`,
+      "",
+      `Or open ${pending.verificationUrlComplete} and check that it shows the same code.`,
       `Waiting until ${pending.expiresAt}. If this command is interrupted, run it again to keep waiting.`,
     ].join("\n"),
   );

@@ -18,7 +18,7 @@ function remoteCli(configDir: string, ...args: string[]) {
   return { output: () => output, exited };
 }
 
-test("signs a remote CLI in from a browser elsewhere, on a server without Bouncer", async ({ page, stateRoot }) => {
+test("signs a remote CLI in with a code entered in a browser elsewhere, on a server without Bouncer", async ({ page, stateRoot }) => {
   const server = await WorkerProcess.start({
     name: "no-bouncer",
     stateDir: path.join(stateRoot, "state"),
@@ -40,8 +40,14 @@ test("signs a remote CLI in from a browser elsewhere, on a server without Bounce
     await expect.poll(waiting.output).toContain(userCode);
 
     await page.goto(verificationUrl);
+    await page.getByLabel("Enter the code shown in your terminal.").fill(userCode.toLowerCase());
+    await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByText(userCode)).toBeVisible();
     await expect(page.getByText(`Remote Agent on ${hostname()}`)).toBeVisible();
+    // The page offers this site's sign-in whatever that is, and other credentials beside it.
+    const returnTo = encodeURIComponent(`/device?user_code=${userCode}`);
+    await expect(page.getByText("Sign in to approve")).toHaveAttribute("href", `/auth/login?return_to=${returnTo}`);
+    await page.getByText("Or use an API key or ID token").click();
     await page.getByLabel("API key or ID token").fill("flg_wrong");
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByRole("alert")).toHaveText("This is not a valid API key or token.");
@@ -61,7 +67,7 @@ test("signs a remote CLI in from a browser elsewhere, on a server without Bounce
     expect(after.output()).toContain("--device");
 
     // A used code is refused, and the page asks for another.
-    await page.goto(verificationUrl);
+    await page.goto(`${verificationUrl}?user_code=${userCode}`);
     await expect(page.getByLabel("Enter the code shown in your terminal.")).toBeVisible();
   } finally {
     await server.stop();

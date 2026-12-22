@@ -92,6 +92,7 @@ describe("flamingo login --device", () => {
     fake.state.polls = [failure("authorization_pending", 400, true), new TypeError("fetch failed")];
     expect(await login(), stderr.join("\n")).toBe(0);
 
+    expect(stderr.join("\n")).toMatch(/\n  https:\/\/flamingo\.example\.org\/device\n[^]*\n  BCDF-GHJK\n/);
     expect(stderr.join("\n")).toContain(`${server}/device?user_code=BCDF-GHJK`);
     expect(stderr.join("\n")).toContain("Signed in to");
     expect(openUrl).not.toHaveBeenCalled();
@@ -108,7 +109,8 @@ describe("flamingo login --device", () => {
     expect(await login("--no-wait")).toBe(0);
     expect(JSON.parse(stdout.join("\n"))).toMatchObject({
       status: "pending",
-      verificationUrl: `${server}/device?user_code=BCDF-GHJK`,
+      verificationUrl: `${server}/device`,
+      verificationUrlComplete: `${server}/device?user_code=BCDF-GHJK`,
       userCode: "BCDF-GHJK",
       next: expect.stringContaining(`login --device --server ${server}`),
     });

@@ -61,7 +61,7 @@ npx @semistrict/flamingo status
 Plain `login` receives the sign-in on `127.0.0.1`, so its browser must run on the same machine as the CLI (with or without `--no-browser`). Everywhere else, use `login --device`:
 
 1. The CLI prints a link and a code, then waits.
-2. Open the link in a browser on any machine, check that it shows the same code, and approve.
+2. Open the link in a browser on any machine, enter the code, and approve. (The CLI also prints a link with the code already entered: check that it shows the same code.)
 3. The CLI stores the sign-in and exits. It refreshes itself for up to 90 days; then sign in again. `flamingo logout` ends it at once, on the server too.
 
 A code is valid for 15 minutes. If the command is interrupted, run it again to keep waiting for the same code.
@@ -74,7 +74,7 @@ npx @semistrict/flamingo login --device --no-wait --server https://flamingo.semi
 npx @semistrict/flamingo login --device --server https://flamingo.semistrict.com
 ```
 
-The device gets the permissions of the person who approves it, in the organization they are signed in to. `connections:manage` is not included: manage API connections with `login --connections` or in the Console. On a server without browser sign-in, the page takes an API key or an OIDC ID token instead.
+The device gets the permissions of the person who approves it, in the organization they are signed in to. `connections:manage` is not included: manage API connections with `login --connections` or in the Console. You approve with however you sign in to that Flamingo site; an API key or an OIDC ID token works too.
 
 When a human opens the **Claim URL** printed by `npx @semistrict/flamingo login --temporary` and signs in, the temporary workspace is promoted in-place to a permanent organization with the exact same `orgId` and databases (lifting temporary bounds: 10,000 ops, 50 MiB storage, 5 databases). `npx @semistrict/flamingo login --temporary` refuses to overwrite an existing login unless `--force` is passed.
 

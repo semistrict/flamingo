@@ -23,6 +23,7 @@ export {
   extractOrgFromOAuthToken,
   isAccessTokenJwt,
   isBouncerAccessToken,
+  isPersonalCredential,
 } from "./auth/tokens.ts";
 
 export { requireOidcAudience } from "./auth/oidc.ts";

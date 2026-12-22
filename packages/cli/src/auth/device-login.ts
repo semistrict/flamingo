@@ -43,7 +43,8 @@ export async function startDeviceLogin(target: DeviceLoginTarget, deviceName: st
   const pending: PendingDeviceLogin = {
     deviceCode: started.device_code,
     userCode: started.user_code,
-    verificationUrl: started.verification_uri_complete,
+    verificationUrl: started.verification_uri,
+    verificationUrlComplete: started.verification_uri_complete,
     expiresAt: new Date(Date.now() + started.expires_in * 1000).toISOString(),
     intervalSeconds: started.interval,
   };

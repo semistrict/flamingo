@@ -14,18 +14,19 @@ import {
   type DeviceLoginTokenResponse,
 } from "@flamingo/protocol";
 import { authDisplayName } from "@flamingo/core";
-import { extractOrgFromOAuthToken, isBouncerAccessToken } from "../auth.ts";
-import { getBouncerIssuerUrl, resolveAppOrigin } from "../bouncer.ts";
+import { isPersonalCredential } from "../auth.ts";
 import { createDeviceCode, formatUserCode, generateUserCode, parseDeviceCode, parseUserCode } from "../device-codes.ts";
 import { invalidRefreshTokenError, parseRefreshToken } from "../dos/org-oauth/device-logins.ts";
+import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
+import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
-import { apiSession } from "./shared.ts";
 
 /**
  * Device login (RFC 8628), for a CLI on a machine other than the browser's: Flamingo issues the
- * codes and tokens itself, so it works with or without Bouncer.
+ * codes and tokens itself. It does not know how people sign in to this site: the caller passes
+ * `readSession`, and nothing here may depend on Bouncer.
  *
  * 1. `POST /oauth/device_authorization`: the client gets a device code and a code to show.
  * 2. `/device` (page) and `POST /oauth/device`: a signed-in person approves or refuses that code.
@@ -47,13 +48,21 @@ export const DEVICE_LOGIN_METADATA = {
   grantTypes: [DEVICE_CODE_GRANT_TYPE, "refresh_token"],
 } as const;
 
-export async function handleDeviceLoginRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+/** Who is signed in to this site in the request's browser, or `null`. */
+export type ReadSession = (request: Request, env: Env) => Promise<FlamingoSession | null>;
+
+export async function handleDeviceLoginRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  readSession: ReadSession,
+): Promise<Response | null> {
   if (request.method !== "POST") return null;
   switch (url.pathname) {
     case DEVICE_LOGIN_METADATA.authorizationPath:
-      return Response.json(await startDeviceLogin(request, env), NO_STORE);
+      return Response.json(await startDeviceLogin(request, env, url), NO_STORE);
     case "/oauth/device":
-      return Response.json(await decideDeviceLogin(request, env, url), NO_STORE);
+      return Response.json(await decideDeviceLogin(request, env, url, readSession), NO_STORE);
     case DEVICE_LOGIN_METADATA.revocationPath: {
       const { token } = await readOAuthParams(request);
       const orgId = token && parseRefreshToken(token)?.orgId;
@@ -65,7 +74,7 @@ export async function handleDeviceLoginRequest(request: Request, env: Env, url: 
   }
 }
 
-async function startDeviceLogin(request: Request, env: Env): Promise<DeviceAuthorizationResponse> {
+async function startDeviceLogin(request: Request, env: Env, url: URL): Promise<DeviceAuthorizationResponse> {
   const params = await readOAuthParams(request);
   requireCliClient(params.client_id);
   const requested = (params.scope ?? FLAMINGO_MCP_SCOPES.join(" ")).split(/\s+/);
@@ -89,7 +98,7 @@ async function startDeviceLogin(request: Request, env: Env): Promise<DeviceAutho
     });
     // Another login is using this code: draw a new one.
     if (!opened) continue;
-    const page = new URL("/device", resolveAppOrigin(env, request));
+    const page = new URL("/device", resolvePrimaryOrigin(env, url));
     const direct = new URL(page);
     direct.searchParams.set("user_code", formatUserCode(userCode));
     return {
@@ -104,7 +113,12 @@ async function startDeviceLogin(request: Request, env: Env): Promise<DeviceAutho
 }
 
 /** Approve or refuse a login, from the `/device` page or with a bearer credential. */
-async function decideDeviceLogin(request: Request, env: Env, url: URL): Promise<{ status: "approved" | "denied" }> {
+async function decideDeviceLogin(
+  request: Request,
+  env: Env,
+  url: URL,
+  readSession: ReadSession,
+): Promise<{ status: "approved" | "denied" }> {
   const params = await readOAuthParams(request);
   const userCode = parseUserCode(params.user_code ?? "");
   if (!userCode) throw unknownUserCodeError();
@@ -113,7 +127,7 @@ async function decideDeviceLogin(request: Request, env: Env, url: URL): Promise<
   }
   const token = bearerTokenFrom(request) ?? (params.user_token?.trim() || null);
   const { auth, uid } = await resolveApprover(env, request, url, {
-    session: token ? null : await apiSession(request, env),
+    session: token ? null : await readSession(request, env),
     token,
     orgId: params.org_id?.trim() || undefined,
   });
@@ -126,7 +140,7 @@ async function decideDeviceLogin(request: Request, env: Env, url: URL): Promise<
     return { status: "denied" };
   }
 
-  assertMayApprove(env, auth, token);
+  assertMayApprove(auth, token);
   const scopes = pending.scopes.filter((scope) => mayGrant(auth, scope));
   if (scopes.length === 0) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Your credential has none of the permissions this device asks for.", {
@@ -145,13 +159,13 @@ async function decideDeviceLogin(request: Request, env: Env, url: URL): Promise<
  * A device login lasts months, so only a person's own sign-in may start one: not an agent, and not
  * an access token, which a client holds for an hour on someone's behalf.
  */
-function assertMayApprove(env: Env, auth: AuthContext, token: string | null): void {
+function assertMayApprove(auth: AuthContext, token: string | null): void {
   if (auth.principalType !== "user") {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Only a person can approve a device login.", {
       hint: "Agents sign in with their own OAuth client credentials.",
     });
   }
-  if (token && (extractOrgFromOAuthToken(token) || isBouncerAccessToken(token, getBouncerIssuerUrl(env)))) {
+  if (token && !isPersonalCredential(token)) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "An OAuth access token cannot approve a device login.", {
       hint: "Approve it signed in to your browser, or with your API key or OIDC ID token.",
     });

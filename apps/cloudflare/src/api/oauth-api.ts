@@ -8,7 +8,7 @@ import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
 import { apiSession } from "./shared.ts";
 
 export async function handleOAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
-  const deviceLogin = await handleDeviceLoginRequest(request, env, url);
+  const deviceLogin = await handleDeviceLoginRequest(request, env, url, apiSession);
   if (deviceLogin) return deviceLogin;
 
   if (url.pathname === "/.well-known/oauth-authorization-server") {
