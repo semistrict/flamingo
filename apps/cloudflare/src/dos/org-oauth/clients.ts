@@ -28,10 +28,11 @@ export function migrateTenantScopesSync(deps: OrgOAuthDependencies): void {
   }
 }
 
-/** Prune expired OAuth tokens and single-use PKCE authorization codes. */
+/** Prune expired OAuth tokens, device logins and single-use PKCE authorization codes. */
 export function pruneExpiredSync(deps: OrgOAuthDependencies, now: number): void {
   deps.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
   deps.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+  deps.sql.exec("DELETE FROM _device_logins WHERE expires_at < ?", now);
 }
 
 const ALLOWED_OAUTH_SCOPES = new Set<string>(FLAMINGO_MCP_SCOPES);

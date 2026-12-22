@@ -22,6 +22,8 @@ export {
   getBouncerClient,
   getBouncerIssuerUrl,
   isBouncerAppAdmin,
+  isBouncerConfigured,
+  resolveAppOrigin,
 } from "./bouncer/client.ts";
 
 export {

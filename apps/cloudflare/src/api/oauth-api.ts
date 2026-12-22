@@ -1,11 +1,16 @@
 import { doNames, FLAMINGO_MCP_SCOPES, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { bearerTokenFrom, isPositivelySameOrigin } from "../http.ts";
-import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
+import { bearerTokenFrom } from "../http.ts";
+import { isBouncerConfigured } from "../bouncer.ts";
 import { validateOAuthRedirectUri } from "../dos/org-oauth/clients.ts";
+import { DEVICE_LOGIN_METADATA, handleDeviceLoginRequest, redeemDeviceLoginGrant } from "./device-login-api.ts";
+import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
 import { apiSession } from "./shared.ts";
 
 export async function handleOAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+  const deviceLogin = await handleDeviceLoginRequest(request, env, url, apiSession);
+  if (deviceLogin) return deviceLogin;
+
   if (url.pathname === "/.well-known/oauth-authorization-server") {
     return Response.json({
       issuer: url.origin,
@@ -13,7 +18,9 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       token_endpoint: `${url.origin}/oauth/token`,
       registration_endpoint: `${url.origin}/oauth/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "client_credentials"],
+      device_authorization_endpoint: `${url.origin}${DEVICE_LOGIN_METADATA.authorizationPath}`,
+      revocation_endpoint: `${url.origin}${DEVICE_LOGIN_METADATA.revocationPath}`,
+      grant_types_supported: ["authorization_code", "client_credentials", ...DEVICE_LOGIN_METADATA.grantTypes],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       scopes_supported: [...FLAMINGO_MCP_SCOPES],
@@ -33,7 +40,9 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
     if (!orgId) {
       // Clients live in one organization's OrgDO: there is no org-less client registry.
       throw new FlamingoError("INVALID_QUERY", "org_id is required for OAuth client registration.", {
-        hint: "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its org_id).",
+        hint: isBouncerConfigured(env)
+          ? "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its org_id)."
+          : "Pass the org_id of the organization the client is for. To sign in the Flamingo CLI, run: npx @semistrict/flamingo login --device",
       });
     }
     const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
@@ -64,48 +73,15 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
       );
     }
 
-    if (!userToken && session && !isPositivelySameOrigin(request, url)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Cross-origin OAuth authorization requests using a browser session are not allowed.",
-        { hint: "Approve OAuth consent from the Flamingo authorization page on this origin." },
-      );
-    }
-
-    if (!userToken && session?.impersonating) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Cannot approve OAuth authorization while impersonating.",
-        { hint: "Stop impersonating first." },
-      );
-    }
-
     const redirectTarget = validateOAuthRedirectUri(redirectUri);
 
-    const auth =
-      !userToken && session
-        ? await resolveAuthFromBouncerSession(env, session, {
-            orgId,
-            databaseId: params.database_id,
-            sessionId: params.session_id,
-          })
-        : await resolveAuthContext(env, {
-            orgId,
-            token: userToken,
-            origin: url.origin,
-            databaseId: params.database_id,
-            sessionId: params.session_id,
-          });
-    if (!auth.uid) {
-      throw new FlamingoError("UNAUTHENTICATED", "User authentication required to approve OAuth consent.");
-    }
-    if (auth.claims?.act !== undefined && auth.claims.act !== null) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Cannot approve OAuth authorization while impersonating.",
-        { hint: "Stop impersonating first." },
-      );
-    }
+    const { uid } = await resolveApprover(env, request, url, {
+      session,
+      token: userToken,
+      orgId,
+      databaseId: params.database_id,
+      sessionId: params.session_id,
+    });
 
     const requestedScopes = (params.scope ?? "org:read data:read data:write")
       .split(/\s+/)
@@ -114,7 +90,7 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
     const { code, expiresIn } = await orgStub.createAuthorizationCode({
       clientId,
       redirectUri,
-      userId: auth.uid,
+      userId: uid,
       codeChallenge,
       codeChallengeMethod,
       scopes: requestedScopes,
@@ -137,6 +113,8 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
 
   if (url.pathname === "/oauth/token" && request.method === "POST") {
     const body = await readOAuthParams(request);
+    const deviceTokens = await redeemDeviceLoginGrant(env, body);
+    if (deviceTokens) return deviceTokens;
     if (!body.org_id) {
       throw new FlamingoError("INVALID_QUERY", "org_id is required on /oauth/token.");
     }
@@ -177,27 +155,8 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
 
     throw new FlamingoError(
       "INVALID_QUERY",
-      "Unsupported grant_type. Use 'authorization_code' (with S256 PKCE) or 'client_credentials'.",
+      "Unsupported grant_type. Use 'authorization_code' (with S256 PKCE), 'client_credentials', a device code, or 'refresh_token' (device logins).",
     );
   }
   return null;
-}
-
-async function readOAuthParams(request: Request): Promise<Record<string, string | undefined>> {
-  const ct = request.headers.get("Content-Type") ?? "";
-  if (ct.includes("application/json")) {
-    const raw = (await request.json()) as Record<string, unknown>;
-    const out: Record<string, string | undefined> = {};
-    for (const [k, v] of Object.entries(raw)) {
-      if (typeof v === "string") out[k] = v;
-    }
-    return out;
-  }
-  const text = await request.text();
-  const params = new URLSearchParams(text);
-  const out: Record<string, string | undefined> = {};
-  for (const [k, v] of params.entries()) {
-    out[k] = v;
-  }
-  return out;
 }

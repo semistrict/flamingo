@@ -20,6 +20,8 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   "api_key.create": "Created API key",
   "api_key.revoke": "Revoked API key",
   "agent.register": "Registered agent",
+  "device_login.create": "Signed in a device",
+  "device_login.revoke": "Signed out a device",
   "rules.apply": "Applied rules",
   "role.set": "Updated role",
   "checkpoint.create": "Created checkpoint",
@@ -50,6 +52,8 @@ export const ORG_FILTER_ACTIONS: AuditAction[] = [
   "org.theme.reset",
   "api_key.create",
   "agent.register",
+  "device_login.create",
+  "device_login.revoke",
 ];
 
 export const DB_FILTER_ACTIONS: AuditAction[] = [

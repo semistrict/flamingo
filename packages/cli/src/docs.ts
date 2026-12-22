@@ -156,7 +156,7 @@ description: Build and operate databases, Security Rules, live hosted apps (flam
 
 # Flamingo Agent Skill
 
-Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in with \`npx @semistrict/flamingo login --server https://flamingo.semistrict.com\` or add \`--temporary\` for a new workspace without a browser. The package includes all guides and agent skills.
+Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in with \`npx @semistrict/flamingo login --server https://flamingo.semistrict.com\` (add \`--device\` when the browser is on another machine: with \`--no-wait\` it prints a link and code to give the user, and running it again without \`--no-wait\` finishes signing in), or add \`--temporary\` for a new workspace without a browser. The package includes all guides and agent skills.
 
 ## 0. Discover Context & Embedded Docs (Offline)
 

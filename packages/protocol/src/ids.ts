@@ -18,6 +18,7 @@ export const ID_PREFIXES = {
   dataKey: "dk",
   identity: "idn",
   secretRequest: "sreq",
+  deviceLogin: "dvl",
   audit: "aud",
 } as const;
 
@@ -132,4 +133,6 @@ export const doNames = {
   user: (userId: string) => `usr:${userId}`,
   member: (orgId: string, principalId: string) => `mem:${orgId}:${principalId}`,
   database: (orgId: string, databaseId: string) => `db:${orgId}:${databaseId}`,
+  /** A pending device login, kept by a `UserDO` of its own until it is redeemed or expires. */
+  deviceCode: (userCode: string) => `dev:${userCode}`,
 } as const;

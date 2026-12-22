@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as ConsoleRouteImport } from './routes/_console'
+import { Route as DeviceRouteImport } from './routes/device'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ConsoleIndexRouteImport } from './routes/_console.index'
@@ -34,6 +35,11 @@ import { Route as DatabasesDatabaseIdTabRouteImport } from './routes/databases.$
 
 const ConsoleRoute = ConsoleRouteImport.update({
   id: '/_console',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceRoute = DeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyRoute = PrivacyRouteImport.update({
@@ -145,6 +151,7 @@ const DatabasesDatabaseIdTabRoute = DatabasesDatabaseIdTabRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof ConsoleIndexRoute
+  '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
   '/settings': typeof SettingsRouteWithChildren
   '/databases': typeof ConsoleDatabasesRoute
@@ -167,6 +174,7 @@ export interface FileRoutesByFullPath {
   '/databases/$databaseId/': typeof DatabasesDatabaseIdIndexRoute
 }
 export interface FileRoutesByTo {
+  '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
   '/databases': typeof ConsoleDatabasesRoute
   '/edited': typeof ConsoleEditedRoute
@@ -190,6 +198,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_console': typeof ConsoleRouteWithChildren
+  '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
   '/settings': typeof SettingsRouteWithChildren
   '/_console/databases': typeof ConsoleDatabasesRoute
@@ -216,6 +225,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/device'
     | '/privacy'
     | '/settings'
     | '/databases'
@@ -238,6 +248,7 @@ export interface FileRouteTypes {
     | '/databases/$databaseId/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/device'
     | '/privacy'
     | '/databases'
     | '/edited'
@@ -260,6 +271,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_console'
+    | '/device'
     | '/privacy'
     | '/settings'
     | '/_console/databases'
@@ -285,6 +297,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   ConsoleRoute: typeof ConsoleRouteWithChildren
+  DeviceRoute: typeof DeviceRoute
   PrivacyRoute: typeof PrivacyRoute
   SettingsRoute: typeof SettingsRouteWithChildren
   DatabasesDatabaseIdRoute: typeof DatabasesDatabaseIdRouteWithChildren
@@ -300,6 +313,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof ConsoleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/privacy': {
@@ -512,6 +532,7 @@ const DatabasesDatabaseIdRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   ConsoleRoute: ConsoleRouteWithChildren,
+  DeviceRoute: DeviceRoute,
   PrivacyRoute: PrivacyRoute,
   SettingsRoute: SettingsRouteWithChildren,
   DatabasesDatabaseIdRoute: DatabasesDatabaseIdRouteWithChildren,

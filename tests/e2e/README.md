@@ -29,6 +29,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | Spec | What it proves |
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
+| `device-login.spec.ts` | `login --device` on a Worker without Bouncer: the CLI waits, a browser elsewhere approves with an API key, then the session works and `logout` ends it |
 | `views.spec.ts` | Single-use links, concurrent shared tabs, scroll and selection reads, transient highlighting, ARIA refs, live text previews, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |

@@ -1,4 +1,4 @@
-import type { OidcProviderConfig } from "@flamingo/protocol";
+import type { DeviceLoginTokenResponse, OidcProviderConfig } from "@flamingo/protocol";
 import {
   issueApiKey,
   listAgentSummariesSync,
@@ -20,6 +20,11 @@ import {
   type OAuthClientPublicInfo,
 } from "./org-oauth/clients.ts";
 import {
+  createDeviceLogin,
+  refreshDeviceLogin,
+  revokeDeviceLogin,
+} from "./org-oauth/device-logins.ts";
+import {
   exchangeAgentClientCredentials,
   issueUserOAuthToken,
   verifyOAuthToken,
@@ -27,6 +32,7 @@ import {
 import type {
   AgentSummary,
   CreateAuthorizationCodeInput,
+  CreateDeviceLoginInput,
   ExchangeAgentClientCredentialsInput,
   ExchangeAuthorizationCodeInput,
   IssueApiKeyInput,
@@ -41,6 +47,7 @@ import type {
 } from "./org-oauth/types.ts";
 
 export {
+  OAUTH_COLUMN_MIGRATIONS,
   OAUTH_TABLES_SQL,
   type OrgOAuthDependencies,
   type VerifiedCredential,
@@ -48,8 +55,8 @@ export {
 
 /**
  * Org-local Agent Registration, API Keys, OAuth 2.1 Clients / Auth Codes / Tokens,
- * and OIDC Providers store (`_agents`, `_api_keys`, `_oauth_clients`, `_oauth_auth_codes`,
- * `_oauth_tokens`, `_oidc_providers`).
+ * Device Logins and OIDC Providers store (`_agents`, `_api_keys`, `_oauth_clients`,
+ * `_oauth_auth_codes`, `_oauth_tokens`, `_device_logins`, `_oidc_providers`).
  */
 export class OrgOAuthStore {
   constructor(private readonly deps: OrgOAuthDependencies) {}
@@ -59,7 +66,7 @@ export class OrgOAuthStore {
     migrateTenantScopesSync(this.deps);
   }
 
-  /** Prune expired OAuth tokens and single-use PKCE authorization codes. */
+  /** Prune expired OAuth tokens, device logins and single-use PKCE authorization codes. */
   pruneExpiredSync(now: number): void {
     pruneExpiredSync(this.deps, now);
   }
@@ -122,6 +129,21 @@ export class OrgOAuthStore {
     input: ExchangeAuthorizationCodeInput,
   ): Promise<OAuthTokenResponse> {
     return exchangeAuthorizationCode(this.deps, input);
+  }
+
+  /** Sign a device in as the user who approved it, and return its first tokens. */
+  async createDeviceLogin(input: CreateDeviceLoginInput): Promise<DeviceLoginTokenResponse> {
+    return createDeviceLogin(this.deps, input);
+  }
+
+  /** Exchange a device login's refresh token for new tokens. */
+  async refreshDeviceLogin(refreshToken: string): Promise<DeviceLoginTokenResponse> {
+    return refreshDeviceLogin(this.deps, refreshToken);
+  }
+
+  /** Sign a device out, given its refresh token. */
+  async revokeDeviceLogin(refreshToken: string): Promise<void> {
+    return revokeDeviceLogin(this.deps, refreshToken);
   }
 
   async verifyOAuthToken(token: string): Promise<VerifiedCredential | null> {

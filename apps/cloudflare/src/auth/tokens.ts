@@ -1,4 +1,5 @@
 import { decodeBase64UrlJson, isOpaqueAccessToken } from "@bouncer/client";
+import { parseApiKey } from "@flamingo/protocol";
 
 /** The JWS `alg` of Post-Quantum ML-DSA-65 (FIPS 204) tokens, which `jose` cannot verify. */
 export const ML_DSA_65_ALG = "ML-DSA-65";
@@ -47,4 +48,13 @@ export function isAccessTokenJwt(jwt: string): boolean {
   const header = decodeJwtHeaderUnsafe(jwt);
   const typ = typeof header?.typ === "string" ? header.typ.toLowerCase() : "";
   return typ === "at+jwt" || typ === "application/at+jwt";
+}
+
+/**
+ * Whether a credential is a person's own sign-in: an API key, or an ID token of any provider. Every
+ * other kind is an access token, which a client holds for a while on someone's behalf.
+ */
+export function isPersonalCredential(token: string): boolean {
+  if (parseApiKey(token)) return true;
+  return decodeJwtHeaderUnsafe(token) !== null && !isAccessTokenJwt(token);
 }

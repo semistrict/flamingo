@@ -9,7 +9,7 @@ See the [design for sharing API connections](api-connections.md) for ownership a
 | Durable Object | Routing Key (`getByName`) | Scope & Responsibility |
 | :--- | :--- | :--- |
 | **`OrgDO`** | `tnt:<orgId>` | Top-level org config, billing plan, database catalog, OIDC/JWKS IdP configs, registered `Agent`s, org-wide quota leases, durable SQLite usage ledger, and Alarm-driven billing export. |
-| **`UserDO`** | `usr:<userId>` (lookup via `idp:<sha256(issuer|sub)>` alias DO or deterministic ID) | Global human user identity mapping from external OIDC `(issuer, sub)`, global user profile, and index of `orgId`s the user belongs to. |
+| **`UserDO`** | `usr:<userId>` (lookup via `idp:<sha256(issuer|sub)>` alias DO or deterministic ID); `dev:<userCode>` for a pending device login | Global human user identity mapping from external OIDC `(issuer, sub)`, global user profile, and index of `orgId`s the user belongs to. A `dev:` instance holds only one device login, until it is redeemed or expires. |
 | **`MemberDO`** | `mem:<orgId>:<principalId>` | Per-org membership for a human `User` or first-class `Agent`: roles, scoped database grants, per-principal quota caps, and per-principal usage attribution. |
 | **`DatabaseDO`** | `db:<orgId>:<databaseId>` | Isolated reactive BaaS (up to 10 GB embedded SQLite): schemaless collections/records, opt-in equality indexes with a query scan cap (5000 documents, 16 MiB), Security Rules, `AgentSession`s, asset ledger/GC, `$ref` links, hibernating LiveQuery WebSockets, PITR checkpoints, and local op-quota lease. |
 

@@ -75,6 +75,12 @@ export async function resolveExternalOidcAuth(
   token: string,
   opts: ResolveAuthOptions,
 ): Promise<AuthContext> {
+  // The last kind of credential tried: a mistyped API key ends up here too.
+  if (!decodeJwtHeaderUnsafe(token)) {
+    throw new FlamingoError("UNAUTHENTICATED", "This is not a valid API key or token.", {
+      hint: "Check that the whole key or token was copied.",
+    });
+  }
   if (!opts.orgId) {
     throw new FlamingoError(
       "UNAUTHENTICATED",

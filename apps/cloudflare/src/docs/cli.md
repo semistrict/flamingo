@@ -40,6 +40,9 @@ If discovery is unavailable, the CLI falls back to the commands bundled with you
 # 1. Sign in with OAuth 2.1 in your browser (requires explicit base URL and saves it)
 npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 
+# Or, when your browser is on another machine (SSH, a container, a remote agent): approve a code there
+npx @semistrict/flamingo login --device --server https://flamingo.semistrict.com
+
 # Or, for AI coding agents without a browser: provision an instant temporary workspace
 # (solves a Proof-of-Work challenge, lives 60 minutes, prints a single-use Claim URL, and saves the server URL)
 npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com --workspace-name "Scratch App"
@@ -52,6 +55,26 @@ npx @semistrict/flamingo status
 ```
 
 `npx @semistrict/flamingo login` (including `--temporary`) always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to `~/.config/flamingo/config.json` on success so subsequent commands use it automatically.
+
+### Signing in from a remote machine
+
+Plain `login` receives the sign-in on `127.0.0.1`, so its browser must run on the same machine as the CLI (with or without `--no-browser`). Everywhere else, use `login --device`:
+
+1. The CLI prints a link and a code, then waits.
+2. Open the link in a browser on any machine, enter the code, and approve. (The CLI also prints a link with the code already entered: check that it shows the same code.)
+3. The CLI stores the sign-in and exits. It refreshes itself for up to 90 days; then sign in again. `flamingo logout` ends it at once, on the server too.
+
+A code is valid for 15 minutes. If the command is interrupted, run it again to keep waiting for the same code.
+
+**Agents** whose output reaches the user only after a command ends should not wait in the first command:
+
+```sh
+npx @semistrict/flamingo login --device --no-wait --server https://flamingo.semistrict.com   # prints { verificationUrl, userCode, ... }
+# Give the user verificationUrl and userCode. Then finish the same login:
+npx @semistrict/flamingo login --device --server https://flamingo.semistrict.com
+```
+
+The device gets the permissions of the person who approves it, in the organization they are signed in to. `connections:manage` is not included: manage API connections with `login --connections` or in the Console. You approve with however you sign in to that Flamingo site; an API key or an OIDC ID token works too.
 
 When a human opens the **Claim URL** printed by `npx @semistrict/flamingo login --temporary` and signs in, the temporary workspace is promoted in-place to a permanent organization with the exact same `orgId` and databases (lifting temporary bounds: 10,000 ops, 50 MiB storage, 5 databases). `npx @semistrict/flamingo login --temporary` refuses to overwrite an existing login unless `--force` is passed.
 

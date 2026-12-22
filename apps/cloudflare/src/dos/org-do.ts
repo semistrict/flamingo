@@ -35,7 +35,8 @@ import {
 } from "./org-templates.ts";
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
-import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
+import { OAUTH_COLUMN_MIGRATIONS, OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
+import type { CreateDeviceLoginInput } from "./org-oauth/types.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
@@ -48,6 +49,7 @@ import {
   type AuditActor,
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
+  type DeviceLoginTokenResponse,
   type DatabaseFolder,
   type DatabaseCopyOrigin,
   type DatabaseMeta,
@@ -67,7 +69,7 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { reportDatabaseActivity } from "../activity.ts";
-import { checkBouncerOrgExists, listBouncerOrgMembersAsApp } from "../bouncer.ts";
+import { checkBouncerOrgExists, isBouncerConfigured, listBouncerOrgMembersAsApp } from "../bouncer.ts";
 import { normalizeSubdomainBase } from "../lib/site-url.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
@@ -131,7 +133,7 @@ export class OrgDO extends FlamingoDurableObject {
         this.folders.enqueueAllDatabasesInheritedRoleSyncSync(nowMs),
       dispatchInheritedRoleSync: (enqueuedCount) =>
         this.folders.dispatchInheritedRoleSync(enqueuedCount),
-      hasBouncerOriginSeed: () => Boolean(this.env.BOUNCER_ORIGIN_SEED),
+      hasBouncerOriginSeed: () => isBouncerConfigured(this.env),
       checkBouncerOrgExists: (origin, bouncerOrgId) => checkBouncerOrgExists(this.env, origin, bouncerOrgId),
     });
     this.teams = new OrgTeamStore(ctx.storage.sql, {
@@ -292,6 +294,7 @@ export class OrgDO extends FlamingoDurableObject {
           ...ORG_META_COLUMN_MIGRATIONS,
           ...DATABASE_COLUMN_MIGRATIONS,
           ...SITE_COLUMN_MIGRATIONS,
+          ...OAUTH_COLUMN_MIGRATIONS,
         ]);
         migrateLegacyConnectionGrantsSync(this.ctx.storage.sql);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
@@ -947,6 +950,24 @@ export class OrgDO extends FlamingoDurableObject {
     ttlSeconds?: number;
   }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
     return this.oauth.exchangeAuthorizationCode(input);
+  }
+
+  /** Sign a device in as the user who approved it, and return its first tokens. */
+  async createDeviceLogin(input: CreateDeviceLoginInput): Promise<DeviceLoginTokenResponse> {
+    const tokens = await this.oauth.createDeviceLogin(input);
+    this.events.emit(["audit"]);
+    return tokens;
+  }
+
+  /** Exchange a device login's refresh token for new tokens; reusing an old one ends the login. */
+  async refreshDeviceLogin(refreshToken: string): Promise<DeviceLoginTokenResponse> {
+    return this.oauth.refreshDeviceLogin(refreshToken);
+  }
+
+  /** Sign a device out, given its refresh token. */
+  async revokeDeviceLogin(refreshToken: string): Promise<void> {
+    await this.oauth.revokeDeviceLogin(refreshToken);
+    this.events.emit(["audit"]);
   }
 
   async verifyOAuthToken(token: string): Promise<VerifiedCredential | null> {

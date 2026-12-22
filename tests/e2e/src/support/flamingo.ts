@@ -55,6 +55,8 @@ export interface Org {
   baseUrl: string;
   orgId: string;
   ownerUserId: string;
+  /** The owner's API key (all scopes), which signs them in where there is no Bouncer. */
+  ownerApiKey: string;
   /** OAuth 2.1 access token of the organization's admin agent (all scopes). */
   token: string;
   mcp: McpClient;
@@ -75,6 +77,7 @@ export async function bootstrapOrg(baseUrl: string, name = "E2E Org"): Promise<O
   const boot = (await bootRes.json()) as {
     orgId: string;
     ownerUserId: string;
+    ownerApiKey: string;
     agent: { agentId: string; clientId: string; clientSecret: string };
   };
   const tokenFor = async (scopes?: string[]): Promise<string> => {
@@ -97,6 +100,7 @@ export async function bootstrapOrg(baseUrl: string, name = "E2E Org"): Promise<O
     baseUrl,
     orgId: boot.orgId,
     ownerUserId: boot.ownerUserId,
+    ownerApiKey: boot.ownerApiKey,
     token,
     mcp: new McpClient(baseUrl, token),
     mcpWithScopes: async (scopes) => new McpClient(baseUrl, await tokenFor(scopes)),
