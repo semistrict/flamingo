@@ -15,7 +15,10 @@ import {
 import { doNames } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
+import { useFakeSsec } from "./fake-r2-ssec.ts";
 import { deployTestSiteHttp } from "./git-site-helper.ts";
+
+useFakeSsec();
 
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
@@ -425,11 +428,24 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(pngRes.headers.get("Content-Type")).toBe("image/png");
     expect(new Uint8Array(await pngRes.arrayBuffer())).toEqual(smallPng);
 
-    // Large > 64 KiB R2-backed JS blob streamed directly from R2
+    // Large > 64 KiB R2-backed JS blob streamed directly from R2 (with HTTP Range / 206 support for media scrubbing)
     const jsRes = await fetchSandboxPage("/bundle.js");
     expect(jsRes.status).toBe(200);
     expect(jsRes.headers.get("Content-Type")).toBe("application/javascript; charset=utf-8");
+    expect(jsRes.headers.get("Accept-Ranges")).toBe("bytes");
     expect(await jsRes.text()).toBe(largeJs);
+
+    const jsRangeRes = await fetchSandboxPage("/bundle.js", { Range: "bytes=0-63" });
+    expect(jsRangeRes.status).toBe(206);
+    expect(jsRangeRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(jsRangeRes.headers.get("Content-Range")).toBe(`bytes 0-63/${Buffer.byteLength(largeJs)}`);
+    expect(jsRangeRes.headers.get("Content-Length")).toBe("64");
+    expect(await jsRangeRes.text()).toBe(largeJs.slice(0, 64));
+
+    const jsRangeOob = await fetchSandboxPage("/bundle.js", { Range: `bytes=${Buffer.byteLength(largeJs)}-` });
+    expect(
+      { status: jsRangeOob.status, contentRange: jsRangeOob.headers.get("Content-Range"), len: jsRangeOob.headers.get("Content-Length"), acceptRanges: jsRangeOob.headers.get("Accept-Ranges") },
+    ).toEqual({ status: 416, contentRange: `bytes */${Buffer.byteLength(largeJs)}`, len: null, acceptRanges: "bytes" });
 
     // SPA fallback serves index.html for client routes, but returns 404 for missing static assets
     const spaRoute = await fetchSandboxPage("/dashboard/settings");

@@ -43,7 +43,15 @@ function runGit(
   opts: { cwd: string; env?: Record<string, string | undefined>; stdin?: string; token?: string },
 ): Promise<GitRunResult> {
   const fullArgs = opts.token
-    ? ["-c", "credential.helper=", "-c", `credential.helper=${GIT_ENV_CREDENTIAL_HELPER}`, ...args]
+    ? [
+        "-c",
+        "credential.helper=",
+        "-c",
+        `credential.helper=${GIT_ENV_CREDENTIAL_HELPER}`,
+        "-c",
+        "http.postBuffer=52428800",
+        ...args,
+      ]
     : args;
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn("git", fullArgs, {
