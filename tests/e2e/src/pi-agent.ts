@@ -109,15 +109,17 @@ export async function createPiFlamingoAgent(options: {
         args.arguments && typeof args.arguments === "object"
           ? (args.arguments as Record<string, unknown>)
           : {};
-      const result = await callFlamingoMcpTool(
+      // Recorded in the order the agent called: a turn's tools run in parallel, and end in any order.
+      const recorded: { tool: string; result: unknown } = { tool: args.tool, result: undefined };
+      recordedOutputs.push(recorded);
+      recorded.result = await callFlamingoMcpTool(
         options.baseUrl,
         options.oauthToken,
         args.tool,
         toolArgs,
       );
-      recordedOutputs.push({ tool: args.tool, result });
       return {
-        output: [{ type: "text", text: JSON.stringify(result) }],
+        output: [{ type: "text", text: JSON.stringify(recorded.result) }],
         details: { tool: args.tool },
       };
     },

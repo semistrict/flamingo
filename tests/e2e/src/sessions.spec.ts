@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { runCli } from "./support/cli.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
-import { REPO_DIR, WorkerProcess } from "./support/worker-process.ts";
+import { WorkerProcess } from "./support/worker-process.ts";
 
 test("a CLI thread resumes its session and polls ordinary records across a Worker restart", async ({ stateRoot }) => {
   const worker = await WorkerProcess.start({
@@ -13,18 +12,16 @@ test("a CLI thread resumes its session and polls ordinary records across a Worke
     const org = await bootstrapOrg(worker.url);
     const databaseId = await createDatabase(org, "Planning");
     const client = org.client(databaseId);
-    const cli = async (...args: string[]) => {
-      const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
-        env: {
+    const cli = async (...args: string[]) =>
+      JSON.parse(
+        await runCli(args, {
           FLAMINGO_CONFIG_DIR: join(stateRoot, "config"),
           FLAMINGO_URL: org.baseUrl,
           FLAMINGO_TOKEN: org.token,
           FLAMINGO_SITE_ID: databaseId,
           T3CODE_THREAD_ID: "planning",
-        },
-      });
-      return JSON.parse(stdout);
-    };
+        }),
+      );
     const info = await cli("session", "start", "--name", "Planning");
     expect(await cli("session", "ls")).toMatchObject([{ name: "Planning", id: info.id }]);
     const poll = ["poll", "tasks", "--where", '{"status":{"$eq":"pending"}}', "--timeout-ms", "0"];

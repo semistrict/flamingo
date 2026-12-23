@@ -1,10 +1,7 @@
-import { execFile } from "node:child_process";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import { runCli } from "./support/cli.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite } from "./support/flamingo.ts";
 import { deploySiteFiles, signInToSite } from "./support/site.ts";
-import { REPO_DIR } from "./support/worker-process.ts";
 
 test("single-use links connect only the intended tab and isolate views until stop or session close", async ({
   page, flamingo, stateRoot,
@@ -28,16 +25,16 @@ test("single-use links connect only the intended tab and isolate views until sto
     "site/other.html": body,
   });
   const inThread = (thread: string) => async (...args: string[]) => {
-    const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
-      env: { FLAMINGO_CONFIG_DIR: stateRoot, FLAMINGO_TOKEN: org.token, FLAMINGO_URL: org.baseUrl,
-        FLAMINGO_SITE_ID: siteId, T3CODE_THREAD_ID: thread },
+    const stdout = await runCli(args, {
+      FLAMINGO_CONFIG_DIR: stateRoot, FLAMINGO_TOKEN: org.token, FLAMINGO_URL: org.baseUrl,
+      FLAMINGO_SITE_ID: siteId, T3CODE_THREAD_ID: thread,
     });
     return args.includes("--tree") ? stdout.trimEnd() : JSON.parse(stdout);
   };
   const cli = inThread("review");
   const other = inThread("other");
   const session = await cli("session", "start", "--name", "Budget review");
-  expect(session.pageAuthoring).toMatchObject({ appearance: "dark", guidelines: "Keep the background visible." });
+  expect(session.siteAuthoring).toMatchObject({ appearance: "dark", guidelines: "Keep the background visible." });
   const link = await cli("view", "open", "--route", "/details", "--name", "Left", "--print");
   await signInToSite(page, org, siteId);
   const otherRoute = new URL(link.url);

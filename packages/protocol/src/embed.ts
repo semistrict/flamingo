@@ -56,8 +56,8 @@ export type EmbedHostMessage =
   /** Run one of the page's tools. Answered by exactly one `call-result` with the same `id`. */
   | { type: "call"; id: string; name: string; arguments: Record<string, unknown> }
   /**
-   * Copy the page's database into a new one its viewer owns (see `clone-result`). `key` is the
-   * idempotency key: the same viewer repeating it for the same page gets the first copy's URL.
+   * Asks for a copy of the page's database. Flamingo no longer copies databases: it always answers
+   * with a `clone-result` whose `ok` is false.
    */
   | { type: "clone"; id: string; name: string; key: string }
   /** The answer to `identity-request`: `assertion` says who is looking, as a member of the organization asked about. */
@@ -76,7 +76,7 @@ export type EmbedIdentityRefusal = "signed-out" | "not-member" | "unavailable";
  * - `sign-in`: nobody is signed in to the app. The frame shows nothing: the app offers its own
  *   sign-in in its place, and reloads the frame after it.
  * - `no-access`: the viewer is not a member of the page's organization (any more), or may not read it.
- * - `ready`: the page has loaded. `clone` works even if the page's own code crashed.
+ * - `ready`: the page has loaded, even if its own code crashed.
  */
 export type EmbedState = "loading" | "sign-in" | "no-access" | "not-found" | "ready";
 
@@ -110,8 +110,6 @@ export type EmbedFrameMessage =
   | { type: "tools"; tools: EmbedTool[] }
   | { type: "call-result"; id: string; ok: true; result?: unknown }
   | { type: "call-result"; id: string; ok: false; error: string }
-  /** `url` is the copy's normal URL. `partial`: records its viewer may not read were left out. */
-  | { type: "clone-result"; id: string; ok: true; url: string; partial?: boolean }
   | { type: "clone-result"; id: string; ok: false; error: string }
   /** Text the page suggests sending in the app. The app must never send it without a click. */
   | { type: "suggest-prompt"; text: string; label?: string };

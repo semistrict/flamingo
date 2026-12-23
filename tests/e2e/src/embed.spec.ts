@@ -137,19 +137,17 @@ test("the app's agent uses the page's tools, and the page suggests a prompt only
   await expect(site(page).locator("#item-text")).toHaveCSS("background-color", /^oklab\(0\.9\d+ -0\.000\d+ 0\.01\d+\)$/);
 });
 
-test("copying a panel gives its viewer their own, even when the page's own code is broken", async ({ page, stack }) => {
+test("a panel is ready even when the page's own code is broken, and refuses to be copied", async ({ page, stack }) => {
   const panel = await stack.createPanel("Broken", "<!doctype html><title>Broken</title><script>throw new Error('crashed')</script>");
-  await panel.db.collection("items").create({ text: "Kept" });
   await openPanel(page, stack, panel, REMY);
 
-  const copy = await request(page, { type: "clone", name: "Fork", key: "thread-2" });
-  expect(copy).toMatchObject({ type: "clone-result", ok: true, url: expect.stringMatching(/\/sites\/[^/]+\/site_[^/]+\/$/) });
-  expect(copy.url).not.toBe(panel.url);
-  expect((await request(page, { type: "clone", name: "Fork", key: "thread-2" })).url).toBe(copy.url);
-  expect(await request(page, { type: "clone", name: "Fork" })).toMatchObject({ type: "clone-result", ok: false });
-
-  await page.goto(stack.host.showing(REMY, copy.url as string));
-  await state(page).toBe("ready");
+  // Flamingo does not copy databases. The app gets an answer, not silence, and the panel stays.
+  expect(await request(page, { type: "clone", name: "Fork", key: "thread-2" })).toMatchObject({
+    type: "clone-result",
+    ok: false,
+    error: expect.stringContaining("no longer supported"),
+  });
+  expect(await read(page, "states")).toEqual(["loading", "ready"]);
 });
 
 test("an open panel follows its files, once per push, and stays where it was", async ({ page, stack }) => {

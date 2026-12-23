@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, type FrameLocator, type Page } from "@playwright/test";
+import { runCli } from "./support/cli.ts";
 import { test } from "./support/fixtures.ts";
 import { bootstrapOrg, type Org } from "./support/flamingo.ts";
 import { signInToSite, siteUrl } from "./support/site.ts";
@@ -18,7 +19,6 @@ import { signInToSite, siteUrl } from "./support/site.ts";
 
 const execFileAsync = promisify(execFile);
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const CLI = join(REPO, "packages/cli/src/bin.ts");
 
 /** Every file under `dir` with its size and modification time: what the CLI must leave alone. */
 async function snapshot(dir: string): Promise<string[]> {
@@ -61,22 +61,14 @@ async function installExample(org: Org, example: string, seed = true): Promise<s
     await git(["add", "-A"]);
     await git(["commit", "-m", `Initial ${example} commit`]);
 
-    const { stdout: deployOut } = await execFileAsync(
-      process.execPath,
-      [CLI, "deploy", projectDir, "--create", "--name", example],
-      { env: cliEnv, maxBuffer: 16 * 1024 * 1024 },
-    );
+    const deployOut = await runCli(["deploy", projectDir, "--create", "--name", example], cliEnv);
     const deployed = JSON.parse(deployOut) as { deployed: boolean; siteId: string };
     expect(deployed).toMatchObject({ deployed: true });
     expect(deployed.siteId.startsWith("site_")).toBe(true);
     siteId = deployed.siteId;
 
     if (seed) {
-      const { stdout: seedOut } = await execFileAsync(
-        process.execPath,
-        [CLI, "seed", projectDir, "--site", siteId],
-        { env: cliEnv, maxBuffer: 16 * 1024 * 1024 },
-      );
+      const seedOut = await runCli(["seed", projectDir, "--site", siteId], cliEnv);
       expect(JSON.parse(seedOut)).toMatchObject({ siteId });
     }
   } finally {
@@ -248,12 +240,10 @@ test("examples/charts: CSV import updates the open site and the public feed uses
   const { site, errors } = await openSite(page, org, siteId);
   await expect(site.getByRole("status")).toContainText("Import sales.csv");
   const importSales = async () => {
-    const { stdout } = await execFileAsync(process.execPath, [
-      CLI, "records", "import", join(REPO, "examples/charts/sales.csv"),
+    const stdout = await runCli([
+      "records", "import", join(REPO, "examples/charts/sales.csv"),
       "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", siteId,
-    ], {
-      env: { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId },
-    });
+    ], { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId });
     return JSON.parse(stdout);
   };
   expect(await importSales()).toMatchObject({ created: 12, updated: 0 });

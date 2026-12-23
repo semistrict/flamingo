@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import path from "node:path";
+import { CLI } from "./support/cli.ts";
 import { bootstrapOrg } from "./support/flamingo.ts";
 import { expect, test } from "./support/fixtures.ts";
-import { REPO_DIR, WorkerProcess } from "./support/worker-process.ts";
+import { WorkerProcess } from "./support/worker-process.ts";
 
 /** The CLI on a "remote" machine: a process of its own that never opens a browser. */
 function remoteCli(configDir: string, ...args: string[]) {
-  const child = spawn(process.execPath, [path.join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
+  const child = spawn(process.execPath, [CLI, ...args], {
     env: { PATH: process.env.PATH, FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_AGENT_NAME: "Remote Agent" },
     stdio: ["ignore", "pipe", "pipe"],
   });

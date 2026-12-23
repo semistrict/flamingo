@@ -11,9 +11,13 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 
 ## How it runs
 
+- **Before every deploy.** The CI workflow (`.github/workflows/ci.yml`) runs the suite on every pull
+  request and before each deploy of `main`. A failure stops the deploy; its logs are the run's
+  `e2e-logs` artifact.
 - **Build once.** Global setup (`src/support/global-setup.ts`) builds `apps/cloudflare` in the `e2e`
   build mode, which declares the test-only bindings (`PLATFORM_ADMIN_SECRET` for
-  `/_admin/bootstrap`, `AWS_ENDPOINT_OVERRIDE`; see `apps/cloudflare/cloudflare.config.ts`).
+  `/_admin/bootstrap`, `TRUSTED_ISSUERS`; see `apps/cloudflare/cloudflare.config.ts`), and the CLI as
+  it is published. Specs run that CLI with `runCli` (`src/support/cli.ts`).
 - **Workers.** `src/support/worker-process.ts` serves a build with `vite preview` on a free port, with
   its own state directory (`FLAMINGO_STATE_DIR`, read by `apps/cloudflare/vite.config.ts`), and
   stops, kills or restarts it on that same state. The `flamingo` fixture gives each Playwright
@@ -21,6 +25,9 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
   start their own. Every process is stopped by the test that started it. State and logs are kept
   under `test-results/` for inspection.
 - **Independent tests.** Each test creates its own organization (`bootstrapOrg`) and databases.
+- **No reliance on other sites.** Addresses that pages only open are answered in the browser
+  (`context.route`). A check that needs an outside service is left out, with an annotation, while
+  that service is down.
 - **No fixed sleeps.** Waits poll a condition with a deadline (`eventually`); retryable errors such
   as `INDEX_REBUILDING` are retried with backoff (`retryWhile`), as a client would.
 
@@ -34,7 +41,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent creates a site over `/mcp`, deploys rules, APIs and HTML/JS via Git, mints secret links, and streams live updates to Chromium; the docs site |
 | `device-login.spec.ts` | `login --device` on a Worker without Bouncer: the CLI waits, a browser elsewhere approves with an API key, then the session works and `logout` ends it |
-| `embed.spec.ts` | Hosted pages as another site's side panels: an app that vouches for its viewers, access renewed and lost while a page is open, the app's look, WebMCP tools, prompts, copies, reload on push, outsiders and signed-out viewers |
+| `embed.spec.ts` | Hosted pages as another site's side panels: an app that vouches for its viewers, access renewed and lost while a page is open, the app's look, WebMCP tools, prompts, reload on push, outsiders and signed-out viewers |
 | `views.spec.ts` | Single-use links, concurrent shared tabs, scroll and selection reads, transient highlighting, ARIA refs, live text previews, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A Git-deployed hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
