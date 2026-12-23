@@ -46,29 +46,43 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-function readVarintSize(buf: Uint8Array, start: number): { value: number; nextOffset: number } {
+export function readVarintSize(buf: Uint8Array, start: number): { value: number; nextOffset: number } {
   let offset = start;
   let value = 0;
-  let shift = 0;
+  let mult = 1;
   while (offset < buf.byteLength) {
     const byte = buf[offset++]!;
-    value |= (byte & 0x7f) << shift;
+    value += (byte & 0x7f) * mult;
+    if (value > Number.MAX_SAFE_INTEGER) {
+      throw new Error("Git delta varint overflow.");
+    }
     if ((byte & 0x80) === 0) {
       return { value, nextOffset: offset };
     }
-    shift += 7;
-    if (shift > 35) throw new Error("Git delta varint overflow.");
+    mult *= 128;
+    if (mult > 2 ** 42) {
+      throw new Error("Git delta varint overflow.");
+    }
   }
   throw new Error("Truncated Git delta varint.");
 }
 
 /** Apply a Git binary delta stream onto `base` bytes and return the reconstructed target bytes. */
-export function applyGitDelta(base: Uint8Array, delta: Uint8Array): Uint8Array {
+export function applyGitDelta(
+  base: Uint8Array,
+  delta: Uint8Array,
+  options?: { maxOutputBytes?: number },
+): Uint8Array {
   const src = readVarintSize(delta, 0);
   if (src.value !== base.byteLength) {
     throw new Error(`Git delta base size mismatch: expected ${src.value}, got ${base.byteLength}.`);
   }
   const dst = readVarintSize(delta, src.nextOffset);
+  if (options?.maxOutputBytes !== undefined && dst.value > options.maxOutputBytes) {
+    throw new Error(
+      `Git delta target size ${dst.value} exceeds maximum allowed size of ${options.maxOutputBytes} bytes.`,
+    );
+  }
   const out = new Uint8Array(dst.value);
 
   let pos = dst.nextOffset;
@@ -80,13 +94,34 @@ export function applyGitDelta(base: Uint8Array, delta: Uint8Array): Uint8Array {
       // Copy from base
       let cpOff = 0;
       let cpSize = 0;
-      if (cmd & 0x01) cpOff |= delta[pos++]!;
-      if (cmd & 0x02) cpOff |= delta[pos++]! << 8;
-      if (cmd & 0x04) cpOff |= delta[pos++]! << 16;
-      if (cmd & 0x08) cpOff |= delta[pos++]! << 24;
-      if (cmd & 0x10) cpSize |= delta[pos++]!;
-      if (cmd & 0x20) cpSize |= delta[pos++]! << 8;
-      if (cmd & 0x40) cpSize |= delta[pos++]! << 16;
+      if (cmd & 0x01) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpOff += delta[pos++]!;
+      }
+      if (cmd & 0x02) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpOff += delta[pos++]! * 0x100;
+      }
+      if (cmd & 0x04) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpOff += delta[pos++]! * 0x10000;
+      }
+      if (cmd & 0x08) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpOff += delta[pos++]! * 0x1000000;
+      }
+      if (cmd & 0x10) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpSize += delta[pos++]!;
+      }
+      if (cmd & 0x20) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpSize += delta[pos++]! * 0x100;
+      }
+      if (cmd & 0x40) {
+        if (pos >= delta.byteLength) throw new Error("Truncated Git delta copy instruction.");
+        cpSize += delta[pos++]! * 0x10000;
+      }
       if (cpSize === 0) cpSize = 0x10000;
 
       if (cpOff < 0 || cpOff + cpSize > base.byteLength || outPos + cpSize > out.byteLength) {
@@ -174,12 +209,16 @@ export async function parsePackfile(
     let byte = packBytes[offset++]!;
     const typeCode = (byte >> 4) & 0x07;
     let expectedSize = byte & 0x0f;
-    let shift = 4;
+    let mult = 16;
     while ((byte & 0x80) !== 0) {
       if (offset >= payloadEnd) throw new Error("Truncated Git packfile object size header.");
+      if (mult > 2 ** 46) throw new Error("Git packfile object size header overflow.");
       byte = packBytes[offset++]!;
-      expectedSize += (byte & 0x7f) * 2 ** shift;
-      shift += 7;
+      expectedSize += (byte & 0x7f) * mult;
+      if (expectedSize > Number.MAX_SAFE_INTEGER) {
+        throw new Error("Git packfile object size header overflow.");
+      }
+      mult *= 128;
     }
 
     let baseOffset: number | undefined;
@@ -192,7 +231,10 @@ export async function parsePackfile(
       while ((c & 0x80) !== 0) {
         if (offset >= payloadEnd) throw new Error("Truncated OFS_DELTA offset.");
         c = packBytes[offset++]!;
-        rel = ((rel + 1) << 7) | (c & 0x7f);
+        rel = (rel + 1) * 128 + (c & 0x7f);
+        if (rel > entryOffset - 12) {
+          throw new Error(`Invalid OFS_DELTA negative offset ${rel} at byte ${entryOffset}.`);
+        }
       }
       baseOffset = entryOffset - rel;
       if (baseOffset < 12) {
@@ -206,10 +248,32 @@ export async function parsePackfile(
       throw new Error(`Invalid Git packfile object type code ${typeCode}.`);
     }
 
-    const inflated = inflateSync(packBytes.subarray(offset, payloadEnd), { info: true }) as unknown as {
-      buffer: Buffer;
-      engine: { bytesWritten: number };
-    };
+    const remainingBytes = maxTotalBytes - totalInflatedBytes;
+    if (expectedSize > remainingBytes) {
+      throw new Error(
+        `Git packfile object ${i} declared size ${expectedSize} exceeds remaining limit of ${remainingBytes} bytes (max ${maxTotalBytes}).`,
+      );
+    }
+
+    const maxOutputLength = Math.max(1, Math.min(expectedSize, remainingBytes));
+    let inflated: { buffer: Buffer; engine: { bytesWritten: number } };
+    try {
+      inflated = inflateSync(packBytes.subarray(offset, payloadEnd), {
+        info: true,
+        maxOutputLength,
+      }) as unknown as {
+        buffer: Buffer;
+        engine: { bytesWritten: number };
+      };
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === "ERR_BUFFER_TOO_LARGE" || err instanceof RangeError) {
+        throw new Error(
+          `Git packfile object ${i} inflated size exceeds allowed limit of ${Math.min(expectedSize, remainingBytes)} bytes.`,
+        );
+      }
+      throw err;
+    }
     const consumed = inflated.engine.bytesWritten;
     if (consumed <= 0) {
       throw new Error(`Failed to advance past zlib stream at object ${i}.`);
@@ -272,7 +336,8 @@ export async function parsePackfile(
         continue;
       }
 
-      const content = applyGitDelta(base.content, entry.data);
+      const remainingBytes = Math.max(0, maxTotalBytes - totalInflatedBytes);
+      const content = applyGitDelta(base.content, entry.data, { maxOutputBytes: remainingBytes });
       totalInflatedBytes += content.byteLength;
       if (totalInflatedBytes > maxTotalBytes) {
         throw new Error(`Git packfile exceeds maximum total size of ${maxTotalBytes} bytes after delta expansion.`);

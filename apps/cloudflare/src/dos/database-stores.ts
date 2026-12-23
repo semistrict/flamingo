@@ -248,6 +248,14 @@ export function createDatabaseStores(input: {
     audit: core.audit,
     ...authDeps,
     actorFromAuth,
+    getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
+    reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
+      lifecycle.reserveStorageQuota(dbMeta, neededBytes),
+    creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
+    recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
+    recordStorageFreedSync: (bytes: number, eventId?: string) =>
+      lifecycle.recordStorageFreedSync(bytes, eventId),
+    flushUsageOutbox: input.flushUsageOutbox,
   });
 
   observability = new DatabaseObservabilityStore({

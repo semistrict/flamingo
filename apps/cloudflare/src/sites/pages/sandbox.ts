@@ -42,7 +42,8 @@ export async function serveSandbox(
     }
     const themeState = await loadTheme(env, sandbox.orgId, timing);
     const sandboxBase = `/sandbox/${token}`;
-    const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    const siteBase =
+      sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const injectPageBridge = !sandbox.hideChrome;
     const themeRecord = sandbox.embed ? followingApp(themeState.record) : themeState.record;
     return env.EMULATOR.serveUpstreamSandbox({
@@ -129,7 +130,8 @@ export async function serveSandbox(
   if (request.method === "HEAD") return new Response(null, { headers });
   if (inject && typeof body === "string") {
     const sandboxBase = `/sandbox/${token}`;
-    const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    const siteBase =
+      sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const themeMarkup = renderSiteThemeHeadMarkup(
       sandbox.embed ? followingApp(themeState.record) : themeState.record,
       themeMode,

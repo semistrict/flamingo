@@ -216,6 +216,15 @@ match /secrets/{secretId} {
     for (const bundlePath of ["/__flamingo/client.js", "/__flamingo/shell.js", "/__flamingo/ui.js", "/__flamingo/ui.css", "/__flamingo/emulator-bar.js"]) {
       const res = await fetch(`${emu.url}${bundlePath}`);
       expect(res.status, bundlePath).toBe(200);
+      if (bundlePath === "/__flamingo/emulator-bar.js") {
+        const script = await res.text();
+        // Verify DOM-safe construction instead of raw HTML interpolation of user fields.
+        expect(script).toContain('document.createElement("option")');
+        expect(script).toContain("opt.textContent =");
+        expect(script).toContain("rolesEl.textContent = roles");
+        expect(script).not.toContain("<option value=\"${u.handle}");
+        expect(script).not.toContain("<span class=\"roles\">${roles}");
+      }
     }
 
     // Switch session cookie to `viewer` via `/_emulator/switch`.

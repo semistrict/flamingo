@@ -12,14 +12,12 @@ import {
   MoreHorizontal,
   Pencil,
   PenLine,
-  Sparkles,
   Star,
   Trash2,
 } from "lucide-react";
 import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
-import { CopyableId } from "@/components/copyable-id";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Badge } from "@/components/ui/badge";
@@ -51,7 +49,6 @@ export interface DatabaseCardProps {
   ownTemplate: DatabaseTemplateInfo | null;
   siteHref: string | null;
   showFolderBadge: boolean;
-  inTemplatesView: boolean;
   inOpenedView: boolean;
   inEditedView: boolean;
   isNew: boolean;
@@ -83,7 +80,6 @@ export function DatabaseCard({
   ownTemplate,
   siteHref,
   showFolderBadge,
-  inTemplatesView,
   inOpenedView,
   inEditedView,
   isNew,
@@ -210,7 +206,7 @@ export function DatabaseCard({
                   <Copy className="size-3.5" />
                   <span>Copy database ID</span>
                 </MenuItem>
-                {ownTemplate && !inTemplatesView && (
+                {ownTemplate && (
                   <MenuItem
                     onClick={() => onUseTemplate(`${ownTemplate.orgId}/${ownTemplate.databaseId}`)}
                   >
@@ -265,12 +261,6 @@ export function DatabaseCard({
           </div>
         </div>
 
-        {inTemplatesView && ownTemplate?.description && (
-          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-            {ownTemplate.description}
-          </p>
-        )}
-
         <div className="flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
           {inOpenedView && openedTime ? (
             <>
@@ -311,16 +301,6 @@ export function DatabaseCard({
 
         <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/50 pt-3">
           <div className="flex min-w-0 items-center gap-1.5">
-            {ownTemplate && inTemplatesView && (
-              <Button
-                size="sm"
-                className="h-8 rounded-lg px-2.5"
-                onClick={() => onUseTemplate(`${ownTemplate.orgId}/${ownTemplate.databaseId}`)}
-              >
-                <CopyPlus className="size-3.5" />
-                <span>Use template</span>
-              </Button>
-            )}
             <Button
               size="sm"
               variant="secondary"
@@ -365,49 +345,6 @@ export function DatabaseCard({
             </div>
           )}
         </div>
-      </div>
-    </div>
-  );
-}
-
-export function FeaturedTemplateCard({
-  template,
-  templateRef,
-  onUseTemplate,
-}: {
-  template: DatabaseTemplateInfo;
-  templateRef: string;
-  onUseTemplate: (ref: string) => void;
-}) {
-  return (
-    <div className="flex h-full min-w-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-border/85 bg-card/80 p-4 transition-colors hover:border-primary/40 hover:bg-card">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="truncate text-sm font-semibold text-foreground sm:text-base">
-          {template.title}
-        </span>
-        <Badge variant="secondary" className="shrink-0 text-[11px]">
-          <Sparkles className="size-3" />
-          Featured
-        </Badge>
-      </div>
-      {template.description && (
-        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-          {template.description}
-        </p>
-      )}
-      <div className="flex min-w-0 items-center">
-        <CopyableId value={templateRef} label="template ID" />
-      </div>
-
-      <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/50 pt-3">
-        <Button
-          size="sm"
-          className="h-8 rounded-lg px-2.5"
-          onClick={() => onUseTemplate(templateRef)}
-        >
-          <CopyPlus className="size-3.5" />
-          <span>Use template</span>
-        </Button>
       </div>
     </div>
   );

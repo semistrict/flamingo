@@ -1,5 +1,6 @@
 import { isDatabaseOwner } from "@flamingo/core";
 import {
+  collectReachableOids,
   handleGitInfoRefs,
   handleGitReceivePack,
   handleGitUploadPack,
@@ -16,7 +17,7 @@ import {
 } from "@flamingo/core/git";
 import { FlamingoError, hasScope, type AuditActor, type AuthContext } from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
-import type { DbMeta } from "./database-lifecycle.ts";
+import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
 
 /**
@@ -82,6 +83,15 @@ export interface DatabaseGitDependencies {
   assertOrg(auth: AuthContext): DbMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
+  getMetaOrThrow(): DbMeta;
+  reserveStorageQuota(
+    dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
+    neededBytes: number,
+  ): Promise<StorageQuotaReservation>;
+  creditStorageQuotaSync(bytes: number): void;
+  recordStorageAddedSync(bytes: number): void;
+  recordStorageFreedSync(bytes: number, eventId?: string): void;
+  flushUsageOutbox(): Promise<{ flushed: number }>;
 }
 
 type GitObjectRow = {
@@ -101,6 +111,8 @@ function bytesFromBody(body: ArrayBuffer | ArrayBufferView): Uint8Array {
 
 export class DatabaseGitStore {
   readonly #deps: DatabaseGitDependencies;
+  #activePuts = 0;
+  #writeGeneration = 0;
 
   constructor(deps: DatabaseGitDependencies) {
     this.#deps = deps;
@@ -185,58 +197,100 @@ export class DatabaseGitStore {
       putObjects: async (objects) => {
         if (objects.length === 0) return;
 
-        // Filter out already-present objects before doing any R2 I/O.
+        // Deduplicate incoming objects and filter out already-present OIDs before reserving quota or doing R2 I/O.
+        const seen = new Set<string>();
         const missing: GitObject[] = [];
+        let totalNewBytes = 0;
         for (const obj of objects) {
+          if (seen.has(obj.oid)) continue;
+          seen.add(obj.oid);
           const exists =
             deps.sql
               .exec<{ oid: string }>("SELECT oid FROM _git_objects WHERE oid = ?", obj.oid)
               .toArray().length > 0;
-          if (!exists) missing.push(obj);
+          if (!exists) {
+            missing.push(obj);
+            totalNewBytes += obj.content.byteLength;
+          }
         }
         if (missing.length === 0) return;
 
-        // Write large objects (> 64 KiB) to encrypted R2 outside the SQLite transaction.
+        const dbMeta = deps.getMetaOrThrow();
+        const reservation = await deps.reserveStorageQuota(dbMeta, totalNewBytes);
+        this.#activePuts += 1;
+        this.#writeGeneration += 1;
         const r2Uploaded = new Map<string, { objectKey: string; keyId: string }>();
-        for (const obj of missing) {
-          if (obj.content.byteLength > INLINE_GIT_OBJECT_MAX_BYTES) {
-            const target = await deps.objects.newGitObject(obj.oid);
-            await deps.objects.store.put(target.ref, obj.content, {
-              contentType: "application/octet-stream",
-              sizeBytes: obj.content.byteLength,
-            });
-            r2Uploaded.set(obj.oid, { objectKey: target.ref.objectKey, keyId: target.keyId });
-          }
-        }
+        const duplicateR2Keys: string[] = [];
 
-        const now = new Date().toISOString();
-        deps.transactionSync(() => {
+        try {
+          // Write large objects (> 64 KiB) to encrypted R2 outside the SQLite transaction.
           for (const obj of missing) {
-            const r2 = r2Uploaded.get(obj.oid);
-            if (r2) {
-              deps.sql.exec(
-                `INSERT OR IGNORE INTO _git_objects (oid, type, size, inline_body, object_key, object_key_id, created_at)
-                 VALUES (?, ?, ?, NULL, ?, ?, ?)`,
-                obj.oid,
-                obj.type,
-                obj.content.byteLength,
-                r2.objectKey,
-                r2.keyId,
-                now,
-              );
-            } else {
-              deps.sql.exec(
-                `INSERT OR IGNORE INTO _git_objects (oid, type, size, inline_body, object_key, object_key_id, created_at)
-                 VALUES (?, ?, ?, ?, NULL, NULL, ?)`,
-                obj.oid,
-                obj.type,
-                obj.content.byteLength,
-                obj.content.buffer.slice(obj.content.byteOffset, obj.content.byteOffset + obj.content.byteLength),
-                now,
-              );
+            if (obj.content.byteLength > INLINE_GIT_OBJECT_MAX_BYTES) {
+              const target = await deps.objects.newGitObject(obj.oid);
+              await deps.objects.store.put(target.ref, obj.content, {
+                contentType: "application/octet-stream",
+                sizeBytes: obj.content.byteLength,
+              });
+              r2Uploaded.set(obj.oid, { objectKey: target.ref.objectKey, keyId: target.keyId });
             }
           }
-        });
+
+          const now = new Date().toISOString();
+          deps.transactionSync(() => {
+            reservation.assertActiveSync();
+            let insertedBytes = 0;
+            for (const obj of missing) {
+              const r2 = r2Uploaded.get(obj.oid);
+              const res = r2
+                ? deps.sql.exec(
+                    `INSERT OR IGNORE INTO _git_objects (oid, type, size, inline_body, object_key, object_key_id, created_at)
+                     VALUES (?, ?, ?, NULL, ?, ?, ?)`,
+                    obj.oid,
+                    obj.type,
+                    obj.content.byteLength,
+                    r2.objectKey,
+                    r2.keyId,
+                    now,
+                  )
+                : deps.sql.exec(
+                    `INSERT OR IGNORE INTO _git_objects (oid, type, size, inline_body, object_key, object_key_id, created_at)
+                     VALUES (?, ?, ?, ?, NULL, NULL, ?)`,
+                    obj.oid,
+                    obj.type,
+                    obj.content.byteLength,
+                    obj.content.buffer.slice(obj.content.byteOffset, obj.content.byteOffset + obj.content.byteLength),
+                    now,
+                  );
+              if (res.rowsWritten > 0) {
+                insertedBytes += obj.content.byteLength;
+              } else if (r2) {
+                duplicateR2Keys.push(r2.objectKey);
+              }
+            }
+            if (insertedBytes < reservation.bytes) {
+              deps.creditStorageQuotaSync(reservation.bytes - insertedBytes);
+            }
+            if (insertedBytes > 0) {
+              deps.recordStorageAddedSync(insertedBytes);
+            }
+          });
+          reservation.commit();
+        } catch (err) {
+          reservation.release();
+          const uploadedKeys = [...r2Uploaded.values()].map((r) => r.objectKey);
+          for (let i = 0; i < uploadedKeys.length; i += 100) {
+            await deps.objects.store.delete(uploadedKeys.slice(i, i + 100)).catch(() => {});
+          }
+          throw err;
+        } finally {
+          this.#activePuts -= 1;
+        }
+
+        if (duplicateR2Keys.length > 0) {
+          for (let i = 0; i < duplicateR2Keys.length; i += 100) {
+            await deps.objects.store.delete(duplicateR2Keys.slice(i, i + 100)).catch(() => {});
+          }
+        }
       },
       applyRefUpdates: async (commands: readonly GitRefUpdateCommand[], options?: { atomic?: boolean }) => {
         const now = new Date().toISOString();
@@ -327,7 +381,8 @@ export class DatabaseGitStore {
 
   async gitReceivePack(auth: AuthContext, requestBody: Uint8Array): Promise<GitHttpReply> {
     const { dbMeta, hydrated } = this.#assertWriteAccess(auth, "push to this database's Git repository");
-    const result = await handleGitReceivePack(this.#repoStore(), requestBody);
+    const repoStore = this.#repoStore();
+    const result = await handleGitReceivePack(repoStore, requestBody);
     if (result.updatedRefs.length > 0) {
       this.#deps.transactionSync(() => {
         this.#deps.audit.recordSync({
@@ -345,8 +400,142 @@ export class DatabaseGitStore {
           },
         });
       });
+
+      let shouldGc = false;
+      for (const r of result.updatedRefs) {
+        if (r.newOid === ZERO_OID) {
+          shouldGc = true;
+          break;
+        }
+        if (r.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, r.oldOid, r.newOid))) {
+          shouldGc = true;
+          break;
+        }
+      }
+      if (shouldGc) {
+        await this.gcUnreferencedObjects().catch((err) => {
+          console.error("Opportunistic Git object GC failed:", err);
+        });
+      }
     }
     return { contentType: result.contentType, body: result.body };
+  }
+
+  #collectRootOidsSync(): string[] {
+    const roots = new Set<string>();
+    const refRows = this.#deps.sql
+      .exec<{ oid: string }>("SELECT oid FROM _git_refs")
+      .toArray();
+    for (const row of refRows) {
+      if (isValidOid(row.oid)) roots.add(row.oid);
+    }
+    const deployCommit = this.#getGitMetaSync("deploy_commit");
+    if (deployCommit && isValidOid(deployCommit)) {
+      roots.add(deployCommit);
+    }
+    return [...roots].sort();
+  }
+
+  /**
+   * Walk reachable Git objects from all current `_git_refs` (plus `deploy_commit` if set),
+   * delete unreferenced `_git_objects` rows and their R2 objects, and release their storage quota bytes.
+   */
+  async gcUnreferencedObjects(): Promise<{ deletedObjects: number; freedBytes: number }> {
+    if (this.#activePuts > 0) return { deletedObjects: 0, freedBytes: 0 };
+
+    const startGeneration = this.#writeGeneration;
+    const startRoots = this.#collectRootOidsSync();
+    const startRootsKey = startRoots.join(",");
+
+    // Lightweight reader for graph traversal: blobs have no outgoing references, so skip R2 reads for them.
+    const graphReader = {
+      readObject: async (oid: string): Promise<GitObject | null> => {
+        const row = this.#deps.sql
+          .exec<GitObjectRow>(
+            "SELECT oid, type, size, inline_body, object_key, object_key_id FROM _git_objects WHERE oid = ?",
+            oid,
+          )
+          .toArray()[0];
+        if (!row) return null;
+        if (row.type === "blob") {
+          return { oid: row.oid, type: "blob", content: new Uint8Array(0) };
+        }
+        if (row.inline_body !== null) {
+          return { oid: row.oid, type: row.type, content: bytesFromBody(row.inline_body) };
+        }
+        if (row.object_key) {
+          const ref = await this.#deps.objects.ref({
+            object_key: row.object_key,
+            object_key_id: row.object_key_id,
+          });
+          const stored = await this.#deps.objects.store.get(ref);
+          if (!stored?.body) return null;
+          const buf = new Uint8Array(await new Response(stored.body).arrayBuffer());
+          return { oid: row.oid, type: row.type, content: buf };
+        }
+        return null;
+      },
+    };
+
+    const reachable =
+      startRoots.length > 0
+        ? await collectReachableOids(graphReader, startRoots, { maxObjects: 200_000 })
+        : new Set<string>();
+
+    const { deletedObjects, freedBytes, r2Keys } = this.#deps.transactionSync(() => {
+      // Bail if a concurrent push wrote objects or updated refs while we walked the graph.
+      if (this.#activePuts > 0 || this.#writeGeneration !== startGeneration) {
+        return { deletedObjects: 0, freedBytes: 0, r2Keys: [] as string[] };
+      }
+      const currentRootsKey = this.#collectRootOidsSync().join(",");
+      if (currentRootsKey !== startRootsKey) {
+        return { deletedObjects: 0, freedBytes: 0, r2Keys: [] as string[] };
+      }
+
+      const allObjects = this.#deps.sql
+        .exec<{ oid: string; size: number; object_key: string | null }>(
+          "SELECT oid, size, object_key FROM _git_objects",
+        )
+        .toArray();
+
+      const deadOids: string[] = [];
+      const deadR2Keys: string[] = [];
+      let totalFreedBytes = 0;
+
+      for (const row of allObjects) {
+        if (!reachable.has(row.oid)) {
+          deadOids.push(row.oid);
+          totalFreedBytes += Math.max(0, Number(row.size));
+          if (row.object_key) deadR2Keys.push(row.object_key);
+        }
+      }
+
+      if (deadOids.length === 0) {
+        return { deletedObjects: 0, freedBytes: 0, r2Keys: [] as string[] };
+      }
+
+      for (let i = 0; i < deadOids.length; i += 500) {
+        this.#deps.sql.exec(
+          "DELETE FROM _git_objects WHERE oid IN (SELECT value FROM json_each(?))",
+          JSON.stringify(deadOids.slice(i, i + 500)),
+        );
+      }
+
+      if (totalFreedBytes > 0) {
+        this.#deps.recordStorageFreedSync(totalFreedBytes);
+      }
+
+      return { deletedObjects: deadOids.length, freedBytes: totalFreedBytes, r2Keys: deadR2Keys };
+    });
+
+    for (let i = 0; i < r2Keys.length; i += 100) {
+      await this.#deps.objects.store.delete(r2Keys.slice(i, i + 100));
+    }
+    if (freedBytes > 0) {
+      await this.#deps.flushUsageOutbox().catch(() => {});
+    }
+
+    return { deletedObjects, freedBytes };
   }
 
   async getGitStatus(auth: AuthContext): Promise<GitRepoStatus> {
@@ -389,16 +578,26 @@ export class DatabaseGitStore {
     const head = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
     const ref = input.ref?.trim() || head;
 
-    const objectCount = Number(
-      this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_objects").one().c ?? 0,
-    );
-    if (objectCount > 0 && !(await repoStore.hasObject(commit))) {
+    const objRow = this.#deps.sql
+      .exec<{ type: GitObjectType }>("SELECT type FROM _git_objects WHERE oid = ?", commit)
+      .toArray()[0];
+    if (!objRow) {
       throw new FlamingoError(
         "NOT_FOUND",
         `Commit '${commit}' is not present in this database's Git repository.`,
         {
           details: { commit, ref },
           hint: "Push your commit to the database's Git remote first (`git push`), or run `npx @semistrict/flamingo deploy`.",
+        },
+      );
+    }
+    if (objRow.type !== "commit") {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Git object '${commit}' is a '${objRow.type}', expected a 'commit'.`,
+        {
+          details: { commit, objectType: objRow.type, ref },
+          hint: "Pass a Git commit SHA-1 (not a blob, tree, or tag object).",
         },
       );
     }

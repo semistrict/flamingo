@@ -448,7 +448,9 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(sandboxCspHeader).not.toContain("allow-same-origin");
     expect(sandboxCspHeader).toContain("connect-src 'none'");
     expect(sandboxCspHeader).toContain("frame-ancestors 'self'");
-    expect(await sandboxRes!.text()).toContain("<h1>Acme Issues</h1>");
+    const sandboxHtml = await sandboxRes!.text();
+    expect(sandboxHtml).toContain("<h1>Acme Issues</h1>");
+    expect(sandboxHtml).toContain('const SITE_BASE = "/issue-tracker";');
 
     // 2. Raw db_... ID also works on the org subdomain
     const rawIdUrl = new URL(`https://acme.flamingo.test/${acme.databaseId}/`);
@@ -468,11 +470,16 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       shortUrl,
     );
     expect(shortRes?.status).toBe(200);
-    expect(parseShellConfig(await shortRes!.text())).toMatchObject({
+    const shortConfig = parseShellConfig(await shortRes!.text());
+    expect(shortConfig).toMatchObject({
       orgId: acme.orgId,
       databaseId: acme.databaseId,
       siteBase: "/s/acme/issue-tracker",
     });
+    const shortSandboxUrl = new URL(`http://localhost:8787${shortConfig.sandboxBase}/`);
+    const shortSandboxRes = await handleSitePageRequest(new Request(shortSandboxUrl), env, shortSandboxUrl);
+    expect(shortSandboxRes?.status).toBe(200);
+    expect(await shortSandboxRes!.text()).toContain('const SITE_BASE = "/s/acme/issue-tracker";');
 
     // 4. Permanent canonical /sites/<orgId>/<databaseId>/ continues working unchanged
     const canonicalUrl = new URL(`https://flamingo.test/sites/${acme.orgId}/${acme.databaseId}/`);

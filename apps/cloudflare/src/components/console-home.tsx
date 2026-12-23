@@ -33,7 +33,6 @@ import {
   computeHomeCounts,
   countMatchingDatabases,
   filterDatabasesByQuery,
-  filterFeaturedTemplates,
   getStarredSidebarItems,
   getViewHeader,
   HOME_MAGIC_VIEWS,
@@ -352,11 +351,6 @@ export function ConsoleHome({
     ],
   );
 
-  const filteredFeaturedTemplates = useMemo(
-    () => filterFeaturedTemplates(selection, featuredTemplates, filter),
-    [selection, featuredTemplates, filter],
-  );
-
   const filteredDatabases = useMemo(
     () => filterDatabasesByQuery(viewDatabases, filter),
     [viewDatabases, filter],
@@ -456,6 +450,7 @@ export function ConsoleHome({
         <div className="grid flex-1 gap-8 md:grid-cols-[224px_minmax(0,1fr)]">
           <HomeSidebar
             orgId={initialOverview.orgId}
+            isOrgAdmin={initialOverview.isOrgAdmin}
             selection={selection}
             magicItems={magicItems}
             starredSidebarItems={starredSidebarItems}
@@ -559,7 +554,6 @@ export function ConsoleHome({
                 databases={databases}
                 viewDatabases={viewDatabases}
                 filteredDatabases={filteredDatabases}
-                filteredFeaturedTemplates={filteredFeaturedTemplates}
                 totalMatchesAcrossAll={totalMatchesAcrossAll}
                 folders={folders}
                 folderById={folderById}

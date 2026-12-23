@@ -175,5 +175,161 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     });
     expect(deployed.isError).toBe(false);
     expect(deployed.body.commit).toBe(commit.oid);
+
+    // Non-commit object (blob OID) is rejected by record_deploy.
+    const badTypeDeploy = await org.mcp<{ message?: string }>("database_manage", {
+      action: "record_deploy",
+      databaseId,
+      commit: smallBlob.oid,
+      ref: "refs/heads/main",
+    });
+    expect(badTypeDeploy.isError).toBe(true);
+  });
+
+  it("rejects record_deploy for nonexistent SHAs on an empty repo and GCs orphaned R2/SQLite objects on branch delete and force-push", async () => {
+    const org = await setupOrg("git-hardening");
+    const { databaseId } = await org.createDatabase("git-gc-db");
+    const base = `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git`;
+    const authHeader = { Authorization: `Bearer ${org.accessToken}` };
+
+    // 1. Empty repository must reject stamping a nonexistent commit SHA.
+    const emptyDeploy = await org.mcp<{ message?: string }>("database_manage", {
+      action: "record_deploy",
+      databaseId,
+      commit: "a".repeat(40),
+      ref: "refs/heads/main",
+    });
+    expect(emptyDeploy.isError).toBe(true);
+
+    // 2. Push main with a small commit (3 objects: commit, tree, blob).
+    const mainBlobContent = new TextEncoder().encode("main content\n");
+    const mainBlob: GitObject = {
+      type: "blob",
+      oid: hashGitObject("blob", mainBlobContent),
+      content: mainBlobContent,
+    };
+    const mainTree = makeTree([{ mode: "100644", name: "main.txt", oid: mainBlob.oid }]);
+    const mainCommit = makeCommit(mainTree.oid, [], "main commit\n");
+
+    const pushMain = await SELF.fetch(`${base}/git-receive-pack`, {
+      method: "POST",
+      headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine(`${ZERO_OID} ${mainCommit.oid} refs/heads/main\0report-status atomic\n`),
+          FLUSH_PKT,
+          buildPackfile([mainCommit, mainTree, mainBlob]),
+        ]),
+      ),
+    });
+    expect(pushMain.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await pushMain.arrayBuffer()))).toContain("ok refs/heads/main");
+
+    // 3. Push a feature branch containing a 70 KiB R2-backed blob (+3 objects => 6 total).
+    const featureBigContent = new Uint8Array(70 * 1024);
+    for (let i = 0; i < featureBigContent.length; i++) featureBigContent[i] = (i * 29 + 5) & 0xff;
+    const featureBigBlob: GitObject = {
+      type: "blob",
+      oid: hashGitObject("blob", featureBigContent),
+      content: featureBigContent,
+    };
+    const featureTree = makeTree([{ mode: "100644", name: "huge.bin", oid: featureBigBlob.oid }]);
+    const featureCommit = makeCommit(featureTree.oid, [mainCommit.oid], "feature big blob\n");
+
+    const pushFeature = await SELF.fetch(`${base}/git-receive-pack`, {
+      method: "POST",
+      headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine(`${ZERO_OID} ${featureCommit.oid} refs/heads/feature\0report-status atomic\n`),
+          FLUSH_PKT,
+          buildPackfile([featureCommit, featureTree, featureBigBlob]),
+        ]),
+      ),
+    });
+    expect(pushFeature.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await pushFeature.arrayBuffer()))).toContain("ok refs/heads/feature");
+
+    const statusBeforeDelete = await org.mcp<{ objectCount: number }>("database_inspect", {
+      databaseId,
+      section: "git",
+    });
+    expect(statusBeforeDelete.isError).toBe(false);
+    expect(statusBeforeDelete.body.objectCount).toBe(6);
+
+    // 4. Delete refs/heads/feature -> opportunistic GC must remove the 3 orphaned objects (including the 70 KiB R2 blob).
+    const deleteFeature = await SELF.fetch(`${base}/git-receive-pack`, {
+      method: "POST",
+      headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine(`${featureCommit.oid} ${ZERO_OID} refs/heads/feature\0report-status atomic\n`),
+          FLUSH_PKT,
+        ]),
+      ),
+    });
+    expect(deleteFeature.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await deleteFeature.arrayBuffer()))).toContain("ok refs/heads/feature");
+
+    const statusAfterDelete = await org.mcp<{ objectCount: number }>("database_inspect", {
+      databaseId,
+      section: "git",
+    });
+    expect(statusAfterDelete.isError).toBe(false);
+    expect(statusAfterDelete.body.objectCount).toBe(3);
+
+    // 5. Force-push an unrelated commit with a new 70 KiB blob, then force-push back to a tiny commit -> GC removes old R2 blob.
+    const rewriteBigContent = new Uint8Array(72 * 1024);
+    for (let i = 0; i < rewriteBigContent.length; i++) rewriteBigContent[i] = (i * 19 + 3) & 0xff;
+    const rewriteBigBlob: GitObject = {
+      type: "blob",
+      oid: hashGitObject("blob", rewriteBigContent),
+      content: rewriteBigContent,
+    };
+    const rewriteTree = makeTree([{ mode: "100644", name: "rewrite.bin", oid: rewriteBigBlob.oid }]);
+    const rewriteCommit = makeCommit(rewriteTree.oid, [], "rewritten root\n");
+
+    const forcePush1 = await SELF.fetch(`${base}/git-receive-pack`, {
+      method: "POST",
+      headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine(`${mainCommit.oid} ${rewriteCommit.oid} refs/heads/main\0report-status atomic\n`),
+          FLUSH_PKT,
+          buildPackfile([rewriteCommit, rewriteTree, rewriteBigBlob]),
+        ]),
+      ),
+    });
+    expect(forcePush1.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await forcePush1.arrayBuffer()))).toContain("ok refs/heads/main");
+
+    // mainCommit's 3 objects were unreferenced and collected; only rewriteCommit's 3 objects remain.
+    const statusAfterForcePush = await org.mcp<{ objectCount: number; refs: Array<{ name: string; oid: string }> }>(
+      "database_inspect",
+      { databaseId, section: "git" },
+    );
+    expect(statusAfterForcePush.isError).toBe(false);
+    expect(statusAfterForcePush.body.refs).toEqual([{ name: "refs/heads/main", oid: rewriteCommit.oid }]);
+    expect(statusAfterForcePush.body.objectCount).toBe(3);
+
+    // Attempting to fetch the force-pushed-away commit is rejected.
+    const fetchOrphan = await SELF.fetch(`${base}/git-upload-pack`, {
+      method: "POST",
+      headers: {
+        ...authHeader,
+        "Git-Protocol": "version=2",
+        "Content-Type": "application/x-git-upload-pack-request",
+      },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine("command=fetch\n"),
+          DELIM_PKT,
+          encodePktLine(`want ${mainCommit.oid}\n`),
+          encodePktLine("done\n"),
+          FLUSH_PKT,
+        ]),
+      ),
+    });
+    expect(fetchOrphan.status).toBeGreaterThanOrEqual(400);
   });
 });

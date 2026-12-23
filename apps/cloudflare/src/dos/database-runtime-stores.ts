@@ -253,6 +253,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
         return false;
       }
     },
+    listCodeBindings: (auth) => bindingsStore.listCodeBindings(auth),
     scheduleBindingAlarmSync: hooks.scheduleBindingAlarmSync,
     emitActivity: hooks.emitActivity,
     broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),

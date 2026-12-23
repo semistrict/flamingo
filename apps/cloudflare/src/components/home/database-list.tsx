@@ -11,14 +11,13 @@ import type {
   DatabaseSortKey,
   WorkspaceSearch,
 } from "@/components/console-ux-helpers.ts";
-import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
+import { DatabaseCard } from "@/components/home/database-card";
 import { DatabaseToolbar } from "@/components/home/database-toolbar";
 import { StarterEmptyStateStrip } from "@/components/home/starter-gallery";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   databaseSitePath,
-  templateId,
   type ActiveSelection,
   type FilterChipCounts,
   type ViewHeader,
@@ -37,7 +36,6 @@ export interface DatabaseListProps {
   databases: ConsoleDatabaseItem[];
   viewDatabases: ConsoleDatabaseItem[];
   filteredDatabases: ConsoleDatabaseItem[];
-  filteredFeaturedTemplates: DatabaseTemplateInfo[];
   totalMatchesAcrossAll: number;
   folders: DatabaseFolder[];
   folderById: Map<string, DatabaseFolder>;
@@ -81,7 +79,6 @@ export function DatabaseList({
   databases,
   viewDatabases,
   filteredDatabases,
-  filteredFeaturedTemplates,
   totalMatchesAcrossAll,
   folders,
   folderById,
@@ -112,7 +109,6 @@ export function DatabaseList({
   onMoveFolder,
 }: DatabaseListProps) {
   const isDatabasesView = selection.kind === "magic" && selection.view === "databases";
-  const isTemplatesView = selection.kind === "magic" && selection.view === "templates";
   const showToolbar = databases.length > 0 && (isDatabasesView || selection.kind === "folder");
   const hasActiveFilters = activeFilters.length > 0;
   const hasQuery = filter.trim().length > 0;
@@ -160,7 +156,7 @@ export function DatabaseList({
           onCreateBlank={() => onCreateDatabase()}
           onInstalled={onStarterInstalled}
         />
-      ) : filteredDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
+      ) : filteredDatabases.length === 0 ? (
         hasActiveFilters || hasQuery ? (
           <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
             <p>
@@ -233,70 +229,42 @@ export function DatabaseList({
           </div>
         ) : null
       ) : (
-        <div className="space-y-8">
-          {filteredDatabases.length > 0 && (
-            <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-[repeat(2,minmax(0,1fr))]">
-              {filteredDatabases.map((db) => (
-                <DatabaseCard
-                  key={db.id}
-                  db={db}
-                  currentUserId={currentUserId}
-                  canManage={!isGuest && (db.ownerId === currentUserId || isOrgAdmin)}
-                  isOrgAdmin={isOrgAdmin}
-                  isGuest={isGuest}
-                  sessionId={sessionId}
-                  referenceNowMs={referenceNowMs}
-                  folders={folders}
-                  dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
-                  ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
-                  siteHref={
-                    db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl) : null
-                  }
-                  showFolderBadge={selection.kind === "magic"}
-                  inTemplatesView={isTemplatesView}
-                  inOpenedView={showToolbar && sort === "opened"}
-                  inEditedView={showToolbar && sort === "edited"}
-                  isNew={newDbIds.has(db.id)}
-                  isMoving={movingDbIds.has(db.id)}
-                  isStarring={starringDbIds.has(db.id)}
-                  isDragged={draggedDbId === db.id}
-                  folderSearch={filterSearch}
-                  onDragStart={onDragStart}
-                  onDragEnd={onDragEnd}
-                  onOpenSite={onOpenSite}
-                  onRename={onRename}
-                  onToggleStar={onToggleStar}
-                  onUseTemplate={onCreateDatabase}
-                  onClone={onClone}
-                  onDelete={onDelete}
-                  onMoveFolder={onMoveFolder}
-                />
-              ))}
-            </div>
-          )}
-
-          {filteredFeaturedTemplates.length > 0 && (
-            <div className="space-y-3">
-              {filteredDatabases.length > 0 && (
-                <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                  Featured templates
-                </h2>
-              )}
-              <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-[repeat(2,minmax(0,1fr))]">
-                {filteredFeaturedTemplates.map((tmpl) => {
-                  const ref = templateId(tmpl);
-                  return (
-                    <FeaturedTemplateCard
-                      key={ref}
-                      template={tmpl}
-                      templateRef={ref}
-                      onUseTemplate={onCreateDatabase}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          )}
+        <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-[repeat(2,minmax(0,1fr))]">
+          {filteredDatabases.map((db) => (
+            <DatabaseCard
+              key={db.id}
+              db={db}
+              currentUserId={currentUserId}
+              canManage={!isGuest && (db.ownerId === currentUserId || isOrgAdmin)}
+              isOrgAdmin={isOrgAdmin}
+              isGuest={isGuest}
+              sessionId={sessionId}
+              referenceNowMs={referenceNowMs}
+              folders={folders}
+              dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
+              ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
+              siteHref={
+                db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl) : null
+              }
+              showFolderBadge={selection.kind === "magic"}
+              inOpenedView={showToolbar && sort === "opened"}
+              inEditedView={showToolbar && sort === "edited"}
+              isNew={newDbIds.has(db.id)}
+              isMoving={movingDbIds.has(db.id)}
+              isStarring={starringDbIds.has(db.id)}
+              isDragged={draggedDbId === db.id}
+              folderSearch={filterSearch}
+              onDragStart={onDragStart}
+              onDragEnd={onDragEnd}
+              onOpenSite={onOpenSite}
+              onRename={onRename}
+              onToggleStar={onToggleStar}
+              onUseTemplate={onCreateDatabase}
+              onClone={onClone}
+              onDelete={onDelete}
+              onMoveFolder={onMoveFolder}
+            />
+          ))}
         </div>
       )}
     </>

@@ -450,6 +450,55 @@ describe("flamingo sites check / pages check", () => {
     expect(pagesPreview).toHaveBeenCalledTimes(1);
     expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
   });
+
+  it("records a failure and continues sweeping under --all when a database without hasSite fails records_query", async () => {
+    const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
+      makeOverview([
+        { id: "db_inaccessible", orgId: "org_test", name: "Restricted Legacy DB", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
+        { id: "db_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
+      ]),
+    );
+    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async (_auth, input) => {
+      if (input.databaseId === "db_inaccessible") {
+        throw new FlamingoError("RULE_DENIED", "Access denied to flamingo:pages.");
+      }
+      return emptyPage;
+    });
+    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () =>
+      makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/db_ok/" }),
+    );
+    const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
+      entries: [],
+      nextBeforeSeq: null,
+      lastSeq: 0,
+    }));
+
+    const res = await flamingo(["sites", "check", "--all"], {
+      orgOverview,
+      recordsQuery,
+      pagesPreview,
+      logsQuery,
+    });
+
+    expect(res.code).toBe(1);
+    expect(JSON.parse(res.stdout)).toEqual({
+      ok: false,
+      checked: 2,
+      failures: [
+        {
+          databaseId: "db_inaccessible",
+          name: "Restricted Legacy DB",
+          siteUrl: "http://127.0.0.1:8787/sites/org_test/db_inaccessible/",
+          pageErrors: ["records_query failed (RULE_DENIED): Access denied to flamingo:pages."],
+          consoleErrors: [],
+          failedRequests: [],
+          recentLogErrors: [],
+        },
+      ],
+    });
+    expect(pagesPreview).toHaveBeenCalledTimes(1);
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_ok", route: "/" }));
+  });
 });
 
 describe("flamingo CLI: --json-errors and human error details", () => {

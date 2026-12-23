@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newHttpBatchRpcResponse, RpcTarget } from "capnweb";
-import type { AssetIntentRequest } from "@flamingo/protocol";
+import type { AssetIntentRequest, BatchOperation } from "@flamingo/protocol";
 import { createFakeUploadServer } from "@flamingo/protocol/testing";
 import { Asset, createClient, op, ref } from "./index.ts";
 
 class FakeDbTarget extends RpcTarget {
-  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+  constructor(
+    private readonly uploads?: ReturnType<typeof createFakeUploadServer>,
+    private readonly onBatch?: (ops: BatchOperation[]) => void,
+  ) {
     super();
   }
 
@@ -29,25 +32,36 @@ class FakeDbTarget extends RpcTarget {
       data,
     };
   }
+
+  async batch(operations: BatchOperation[]) {
+    this.onBatch?.(operations);
+    return { results: operations.map((item, i) => ({ index: i, op: item.op })), commitSeq: 7 };
+  }
 }
 
 class FakeOrgTarget extends RpcTarget {
-  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+  constructor(
+    private readonly uploads?: ReturnType<typeof createFakeUploadServer>,
+    private readonly onBatch?: (ops: BatchOperation[]) => void,
+  ) {
     super();
   }
 
   async database() {
-    return new FakeDbTarget(this.uploads);
+    return new FakeDbTarget(this.uploads, this.onBatch);
   }
 }
 
 class FakeRootTarget extends RpcTarget {
-  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+  constructor(
+    private readonly uploads?: ReturnType<typeof createFakeUploadServer>,
+    private readonly onBatch?: (ops: BatchOperation[]) => void,
+  ) {
     super();
   }
 
   async authenticate() {
-    return new FakeOrgTarget(this.uploads);
+    return new FakeOrgTarget(this.uploads, this.onBatch);
   }
 }
 
@@ -117,6 +131,73 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("resolves AssetUpload wrappers inside batch() create and update operations before RPC", async () => {
+    const uploadedFiles: string[] = [];
+    const receivedBatches: BatchOperation[][] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      if (req.url.includes("/assets/upload")) {
+        const filename = new URL(req.url).searchParams.get("filename") ?? "unknown";
+        uploadedFiles.push(filename);
+        return new Response(JSON.stringify({ assetId: `ast_${filename.replace(/[^a-z0-9]/gi, "_")}` }), {
+          status: 201,
+        });
+      }
+      if (req.url.endsWith("/rpc")) {
+        return newHttpBatchRpcResponse(req, new FakeRootTarget(undefined, (ops) => receivedBatches.push(ops)));
+      }
+      return new Response("Not found", { status: 404 });
+    }) as unknown as typeof globalThis.fetch;
+
+    vi.stubGlobal("fetch", mockFetch);
+    const db = createClient({
+      url: "https://api.flamingo.dev",
+      orgId: "tnt_1",
+      databaseId: "db_1",
+      getToken: () => "token_abc",
+      fetch: mockFetch,
+      cache: false,
+    });
+
+    const posts = db.collection("posts");
+    const res = await db.batch([
+      posts.opCreate(
+        {
+          title: "With asset",
+          cover: Asset.fromBytes(new TextEncoder().encode("cover"), "cover.png", "image/png"),
+        },
+        { id: "p_1" },
+      ),
+      posts.opUpdate("p_2", {
+        attachments: [
+          { file: Asset.fromBytes(new TextEncoder().encode("doc"), "doc.txt", "text/plain") },
+        ],
+      }),
+      posts.opDelete("p_3"),
+    ]);
+
+    expect(res.commitSeq).toBe(7);
+    expect(uploadedFiles.sort()).toEqual(["cover.png", "doc.txt"]);
+    expect(receivedBatches).toHaveLength(1);
+    expect(receivedBatches[0]).toMatchObject([
+      {
+        op: "create",
+        collection: "posts",
+        id: "p_1",
+        data: { title: "With asset", cover: { $asset: "ast_cover_png" } },
+      },
+      {
+        op: "update",
+        path: "posts/p_2",
+        data: { attachments: [{ file: { $asset: "ast_doc_txt" } }] },
+      },
+      {
+        op: "delete",
+        path: "posts/p_3",
+      },
+    ]);
   });
 
   it("uploads a large file in parts from a Blob, retrying a part that failed in a way that may pass", async () => {

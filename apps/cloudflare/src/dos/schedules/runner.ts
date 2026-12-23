@@ -4,10 +4,9 @@ import {
   FlamingoError,
   RESERVED_ENV_NAMES,
   SCHEDULE_METHOD_RE,
-  doNames,
   type AuthContext,
 } from "@flamingo/protocol";
-import { bindingModule, type StoredBinding } from "@flamingo/core";
+import { bindingModule } from "@flamingo/core";
 import { databaseCodeRunner, databaseCodeRuntime } from "../../code/service.ts";
 import {
   DISALLOWED_SCHEDULE_METHODS,
@@ -124,15 +123,7 @@ export async function assertBindingMethodExists(
     );
   }
 
-  const dbStub = deps.env.DATABASE_DO.getByName(doNames.database(meta.orgId, meta.databaseId));
-  const rawBindings = await dbStub.listCodeBindings(auth);
-  let storedBindings: StoredBinding[];
-  try {
-    storedBindings = structuredClone(rawBindings) as StoredBinding[];
-  } finally {
-    (rawBindings as Partial<Disposable> | null)?.[Symbol.dispose]?.();
-  }
-
+  const storedBindings = await deps.listCodeBindings(auth);
   const stored = storedBindings.find((entry) => entry.name === bindingName);
   if (!stored) {
     throw new FlamingoError(

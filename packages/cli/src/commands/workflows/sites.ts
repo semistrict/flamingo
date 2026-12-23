@@ -264,35 +264,32 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
           if (knownRoute) {
             return { kind: "target", target: { databaseId: db.id, name: db.name, route: knownRoute } };
           }
-          try {
-            const entryRoute = await resolveDatabaseEntryRoute(connection, db.id);
-            if (!entryRoute) return null;
-            return { kind: "target", target: { databaseId: db.id, name: db.name, route: entryRoute } };
-          } catch (err) {
-            return {
-              kind: "failure",
-              failure: {
-                databaseId: db.id,
-                name: db.name,
-                siteUrl: buildSiteUrl(ctx.requireServerUrl(), orgId, db.id),
-                pageErrors: [formatCheckError("records_query", err)],
-                consoleErrors: [],
-                failedRequests: [],
-                recentLogErrors: [],
-              },
-            };
-          }
         }
-        const entryRoute = await resolveDatabaseEntryRoute(connection, db.id);
-        if (!entryRoute) return null;
-        return {
-          kind: "target",
-          target: {
-            databaseId: db.id,
-            name: db.name,
-            route: explicitRoute ?? entryRoute,
-          },
-        };
+        try {
+          const entryRoute = await resolveDatabaseEntryRoute(connection, db.id);
+          if (!entryRoute) return null;
+          return {
+            kind: "target",
+            target: {
+              databaseId: db.id,
+              name: db.name,
+              route: explicitRoute ?? entryRoute,
+            },
+          };
+        } catch (err) {
+          return {
+            kind: "failure",
+            failure: {
+              databaseId: db.id,
+              name: db.name,
+              siteUrl: buildSiteUrl(ctx.requireServerUrl(), orgId, db.id),
+              pageErrors: [formatCheckError("records_query", err)],
+              consoleErrors: [],
+              failedRequests: [],
+              recentLogErrors: [],
+            },
+          };
+        }
       },
     );
     for (const candidate of candidates) {

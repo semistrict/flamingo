@@ -93,6 +93,16 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get("www-authenticate")).toContain("Basic");
 
+    // 0b. Empty repo rejects stamping a nonexistent commit SHA via record_deploy.
+    await expect(
+      owner.mcpCall("database_manage", {
+        action: "record_deploy",
+        databaseId: emu.databaseId,
+        commit: "f".repeat(40),
+        ref: "refs/heads/main",
+      }),
+    ).rejects.toThrow(/not present/i);
+
     // 1. Clone empty repository with real `git clone` (Protocol v2 unborn HEAD).
     const repoA = join(work, "repo-a");
     await gitOk(["clone", emu.gitUrl, repoA], work, owner.oauthToken);
@@ -161,25 +171,34 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     const commit3 = await gitOk(["rev-parse", "HEAD"], repoAlice);
     await gitOk(["push", "origin", "main"], repoAlice, alice.oauthToken);
 
-    // 4. Branch creation and remote branch deletion.
+    // 4. Branch creation (with a >64 KiB R2-backed blob) and remote branch deletion triggering GC.
+    const statusBeforeBranch = await owner.mcpCall<{ objectCount: number }>(
+      "database_inspect",
+      { databaseId: emu.databaseId, section: "git" },
+    );
     await gitOk(["checkout", "-b", "feature/demo"], repoAlice);
+    const featureLargeBlob = Buffer.alloc(70 * 1024);
+    for (let i = 0; i < featureLargeBlob.length; i++) featureLargeBlob[i] = (i * 23 + 7) & 0xff;
     await writeFile(join(repoAlice, "feature.txt"), "branch file\n", "utf8");
-    await gitOk(["add", "feature.txt"], repoAlice);
+    await writeFile(join(repoAlice, "feature-big.bin"), featureLargeBlob);
+    await gitOk(["add", "feature.txt", "feature-big.bin"], repoAlice);
     await gitOk(["commit", "-m", "feature commit"], repoAlice);
     await gitOk(["push", "-u", "origin", "feature/demo"], repoAlice, alice.oauthToken);
 
-    const statusWithBranch = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }> }>(
+    const statusWithBranch = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }>; objectCount: number }>(
       "database_inspect",
       { databaseId: emu.databaseId, section: "git" },
     );
     expect(statusWithBranch.refs.map((r) => r.name)).toEqual(["refs/heads/feature/demo", "refs/heads/main"]);
+    expect(statusWithBranch.objectCount).toBeGreaterThan(statusBeforeBranch.objectCount);
 
     await gitOk(["push", "origin", "--delete", "feature/demo"], repoAlice, alice.oauthToken);
-    const statusAfterDelete = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }> }>(
+    const statusAfterDelete = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }>; objectCount: number }>(
       "database_inspect",
       { databaseId: emu.databaseId, section: "git" },
     );
     expect(statusAfterDelete.refs).toEqual([{ name: "refs/heads/main", oid: commit3 }]);
+    expect(statusAfterDelete.objectCount).toBe(statusBeforeBranch.objectCount);
 
     // 5. Deploy commit stamping & stale deploy conflict protection.
     const deploy1 = await owner.mcpCall<{ commit: string; ref: string }>("database_manage", {

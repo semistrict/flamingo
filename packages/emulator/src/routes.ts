@@ -109,17 +109,35 @@ function renderEmulatorBarScript(): string {
       </style>
       <div class="pill" title="Flamingo Local Emulator">
         <span class="dot"></span>
-        <span class="badge">\${status.upstream ? "Local HMR" : "Local"}</span>
-        <select id="fl-emu-user" aria-label="Switch emulated user">
-          \${users.map((u) => \`<option value="\${u.handle}" \${active && active.handle === u.handle ? "selected" : ""}>\${u.name} (@\${u.handle})</option>\`).join("")}
-          <option value="${SIGNED_OUT_HANDLE}" \${!active ? "selected" : ""}>Signed out (anonymous)</option>
-        </select>
-        <span class="roles">\${roles}</span>
+        <span class="badge"></span>
+        <select id="fl-emu-user" aria-label="Switch emulated user"></select>
+        <span class="roles"></span>
         <a class="dash" href="/_emulator/" target="_blank" rel="noopener" title="Open Emulator Dashboard">Users ↗</a>
       </div>
     \`;
 
+    const badgeEl = shadow.querySelector(".badge");
+    if (badgeEl) badgeEl.textContent = status.upstream ? "Local HMR" : "Local";
+
     const sel = shadow.getElementById("fl-emu-user");
+    if (sel) {
+      for (const u of users) {
+        const opt = document.createElement("option");
+        opt.value = String(u.handle ?? "");
+        opt.selected = Boolean(active && active.handle === u.handle);
+        opt.textContent = String(u.name ?? "") + " (@" + String(u.handle ?? "") + ")";
+        sel.appendChild(opt);
+      }
+      const signedOutOpt = document.createElement("option");
+      signedOutOpt.value = "${SIGNED_OUT_HANDLE}";
+      signedOutOpt.selected = !active;
+      signedOutOpt.textContent = "Signed out (anonymous)";
+      sel.appendChild(signedOutOpt);
+    }
+
+    const rolesEl = shadow.querySelector(".roles");
+    if (rolesEl) rolesEl.textContent = roles;
+
     sel?.addEventListener("change", () => {
       const next = sel.value;
       if (viaSubdomain && next !== "${SIGNED_OUT_HANDLE}") {

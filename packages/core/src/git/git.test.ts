@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   applyGitDelta,
@@ -13,6 +15,7 @@ import {
   isCommitAncestor,
   isValidRefName,
   parsePackfile,
+  readVarintSize,
   ZERO_OID,
   type GitObject,
   type GitRefUpdateCommand,
@@ -219,5 +222,218 @@ describe("@flamingo/core git protocol & packfile", () => {
       .map((l) => l.bytes.subarray(1));
     const fetchedObjs = await parsePackfile(concatBytes(packChunks));
     expect(fetchedObjs.map((o) => o.oid).sort()).toEqual([blob2.oid, tree2.oid, commit2.oid].sort());
+  });
+
+  it("rejects packfile zip-bombs via maxOutputLength and declared-size prechecks without OOM, while allowing empty blobs", async () => {
+    // Empty blob (0 bytes) must still parse cleanly with maxOutputLength >= 1.
+    const emptyBlob = makeBlob("");
+    const emptyPack = buildPackfile([emptyBlob]);
+    const parsedEmpty = await parsePackfile(emptyPack);
+    expect(parsedEmpty).toHaveLength(1);
+    expect(parsedEmpty[0]!.content.byteLength).toBe(0);
+
+    // Build a crafted packfile whose header lies and claims 10 bytes while the zlib payload inflates to 2 MiB.
+    const header = new Uint8Array(12);
+    header.set([0x50, 0x41, 0x43, 0x4b]); // PACK
+    const view = new DataView(header.buffer);
+    view.setUint32(4, 2, false);
+    view.setUint32(8, 1, false);
+    const objHeader = new Uint8Array([(3 << 4) | 10]); // OBJ_BLOB (3), declared size = 10
+    const bombDeflated = deflateSync(new Uint8Array(2 * 1024 * 1024));
+    const body = concatBytes([
+      header,
+      objHeader,
+      new Uint8Array(bombDeflated.buffer, bombDeflated.byteOffset, bombDeflated.byteLength),
+    ]);
+    const checksum = createHash("sha1").update(body).digest();
+    const bombPack = concatBytes([
+      body,
+      new Uint8Array(checksum.buffer, checksum.byteOffset, checksum.byteLength),
+    ]);
+
+    await expect(parsePackfile(bombPack, { maxTotalBytes: 64 * 1024 })).rejects.toThrow(
+      /inflated size exceeds allowed limit/i,
+    );
+
+    // Declared size exceeding remaining budget must fail before calling inflateSync.
+    const bigBlob = makeBlob("x".repeat(4096));
+    const bigPack = buildPackfile([bigBlob]);
+    await expect(parsePackfile(bigPack, { maxTotalBytes: 1024 })).rejects.toThrow(
+      /declared size 4096 exceeds remaining limit/i,
+    );
+
+    // Delta target size exceeding maxOutputBytes must fail before allocating the target buffer.
+    const hugeTargetDelta = new Uint8Array([
+      0, // src = 0
+      0x80, 0x80, 0x80, 0x40, // dst = 128 MiB
+    ]);
+    expect(() => applyGitDelta(new Uint8Array(0), hugeTargetDelta, { maxOutputBytes: 1024 })).toThrow(
+      /exceeds maximum allowed size/i,
+    );
+  });
+
+  it("decodes >28-bit delta varint sizes without 32-bit bitwise shift wrap and rejects overflow", () => {
+    const encodeVarint = (n: number): Uint8Array => {
+      const out: number[] = [];
+      let rem = n;
+      do {
+        let b = rem % 128;
+        rem = Math.floor(rem / 128);
+        if (rem > 0) b |= 0x80;
+        out.push(b);
+      } while (rem > 0);
+      return new Uint8Array(out);
+    };
+
+    const val31 = 2 ** 31; // 2147483648 (would turn negative with 32-bit `<< 28`)
+    const val35 = 2 ** 35 + 123; // 34359738491 (would wrap mod 32 with `<< 35`)
+    expect(readVarintSize(encodeVarint(val31), 0).value).toBe(val31);
+    expect(readVarintSize(encodeVarint(val35), 0).value).toBe(val35);
+
+    // Verify applyGitDelta surfaces the unwrapped base size rather than wrapping mod 32.
+    const delta = concatBytes([encodeVarint(val35), new Uint8Array([0])]);
+    expect(() => applyGitDelta(new Uint8Array(0), delta)).toThrow(
+      new RegExp(`expected ${val35}, got 0`),
+    );
+
+    // 8 continuation bytes exceed the 2**42 multiplier bound.
+    const overflowVarint = new Uint8Array([0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x01]);
+    expect(() => readVarintSize(overflowVarint, 0)).toThrow(/overflow/i);
+  });
+
+  it("rejects unreachable want OIDs in upload-pack v2 and v1 while allowing reachable objects", async () => {
+    const store = new InMemoryGitStore();
+    const blob1 = makeBlob("public v1");
+    const tree1 = makeTree([{ mode: "100644", name: "a.txt", oid: blob1.oid }]);
+    const commit1 = makeCommit(tree1.oid, [], "v1\n");
+
+    const blob2 = makeBlob("public v2");
+    const tree2 = makeTree([{ mode: "100644", name: "a.txt", oid: blob2.oid }]);
+    const commit2 = makeCommit(tree2.oid, [commit1.oid], "v2\n");
+
+    // Secret orphaned objects that exist in storage (e.g. force-pushed away) but are NOT reachable from any ref.
+    const secretBlob = makeBlob("secret orphaned data");
+    const secretTree = makeTree([{ mode: "100644", name: "secret.txt", oid: secretBlob.oid }]);
+    const secretCommit = makeCommit(secretTree.oid, [], "secret\n");
+
+    await store.putObjects([blob1, tree1, commit1, blob2, tree2, commit2, secretBlob, secretTree, secretCommit]);
+    store.refs.set("refs/heads/main", commit2.oid);
+
+    // Protocol v2: unreachable commit and blob are rejected (both with and without `done`).
+    const v2UnreachableCommit = concatBytes([
+      encodePktLine("command=fetch\n"),
+      new Uint8Array([0x30, 0x30, 0x30, 0x31]),
+      encodePktLine(`want ${secretCommit.oid}\n`),
+      encodePktLine("done\n"),
+      FLUSH_PKT,
+    ]);
+    await expect(
+      handleGitUploadPack(store, v2UnreachableCommit, { gitProtocol: "version=2" }),
+    ).rejects.toThrow(/not reachable/i);
+
+    const v2UnreachableBlob = concatBytes([
+      encodePktLine("command=fetch\n"),
+      new Uint8Array([0x30, 0x30, 0x30, 0x31]),
+      encodePktLine(`want ${secretBlob.oid}\n`),
+      FLUSH_PKT,
+    ]);
+    await expect(
+      handleGitUploadPack(store, v2UnreachableBlob, { gitProtocol: "version=2" }),
+    ).rejects.toThrow(/not reachable/i);
+
+    // Protocol v1: unreachable commit and blob are rejected.
+    const v1Unreachable = concatBytes([
+      encodePktLine(`want ${secretCommit.oid} side-band-64k\n`),
+      FLUSH_PKT,
+      encodePktLine("done\n"),
+    ]);
+    await expect(handleGitUploadPack(store, v1Unreachable)).rejects.toThrow(/not reachable/i);
+
+    // Protocol v2 & v1: reachable ancestor commit1 is allowed.
+    const v2Ancestor = concatBytes([
+      encodePktLine("command=fetch\n"),
+      new Uint8Array([0x30, 0x30, 0x30, 0x31]),
+      encodePktLine(`want ${commit1.oid}\n`),
+      encodePktLine("done\n"),
+      FLUSH_PKT,
+    ]);
+    const v2Res = await handleGitUploadPack(store, v2Ancestor, { gitProtocol: "version=2" });
+    expect(new TextDecoder().decode(v2Res.body)).toContain("packfile");
+
+    const v1Ancestor = concatBytes([
+      encodePktLine(`want ${commit1.oid} side-band-64k\n`),
+      FLUSH_PKT,
+      encodePktLine("done\n"),
+    ]);
+    const v1Res = await handleGitUploadPack(store, v1Ancestor);
+    expect(v1Res.body.byteLength).toBeGreaterThan(0);
+  });
+
+  it("does not call putObjects when receive-pack fails ref-name or CAS precheck", async () => {
+    const store = new InMemoryGitStore();
+    let putCalls = 0;
+    const origPut = store.putObjects.bind(store);
+    store.putObjects = async (objs) => {
+      putCalls += 1;
+      return origPut(objs);
+    };
+
+    const blob1 = makeBlob("v1");
+    const tree1 = makeTree([{ mode: "100644", name: "a.txt", oid: blob1.oid }]);
+    const commit1 = makeCommit(tree1.oid, [], "v1\n");
+    const push1 = await handleGitReceivePack(
+      store,
+      concatBytes([
+        encodePktLine(`${ZERO_OID} ${commit1.oid} refs/heads/main\0report-status\n`),
+        FLUSH_PKT,
+        buildPackfile([commit1, tree1, blob1]),
+      ]),
+    );
+    expect(push1.results).toEqual([{ refName: "refs/heads/main", ok: true }]);
+    expect(putCalls).toBe(1);
+
+    const blob2 = makeBlob("v2");
+    const tree2 = makeTree([{ mode: "100644", name: "a.txt", oid: blob2.oid }]);
+    const commit2 = makeCommit(tree2.oid, [commit1.oid], "v2\n");
+
+    // 1. Stale non-atomic single-ref push: all commands fail CAS precheck -> putObjects NOT called.
+    const staleSingle = await handleGitReceivePack(
+      store,
+      concatBytes([
+        encodePktLine(`${ZERO_OID} ${commit2.oid} refs/heads/main\0report-status\n`),
+        FLUSH_PKT,
+        buildPackfile([commit2, tree2, blob2]),
+      ]),
+    );
+    expect(staleSingle.results[0]?.ok).toBe(false);
+    expect(putCalls).toBe(1);
+    expect(store.objects.has(commit2.oid)).toBe(false);
+
+    // 2. Atomic multi-ref push where one ref is valid and one is stale -> putObjects NOT called.
+    const staleAtomic = await handleGitReceivePack(
+      store,
+      concatBytes([
+        encodePktLine(`${ZERO_OID} ${commit2.oid} refs/heads/new-branch\0report-status atomic\n`),
+        encodePktLine(`${ZERO_OID} ${commit2.oid} refs/heads/main\n`),
+        FLUSH_PKT,
+        buildPackfile([commit2, tree2, blob2]),
+      ]),
+    );
+    expect(staleAtomic.results.every((r) => !r.ok)).toBe(true);
+    expect(putCalls).toBe(1);
+    expect(store.objects.has(commit2.oid)).toBe(false);
+
+    // 3. Invalid ref name -> putObjects NOT called.
+    const invalidRef = await handleGitReceivePack(
+      store,
+      concatBytes([
+        encodePktLine(`${ZERO_OID} ${commit2.oid} refs/heads/../evil\0report-status\n`),
+        FLUSH_PKT,
+        buildPackfile([commit2, tree2, blob2]),
+      ]),
+    );
+    expect(invalidRef.results[0]?.ok).toBe(false);
+    expect(putCalls).toBe(1);
+    expect(store.objects.has(commit2.oid)).toBe(false);
   });
 });

@@ -4,23 +4,13 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
-  Blocks,
   Copy,
-  Database,
   ExternalLink,
   Globe,
-  History,
-  LayoutTemplate,
-  Layers,
   Link2,
   MoreHorizontal,
-  Plus,
-  ScrollText,
-  ShieldCheck,
   Star,
-  Terminal,
   Trash2,
-  Upload,
 } from "lucide-react";
 import type { PresenceViewer } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
@@ -31,9 +21,9 @@ import { ImpersonationBanner } from "@/components/console-header";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
-import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
-import type { InspectorTab, LiveConnectionStatus } from "./inspector-types";
+import { buildSessionHeaders } from "@/lib/session-headers.ts";
+import type { LiveConnectionStatus } from "./inspector-types";
 
 function compactPresenceRoute(page: string): string {
   if (!page) return "/";
@@ -94,7 +84,7 @@ export function InspectorHeader({
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
         body: JSON.stringify({ starred: next }),
       });
       if (!res.ok) {
@@ -117,7 +107,7 @@ export function InspectorHeader({
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/mute`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
         body: JSON.stringify({ muted: next }),
       });
       if (!res.ok) {
@@ -369,80 +359,5 @@ export function InspectorHeader({
         </div>
       </div>
     </header>
-  );
-}
-
-export function InspectorTabBar({
-  isOwner,
-  activeTab,
-  checkpointsCount,
-  onOpenImport,
-  onCreateRecord,
-}: {
-  isOwner: boolean;
-  activeTab: InspectorTab;
-  checkpointsCount: number;
-  onOpenImport: () => void;
-  onCreateRecord: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <TabsList className="min-w-0 flex-wrap">
-        <TabsTrigger value="records">
-          <Database className="size-3.5" />
-          Records
-        </TabsTrigger>
-        {isOwner && (
-          <>
-            <TabsTrigger value="rules">
-              <ShieldCheck className="size-3.5" />
-              Security Rules
-            </TabsTrigger>
-            <TabsTrigger value="bindings">
-              <Blocks className="size-3.5" />
-              Bindings
-            </TabsTrigger>
-            <TabsTrigger value="checkpoints">
-              <History className="size-3.5" />
-              Checkpoints ({checkpointsCount})
-            </TabsTrigger>
-            <TabsTrigger value="internals">
-              <Layers className="size-3.5" />
-              Assets, Roles &amp; Indexes
-            </TabsTrigger>
-            <TabsTrigger value="template">
-              <LayoutTemplate className="size-3.5" />
-              Template
-            </TabsTrigger>
-            <TabsTrigger value="logs">
-              <Terminal className="size-3.5" />
-              Logs
-            </TabsTrigger>
-          </>
-        )}
-        <TabsTrigger value="audit">
-          <ScrollText className="size-3.5" />
-          Audit Log
-        </TabsTrigger>
-      </TabsList>
-
-      <div className="flex shrink-0 items-center gap-2">
-        {activeTab === "records" && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 rounded-lg px-2.5"
-            onClick={onOpenImport}
-          >
-            <Upload className="size-3.5" />
-            <span>Import CSV</span>
-          </Button>
-        )}
-        <Button size="sm" className="h-8 rounded-lg px-2.5" onClick={onCreateRecord}>
-          <Plus className="size-3.5" />
-          <span>New Record</span>
-        </Button>
-      </div>
-    </div>
   );
 }

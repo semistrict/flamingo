@@ -8,6 +8,7 @@ import {
   type BindingScheduleTrigger,
   type DatabaseChangeArea,
 } from "@flamingo/protocol";
+import type { StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
 import type { AuditLogStore } from "../audit-log.ts";
 import type { DatabaseActivityInput } from "../database-observability.ts";
@@ -127,6 +128,7 @@ export interface DatabaseSchedulesDependencies {
   assertOwner(auth: AuthContext, action: string): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   hasStoredBindingSync(bindingName: string): boolean;
+  listCodeBindings(auth: AuthContext): Promise<StoredBinding[]>;
   scheduleBindingAlarmSync(runAt: number): void;
   emitActivity(
     meta: DatabaseSchedulesMeta,

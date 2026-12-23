@@ -1,9 +1,10 @@
 import {
+  collectReachableObjects,
+  collectReachableOids,
   isValidOid,
   isValidRefName,
   parseCommitObject,
   parseTagObject,
-  parseTreeObject,
   type GitObject,
 } from "./objects.ts";
 import { buildPackfile, parsePackfile, type ParsePackfileOptions } from "./pack.ts";
@@ -142,60 +143,6 @@ export async function handleGitInfoRefs(
   return { contentType, body: concatBytes(chunks) };
 }
 
-/** Walk the object graph starting from `roots`, skipping any OID in `exclude`. */
-async function collectReachableObjects(
-  store: GitRepoStore,
-  roots: readonly string[],
-  exclude: ReadonlySet<string>,
-): Promise<GitObject[]> {
-  const visited = new Set<string>(exclude);
-  const queue: string[] = [];
-  const collected: GitObject[] = [];
-
-  for (const oid of roots) {
-    if (!visited.has(oid)) {
-      visited.add(oid);
-      queue.push(oid);
-    }
-  }
-
-  while (queue.length > 0) {
-    const oid = queue.shift()!;
-    const obj = await store.readObject(oid);
-    if (!obj) continue;
-    collected.push(obj);
-
-    if (obj.type === "commit") {
-      const parsed = parseCommitObject(obj.content);
-      if (parsed.tree && !visited.has(parsed.tree)) {
-        visited.add(parsed.tree);
-        queue.push(parsed.tree);
-      }
-      for (const parent of parsed.parents) {
-        if (!visited.has(parent)) {
-          visited.add(parent);
-          queue.push(parent);
-        }
-      }
-    } else if (obj.type === "tree") {
-      for (const entry of parseTreeObject(obj.content)) {
-        if (!visited.has(entry.oid)) {
-          visited.add(entry.oid);
-          queue.push(entry.oid);
-        }
-      }
-    } else if (obj.type === "tag") {
-      const parsed = parseTagObject(obj.content);
-      if (parsed.object && !visited.has(parsed.object)) {
-        visited.add(parsed.object);
-        queue.push(parsed.object);
-      }
-    }
-  }
-
-  return collected;
-}
-
 /** Collect all OIDs reachable from `haves` that exist in `store` so we avoid re-sending them. */
 async function collectKnownHaveClosure(
   store: GitRepoStore,
@@ -207,12 +154,41 @@ async function collectKnownHaveClosure(
       commonOids.push(oid);
     }
   }
-  const knownOids = new Set<string>();
-  if (commonOids.length === 0) return { commonOids, knownOids };
-
-  const objs = await collectReachableObjects(store, commonOids, knownOids);
-  for (const o of objs) knownOids.add(o.oid);
+  if (commonOids.length === 0) return { commonOids, knownOids: new Set() };
+  const knownOids = await collectReachableOids(store, commonOids);
   return { commonOids, knownOids };
+}
+
+/**
+ * Enforce advertised-ref reachability: every requested `want` OID must be either directly equal
+ * to a current ref tip or reachable from at least one current ref in `store.listRefs()`.
+ */
+async function assertWantsReachableFromRefs(
+  store: GitRepoStore,
+  wants: readonly string[],
+): Promise<void> {
+  if (wants.length === 0) return;
+  const refs = await store.listRefs();
+  const refOids = new Set(refs.map((r) => r.oid));
+  const unverified = new Set<string>();
+  for (const oid of wants) {
+    if (!refOids.has(oid)) unverified.add(oid);
+  }
+  if (unverified.size === 0) return;
+
+  if (refOids.size === 0) {
+    const first = [...unverified][0]!;
+    throw new Error(`Git upload-pack rejected unreachable want '${first}': repository has no advertised refs.`);
+  }
+
+  const reachable = await collectReachableOids(store, [...refOids], {
+    stopWhenFound: unverified,
+  });
+  for (const oid of unverified) {
+    if (!reachable.has(oid)) {
+      throw new Error(`Git upload-pack rejected unreachable want '${oid}': not reachable from any advertised ref.`);
+    }
+  }
 }
 
 async function peelTagOid(store: GitRepoStore, oid: string): Promise<string | null> {
@@ -313,6 +289,8 @@ async function handleUploadPackV2(store: GitRepoStore, requestBody: Uint8Array):
 
     if (wants.length === 0) return FLUSH_PKT;
 
+    await assertWantsReachableFromRefs(store, wants);
+
     const { commonOids, knownOids } = await collectKnownHaveClosure(store, haves);
     if (!done) {
       const acks: Uint8Array[] = [encodePktLine("acknowledgments\n")];
@@ -372,6 +350,8 @@ export async function handleGitUploadPack(
   if (wants.length === 0) {
     return { contentType, body: FLUSH_PKT };
   }
+
+  await assertWantsReachableFromRefs(store, wants);
 
   const { commonOids, knownOids } = await collectKnownHaveClosure(store, haves);
   const commonOid = commonOids[0] ?? null;
@@ -439,14 +419,39 @@ export async function handleGitReceivePack(
   let unpackError: string | null = null;
   const pushedOids = new Set<string>();
 
-  if (remainder.byteLength > 0) {
+  const existingRefs = await store.listRefs();
+  const currentRefMap = new Map(existingRefs.map((r) => [r.name, r.oid]));
+  const precheckErrors = new Map<number, string>();
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i]!;
+    if (!isValidRefName(cmd.refName)) {
+      precheckErrors.set(i, "invalid ref name");
+      continue;
+    }
+    const current = currentRefMap.get(cmd.refName) ?? ZERO_OID;
+    if (current !== cmd.oldOid) {
+      precheckErrors.set(
+        i,
+        atomic
+          ? "atomic push failed (stale ref; run git pull --rebase)"
+          : "stale ref (non-fast-forward; run git pull --rebase)",
+      );
+    }
+  }
+
+  const shouldRejectBeforePersist =
+    commands.length === 0 ||
+    (atomic && precheckErrors.size > 0) ||
+    precheckErrors.size === commands.length;
+
+  let parsedObjects: GitObject[] = [];
+  if (!shouldRejectBeforePersist && remainder.byteLength > 0) {
     try {
-      const objects = await parsePackfile(remainder, {
+      parsedObjects = await parsePackfile(remainder, {
         ...packOptions,
         resolveExternalBase: (oid) => store.readObject(oid),
       });
-      await store.putObjects(objects);
-      for (const obj of objects) pushedOids.add(obj.oid);
+      for (const obj of parsedObjects) pushedOids.add(obj.oid);
     } catch (err) {
       unpackError = err instanceof Error ? err.message : String(err);
     }
@@ -454,34 +459,68 @@ export async function handleGitReceivePack(
 
   const results: GitRefUpdateResult[] = [];
   const validCommands: GitRefUpdateCommand[] = [];
-  let precheckFailed = false;
 
   if (unpackError) {
     for (const cmd of commands) {
       results.push({ refName: cmd.refName, ok: false, error: "unpacker error" });
     }
+  } else if (shouldRejectBeforePersist) {
+    for (let i = 0; i < commands.length; i++) {
+      const cmd = commands[i]!;
+      const err = precheckErrors.get(i) ?? "atomic push failed";
+      results.push({ refName: cmd.refName, ok: false, error: err });
+    }
   } else {
-    for (const cmd of commands) {
-      if (!isValidRefName(cmd.refName)) {
-        results.push({ refName: cmd.refName, ok: false, error: "invalid ref name" });
-        precheckFailed = true;
-        continue;
-      }
+    let anyFailed = precheckErrors.size > 0;
+    const missingErrors = new Map<number, string>();
+    for (let i = 0; i < commands.length; i++) {
+      if (precheckErrors.has(i)) continue;
+      const cmd = commands[i]!;
       if (cmd.newOid !== ZERO_OID && !pushedOids.has(cmd.newOid) && !(await store.hasObject(cmd.newOid))) {
-        results.push({ refName: cmd.refName, ok: false, error: `missing object ${cmd.newOid}` });
-        precheckFailed = true;
+        missingErrors.set(i, `missing object ${cmd.newOid}`);
+        anyFailed = true;
         continue;
       }
       validCommands.push(cmd);
     }
 
-    if (atomic && precheckFailed) {
-      for (const cmd of validCommands) {
-        results.push({ refName: cmd.refName, ok: false, error: "atomic push failed" });
+    if (atomic && anyFailed) {
+      for (let i = 0; i < commands.length; i++) {
+        const cmd = commands[i]!;
+        const err = precheckErrors.get(i) ?? missingErrors.get(i) ?? "atomic push failed";
+        results.push({ refName: cmd.refName, ok: false, error: err });
       }
-    } else if (validCommands.length > 0) {
-      const applied = await store.applyRefUpdates(validCommands, { atomic });
-      results.push(...applied);
+      validCommands.length = 0;
+    } else if (validCommands.length === 0) {
+      for (let i = 0; i < commands.length; i++) {
+        const cmd = commands[i]!;
+        const err = precheckErrors.get(i) ?? missingErrors.get(i) ?? "rejected";
+        results.push({ refName: cmd.refName, ok: false, error: err });
+      }
+    } else {
+      if (parsedObjects.length > 0) {
+        try {
+          await store.putObjects(parsedObjects);
+        } catch (err) {
+          unpackError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (unpackError) {
+        for (const cmd of commands) {
+          results.push({ refName: cmd.refName, ok: false, error: "unpacker error" });
+        }
+        validCommands.length = 0;
+      } else {
+        for (let i = 0; i < commands.length; i++) {
+          const err = precheckErrors.get(i) ?? missingErrors.get(i);
+          if (err) {
+            results.push({ refName: commands[i]!.refName, ok: false, error: err });
+          }
+        }
+        const applied = await store.applyRefUpdates(validCommands, { atomic });
+        results.push(...applied);
+      }
     }
   }
 
@@ -524,8 +563,9 @@ export async function isCommitAncestor(
   const visited = new Set<string>([descendantOid]);
   const queue: string[] = [descendantOid];
 
-  while (queue.length > 0 && visited.size <= maxCommits) {
-    const current = queue.shift()!;
+  let head = 0;
+  while (head < queue.length && visited.size <= maxCommits) {
+    const current = queue[head++]!;
     const obj = await store.readObject(current);
     if (!obj || obj.type !== "commit") continue;
     const { parents } = parseCommitObject(obj.content);

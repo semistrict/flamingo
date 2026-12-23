@@ -64,7 +64,7 @@ export const DATABASE_COMMANDS = [
       "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
       "`checkpoint` — save a checkpoint before risky writes or rule updates (`databaseId`, optional `label`);",
       `\`rollback\` — restore a database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`databaseId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
-      "`record_deploy` — stamp the deployed Git commit SHA on the database after pushing source and publishing compiled output (rejects stale non-descendant commits unless `force: true`);",
+      "`record_deploy` — stamp the deployed Git commit SHA on the database after pushing source and publishing compiled output (rejects stale non-descendant commits unless `allowNonDescendant: true`);",
       "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves databases back to Unfiled) a shared organization folder.",
     ].join(" "),
     requiredScopes: ["db:manage"],

@@ -262,10 +262,27 @@ export async function runBatch(
 ): Promise<{ results: unknown[]; commitSeq?: number }> {
   // Do not inject random IDs when an idempotencyKey is set, or retries will hash differently.
   const preserveRequestHash = Boolean(options?.idempotencyKey);
-  const normalizedOps: BatchOperation[] = operations.map((opItem) =>
-    opItem.op === "create" && !opItem.id && !preserveRequestHash
-      ? { ...opItem, id: createId("record") }
-      : opItem,
+  const uploadAsset = (asset: AssetUpload) =>
+    transport.uploadAsset(asset.data, asset.filename, asset.mimeType);
+  const normalizedOps: BatchOperation[] = await Promise.all(
+    operations.map(async (opItem): Promise<BatchOperation> => {
+      if (opItem.op === "create") {
+        const data = hasAssetUpload(opItem.data)
+          ? ((await resolveAssets(opItem.data, uploadAsset)) as Record<string, unknown>)
+          : opItem.data;
+        const id = !opItem.id && !preserveRequestHash ? createId("record") : opItem.id;
+        return id !== opItem.id || data !== opItem.data
+          ? { ...opItem, ...(id ? { id } : {}), data }
+          : opItem;
+      }
+      if (opItem.op === "update") {
+        const data = hasAssetUpload(opItem.data)
+          ? ((await resolveAssets(opItem.data, uploadAsset)) as Record<string, unknown>)
+          : opItem.data;
+        return data !== opItem.data ? { ...opItem, data } : opItem;
+      }
+      return opItem;
+    }),
   );
   const optimisticOps: OptimisticOp[] = [];
   for (const opItem of normalizedOps) {

@@ -212,7 +212,10 @@ export async function serveShell(
   }
 
   const hideSandboxChrome = Boolean(previewHideChrome || page.hideChrome || page.comments === false);
-  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, hideSandboxChrome ? { hideChrome: true } : undefined)}`;
+  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, {
+    ...(hideSandboxChrome ? { hideChrome: true } : {}),
+    siteBase: site.siteBase,
+  })}`;
   const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
   for (const cookie of setCookie) headers.append("Set-Cookie", cookie);

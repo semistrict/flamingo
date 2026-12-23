@@ -16,6 +16,8 @@ interface SandboxTokenPayload {
   hideChrome?: boolean;
   /** Minted for a page shown inside another app. */
   embed?: boolean;
+  /** Shell's public site base path (e.g. `/s/<org>/<app>`, `/<app>`, or `/sites/<org>/<db>`). */
+  siteBase?: string;
 }
 
 export const SANDBOX_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
@@ -24,7 +26,7 @@ export function mintSandboxToken(
   env: Env,
   auth: AuthContext,
   databaseId: string,
-  opts?: { hideChrome?: boolean; embed?: boolean },
+  opts?: { hideChrome?: boolean; embed?: boolean; siteBase?: string },
 ): Promise<string> {
   const now = Date.now();
   const callerExp = auth.expiresAt ?? null;
@@ -39,6 +41,7 @@ export function mintSandboxToken(
     exp,
     ...(opts?.hideChrome ? { hideChrome: true } : {}),
     ...(opts?.embed ? { embed: true } : {}),
+    ...(opts?.siteBase ? { siteBase: opts.siteBase } : {}),
   } satisfies SandboxTokenPayload);
 }
 
@@ -48,6 +51,7 @@ export interface VerifiedSandboxToken {
   databaseId: string;
   hideChrome?: boolean;
   embed?: boolean;
+  siteBase?: string;
 }
 
 export async function readSandboxToken(
@@ -72,5 +76,6 @@ export async function readSandboxToken(
     databaseId: payload.databaseId,
     ...(payload.hideChrome ? { hideChrome: true } : {}),
     ...(payload.embed ? { embed: true } : {}),
+    ...(typeof payload.siteBase === "string" && payload.siteBase ? { siteBase: payload.siteBase } : {}),
   };
 }

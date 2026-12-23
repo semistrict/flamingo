@@ -152,6 +152,18 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(dirtyRes.stderr).toContain("uncommitted changes");
     await rm(join(devA, "src/untracked.txt"));
 
+    // Untracked `.flamingo.jsonc` is ignored by the dirty-tree check, and `--dry-run` on an existing DB runs `pages.build` before previewing.
+    await writeFile(join(devA, ".flamingo.jsonc"), `// local project link\n${JSON.stringify({ db: emu.databaseId })}\n`, "utf8");
+    const dryRunRes = await execCli(["deploy", "--dry-run", "--no-lint"], { cwd: devA, env: baseEnv });
+    expect(dryRunRes.code, dryRunRes.stderr).toBe(0);
+    const dryRunJson = JSON.parse(dryRunRes.stdout) as { dryRun: boolean; commit: string; databaseId: string };
+    expect(dryRunJson.dryRun).toBe(true);
+    expect(dryRunJson.commit).toBe(v1Sha);
+    expect(dryRunJson.databaseId).toBe(emu.databaseId);
+    expect(await readFile(join(devA, "dist/index.html"), "utf8")).toContain("Version 1 from Git");
+    await rm(join(devA, ".flamingo.jsonc"));
+    await rm(join(devA, "dist"), { recursive: true, force: true });
+
     // Clean deploy succeeds: pushes Git source, runs pages.build -> dist/, syncs pages, records commit SHA.
     const deploy1 = await execCli(["deploy", "--no-lint"], { cwd: devA, env: baseEnv });
     expect(deploy1.code, deploy1.stderr).toBe(0);

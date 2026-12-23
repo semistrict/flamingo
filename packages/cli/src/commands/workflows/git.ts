@@ -5,7 +5,7 @@ import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
-import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
+import { PROJECT_CONFIG_FILENAME, PROJECT_CONFIG_FILENAMES, updateConfigFile } from "../../config.ts";
 import { loadProject, syncProject, validateProjectOffline } from "../../project.ts";
 import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { deriveProjectDatabaseName } from "./project.ts";
@@ -312,10 +312,14 @@ const deployCommand: CliCommand = {
         cwd: targetDir,
         env: ctx.io.env,
       });
+      const isProjectConfigLine = (line: string) =>
+        PROJECT_CONFIG_FILENAMES.some(
+          (filename) => line.endsWith(` ${filename}`) || line.endsWith(`/${filename}`),
+        );
       const dirtyLines = statusRes.stdout
         .split(/\r?\n/)
         .map((l) => l.trimEnd())
-        .filter((l) => l.length > 0 && !l.endsWith(` ${PROJECT_CONFIG_FILENAME}`) && !l.endsWith(`/${PROJECT_CONFIG_FILENAME}`));
+        .filter((l) => l.length > 0 && !isProjectConfigLine(l));
       if (dirtyLines.length > 0) {
         throw new FlamingoError("INVALID_QUERY", "Working tree has uncommitted changes.", {
           details: { dir: targetDir, dirtyFiles: dirtyLines },
@@ -404,6 +408,7 @@ const deployCommand: CliCommand = {
     })) as GitStatusInfo;
 
     if (isDryRun) {
+      await runBuildIfNeeded();
       const syncPreview = await syncProject(connection, databaseId, targetDir, {
         dryRun: true,
         prune: options.prune === true,

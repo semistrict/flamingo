@@ -110,3 +110,155 @@ export function parseTagObject(content: Uint8Array): { object: string | null } {
   }
   return { object: null };
 }
+
+export const DEFAULT_MAX_REACHABLE_OBJECTS = 50_000;
+export const DEFAULT_MAX_REACHABLE_BYTES = 128 * 1024 * 1024;
+
+export interface GitObjectReader {
+  readObject(oid: string): Promise<GitObject | null>;
+}
+
+export interface CollectReachableOptions {
+  /** Maximum number of objects to collect (default: 50,000). */
+  maxObjects?: number;
+  /** Maximum total bytes across collected objects (default: 128 MiB). */
+  maxBytes?: number;
+}
+
+export interface CollectReachableOidsOptions {
+  /** Maximum number of reachable objects to visit (default: 50,000). */
+  maxObjects?: number;
+  /** Optional target OIDs; traversal stops early as soon as all targets are found. */
+  stopWhenFound?: ReadonlySet<string>;
+}
+
+/**
+ * Walk the Git object graph starting from `roots`, skipping any OID in `exclude`.
+ * Uses an O(1) index cursor and enforces object-count and byte-size safety bounds.
+ */
+export async function collectReachableObjects(
+  store: GitObjectReader,
+  roots: readonly string[],
+  exclude: ReadonlySet<string> = new Set(),
+  options: CollectReachableOptions = {},
+): Promise<GitObject[]> {
+  const maxObjects = options.maxObjects ?? DEFAULT_MAX_REACHABLE_OBJECTS;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_REACHABLE_BYTES;
+  const visited = new Set<string>(exclude);
+  const queue: string[] = [];
+  const collected: GitObject[] = [];
+  let totalBytes = 0;
+
+  for (const oid of roots) {
+    if (!visited.has(oid)) {
+      visited.add(oid);
+      queue.push(oid);
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const oid = queue[head++]!;
+    const obj = await store.readObject(oid);
+    if (!obj) continue;
+
+    if (collected.length + 1 > maxObjects) {
+      throw new Error(`Git object graph traversal exceeded maximum limit of ${maxObjects} objects.`);
+    }
+    totalBytes += obj.content.byteLength;
+    if (totalBytes > maxBytes) {
+      throw new Error(`Git object graph traversal exceeded maximum limit of ${maxBytes} bytes.`);
+    }
+    collected.push(obj);
+
+    if (obj.type === "commit") {
+      const parsed = parseCommitObject(obj.content);
+      if (parsed.tree && !visited.has(parsed.tree)) {
+        visited.add(parsed.tree);
+        queue.push(parsed.tree);
+      }
+      for (const parent of parsed.parents) {
+        if (!visited.has(parent)) {
+          visited.add(parent);
+          queue.push(parent);
+        }
+      }
+    } else if (obj.type === "tree") {
+      for (const entry of parseTreeObject(obj.content)) {
+        if (entry.mode === "160000") continue;
+        if (!visited.has(entry.oid)) {
+          visited.add(entry.oid);
+          queue.push(entry.oid);
+        }
+      }
+    } else if (obj.type === "tag") {
+      const parsed = parseTagObject(obj.content);
+      if (parsed.object && !visited.has(parsed.object)) {
+        visited.add(parsed.object);
+        queue.push(parsed.object);
+      }
+    }
+  }
+
+  return collected;
+}
+
+/**
+ * Walk the Git object graph from `roots` and return all reachable OIDs without accumulating
+ * object payloads in memory or reading leaf blobs referenced by trees.
+ */
+export async function collectReachableOids(
+  store: GitObjectReader,
+  roots: readonly string[],
+  options: CollectReachableOidsOptions = {},
+): Promise<Set<string>> {
+  const maxObjects = options.maxObjects ?? DEFAULT_MAX_REACHABLE_OBJECTS;
+  const targets = options.stopWhenFound ? new Set(options.stopWhenFound) : null;
+  const visited = new Set<string>();
+  const queue: string[] = [];
+
+  const markVisited = (oid: string, enqueue: boolean): boolean => {
+    if (!visited.has(oid)) {
+      if (visited.size + 1 > maxObjects) {
+        throw new Error(`Git reachability walk exceeded maximum limit of ${maxObjects} objects.`);
+      }
+      visited.add(oid);
+      if (enqueue) queue.push(oid);
+    }
+    if (targets) {
+      targets.delete(oid);
+      if (targets.size === 0) return true;
+    }
+    return false;
+  };
+
+  for (const oid of roots) {
+    if (markVisited(oid, true)) return visited;
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const oid = queue[head++]!;
+    const obj = await store.readObject(oid);
+    if (!obj) continue;
+
+    if (obj.type === "commit") {
+      const parsed = parseCommitObject(obj.content);
+      if (parsed.tree && markVisited(parsed.tree, true)) return visited;
+      for (const parent of parsed.parents) {
+        if (markVisited(parent, true)) return visited;
+      }
+    } else if (obj.type === "tree") {
+      for (const entry of parseTreeObject(obj.content)) {
+        if (entry.mode === "160000") continue;
+        const isSubtree = entry.mode === "40000" || entry.mode === "040000";
+        if (markVisited(entry.oid, isSubtree)) return visited;
+      }
+    } else if (obj.type === "tag") {
+      const parsed = parseTagObject(obj.content);
+      if (parsed.object && markVisited(parsed.object, true)) return visited;
+    }
+  }
+
+  return visited;
+}
