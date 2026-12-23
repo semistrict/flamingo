@@ -7,6 +7,7 @@ import {
 import type { Env } from "../env.ts";
 import { resolveAppOrigin } from "../bouncer/client.ts";
 import type { FlamingoSession } from "../bouncer/types.ts";
+import { evictOrgSlugEdgeCache, primeOrgSlugCache } from "../sites/routing.ts";
 
 const provisionedOidc = new Map<string, string>();
 const MAX_PROVISIONED_ENTRIES = 10_000;
@@ -107,11 +108,17 @@ export async function provisionOidcIdentity(
       finalOrgSlug = setRes.orgSlug ?? claimed;
       if (previousSlug && previousSlug !== finalOrgSlug) {
         await env.USER_DO.getByName(doNames.orgSlug(previousSlug)).releaseOrgSlug(identity.orgId).catch(() => {});
+        await evictOrgSlugEdgeCache(env, previousSlug);
+      }
+      if (finalOrgSlug) {
+        await evictOrgSlugEdgeCache(env, finalOrgSlug);
+        primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
       }
     }
   } else if (finalOrgSlug) {
     // Ensure the lookup DO is populated for pre-existing orgs that already had an org_slug.
     await env.USER_DO.getByName(doNames.orgSlug(finalOrgSlug)).claimOrgSlug(identity.orgId).catch(() => {});
+    primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
   }
 
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));

@@ -31,7 +31,7 @@ export function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> | n
 export function isJwtFromIssuer(jwt: string, issuer: string): boolean {
   const payload = decodeJwtPayloadUnsafe(jwt);
   if (!payload || typeof payload.iss !== "string") return false;
-  return payload.iss.replace(/\/+$/, "") === issuer.replace(/\/+$/, "");
+  return payload.iss === issuer;
 }
 
 /**

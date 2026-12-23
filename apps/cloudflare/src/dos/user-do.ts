@@ -1,4 +1,6 @@
 import type { WorkerBindings } from "../env.ts";
+import { performOidcGrantRefresh } from "../sign-in/oidc-refresh.ts";
+import type { SignInEnvOverrides } from "../sign-in/types.ts";
 import {
   DeviceCodeStore,
   type DeviceApproval,
@@ -6,6 +8,11 @@ import {
   type OpenDeviceCodeInput,
   type PendingDeviceCode,
 } from "./device-code-store.ts";
+import {
+  OidcGrantStore,
+  type OidcGrantRefreshResult,
+  type OidcGrantSnapshot,
+} from "./oidc-grant-store.ts";
 import { OrgSlugLookupStore } from "./org-slug-lookup-store.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
@@ -31,11 +38,13 @@ export interface UserProfile {
 export class UserDO extends FlamingoDurableObject {
   private readonly deviceCode: DeviceCodeStore;
   private readonly orgSlug: OrgSlugLookupStore;
+  private readonly oidcGrants: OidcGrantStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
     this.deviceCode = new DeviceCodeStore(ctx.storage);
     this.orgSlug = new OrgSlugLookupStore(ctx.storage);
+    this.oidcGrants = new OidcGrantStore({ sql: this.ctx.storage.sql });
     setUpDurableObject(ctx, async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _user_meta (
@@ -52,6 +61,7 @@ export class UserDO extends FlamingoDurableObject {
           joined_at TEXT NOT NULL
         );
       `);
+      this.oidcGrants.ensureSchema();
     });
   }
 
@@ -210,6 +220,40 @@ export class UserDO extends FlamingoDurableObject {
 
   async releaseOrgSlug(orgId: string): Promise<boolean> {
     return this.orgSlug.release(orgId);
+  }
+
+  /* ----------------------------- Shared OIDC refresh grants (`usr:<userId>` instances) ----------------------------- */
+
+  async putOidcGrant(input: {
+    grantId: string;
+    issuer: string;
+    sub: string;
+    providerOrgId: string | null;
+    sealedRefreshToken: string;
+    snapshot: OidcGrantSnapshot;
+  }): Promise<{ version: number }> {
+    return this.oidcGrants.putGrant(input);
+  }
+
+  async refreshOidcGrant(
+    grantId: string,
+    opts: {
+      expectedVersion?: number;
+      force?: boolean;
+      refreshWindowMs: number;
+      envOverrides?: SignInEnvOverrides;
+    },
+  ): Promise<OidcGrantRefreshResult> {
+    const effectiveEnv = opts.envOverrides ? { ...this.env, ...opts.envOverrides } : this.env;
+    return this.oidcGrants.refreshGrant(
+      grantId,
+      {
+        expectedVersion: opts.expectedVersion,
+        force: opts.force,
+        refreshWindowMs: opts.refreshWindowMs,
+      },
+      (record) => performOidcGrantRefresh(effectiveEnv, record),
+    );
   }
 }
 

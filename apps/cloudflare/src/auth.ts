@@ -61,9 +61,10 @@ export async function resolveAuthContext(
 
   const provider = getSignInProvider(env);
 
-  // 1a. Active sign-in provider OAuth 2.1 access token (Bouncer bat_/at+jwt or configured OIDC JWT)
-  const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
-  const verifiedAccess = await provider.verifyAccessToken(token, expectedResource, env, {
+  // 1a. Active sign-in provider OAuth 2.1 access token (Bouncer bat_/at+jwt or configured OIDC JWT).
+  // Pass opts.resource verbatim (not synthesized) so providers can distinguish explicit resource
+  // checks (e.g. /mcp) from non-MCP origin-audience fallback credentials.
+  const verifiedAccess = await provider.verifyAccessToken(token, opts.resource ?? "", env, {
     origin: opts.origin,
     requireOAuthOnly: opts.requireOAuthOnly,
   });

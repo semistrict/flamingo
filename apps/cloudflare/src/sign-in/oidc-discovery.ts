@@ -50,8 +50,8 @@ function discoveryUrlsFor(issuer: string): string[] {
 }
 
 async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
-  const normalized = issuer.replace(/\/+$/, "");
-  if (!isValidHttpUrl(normalized)) {
+  const expectedIssuer = issuer.trim();
+  if (!isValidHttpUrl(expectedIssuer)) {
     throw new FlamingoError("INTERNAL_ERROR", `OIDC_ISSUER '${issuer}' is not a valid http(s) URL.`);
   }
 
@@ -59,7 +59,7 @@ async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
   let lastStatus: number | null = null;
   let lastError: unknown = null;
 
-  for (const candidate of discoveryUrlsFor(normalized)) {
+  for (const candidate of discoveryUrlsFor(expectedIssuer)) {
     let response: Response;
     try {
       response = await fetch(candidate, {
@@ -91,8 +91,8 @@ async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
     throw new FlamingoError(
       "UPSTREAM_UNAVAILABLE",
       lastStatus
-        ? `Could not load OIDC discovery metadata from ${normalized} (HTTP ${lastStatus}).`
-        : `Could not reach OIDC discovery metadata at ${normalized}.`,
+        ? `Could not load OIDC discovery metadata from ${expectedIssuer} (HTTP ${lastStatus}).`
+        : `Could not reach OIDC discovery metadata at ${expectedIssuer}.`,
       {
         retryable: true,
         ...(lastError ? { cause: lastError } : {}),
@@ -102,13 +102,11 @@ async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
   }
 
   const reportedIssuer =
-    typeof doc.issuer === "string" && doc.issuer.trim()
-      ? doc.issuer.trim().replace(/\/+$/, "")
-      : normalized;
-  if (reportedIssuer !== normalized) {
+    typeof doc.issuer === "string" && doc.issuer.trim() ? doc.issuer.trim() : expectedIssuer;
+  if (reportedIssuer !== expectedIssuer) {
     throw new FlamingoError(
       "INTERNAL_ERROR",
-      `OIDC discovery metadata issuer '${reportedIssuer}' does not match configured OIDC_ISSUER '${normalized}'.`,
+      `OIDC discovery metadata issuer '${reportedIssuer}' does not match configured OIDC_ISSUER '${expectedIssuer}'.`,
     );
   }
 
@@ -121,7 +119,7 @@ async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
   if (!authorizationEndpoint || !tokenEndpoint || !jwksUri) {
     throw new FlamingoError(
       "INTERNAL_ERROR",
-      `OIDC discovery metadata at ${normalized} is missing authorization_endpoint, token_endpoint, or jwks_uri.`,
+      `OIDC discovery metadata at ${expectedIssuer} is missing authorization_endpoint, token_endpoint, or jwks_uri.`,
     );
   }
 
@@ -141,7 +139,7 @@ async function fetchDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
  * Allows private/internal issuers (e.g. local test stacks or self-hosted IdPs behind custom CAs).
  */
 export async function getOidcDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
-  const key = issuer.replace(/\/+$/, "");
+  const key = issuer.trim();
   const now = Date.now();
   const cached = discoveryCache.get(key);
   if (cached && cached.expiresAt > now) {

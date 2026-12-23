@@ -1,5 +1,6 @@
 import { FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import type { SignInEnvOverrides } from "./types.ts";
 
 export interface OidcTokenClaimMap {
   sub?: string;
@@ -104,14 +105,15 @@ function defaultProviderName(issuer: string): string {
   }
 }
 
-export function normalizeIssuerUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+/** Preserve the exact OIDC issuer identifier (including any trailing slash, per OIDC Core §2). */
+export function parseIssuerIdentifier(raw: string): string {
+  return raw.trim();
 }
 
 export function parseOidcConfig(env: Env): OidcProviderConfig | null {
   const rawIssuer = env.OIDC_ISSUER?.trim();
   if (!rawIssuer) return null;
-  const issuer = normalizeIssuerUrl(rawIssuer);
+  const issuer = parseIssuerIdentifier(rawIssuer);
   const clientId = env.OIDC_CLIENT_ID?.trim() ?? "";
   const clientSecret = env.OIDC_CLIENT_SECRET?.trim() || null;
   const name = env.OIDC_NAME?.trim() || defaultProviderName(issuer);
@@ -216,4 +218,28 @@ export function readAccessTokenClientId(
     readStringClaim(claims, undefined, "azp") ??
     readStringClaim(claims, undefined, "cid")
   );
+}
+
+/**
+ * Extract the narrow serializable OIDC / sign-in fields from `env` so `OrgDO` and `UserDO`
+ * can honor per-request test environments when revalidating or refreshing OIDC grants.
+ */
+export function extractSignInEnvOverrides(env: Env): SignInEnvOverrides | undefined {
+  if (!env.SIGN_IN_PROVIDER && !env.OIDC_ISSUER) return undefined;
+  return {
+    ...(env.SIGN_IN_PROVIDER !== undefined ? { SIGN_IN_PROVIDER: env.SIGN_IN_PROVIDER } : {}),
+    ...(env.OIDC_NAME !== undefined ? { OIDC_NAME: env.OIDC_NAME } : {}),
+    ...(env.OIDC_ISSUER !== undefined ? { OIDC_ISSUER: env.OIDC_ISSUER } : {}),
+    ...(env.OIDC_CLIENT_ID !== undefined ? { OIDC_CLIENT_ID: env.OIDC_CLIENT_ID } : {}),
+    ...(env.OIDC_CLIENT_SECRET !== undefined ? { OIDC_CLIENT_SECRET: env.OIDC_CLIENT_SECRET } : {}),
+    ...(env.OIDC_SCOPES !== undefined ? { OIDC_SCOPES: env.OIDC_SCOPES } : {}),
+    ...(env.OIDC_ALLOWED_ORGS !== undefined ? { OIDC_ALLOWED_ORGS: env.OIDC_ALLOWED_ORGS } : {}),
+    ...(env.OIDC_MCP_CLIENT_IDS !== undefined ? { OIDC_MCP_CLIENT_IDS: env.OIDC_MCP_CLIENT_IDS } : {}),
+    ...(env.OIDC_CLI_CLIENT_ID !== undefined ? { OIDC_CLI_CLIENT_ID: env.OIDC_CLI_CLIENT_ID } : {}),
+    ...(env.OIDC_MCP_SCOPES !== undefined ? { OIDC_MCP_SCOPES: env.OIDC_MCP_SCOPES } : {}),
+    ...(env.OIDC_CLAIMS !== undefined ? { OIDC_CLAIMS: env.OIDC_CLAIMS } : {}),
+    ...(env.OIDC_DEFAULT_ROLES !== undefined ? { OIDC_DEFAULT_ROLES: env.OIDC_DEFAULT_ROLES } : {}),
+    ...(env.SESSION_SECRET !== undefined ? { SESSION_SECRET: env.SESSION_SECRET } : {}),
+    ...(env.PUBLIC_ORIGIN !== undefined ? { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN } : {}),
+  };
 }

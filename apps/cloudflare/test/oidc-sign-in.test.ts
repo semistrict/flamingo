@@ -7,14 +7,16 @@ import {
   type DeviceLoginTokenResponse,
 } from "@flamingo/protocol";
 import type { Env } from "../src/env.ts";
+import { resolveAuthContext } from "../src/auth.ts";
 import { deriveOrgId, deriveUserId } from "../src/identity-ids.ts";
 import { clearOidcDiscoveryCache, clearOidcProvisionCache, getPublicSignInInfo } from "../src/sign-in/index.ts";
-import { clearOrgSlugCache } from "../src/sites/routing.ts";
+import { clearOrgSlugCache, resolveOrgIdBySlug } from "../src/sites/routing.ts";
 import { handleWorkerApiRequest } from "../src/worker-api.ts";
 import { env } from "./env.ts";
-import { APP_ORIGIN } from "./fake-bouncer.ts";
+import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 import { deployTestSiteHttp } from "./git-site-helper.ts";
 import {
+  FakeOidcProvider,
   fakeOidc,
   OIDC_CLI_CLIENT_ID,
   OIDC_CLIENT_ID,
@@ -478,5 +480,251 @@ describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     expect(mcpAfter.status).toBe(401);
+  });
+
+  it("coordinates rotating grants across concurrent browser tabs and multiple device logins without token reuse", async () => {
+    const oidcEnv = makeOidcEnv();
+    const { cookie } = await browserSignIn(oidcEnv);
+
+    // 1. Two concurrent browser tabs renew the same cookie near expiry.
+    vi.useFakeTimers({ now: Date.now() + 56 * 60 * 1000, toFake: ["Date"] });
+    fakeOidc.refreshDelayMs = 40;
+    const [tabA, tabB] = await Promise.all([
+      send(oidcEnv, "/auth/session", { headers: { Cookie: cookie } }),
+      send(oidcEnv, "/auth/session", { headers: { Cookie: cookie } }),
+    ]);
+    fakeOidc.refreshDelayMs = 0;
+    expect(tabA.status).toBe(200);
+    expect(tabB.status).toBe(200);
+    expect(((await tabA.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(((await tabB.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(oidcSessionCookieFrom(tabA)).not.toBeNull();
+    expect(oidcSessionCookieFrom(tabB)).not.toBeNull();
+    expect(tabA.headers.getSetCookie().some((c) => c.includes("Max-Age=0"))).toBe(false);
+    expect(tabB.headers.getSetCookie().some((c) => c.includes("Max-Age=0"))).toBe(false);
+    expect(fakeOidc.refreshReuseViolations).toBe(0);
+    expect(fakeOidc.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token")).toHaveLength(1);
+
+    // A third tab presenting the older cookie version after rotation completes receives the fresh
+    // snapshot without triggering a redundant upstream call.
+    const tabC = await send(oidcEnv, "/auth/session", { headers: { Cookie: cookie } });
+    expect(tabC.status).toBe(200);
+    expect(((await tabC.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(fakeOidc.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token")).toHaveLength(1);
+
+    const browserCookie = oidcSessionCookieFrom(tabA)!;
+
+    // 2. Browser approves two separate device logins from the same session.
+    const approveDevice = async (deviceName: string): Promise<DeviceLoginTokenResponse> => {
+      const startRes = await send(oidcEnv, "/oauth/device_authorization", {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          scope: "org:read data:read",
+          device_name: deviceName,
+        }),
+      });
+      expect(startRes.status).toBe(200);
+      const device = (await startRes.json()) as DeviceAuthorizationResponse;
+      const approveRes = await send(oidcEnv, "/oauth/device/approve", {
+        method: "POST",
+        headers: { Cookie: browserCookie, Origin: APP_ORIGIN },
+        body: new URLSearchParams({ user_code: device.user_code }),
+      });
+      expect(approveRes.status).toBe(200);
+      const redeemRes = await send(oidcEnv, "/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: DEVICE_CODE_GRANT_TYPE,
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          device_code: device.device_code,
+        }),
+      });
+      expect(redeemRes.status).toBe(200);
+      return (await redeemRes.json()) as DeviceLoginTokenResponse;
+    };
+
+    const dev1 = await approveDevice("Laptop 1");
+    const dev2 = await approveDevice("Laptop 2");
+
+    const refreshDevice = (rt: string) =>
+      send(oidcEnv, "/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          refresh_token: rt,
+        }),
+      });
+
+    // CLI 1 refreshes (rotates UserDO grant) -> Browser renews -> CLI 2 refreshes: zero reuse!
+    const dev1Refresh = await refreshDevice(dev1.refresh_token);
+    expect(dev1Refresh.status).toBe(200);
+    const dev1Next = (await dev1Refresh.json()) as DeviceLoginTokenResponse;
+
+    vi.setSystemTime(Date.now() + 56 * 60 * 1000);
+    const browserRenew = await send(oidcEnv, "/auth/session", { headers: { Cookie: browserCookie } });
+    expect(browserRenew.status).toBe(200);
+    expect(((await browserRenew.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    const browserCookie2 = oidcSessionCookieFrom(browserRenew) ?? browserCookie;
+
+    const dev2Refresh = await refreshDevice(dev2.refresh_token);
+    expect(dev2Refresh.status).toBe(200);
+    const dev2Next = (await dev2Refresh.json()) as DeviceLoginTokenResponse;
+    expect(fakeOidc.refreshReuseViolations).toBe(0);
+
+    // Upstream revokes the user -> CLI 1, CLI 2, and browser all terminate cleanly.
+    fakeOidc.revokeSubject("ls_user_1");
+    expect((await refreshDevice(dev1Next.refresh_token)).status).toBe(401);
+    expect((await refreshDevice(dev2Next.refresh_token)).status).toBe(401);
+    vi.setSystemTime(Date.now() + 56 * 60 * 1000);
+    const browserAfterRevoke = await send(oidcEnv, "/auth/session", { headers: { Cookie: browserCookie2 } });
+    expect(browserAfterRevoke.status).toBe(200);
+    expect(((await browserAfterRevoke.json()) as { authenticated: boolean }).authenticated).toBe(false);
+    expect(browserAfterRevoke.headers.getSetCookie().some((c) => c.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("dispatches OIDC ID tokens to verifyIdToken on non-MCP endpoints while rejecting them on /mcp", async () => {
+    const oidcEnv = makeOidcEnv();
+    const idToken = await fakeOidc.signIdToken({ aud: OIDC_CLIENT_ID });
+
+    // Non-MCP endpoint (e.g. device approval or API call) accepts a valid OIDC ID token.
+    const auth = await resolveAuthContext(oidcEnv, { token: idToken, origin: APP_ORIGIN });
+    expect(auth.uid).toBe(await deriveUserId(OIDC_ISSUER, "ls_user_1"));
+    expect(auth.orgId).toBe(await deriveOrgId(OIDC_ISSUER, "org|ls_org_acme"));
+
+    // /mcp strictly rejects ID tokens.
+    const mcpRes = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(mcpRes.status).toBe(401);
+  });
+
+  it("supports trailing-slash OIDC issuers verbatim across discovery, callback, and /mcp tokens", async () => {
+    const trailingIssuer = "https://idp.trailing.test/";
+    const trailingProvider = new FakeOidcProvider(trailingIssuer);
+    const restoreTrailing = trailingProvider.install();
+    try {
+      const trailingEnv = makeOidcEnv({ OIDC_ISSUER: trailingIssuer });
+
+      const loginRes = await send(trailingEnv, "/auth/login?return_to=/console");
+      expect(loginRes.status).toBe(302);
+      const authUrl = new URL(loginRes.headers.get("Location")!);
+      expect(authUrl.origin).toBe("https://idp.trailing.test");
+      const txCookie = loginRes.headers.getSetCookie()[0]!.split(";")[0]!;
+      const code = trailingProvider.issueAuthCode(authUrl);
+      const cbRes = await send(
+        trailingEnv,
+        `/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authUrl.searchParams.get("state")!)}`,
+        { headers: { Cookie: txCookie } },
+      );
+      expect(cbRes.status).toBe(302);
+      const cookie = oidcSessionCookieFrom(cbRes);
+      expect(cookie).not.toBeNull();
+
+      const meRes = await send(trailingEnv, "/auth/me", { headers: { Cookie: cookie! } });
+      expect(meRes.status).toBe(200);
+      const me = (await meRes.json()) as { user: { issuer: string; id: string }; org: { orgId: string } };
+      expect(me.user.issuer).toBe(trailingIssuer);
+      expect(me.user.id).toBe(await deriveUserId(trailingIssuer, "ls_user_1"));
+
+      const accessToken = await trailingProvider.signAccessToken();
+      const mcpRes = await send(trailingEnv, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+      expect(mcpRes.status).toBe(200);
+    } finally {
+      restoreTrailing();
+    }
+  });
+
+  it("evicts stale org slug caches when an org renames and another org claims the released slug", async () => {
+    const oidcEnv = makeOidcEnv({
+      OIDC_CLAIMS: JSON.stringify({
+        idToken: { orgId: "ls_org_id", orgName: "ls_org_name", orgSlug: "ls_org_slug" },
+        accessToken: { orgId: "organization_id" },
+      }),
+    });
+
+    // Org A claims "shared-slug" and warms the routing cache.
+    fakeOidc.idTokenClaims = {
+      sub: "user_a",
+      name: "Alice",
+      ls_org_id: "org_a",
+      ls_org_name: "Org A",
+      ls_org_slug: "shared-slug",
+      roles: ["admin"],
+    };
+    await browserSignIn(oidcEnv);
+    const orgAId = await deriveOrgId(OIDC_ISSUER, "org|org_a");
+    expect(await resolveOrgIdBySlug(oidcEnv, "shared-slug", APP_ORIGIN)).toBe(orgAId);
+
+    // Org A renames its slug to "org-a-new" -> "shared-slug" is released and evicted immediately.
+    fakeOidc.idTokenClaims = {
+      sub: "user_a",
+      name: "Alice",
+      ls_org_id: "org_a",
+      ls_org_name: "Org A",
+      ls_org_slug: "org-a-new",
+      roles: ["admin"],
+    };
+    await browserSignIn(oidcEnv);
+    expect(await resolveOrgIdBySlug(oidcEnv, "org-a-new", APP_ORIGIN)).toBe(orgAId);
+    expect(await resolveOrgIdBySlug(oidcEnv, "shared-slug", APP_ORIGIN)).toBeNull();
+
+    // Org B now claims "shared-slug" -> immediately resolves to Org B with zero stale cache hit.
+    fakeOidc.idTokenClaims = {
+      sub: "user_b",
+      name: "Bob",
+      ls_org_id: "org_b",
+      ls_org_name: "Org B",
+      ls_org_slug: "shared-slug",
+      roles: ["admin"],
+    };
+    await browserSignIn(oidcEnv);
+    const orgBId = await deriveOrgId(OIDC_ISSUER, "org|org_b");
+    expect(await resolveOrgIdBySlug(oidcEnv, "shared-slug", APP_ORIGIN)).toBe(orgBId);
+  });
+
+  it("preserves Bouncer origin-audience access token fallback when opts.resource is omitted", async () => {
+    fakeBouncer.reset();
+    const restoreBouncer = fakeBouncer.install();
+    try {
+      const bouncerEnv: Env = {
+        ...env,
+        SIGN_IN_PROVIDER: "bouncer",
+        BOUNCER_ISSUER,
+        PUBLIC_ORIGIN: APP_ORIGIN,
+      };
+      const originToken = fakeBouncer.signAccessToken({
+        sub: "bouncer_origin_user",
+        aud: APP_ORIGIN,
+        client_id: "bouncer_cli",
+        org_id: "bouncer_org_1",
+        org_name: "Bouncer Origin Org",
+        org_slug: "bouncer-origin",
+        roles: ["admin"],
+      });
+      const auth = await resolveAuthContext(bouncerEnv, {
+        token: originToken,
+        origin: APP_ORIGIN,
+      });
+      expect(auth.uid).toBe(await deriveUserId(BOUNCER_ISSUER, "bouncer_origin_user"));
+      expect(auth.orgId).toBe(await deriveOrgId(BOUNCER_ISSUER, "org|bouncer_org_1"));
+    } finally {
+      restoreBouncer();
+    }
   });
 });

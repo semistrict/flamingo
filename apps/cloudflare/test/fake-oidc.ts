@@ -153,9 +153,10 @@ export class FakeOidcProvider {
   /** Intercept requests to this issuer (leaving all other fetches untouched). */
   install(): () => void {
     const original = globalThis.fetch;
+    const base = this.issuer.replace(/\/+$/, "");
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
-      if (request.url.startsWith(`${this.issuer}/`)) {
+      if (request.url.startsWith(`${base}/`)) {
         return this.handle(request);
       }
       return original(request);
@@ -167,14 +168,15 @@ export class FakeOidcProvider {
 
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const base = this.issuer.replace(/\/+$/, "");
     if (url.pathname === "/.well-known/openid-configuration") {
       this.discoveryRequests++;
       return Response.json({
         issuer: this.issuer,
-        authorization_endpoint: `${this.issuer}/oauth/authorize`,
-        token_endpoint: `${this.issuer}/oauth/token`,
-        jwks_uri: `${this.issuer}/.well-known/jwks.json`,
-        userinfo_endpoint: `${this.issuer}/oauth/userinfo`,
+        authorization_endpoint: `${base}/oauth/authorize`,
+        token_endpoint: `${base}/oauth/token`,
+        jwks_uri: `${base}/.well-known/jwks.json`,
+        userinfo_endpoint: `${base}/oauth/userinfo`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],

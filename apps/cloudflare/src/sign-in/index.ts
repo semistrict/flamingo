@@ -3,13 +3,12 @@ import { isBouncerConfigured } from "../bouncer/client.ts";
 import type { BrowserSession } from "../bouncer/types.ts";
 import type { Env } from "../env.ts";
 import { BouncerSignInProvider } from "./bouncer-provider.ts";
-import { parseOidcConfig } from "./oidc-config.ts";
+import { extractSignInEnvOverrides, parseOidcConfig } from "./oidc-config.ts";
 import { OidcSignInProvider } from "./oidc-provider.ts";
 import type {
   PublicSignInInfo,
   ReadSessionOptions,
   SignInCapabilities,
-  SignInEnvOverrides,
   SignInProvider,
   SignInProviderId,
 } from "./types.ts";
@@ -25,6 +24,7 @@ export {
   type VerifiedIdentity,
   type VerifyAccessTokenOptions,
 } from "./types.ts";
+export { extractSignInEnvOverrides };
 export { clearOidcDiscoveryCache } from "./oidc-discovery.ts";
 export { claimUniqueOrgSlug, clearOidcProvisionCache, provisionOidcIdentity } from "./provision.ts";
 
@@ -124,28 +124,4 @@ export function readSignInSession(
   options: ReadSessionOptions,
 ): Promise<BrowserSession> {
   return getSignInProvider(env).readSession(request, env, options);
-}
-
-/**
- * Extract the narrow serializable OIDC / sign-in fields from `env` so `OrgDO` can honor
- * per-request test environments when revalidating device login grants.
- */
-export function extractSignInEnvOverrides(env: Env): SignInEnvOverrides | undefined {
-  if (!env.SIGN_IN_PROVIDER && !env.OIDC_ISSUER) return undefined;
-  return {
-    ...(env.SIGN_IN_PROVIDER !== undefined ? { SIGN_IN_PROVIDER: env.SIGN_IN_PROVIDER } : {}),
-    ...(env.OIDC_NAME !== undefined ? { OIDC_NAME: env.OIDC_NAME } : {}),
-    ...(env.OIDC_ISSUER !== undefined ? { OIDC_ISSUER: env.OIDC_ISSUER } : {}),
-    ...(env.OIDC_CLIENT_ID !== undefined ? { OIDC_CLIENT_ID: env.OIDC_CLIENT_ID } : {}),
-    ...(env.OIDC_CLIENT_SECRET !== undefined ? { OIDC_CLIENT_SECRET: env.OIDC_CLIENT_SECRET } : {}),
-    ...(env.OIDC_SCOPES !== undefined ? { OIDC_SCOPES: env.OIDC_SCOPES } : {}),
-    ...(env.OIDC_ALLOWED_ORGS !== undefined ? { OIDC_ALLOWED_ORGS: env.OIDC_ALLOWED_ORGS } : {}),
-    ...(env.OIDC_MCP_CLIENT_IDS !== undefined ? { OIDC_MCP_CLIENT_IDS: env.OIDC_MCP_CLIENT_IDS } : {}),
-    ...(env.OIDC_CLI_CLIENT_ID !== undefined ? { OIDC_CLI_CLIENT_ID: env.OIDC_CLI_CLIENT_ID } : {}),
-    ...(env.OIDC_MCP_SCOPES !== undefined ? { OIDC_MCP_SCOPES: env.OIDC_MCP_SCOPES } : {}),
-    ...(env.OIDC_CLAIMS !== undefined ? { OIDC_CLAIMS: env.OIDC_CLAIMS } : {}),
-    ...(env.OIDC_DEFAULT_ROLES !== undefined ? { OIDC_DEFAULT_ROLES: env.OIDC_DEFAULT_ROLES } : {}),
-    ...(env.SESSION_SECRET !== undefined ? { SESSION_SECRET: env.SESSION_SECRET } : {}),
-    ...(env.PUBLIC_ORIGIN !== undefined ? { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN } : {}),
-  };
 }
