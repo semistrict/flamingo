@@ -33,7 +33,7 @@ import {
 import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import { queryScopeOf, type DatabaseQuery } from "./database-query.ts";
-import { isLegacyExtPath, type DatabaseRulesStore } from "./database-rules.ts";
+import type { DatabaseRulesStore } from "./database-rules.ts";
 import type { DatabaseSitesStore } from "./database-sites.ts";
 import type { RecordStore } from "./record-store.ts";
 
@@ -387,16 +387,7 @@ export class DatabaseQueryRunner {
       }
     } else if (scope.kind !== "collection") {
       for (const rec of matched) {
-        if (isLegacyExtPath(rec.path)) {
-          this.deps.rulesStore.rulesForPath(rec.path).assertAllowed({
-            method: "list",
-            path: rec.path,
-            auth: hydrated,
-            resource: rec,
-            query: { limit: req.limit, orderBy: req.orderBy },
-            ...(onRead ? { onRead } : {}),
-          });
-        } else if (isCommentsPath(rec.path)) {
+        if (isCommentsPath(rec.path)) {
           this.deps.rulesStore.rulesForPath(rec.path).assertAllowed({
             method: "list",
             path: rec.path,

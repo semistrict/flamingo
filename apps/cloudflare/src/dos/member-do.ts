@@ -17,16 +17,6 @@ import {
   WORKSPACE_TABLES_SQL,
   type InitialInboxResponse,
 } from "./member-workspace.ts";
-import {
-  MemberPreviewSessionsStore,
-  migratePreviewSessionsSchema,
-  PREVIEW_SESSIONS_TABLES_SQL,
-  type PreviewSessionDeleteOptions,
-  type PreviewSessionLeaseOptions,
-  type PreviewSessionLeaseRenewResult,
-  type PreviewSessionLeaseResult,
-  type PreviewSessionSaveOptions,
-} from "./member-preview-sessions.ts";
 import type { ApiOAuthClient, ApiTokens } from "./page-apis.ts";
 import {
   FlamingoError,
@@ -45,16 +35,9 @@ import {
   type PrincipalType,
 } from "@flamingo/protocol";
 import type { WorkerBindings } from "../env.ts";
-import type { PreviewBrowserDisposableHandle, PreviewBrowserSessionState } from "../sites/browser-session-types.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameColumn } from "./sql-schema.ts";
-
-export {
-  MAX_PREVIEW_DRAFT_HTML_BYTES,
-  MAX_PREVIEW_TAB_ROW_BYTES,
-  MAX_TABS_PER_PREVIEW_SESSION,
-} from "./member-preview-sessions.ts";
 
 export interface MemberRecord {
   memberId: string;
@@ -94,16 +77,17 @@ export class MemberDO extends FlamingoDurableObject {
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
     this.workspace = new MemberWorkspaceStore(ctx.storage);
-    this.previewSessions = new MemberPreviewSessionsStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(
         KEY_TABLES_SQL +
           ACCOUNT_TABLES +
           PERSONAL_CONNECTION_TABLES +
-          WORKSPACE_TABLES_SQL +
-          PREVIEW_SESSIONS_TABLES_SQL,
+          WORKSPACE_TABLES_SQL,
       );
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_sessions");
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_tabs");
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_pending_disposals");
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`
@@ -126,14 +110,12 @@ export class MemberDO extends FlamingoDurableObject {
         // When a trusted issuer last said what the roles are (Unix ms).
         ["_member_meta", "roles_asserted_at", "INTEGER NOT NULL DEFAULT 0"],
       ]);
-      migratePreviewSessionsSchema(ctx.storage.sql);
     });
   }
 
   private accounts?: ProviderAccounts;
   private personalConns?: PersonalConnectionsStore;
   private readonly workspace: MemberWorkspaceStore;
-  private readonly previewSessions: MemberPreviewSessionsStore;
 
   /* ----------------------------- Workspace & Inbox ----------------------------- */
 
@@ -505,51 +487,6 @@ export class MemberDO extends FlamingoDurableObject {
       );
       return { allowed: true, opsUsed: next, limit: row.ops_quota_limit };
     });
-  }
-
-  /* ----------------------------- Preview Browser Sessions ----------------------------- */
-
-  async ackPreviewDisposals(sessionIds: string[]): Promise<void> {
-    this.previewSessions.ackPreviewDisposals(sessionIds);
-  }
-  async enqueuePreviewDisposal(handle: PreviewBrowserDisposableHandle): Promise<void> {
-    this.previewSessions.enqueuePreviewDisposal(handle);
-  }
-  async listPendingPreviewDisposals(): Promise<PreviewBrowserDisposableHandle[]> {
-    return this.previewSessions.listPendingPreviewDisposals();
-  }
-  async getPreviewSession(sessionId?: string): Promise<PreviewBrowserSessionState | null> {
-    return this.previewSessions.getPreviewSession(sessionId);
-  }
-  async acquirePreviewSessionLease(
-    sessionId: string | undefined,
-    leaseId: string,
-    ttlMs?: number,
-    opts?: PreviewSessionLeaseOptions,
-  ): Promise<PreviewSessionLeaseResult> {
-    return this.previewSessions.acquirePreviewSessionLease(sessionId, leaseId, ttlMs, opts);
-  }
-  async renewPreviewSessionLease(
-    sessionId: string,
-    leaseId: string,
-    ttlMs?: number,
-  ): Promise<PreviewSessionLeaseRenewResult> {
-    return this.previewSessions.renewPreviewSessionLease(sessionId, leaseId, ttlMs);
-  }
-  async releasePreviewSessionLease(sessionId: string, leaseId: string): Promise<void> {
-    this.previewSessions.releasePreviewSessionLease(sessionId, leaseId);
-  }
-  async savePreviewSession(
-    state: PreviewBrowserSessionState,
-    opts?: PreviewSessionSaveOptions,
-  ): Promise<{ evicted: PreviewBrowserDisposableHandle[] }> {
-    return this.previewSessions.savePreviewSession(state, opts);
-  }
-  async deletePreviewSession(sessionId: string, opts?: PreviewSessionDeleteOptions): Promise<boolean> {
-    return this.previewSessions.deletePreviewSession(sessionId, opts);
-  }
-  async listPreviewSessions(): Promise<PreviewBrowserSessionState[]> {
-    return this.previewSessions.listPreviewSessions();
   }
 }
 

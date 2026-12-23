@@ -10,7 +10,6 @@ import {
 } from "@flamingo/protocol";
 import { compileRules, DatabaseRules } from "@flamingo/core";
 import type { Env } from "../src/env.ts";
-import { DataCodec } from "../src/dos/data-codec.ts";
 import { dispatchChangesNow } from "../src/dos/live-query/dispatch.ts";
 import { handleSubscribeFrame } from "../src/dos/live-query/subscriptions.ts";
 import type { LiveQueryChange, LiveQueryContext, LiveSocketAttachment } from "../src/dos/live-query/types.ts";
@@ -315,18 +314,12 @@ describe("afterSeq resume ordering race (H2)", () => {
     const compiled = compileRules("match /tasks/{id} { allow read, write: if request.auth != null; }");
     if (!compiled.ok) throw new Error("Failed to compile test rules");
     const dbRules = new DatabaseRules(compiled.rules, { get: () => null });
-    const codec = new DataCodec({
-      keySync: () => {
-        throw new Error("no sealing keys needed");
-      },
-    });
 
     const deps = {
       sql,
       getWebSockets: () => [ws],
       acceptWebSocket: () => {},
       env: mockEnv,
-      codec,
       changeLog: {
         minSeqSync: () => 1,
         rangeSync: (afterSeq: number, uptoSeq: number) =>
@@ -371,16 +364,11 @@ describe("afterSeq resume ordering race (H2)", () => {
       }),
     };
 
-    const socketAuth = new LiveSocketAuth({
-      ...deps,
-      socketAuthColumn: codec.column("_live_sockets", "auth_json"),
-    });
+    const socketAuth = new LiveSocketAuth(deps);
     const ctx: LiveQueryContext = {
       deps,
       auth: socketAuth,
       watch: { hasWaiters: false, notifyWaiters: async () => {} },
-      subscriptionQueryHash: codec.column("_live_subscriptions", "query_hash"),
-      subscriptionFilter: codec.column("_live_subscriptions", "filter_json"),
       subRateState: new Map(),
       pendingSnapshots: new Map(),
     };

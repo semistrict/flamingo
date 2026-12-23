@@ -21,7 +21,7 @@ import { PAGE_API_COLUMN_MIGRATIONS, PAGE_API_TABLES_SQL } from "./page-apis.ts"
 import { VIEW_SQL } from "./page-views.ts";
 import { RECORD_TABLES_SQL } from "./record-store.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL } from "./scheduled-tasks.ts";
-import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL } from "./secret-store.ts";
+import { SECRET_TABLES_SQL } from "./secret-store.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 
 export interface DatabaseSchemaDependencies {
@@ -30,7 +30,6 @@ export interface DatabaseSchemaDependencies {
   getMetaValue(key: string): string | null;
   setMetaValue(key: string, value: string): void;
   forgetDeclaredHashesSync(): void;
-  retireDeveloperRoleSync(): void;
   scheduleRoleSync(runAt: number): void;
 }
 
@@ -50,7 +49,6 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   sql.exec(RECORD_TABLES_SQL);
   sql.exec(CHANGE_LOG_TABLES_SQL);
   addMissingColumns(sql, PAGE_API_COLUMN_MIGRATIONS);
-  addMissingColumns(sql, SECRET_COLUMN_MIGRATIONS);
   sql.exec(`
     ${META_TABLE_SQL}
 
@@ -91,7 +89,6 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   sql.exec(GIT_TABLES_SQL);
   // The org this database belongs to was first stored as `tenant_id`.
   sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
-  deps.retireDeveloperRoleSync();
   // Existing databases backfill direct grants on first activation, off the request path.
   if (deps.getMetaValue("org_id") && !deps.getMetaValue("role_catalog")) {
     deps.transactionSync(() => {

@@ -184,22 +184,4 @@ export const SESSIONS_VIEWS_COMMANDS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, { databaseId, name, ...target }) => backend.views(auth, databaseId).current(name).point(target),
   }),
-
-  defineCommand({
-    name: "sessions_manage",
-    title: "Manage Agent Sessions",
-    description: "Create, inspect, close, or add/remove 0..N human participants on a first-class AgentSession.",
-    requiredScopes: ["sessions:write"],
-    input: z.object({
-      databaseId,
-      action: z.enum(["create", "get", "add_participant", "remove_participant", "close"]),
-      sessionId: z.string().min(1).optional(),
-      agentId: z.string().min(1).optional(),
-      participants: z.array(z.string().min(1)).optional(),
-      participantId: z.string().min(1).optional(),
-      metadata: z.record(z.string(), z.unknown()).optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.sessionsManage(auth, input),
-  }),
 ] as const;

@@ -19,7 +19,6 @@ import {
   handleConsoleBindingsAndCodeRequest,
   inspectStoredBindings,
   type ConsoleBindingInfo,
-  type ConsoleCodeExecuteResponse,
   type ConsoleDatabaseBindingsResponse,
 } from "./console-databases/bindings-code.ts";
 import {
@@ -33,7 +32,6 @@ import {
 
 export type {
   ConsoleBindingInfo,
-  ConsoleCodeExecuteResponse,
   ConsoleDatabaseBindingsResponse,
   ConsoleDatabasePagesResponse,
   ConsoleDatabaseSlugResponse,

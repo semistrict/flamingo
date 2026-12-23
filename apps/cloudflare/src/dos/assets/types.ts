@@ -1,6 +1,5 @@
 import { RESTORE_WINDOW_MS, type AuthContext, type RecordEnvelope, type UsageMetric } from "@flamingo/protocol";
 import type { DatabaseRules } from "@flamingo/core";
-import type { ColumnCodec, DataCodec } from "../data-codec.ts";
 import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, DatabaseObjects } from "../database-objects.ts";
 
@@ -56,8 +55,6 @@ export interface DatabaseAssetsDependencies {
   transactionSync<T>(fn: () => T): T;
   /** Object-storage sub-store for naming, per-object SSE-C keys, multipart uploads, and durable deletes. */
   objects: DatabaseObjects;
-  /** Data codec for `_assets.filename` (reads plain text and legacy sealed BLOBs). */
-  codec: Pick<DataCodec, "column">;
   /** Public origin fallback for Worker-signed upload/download URLs. */
   publicOrigin(): string | undefined;
   /** Narrow metadata accessors for one-time asset migrations. */
@@ -98,7 +95,6 @@ export interface DatabaseAssetsDependencies {
 /** Narrow internal context passed to `assets/` submodule helpers. */
 export interface AssetStoreContext {
   readonly deps: DatabaseAssetsDependencies;
-  readonly assetFilename: ColumnCodec;
 }
 
 export type EditableAssetRow = AssetObjectRow & {

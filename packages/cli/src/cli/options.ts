@@ -69,7 +69,6 @@ function toKebabCase(name: string): string {
 
 /**
  * Normalize CLI flags before `parseArgs`:
- * - map `--camelCase` to `--kebab-case` when the kebab-case option exists
  * - support `--bool-flag=true|false`, `--bool-flag true|false`, and `--no-bool-flag`
  */
 export function normalizeCliArgv(
@@ -78,12 +77,6 @@ export function normalizeCliArgv(
 ): { args: string[]; boolOverrides: Record<string, boolean> } {
   const out: string[] = [];
   const boolOverrides: Record<string, boolean> = {};
-  const resolveName = (raw: string): string => {
-    if (raw in options) return raw;
-    const kebab = toKebabCase(raw);
-    if (kebab in options) return kebab;
-    return raw;
-  };
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
@@ -102,39 +95,34 @@ export function normalizeCliArgv(
 
     // Handle `--no-<boolFlag>` when `<boolFlag>` is a registered boolean option (and `no-...` isn't its own option).
     if (rawName.startsWith("no-") && !(rawName in options)) {
-      const positive = resolveName(rawName.slice(3));
+      const positive = rawName.slice(3);
       if (options[positive]?.type === "boolean" && inlineVal === undefined) {
         boolOverrides[positive] = false;
         continue;
       }
     }
 
-    const canonical = resolveName(rawName);
-    const spec = options[canonical];
+    const spec = options[rawName];
     if (spec?.type === "boolean") {
       if (inlineVal !== undefined) {
         const lower = inlineVal.toLowerCase();
         if (lower === "true" || lower === "false") {
-          boolOverrides[canonical] = lower === "true";
+          boolOverrides[rawName] = lower === "true";
           continue;
         }
-        throw new Error(`--${canonical} is a boolean flag; expected 'true' or 'false', got '${inlineVal}'.`);
+        throw new Error(`--${rawName} is a boolean flag; expected 'true' or 'false', got '${inlineVal}'.`);
       }
       const next = argv[i + 1];
       if (next !== undefined && (next.toLowerCase() === "true" || next.toLowerCase() === "false")) {
-        boolOverrides[canonical] = next.toLowerCase() === "true";
+        boolOverrides[rawName] = next.toLowerCase() === "true";
         i++;
         continue;
       }
-      out.push(`--${canonical}`);
+      out.push(`--${rawName}`);
       continue;
     }
 
-    if (spec) {
-      out.push(inlineVal !== undefined ? `--${canonical}=${inlineVal}` : `--${canonical}`);
-    } else {
-      out.push(token);
-    }
+    out.push(token);
   }
   return { args: out, boolOverrides };
 }
@@ -142,9 +130,7 @@ export function normalizeCliArgv(
 export function suggestOption(unknown: string, options: Readonly<Record<string, CliOptionSpec>>): string | undefined {
   const clean = unknown.replace(/^--/, "");
   const kebab = toKebabCase(clean);
-  const candidates = Object.entries(options)
-    .filter(([, spec]) => !spec.hidden)
-    .map(([name]) => name);
+  const candidates = Object.keys(options);
   if (candidates.includes(kebab)) return kebab;
   const lower = kebab.toLowerCase().replaceAll("-", "");
   for (const c of candidates) {
@@ -169,22 +155,11 @@ function editDistance(left: string, right: string): number {
   return row[right.length]!;
 }
 
-/** Prefer inserting a missing command word or flattening legacy `manage`/`inspect` invocations. */
+/** Suggest the closest CLI command path for an unrecognized invocation. */
 export function suggestCommand(words: readonly string[], commands: readonly CliCommand[]): string | undefined {
   if (words.length === 0) return;
 
-  // Map legacy `<group> manage <action>` / `<group> inspect <action>` directly to flattened commands.
-  if (words.length >= 3 && (words[1] === "manage" || words[1] === "inspect")) {
-    const flattened = [words[0]!.toLowerCase(), words[2]!.toLowerCase().replaceAll("_", "-")];
-    const exact = commands.find(
-      (c) => c.path.length === flattened.length && c.path.every((w, i) => w === flattened[i]),
-    );
-    if (exact) return exact.path.join(" ");
-    const fuzzy = suggestCommand(flattened, commands);
-    if (fuzzy) return fuzzy;
-  }
-
-  // Match up to 3 words when the first two words form a valid multi-word group (e.g. `browser tabs`, `view edit`).
+  // Match up to 3 words when the first two words form a valid multi-word group (e.g. `view edit`, `org theme`).
   const hasThreeWordGroup =
     words.length >= 3 &&
     commands.some((c) => c.path.length >= 3 && c.path[0] === words[0] && c.path[1] === words[1]);

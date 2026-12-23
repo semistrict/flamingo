@@ -66,10 +66,6 @@ export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "comments_manage:resolve": "Mark a comment thread as resolved",
   "comments_manage:reopen": "Reopen a resolved comment thread",
   "comments_manage:delete": "Delete a comment thread or reply",
-  "browser_tabs:list": "List open preview browser tabs",
-  "browser_tabs:new": "Open a new preview browser tab",
-  "browser_tabs:select": "Switch to a preview browser tab by index",
-  "browser_tabs:close": "Close a preview browser tab",
   "apis_manage:list": "List installed outside APIs in flamingo:apis",
   "apis_manage:install": "Install or update an outside API declaration in flamingo:apis",
   "apis_manage:remove": "Uninstall an outside API from flamingo:apis",
@@ -94,11 +90,6 @@ export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "view_edit:append": "Append text to the active shared edit draft",
   "view_edit:finish": "Finish and keep the live edit preview in the shared tab",
   "view_edit:cancel": "Cancel and discard the unfinished live edit preview",
-  "sessions_manage:create": "Create a new agent session",
-  "sessions_manage:get": "Inspect an agent session by ID",
-  "sessions_manage:add_participant": "Add a human participant to an agent session",
-  "sessions_manage:remove_participant": "Remove a human participant from an agent session",
-  "sessions_manage:close": "Close an active agent session",
 };
 
 const fieldsSet = (...names: string[]): ReadonlySet<string> => new Set(names);
@@ -190,11 +181,6 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "comments_manage:reopen": fieldsSet("databaseId", "threadId"),
   "comments_manage:delete": fieldsSet("databaseId", "threadId", "replyId"),
 
-  "browser_tabs:list": fieldsSet("sessionId"),
-  "browser_tabs:new": fieldsSet("sessionId", "databaseId", "route", "html", "url", "asRoles", "asUser"),
-  "browser_tabs:select": fieldsSet("sessionId", "index"),
-  "browser_tabs:close": fieldsSet("sessionId", "index"),
-
   "apis_manage:list": fieldsSet("databaseId"),
   "apis_manage:install": fieldsSet("databaseId", "id", "api"),
   "apis_manage:remove": fieldsSet("databaseId", "id"),
@@ -223,12 +209,6 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "view_edit:append": fieldsSet("databaseId", "name", "text"),
   "view_edit:finish": fieldsSet("databaseId", "name"),
   "view_edit:cancel": fieldsSet("databaseId", "name"),
-
-  "sessions_manage:create": fieldsSet("databaseId", "sessionId", "agentId", "participants", "metadata"),
-  "sessions_manage:get": fieldsSet("databaseId", "sessionId"),
-  "sessions_manage:add_participant": fieldsSet("databaseId", "sessionId", "participantId"),
-  "sessions_manage:remove_participant": fieldsSet("databaseId", "sessionId", "participantId"),
-  "sessions_manage:close": fieldsSet("databaseId", "sessionId"),
 };
 
 /** Return the allowed input field names for a bundled `toolName:action`, or `undefined` if unscoped. */
@@ -257,5 +237,4 @@ export const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   comments: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
-  browser: "Preview Browser",
 };

@@ -1,6 +1,5 @@
 import type { AuthContext, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
-import type { ColumnCodec } from "../data-codec.ts";
 import type { ViewAttachment } from "../page-views.ts";
 
 export interface WsPresence {
@@ -27,7 +26,6 @@ export interface LiveSocketAuthDependencies {
   sql: SqlStorage;
   getWebSockets(): WebSocket[];
   env: Env;
-  socketAuthColumn: ColumnCodec;
   getMetaSync(): { orgId: string; databaseId: string } | null;
   getMetaOrThrow(): { orgId: string; databaseId: string };
   hydrateAuth(auth: AuthContext): AuthContext;

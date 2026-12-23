@@ -20,7 +20,7 @@ export function parseJsonErrorsFlag(argv: readonly string[]): boolean | undefine
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
     if (token === "--") break;
-    if (token === "--json-errors" || token === "--jsonErrors") {
+    if (token === "--json-errors") {
       const next = argv[i + 1];
       if (next !== undefined && (next.toLowerCase() === "true" || next.toLowerCase() === "false")) {
         enabled = next.toLowerCase() === "true";
@@ -30,11 +30,11 @@ export function parseJsonErrorsFlag(argv: readonly string[]): boolean | undefine
       }
       continue;
     }
-    if (token === "--no-json-errors" || token === "--no-jsonErrors") {
+    if (token === "--no-json-errors") {
       enabled = false;
       continue;
     }
-    if (token.startsWith("--json-errors=") || token.startsWith("--jsonErrors=")) {
+    if (token.startsWith("--json-errors=")) {
       const value = token.slice(token.indexOf("=") + 1).toLowerCase();
       if (value === "true" || value === "false") enabled = value === "true";
     }

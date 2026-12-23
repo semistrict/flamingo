@@ -541,7 +541,7 @@ describe("flamingo CLI: --json-errors and human error details", () => {
     };
     const ops = JSON.stringify([{ op: "update", path: "tasks/t1", ifVersion: 2, data: { state: "done" } }]);
 
-    const jsonRes = await flamingo(["records", "mutate", "--db", "db_1", "--operations", ops, "--jsonErrors"], backend);
+    const jsonRes = await flamingo(["records", "mutate", "--db", "db_1", "--operations", ops, "--json-errors"], backend);
     expect(jsonRes.code).toBe(1);
     expect(JSON.parse(jsonRes.stderr)).toMatchObject({
       error: {
@@ -563,13 +563,13 @@ describe("flamingo CLI: --json-errors and human error details", () => {
   });
 
   it("emits canonical JSON envelopes for unknown commands and unknown options when --json-errors is set", async () => {
-    const unknownCmd = await flamingo(["database", "manage", "folder-create", "--json-errors"]);
+    const unknownCmd = await flamingo(["records", "mutte", "--json-errors"]);
     expect(unknownCmd.code).toBe(1);
     expect(JSON.parse(unknownCmd.stderr)).toMatchObject({
       error: {
         code: "NOT_FOUND",
         retryable: false,
-        details: { command: "database manage folder-create", suggestion: "flamingo database folder-create" },
+        details: { command: "records mutte", suggestion: "flamingo records mutate" },
       },
     });
 

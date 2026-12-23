@@ -1,6 +1,5 @@
 import type {
   ActiveRulesBundle,
-  AgentSessionRecord,
   AuditLogQueryInput,
   AuditLogQueryResponse,
   CheckpointRecord,
@@ -93,32 +92,5 @@ export function createAdminNamespace(transport: FlamingoTransport) {
     /** Follow the log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
     watchLogs: (input?: LogsWatchInput): Promise<LogsWatchResponse> =>
       transport.withDatabase((db) => db.admin().watchLogs(input)),
-  };
-}
-
-export function createSessionsNamespace(transport: FlamingoTransport) {
-  return {
-    create: (input: {
-      id?: string;
-      agentId: string;
-      participants?: string[];
-      metadata?: Record<string, unknown>;
-    }): Promise<AgentSessionRecord> =>
-      transport.withDatabase((db) =>
-        db.createSession({
-          id: input.id,
-          agentId: input.agentId,
-          participants: input.participants ?? [],
-          metadata: input.metadata ?? {},
-        }),
-      ),
-    get: (sessionId: string): Promise<AgentSessionRecord> =>
-      transport.withDatabase((db) => db.getSession(sessionId)),
-    addParticipant: (sessionId: string, participantId: string): Promise<AgentSessionRecord> =>
-      transport.withDatabase((db) => db.addSessionParticipant(sessionId, participantId)),
-    removeParticipant: (sessionId: string, participantId: string): Promise<AgentSessionRecord> =>
-      transport.withDatabase((db) => db.removeSessionParticipant(sessionId, participantId)),
-    close: (sessionId: string): Promise<AgentSessionRecord> =>
-      transport.withDatabase((db) => db.closeSession(sessionId)),
   };
 }

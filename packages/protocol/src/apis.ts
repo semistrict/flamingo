@@ -257,8 +257,6 @@ const awsOidcRegistration = z.object({
   preset: z.literal("aws").optional(),
   roleArn: z.string().trim().min(1).max(1024).describe("AWS IAM Role ARN (arn:aws:iam::<account-id>:role/<name>)."),
   region: z.string().trim().regex(AWS_REGION_PATTERN, "Supply a valid AWS region (e.g. us-east-1)."),
-  /** Ignored legacy field accepted and stripped so existing OrgDO rows deserialize safely. */
-  services: z.array(z.string()).optional(),
   durationSeconds: z.number().int().min(AWS_OIDC_MIN_DURATION_SECONDS).max(AWS_OIDC_MAX_DURATION_SECONDS).default(AWS_OIDC_DEFAULT_DURATION_SECONDS),
   audience: z.string().trim().min(1).max(256).regex(/^[^\s]+$/).default(AWS_OIDC_DEFAULT_AUDIENCE),
 }).strict();
@@ -267,12 +265,11 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration, awsOidcRegistration,
 ]).transform((input, ctx) => {
   if (input.kind === "aws_oidc") {
-    const { services: _legacyServices, ...rest } = input;
-    const defaultHost = `sts.${rest.region}.${awsEndpointSuffix(partitionForAwsRegion(rest.region))}`;
-    const rawHosts = rest.hosts ?? (rest.host ? [rest.host] : [defaultHost]);
-    const host = rest.host ?? rawHosts[0] ?? defaultHost;
+    const defaultHost = `sts.${input.region}.${awsEndpointSuffix(partitionForAwsRegion(input.region))}`;
+    const rawHosts = input.hosts ?? (input.host ? [input.host] : [defaultHost]);
+    const host = input.host ?? rawHosts[0] ?? defaultHost;
     const hosts = [...new Set([host, ...rawHosts])];
-    return { ...rest, host, hosts };
+    return { ...input, host, hosts };
   }
   // Preserve single-host documents verbatim. Older consumers still use the primary host.
   const host = input.host ?? input.hosts?.[0];

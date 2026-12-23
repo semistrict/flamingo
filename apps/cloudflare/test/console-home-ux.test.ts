@@ -303,25 +303,9 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       });
       const headers = { Cookie: cookie };
 
-      const legacyPaths: Array<[string, string]> = [
-        ["/opened", "/"],
-        ["/opened?sort=name&filter=site", "/?sort=name&filter=site"],
-        ["/databases", "/"],
-        ["/databases?q=ops&sort=edited&filter=mine", "/?q=ops&sort=edited&filter=mine"],
-        ["/edited", "/?sort=edited"],
-        ["/edited?q=crm", "/?q=crm&sort=edited"],
-        ["/edited?q=crm&filter=site", "/?q=crm&sort=edited&filter=site"],
-        ["/mine", "/?filter=mine"],
-        ["/mine?sort=edited&filter=site", "/?sort=edited&filter=site%2Cmine"],
-        ["/recent", "/?filter=recent"],
-        ["/recent?q=app&sort=newest&filter=mine", "/?q=app&sort=newest&filter=mine%2Crecent"],
-        ["/unfiled", "/?filter=unfiled"],
-        ["/unfiled?sort=name&filter=site", "/?sort=name&filter=site%2Cunfiled"],
-      ];
-      for (const [from, expected] of legacyPaths) {
-        const res = await SELF.fetch(`${APP_ORIGIN}${from}`, { headers, redirect: "manual" });
-        expect(res.status, from).toBe(307);
-        expect(res.headers.get("Location"), from).toBe(expected);
+      for (const retiredPath of ["/opened", "/databases", "/edited", "/mine", "/recent", "/unfiled"]) {
+        const res = await SELF.fetch(`${APP_ORIGIN}${retiredPath}`, { headers, redirect: "manual" });
+        expect(res.status, retiredPath).toBe(404);
       }
 
       // `/` renders 200 directly with Databases header (not "Sites") and hides stale `unfiled` badge when no folders exist

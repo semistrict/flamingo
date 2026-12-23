@@ -23,7 +23,6 @@ import {
 } from "@flamingo/protocol";
 import {
   compiledCommentsRules,
-  compileRules,
   DatabaseRules,
   defaultRulesBundle,
   isDatabaseOwner,
@@ -55,39 +54,6 @@ const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
   [RESERVED_APIS_COLLECTION, "outside APIs"],
   [RESERVED_BINDINGS_COLLECTION, "bindings"],
 ]);
-
-/** Whether a collection or document path targets a retired legacy `ext:*` namespace. */
-export function isLegacyExtPath(path: string): boolean {
-  return path.replace(/^\/+|\/+$/g, "").startsWith("ext:");
-}
-
-const LEGACY_EXT_RULES_SOURCE = `
-function isOwner() {
-  return request.auth != null
-    && request.auth.token.flamingo.org_member == true
-    && request.auth.token.flamingo.is_owner == true;
-}
-
-match /{document=**} {
-  allow read, delete: if isOwner();
-}
-`.trim();
-
-let cachedCompiledLegacyExtRules: CompiledRules | null = null;
-
-/** Compiled lockdown rules for retired legacy `ext:*` collections (owners only; deny-all for non-owners). */
-export function compiledLegacyExtRules(): CompiledRules {
-  if (cachedCompiledLegacyExtRules) return cachedCompiledLegacyExtRules;
-  const result = compileRules(LEGACY_EXT_RULES_SOURCE);
-  if (!result.ok) {
-    throw new FlamingoError(
-      "INTERNAL_ERROR",
-      `Built-in legacy ext: rules failed to compile: ${result.diagnostics.map((d) => d.message).join("; ")}`,
-    );
-  }
-  cachedCompiledLegacyExtRules = result.rules;
-  return cachedCompiledLegacyExtRules;
-}
 
 /**
  * Stored bindings (`bindingId`), service principals (without role simulation or `enforceRules`),
@@ -290,7 +256,6 @@ export class DatabaseRulesStore {
         this.deps.canAccessCommentsPageSync,
       );
     }
-    if (isLegacyExtPath(path)) return this.bindRules(compiledLegacyExtRules());
     return this.rules();
   }
 

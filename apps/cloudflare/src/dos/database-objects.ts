@@ -26,11 +26,10 @@ import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
  * include hosted page files) and its site preview image. This module decides each object's name
  * and the key it is stored under; every read and write goes through the {@link AssetStore} seam.
  *
- * Every new object is stored with a customer-supplied key (R2 SSE-C) unique to the object:
+ * Every object is stored with a customer-supplied key (R2 SSE-C) unique to the object:
  * HMAC-SHA-256 of the object's name under the `assets` subkey of the database's platform-wrapped
  * data key. Each file's row records the id of the data key its object is stored under
- * (`_assets.object_key_id`; `NULL` = a legacy object stored without a customer key), so every read
- * dispatches per object.
+ * (`_assets.object_key_id`), so every read dispatches per object.
  *
  * **Invariant: an object that a record of a restorable checkpoint can reference is never deleted.**
  * A point-in-time rollback (back `RESTORE_WINDOW_MS` at most, `restore-window.ts`) restores the
@@ -133,10 +132,15 @@ export class DatabaseObjects {
   /* ----------------------------- Naming objects and their keys ----------------------------- */
 
   /** How to read the object of a file's row (with the key its row records). */
-  async ref(row: AssetObjectRow): Promise<StoredObjectRef> {
+  async ref(row: AssetObjectRow): Promise<StoredObjectRef & { encryption: ObjectEncryption }> {
+    if (!row.object_key_id) {
+      throw new FlamingoError("INTERNAL_ERROR", `Stored object '${row.object_key}' is missing its encryption key id.`, {
+        retryable: false,
+      });
+    }
     return {
       objectKey: row.object_key,
-      encryption: row.object_key_id === null ? null : await this.#encryption(row.object_key, row.object_key_id),
+      encryption: await this.#encryption(row.object_key, row.object_key_id),
     };
   }
 

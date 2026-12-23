@@ -2,7 +2,6 @@ import { createId, FlamingoError } from "@flamingo/protocol";
 import {
   DataKey,
   decryptSecret,
-  deriveSecretsKey,
   encryptSecret,
   fromBase64Url,
   generateDataKey,
@@ -14,8 +13,8 @@ import {
 
 /**
  * A database's data keys (`_keys`), wrapped locally with {@link PlatformKeyProvider} derived from
- * `SECRETS_KEY`. Used for R2 asset encryption (SSE-C), `$secret` / OAuth token / identity key
- * sealing, and reading any legacy sealed SQLite rows written before plaintext storage.
+ * `SECRETS_KEY`. Used for R2 asset encryption (SSE-C) and `$secret` / OAuth token / identity key
+ * sealing.
  */
 
 export const KEY_TABLES_SQL = `
@@ -29,12 +28,6 @@ export const KEY_TABLES_SQL = `
     rewrapped_at TEXT
   );
 `;
-
-/**
- * The key id of values sealed before data keys existed: they were encrypted with a key derived
- * directly from `SECRETS_KEY` (`deriveSecretsKey`).
- */
-export const LEGACY_KEY_ID = "legacy";
 
 /** A sealed string and the data key it was sealed with. */
 export interface SealedValue extends EncryptedSecret {
@@ -68,14 +61,13 @@ export class DatabaseKeyring {
   readonly #loading = new Map<string, Promise<DataKey>>();
   #provider: PlatformKeyProvider | null = null;
   #creating: Promise<DataKey> | null = null;
-  #legacy: Promise<CryptoKey> | null = null;
 
   constructor(deps: {
     sql: SqlStorage;
     transactionSync<T>(fn: () => T): T;
     /** The database's org and id (from its metadata). */
     scope(): KeyScope;
-    /** `SECRETS_KEY`, for wrapping/unwrapping data keys and reading {@link LEGACY_KEY_ID} secrets. */
+    /** `SECRETS_KEY`, for wrapping/unwrapping data keys. */
     masterSecret: string | undefined;
   }) {
     this.#sql = deps.sql;
@@ -94,22 +86,9 @@ export class DatabaseKeyring {
     const scope = options.scope ?? this.#scope();
     const [current] = await Promise.all([
       this.#currentKey(scope),
-      ...[...(options.keyIds ?? [])].filter((id) => id !== LEGACY_KEY_ID).map((id) => this.#key(id, scope)),
+      ...[...(options.keyIds ?? [])].map((id) => this.#key(id, scope)),
     ]);
     return current;
-  }
-
-  /**
-   * Load any existing `_keys` rows into memory so synchronous reads of legacy sealed rows can open
-   * them. Returns `null` immediately when there are no unloaded keys (including on fresh databases
-   * with no keys yet).
-   */
-  prepareAll(): Promise<void> | null {
-    const rows = this.#sql.exec<{ key_id: string }>("SELECT key_id FROM _keys").toArray();
-    const missing = rows.filter((r) => !this.#loaded.has(r.key_id));
-    if (missing.length === 0) return null;
-    const scope = this.#scope();
-    return Promise.all(missing.map((r) => this.#key(r.key_id, scope))).then(() => undefined);
   }
 
   /** One data key by id (unwrapped as needed). */
@@ -179,28 +158,6 @@ export class DatabaseKeyring {
     return key;
   }
 
-  /* ----------------------------- Sync: inside storage transactions ----------------------------- */
-
-  /** The current data key, which `ensureReady()` must have made ready (throws otherwise). */
-  currentSync(): DataKey {
-    const row = this.#currentRowSync();
-    if (!row) throw this.#notReady("current");
-    return this.keySync(row.key_id);
-  }
-
-  /** A data key `prepareAll()` or `ensureReady()` made ready. */
-  keySync(keyId: string): DataKey {
-    const loaded = this.#loaded.get(keyId);
-    if (loaded) return loaded;
-    throw this.#notReady(keyId);
-  }
-
-  #notReady(keyId: string): FlamingoError {
-    return new FlamingoError("INTERNAL_ERROR", `Data key '${keyId}' was used before ensureReady() made it ready.`, {
-      retryable: true,
-    });
-  }
-
   /* ----------------------------- Sealing strings ----------------------------- */
 
   /** Encrypt `plaintext` with the current key's `purpose` subkey, bound to `aad`. */
@@ -208,30 +165,10 @@ export class DatabaseKeyring {
     return sealWithKey(await this.ensureReady(), purpose, aad, plaintext);
   }
 
-  /** Decrypt a value sealed by {@link seal} (or, for `secrets`, one sealed with {@link LEGACY_KEY_ID}). */
+  /** Decrypt a value sealed by {@link seal}. */
   async open(purpose: KeyPurpose, aad: string, sealed: SealedValue): Promise<string> {
-    const cryptoKey =
-      sealed.keyId === LEGACY_KEY_ID
-        ? await this.#legacyKey(purpose)
-        : await (await this.key(sealed.keyId)).cryptoKey(purpose);
+    const cryptoKey = await (await this.key(sealed.keyId)).cryptoKey(purpose);
     return decryptSecret(cryptoKey, aad, sealed);
-  }
-
-  #legacyKey(purpose: KeyPurpose): Promise<CryptoKey> {
-    if (purpose !== "secrets") {
-      throw new FlamingoError("INTERNAL_ERROR", `No ${purpose} values were sealed before data keys existed.`, { retryable: false });
-    }
-    if (!this.#masterSecret) {
-      throw new FlamingoError("INTERNAL_ERROR", "Secrets are unavailable: this deployment has no SECRETS_KEY configured.", {
-        retryable: false,
-        hint: "Set the SECRETS_KEY Worker secret (cf deploy --secrets-file <file>).",
-      });
-    }
-    if (!this.#legacy) {
-      const { orgId, databaseId } = this.#scope();
-      this.#legacy = deriveSecretsKey(this.#masterSecret, orgId, databaseId);
-    }
-    return this.#legacy;
   }
 
   /** Forget every key (the database's data was purged). */
@@ -239,7 +176,6 @@ export class DatabaseKeyring {
     this.#sql.exec("DELETE FROM _keys");
     this.#loaded.clear();
     this.#provider = null;
-    this.#legacy = null;
   }
 
   #currentRowSync(): KeyRow | null {

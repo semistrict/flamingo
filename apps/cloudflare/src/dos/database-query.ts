@@ -221,7 +221,14 @@ export class DatabaseQuery {
     for (const vr of vecRows) {
       assertVectorDimensions(field, vr.dimensions, queryVec.length);
       const metric = vr.metric === "dot" || vr.metric === "l2" ? vr.metric : "cosine";
-      const values = decodeFloat32Vector(this.deps.codec.vectors.decode(vr.record_path, field, vr.vec_blob, vr.dimensions));
+      const raw =
+        vr.vec_blob instanceof ArrayBuffer
+          ? new Uint8Array(vr.vec_blob)
+          : new Uint8Array((vr.vec_blob as ArrayBufferView).buffer, (vr.vec_blob as ArrayBufferView).byteOffset, (vr.vec_blob as ArrayBufferView).byteLength);
+      if (raw.byteLength !== vr.dimensions * 4) {
+        throw new FlamingoError("INTERNAL_ERROR", `Vector entry '${vr.record_path}' (${field}) does not have ${vr.dimensions} dimensions.`, { retryable: false });
+      }
+      const values = decodeFloat32Vector(raw);
       const score = computeVectorScore(queryVec, values, metric);
       if (minScore !== undefined && score < minScore) continue;
       scoreByPath.set(vr.record_path, score);

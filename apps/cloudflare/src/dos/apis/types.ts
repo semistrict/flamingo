@@ -1,6 +1,5 @@
 import type { AuthContext, RecordEnvelope, UsageMetric } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
-import type { ColumnCodec } from "../data-codec.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { ApiCallPlan, PageApiStore } from "../page-apis.ts";
@@ -46,8 +45,6 @@ export interface DatabaseApisRuntimeDependencies {
   rolesStore: Pick<DatabaseRolesStore, "assertOwner">;
   /** Security Rules sub-store for `allow invoke` checks. */
   rulesStore: Pick<DatabaseRulesStore, "rules">;
-  /** Column codec for `_secret_requests.label` (reads plain text and legacy sealed BLOBs). */
-  secretRequestLabel: ColumnCodec;
   /** Narrow DatabaseDO metadata, auth, quota, metering, and record callbacks. */
   getMetaOrThrow(): DatabaseApisRuntimeMeta;
   assertOrg(auth: AuthContext): DatabaseApisRuntimeMeta;

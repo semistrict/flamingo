@@ -543,7 +543,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
   });
 
-  it("guards destructive connections_manage, rules_manage, sessions_manage, browser_tabs, view_edit, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
+  it("guards destructive connections_manage, rules_manage, database_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
     const blockedServerCalls: Array<{ argv: string[]; expectedCommand: string }> = [
       {
         argv: ["connections", "rotate", "--name", "github", "--revision", "rev_1"],
@@ -565,14 +565,6 @@ describe("universal --dry-run & destructive guard", () => {
         argv: ["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'],
         expectedCommand: "rules apply",
       },
-      {
-        argv: ["sessions", "close", "--db", "db_1", "--session-id", "ses_1"],
-        expectedCommand: "sessions close",
-      },
-      {
-        argv: ["browser", "tabs", "close"],
-        expectedCommand: "browser tabs close",
-      },
     ];
 
     for (const { argv, expectedCommand } of blockedServerCalls) {
@@ -585,13 +577,8 @@ describe("universal --dry-run & destructive guard", () => {
       expect(envelope.error.hint).toContain("--force");
     }
 
-    // Session close, database delete, records_mutate delete, and destructive non-dispatch names are guarded;
+    // Database delete, records_mutate delete, and destructive non-dispatch names are guarded;
     // view_eval and code_execute are NOT blocked just because MCP sets destructiveHint: true.
-    const sessionsSpec = findCommand("sessions_manage")!;
-    expect(isDestructiveInvocation(sessionsSpec, { action: "close" }, true)).toBe(true);
-    expect(isDestructiveInvocation(sessionsSpec, { action: "cancel" }, true)).toBe(false);
-    expect(isDestructiveInvocation(sessionsSpec, { action: "get" }, true)).toBe(false);
-
     const dbSpec = findCommand("database_manage")!;
     expect(isDestructiveInvocation(dbSpec, { action: "delete" }, true)).toBe(true);
     expect(isDestructiveInvocation(dbSpec, { action: "create" }, true)).toBe(false);
@@ -618,8 +605,8 @@ describe("universal --dry-run & destructive guard", () => {
     expect(
       isDestructiveInvocation(
         {
-          name: "browser_close",
-          title: "Close Browser",
+          name: "session_close",
+          title: "Close Session",
           description: "",
           requiredScopes: ["data:read"],
           inputSchema: { type: "object", properties: {} },
@@ -639,16 +626,13 @@ describe("universal --dry-run & destructive guard", () => {
     expect(connTest).toHaveBeenCalledTimes(1);
 
     // Passing --force executes guarded server actions cleanly.
-    const sessionsManage = vi.fn<FlamingoBackend["sessionsManage"]>(async () => ({
-      sessionId: "ses_1",
-      status: "closed",
-    }));
-    const closed = await runTestCli(
-      ["sessions", "close", "--db", "db_1", "--session-id", "ses_1", "--force"],
-      { backend: { sessionsManage } },
+    const connSuspend = vi.fn<FlamingoBackend["connectionsManage"]>(async () => ({ suspended: true }));
+    const suspended = await runTestCli(
+      ["connections", "suspend", "--name", "github", "--revision", "rev_1", "--force"],
+      { backend: { connectionsManage: connSuspend }, scopes: [...FLAMINGO_MCP_SCOPES, "connections:manage"] },
     );
-    expect(closed.code, closed.stderr).toBe(0);
-    expect(sessionsManage).toHaveBeenCalledTimes(1);
+    expect(suspended.code, suspended.stderr).toBe(0);
+    expect(connSuspend).toHaveBeenCalledTimes(1);
   });
 
   it("guards destructive native workflows (records delete, sync --prune, pages push --prune, pull --clean, pages pull --clean) while respecting --dry-run", async () => {
@@ -1386,8 +1370,7 @@ describe("flamingo complete (bash, zsh, fish & offline -- handler)", () => {
     expect(dbSub).not.toContain("manage");
     expect(await complete("database", "del")).toEqual(["delete"]);
 
-    // Flattened multi-word subcommands (`browser tabs`, `view edit`)
-    expect(await complete("browser", "tabs", "")).toEqual(["close", "list", "new", "select"]);
+    // Flattened multi-word subcommands (`view edit`)
     expect(await complete("view", "edit", "")).toEqual(["append", "cancel", "finish", "set", "start"]);
 
     // Section dispatch enum values on `org inspect`

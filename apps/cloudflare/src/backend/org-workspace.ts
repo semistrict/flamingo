@@ -41,8 +41,6 @@ type OrgWorkspaceMethods = Pick<
   | "orgThemeSet"
   | "databaseCreate"
   | "databaseClone"
-  | "databaseRename"
-  | "databaseSetSlug"
   | "databaseUpdate"
   | "databaseSummary"
   | "databaseAuditLog"
@@ -250,21 +248,6 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         orgStub(member).getOrgSlug().catch(() => null),
       ]);
       return { ...cloned, database: withSiteUrl(cloned.database, orgSlug) };
-    },
-    databaseRename: async (auth, input) => {
-      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
-      const [updated, orgSlug] = await Promise.all([
-        org.renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
-        org.getOrgSlug().catch(() => null),
-      ]);
-      return withSiteUrl(updated, orgSlug);
-    },
-    databaseSetSlug: async (auth, input) => {
-      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
-      const result = await org.setDatabaseSlug(input.databaseId, input.slug, {
-        actor: auditActorFromAuth(auth, source),
-      });
-      return withSiteUrl({ ...result.database, slug: result.slug }, result.orgSlug, true);
     },
     databaseUpdate: async (auth, input) => {
       const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);

@@ -78,26 +78,11 @@ export interface AssetTokenPayload {
   exp: number;
 }
 
-/**
- * A token minted before tokens named files (it names the object). Still honoured until such
- * tokens have expired everywhere (they live {@link ASSET_URL_TTL_SECONDS}); remove afterwards.
- */
-interface LegacyAssetTokenPayload {
-  v: 2;
-  org: string;
-  db: string;
-  key: string;
-  exp: number;
-}
-
-/** What a Worker-signed URL names: a file by its asset id, or (a legacy token) an object by its name. */
-export type AssetTarget = { assetId: string } | { objectKey: string };
-
 /** A Worker-signed URL, read: the database that owns it and the file it names. */
 export interface AssetToken {
   org: string;
   db: string;
-  target: AssetTarget;
+  assetId: string;
 }
 
 export interface AssetUploadTokenPayload extends AssetTokenPayload {
@@ -251,11 +236,11 @@ export function storageFailedError(assetId: string | undefined, partNumber: numb
 }
 
 export async function readAssetDownloadToken(env: Env, token: string): Promise<AssetToken | null> {
-  return readToken(await unsealJson<AssetTokenPayload | LegacyAssetTokenPayload>(env, "asset-download", token));
+  return readToken(await unsealJson<AssetTokenPayload>(env, "asset-download", token));
 }
 
 export async function readAssetUploadToken(env: Env, token: string): Promise<(AssetToken & { size: number }) | null> {
-  const payload = await unsealJson<(AssetTokenPayload | LegacyAssetTokenPayload) & { size?: unknown }>(env, "asset-upload", token);
+  const payload = await unsealJson<AssetTokenPayload & { size?: unknown }>(env, "asset-upload", token);
   const read = readToken(payload);
   return read && typeof payload?.size === "number" ? { ...read, size: payload.size } : null;
 }
@@ -273,18 +258,17 @@ export async function readAssetPartToken(env: Env, token: string): Promise<Asset
 
 function readMultipart(payload: AssetMultipartTokenPayload | null): AssetMultipartToken | null {
   const read = readToken(payload);
-  if (!read || !("assetId" in read.target) || typeof payload?.upload !== "string") return null;
-  return { org: read.org, db: read.db, assetId: read.target.assetId, uploadId: payload.upload };
+  if (!read || typeof payload?.upload !== "string") return null;
+  return { org: read.org, db: read.db, assetId: read.assetId, uploadId: payload.upload };
 }
 
 function tokenPayload(ctx: AssetUrlContext, assetId: string, exp: number): AssetTokenPayload {
   return { v: 3, org: ctx.orgId, db: ctx.databaseId, asset: assetId, exp };
 }
 
-function readToken(payload: AssetTokenPayload | LegacyAssetTokenPayload | null): AssetToken | null {
+function readToken(payload: AssetTokenPayload | null): AssetToken | null {
   if (!payload || typeof payload.org !== "string" || typeof payload.db !== "string" || !(payload.exp > Date.now())) return null;
-  if (payload.v === 3 && typeof payload.asset === "string") return { org: payload.org, db: payload.db, target: { assetId: payload.asset } };
-  if (payload.v === 2 && typeof payload.key === "string") return { org: payload.org, db: payload.db, target: { objectKey: payload.key } };
+  if (payload.v === 3 && typeof payload.asset === "string") return { org: payload.org, db: payload.db, assetId: payload.asset };
   return null;
 }
 

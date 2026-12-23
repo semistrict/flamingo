@@ -866,41 +866,6 @@ match /tasks/{taskId} {
     }
   });
 
-  it("does not auto-inject --db into browser navigate when given explicit /sites/ url, while preserving --db for --html draft previews", async () => {
-    const seen: unknown[] = [];
-    const backend: Partial<FlamingoBackend> = {
-      browserNavigate: async (_auth, input) => {
-        seen.push(input);
-        return {
-          sessionId: "ses_1",
-          url: "https://flamingo.test/sites/org_1/db_other/",
-          title: "Other",
-          mode: "saved",
-          role: { simulated: false, uid: "u1", displayName: null, principalType: "user", roles: [], isOwner: true },
-          snapshot: "- document: (empty)",
-          consoleSummary: { total: 0, errors: 0, warnings: 0 },
-        };
-      },
-    };
-
-    const resUrl = await flamingo(
-      ["browser", "navigate", "--db", "db_default", "--url", "/sites/org_1/db_other/settings"],
-      backend,
-    );
-    expect(resUrl.code).toBe(0);
-
-    const resHtml = await flamingo(
-      ["browser", "navigate", "--db", "db_default", "--html", "<h1>Draft</h1>"],
-      backend,
-    );
-    expect(resHtml.code).toBe(0);
-
-    expect(seen).toEqual([
-      { url: "/sites/org_1/db_other/settings" },
-      { databaseId: "db_default", html: "<h1>Draft</h1>" },
-    ]);
-  });
-
   it("supports FLAMINGO_JSON_ERRORS=1 for canonical JSON stderr envelopes and allows --no-json-errors override", async () => {
     const failingBackend: Partial<FlamingoBackend> = {
       recordsGet: async () => {
@@ -947,7 +912,7 @@ match /tasks/{taskId} {
     expect(() => JSON.parse(overridden.stderr)).toThrow();
   });
 
-  it("routes `records get` through genuine `records_get`, propagates rule/not-found errors, and falls back only on older servers missing the tool", async () => {
+  it("routes `records get` through genuine `records_get` and propagates rule/not-found errors", async () => {
     const rec: RecordEnvelope = {
       id: "t_1",
       collection: "tasks",
@@ -970,7 +935,7 @@ match /tasks/{taskId} {
     expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", path: "tasks/t_1" });
     expect(recordsQuery).not.toHaveBeenCalled();
 
-    // Document NOT_FOUND and RULE_DENIED from records_get must NOT fall back to records_query
+    // Document NOT_FOUND and RULE_DENIED from records_get propagate directly without querying
     for (const err of [
       new FlamingoError("NOT_FOUND", "Record 'tasks/missing' not found."),
       new FlamingoError("RULE_DENIED", "Denied get."),
@@ -987,30 +952,13 @@ match /tasks/{taskId} {
       expect(qSpy).not.toHaveBeenCalled();
     }
 
-    // Older server returning UNKNOWN_TOOL, METHOD_NOT_FOUND, or unavailable command error falls back to records_query
-    for (const missingErr of [
-      Object.assign(new Error("Unknown tool"), { code: "UNKNOWN_TOOL" }),
-      Object.assign(new Error("Method not found"), { code: "METHOD_NOT_FOUND" }),
-      new FlamingoError("NOT_FOUND", "Command 'records_get' is not available.", {
-        details: { command: "records_get", reason: "not_found" },
-      }),
-    ]) {
-      const call = vi.fn(async (name: string) => {
-        if (name === "records_get") throw missingErr;
-        if (name === "records_query") return { ...emptyPage, records: [rec] };
-        throw new Error(`unexpected ${name}`);
-      });
-      const fakeConn = { call, callDiscovered: vi.fn(), close: vi.fn() } as unknown as FlamingoConnection;
-      const got = await fetchSingleRecord(fakeConn, "db_1", "tasks/t_1");
-      expect(got).toEqual(rec);
-      expect(call).toHaveBeenCalledWith("records_get", { databaseId: "db_1", path: "tasks/t_1" });
-      expect(call).toHaveBeenCalledWith("records_query", {
-        databaseId: "db_1",
-        collection: "tasks",
-        where: { id: { $eq: "t_1" } },
-        limit: 1,
-      });
-    }
+    const call = vi.fn(async (name: string) => {
+      if (name === "records_get") return rec;
+      throw new Error(`unexpected ${name}`);
+    });
+    const fakeConn = { call, callDiscovered: vi.fn(), close: vi.fn() } as unknown as FlamingoConnection;
+    expect(await fetchSingleRecord(fakeConn, "db_1", "tasks/t_1")).toEqual(rec);
+    expect(call).toHaveBeenCalledWith("records_get", { databaseId: "db_1", path: "tasks/t_1" });
   });
 
   it("exits cleanly without uncaught EPIPE when piped to a consumer that closes stdout early", async () => {

@@ -1,8 +1,18 @@
 import { z } from "zod";
-import { FlamingoError, PREVIEW_DEVICE_PRESETS } from "@flamingo/protocol";
+import { FlamingoError, PREVIEW_DEVICE_PRESETS, PreviewRoleUserInputSchema } from "@flamingo/protocol";
 import { defineCommand } from "../command.ts";
 import { READ_ONLY } from "./shared.ts";
-import { browserAsRoles, browserAsUser } from "./browser-shared.ts";
+
+const previewAsRoles = z
+  .array(z.string().min(1))
+  .optional()
+  .describe(
+    "Database owner only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
+  );
+
+const previewAsUser = PreviewRoleUserInputSchema.optional().describe(
+  "Database owner only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
+);
 
 export const PAGES_PREVIEW_COMMANDS = [
   defineCommand({
@@ -117,8 +127,8 @@ export const PAGES_PREVIEW_COMMANDS = [
         .describe(
           "Optional interactive steps (click, fill, wait) executed inside the page after initial load before taking the screenshot.",
         ),
-      asRoles: browserAsRoles,
-      asUser: browserAsUser,
+      asRoles: previewAsRoles,
+      asUser: previewAsUser,
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => {

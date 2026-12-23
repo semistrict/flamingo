@@ -1,11 +1,8 @@
-import type { ColumnCodec } from "./data-codec.ts";
-
 /**
  * A checkpoint's snapshot (what a rollback restores where the platform keeps no point-in-time
  * history, as in local development) stored in plain-text parts of at most {@link CHECKPOINT_PART_CHARS}:
  * SQLite refuses a value (or row) over 2 MB, and a snapshot holds every document, so one value
- * would make checkpoints fail for any database past that size. Legacy sealed BLOB parts and
- * `_checkpoints.snapshot_json` remain readable.
+ * would make checkpoints fail for any database past that size.
  */
 
 export const CHECKPOINT_PARTS_TABLE_SQL = `
@@ -21,17 +18,11 @@ export const CHECKPOINT_PARTS_TABLE_SQL = `
 export const CHECKPOINT_PART_BYTES = 1024 * 1024;
 const CHECKPOINT_PART_CHARS = 512 * 1024;
 
-const utf8 = new TextEncoder();
-const fromUtf8 = new TextDecoder("utf-8", { fatal: true });
-
 export class CheckpointParts {
   readonly #sql: SqlStorage;
-  readonly #codec: ColumnCodec;
 
-  /** `codec`: the codec of `_checkpoint_parts.data`. */
-  constructor(sql: SqlStorage, codec: ColumnCodec) {
+  constructor(sql: SqlStorage) {
     this.#sql = sql;
-    this.#codec = codec;
   }
 
   /** Store `snapshot` for `checkpointId` in plain text (in the caller's transaction). */
@@ -50,31 +41,15 @@ export class CheckpointParts {
   /** The snapshot stored for `checkpointId`, or `null` if it has no parts (a checkpoint from before parts). */
   readSync<T>(checkpointId: string): T | null {
     const rows = this.#sql
-      .exec<{ part: number; data: string | ArrayBuffer }>("SELECT part, data FROM _checkpoint_parts WHERE checkpoint_id = ? ORDER BY part", checkpointId)
+      .exec<{ part: number; data: string }>("SELECT part, data FROM _checkpoint_parts WHERE checkpoint_id = ? ORDER BY part", checkpointId)
       .toArray();
     if (rows.length === 0) return null;
-    if (rows.every((row) => typeof row.data === "string")) {
-      const json = rows
-        .map((row, i) => {
-          if (row.part !== i) throw new Error(`Checkpoint '${checkpointId}' is missing part ${i} of its snapshot.`);
-          return row.data as string;
-        })
-        .join("");
-      return JSON.parse(json) as T;
-    }
-    const codec = this.#codec;
-    const parts = rows.map((row, i) => {
-      if (row.part !== i) throw new Error(`Checkpoint '${checkpointId}' is missing part ${i} of its snapshot.`);
-      return typeof row.data === "string"
-        ? utf8.encode(row.data)
-        : codec.decodeLegacyBytes([checkpointId, row.part], row.data);
-    });
-    const joined = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
-    let offset = 0;
-    for (const p of parts) {
-      joined.set(p, offset);
-      offset += p.byteLength;
-    }
-    return JSON.parse(fromUtf8.decode(joined)) as T;
+    const json = rows
+      .map((row, i) => {
+        if (row.part !== i) throw new Error(`Checkpoint '${checkpointId}' is missing part ${i} of its snapshot.`);
+        return row.data;
+      })
+      .join("");
+    return JSON.parse(json) as T;
   }
 }

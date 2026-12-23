@@ -34,12 +34,7 @@ export function connectionKeys(storage: DurableObjectStorage, env: Env, orgId: s
 
 export type Registration = ConnectionRegistration;
 
-// Existing registrations predate the distinction between authentication type and preset.
 export function registrationFrom(input: unknown): Registration {
-  if (input && typeof input === "object" && "kind" in input && (input.kind === "google" || input.kind === "github")) {
-    const { field, ...legacy } = input as { kind: string; field?: unknown };
-    input = { ...legacy, kind: "oauth2", preset: legacy.kind, clientId: field };
-  }
   const result = ConnectionRegistrationSchema.safeParse(input);
   if (!result.success) throw new FlamingoError("INVALID_QUERY", result.error.issues[0]!.message);
   return { ...result.data, hosts: result.data.hosts ?? [result.data.host] };

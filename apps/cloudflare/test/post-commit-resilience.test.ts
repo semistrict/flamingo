@@ -12,7 +12,6 @@ import {
 } from "@flamingo/protocol";
 import { compileRules, DatabaseRules } from "@flamingo/core";
 import type { Env } from "../src/env.ts";
-import { DataCodec } from "../src/dos/data-codec.ts";
 import { dispatchChangesNow } from "../src/dos/live-query/dispatch.ts";
 import type { LiveQueryChange, LiveQueryContext, LiveSocketAttachment } from "../src/dos/live-query/types.ts";
 import { LiveSocketAuth } from "../src/dos/live-socket-auth.ts";
@@ -308,11 +307,6 @@ function createDispatchHarness(opts: {
     },
   } as unknown as Env;
 
-  const codec = new DataCodec({
-    keySync: () => {
-      throw new Error("no sealing keys needed");
-    },
-  });
   const compiled = compileRules("match /{col}/{id} { allow read, write: if request.auth != null; }");
   if (!compiled.ok) throw new Error("failed to compile test rules");
   const rules = new DatabaseRules(compiled.rules, { get: () => null });
@@ -322,7 +316,6 @@ function createDispatchHarness(opts: {
     getWebSockets: () => [...mockSockets.values()].map((m) => m.ws),
     acceptWebSocket: () => undefined,
     env: mockEnv,
-    codec,
     getMetaSync: () => ({ orgId: opts.orgId, databaseId: opts.databaseId, seq: 1 }),
     getMetaOrThrow: () => ({ orgId: opts.orgId, databaseId: opts.databaseId, seq: 1 }),
     hydrateAuth: (a: AuthContext) => a,
@@ -339,7 +332,6 @@ function createDispatchHarness(opts: {
     sql,
     getWebSockets: deps.getWebSockets,
     env: mockEnv,
-    socketAuthColumn: codec.column("_live_sockets", "auth_json"),
     getMetaSync: deps.getMetaSync,
     getMetaOrThrow: deps.getMetaOrThrow,
     hydrateAuth: deps.hydrateAuth,
@@ -351,8 +343,6 @@ function createDispatchHarness(opts: {
     deps,
     auth,
     watch: { hasWaiters: false, notifyWaiters: async () => undefined },
-    subscriptionQueryHash: codec.column("_live_subscriptions", "query_hash"),
-    subscriptionFilter: codec.column("_live_subscriptions", "filter_json"),
     subRateState: new Map(),
     pendingSnapshots: new Map(),
   };

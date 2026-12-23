@@ -9,7 +9,6 @@ import {
   parseInput,
   type BindingSchedule,
   type BindingScheduleRun,
-  type CodeExecuteResult,
   type QueryResponse,
 } from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
@@ -36,12 +35,6 @@ export interface ConsoleDatabaseBindingsResponse {
 export interface ConsoleBindingDeleteResponse {
   deleted: boolean;
   name: string;
-}
-
-/** @deprecated Console interactive code execution endpoint was removed; kept for re-export compatibility. */
-export interface ConsoleCodeExecuteResponse {
-  result: CodeExecuteResult;
-  durationMs: number;
 }
 
 export interface ConsoleDatabaseSchedulesResponse {

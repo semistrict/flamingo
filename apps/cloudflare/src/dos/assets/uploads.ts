@@ -7,7 +7,7 @@ import {
   type AuthContext,
   type StoredObjectRef,
 } from "@flamingo/protocol";
-import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../../asset-urls.ts";
+import { notAwaitingUploadError, uploadTargetMovedError } from "../../asset-urls.ts";
 import { contentCacheControl } from "../../content-cache.ts";
 import type { NewUpload, UploadTarget } from "../asset-uploads.ts";
 import type { NewObject } from "../database-objects.ts";
@@ -22,11 +22,11 @@ import { ASSET_STAGING_TTL_MS, type AssetStoreContext } from "./types.ts";
  */
 export async function assetObject(
   ctx: AssetStoreContext,
-  target: AssetTarget,
+  assetId: string,
   purpose: "read" | "upload",
 ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
   ctx.deps.assertInitialized();
-  const row = assetRowSync(ctx, target);
+  const row = assetRowSync(ctx, assetId);
   if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
   if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
   if (purpose === "upload" && ctx.deps.objects.uploads.hasUploadSync(row.id)) {
@@ -51,17 +51,18 @@ export async function assetObject(
  */
 export async function assetUploadStored(
   ctx: AssetStoreContext,
-  target: AssetTarget,
+  assetId: string,
   objectKey: string,
   sha256: string,
 ): Promise<void> {
   ctx.deps.assertInitialized();
-  const row = assetRowSync(ctx, target);
-  // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
+  const row = assetRowSync(ctx, assetId);
   if (row && ctx.deps.objects.noteUploadedSync(row.id, objectKey, sha256)) return;
   // No record references this object (its file still awaited its upload), so no checkpoint's
   // record can either: it is not restorable content.
-  if (!assetRowSync(ctx, { objectKey })) await ctx.deps.objects.store.delete([objectKey]);
+  const referenced =
+    ctx.deps.sql.exec("SELECT 1 FROM _assets WHERE object_key = ?", objectKey).toArray().length > 0;
+  if (!referenced) await ctx.deps.objects.store.delete([objectKey]);
   throw row ? uploadTargetMovedError(row.id) : notAwaitingUploadError();
 }
 

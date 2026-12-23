@@ -5,7 +5,6 @@
  * - `dist-browser/sandbox-bootstrap.js`: inline `<head>` bootstrap for sandboxed pages (IIFE).
  * - `dist-browser/client.js`: the Flamingo client SDK for sandboxed pages (ES module).
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
- * - `dist-browser/preview-runtime.js`: ARIA snapshot + ref runtime injected into headless preview frames (IIFE).
  * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
  * - `dist-browser/ui.css.txt`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
  * Each is built separately so none needs shared chunks.
@@ -33,7 +32,6 @@ const entries: Array<{
   },
   { entry: "src/browser/client.ts", fileName: "client.js", format: "es" },
   { entry: "src/browser/page-bridge.ts", fileName: "page-bridge.js", format: "iife" },
-  { entry: "src/browser/preview-runtime.ts", fileName: "preview-runtime.js", format: "iife", name: "__FlamingoPreviewBundle" },
   { entry: "src/browser/ui-kit.ts", fileName: "ui.js", format: "es" },
 ];
 

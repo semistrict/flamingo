@@ -111,8 +111,7 @@ export async function runCli(
         while (matched < c.path.length && matched < target.length && c.path[matched] === target[matched]) matched++;
         return Math.max(max, matched);
       }, 0);
-      const isLegacyManage = target.length >= 3 && (target[1] === "manage" || target[1] === "inspect");
-      const unknownWordCount = isLegacyManage ? 3 : Math.max(2, maxPrefix + 1);
+      const unknownWordCount = Math.max(2, maxPrefix + 1);
       const unknownCmd = target.slice(0, Math.min(target.length, unknownWordCount)).join(" ");
       const suggestion = suggestCommand(target, commands);
       const catalogUnavailable = Boolean(discoveredConfig?.server.value && commands === CLI_COMMANDS);

@@ -81,7 +81,7 @@ import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
-import { AuditLogStore, orgAuditColumns, ORG_AUDIT_SQL } from "./audit-log.ts";
+import { AuditLogStore, ORG_AUDIT_SQL } from "./audit-log.ts";
 import {
   OrgEventHub,
   type OrgChangeArea,
@@ -154,7 +154,7 @@ export class OrgDO extends FlamingoDurableObject {
       },
     });
     this.slugs = new OrgSlugStore(ctx.storage.sql);
-    this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
+    this.audit = new AuditLogStore(ctx.storage.sql, createAuditId);
     this.folders = new OrgFoldersStore({
       sql: ctx.storage.sql,
       transaction: (fn) => ctx.storage.transactionSync(fn),

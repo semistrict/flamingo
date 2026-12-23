@@ -53,7 +53,6 @@ import type {
   StoredBinding,
 } from "@flamingo/core";
 import type { GitService } from "@flamingo/core/git";
-import type { AssetTarget } from "../asset-urls.ts";
 import type { WorkerBindings } from "../env.ts";
 import { jsonError } from "../http.ts";
 import type { UploadTarget } from "./asset-uploads.ts";
@@ -68,8 +67,6 @@ import type {
   DatabaseSummarizeCatalog,
   InitializeDatabaseInput,
   InspectOverviewOptions,
-  SuperadminRewritePlaintextOptions,
-  SuperadminRewritePlaintextResult,
 } from "./database-lifecycle.ts";
 import type { DatabaseKeyring } from "./database-keyring.ts";
 import type { DatabaseObjects, NewObject } from "./database-objects.ts";
@@ -145,7 +142,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         getMetaValue: (key) => this.stores.lifecycle.getMetaValue(key),
         setMetaValue: (key, value) => this.stores.lifecycle.setMetaValue(key, value),
         forgetDeclaredHashesSync: () => this.stores.assetsStore.forgetDeclaredHashesSync(),
-        retireDeveloperRoleSync: () => this.stores.rolesStore.retireDeveloperRoleSync(),
         scheduleRoleSync: (runAt) => this.stores.scheduleTaskSync("role_sync", runAt),
       });
       this.ftsAvailable = schema.ftsAvailable;
@@ -368,18 +364,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.lifecycle.superadminExecSql(statements);
   }
 
-  /**
-   * Superadmin maintenance: decrypt any legacy sealed SQLite BLOB rows (records, change log,
-   * checkpoints/parts, logs, audit log, etc.) back to plain text, and rebuild stale indexes/vectors
-   * in plain format. Leaves R2 assets, `$secret`s, OAuth tokens, and `_keys` untouched.
-   * Safe to call repeatedly until `done` is `true`.
-   */
-  async superadminRewritePlaintext(
-    options?: SuperadminRewritePlaintextOptions,
-  ): Promise<SuperadminRewritePlaintextResult> {
-    return this.stores.lifecycle.superadminRewritePlaintext(options);
-  }
-
   /* ----------------------------- Rules & Security Audit ----------------------------- */
 
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
@@ -501,14 +485,14 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Assets (objects in asset storage) ----------------------------- */
 
   async assetObject(
-    target: AssetTarget,
+    assetId: string,
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
-    return this.stores.assetsStore.assetObject(target, purpose);
+    return this.stores.assetsStore.assetObject(assetId, purpose);
   }
 
-  async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
-    return this.stores.assetsStore.assetUploadStored(target, objectKey, sha256);
+  async assetUploadStored(assetId: string, objectKey: string, sha256: string): Promise<void> {
+    return this.stores.assetsStore.assetUploadStored(assetId, objectKey, sha256);
   }
 
   async assetUploadPart(
@@ -941,13 +925,11 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Before every entry (see `defineEntryPoints` below): restart the object if a restore is armed
-   * for its next session, then load any existing data keys into memory (`null`, at no cost, when
-   * none need loading).
+   * for its next session.
    */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
     if (db.stores.checkpoints.isRestoreArmed()) db.ctx.abort("Restarting to restore a checkpoint.");
-    if (!db.stores.lifecycle.getMetaValue("org_id")) return null;
-    return db.stores.keyring.prepareAll();
+    return null;
   }
 
   /** A LiveQuery frame that arrived while the data keys could not be made usable. */

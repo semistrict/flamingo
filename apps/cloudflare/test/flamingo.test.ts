@@ -175,12 +175,18 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     });
     expect(await call("session_ls")).toEqual([session]);
     const { id } = session;
-    const denied = await SELF.fetch("https://flamingo.test/v1/commands/sessions_manage", {
+    // Another user cannot end or observe the owner's thread session.
+    const deniedEnd = await SELF.fetch("https://flamingo.test/v1/commands/session_end", {
       method: "POST",
-      headers: { Authorization: "Bearer " + ctx.endUserKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ databaseId: ctx.databaseId, action: "add_participant", sessionId: id, participantId: ctx.endUserId }),
+      headers: {
+        Authorization: "Bearer " + ctx.endUserKey,
+        "Content-Type": "application/json",
+        "X-Flamingo-Thread": "thread-a",
+      },
+      body: JSON.stringify({ databaseId: ctx.databaseId }),
     });
-    expect(await denied.json()).toMatchObject({ error: { code: "SESSION_FORBIDDEN" } });
+    expect(deniedEnd.status).toBe(404);
+    expect(await call("session_status")).toEqual(session);
     await call("session_end");
     expect(await call("session_status")).toBeNull();
     expect(await call("session_ls")).toMatchObject([{ id, status: "closed" }]);
@@ -2141,12 +2147,6 @@ match /channels/{channelId}/threads/{threadId} {
     expect(llmsText).not.toMatch(/install\.sh|releases\/download\/cli-/);
     expect(llmsText).not.toContain("DatabaseDO");
 
-    const installRes = await SELF.fetch("https://flamingo.test/install.sh");
-    expect(installRes.status).toBe(404);
-    expect(await installRes.json()).toMatchObject({
-      error: { code: "NOT_FOUND", hint: expect.stringContaining("npx @semistrict/flamingo") },
-    });
-
     const rawDocRes = await SELF.fetch("https://flamingo.test/docs/auth-and-permissions.md");
     expect(rawDocRes.status).toBe(200);
     expect(rawDocRes.headers.get("Content-Type")).toContain("text/markdown");
@@ -3221,8 +3221,7 @@ match /approvals/{approvalId} {
       expect(rotated.clientSecret).toBe("bcs_secret_rotated_2");
       expect(rotated.accessToken).toBe(agentAtJwt);
 
-      // 7d. Home page renders the Databases console, legacy /settings?tab=agents redirects to /settings/agents,
-      // and /settings/agents renders Bouncer OAuth clients & Mint Token
+      // 7d. Home page renders the Databases console, and /settings/agents renders Bouncer OAuth clients & Mint Token
       const homeRes = await SELF.fetch(`${appOrigin}/`, {
         headers: { Cookie: sessionCookie },
       });
@@ -3231,13 +3230,6 @@ match /approvals/{approvalId} {
       expect(homeHtml).toContain("Flamingo Console");
       expect(homeHtml).toContain("bouncer-db");
       expect(homeHtml).toContain("/settings");
-
-      const legacySettingsRes = await SELF.fetch(`${appOrigin}/settings?tab=agents`, {
-        headers: { Cookie: sessionCookie },
-        redirect: "manual",
-      });
-      expect(legacySettingsRes.status).toBe(307);
-      expect(legacySettingsRes.headers.get("Location")).toBe("/settings/agents");
 
       const settingsRes = await SELF.fetch(`${appOrigin}/settings/agents`, {
         headers: { Cookie: sessionCookie },
@@ -5882,7 +5874,7 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("enforces Wave 16 security hardening on flamingo:comments, page-access gating, legacy ext: lockdown, and chrome-less previews", async () => {
+  it("enforces Wave 16 security hardening on flamingo:comments, page-access gating, and chrome-less previews", async () => {
     const ctx = await bootstrapOrgAndDb("comments-hardening");
     const { orgId, databaseId: dbId, ownerUserId, endUserId } = ctx;
     const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbId));
@@ -6119,74 +6111,24 @@ match /flamingo:pages/{pageId} {
       ),
     ).rejects.toThrow(/RULE_DENIED/);
 
-    // M4: Legacy `ext:*` collections are locked down for non-owners and hosted page scripts even under default rules
-    await dbStub.rulesApply(ownerAuth, {
-      rules: `match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }`,
-    });
-    const legacyComment = (await dbStub.createRecord(ownerAuth, "ext:comments", {
-      body: "Historical comment",
-    })) as unknown as RecordEnvelope;
-    await expect(Promise.resolve(dbStub.getRecord(peerAuth, legacyComment.path))).rejects.toThrow(/RULE_DENIED/);
-    await expect(
-      Promise.resolve(
-        dbStub.queryRecords(peerAuth, {
-          collection: "ext:comments",
-          collectionGroup: false,
-          recursive: false,
-          limit: 10,
-          explain: false,
-        }),
-      ),
-    ).rejects.toThrow(/RULE_DENIED/);
-    await expect(Promise.resolve(dbStub.createRecord(peerAuth, "ext:comments", { body: "nope" }))).rejects.toThrow(
-      /RULE_DENIED/,
-    );
-
-    const origFetch = globalThis.fetch;
     const ownerPreviewToken = await mintSitePreviewToken(env, {
       orgId,
       databaseId: dbId,
       auth: ownerAuth,
       hideChrome: true,
     });
-    try {
-      // L4: Chrome-less preview skips eager page-bridge.js injection
-      const chromelessShell = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/`, {
-        headers: { Cookie: `${SITE_PREVIEW_COOKIE}=${ownerPreviewToken}` },
-      });
-      expect(chromelessShell.status).toBe(200);
-      const chromelessHtml = await chromelessShell.text();
-      const sbMatch = /data-src="([^"]+)"/.exec(chromelessHtml);
-      expect(sbMatch).toBeTruthy();
-      const chromelessSandbox = await SELF.fetch(`https://flamingo.test${sbMatch![1]!}`);
-      expect(chromelessSandbox.status).toBe(200);
-      expect(chromelessSandbox.headers.get("ETag")).not.toContain("-pb1");
-      expect(await chromelessSandbox.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
-
-      // M4: Hosted page script (`site()`) cannot read or write `ext:comments` even as owner
-      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        const req = input instanceof Request ? input : new Request(String(input), init);
-        const headers = new Headers(req.headers);
-        headers.set("Cookie", `${SITE_PREVIEW_COOKIE}=${ownerPreviewToken}`);
-        return SELF.fetch(new Request(req, { headers }));
-      }) as typeof fetch;
-      await expect(
-        Promise.resolve(
-          newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
-            .site({ orgId, databaseId: dbId })
-            .create("ext:comments", { body: "page write" }),
-        ),
-      ).rejects.toThrow(/FORBIDDEN_SCOPE|ext:/);
-      await expect(
-        Promise.resolve(
-          newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
-            .site({ orgId, databaseId: dbId })
-            .query({ collection: "ext:comments" }),
-        ),
-      ).rejects.toThrow(/FORBIDDEN_SCOPE|ext:/);
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    // L4: Chrome-less preview skips eager page-bridge.js injection
+    const chromelessShell = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/`, {
+      headers: { Cookie: `${SITE_PREVIEW_COOKIE}=${ownerPreviewToken}` },
+    });
+    expect(chromelessShell.status).toBe(200);
+    const chromelessHtml = await chromelessShell.text();
+    const sbMatch = /data-src="([^"]+)"/.exec(chromelessHtml);
+    expect(sbMatch).toBeTruthy();
+    const chromelessSandbox = await SELF.fetch(`https://flamingo.test${sbMatch![1]!}`);
+    expect(chromelessSandbox.status).toBe(200);
+    expect(chromelessSandbox.headers.get("ETag")).not.toContain("-pb1");
+    expect(await chromelessSandbox.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
   }, 30_000);
 
   it("downloads and uploads files (2-phase) through Worker-signed URLs", async () => {

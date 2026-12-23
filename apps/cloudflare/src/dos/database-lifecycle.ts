@@ -5,7 +5,7 @@ import type {
   UsageMetric,
 } from "@flamingo/protocol";
 import { inspectOverview, summarizeDatabase } from "./lifecycle/inspection.ts";
-import { superadminExecSql, superadminRewritePlaintext } from "./lifecycle/maintenance.ts";
+import { superadminExecSql } from "./lifecycle/maintenance.ts";
 import {
   deleteMetaValue,
   getMetaOrThrow,
@@ -48,8 +48,6 @@ import {
   type ReturnUnusedOpsLeaseOptions,
   type ReturnUnusedOpsLeaseResult,
   type StorageQuotaReservation,
-  type SuperadminRewritePlaintextOptions,
-  type SuperadminRewritePlaintextResult,
 } from "./lifecycle/types.ts";
 
 export {
@@ -67,8 +65,6 @@ export {
   type ReturnUnusedOpsLeaseOptions,
   type ReturnUnusedOpsLeaseResult,
   type StorageQuotaReservation,
-  type SuperadminRewritePlaintextOptions,
-  type SuperadminRewritePlaintextResult,
 } from "./lifecycle/types.ts";
 
 /**
@@ -222,11 +218,5 @@ export class DatabaseLifecycleStore {
     statements: ReadonlyArray<{ sql: string; params?: unknown[] }>,
   ): Promise<{ results: Array<Record<string, unknown>[]> }> {
     return superadminExecSql(this.deps, statements);
-  }
-
-  async superadminRewritePlaintext(
-    options?: SuperadminRewritePlaintextOptions,
-  ): Promise<SuperadminRewritePlaintextResult> {
-    return superadminRewritePlaintext(this.deps, options);
   }
 }

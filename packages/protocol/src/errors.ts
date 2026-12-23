@@ -60,7 +60,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   SESSION_FORBIDDEN: {
     status: 403,
     retryable: false,
-    defaultHint: "Add caller to session participants via sessions_manage or omit X-Flamingo-Session.",
+    defaultHint: "Start an active session with session_start or omit X-Flamingo-Session.",
   },
   IDENTITY_FORGERY: {
     status: 403,

@@ -166,12 +166,10 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "rules_manage",
       "pages_manage",
       "comments_manage",
-      "browser_tabs",
       "apis_manage",
       "connections_manage",
       "bindings_manage",
       "view_edit",
-      "sessions_manage",
     ]);
   });
 
@@ -226,30 +224,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     });
     expect(starRes.code, starRes.stderr).toBe(0);
     expect(workspaceSetStarred).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", starred: true });
-
-    const sessionsManage = vi.fn<FlamingoBackend["sessionsManage"]>(async () => ({
-      sessionId: "ses_1",
-      status: "active",
-    }));
-    const sessRes = await runTestCli(["sessions", "create", "--db", "db_1", "--agent-id", "agt_1"], {
-      backend: { sessionsManage },
-    });
-    expect(sessRes.code, sessRes.stderr).toBe(0);
-    expect(sessionsManage).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ action: "create", databaseId: "db_1", agentId: "agt_1" }),
-    );
-
-    const browserTabs = vi.fn<FlamingoBackend["browserTabs"]>(async () => ({
-      sessionId: "bs_1",
-      activeTabIndex: 0,
-      tabs: [{ index: 0, url: "https://example.test", title: "Home", mode: "saved", active: true }],
-    }));
-    const tabsRes = await runTestCli(["browser", "tabs", "list"], {
-      backend: { browserTabs },
-    });
-    expect(tabsRes.code, tabsRes.stderr).toBe(0);
-    expect(browserTabs).toHaveBeenCalledWith(expect.anything(), { action: "list" });
 
     const edit = vi.fn(async () => ({ active: true, ref: "e7" }));
     const viewEditRes = await runTestCli(["view", "edit", "start", "--db", "db_1", "--ref", "e7"], {
@@ -347,8 +321,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       [["connections", "disconnect-here", "--name", "gh", "--db", "db_1", "--api", "gh"], "connections disconnect-here"],
       [["database", "folder-delete", "--folder-id", "fld_1"], "database folder-delete"],
       [["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'], "rules apply"],
-      [["sessions", "close", "--db", "db_1", "--session-id", "ses_1"], "sessions close"],
-      [["browser", "tabs", "close"], "browser tabs close"],
     ];
 
     for (const [argv, expectedLabel] of destructiveCases) {
@@ -364,10 +336,8 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     }
   });
 
-  it("prints multi-word group help for `browser tabs`, `view edit`, and `org theme`", async () => {
+  it("prints multi-word group help for `view edit` and `org theme`", async () => {
     for (const [argv, expectedItems] of [
-      [["browser", "tabs"], ["browser tabs list", "browser tabs new", "browser tabs select", "browser tabs close"]],
-      [["browser", "tabs", "--help"], ["browser tabs list", "browser tabs close"]],
       [["view", "edit"], ["view edit start", "view edit set", "view edit append", "view edit finish", "view edit cancel"]],
       [["view", "edit", "--help"], ["view edit start", "view edit cancel"]],
       [["org", "theme"], ["org theme push", "org theme pull"]],
@@ -434,17 +404,17 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
   });
 
   it("supports schema, search, and completion for flattened subcommands and exact MCP tool names", () => {
-    const tabListSchema = buildCommandSchema(["browser", "tabs", "list"]);
-    expect(tabListSchema).toMatchObject({
-      command: "browser tabs list",
+    const viewEditStartSchema = buildCommandSchema(["view", "edit", "start"]);
+    expect(viewEditStartSchema).toMatchObject({
+      command: "view edit start",
       kind: "server",
-      mcpTool: "browser_tabs",
-      fixedAction: "list",
+      mcpTool: "view_edit",
+      fixedAction: "start",
     });
-    expect(tabListSchema.options.map((o) => o.name)).not.toContain("action");
-    expect((tabListSchema.inputSchema?.properties as Record<string, unknown>)?.action).toMatchObject({
+    expect(viewEditStartSchema.options.map((o) => o.name)).not.toContain("action");
+    expect((viewEditStartSchema.inputSchema?.properties as Record<string, unknown>)?.action).toMatchObject({
       type: "string",
-      const: "list",
+      const: "start",
     });
 
     const fullConnSchema = buildCommandSchema(["connections_manage"]);
@@ -475,12 +445,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "rotate",
       "suspend",
       "test",
-    ]);
-    expect(completeWords(["browser", "tabs", ""], CLI_COMMANDS, GLOBAL_OPTIONS)).toEqual([
-      "close",
-      "list",
-      "new",
-      "select",
     ]);
     expect(completeWords(["view", "edit", ""], CLI_COMMANDS, GLOBAL_OPTIONS)).toEqual([
       "append",
@@ -529,11 +493,12 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     const folderCreateProps = Object.keys((folderCreateSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort();
     expect(folderCreateProps).toEqual(["action", "name"]);
 
-    const browserTabsListSchema = buildCommandSchema(["browser", "tabs", "list"]);
-    expect(browserTabsListSchema.options.map((o) => o.name).sort()).toEqual(["input", "session-id"]);
-    expect(Object.keys((browserTabsListSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort()).toEqual([
+    const viewEditFinishSchema = buildCommandSchema(["view", "edit", "finish"]);
+    expect(viewEditFinishSchema.options.map((o) => o.name).sort()).toEqual(["database-id", "input", "name"]);
+    expect(Object.keys((viewEditFinishSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort()).toEqual([
       "action",
-      "sessionId",
+      "databaseId",
+      "name",
     ]);
 
     // Sibling-action flags are rejected at parse time on scoped subcommands

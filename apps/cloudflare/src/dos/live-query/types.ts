@@ -12,7 +12,6 @@ import type {
 import type { DatabaseRules } from "@flamingo/core";
 import type { Env } from "../../env.ts";
 import type { ChangeLog } from "../change-log.ts";
-import type { ColumnCodec, DataCodec } from "../data-codec.ts";
 import type { DatabaseQuery } from "../database-query.ts";
 import type { LiveSocketAuth, WsAttachment } from "../live-socket-auth.ts";
 import type { PageViews } from "../page-views.ts";
@@ -92,7 +91,6 @@ export interface DatabaseLiveQueryDependencies {
   /** Worker bindings needed for WebSocket `op: "auth"` and MemberDO grant refresh. */
   env: Env;
   /** Existing DO sub-stores reused by LiveQuery and `watchRecords`. */
-  codec: Pick<DataCodec, "column">;
   changeLog: Pick<ChangeLog, "minSeqSync" | "rangeSync">;
   query: Pick<DatabaseQuery, "candidatesSync">;
   views: Pick<PageViews, "receive" | "disconnected">;
@@ -223,8 +221,8 @@ export type SubRow = {
   socket_id: string;
   sub_id: string;
   max_events_per_sec: number;
-  query_hash: SqlStorageValue;
-  filter_json: SqlStorageValue;
+  query_hash: string;
+  filter_json: string;
   after_seq: number;
 };
 
@@ -235,7 +233,7 @@ export type DepSubRow = {
   collection_path: string;
   collection_group: number;
   recursive: number;
-  filter_json: SqlStorageValue;
+  filter_json: string;
   after_seq: number;
 };
 
@@ -252,8 +250,6 @@ export interface LiveQueryContext {
   readonly deps: DatabaseLiveQueryDependencies;
   readonly auth: LiveSocketAuth;
   readonly watch: LiveWatchNotifier;
-  readonly subscriptionQueryHash: ColumnCodec;
-  readonly subscriptionFilter: ColumnCodec;
   readonly subRateState: Map<string, SubRateState>;
   readonly pendingSnapshots: Map<string, PendingSnapshot>;
 }

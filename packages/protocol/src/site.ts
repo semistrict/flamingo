@@ -511,8 +511,8 @@ export const PROJECT_SYNC_GUIDE = [
 
 /** Concise visual-verification guide surfaced via MCP server instructions. */
 export const SITE_PREVIEW_GUIDE = [
-  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` for a quick visual screenshot, or use the stateful `browser_*` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_close`) to interactively test workflows via ARIA snapshots and element refs.",
-  "By default, preview and browser tools act as the logged-in user. Database owners can pass `asRoles` (and optional `asUser`) to `browser_navigate` / `pages_preview`, or call `browser_set_role`, to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
+  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` for a quick visual screenshot, layout metrics, console output, page errors, and blocked-request diagnostics.",
+  "By default, `pages_preview` acts as the logged-in user. Database owners can pass `asRoles` (and optional `asUser`) to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
   "Supports `device` presets (`desktop`, `mobile`, `mobile-landscape`, `tablet`, `tablet-landscape`), custom viewport/DPR/touch/UA overrides, and `colorScheme` (`dark` default, or `light`).",
 ].join(" ");
 

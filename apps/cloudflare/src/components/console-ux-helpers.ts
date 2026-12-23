@@ -142,7 +142,7 @@ export function buildLoginReturnUrl(
 }
 
 // ---------------------------------------------------------------------------
-// Console path-based routing & legacy query-param redirects
+// Console path-based routing
 // ---------------------------------------------------------------------------
 
 export const DATABASE_SORT_OPTIONS = ["opened", "edited", "newest", "name"] as const;
@@ -242,81 +242,9 @@ export function validateWorkspaceSearch(search: Record<string, unknown>): Worksp
   return out;
 }
 
-export function mergeWorkspaceRedirectSearch(
-  search: WorkspaceSearch,
-  implied?: {
-    sort?: DatabaseSortKey;
-    filters?: readonly DatabaseFilterKey[];
-  },
-): WorkspaceSearch {
-  const existingFilters = parseDatabaseFilters(search.filter);
-  const mergedFilters = implied?.filters
-    ? [...existingFilters, ...implied.filters]
-    : existingFilters;
-  return buildWorkspaceSearch({
-    q: search.q,
-    sort: search.sort ?? implied?.sort,
-    filters: mergedFilters,
-  });
-}
-
 export function resolveWorkspaceViewFromPath(pathname: string): WorkspaceViewId {
   const normalized = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   return PATH_TO_WORKSPACE_VIEW.get(normalized) ?? "databases";
-}
-
-export type LegacyWorkspaceRedirect =
-  | { to: "/folders/$folderId"; params: { folderId: string }; search: WorkspaceSearch }
-  | { to: WorkspaceRoutePath; search: WorkspaceSearch };
-
-/**
- * Resolve legacy `/?view=...` and `/?folder=...` URLs into clean path routes
- * (and inline sort/filter query params on `/`) while preserving incoming `q`, `sort`, and `filter`.
- */
-export function resolveLegacyWorkspaceRedirect(
-  search: Record<string, unknown>,
-): LegacyWorkspaceRedirect | null {
-  const validated = validateWorkspaceSearch(search);
-  const queryOnlySearch: WorkspaceSearch = validated.q ? { q: validated.q } : {};
-
-  const rawFolder = typeof search.folder === "string" ? search.folder.trim() : "";
-  if (rawFolder) {
-    return {
-      to: "/folders/$folderId",
-      params: { folderId: rawFolder },
-      search: buildWorkspaceSearch({
-        q: validated.q,
-        sort: validated.sort,
-        filters: parseDatabaseFilters(validated.filter).filter((f) => f !== "unfiled"),
-      }),
-    };
-  }
-
-  const rawView = typeof search.view === "string" ? search.view.trim() : "";
-  switch (rawView) {
-    case "inbox":
-      return { to: "/inbox", search: queryOnlySearch };
-    case "starred":
-      return { to: "/starred", search: queryOnlySearch };
-    case "templates":
-      return { to: "/templates", search: queryOnlySearch };
-    case "databases":
-    case "all":
-    case "opened":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated) };
-    case "edited":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { sort: "edited" }) };
-    case "sites":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["site"] }) };
-    case "mine":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["mine"] }) };
-    case "recent":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["recent"] }) };
-    case "unfiled":
-      return { to: "/", search: mergeWorkspaceRedirectSearch(validated, { filters: ["unfiled"] }) };
-    default:
-      return null;
-  }
 }
 
 export const SETTINGS_SECTIONS = [
@@ -418,52 +346,6 @@ export function sectionNeedsServerData(section: SettingsSection): boolean {
   );
 }
 
-function normalizeHash(hash: string | undefined): string | undefined {
-  if (!hash) return undefined;
-  const stripped = hash.startsWith("#") ? hash.slice(1) : hash;
-  return stripped || undefined;
-}
-
-function collectRemainingSearchParams(
-  searchStr: string,
-  omitKey: string,
-): Record<string, string> {
-  const params = new URLSearchParams(searchStr);
-  params.delete(omitKey);
-  const out: Record<string, string> = {};
-  for (const [k, v] of params.entries()) {
-    out[k] = v;
-  }
-  return out;
-}
-
-export interface LegacySettingsRedirect {
-  to: "/settings/$section";
-  params: { section: SettingsSection };
-  search: Record<string, string>;
-  hash?: string;
-}
-
-/**
- * Resolve legacy `/settings?tab=...` URLs into `/settings/$section` while preserving
- * extra query parameters (such as `?setup=...`) and URL fragments (such as `#draft=...`).
- */
-export function resolveLegacySettingsRedirect(
-  searchStr: string,
-  hash?: string,
-): LegacySettingsRedirect | null {
-  const params = new URLSearchParams(searchStr);
-  const rawTab = params.get("tab");
-  const section = resolveSettingsSection(rawTab);
-  if (!section) return null;
-  return {
-    to: "/settings/$section",
-    params: { section },
-    search: collectRemainingSearchParams(searchStr, "tab"),
-    hash: normalizeHash(hash),
-  };
-}
-
 export const INSPECTOR_ROUTE_TABS = INSPECTOR_TABS;
 export type InspectorRouteTab = InspectorTab;
 
@@ -480,132 +362,4 @@ export interface InspectorCollectionSearch {
 export function validateInspectorSearch(search: Record<string, unknown>): InspectorCollectionSearch {
   const rawCollection = typeof search.collection === "string" ? search.collection.trim() : "";
   return rawCollection ? { collection: rawCollection } : {};
-}
-
-export type LegacyInspectorRedirect =
-  | {
-      to: "/databases/$databaseId";
-      params: { databaseId: string };
-      search: InspectorCollectionSearch;
-      hash?: string;
-    }
-  | {
-      to: "/databases/$databaseId/$tab";
-      params: { databaseId: string; tab: InspectorRouteTab };
-      search: InspectorCollectionSearch;
-      hash?: string;
-    };
-
-/**
- * Resolve legacy `/databases/$databaseId?tab=...` URLs into clean path routes
- * while preserving `?collection=...` for data filtering.
- */
-export function resolveLegacyInspectorRedirect(
-  databaseId: string,
-  searchStr: string,
-  hash?: string,
-): LegacyInspectorRedirect | null {
-  const params = new URLSearchParams(searchStr);
-  const rawTab = params.get("tab")?.trim();
-  if (!rawTab || !isInspectorRouteTab(rawTab)) return null;
-  const rawCollection = params.get("collection")?.trim();
-  const preservedSearch: InspectorCollectionSearch = rawCollection
-    ? { collection: rawCollection }
-    : {};
-  const normalizedHash = normalizeHash(hash);
-
-  if (rawTab === "records") {
-    return {
-      to: "/databases/$databaseId",
-      params: { databaseId },
-      search: preservedSearch,
-      hash: normalizedHash,
-    };
-  }
-
-  return {
-    to: "/databases/$databaseId/$tab",
-    params: { databaseId, tab: rawTab },
-    search: preservedSearch,
-    hash: normalizedHash,
-  };
-}
-
-/**
- * Canonicalize any persisted or legacy console `href` (such as inbox event targets
- * like `/?view=all`, `/settings?tab=connections`, or `/databases/db_1?tab=rules`)
- * into its clean path-based equivalent while preserving non-routing query params and hash.
- */
-export function canonicalizeConsoleHref(href: string): string {
-  if (!href || !href.startsWith("/") || href.startsWith("//") || href.startsWith("/sites/")) {
-    return href;
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(href, "https://flamingo.local");
-  } catch {
-    return href;
-  }
-
-  const hashSuffix = parsed.hash || "";
-
-  // 1. Legacy workspace query routing on `/`
-  if (parsed.pathname === "/") {
-    const searchObj: Record<string, string> = {};
-    for (const [k, v] of parsed.searchParams.entries()) searchObj[k] = v;
-    const redir = resolveLegacyWorkspaceRedirect(searchObj);
-    if (redir) {
-      const targetPath =
-        redir.to === "/folders/$folderId"
-          ? `/folders/${encodeURIComponent(redir.params.folderId)}`
-          : redir.to;
-      const params = new URLSearchParams();
-      if (redir.search.q) params.set("q", redir.search.q);
-      if (redir.search.sort) params.set("sort", redir.search.sort);
-      if (redir.search.filter) params.set("filter", redir.search.filter);
-      const serialized = params.toString();
-      const qs = serialized ? `?${serialized}` : "";
-      return `${targetPath}${qs}${hashSuffix}`;
-    }
-    return href;
-  }
-
-  // 2. Legacy settings query routing or `/settings/organization` alias
-  if (parsed.pathname === "/settings") {
-    const redir = resolveLegacySettingsRedirect(parsed.search, parsed.hash);
-    if (redir) {
-      const qs = new URLSearchParams(redir.search).toString();
-      return `/settings/${redir.params.section}${qs ? `?${qs}` : ""}${hashSuffix}`;
-    }
-    return href;
-  }
-  if (parsed.pathname === "/settings/organization") {
-    return `/settings/general${parsed.search}${hashSuffix}`;
-  }
-
-  // 3. Legacy database inspector `?tab=` routing
-  const dbMatch = /^\/databases\/([^/]+)$/.exec(parsed.pathname);
-  if (dbMatch) {
-    const rawDbId = dbMatch[1]!;
-    let decodedId = rawDbId;
-    try {
-      decodedId = decodeURIComponent(rawDbId);
-    } catch {
-      // Keep raw segment if malformed percent-encoding.
-    }
-    const redir = resolveLegacyInspectorRedirect(decodedId, parsed.search, parsed.hash);
-    if (redir) {
-      const encodedDbId = encodeURIComponent(decodedId);
-      const targetPath =
-        redir.to === "/databases/$databaseId/$tab"
-          ? `/databases/${encodedDbId}/${redir.params.tab}`
-          : `/databases/${encodedDbId}`;
-      const qs = redir.search.collection
-        ? `?${new URLSearchParams({ collection: redir.search.collection }).toString()}`
-        : "";
-      return `${targetPath}${qs}${hashSuffix}`;
-    }
-  }
-
-  return href;
 }

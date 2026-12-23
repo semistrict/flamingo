@@ -14,7 +14,6 @@ import {
   type ViewAction,
 } from "@flamingo/protocol";
 import { generateEd25519Keypair, isDatabaseOwner } from "@flamingo/core";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 import type { DatabaseKeyMaterial, SessionKeyColumns } from "./database-key-material.ts";
 import { isAuthExpired } from "./live-socket-auth.ts";
 import type { PageViews } from "./page-views.ts";
@@ -69,8 +68,6 @@ export interface DatabaseSessionsDependencies {
   /** Durable Object SQLite & transaction primitives only (never full ctx or DatabaseDO). */
   sql: SqlStorage;
   transactionSync<T>(fn: () => T): T;
-  /** Data codec for `_sessions.metadata_json` (reads plain text and legacy sealed BLOBs). */
-  codec: Pick<DataCodec, "column">;
   /** Key material sub-store for sealing new session signing keys. */
   keyMaterial: Pick<DatabaseKeyMaterial, "sealSessionKey">;
   /** Page views sub-store for session-gated view invitations, listing, control, and teardown. */
@@ -89,11 +86,9 @@ export interface DatabaseSessionsDependencies {
  */
 export class DatabaseSessionsStore {
   private readonly threads: SessionThreads;
-  private readonly sessionMetadata: ColumnCodec;
 
   constructor(private readonly deps: DatabaseSessionsDependencies) {
     this.threads = new SessionThreads(deps.sql);
-    this.sessionMetadata = deps.codec.column("_sessions", "metadata_json");
   }
 
   /** Delete all session, thread, and active-agent rows when purging the database. */
@@ -204,7 +199,7 @@ export class DatabaseSessionsStore {
         agent_id: string;
         participants_json: string;
         status: string;
-        metadata_json: SqlStorageValue;
+        metadata_json: string;
         public_key_jwk: string;
         created_at: string;
         updated_at: string;
@@ -219,7 +214,7 @@ export class DatabaseSessionsStore {
       agentId: row.agent_id,
       participants: JSON.parse(row.participants_json) as string[],
       status: row.status as AgentSessionRecord["status"],
-      metadata: this.sessionMetadata.decodeJson<Record<string, unknown>>(row.id, row.metadata_json) ?? {},
+      metadata: row.metadata_json ? (JSON.parse(row.metadata_json) as Record<string, unknown>) : {},
       publicKeyJwk: JSON.parse(row.public_key_jwk) as Record<string, unknown>,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -242,10 +237,9 @@ export class DatabaseSessionsStore {
         agent_id: string;
         participants_json: string;
         status: string;
-        private_key_jwk: string;
         private_key_sealed: string | null;
       }>(
-        "SELECT id, agent_id, participants_json, status, private_key_jwk, private_key_sealed FROM _sessions WHERE id = ?",
+        "SELECT id, agent_id, participants_json, status, private_key_sealed FROM _sessions WHERE id = ?",
         sessionId,
       )
       .toArray()[0];
@@ -255,7 +249,6 @@ export class DatabaseSessionsStore {
       agentId: row.agent_id,
       participants: JSON.parse(row.participants_json) as string[],
       status: row.status,
-      private_key_jwk: row.private_key_jwk,
       private_key_sealed: row.private_key_sealed,
     };
   }
@@ -397,7 +390,7 @@ export class DatabaseSessionsStore {
         id,
         input.agentId,
         JSON.stringify(participants),
-        this.sessionMetadata.encodeJson(id, metadata),
+        JSON.stringify(metadata),
         JSON.stringify(keypair.publicKeyJwk),
         privateKeySealed,
         now,

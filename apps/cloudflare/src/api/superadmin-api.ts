@@ -75,7 +75,6 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
   }
   const superadminDbsMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases$/.exec(url.pathname);
   const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/sql$/.exec(url.pathname);
-  const superadminRewriteMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/rewrite-plaintext$/.exec(url.pathname);
   if (url.pathname === "/v1/superadmin/me" && request.method === "GET") {
     const { userId } = await requireSuperadmin(request, env, url.origin);
     return Response.json(
@@ -145,17 +144,6 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
     const orgId = decodeURIComponent(superadminDbsMatch[1]!);
     const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getInternalOverview()) as OrgOverview;
     return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
-  }
-  if (superadminRewriteMatch && request.method === "POST") {
-    await requireSuperadmin(request, env, url.origin);
-    const orgId = decodeURIComponent(superadminRewriteMatch[1]!);
-    const databaseId = decodeURIComponent(superadminRewriteMatch[2]!);
-    const body = (await request.json().catch(() => ({}))) as { maxRows?: number; maxIndexBatches?: number };
-    const result = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).superadminRewritePlaintext({
-      ...(typeof body?.maxRows === "number" ? { maxRows: body.maxRows } : {}),
-      ...(typeof body?.maxIndexBatches === "number" ? { maxIndexBatches: body.maxIndexBatches } : {}),
-    });
-    return Response.json({ orgId, databaseId, ...result }, { headers: { "Cache-Control": "no-store" } });
   }
   if (superadminSqlMatch && request.method === "POST") {
     await requireSuperadmin(request, env, url.origin);

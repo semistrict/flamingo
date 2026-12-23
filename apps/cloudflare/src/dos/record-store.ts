@@ -1,12 +1,8 @@
 import type { IdentityValue, RecordEnvelope } from "@flamingo/protocol";
 import type { ScanSize } from "@flamingo/core";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
 /**
- * A DatabaseDO's documents (`_records`). Every read and write of a document body or its actor
- * stamps goes through here, encoded by the database's {@link DataCodec}. SQL may select rows by
- * their plaintext columns (path, collection, id, owner, timestamps) but never by document content:
- * anything about the content is decided on decoded documents.
+ * A DatabaseDO's documents (`_records`), stored as plain-text JSON in SQLite.
  */
 
 export const RECORD_TABLES_SQL = `
@@ -35,11 +31,11 @@ export type RecordRow = {
   id: string;
   path: string;
   version: number;
-  data_json: SqlStorageValue;
+  data_json: string;
   owner_id: string | null;
   session_id: string | null;
-  created_by_json: SqlStorageValue;
-  updated_by_json: SqlStorageValue;
+  created_by_json: string | null;
+  updated_by_json: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -52,41 +48,16 @@ export interface StoredRecord {
 }
 
 /** A document's columns with plaintext bodies (checkpoint snapshots hold these). */
-export interface PlainRecordRow {
-  collection_path: string;
-  collection_name: string;
-  id: string;
-  path: string;
-  version: number;
-  data_json: string;
-  owner_id: string | null;
-  session_id: string | null;
-  created_by_json: string | null;
-  updated_by_json: string | null;
-  created_at: string;
-  updated_at: string;
-}
+export type PlainRecordRow = RecordRow;
 
-/**
- * The stored size of a document's body, in bytes, as SQL over a `_records` row (read from the
- * row's header, without loading the body): the sealed envelope, i.e. the JSON text plus a fixed
- * header and tag of a few dozen bytes. A legacy plaintext row (until its database has
- * re-encrypted it) measures its JSON text in UTF-8; the difference is constant per row and small
- * next to the documents a scan budget bounds, so one measure serves both.
- */
+/** The stored size of a document's JSON body in UTF-8 bytes, read from SQLite without loading the body. */
 const STORED_BODY_BYTES = "octet_length(data_json)";
 
 export class RecordStore {
   readonly #sql: SqlStorage;
-  readonly #data: ColumnCodec;
-  readonly #createdBy: ColumnCodec;
-  readonly #updatedBy: ColumnCodec;
 
-  constructor(sql: SqlStorage, codec: DataCodec) {
+  constructor(sql: SqlStorage) {
     this.#sql = sql;
-    this.#data = codec.column("_records", "data_json");
-    this.#createdBy = codec.column("_records", "created_by_json");
-    this.#updatedBy = codec.column("_records", "updated_by_json");
   }
 
   /* ----------------------------- Reads ----------------------------- */
@@ -97,7 +68,7 @@ export class RecordStore {
   }
 
   /**
-   * Documents whose plaintext columns satisfy `condition` (SQL over `_records`, e.g.
+   * Documents whose columns satisfy `condition` (SQL over `_records`, e.g.
    * `collection_path = ?`), in `orderBy` order, at most `limit`.
    */
   whereSync(condition: string, params: readonly SqlStorageValue[], options: { orderBy?: string; limit?: number } = {}): RecordEnvelope[] {
@@ -155,15 +126,7 @@ export class RecordStore {
 
   /** Every document with plaintext columns, for a checkpoint snapshot. */
   plainRowsSync(): PlainRecordRow[] {
-    return this.#sql
-      .exec<RecordRow>("SELECT * FROM _records ORDER BY path")
-      .toArray()
-      .map((row) => ({
-        ...row,
-        data_json: this.#data.decodeText(row.path, row.data_json)!,
-        created_by_json: this.#createdBy.decodeText(row.path, row.created_by_json),
-        updated_by_json: this.#updatedBy.decodeText(row.path, row.updated_by_json),
-      }));
+    return this.#sql.exec<RecordRow>("SELECT * FROM _records ORDER BY path").toArray();
   }
 
   /* ----------------------------- Writes ----------------------------- */
@@ -179,11 +142,11 @@ export class RecordStore {
       record.id,
       record.path,
       record.version,
-      this.#data.encodeText(record.path, json),
+      json,
       record.ownerId,
       record.sessionId,
-      this.#createdBy.encodeJson(record.path, record.createdBy),
-      this.#updatedBy.encodeJson(record.path, record.updatedBy),
+      record.createdBy === null || record.createdBy === undefined ? null : JSON.stringify(record.createdBy),
+      record.updatedBy === null || record.updatedBy === undefined ? null : JSON.stringify(record.updatedBy),
       record.createdAt,
       record.updatedAt,
     );
@@ -194,22 +157,21 @@ export class RecordStore {
     path: string,
     change: { version: number; json: string; updatedAt: string; updatedBy?: IdentityValue | null },
   ): void {
-    const data = this.#data.encodeText(path, change.json);
     if (change.updatedBy === undefined) {
-      this.#sql.exec("UPDATE _records SET version = ?, data_json = ?, updated_at = ? WHERE path = ?", change.version, data, change.updatedAt, path);
+      this.#sql.exec("UPDATE _records SET version = ?, data_json = ?, updated_at = ? WHERE path = ?", change.version, change.json, change.updatedAt, path);
       return;
     }
     this.#sql.exec(
       "UPDATE _records SET version = ?, data_json = ?, updated_by_json = ?, updated_at = ? WHERE path = ?",
       change.version,
-      data,
-      this.#updatedBy.encodeJson(path, change.updatedBy),
+      change.json,
+      change.updatedBy === null ? null : JSON.stringify(change.updatedBy),
       change.updatedAt,
       path,
     );
   }
 
-  /** Store snapshot rows as they are (bodies encoded as the database encodes them now). */
+  /** Store snapshot rows as they are. */
   restoreSync(rows: readonly PlainRecordRow[]): void {
     for (const r of rows) {
       this.#sql.exec(
@@ -221,11 +183,11 @@ export class RecordStore {
         r.id,
         r.path,
         r.version,
-        this.#data.encodeText(r.path, r.data_json),
+        r.data_json,
         r.owner_id ?? null,
         r.session_id ?? null,
-        this.#createdBy.encodeText(r.path, r.created_by_json ?? null),
-        this.#updatedBy.encodeText(r.path, r.updated_by_json ?? null),
+        r.created_by_json ?? null,
+        r.updated_by_json ?? null,
         r.created_at,
         r.updated_at,
       );
@@ -249,7 +211,7 @@ export class RecordStore {
   }
 
   #decode(row: RecordRow): StoredRecord {
-    const json = this.#data.decodeText(row.path, row.data_json)!;
+    const json = row.data_json;
     return {
       json,
       collectionName: row.collection_name,
@@ -262,8 +224,8 @@ export class RecordStore {
         updatedAt: row.updated_at,
         ownerId: row.owner_id,
         sessionId: row.session_id,
-        createdBy: this.#createdBy.decodeJson<IdentityValue>(row.path, row.created_by_json),
-        updatedBy: this.#updatedBy.decodeJson<IdentityValue>(row.path, row.updated_by_json),
+        createdBy: row.created_by_json === null ? null : (JSON.parse(row.created_by_json) as IdentityValue),
+        updatedBy: row.updated_by_json === null ? null : (JSON.parse(row.updated_by_json) as IdentityValue),
         data: JSON.parse(json) as Record<string, unknown>,
       },
     };

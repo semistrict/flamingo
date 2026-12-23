@@ -32,7 +32,7 @@ function secretRequestSync(deps: DatabaseApisRuntimeDependencies, id: string): S
       id: string;
       record_path: string;
       field_path: string;
-      label: SqlStorageValue;
+      label: string | null;
       expires_at: number;
       fulfilled_at: number | null;
     }>("SELECT id, record_path, field_path, label, expires_at, fulfilled_at FROM _secret_requests WHERE id = ?", id)
@@ -42,7 +42,7 @@ function secretRequestSync(deps: DatabaseApisRuntimeDependencies, id: string): S
     id: row.id,
     path: row.record_path,
     field: row.field_path,
-    label: deps.secretRequestLabel.decodeText(row.id, row.label),
+    label: row.label,
     expiresAt: Number(row.expires_at),
     fulfilledAt: row.fulfilled_at === null ? null : Number(row.fulfilled_at),
   };
@@ -80,7 +80,7 @@ export async function createSecretRequest(
     id,
     docPath,
     input.field,
-    deps.secretRequestLabel.encodeText(id, input.label ?? null),
+    input.label ?? null,
     hydrated.uid,
     now,
     expiresAt,

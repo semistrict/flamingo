@@ -1,9 +1,8 @@
 import type { RecordEnvelope } from "@flamingo/protocol";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
 /**
  * A DatabaseDO's recent changes (`_change_log`), one per committed `seq`: the document before and
- * after, for LiveQuery and `records_watch` replay. Bodies are encoded by the database's codec.
+ * after, for LiveQuery and `records_watch` replay.
  */
 
 export const CHANGE_LOG_TABLES_SQL = `
@@ -32,19 +31,15 @@ type ChangeRow = {
   seq: number;
   collection_path: string;
   collection_name: string;
-  before_json: SqlStorageValue;
-  after_json: SqlStorageValue;
+  before_json: string | null;
+  after_json: string | null;
 };
 
 export class ChangeLog {
   readonly #sql: SqlStorage;
-  readonly #before: ColumnCodec;
-  readonly #after: ColumnCodec;
 
-  constructor(sql: SqlStorage, codec: DataCodec) {
+  constructor(sql: SqlStorage) {
     this.#sql = sql;
-    this.#before = codec.column("_change_log", "before_json");
-    this.#after = codec.column("_change_log", "after_json");
   }
 
   /** Record the change committed as `seq`, compacting older changes now and then. */
@@ -55,8 +50,8 @@ export class ChangeLog {
       entry.seq,
       entry.collectionPath,
       entry.collectionName,
-      this.#before.encodeJson(entry.seq, entry.before),
-      this.#after.encodeJson(entry.seq, entry.after),
+      entry.before === null ? null : JSON.stringify(entry.before),
+      entry.after === null ? null : JSON.stringify(entry.after),
       Date.now(),
     );
     if (entry.seq % 100 === 0 && entry.seq > CHANGE_LOG_KEEP) {
@@ -82,8 +77,8 @@ export class ChangeLog {
         seq: row.seq,
         collectionPath: row.collection_path,
         collectionName: row.collection_name,
-        before: this.#before.decodeJson<RecordEnvelope>(row.seq, row.before_json),
-        after: this.#after.decodeJson<RecordEnvelope>(row.seq, row.after_json),
+        before: row.before_json === null ? null : (JSON.parse(row.before_json) as RecordEnvelope),
+        after: row.after_json === null ? null : (JSON.parse(row.after_json) as RecordEnvelope),
       }));
   }
 }

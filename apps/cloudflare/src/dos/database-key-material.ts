@@ -5,10 +5,6 @@ import { sealWithKey, type DatabaseKeyring, type KeyScope, type SealedValue } fr
 /**
  * A database's own private keys, sealed with its data key (`secrets` subkey): the `$identity`
  * seal key and Ed25519 signing key (in `_meta`) and each AgentSession's signing key (`_sessions`).
- *
- * Databases created before data keys existed stored these as plaintext JWKs. The first use seals
- * them, verifying each sealed value opens to the same key before the plaintext is removed in the
- * same transaction, so no key is ever lost and `$identity` values minted before keep verifying.
  */
 
 /** Columns added after a table first shipped: `[table, column, type]`. */
@@ -16,14 +12,11 @@ export const KEY_MATERIAL_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, str
   ["_sessions", "private_key_sealed", "TEXT"],
 ];
 
-/** `_meta` keys: sealed JWKs (JSON {@link SealedValue}), the public signing key, and the migration marker. */
+/** `_meta` keys: sealed JWKs (JSON {@link SealedValue}) and the public signing key. */
 const META = {
   sealKey: "identity_seal_key_sealed",
   signingPrivate: "db_signing_priv_sealed",
   signingPublic: "db_signing_pub_jwk",
-  sealed: "key_material_sealed",
-  legacySealKey: "identity_seal_key_jwk",
-  legacySigningPrivate: "db_signing_priv_jwk",
 } as const;
 
 const AAD = {
@@ -38,9 +31,8 @@ export interface IdentityKeys {
   dbPrivJwk: JsonWebKey;
 }
 
-/** A session row's private key columns. */
+/** A session row's sealed private key column. */
 export interface SessionKeyColumns {
-  private_key_jwk: string;
   private_key_sealed: string | null;
 }
 
@@ -51,15 +43,10 @@ export interface MetaAccess {
 }
 
 export class DatabaseKeyMaterial {
-  readonly #sql: SqlStorage;
-  readonly #transactionSync: <T>(fn: () => T) => T;
   readonly #keyring: DatabaseKeyring;
   readonly #meta: MetaAccess;
-  #sealing: Promise<void> | null = null;
 
-  constructor(deps: { sql: SqlStorage; transactionSync<T>(fn: () => T): T; keyring: DatabaseKeyring; meta: MetaAccess }) {
-    this.#sql = deps.sql;
-    this.#transactionSync = deps.transactionSync;
+  constructor(deps: { keyring: DatabaseKeyring; meta: MetaAccess }) {
     this.#keyring = deps.keyring;
     this.#meta = deps.meta;
   }
@@ -76,13 +63,11 @@ export class DatabaseKeyMaterial {
       [META.sealKey, await seal(AAD.sealKey, sealKeyJwk)],
       [META.signingPrivate, await seal(AAD.signingPrivate, signing.privateKeyJwk)],
       [META.signingPublic, JSON.stringify(signing.publicKeyJwk)],
-      [META.sealed, "1"],
     ];
   }
 
-  /** The database's identity keys (sealing legacy plaintext ones first). */
+  /** The database's identity keys. */
   async identityKeys(): Promise<IdentityKeys> {
-    await this.ensureSealed();
     const sealKey = this.#meta.get(META.sealKey);
     const signingPrivate = this.#meta.get(META.signingPrivate);
     const signingPublic = this.#meta.get(META.signingPublic);
@@ -108,69 +93,12 @@ export class DatabaseKeyMaterial {
     return JSON.stringify(await this.#keyring.seal("secrets", AAD.session(sessionId), JSON.stringify(privateKeyJwk)));
   }
 
-  /** A session's private key from its row (a row not sealed yet holds the plaintext JWK). */
+  /** A session's private key from its row. */
   async sessionPrivateKey(sessionId: string, row: SessionKeyColumns): Promise<JsonWebKey> {
-    if (row.private_key_sealed) return this.#open(AAD.session(sessionId), row.private_key_sealed);
-    return JSON.parse(row.private_key_jwk) as JsonWebKey;
-  }
-
-  /** Seal any plaintext keys left by databases created before data keys existed (once). */
-  ensureSealed(): Promise<void> {
-    if (this.#meta.get(META.sealed) === "1") return Promise.resolve();
-    this.#sealing ??= this.#sealLegacy().finally(() => (this.#sealing = null));
-    return this.#sealing;
-  }
-
-  async #sealLegacy(): Promise<void> {
-    const metaPlain = [
-      { plainKey: META.legacySealKey, sealedKey: META.sealKey, aad: AAD.sealKey },
-      { plainKey: META.legacySigningPrivate, sealedKey: META.signingPrivate, aad: AAD.signingPrivate },
-    ].flatMap((m) => {
-      const plaintext = this.#meta.get(m.plainKey);
-      return plaintext ? [{ ...m, plaintext }] : [];
-    });
-    const sessions = this.#sql
-      .exec<{ id: string; private_key_jwk: string }>(
-        "SELECT id, private_key_jwk FROM _sessions WHERE private_key_sealed IS NULL AND private_key_jwk != ''",
-      )
-      .toArray();
-
-    const sealVerified = async (aad: string, plaintext: string): Promise<string> => {
-      const sealed = await this.#keyring.seal("secrets", aad, plaintext);
-      if ((await this.#keyring.open("secrets", aad, sealed)) !== plaintext) {
-        throw new FlamingoError("INTERNAL_ERROR", "A sealed key did not open to the same key; it was left as it is.");
-      }
-      return JSON.stringify(sealed);
-    };
-    const sealedMeta = await Promise.all(metaPlain.map(async (m) => ({ ...m, sealed: await sealVerified(m.aad, m.plaintext) })));
-    const sealedSessions = await Promise.all(
-      sessions.map(async (s) => ({ ...s, sealed: await sealVerified(AAD.session(s.id), s.private_key_jwk) })),
-    );
-
-    this.#transactionSync(() => {
-      // Replace only what is unchanged since it was read; anything else is sealed on the next run.
-      let complete = true;
-      for (const m of sealedMeta) {
-        if (this.#meta.get(m.plainKey) !== m.plaintext) {
-          complete = false;
-          continue;
-        }
-        this.#meta.set(m.sealedKey, m.sealed);
-        this.#meta.delete(m.plainKey);
-      }
-      for (const s of sealedSessions) {
-        this.#sql.exec(
-          "UPDATE _sessions SET private_key_sealed = ?, private_key_jwk = '' WHERE id = ? AND private_key_jwk = ? AND private_key_sealed IS NULL",
-          s.sealed,
-          s.id,
-          s.private_key_jwk,
-        );
-      }
-      const leftover = this.#sql
-        .exec("SELECT 1 FROM _sessions WHERE private_key_sealed IS NULL AND private_key_jwk != '' LIMIT 1")
-        .toArray().length;
-      if (complete && leftover === 0) this.#meta.set(META.sealed, "1");
-    });
+    if (!row.private_key_sealed) {
+      throw new FlamingoError("INTERNAL_ERROR", `Session '${sessionId}' is missing its sealed private key.`);
+    }
+    return this.#open(AAD.session(sessionId), row.private_key_sealed);
   }
 
   async #open(aad: string, sealedJson: string): Promise<JsonWebKey> {

@@ -138,32 +138,6 @@ export class DatabaseRolesStore {
     this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
   }
 
-  /**
-   * `owner` is the one database role that manages a database. Earlier versions also had
-   * `developer`, which granted exactly the same and came with it: whoever holds it holds `owner`
-   * instead. Runs at schema setup, and after a checkpoint restore brings older rows back.
-   */
-  retireDeveloperRoleSync(): void {
-    this.deps.sql.exec(`
-      UPDATE _db_roles SET roles_json = (
-        SELECT json_group_array(role) FROM (
-          SELECT DISTINCT CASE value WHEN 'developer' THEN 'owner' ELSE value END AS role
-          FROM json_each(_db_roles.roles_json)
-        )
-      )
-      WHERE EXISTS (SELECT 1 FROM json_each(_db_roles.roles_json) WHERE value = 'developer')
-    `);
-    this.deps.sql.exec(`
-      UPDATE _db_inherited_roles SET roles_json = (
-        SELECT json_group_array(role) FROM (
-          SELECT DISTINCT CASE value WHEN 'developer' THEN 'owner' ELSE value END AS role
-          FROM json_each(_db_inherited_roles.roles_json)
-        )
-      )
-      WHERE EXISTS (SELECT 1 FROM json_each(_db_inherited_roles.roles_json) WHERE value = 'developer')
-    `);
-  }
-
   /* ----------------------------- Owner Checks & Lookups ----------------------------- */
 
   assertOwner(auth: AuthContext, action: string): AuthContext {

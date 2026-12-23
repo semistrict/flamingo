@@ -8,7 +8,6 @@ import {
   type AuditLogQueryResponse,
   type AuditResourceType,
 } from "@flamingo/protocol";
-import type { DataCodec } from "./data-codec.ts";
 
 // Both actors use the same table, with different index names in existing databases.
 function auditSchema(index: "idx_db_audit_log" | "idx_audit_log"): string {
@@ -57,55 +56,18 @@ type AuditRow = {
   action: AuditAction;
   resource_type: AuditResourceType;
   resource_id: string;
-  resource_name: SqlStorageValue;
-  actor_json: SqlStorageValue;
-  details_json: SqlStorageValue;
+  resource_name: string | null;
+  actor_json: string;
+  details_json: string;
   created_at: string;
   ts: number;
 };
-
-interface AuditColumns {
-  encodeText(column: "resource_name" | "actor_name" | "agent_name", id: string, value: string | null): SqlStorageValue;
-  encodeJson(column: "actor_json" | "details_json", id: string, value: unknown): SqlStorageValue;
-  decode(row: AuditRow): Pick<AuditLogEntry, "resourceName" | "actor" | "details">;
-}
-
-export const orgAuditColumns: AuditColumns = {
-  encodeText: (_column, _id, value) => value,
-  encodeJson: (_column, _id, value) => JSON.stringify(value),
-  decode: (row) => ({
-    resourceName: row.resource_name as string | null,
-    actor: JSON.parse(row.actor_json as string) as AuditActor,
-    details: JSON.parse(row.details_json as string) as Record<string, unknown>,
-  }),
-};
-
-/** Only database audit rows may contain legacy sealed columns. */
-export function databaseAuditColumns(codec: DataCodec): AuditColumns {
-  const columns = {
-    resource_name: codec.column("_audit_log", "resource_name"),
-    actor_name: codec.column("_audit_log", "actor_name"),
-    agent_name: codec.column("_audit_log", "agent_name"),
-    actor_json: codec.column("_audit_log", "actor_json"),
-    details_json: codec.column("_audit_log", "details_json"),
-  };
-  return {
-    encodeText: (column, id, value) => columns[column].encodeText(id, value),
-    encodeJson: (column, id, value) => columns[column].encodeJson(id, value),
-    decode: (row) => ({
-      resourceName: columns.resource_name.decodeText(row.id, row.resource_name),
-      actor: columns.actor_json.decodeJson<AuditActor>(row.id, row.actor_json)!,
-      details: columns.details_json.decodeJson<Record<string, unknown>>(row.id, row.details_json) ?? {},
-    }),
-  };
-}
 
 /** The caller owns authorization and the transaction containing each audit write. */
 export class AuditLogStore {
   constructor(
     private readonly sql: SqlStorage,
     private readonly createId: (ts: number) => string,
-    private readonly columns: AuditColumns,
   ) {}
 
   recordSync(entry: AuditEntryInput): void {
@@ -131,17 +93,17 @@ export class AuditLogStore {
       entry.action,
       entry.resourceType,
       entry.resourceId,
-      this.columns.encodeText("resource_name", id, entry.resourceName ?? null),
+      entry.resourceName ?? null,
       actor.id,
       actor.type,
-      this.columns.encodeText("actor_name", id, actor.name ?? null),
+      actor.name ?? null,
       actor.agentId ?? null,
-      this.columns.encodeText("agent_name", id, actor.agentName ?? null),
+      actor.agentName ?? null,
       actor.agentKind ?? null,
       actor.sessionId ?? null,
       actor.source ?? null,
-      this.columns.encodeJson("actor_json", id, actor),
-      this.columns.encodeJson("details_json", id, entry.details ?? {}),
+      JSON.stringify(actor),
+      JSON.stringify(entry.details ?? {}),
       createdAt,
       ts,
     );
@@ -226,7 +188,9 @@ export class AuditLogStore {
         action: r.action,
         resourceType: r.resource_type,
         resourceId: r.resource_id,
-        ...this.columns.decode(r),
+        resourceName: r.resource_name,
+        actor: JSON.parse(r.actor_json) as AuditActor,
+        details: (JSON.parse(r.details_json) as Record<string, unknown>) ?? {},
         createdAt: r.created_at,
         ts: Number(r.ts),
       })),

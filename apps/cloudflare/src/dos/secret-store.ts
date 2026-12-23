@@ -1,22 +1,17 @@
 import { secretFieldAad } from "@flamingo/core";
-import { LEGACY_KEY_ID, type DatabaseKeyring, type SealedValue } from "./database-keyring.ts";
+import type { DatabaseKeyring, SealedValue } from "./database-keyring.ts";
 
 export const SECRET_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _secrets (
     record_path TEXT NOT NULL,
     field_path TEXT NOT NULL,
-    key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}',
+    key_id TEXT NOT NULL,
     iv TEXT NOT NULL,
     ct TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (record_path, field_path)
   );
 `;
-
-/** Columns added after a table first shipped: `[table, column, type]`. Values sealed before have the legacy key. */
-export const SECRET_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
-  ["_secrets", "key_id", `TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}'`],
-];
 
 export interface SealedFieldSecret extends SealedValue {
   fieldPath: string;

@@ -166,8 +166,8 @@ export async function handleSubscribeFrame(
     isGroup ? 1 : 0,
     isRecursive ? 1 : 0,
     maxEventsPerSec,
-    ctx.subscriptionQueryHash.encodeText([attachment.socketId, subscription.subId], queryHash),
-    ctx.subscriptionFilter.encodeJson([attachment.socketId, subscription.subId], {
+    queryHash,
+    JSON.stringify({
       where: subscription.where,
       orderBy: subscription.orderBy,
       limit: subscription.limit,

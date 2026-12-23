@@ -150,7 +150,7 @@ async function reevaluateDepSubs(
     const subAuth = ctx.auth.resolveDispatchAuth(target, memberByUid, databaseId, nowMs);
     if (!subAuth) continue;
 
-    const parsed = ctx.subscriptionFilter.decodeJson<SubscriptionFilter>([depSub.socket_id, depSub.sub_id], depSub.filter_json) ?? {};
+    const parsed = depSub.filter_json ? (JSON.parse(depSub.filter_json) as SubscriptionFilter) : {};
     const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
     const newDeps = new Set<string>();
     const onRead = (depPath: string) => void newDeps.add(depPath);
@@ -361,9 +361,8 @@ export async function dispatchChangesNow(
         const target = socketById.get(sub.socket_id);
         if (!target) continue;
 
-        const subKey = [sub.socket_id, sub.sub_id];
-        const parsed = ctx.subscriptionFilter.decodeJson<SubscriptionFilter>(subKey, sub.filter_json) ?? {};
-        const queryHash = ctx.subscriptionQueryHash.decodeText(subKey, sub.query_hash)!;
+        const parsed = sub.filter_json ? (JSON.parse(sub.filter_json) as SubscriptionFilter) : {};
+        const queryHash = sub.query_hash;
         let subFilter = filterByQueryHash.get(queryHash);
         if (!subFilter) {
           subFilter = {

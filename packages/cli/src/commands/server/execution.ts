@@ -40,8 +40,7 @@ async function buildExecutionInput(
   args: CliArgs,
 ): Promise<Record<string, unknown>> {
   const { command, fields, path, fixedAction, positional, dispatchField } = spec;
-  const hasHtmlFileArg =
-    command.name === "pages_preview" || command.name === "browser_navigate" || command.name === "browser_tabs";
+  const hasHtmlFileArg = command.name === "pages_preview";
   const raw = args.options[INPUT_OPTION];
   const input: Record<string, unknown> = Object.create(null);
 
@@ -95,7 +94,7 @@ async function buildExecutionInput(
     );
   }
   for (const f of fields) {
-    const value = args.options[f.option] ?? args.options[f.field];
+    const value = args.options[f.option];
     if (value !== undefined) {
       if (hasHtmlFileArg && f.field === "html" && typeof value === "string") {
         input[f.field] =
@@ -125,11 +124,7 @@ async function buildExecutionInput(
     input.secret = (await text(process.stdin)).trim();
   }
   const skipDefaultDatabaseId =
-    (command.name === "connections_manage" && !["grant", "disconnect_here"].includes(String(input.action))) ||
-    ((command.name === "browser_navigate" || command.name === "browser_tabs") &&
-      typeof input.url === "string" &&
-      /\/sites\/[^/]+\/[^/]+/.test(input.url)) ||
-    (command.name === "browser_tabs" && input.action !== "new");
+    command.name === "connections_manage" && !["grant", "disconnect_here"].includes(String(input.action));
   if (
     !skipDefaultDatabaseId &&
     fields.some((f) => f.field === "databaseId") &&

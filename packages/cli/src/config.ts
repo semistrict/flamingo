@@ -58,9 +58,7 @@ function normalizeConfig(raw: unknown): CliConfigValues {
   const out: CliConfigValues = {};
   if (typeof obj.server === "string" && obj.server.trim()) out.server = obj.server.trim();
   if (typeof obj.db === "string" && obj.db.trim()) out.db = obj.db.trim();
-  else if (typeof obj.databaseId === "string" && obj.databaseId.trim()) out.db = obj.databaseId.trim();
   if (typeof obj.org === "string" && obj.org.trim()) out.org = obj.org.trim();
-  else if (typeof obj.orgId === "string" && obj.orgId.trim()) out.org = obj.orgId.trim();
   if (typeof obj.profile === "string" && obj.profile.trim()) out.profile = obj.profile.trim();
   return out;
 }

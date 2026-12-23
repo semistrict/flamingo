@@ -7,9 +7,8 @@ import {
 import type { PreparedRulesBundle } from "@flamingo/core";
 import { assetStore } from "../asset-store.ts";
 import type { Env } from "../env.ts";
-import { AuditLogStore, databaseAuditColumns } from "./audit-log.ts";
+import { AuditLogStore } from "./audit-log.ts";
 import { ChangeLog } from "./change-log.ts";
-import { DataCodec } from "./data-codec.ts";
 import { DatabaseIdempotencyStore } from "./database-idempotency.ts";
 import { DatabaseIndexes } from "./database-indexes.ts";
 import { DatabaseKeyMaterial } from "./database-key-material.ts";
@@ -57,7 +56,6 @@ export interface DatabaseCoreStores {
   keyring: DatabaseKeyring;
   keyMaterial: DatabaseKeyMaterial;
   objects: DatabaseObjects;
-  codec: DataCodec;
   records: RecordStore;
   indexes: DatabaseIndexes;
   indexRebuild: IndexRebuild;
@@ -90,7 +88,6 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     masterSecret: env.SECRETS_KEY,
   });
   const keyMaterial = new DatabaseKeyMaterial({
-    ...storage,
     keyring,
     meta,
   });
@@ -102,11 +99,9 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     scope: () => hooks.getMetaOrThrow(),
     scheduleDeletesSync: (at) => hooks.scheduleAssetGcSync(at),
   });
-  const codec = new DataCodec(keyring);
-  const records = new RecordStore(storage.sql, codec);
+  const records = new RecordStore(storage.sql);
   const indexDeps = {
     sql: storage.sql,
-    codec,
     rules: () => hooks.loadRulesBundleSync(),
     ftsAvailable: () => hooks.ftsAvailable(),
   };
@@ -126,14 +121,13 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     indexesCurrentSync: () => hooks.scheduleReindexUnless(indexRebuild.currentSync()),
     fullTextCurrentSync: () => hooks.scheduleReindexUnless(indexRebuild.fullTextCurrentSync()),
   });
-  const changeLog = new ChangeLog(storage.sql, codec);
+  const changeLog = new ChangeLog(storage.sql);
   const secretStore = new SecretStore(storage.sql, keyring);
   const views = new PageViews(ctx);
-  const logs = new DatabaseLogStore(storage.sql, codec);
-  const audit = new AuditLogStore(storage.sql, createAuditId, databaseAuditColumns(codec));
+  const logs = new DatabaseLogStore(storage.sql);
+  const audit = new AuditLogStore(storage.sql, createAuditId);
   const idempotency = new DatabaseIdempotencyStore({
     sql: storage.sql,
-    codec,
     scheduleGcSync: (runAt) => hooks.scheduleIdempotencyGcSync(runAt),
   });
   const pageSlugs = new DatabasePageSlugsStore({
@@ -151,7 +145,6 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     keyring,
     keyMaterial,
     objects,
-    codec,
     records,
     indexes,
     indexRebuild,

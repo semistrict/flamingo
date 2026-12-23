@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Inbox as InboxIcon, Loader2 } from "lucide-react";
 import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
-import { canonicalizeConsoleHref } from "@/components/console-ux-helpers.ts";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -101,7 +100,7 @@ export function InboxView({
       window.open(event.href, "_blank", "noopener,noreferrer");
       return;
     }
-    void navigate({ href: canonicalizeConsoleHref(event.href) });
+    void navigate({ href: event.href });
   }
 
   const { focusedEventId, setFocusedEventId } = useInboxKeyboard({

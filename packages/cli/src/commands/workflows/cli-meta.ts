@@ -191,9 +191,10 @@ function buildDoc(command: ServerCliCommand): IndexedCommandDoc {
   const toolTokens = command.toolName ? tokenize(command.toolName) : [];
   const summaryTokens = tokenize(command.summary);
   const categoryTokens = tokenize(command.category ?? "");
-  const optionTokens = Object.entries(command.options ?? {})
-    .filter(([, s]) => !s.hidden)
-    .flatMap(([name, s]) => [...tokenize(name), ...tokenize(s.description)]);
+  const optionTokens = Object.entries(command.options ?? {}).flatMap(([name, s]) => [
+    ...tokenize(name),
+    ...tokenize(s.description),
+  ]);
   const bodyTokens = [...tokenize(command.description ?? ""), ...optionTokens];
 
   const makeField = (tokens: string[], weight: number) => {
@@ -344,9 +345,7 @@ export function searchCliCommands(
 
 function formatOptionMetadata(options?: Readonly<Record<string, CliOptionSpec>>): SchemaOptionMetadata[] {
   if (!options) return [];
-  return Object.entries(options)
-    .filter(([, spec]) => !spec.hidden)
-    .map(([name, spec]) => ({
+  return Object.entries(options).map(([name, spec]) => ({
       name,
       type: spec.type,
       ...(spec.short ? { short: spec.short } : {}),

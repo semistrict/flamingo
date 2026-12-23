@@ -28,7 +28,6 @@ const requiredBrowserBundles = [
   "sandbox-bootstrap.js",
   "client.js",
   "page-bridge.js",
-  "preview-runtime.js",
   "ui.js",
   "ui.css.txt",
 ];

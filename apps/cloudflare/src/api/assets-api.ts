@@ -87,7 +87,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
       throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
     }
     // The owning database hands out the object's key now (and refuses once its key is revoked).
-    const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.target, "read");
+    const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.assetId, "read");
     const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
     const contentType = normalizeAssetDownloadContentType(object.contentType);
     headers.set("Content-Type", contentType);
@@ -111,13 +111,13 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     if (!payload) {
       throw new FlamingoError("UNAUTHENTICATED", "Asset upload link is invalid or expired.");
     }
-    const assetId = "assetId" in payload.target ? payload.target.assetId : undefined;
+    const assetId = payload.assetId;
     const declared = declaredLength(request);
     if (declared !== null && declared !== payload.size) throw bodySizeError(assetId, payload.size, declared);
     if (payload.size > 0 && !request.body) throw bodySizeError(assetId, payload.size, 0);
     // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
     const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
-    const object = await database.assetObject(payload.target, "upload");
+    const object = await database.assetObject(assetId, "upload");
     // The bytes pass through here in one piece, so their hash is computed (and recorded) as they do.
     const body = payload.size === 0 || !request.body ? null : sha256WhilePassing(request.body);
     let stored: StoredObjectInfo | null;
@@ -136,8 +136,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
       throw storageFailedError(assetId, null, err);
     }
     if (!stored) throw notAwaitingUploadError();
-    // The file may have moved to a new object while the body streamed in (re-encryption).
-    await database.assetUploadStored(payload.target, object.ref.objectKey, body ? await body.sha256 : await sha256Hex(new Uint8Array(0)));
+    await database.assetUploadStored(assetId, object.ref.objectKey, body ? await body.sha256 : await sha256Hex(new Uint8Array(0)));
     return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
   }
 

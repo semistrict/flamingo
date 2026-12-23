@@ -36,7 +36,6 @@ import {
   stripSecrets,
 } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
-import type { ColumnCodec } from "./data-codec.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
 import type { DatabaseQueryRunner } from "./database-query-runner.ts";
 import type { RecordStore } from "./record-store.ts";
@@ -518,7 +517,6 @@ export async function readCopyPage(
 /** Where a copy's files come from: the source's file rows, and how to read their objects. */
 export interface CopyAssetSource {
   sql: SqlStorage;
-  filenames: ColumnCodec;
   objects: Pick<DatabaseObjects, "ref">;
 }
 
@@ -530,7 +528,7 @@ async function readReferencedAssets(assets: CopyAssetSource, records: DatabaseCo
       id: string;
       object_key: string;
       object_key_id: string | null;
-      filename: SqlStorageValue;
+      filename: string;
       mime_type: string;
       size_bytes: number;
       sha256: string | null;
@@ -544,7 +542,7 @@ async function readReferencedAssets(assets: CopyAssetSource, records: DatabaseCo
     rows.map(async (a) => ({
       id: a.id,
       object: await assets.objects.ref(a),
-      filename: assets.filenames.decodeText(a.id, a.filename) ?? "",
+      filename: a.filename ?? "",
       mimeType: a.mime_type,
       sizeBytes: Number(a.size_bytes),
       sha256: a.sha256,

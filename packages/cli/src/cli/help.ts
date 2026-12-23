@@ -9,7 +9,6 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Local Emulator & Dev",
   "Docs & Agent Skills (Offline)",
   "Hosted Sites (flamingo:pages)",
-  "Preview Browser",
   "Realtime Watch",
   "Logs & Errors",
   "Records",
@@ -34,9 +33,9 @@ function optionFlag(name: string, spec: CliOptionSpec): string {
 }
 
 function optionRows(options: Readonly<Record<string, CliOptionSpec>>): string[] {
-  const visible = Object.entries(options).filter(([, spec]) => !spec.hidden);
-  if (visible.length === 0) return [];
-  const rows = visible.map(([name, spec]) => [optionFlag(name, spec), spec.description]);
+  const entries = Object.entries(options);
+  if (entries.length === 0) return [];
+  const rows = entries.map(([name, spec]) => [optionFlag(name, spec), spec.description]);
   const width = Math.max(...rows.map(([flag]) => flag!.length));
   return rows.map(([flag, description]) => `  ${flag!.padEnd(width)}  ${description}`.trimEnd());
 }

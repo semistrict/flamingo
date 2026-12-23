@@ -259,20 +259,11 @@ export const DATABASE_COMMANDS = [
           let updatedTemplate = false;
           const normalizedSlug = input.slug !== undefined ? input.slug.trim().toLowerCase() : undefined;
           if (input.name !== undefined || normalizedSlug !== undefined) {
-            if ("databaseUpdate" in backend && typeof backend.databaseUpdate === "function") {
-              meta = await backend.databaseUpdate(auth, {
-                databaseId: dbId,
-                ...(input.name !== undefined ? { name: input.name } : {}),
-                ...(normalizedSlug !== undefined ? { slug: normalizedSlug } : {}),
-              });
-            } else {
-              if (input.name !== undefined) {
-                meta = await backend.databaseRename(auth, { databaseId: dbId, name: input.name });
-              }
-              if (normalizedSlug !== undefined) {
-                meta = await backend.databaseSetSlug(auth, { databaseId: dbId, slug: normalizedSlug });
-              }
-            }
+            meta = await backend.databaseUpdate(auth, {
+              databaseId: dbId,
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(normalizedSlug !== undefined ? { slug: normalizedSlug } : {}),
+            });
             updatedMeta = true;
           }
           if (normalizedFolder !== undefined) {

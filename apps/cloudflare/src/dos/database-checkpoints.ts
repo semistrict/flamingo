@@ -12,10 +12,8 @@ import {
 import { isDatabaseOwner } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
 import { CHECKPOINT_PARTS_TABLE_SQL, CheckpointParts } from "./checkpoint-parts.ts";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseIndexes } from "./database-indexes.ts";
-import { LEGACY_KEY_ID } from "./database-keyring.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import { STORAGE_LEASE_V2_META_KEY } from "./database-lifecycle.ts";
 import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
@@ -86,8 +84,6 @@ export interface DatabaseCheckpointsDependencies {
   transactionSync<T>(fn: () => T): T;
   getCurrentBookmark(): Promise<string>;
   onNextSessionRestoreBookmark(bookmark: string): Promise<string>;
-  /** Data codec for `_checkpoints` and `_checkpoint_parts` (reads plain text and legacy sealed BLOBs). */
-  codec: Pick<DataCodec, "column">;
   /** Existing DO sub-stores touched by snapshot capture, restore, and rollback notification. */
   records: Pick<RecordStore, "plainRowsSync" | "deleteAllSync" | "restoreSync">;
   indexes: Pick<DatabaseIndexes, "snapshotRefsSync" | "clearRefsSync" | "restoreRefsSync">;
@@ -101,7 +97,6 @@ export interface DatabaseCheckpointsDependencies {
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   invalidateRulesCache(): void;
-  retireDeveloperRoleSync(): void;
   startIndexRebuildSync(): void;
   scheduleRoleSync(runAt: number): void;
   beginRestoreRollback(): Promise<number>;
@@ -149,8 +144,6 @@ function assertWithinRestoreWindow(checkpointId: string, createdAt: string, now:
  */
 export class DatabaseCheckpointsStore {
   private readonly checkpointParts: CheckpointParts;
-  private readonly checkpointLabel: ColumnCodec;
-  private readonly checkpointSnapshot: ColumnCodec;
   /**
    * A point-in-time restore is armed for this object's next session: this session's storage is
    * about to be replaced, so its next entry restarts the object (`ctx.abort()`) instead of serving
@@ -159,9 +152,7 @@ export class DatabaseCheckpointsStore {
   private restoreArmed = false;
 
   constructor(private readonly deps: DatabaseCheckpointsDependencies) {
-    this.checkpointLabel = deps.codec.column("_checkpoints", "label");
-    this.checkpointSnapshot = deps.codec.column("_checkpoints", "snapshot_json");
-    this.checkpointParts = new CheckpointParts(deps.sql, deps.codec.column("_checkpoint_parts", "data"));
+    this.checkpointParts = new CheckpointParts(deps.sql);
   }
 
   /** True once a platform PITR bookmark restore is armed for the object's next session. */
@@ -183,7 +174,7 @@ export class DatabaseCheckpointsStore {
       .exec<{
         checkpoint_id: string;
         bookmark: string;
-        label: SqlStorageValue;
+        label: string | null;
         created_at: string;
       }>(
         "SELECT checkpoint_id, bookmark, label, created_at FROM _checkpoints ORDER BY created_at DESC LIMIT ?",
@@ -193,36 +184,9 @@ export class DatabaseCheckpointsStore {
       .map((c) => ({
         checkpointId: c.checkpoint_id,
         bookmark: c.bookmark,
-        label: this.checkpointLabel.decodeText(c.checkpoint_id, c.label),
+        label: c.label,
         createdAt: c.created_at,
       }));
-  }
-
-  /**
-   * Superadmin plaintext migration helper: decrypt up to `maxCheckpoints` legacy sealed
-   * `_checkpoint_parts` snapshots back to plain text inside the caller's transaction.
-   */
-  rewritePlaintextPartsSync(maxCheckpoints = 10): { rewrittenCheckpoints: number; hasMore: boolean } {
-    const blobCheckpoints = this.deps.sql
-      .exec<{ checkpoint_id: string }>(
-        "SELECT DISTINCT checkpoint_id FROM _checkpoint_parts WHERE typeof(data) = 'blob' LIMIT ?",
-        maxCheckpoints + 1,
-      )
-      .toArray();
-    const hasMore = blobCheckpoints.length > maxCheckpoints;
-    if (hasMore) {
-      blobCheckpoints.pop();
-    }
-    let rewrittenCheckpoints = 0;
-    for (const { checkpoint_id } of blobCheckpoints) {
-      const snapshot = this.checkpointParts.readSync<CheckpointSnapshot>(checkpoint_id);
-      if (snapshot !== null) {
-        this.deps.sql.exec("DELETE FROM _checkpoint_parts WHERE checkpoint_id = ?", checkpoint_id);
-        this.checkpointParts.writeSync(checkpoint_id, snapshot);
-        rewrittenCheckpoints++;
-      }
-    }
-    return { rewrittenCheckpoints, hasMore };
   }
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
@@ -248,7 +212,7 @@ export class DatabaseCheckpointsStore {
         "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, created_at) VALUES (?, ?, ?, ?)",
         checkpointId,
         bookmark,
-        this.checkpointLabel.encodeText(checkpointId, label ?? null),
+        label ?? null,
         createdAt,
       );
       this.checkpointParts.writeSync(checkpointId, snapshot);
@@ -290,8 +254,8 @@ export class DatabaseCheckpointsStore {
     const stored = this.deps.sql
       .exec<{
         bookmark: string;
-        label: SqlStorageValue;
-        snapshot_json: SqlStorageValue;
+        label: string | null;
+        snapshot_json: string | null;
         created_at: string;
       }>(
         "SELECT bookmark, label, snapshot_json, created_at FROM _checkpoints WHERE checkpoint_id = ?",
@@ -304,10 +268,10 @@ export class DatabaseCheckpointsStore {
     assertWithinRestoreWindow(checkpointId, stored.created_at, Date.now());
     const row = {
       bookmark: stored.bookmark,
-      label: this.checkpointLabel.decodeText(checkpointId, stored.label),
+      label: stored.label,
       snapshot:
         this.checkpointParts.readSync<CheckpointSnapshot>(checkpointId) ??
-        this.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
+        (stored.snapshot_json === null ? null : (JSON.parse(stored.snapshot_json) as CheckpointSnapshot)),
     };
     const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
     // Restored declarations must never revive a detached grant, even on a bookmark restore.
@@ -426,7 +390,6 @@ export class DatabaseCheckpointsStore {
           rl.updated_at,
         );
       }
-      this.deps.retireDeveloperRoleSync();
       bumpAccessResyncSeqSync(this.deps.sql);
       // Checkpoints from before `$secret` fields have no credentials: restore none.
       this.deps.sql.exec("DELETE FROM _secrets");
@@ -436,7 +399,7 @@ export class DatabaseCheckpointsStore {
           `INSERT INTO _secrets (record_path, field_path, key_id, iv, ct, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
           sec.record_path,
           sec.field_path,
-          sec.key_id ?? LEGACY_KEY_ID,
+          sec.key_id,
           sec.iv,
           sec.ct,
           sec.updated_at,
@@ -448,7 +411,7 @@ export class DatabaseCheckpointsStore {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           c.api_id,
           c.principal,
-          c.key_id ?? LEGACY_KEY_ID,
+          c.key_id,
           c.iv,
           c.ct,
           c.expires_at ?? null,

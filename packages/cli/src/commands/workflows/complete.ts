@@ -146,7 +146,6 @@ export function completeWords(
     };
     const candidates = new Set<string>();
     for (const [name, spec] of Object.entries(mergedOptions)) {
-      if (spec.hidden) continue;
       const longFlag = `--${name}`;
       if (!usedFlags.has(longFlag) && longFlag.startsWith(current)) {
         candidates.add(longFlag);

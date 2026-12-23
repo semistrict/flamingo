@@ -29,8 +29,6 @@ export interface CliOptionSpec {
   short?: string;
   /** Shown in help as `--name <valueName>`. */
   valueName?: string;
-  /** Omit from `--help` listings (used for camelCase compatibility aliases). */
-  hidden?: boolean;
 }
 
 export interface CliPositional {
@@ -53,7 +51,6 @@ export type CliCommandCategory =
   | "Local Emulator & Dev"
   | "Docs & Agent Skills (Offline)"
   | "Hosted Sites (flamingo:pages)"
-  | "Preview Browser"
   | "Realtime Watch"
   | "Logs & Errors"
   | "Assets"

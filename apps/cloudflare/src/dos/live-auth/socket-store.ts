@@ -4,7 +4,7 @@ import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } fro
 
 export type SocketAuthStoreDependencies = Pick<
   LiveSocketAuthDependencies,
-  "sql" | "getWebSockets" | "socketAuthColumn"
+  "sql" | "getWebSockets"
 >;
 
 /** Persists and caches hibernating LiveQuery socket callers in `_live_sockets`. */
@@ -18,10 +18,10 @@ export class SocketAuthStore implements SocketAuthAccessor {
     const cached = this.socketAuthCache.get(att.socketId);
     if (cached) return cached;
     const row = this.deps.sql
-      .exec<{ auth_json: SqlStorageValue }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
+      .exec<{ auth_json: string }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
       .toArray()[0];
     if (!row) return null;
-    const auth = this.deps.socketAuthColumn.decodeJson<AuthContext>(att.socketId, row.auth_json);
+    const auth = row.auth_json ? (JSON.parse(row.auth_json) as AuthContext) : null;
     if (!auth || !isAuthenticatedOrgMember(auth) || auth.orgId !== att.orgId) return null;
     this.socketAuthCache.set(att.socketId, auth);
     return auth;
@@ -36,7 +36,7 @@ export class SocketAuthStore implements SocketAuthAccessor {
       `INSERT INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)
        ON CONFLICT(socket_id) DO UPDATE SET auth_json = excluded.auth_json`,
       socketId,
-      this.deps.socketAuthColumn.encodeJson(socketId, auth),
+      JSON.stringify(auth),
       Date.now(),
     );
     this.socketAuthCache.set(socketId, auth);

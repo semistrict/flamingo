@@ -40,14 +40,12 @@ export class DatabaseLiveQuery {
   private dispatchChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: DatabaseLiveQueryDependencies) {
-    this.auth = new LiveSocketAuth({ ...deps, socketAuthColumn: deps.codec.column("_live_sockets", "auth_json") });
+    this.auth = new LiveSocketAuth(deps);
     this.watch = new LiveWatch({ ...deps, socketAuth: this.auth });
     this.ctx = {
       deps,
       auth: this.auth,
       watch: this.watch,
-      subscriptionQueryHash: deps.codec.column("_live_subscriptions", "query_hash"),
-      subscriptionFilter: deps.codec.column("_live_subscriptions", "filter_json"),
       subRateState: new Map<string, SubRateState>(),
       pendingSnapshots: new Map<string, PendingSnapshot>(),
     };

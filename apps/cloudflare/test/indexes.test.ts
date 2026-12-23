@@ -2,7 +2,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_QUERY_LIMIT, type QueryRequest, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
-import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { type DbStub, drainAlarms, dueTasks, holdAlarms, rejection, runAlarm, setupOrg } from "./encryption-helpers.ts";
 
@@ -19,8 +18,7 @@ function q(req: Partial<QueryRequest> & { collection: string }): QueryRequest {
 /** `count` orders written straight into storage, without index entries. */
 function seedOrders(dbStub: DbStub, ownerId: string, count: number) {
   return runInDurableObject(dbStub, async (instance, state) => {
-    const internals = instance as unknown as { keyring: DatabaseKeyring; records: RecordStore };
-    await internals.keyring.prepareAll();
+    const internals = instance as unknown as { records: RecordStore };
     const now = new Date().toISOString();
     state.storage.transactionSync(() => {
       for (let i = 0; i < count; i++) {

@@ -26,7 +26,7 @@ import {
   runBatch,
   type CollectionDeps,
 } from "./client/collection.ts";
-import { createAdminNamespace, createOrgNamespace, createSessionsNamespace } from "./client/namespaces.ts";
+import { createAdminNamespace, createOrgNamespace } from "./client/namespaces.ts";
 import {
   acquireLiveQuery,
   subscribeLiveQuery,
@@ -58,7 +58,6 @@ export class FlamingoClient {
   private readonly collectionDeps: CollectionDeps;
   readonly org: ReturnType<typeof createOrgNamespace>;
   readonly admin: ReturnType<typeof createAdminNamespace>;
-  readonly sessions: ReturnType<typeof createSessionsNamespace>;
 
   /** HTTP client config (as `createClient()`), or any {@link FlamingoTransport}. */
   constructor(configOrTransport: FlamingoClientConfig | FlamingoTransport) {
@@ -66,7 +65,6 @@ export class FlamingoClient {
       "withDatabase" in configOrTransport ? configOrTransport : new HttpTransport(configOrTransport);
     this.org = createOrgNamespace(this.transport);
     this.admin = createAdminNamespace(this.transport);
-    this.sessions = createSessionsNamespace(this.transport);
     const pool = {
       transport: this.transport,
       ledger: this.ledger,

@@ -17,12 +17,9 @@ import {
   type LogsWatchInput,
   type LogsWatchResponse,
 } from "@flamingo/protocol";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
 /**
  * A DatabaseDO's log (see `@flamingo/protocol` logs): bounded SQLite storage plus live followers.
- * Messages, routes, actors and details are encoded by the database's codec (level, source, code
- * and time stay plaintext), so filtering on them happens on decoded entries.
  */
 
 export const LOG_TABLES_SQL = `
@@ -55,11 +52,11 @@ type LogRow = {
   ts: number;
   level: LogLevel;
   source: LogSource;
-  message: SqlStorageValue;
+  message: string;
   code: string | null;
-  route: SqlStorageValue;
-  actor_json: SqlStorageValue;
-  details_json: SqlStorageValue;
+  route: string | null;
+  actor_json: string | null;
+  details_json: string;
 };
 
 /** Rows decoded per step while searching messages (newest first). */
@@ -124,20 +121,8 @@ export class DatabaseLogStore {
   readonly #followers = new Set<Follower>();
   /** Page entries each viewer logged in the current minute (in memory: a reset only forgives). */
   readonly #pageBudget = new Map<string, { windowStart: number; used: number; dropped: number }>();
-  readonly #message: ColumnCodec;
-  readonly #route: ColumnCodec;
-  readonly #actor: ColumnCodec;
-  readonly #details: ColumnCodec;
 
-  constructor(
-    private readonly sql: SqlStorage,
-    codec: DataCodec,
-  ) {
-    this.#message = codec.column("_logs", "message");
-    this.#route = codec.column("_logs", "route");
-    this.#actor = codec.column("_logs", "actor_json");
-    this.#details = codec.column("_logs", "details_json");
-  }
+  constructor(private readonly sql: SqlStorage) {}
 
   #toEntry(row: LogRow): LogEntry {
     return {
@@ -145,11 +130,11 @@ export class DatabaseLogStore {
       ts: new Date(row.ts).toISOString(),
       level: row.level,
       source: row.source,
-      message: this.#message.decodeText(row.seq, row.message) ?? "",
+      message: row.message ?? "",
       code: row.code,
-      route: this.#route.decodeText(row.seq, row.route),
-      actor: this.#actor.decodeJson<AuditActor>(row.seq, row.actor_json),
-      details: this.#details.decodeJson<Record<string, unknown>>(row.seq, row.details_json) ?? {},
+      route: row.route,
+      actor: row.actor_json === null ? null : (JSON.parse(row.actor_json) as AuditActor),
+      details: row.details_json ? (JSON.parse(row.details_json) as Record<string, unknown>) : {},
     };
   }
 
@@ -158,23 +143,17 @@ export class DatabaseLogStore {
     if (entries.length === 0) return;
     const now = Date.now();
     for (const entry of entries) {
-      // Encoded values are bound to the entry's `seq`, which the insert assigns.
-      const { seq } = this.sql
-        .exec<{ seq: number }>(
-          `INSERT INTO _logs (ts, level, source, message, code, details_json) VALUES (?, ?, ?, '', ?, '{}') RETURNING seq`,
-          now,
-          entry.level,
-          entry.source,
-          entry.code ?? null,
-        )
-        .one();
       this.sql.exec(
-        "UPDATE _logs SET message = ?, route = ?, actor_json = ?, details_json = ? WHERE seq = ?",
-        this.#message.encodeText(seq, truncate(entry.message)),
-        this.#route.encodeText(seq, entry.route ?? null),
-        this.#actor.encodeJson(seq, entry.actor ?? null),
-        this.#details.encodeJson(seq, entry.details ?? {}),
-        seq,
+        `INSERT INTO _logs (ts, level, source, message, code, route, actor_json, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        now,
+        entry.level,
+        entry.source,
+        truncate(entry.message),
+        entry.code ?? null,
+        entry.route ?? null,
+        entry.actor ? JSON.stringify(entry.actor) : null,
+        JSON.stringify(entry.details ?? {}),
       );
     }
     const lastSeq = this.lastSeq();

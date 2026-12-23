@@ -5,7 +5,6 @@ import {
   type StoredObjectRef,
 } from "@flamingo/protocol";
 import { isAuthenticatedOrgMember, MAX_EDITABLE_ASSET_BYTES, sha256Hex } from "@flamingo/core";
-import type { AssetTarget } from "../../asset-urls.ts";
 import type { CopyAssetSource } from "../database-copy.ts";
 import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, NewObject } from "../database-objects.ts";
@@ -50,7 +49,7 @@ export function insertAssetSync(
     row.object.ref.objectKey,
     row.object.keyId,
     row.status,
-    ctx.assetFilename.encodeText(row.id, row.filename),
+    row.filename,
     row.mimeType,
     row.sizeBytes,
     row.sha256,
@@ -60,31 +59,27 @@ export function insertAssetSync(
   if (row.expiresAt !== null) ctx.deps.scheduleAssetGcSync(row.expiresAt);
 }
 
-/**
- * A file's row as far as its object is concerned (`null` when there is no such file): by asset id,
- * or by the name of its current object (legacy URL tokens).
- */
-export function assetRowSync(ctx: AssetStoreContext, target: AssetTarget) {
-  const [column, value] = "assetId" in target ? ["id", target.assetId] : ["object_key", target.objectKey];
+/** A file's row as far as its object is concerned (`null` when there is no such file). */
+export function assetRowSync(ctx: AssetStoreContext, assetId: string) {
   return (
     ctx.deps.sql
       .exec<AssetObjectRow & { id: string; status: string; mime_type: string; size_bytes: number }>(
-        `SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE ${column} = ?`,
-        value,
+        "SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE id = ?",
+        assetId,
       )
       .toArray()[0] ?? null
   );
 }
 
-/** An asset's row for text inspection and edits (filename decoded), or `null`. */
+/** An asset's row for text inspection and edits, or `null`. */
 export function editableAssetRowSync(ctx: AssetStoreContext, assetId: string): EditableAssetRow | null {
   const row = ctx.deps.sql
-    .exec<AssetObjectRow & { id: string; filename: SqlStorageValue; mime_type: string; size_bytes: number }>(
+    .exec<AssetObjectRow & { id: string; filename: string; mime_type: string; size_bytes: number }>(
       "SELECT id, object_key, object_key_id, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
       assetId,
     )
     .toArray()[0];
-  return row ? { ...row, filename: ctx.assetFilename.decodeText(row.id, row.filename) ?? "" } : null;
+  return row ? { ...row, filename: row.filename ?? "" } : null;
 }
 
 /** Write a file's bytes to storage and register it as `staged_verified` (removing the object if that fails). */
@@ -143,7 +138,6 @@ export function forgetDeclaredHashesSync(ctx: AssetStoreContext): void {
 export function copySource(ctx: AssetStoreContext): CopyAssetSource {
   return {
     sql: ctx.deps.sql,
-    filenames: ctx.assetFilename,
     objects: ctx.deps.objects,
   };
 }
@@ -226,7 +220,7 @@ export function listRecentAssetsSync(ctx: AssetStoreContext, limit = 50): Recent
   return ctx.deps.sql
     .exec<{
       id: string;
-      filename: SqlStorageValue;
+      filename: string;
       mime_type: string;
       size_bytes: number;
       status: string;
@@ -239,7 +233,7 @@ export function listRecentAssetsSync(ctx: AssetStoreContext, limit = 50): Recent
     .toArray()
     .map((a) => ({
       id: a.id,
-      filename: ctx.assetFilename.decodeText(a.id, a.filename) ?? "",
+      filename: a.filename ?? "",
       mimeType: a.mime_type,
       sizeBytes: Number(a.size_bytes),
       status: a.status,

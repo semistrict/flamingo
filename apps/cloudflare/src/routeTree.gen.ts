@@ -14,15 +14,9 @@ import { Route as DeviceRouteImport } from './routes/device'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ConsoleIndexRouteImport } from './routes/_console.index'
-import { Route as ConsoleDatabasesRouteImport } from './routes/_console.databases'
-import { Route as ConsoleEditedRouteImport } from './routes/_console.edited'
 import { Route as ConsoleInboxRouteImport } from './routes/_console.inbox'
-import { Route as ConsoleMineRouteImport } from './routes/_console.mine'
-import { Route as ConsoleOpenedRouteImport } from './routes/_console.opened'
-import { Route as ConsoleRecentRouteImport } from './routes/_console.recent'
 import { Route as ConsoleStarredRouteImport } from './routes/_console.starred'
 import { Route as ConsoleTemplatesRouteImport } from './routes/_console.templates'
-import { Route as ConsoleUnfiledRouteImport } from './routes/_console.unfiled'
 import { Route as DatabasesDatabaseIdRouteImport } from './routes/databases.$databaseId'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
 import { Route as DocsSlugRouteImport } from './routes/docs.$slug'
@@ -57,34 +51,9 @@ const ConsoleIndexRoute = ConsoleIndexRouteImport.update({
   path: '/',
   getParentRoute: () => ConsoleRoute,
 } as any)
-const ConsoleDatabasesRoute = ConsoleDatabasesRouteImport.update({
-  id: '/databases',
-  path: '/databases',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleEditedRoute = ConsoleEditedRouteImport.update({
-  id: '/edited',
-  path: '/edited',
-  getParentRoute: () => ConsoleRoute,
-} as any)
 const ConsoleInboxRoute = ConsoleInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleMineRoute = ConsoleMineRouteImport.update({
-  id: '/mine',
-  path: '/mine',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleOpenedRoute = ConsoleOpenedRouteImport.update({
-  id: '/opened',
-  path: '/opened',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleRecentRoute = ConsoleRecentRouteImport.update({
-  id: '/recent',
-  path: '/recent',
   getParentRoute: () => ConsoleRoute,
 } as any)
 const ConsoleStarredRoute = ConsoleStarredRouteImport.update({
@@ -95,11 +64,6 @@ const ConsoleStarredRoute = ConsoleStarredRouteImport.update({
 const ConsoleTemplatesRoute = ConsoleTemplatesRouteImport.update({
   id: '/templates',
   path: '/templates',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleUnfiledRoute = ConsoleUnfiledRouteImport.update({
-  id: '/unfiled',
-  path: '/unfiled',
   getParentRoute: () => ConsoleRoute,
 } as any)
 const DatabasesDatabaseIdRoute = DatabasesDatabaseIdRouteImport.update({
@@ -154,15 +118,9 @@ export interface FileRoutesByFullPath {
   '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
   '/settings': typeof SettingsRouteWithChildren
-  '/databases': typeof ConsoleDatabasesRoute
-  '/edited': typeof ConsoleEditedRoute
   '/inbox': typeof ConsoleInboxRoute
-  '/mine': typeof ConsoleMineRoute
-  '/opened': typeof ConsoleOpenedRoute
-  '/recent': typeof ConsoleRecentRoute
   '/starred': typeof ConsoleStarredRoute
   '/templates': typeof ConsoleTemplatesRoute
-  '/unfiled': typeof ConsoleUnfiledRoute
   '/databases/$databaseId': typeof DatabasesDatabaseIdRouteWithChildren
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
@@ -176,15 +134,9 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
-  '/databases': typeof ConsoleDatabasesRoute
-  '/edited': typeof ConsoleEditedRoute
   '/inbox': typeof ConsoleInboxRoute
-  '/mine': typeof ConsoleMineRoute
-  '/opened': typeof ConsoleOpenedRoute
-  '/recent': typeof ConsoleRecentRoute
   '/starred': typeof ConsoleStarredRoute
   '/templates': typeof ConsoleTemplatesRoute
-  '/unfiled': typeof ConsoleUnfiledRoute
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/settings/$section': typeof SettingsSectionRoute
@@ -201,15 +153,9 @@ export interface FileRoutesById {
   '/device': typeof DeviceRoute
   '/privacy': typeof PrivacyRoute
   '/settings': typeof SettingsRouteWithChildren
-  '/_console/databases': typeof ConsoleDatabasesRoute
-  '/_console/edited': typeof ConsoleEditedRoute
   '/_console/inbox': typeof ConsoleInboxRoute
-  '/_console/mine': typeof ConsoleMineRoute
-  '/_console/opened': typeof ConsoleOpenedRoute
-  '/_console/recent': typeof ConsoleRecentRoute
   '/_console/starred': typeof ConsoleStarredRoute
   '/_console/templates': typeof ConsoleTemplatesRoute
-  '/_console/unfiled': typeof ConsoleUnfiledRoute
   '/databases/$databaseId': typeof DatabasesDatabaseIdRouteWithChildren
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
@@ -228,15 +174,9 @@ export interface FileRouteTypes {
     | '/device'
     | '/privacy'
     | '/settings'
-    | '/databases'
-    | '/edited'
     | '/inbox'
-    | '/mine'
-    | '/opened'
-    | '/recent'
     | '/starred'
     | '/templates'
-    | '/unfiled'
     | '/databases/$databaseId'
     | '/docs/$slug'
     | '/oauth/authorize'
@@ -250,15 +190,9 @@ export interface FileRouteTypes {
   to:
     | '/device'
     | '/privacy'
-    | '/databases'
-    | '/edited'
     | '/inbox'
-    | '/mine'
-    | '/opened'
-    | '/recent'
     | '/starred'
     | '/templates'
-    | '/unfiled'
     | '/docs/$slug'
     | '/oauth/authorize'
     | '/settings/$section'
@@ -274,15 +208,9 @@ export interface FileRouteTypes {
     | '/device'
     | '/privacy'
     | '/settings'
-    | '/_console/databases'
-    | '/_console/edited'
     | '/_console/inbox'
-    | '/_console/mine'
-    | '/_console/opened'
-    | '/_console/recent'
     | '/_console/starred'
     | '/_console/templates'
-    | '/_console/unfiled'
     | '/databases/$databaseId'
     | '/docs/$slug'
     | '/oauth/authorize'
@@ -343,46 +271,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleIndexRouteImport
       parentRoute: typeof ConsoleRoute
     }
-    '/_console/databases': {
-      id: '/_console/databases'
-      path: '/databases'
-      fullPath: '/databases'
-      preLoaderRoute: typeof ConsoleDatabasesRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
-    '/_console/edited': {
-      id: '/_console/edited'
-      path: '/edited'
-      fullPath: '/edited'
-      preLoaderRoute: typeof ConsoleEditedRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
     '/_console/inbox': {
       id: '/_console/inbox'
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof ConsoleInboxRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
-    '/_console/mine': {
-      id: '/_console/mine'
-      path: '/mine'
-      fullPath: '/mine'
-      preLoaderRoute: typeof ConsoleMineRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
-    '/_console/opened': {
-      id: '/_console/opened'
-      path: '/opened'
-      fullPath: '/opened'
-      preLoaderRoute: typeof ConsoleOpenedRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
-    '/_console/recent': {
-      id: '/_console/recent'
-      path: '/recent'
-      fullPath: '/recent'
-      preLoaderRoute: typeof ConsoleRecentRouteImport
       parentRoute: typeof ConsoleRoute
     }
     '/_console/starred': {
@@ -397,13 +290,6 @@ declare module '@tanstack/react-router' {
       path: '/templates'
       fullPath: '/templates'
       preLoaderRoute: typeof ConsoleTemplatesRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
-    '/_console/unfiled': {
-      id: '/_console/unfiled'
-      path: '/unfiled'
-      fullPath: '/unfiled'
-      preLoaderRoute: typeof ConsoleUnfiledRouteImport
       parentRoute: typeof ConsoleRoute
     }
     '/databases/$databaseId': {
@@ -473,29 +359,17 @@ declare module '@tanstack/react-router' {
 }
 
 interface ConsoleRouteChildren {
-  ConsoleDatabasesRoute: typeof ConsoleDatabasesRoute
-  ConsoleEditedRoute: typeof ConsoleEditedRoute
   ConsoleInboxRoute: typeof ConsoleInboxRoute
-  ConsoleMineRoute: typeof ConsoleMineRoute
-  ConsoleOpenedRoute: typeof ConsoleOpenedRoute
-  ConsoleRecentRoute: typeof ConsoleRecentRoute
   ConsoleStarredRoute: typeof ConsoleStarredRoute
   ConsoleTemplatesRoute: typeof ConsoleTemplatesRoute
-  ConsoleUnfiledRoute: typeof ConsoleUnfiledRoute
   ConsoleIndexRoute: typeof ConsoleIndexRoute
   ConsoleFoldersFolderIdRoute: typeof ConsoleFoldersFolderIdRoute
 }
 
 const ConsoleRouteChildren: ConsoleRouteChildren = {
-  ConsoleDatabasesRoute: ConsoleDatabasesRoute,
-  ConsoleEditedRoute: ConsoleEditedRoute,
   ConsoleInboxRoute: ConsoleInboxRoute,
-  ConsoleMineRoute: ConsoleMineRoute,
-  ConsoleOpenedRoute: ConsoleOpenedRoute,
-  ConsoleRecentRoute: ConsoleRecentRoute,
   ConsoleStarredRoute: ConsoleStarredRoute,
   ConsoleTemplatesRoute: ConsoleTemplatesRoute,
-  ConsoleUnfiledRoute: ConsoleUnfiledRoute,
   ConsoleIndexRoute: ConsoleIndexRoute,
   ConsoleFoldersFolderIdRoute: ConsoleFoldersFolderIdRoute,
 }

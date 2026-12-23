@@ -101,7 +101,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
   const assetsStore = new DatabaseAssetsStore({
     ...storage,
     objects: core.objects,
-    codec: core.codec,
     publicOrigin: () => env.PUBLIC_ORIGIN,
     meta,
     scheduleAssetGcSync: hooks.scheduleAssetGcSync,
@@ -129,7 +128,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     getWebSockets: () => ctx.getWebSockets(),
     acceptWebSocket: (ws, tags) => ctx.acceptWebSocket(ws, tags),
     env,
-    codec: core.codec,
     changeLog: core.changeLog,
     query: core.query,
     views: core.views,
@@ -153,7 +151,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
 
   const sessions = new DatabaseSessionsStore({
     ...storage,
-    codec: core.codec,
     keyMaterial: core.keyMaterial,
     views: core.views,
     ...authDeps,
@@ -215,7 +212,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     pageApis: core.pageApis,
     rolesStore,
     rulesStore,
-    secretRequestLabel: core.codec.column("_secret_requests", "label"),
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     ...quota,

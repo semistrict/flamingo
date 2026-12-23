@@ -220,7 +220,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(io2.err.join("\n")).toContain("Invalid seed document #1");
   });
 
-  it("#16584 & #16585: accepts camelCase options, boolean false args, --html @file, and prints did-you-mean hints", async () => {
+  it("#16584 & #16585: accepts kebab-case options, boolean false args, --html @file, and prints did-you-mean hints", async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
@@ -241,9 +241,9 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
     calls.length = 0;
 
-    // camelCase option `--folderId` works directly on flattened server commands
+    // Canonical kebab-case option `--folder-id` works directly on flattened server commands
     const c1 = captureIo(tmp);
-    const code1 = await runCli(["database", "update", "--db", "db_1", "--folderId", "fld_123"], {
+    const code1 = await runCli(["database", "update", "--db", "db_1", "--folder-id", "fld_123"], {
       io: c1.io,
       transport,
     });
@@ -254,6 +254,15 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       input: { databaseId: "db_1", folderId: "fld_123" },
     });
     calls.length = 0;
+
+    // camelCase `--folderId` is rejected with a did-you-mean hint for `--folder-id`
+    const cCamel = captureIo(tmp);
+    const codeCamel = await runCli(["database", "update", "--db", "db_1", "--folderId", "fld_123"], {
+      io: cCamel.io,
+      transport,
+    });
+    expect(codeCamel).toBe(1);
+    expect(cCamel.err.join("\n")).toContain("Did you mean --folder-id?");
 
     // `--html @file` reads the file contents and `--full-page false` passes false instead of failing with Usage
     const htmlFile = join(tmp, "preview.html");

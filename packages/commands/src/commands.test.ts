@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(68);
+    expect(names).toHaveLength(41);
     expect(names).toContain("records_get");
     expect(names).toContain("pages_manage");
     expect(names).toContain("comments_manage");
@@ -252,16 +252,12 @@ describe("@flamingo/commands", () => {
   it("unifies rename, slug, move, and template updates under database_manage(action='update')", async () => {
     const calls: string[] = [];
     const backend = stubBackend({
-      databaseRename: async (_auth, input) => {
-        calls.push(`rename:${input.databaseId}:${input.name}`);
-        return { id: input.databaseId, name: input.name } as never;
-      },
-      databaseSetSlug: async (_auth, input) => {
-        calls.push(`slug:${input.databaseId}:${input.slug}`);
+      databaseUpdate: async (_auth, input) => {
+        calls.push(`update:${input.databaseId}:${input.name ?? ""}:${input.slug ?? ""}`);
         return {
           id: input.databaseId,
-          slug: input.slug,
-          siteUrl: `https://acme.flamingo.test/${input.slug}/`,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.slug !== undefined ? { slug: input.slug, siteUrl: `https://acme.flamingo.test/${input.slug}/` } : {}),
         } as never;
       },
       databaseMove: async (_auth, input) => {
@@ -295,6 +291,7 @@ describe("@flamingo/commands", () => {
       await runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", name: "Ops Hub", slug: "ops-hub-2" }),
     ).toEqual({
       id: "db_1",
+      name: "Ops Hub",
       slug: "ops-hub-2",
       siteUrl: "https://acme.flamingo.test/ops-hub-2/",
     });
@@ -318,10 +315,9 @@ describe("@flamingo/commands", () => {
       }),
     ).toEqual({ databaseId: "db_1", title: "Starter" });
     expect(calls).toEqual([
-      "rename:db_1:Renamed",
-      "slug:db_1:ops-hub",
-      "rename:db_1:Ops Hub",
-      "slug:db_1:ops-hub-2",
+      "update:db_1:Renamed:",
+      "update:db_1::ops-hub",
+      "update:db_1:Ops Hub:ops-hub-2",
       "moveMany:db_1,db_2:fld_1",
       "template:db_1:Starter",
     ]);
@@ -414,7 +410,7 @@ describe("@flamingo/commands", () => {
     expect(can("code_describe", ["data:read"])).toBe(true);
     expect(can("bindings_manage", ["data:read"])).toBe(true);
     expect(can("bindings_manage", ["db:manage"])).toBe(true);
-    expect(can("sessions_manage", ["sessions:write"])).toBe(true);
+    expect(can("session_start", ["sessions:write"])).toBe(true);
     expect(can("docs_get", [])).toBe(true);
   });
 
@@ -524,7 +520,7 @@ describe("@flamingo/commands", () => {
       "pages_manage",
       "comments_manage",
       "apis_manage",
-      "sessions_manage",
+      "session_end",
       "database_manage",
       "assets_write",
       "inbox_manage",

@@ -10,7 +10,6 @@ import type {
   QuotaLease,
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "../audit-log.ts";
-import type { DataCodec } from "../data-codec.ts";
 import type { DatabaseAssetsStore } from "../database-assets.ts";
 import type { DatabaseCheckpointsStore } from "../database-checkpoints.ts";
 import type { DatabaseIndexes } from "../database-indexes.ts";
@@ -140,19 +139,6 @@ export interface DatabaseSummarizeCatalog {
   isTemplate: boolean;
 }
 
-export interface SuperadminRewritePlaintextOptions {
-  maxRows?: number;
-  maxIndexBatches?: number;
-}
-
-export interface SuperadminRewritePlaintextResult {
-  done: boolean;
-  rewrittenRows: number;
-  rewrittenCheckpoints: number;
-  reindexedBatches: number;
-  indexesCurrent: boolean;
-}
-
 export interface InspectOverviewOptions {
   initialCollection?: string | null;
   includeInitialRecords?: boolean;
@@ -227,7 +213,6 @@ export interface DatabaseLifecycleDependencies {
   /** Sibling DO sub-stores touched by lifecycle, overview, summary, and maintenance. */
   keyMaterial: Pick<DatabaseKeyMaterial, "generate">;
   keyring: Pick<DatabaseKeyring, "purgeSync">;
-  codec: Pick<DataCodec, "column">;
   records: Pick<RecordStore, "whereSync">;
   indexes: Pick<DatabaseIndexes, "summarySync">;
   indexRebuild: Pick<IndexRebuild, "markCurrentSync" | "currentSync" | "rebuildBatchSync">;
@@ -235,10 +220,7 @@ export interface DatabaseLifecycleDependencies {
   rolesStore: Pick<DatabaseRolesStore, "initializeSync" | "purgeSync" | "listRolesWithUpdatedAtSync">;
   rulesStore: Pick<DatabaseRulesStore, "initializeSync" | "purgeSync" | "invalidateCache" | "activeRulesBundle">;
   sessions: Pick<DatabaseSessionsStore, "upsertAgentSync" | "purgeSync" | "listAgentsSync" | "listRecentSessionsSync">;
-  checkpoints: Pick<
-    DatabaseCheckpointsStore,
-    "purgeSync" | "rewritePlaintextPartsSync" | "listRecentCheckpointsSync"
-  >;
+  checkpoints: Pick<DatabaseCheckpointsStore, "purgeSync" | "listRecentCheckpointsSync">;
   gitStore?: {
     purgeAllGitObjects(): Promise<void>;
     purgeSync(): void;

@@ -125,7 +125,7 @@ export async function coerceFieldValue(value: string | boolean, { kind, option, 
 }
 
 export function hasScreenshotOutputCommand(commandName: string): boolean {
-  return commandName === "pages_preview" || commandName === "browser_take_screenshot";
+  return commandName === "pages_preview";
 }
 
 export function opensBrowserCommand(commandName: string): boolean {
@@ -170,15 +170,11 @@ export function buildCommandOptions(
   const opensBrowser = opensBrowserCommand(command.name);
   const options: Record<string, CliOptionSpec> = {};
   for (const f of fields) {
-    const spec: CliOptionSpec = {
+    options[f.option] = {
       type: f.kind === "boolean" ? "boolean" : "string",
       description: describeField(f),
       valueName: f.kind === "json" ? "json" : f.kind,
     };
-    options[f.option] = spec;
-    if (f.field !== f.option) {
-      options[f.field] = { ...spec, hidden: true };
-    }
   }
   if (command.name === "connections_manage") {
     delete options.secret;

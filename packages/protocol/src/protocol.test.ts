@@ -617,7 +617,7 @@ describe("connection providers", () => {
     }
   });
 
-  it("validates keyless aws_oidc connections, strips legacy services, and enforces partition-safe AWS hosts", () => {
+  it("validates keyless aws_oidc connections and enforces partition-safe AWS hosts", () => {
     const aws = findProviderById("aws")!;
     expect(aws.category).toBe("developer");
     expect(aws.awsOidc).toEqual({ defaultRegion: "us-east-1", defaultAudience: "sts.amazonaws.com" });
@@ -640,19 +640,16 @@ describe("connection providers", () => {
     });
     expect("services" in parsed).toBe(false);
 
-    // Legacy stored rows with `services` deserialize cleanly and strip `services`
-    const legacy = ConnectionRegistrationSchema.parse({
-      kind: "aws_oidc",
-      roleArn: "arn:aws:iam::123456789012:role/ops/legacy-reader",
-      region: "us-west-2",
-      services: ["s3", "ce", "logs"],
-      hosts: ["s3.us-west-2.amazonaws.com", "ce.us-east-1.amazonaws.com", "logs.us-west-2.amazonaws.com"],
-    });
-    expect("services" in legacy).toBe(false);
-    expect(legacy).toMatchObject({
-      host: "s3.us-west-2.amazonaws.com",
-      hosts: ["s3.us-west-2.amazonaws.com", "ce.us-east-1.amazonaws.com", "logs.us-west-2.amazonaws.com"],
-    });
+    // Unknown `services` field is rejected by strict schema
+    expect(
+      ConnectionRegistrationSchema.safeParse({
+        kind: "aws_oidc",
+        roleArn: "arn:aws:iam::123456789012:role/ops/legacy-reader",
+        region: "us-west-2",
+        services: ["s3", "ce", "logs"],
+        hosts: ["s3.us-west-2.amazonaws.com", "ce.us-east-1.amazonaws.com", "logs.us-west-2.amazonaws.com"],
+      }).success,
+    ).toBe(false);
 
     // Any valid AWS service host in the same partition (including virtual-hosted S3, global IAM, and non-catalog services) is allowed
     expect(ConnectionRegistrationSchema.parse({

@@ -11,7 +11,6 @@ import {
   indexedFieldsFor,
   vectorFieldsFor,
 } from "@flamingo/core";
-import type { DataCodec } from "./data-codec.ts";
 import type { StoredRecord } from "./record-store.ts";
 
 export const INDEX_TABLES_SQL = `
@@ -78,7 +77,6 @@ export function indexSignature(bundle: PreparedRulesBundle): string {
 
 export interface DatabaseIndexDependencies {
   sql: SqlStorage;
-  codec: Pick<DataCodec, "vectors">;
   rules(): PreparedRulesBundle;
   ftsAvailable(): boolean;
 }
@@ -268,7 +266,8 @@ export class DatabaseIndexes {
         throw error;
       }
       if (vec) {
-        const blob = this.deps.codec.vectors.encode(docPath, field, encodeFloat32Vector(vec));
+        const bytes = encodeFloat32Vector(vec);
+        const blob = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
         this.deps.sql.exec(
           `INSERT OR REPLACE INTO _vector_entries
            (record_path, collection_path, collection_name, field, dimensions, metric, vec_blob)

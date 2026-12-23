@@ -10,7 +10,7 @@ import {
   type PageApiStatus,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { LEGACY_KEY_ID, type DatabaseKeyring, type SealedValue } from "./database-keyring.ts";
+import type { DatabaseKeyring, SealedValue } from "./database-keyring.ts";
 import type { SecretStore } from "./secret-store.ts";
 
 /**
@@ -23,7 +23,7 @@ export const PAGE_API_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _api_connections (
     api_id TEXT NOT NULL,
     principal TEXT NOT NULL,
-    key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}',
+    key_id TEXT NOT NULL,
     iv TEXT NOT NULL,
     ct TEXT NOT NULL,
     expires_at INTEGER,
@@ -48,7 +48,6 @@ export const PAGE_API_TABLES_SQL = `
 /** Columns added after a table first shipped: `[table, column, type]`. */
 export const PAGE_API_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["_secret_requests", "binding", "TEXT"],
-  ["_api_connections", "key_id", `TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}'`],
 ];
 
 /** Connection key of an OAuth API whose tokens are shared by everyone (`tokens: "installer"`). */

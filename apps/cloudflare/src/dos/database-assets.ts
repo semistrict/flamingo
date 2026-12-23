@@ -10,7 +10,6 @@ import type {
   RecordEnvelope,
   StoredObjectRef,
 } from "@flamingo/protocol";
-import type { AssetTarget } from "../asset-urls.ts";
 import type { UploadTarget } from "./asset-uploads.ts";
 import type { CopyAssetSource } from "./database-copy.ts";
 import type { NewObject } from "./database-objects.ts";
@@ -64,7 +63,7 @@ export class DatabaseAssetsStore {
   private readonly ctx: AssetStoreContext;
 
   constructor(deps: DatabaseAssetsDependencies) {
-    this.ctx = { deps, assetFilename: deps.codec.column("_assets", "filename") };
+    this.ctx = { deps };
   }
 
   /* ----------------------------- Schema Migrations, Copy & Purge ----------------------------- */
@@ -110,14 +109,14 @@ export class DatabaseAssetsStore {
   /* ----------------------------- Worker-Signed Object & Multipart Handlers ----------------------------- */
 
   assetObject(
-    target: AssetTarget,
+    assetId: string,
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
-    return assetObject(this.ctx, target, purpose);
+    return assetObject(this.ctx, assetId, purpose);
   }
 
-  assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
-    return assetUploadStored(this.ctx, target, objectKey, sha256);
+  assetUploadStored(assetId: string, objectKey: string, sha256: string): Promise<void> {
+    return assetUploadStored(this.ctx, assetId, objectKey, sha256);
   }
 
   assetUploadPart(

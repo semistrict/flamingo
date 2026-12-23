@@ -308,7 +308,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
   });
 
   it("handles `database rename` forwarding and offline --dry-run", async () => {
-    const databaseRename = vi.fn<FlamingoBackend["databaseRename"]>(async (_auth, input) =>
+    const databaseUpdate = vi.fn<FlamingoBackend["databaseUpdate"]>(async (_auth, input) =>
       makeDatabaseMeta({ id: input.databaseId, name: input.name }),
     );
 
@@ -330,11 +330,11 @@ describe("flamingo database lifecycle CLI workflows", () => {
     });
 
     const renamed = await runTestCli(["database", "rename", "Q3 Roadmap", "--db", "db_1"], {
-      backend: { databaseRename },
+      backend: { databaseUpdate },
     });
     expect(renamed.code, renamed.stderr).toBe(0);
-    expect(databaseRename).toHaveBeenCalledTimes(1);
-    expect(databaseRename.mock.calls[0]![1]).toEqual({
+    expect(databaseUpdate).toHaveBeenCalledTimes(1);
+    expect(databaseUpdate.mock.calls[0]![1]).toEqual({
       databaseId: "db_1",
       name: "Q3 Roadmap",
     });
@@ -342,7 +342,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
   });
 
   it("handles `database set-slug` normalization, forwarding, and offline --dry-run", async () => {
-    const databaseSetSlug = vi.fn<FlamingoBackend["databaseSetSlug"]>(async (_auth, input) =>
+    const databaseUpdate = vi.fn<FlamingoBackend["databaseUpdate"]>(async (_auth, input) =>
       makeDatabaseMeta({ id: input.databaseId, slug: input.slug }),
     );
 
@@ -364,11 +364,11 @@ describe("flamingo database lifecycle CLI workflows", () => {
     });
 
     const updated = await runTestCli(["database", "set-slug", "  Product-Hub-2  ", "--db", "db_1"], {
-      backend: { databaseSetSlug },
+      backend: { databaseUpdate },
     });
     expect(updated.code, updated.stderr).toBe(0);
-    expect(databaseSetSlug).toHaveBeenCalledTimes(1);
-    expect(databaseSetSlug.mock.calls[0]![1]).toEqual({
+    expect(databaseUpdate).toHaveBeenCalledTimes(1);
+    expect(databaseUpdate.mock.calls[0]![1]).toEqual({
       databaseId: "db_1",
       slug: "product-hub-2",
     });

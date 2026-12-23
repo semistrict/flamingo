@@ -1,5 +1,4 @@
 import { FlamingoError, type AuthContext } from "@flamingo/protocol";
-import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
 export const IDEMPOTENCY_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS _idempotency (
@@ -14,23 +13,16 @@ const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface DatabaseIdempotencyDependencies {
   sql: SqlStorage;
-  codec: Pick<DataCodec, "column">;
   scheduleGcSync(runAt: number): void;
 }
 
 /**
  * Per-principal idempotency cache (`_idempotency`) sub-store for `DatabaseDO`:
  * scopes keys to principal/session/surface/agent, detects payload conflicts,
- * persists sealed responses with a 24h TTL, and garbage-collects expired rows.
+ * persists responses with a 24h TTL, and garbage-collects expired rows.
  */
 export class DatabaseIdempotencyStore {
-  private readonly requestColumn: ColumnCodec;
-  private readonly responseColumn: ColumnCodec;
-
-  constructor(private readonly deps: DatabaseIdempotencyDependencies) {
-    this.requestColumn = deps.codec.column("_idempotency", "request_hash");
-    this.responseColumn = deps.codec.column("_idempotency", "response_json");
-  }
+  constructor(private readonly deps: DatabaseIdempotencyDependencies) {}
 
   /**
    * The row an idempotency key is stored under: one per principal (user, AgentSession, surface,
@@ -48,24 +40,24 @@ export class DatabaseIdempotencyStore {
 
   /**
    * The response stored for `auth`'s retried request, or `null`. `requestHash` is the SHA-256 of
-   * the request; it is stored like other content (bound to the principal's row).
+   * the request.
    */
   checkSync<T>(auth: AuthContext, key: string, requestHash: string): T | null {
     const storageKey = this.scopedKey(auth, key);
     const row = this.deps.sql
-      .exec<{ request_hash: SqlStorageValue; response_json: SqlStorageValue; expires_at: number }>(
+      .exec<{ request_hash: string; response_json: string; expires_at: number }>(
         "SELECT request_hash, response_json, expires_at FROM _idempotency WHERE key = ?",
         storageKey,
       )
       .toArray()[0];
     if (!row || row.expires_at < Date.now()) return null;
-    if (this.requestColumn.decodeText(storageKey, row.request_hash) !== requestHash) {
+    if (row.request_hash !== requestHash) {
       throw new FlamingoError(
         "IDEMPOTENCY_CONFLICT",
         `Idempotency-Key '${key}' was already used with a different request payload.`,
       );
     }
-    return this.responseColumn.decodeJson<T>(storageKey, row.response_json)!;
+    return JSON.parse(row.response_json) as T;
   }
 
   saveSync(auth: AuthContext, key: string, requestHash: string, response: unknown): void {
@@ -74,8 +66,8 @@ export class DatabaseIdempotencyStore {
     this.deps.sql.exec(
       "INSERT OR REPLACE INTO _idempotency (key, request_hash, response_json, expires_at) VALUES (?, ?, ?, ?)",
       storageKey,
-      this.requestColumn.encodeText(storageKey, requestHash),
-      this.responseColumn.encodeJson(storageKey, response),
+      requestHash,
+      JSON.stringify(response),
       expiresAt,
     );
     this.deps.scheduleGcSync(expiresAt);
