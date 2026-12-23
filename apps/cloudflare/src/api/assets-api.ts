@@ -30,6 +30,16 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
 const ASSET_DOWNLOAD_CSP =
   "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
 
+const DOWNLOAD_CORS_HEADERS: Readonly<Record<string, string>> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers": "Range, If-Range, If-None-Match, If-Modified-Since, If-Match, If-Unmodified-Since",
+  "Access-Control-Expose-Headers":
+    "Accept-Ranges, Content-Length, Content-Range, ETag, Last-Modified, CF-Cache-Status, X-Flamingo-Cache",
+  "Access-Control-Max-Age": "86400",
+  "Cross-Origin-Resource-Policy": "cross-origin",
+};
+
 const SAFE_INLINE_ASSET_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -75,20 +85,34 @@ function isSafeInlineAssetMimeType(canonicalContentType: string): boolean {
   return false;
 }
 
-export async function handleAssetsRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
-  // Worker-Signed Asset Download (GET/HEAD /v1/assets/get/:token)
+export async function handleAssetsRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx?: ExecutionContext,
+): Promise<Response | null> {
+  // Worker-Signed Asset Download (GET/HEAD/OPTIONS /v1/assets/get/:token)
   if (url.pathname.startsWith(ASSET_DOWNLOAD_PATH_PREFIX)) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: DOWNLOAD_CORS_HEADERS });
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+      return new Response("Method not allowed", {
+        status: 405,
+        headers: { ...DOWNLOAD_CORS_HEADERS, Allow: "GET, HEAD, OPTIONS" },
+      });
     }
     const token = url.pathname.slice(ASSET_DOWNLOAD_PATH_PREFIX.length);
     const payload = token ? await readAssetDownloadToken(env, token) : null;
     if (!payload) {
       throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
     }
-    // The owning database hands out the object's key now (and refuses once its key is revoked).
+    // The owning database hands out the object's key now (and refuses once deleted or unavailable).
     const object = await env.DATABASE_DO.getByName(doNames.site(payload.org, payload.db)).assetObject(payload.assetId, "read");
-    const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
+    const headers = new Headers({
+      ...SANDBOX_RESOURCE_HEADERS,
+      ...DOWNLOAD_CORS_HEADERS,
+    });
     const contentType = normalizeAssetDownloadContentType(object.contentType);
     headers.set("Content-Type", contentType);
     headers.set("Content-Security-Policy", ASSET_DOWNLOAD_CSP);
@@ -96,7 +120,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
       headers.set("Content-Disposition", "attachment");
     }
     headers.set("Cache-Control", object.cacheControl);
-    const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
+    const served = await serveStoredObject(assetStore(env), object.ref, request, headers, { ctx });
     if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
     return served;
   }

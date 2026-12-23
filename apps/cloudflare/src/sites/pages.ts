@@ -71,7 +71,7 @@ export async function handleSitePageRequest(
   const timing = new ServerTiming();
   let response: Response;
   if (parsed.kind === "sandbox") {
-    response = await serveSandbox(request, env, parsed.token, parsed.route, url.search, timing);
+    response = await serveSandbox(request, env, parsed.token, parsed.route, url.search, timing, ctx);
   } else if (parsed.kind === "canonical") {
     response = await serveShell(
       request,

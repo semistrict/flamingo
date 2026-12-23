@@ -4,6 +4,7 @@ import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
 import { jsonError } from "../../http.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
+import { serveStoredObject } from "../../object-response.ts";
 import { readSandboxToken } from "../sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../security.ts";
 import { currentSiteAuth } from "../viewer.ts";
@@ -22,6 +23,7 @@ export async function serveSandbox(
   route: string,
   search: string,
   timing: ServerTiming,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
   const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(sandbox?.embed) });
@@ -92,13 +94,45 @@ export async function serveSandbox(
 
   const inject = isHtml(page.contentType);
   const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
+  const object = page.object;
+  const conditional = request.headers.get("If-None-Match");
+
+  // Non-HTML R2-backed Git site blobs (> 64 KiB) are immutable and served through the shared
+  // edge-cached object path (`caches.default`, Range/206/416, If-Range, conditional headers).
+  if (!inject && object) {
+    headers.set("ETag", page.etag);
+    headers.set("Cache-Control", page.cacheControl);
+    if (conditional === page.etag) {
+      return new Response(null, { status: 304, headers });
+    }
+    headers.set("Content-Type", page.contentType);
+    let served: Response | null;
+    try {
+      served = await timing.measure("asset", () =>
+        serveStoredObject(assetStore(env), object, request, headers, { ctx, etagOverride: page.etag }),
+      );
+    } catch (err) {
+      headers.set("Cache-Control", "no-store");
+      return jsonError(err, headers);
+    }
+    if (!served) {
+      headers.delete("ETag");
+      headers.set("Cache-Control", "no-store");
+      headers.set("Content-Type", "application/json");
+      return jsonError(
+        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
+          details: { route: `/${route}` },
+          hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
+        }),
+        headers,
+      );
+    }
+    return served;
+  }
+
   // Use the resolved content type, since even a .js URL can match an HTML SPA fallback.
   // Start R2 alongside HTML metadata unless a conditional request could avoid the read.
-  const object = page.object;
-  const ranged = !inject && request.method === "GET" && request.headers.has("Range");
-  const readAsset = (useRange = ranged) =>
-    timing.measure("asset", () => assetStore(env).get(object!, useRange ? { range: request.headers } : {}));
-  const conditional = request.headers.get("If-None-Match");
+  const readAsset = () => timing.measure("asset", () => assetStore(env).get(object!));
   const metadata = await Promise.all([
     inject && themeMode === "inherit" ? loadTheme(env, sandbox.orgId, timing) : { record: null, version: 0 },
     object && !conditional ? readAsset() : undefined,
@@ -122,57 +156,8 @@ export async function serveSandbox(
 
   let body: ReadableStream | Uint8Array<ArrayBuffer> | string;
   if (object) {
-    let obj = conditional ? await readAsset() : asset;
-    if (!obj) {
-      headers.delete("ETag");
-      headers.set("Cache-Control", "no-store");
-      headers.set("Content-Type", "application/json");
-      return jsonError(
-        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
-          details: { route: `/${route}` },
-          hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
-        }),
-        headers,
-      );
-    }
-    if (!inject) {
-      headers.set("Accept-Ranges", "bytes");
-      const ifRange = request.headers.get("If-Range")?.trim() ?? null;
-      if (ranged && ifRange && ifRange !== etag) {
-        void obj.body?.cancel();
-        obj = await readAsset(false);
-        if (!obj) {
-          headers.delete("ETag");
-          headers.set("Cache-Control", "no-store");
-          headers.set("Content-Type", "application/json");
-          return jsonError(
-            new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
-              details: { route: `/${route}` },
-              hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
-            }),
-            headers,
-          );
-        }
-      }
-      if (!obj.body) {
-        headers.set("Content-Range", `bytes */${obj.sizeBytes}`);
-        return new Response(null, { status: 416, headers });
-      }
-      if (request.method === "HEAD") {
-        void obj.body.cancel();
-        headers.set("Content-Length", String(obj.sizeBytes));
-        return new Response(null, { status: 200, headers });
-      }
-      if (obj.range) {
-        const { offset, length } = obj.range;
-        headers.set("Content-Range", `bytes ${offset}-${offset + length - 1}/${obj.sizeBytes}`);
-        headers.set("Content-Length", String(length));
-        return new Response(obj.body, { status: 206, headers });
-      }
-      headers.set("Content-Length", String(obj.sizeBytes));
-      return new Response(obj.body, { status: 200, headers });
-    }
-    if (!obj.body) {
+    const obj = conditional ? await readAsset() : asset;
+    if (!obj || !obj.body) {
       headers.delete("ETag");
       headers.set("Cache-Control", "no-store");
       headers.set("Content-Type", "application/json");

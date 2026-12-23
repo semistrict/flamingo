@@ -1,10 +1,25 @@
 import type { AssetStore, StoredObjectInfo, StoredObjectRead } from "@flamingo/core";
 import type { StoredObjectRef } from "@flamingo/protocol";
+import { populateEdgeCachedObject, readEdgeCachedObject } from "./object-edge-cache.ts";
+
+export interface ServeStoredObjectOptions {
+  ctx?: ExecutionContext;
+  edgeCache?: Cache | null;
+  /** Override the ETag evaluated and sent to callers (e.g. Git blob OID for sandboxed site files). */
+  etagOverride?: string;
+  inlineTeeMaxBytes?: number;
+  maxCacheBytes?: number;
+}
 
 /**
  * Serve a stored object for a `GET` or `HEAD` request, the same for every object, whatever key it
  * is stored under, with its `ETag` and `Last-Modified`. Returns `null` when the object does not
  * exist.
+ *
+ * Uses Cloudflare's colo edge cache (`caches.default`, keyed canonically by immutable `objectKey`)
+ * so repeated reads, Range slices, and concurrent callers avoid R2 origin reads and egress once
+ * warm. Authorization and key readiness are always enforced by the caller before invoking this
+ * helper.
  *
  * Conditional headers are evaluated here, in the order HTTP prescribes (RFC 9110 §13.2.2), from
  * the object's metadata:
@@ -22,19 +37,32 @@ export async function serveStoredObject(
   ref: StoredObjectRef,
   request: Request,
   headers: Headers,
+  options: ServeStoredObjectOptions = {},
 ): Promise<Response | null> {
+  const cached = await readEdgeCachedObject(ref.objectKey, request, new Headers(headers), {
+    edgeCache: options.edgeCache,
+    etagOverride: options.etagOverride,
+  });
+  if (cached) return cached;
+
   const ranged = request.method === "GET" && request.headers.has("Range");
   let read = await store.get(ref, ranged ? { range: request.headers } : {});
-  if (read && ranged && !ifRangeMatches(request.headers.get("If-Range"), read)) {
-    // The validator is stale: the object as a whole (its metadata is only known from a read).
-    void read.body?.cancel();
-    read = await store.get(ref);
+  if (read && ranged) {
+    const effective = options.etagOverride ? { ...read, httpEtag: options.etagOverride } : read;
+    if (!ifRangeMatches(request.headers.get("If-Range"), effective)) {
+      // The validator is stale: the object as a whole (its metadata is only known from a read).
+      void read.body?.cancel();
+      read = await store.get(ref);
+    }
   }
-  return read ? storedObjectResponse(read, request, headers) : null;
+  if (!read) return null;
+
+  const effectiveRead = options.etagOverride ? { ...read, httpEtag: options.etagOverride } : read;
+  return storedObjectResponse(store, ref, effectiveRead, request, headers, options);
 }
 
 /** Whether an `If-Range` validator (absent: no condition) still names the object. */
-function ifRangeMatches(validator: string | null, object: StoredObjectInfo): boolean {
+export function ifRangeMatches(validator: string | null, object: StoredObjectInfo): boolean {
   if (validator === null) return true;
   const value = validator.trim();
   if (value.startsWith('"') || value.startsWith("W/")) return !value.startsWith("W/") && !object.httpEtag.startsWith("W/") && value === object.httpEtag;
@@ -42,18 +70,38 @@ function ifRangeMatches(validator: string | null, object: StoredObjectInfo): boo
   return date !== null && date === wholeSeconds(object.uploaded);
 }
 
-function storedObjectResponse(read: StoredObjectRead, request: Request, headers: Headers): Response {
+function storedObjectResponse(
+  store: AssetStore,
+  ref: StoredObjectRef,
+  read: StoredObjectRead,
+  request: Request,
+  headers: Headers,
+  options: ServeStoredObjectOptions,
+): Response {
   headers.set("ETag", read.httpEtag);
   headers.set("Last-Modified", read.uploaded.toUTCString());
   headers.set("Accept-Ranges", "bytes");
   const precondition = evaluatePreconditions(request.headers, read);
-  if (precondition !== null || request.method === "HEAD" || !read.body) void read.body?.cancel();
+  const isFullGetBody = precondition === null && request.method === "GET" && !read.range && Boolean(read.body);
+
+  const { body: clientBody, cacheStatus } = populateEdgeCachedObject({
+    store,
+    ref,
+    request,
+    read,
+    contentType: headers.get("Content-Type") || "application/octet-stream",
+    isFullGetBody,
+    options,
+  });
+  headers.set("X-Flamingo-Cache", cacheStatus);
+
+  if (precondition !== null || request.method === "HEAD" || !clientBody) void clientBody?.cancel();
   if (precondition !== null) return new Response(null, { status: precondition, headers });
-  if (!read.body) {
+  if (!clientBody) {
     headers.set("Content-Range", `bytes */${read.sizeBytes}`);
     return new Response(null, { status: 416, headers });
   }
-  const body = request.method === "HEAD" ? null : read.body;
+  const body = request.method === "HEAD" ? null : clientBody;
   if (read.range) {
     const { offset, length } = read.range;
     headers.set("Content-Range", `bytes ${offset}-${offset + length - 1}/${read.sizeBytes}`);

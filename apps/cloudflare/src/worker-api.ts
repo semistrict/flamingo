@@ -110,7 +110,7 @@ export async function handleWorkerApiRequest(
       (await handleEmbedRequest(request, env, url)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??
-      (await handleAssetsRequest(request, env, url)) ??
+      (await handleAssetsRequest(request, env, url, ctx)) ??
       (await handleGitRequest(request, env, url)) ??
       (await handleRealtimeRequest(request, env, url));
     if (response) return response;
