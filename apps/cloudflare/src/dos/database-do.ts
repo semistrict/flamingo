@@ -52,6 +52,7 @@ import type {
   SealedIdentityPayload,
   StoredBinding,
 } from "@flamingo/core";
+import type { GitService } from "@flamingo/core/git";
 import type { AssetTarget } from "../asset-urls.ts";
 import type { WorkerBindings } from "../env.ts";
 import { jsonError } from "../http.ts";
@@ -61,6 +62,7 @@ import type { Consumer } from "./connections.ts";
 import type { SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
 import type { StarterImportPayload } from "./database-copy.ts";
+import type { GitDeployInfo, GitHttpReply, GitRepoStatus } from "./database-git.ts";
 import type {
   DatabaseInspectorOverview,
   DatabaseSummarizeCatalog,
@@ -839,6 +841,35 @@ export class DatabaseDO extends FlamingoDurableObject {
    */
   async listPageSlugAliases(auth: AuthContext, pageId?: string): Promise<Record<string, string[]>> {
     return this.stores.sitesStore.listPageSlugAliases(auth, pageId);
+  }
+
+  /* ----------------------------- Hosted Git Repository ----------------------------- */
+
+  async gitInfoRefs(auth: AuthContext, service: GitService, gitProtocol?: string | null): Promise<GitHttpReply> {
+    return this.stores.gitStore.gitInfoRefs(auth, service, gitProtocol);
+  }
+
+  async gitUploadPack(
+    auth: AuthContext,
+    requestBody: Uint8Array,
+    gitProtocol?: string | null,
+  ): Promise<GitHttpReply> {
+    return this.stores.gitStore.gitUploadPack(auth, requestBody, gitProtocol);
+  }
+
+  async gitReceivePack(auth: AuthContext, requestBody: Uint8Array): Promise<GitHttpReply> {
+    return this.stores.gitStore.gitReceivePack(auth, requestBody);
+  }
+
+  async getGitStatus(auth: AuthContext): Promise<GitRepoStatus> {
+    return this.stores.gitStore.getGitStatus(auth);
+  }
+
+  async recordGitDeploy(
+    auth: AuthContext,
+    input: { commit: string; ref?: string; force?: boolean },
+  ): Promise<GitDeployInfo> {
+    return this.stores.gitStore.recordGitDeploy(auth, input);
   }
 
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */

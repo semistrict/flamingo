@@ -239,6 +239,10 @@ export interface DatabaseLifecycleDependencies {
     DatabaseCheckpointsStore,
     "purgeSync" | "rewritePlaintextPartsSync" | "listRecentCheckpointsSync"
   >;
+  gitStore?: {
+    purgeAllGitObjects(): Promise<void>;
+    purgeSync(): void;
+  };
   pageSlugs: Pick<DatabasePageSlugsStore, "purgeSync">;
   liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresence" | "listPresenceSync" | "broadcastInvalidation">;
   sitesStore: Pick<DatabaseSitesStore, "computeSiteSummarySync">;

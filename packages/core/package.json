@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./csv": "./src/csv.ts"
+    "./csv": "./src/csv.ts",
+    "./git": "./src/git/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -347,6 +347,32 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; checkpointId: string },
   ): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
+  databaseGitStatus?(
+    auth: AuthContext,
+    input: { databaseId: string },
+  ): Promise<{
+    orgId: string;
+    databaseId: string;
+    gitUrl: string;
+    head: string;
+    refs: Array<{ name: string; oid: string }>;
+    objectCount: number;
+    deploy: {
+      commit: string;
+      ref: string;
+      deployedAt: string;
+      deployedBy: string | null;
+    } | null;
+  }>;
+  databaseRecordGitDeploy?(
+    auth: AuthContext,
+    input: { databaseId: string; commit: string; ref?: string; force?: boolean },
+  ): Promise<{
+    commit: string;
+    ref: string;
+    deployedAt: string;
+    deployedBy: string | null;
+  }>;
   rulesGet(auth: AuthContext, input: { databaseId: string }): Promise<ActiveRulesBundle>;
   rulesPlan(auth: AuthContext, input: { databaseId: string; bundle: DatabaseRulesBundle }): Promise<RulesPlanResult>;
   rulesApply(

@@ -18,6 +18,7 @@ export function renderShell(
   shellThemeMarkup = "",
   canonicalUrl?: string,
   pageTitle?: string,
+  emulatorBarUrl?: string,
 ): string {
   const trimmedPageTitle = pageTitle?.trim();
   const displayTitle =
@@ -65,7 +66,7 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 <body>
 <iframe id="${SITE_FRAME_ELEMENT_ID}" title="${title}" sandbox="${SITE_SANDBOX_FLAGS}" allow="clipboard-write; fullscreen" data-src="${escapeHtml(sandboxUrl)}"></iframe>
 <script type="application/json" id="${SHELL_CONFIG_ELEMENT_ID}">${jsonForScript(config)}</script>
-<script src="${SHELL_SCRIPT_URL}" defer></script>
+<script src="${SHELL_SCRIPT_URL}" defer></script>${emulatorBarUrl ? `\n<script src="${escapeHtml(emulatorBarUrl)}" defer></script>` : ""}
 </body>
 </html>
 `;

@@ -5,6 +5,7 @@ import type { Env } from "../env.ts";
 import { DatabaseCheckpointsStore } from "./database-checkpoints.ts";
 import { DatabaseCopyStore } from "./database-copy.ts";
 import { createDatabaseCoreStores, type DatabaseCoreStores } from "./database-core-stores.ts";
+import { DatabaseGitStore } from "./database-git.ts";
 import { DatabaseLifecycleStore, USAGE_FLUSH_BATCH, type DbMeta } from "./database-lifecycle.ts";
 import { actorFromAuth, DatabaseObservabilityStore } from "./database-observability.ts";
 import { createDatabaseRuntimeStores, type DatabaseRuntimeStores } from "./database-runtime-stores.ts";
@@ -21,6 +22,7 @@ export type DatabaseTaskKind =
 export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores {
   checkpoints: DatabaseCheckpointsStore;
   copyStore: DatabaseCopyStore;
+  gitStore: DatabaseGitStore;
   observability: DatabaseObservabilityStore;
   lifecycle: DatabaseLifecycleStore;
   scheduleTaskSync(kind: DatabaseTaskKind, runAt: number): void;
@@ -240,6 +242,14 @@ export function createDatabaseStores(input: {
     syncSiteSummaryToOrg: (dbMeta) => runtime.sitesStore.syncSiteSummaryToOrg(dbMeta),
   });
 
+  const gitStore = new DatabaseGitStore({
+    ...storage,
+    objects: core.objects,
+    audit: core.audit,
+    ...authDeps,
+    actorFromAuth,
+  });
+
   observability = new DatabaseObservabilityStore({
     env,
     logs: core.logs,
@@ -264,6 +274,7 @@ export function createDatabaseStores(input: {
     rulesStore: runtime.rulesStore,
     sessions: runtime.sessions,
     checkpoints,
+    gitStore,
     pageSlugs: core.pageSlugs,
     liveQuery: runtime.liveQuery,
     sitesStore: runtime.sitesStore,
@@ -283,6 +294,7 @@ export function createDatabaseStores(input: {
     ...runtime,
     checkpoints,
     copyStore,
+    gitStore,
     observability,
     lifecycle,
     scheduleTaskSync,

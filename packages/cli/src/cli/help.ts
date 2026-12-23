@@ -6,6 +6,7 @@ import { GLOBAL_OPTIONS } from "./options.ts";
 const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Setup & Context",
   "Project Sync (flamingo.jsonc)",
+  "Local Emulator & Dev",
   "Docs & Agent Skills (Offline)",
   "Hosted Sites (flamingo:pages)",
   "Preview Browser",

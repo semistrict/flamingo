@@ -1,0 +1,36 @@
+{
+  "name": "@flamingo/emulator",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build:runtime": "node scripts/build-runtime.ts",
+    "typecheck": "pnpm run build:runtime && tsc --noEmit",
+    "test": "pnpm run build:runtime && vitest run"
+  },
+  "dependencies": {
+    "@bouncer/client": "^0.18.0",
+    "@flamingo/client": "workspace:*",
+    "@flamingo/commands": "workspace:*",
+    "@flamingo/core": "workspace:*",
+    "@flamingo/mcp": "workspace:*",
+    "@flamingo/protocol": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0",
+    "acorn": "^8.19.2",
+    "agents": "^0.35.0",
+    "capnweb": "^0.13.1",
+    "jose": "^6.2.19",
+    "ws": "^8.21.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2"
+  }
+}

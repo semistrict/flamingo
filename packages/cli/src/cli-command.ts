@@ -8,6 +8,8 @@ export interface CliIo {
   stderr: (msg: string) => void;
   /** Optional raw binary stdout writer (defaults to `process.stdout.write`). */
   stdoutBytes?: (bytes: Uint8Array) => void;
+  /** Optional raw stdin text for non-interactive stdin commands like `git-credential` (used in tests). */
+  stdinText?: string;
   /** Optional browser URL opener for interactive flows like `flamingo login` (real CLI sets `openBrowser`; omitted in tests). */
   openUrl?: (url: string) => void;
   /** Whether stdout is an interactive TTY (enables ANSI JSON highlighting when `< 50 KB` and `NO_COLOR` is unset). */
@@ -48,6 +50,7 @@ export interface CliArgs {
 export type CliCommandCategory =
   | "Setup & Context"
   | "Project Sync (flamingo.jsonc)"
+  | "Local Emulator & Dev"
   | "Docs & Agent Skills (Offline)"
   | "Hosted Sites (flamingo:pages)"
   | "Preview Browser"

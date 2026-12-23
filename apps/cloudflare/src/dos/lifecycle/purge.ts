@@ -108,6 +108,7 @@ export async function purgeAllData(
       await state.activeUsageFlush.catch(() => {});
     }
     await deps.assetsStore.purgeAllAssets();
+    await deps.gitStore?.purgeAllGitObjects();
     const { returnedOps, returnedStorageBytes, freedUsedStorageBytes, quotaResetsAt } =
       deps.transactionSync(() => {
         const quotaResetsAt = getMetaValue(deps.sql, "quota_resets_at");
@@ -180,6 +181,7 @@ export async function purgeAllData(
         deps.rulesStore.purgeSync();
         deps.sessions.purgeSync();
         deps.checkpoints.purgeSync();
+        deps.gitStore?.purgeSync();
         deps.pageSlugs.purgeSync();
         deps.liveQuery.purgeSync();
         deps.keyring.purgeSync();

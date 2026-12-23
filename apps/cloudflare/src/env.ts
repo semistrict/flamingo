@@ -1,8 +1,42 @@
 import type { BrowserWorker } from "@cloudflare/puppeteer";
+import type { OrgThemeRecord, PageThemeMode } from "@flamingo/protocol";
+import type { RpcSessionOptions } from "capnweb";
+import type { BrowserSession } from "./bouncer/types.ts";
 import type { OrgDO } from "./dos/org-do.ts";
 import type { UserDO } from "./dos/user-do.ts";
 import type { MemberDO } from "./dos/member-do.ts";
 import type { DatabaseDO } from "./dos/database-do.ts";
+import type { VerifiedSandboxToken } from "./sites/sandbox-token.ts";
+
+/**
+ * In-memory runtime hooks attached exclusively by `@flamingo/emulator` (Node local emulator).
+ * Never declared in `cloudflare.config.ts` and never configurable via environment variables,
+ * so production and Preview Workers always see `env.EMULATOR === undefined`.
+ */
+export interface EmulatorHooks {
+  /** Local browser session lookup (cookie or `<handle>.localhost` host) without Bouncer. */
+  readSession(request: Request): Promise<BrowserSession>;
+  /** Handle emulator-only control routes (`/_emulator/*`, `/__flamingo/emulator-bar.js`). */
+  handleRequest?(request: Request, url: URL): Promise<Response | null>;
+  /** Handle Cap'n Web `/rpc` in Node without Cloudflare's `newWorkersRpcResponse`. */
+  handleRpc?(request: Request, mainTarget: unknown, options: RpcSessionOptions): Promise<Response>;
+  /** Optional script URL injected into the site shell for the local multi-user switcher bar. */
+  shellBarScriptUrl?: string;
+  /** True when proxying sandbox requests to a local upstream dev server (e.g. Vite HMR). */
+  upstreamConfigured?: boolean;
+  /** Serve `/sandbox/<token>/*` from the upstream dev server while preserving Flamingo's sandbox contract. */
+  serveUpstreamSandbox?(input: {
+    request: Request;
+    sandbox: VerifiedSandboxToken;
+    token: string;
+    route: string;
+    search: string;
+    themeRecord: OrgThemeRecord | null;
+    themeMode: PageThemeMode;
+    injectPageBridge: boolean;
+    injectHtml: (html: string, themeMarkup: string) => string;
+  }): Promise<Response>;
+}
 
 /**
  * What the Worker's handlers and Durable Objects run with: the configured bindings
@@ -69,6 +103,9 @@ export interface Env {
 
   /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
   FEATURED_TEMPLATES?: string;
+
+  /** In-memory local emulator hooks (only attached by `@flamingo/emulator` in Node; always undefined on Cloudflare). */
+  EMULATOR?: EmulatorHooks;
 }
 
 type DurableObjectNamespaceKey = "ORG_DO" | "USER_DO" | "MEMBER_DO" | "DATABASE_DO";

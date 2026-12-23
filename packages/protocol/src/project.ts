@@ -285,6 +285,8 @@ export const ProjectPagesConfigSchema = z
   .object({
     /** Directory relative to the project root containing site files (default: `"pages"`). */
     dir: z.string().min(1).optional(),
+    /** Optional shell command that compiles source files into `pages.dir` before `sync` or `dev`. */
+    build: z.string().trim().min(1).max(1000).optional(),
     /** Mark `/index.html` with `spaFallback: true`. */
     spa: z.boolean().optional(),
     /** White-label HTML pages by hiding the Flamingo top bar. */
@@ -304,6 +306,46 @@ export const ProjectPagesConfigSchema = z
   })
   .strict();
 export type ProjectPagesConfig = z.infer<typeof ProjectPagesConfigSchema>;
+
+const DEV_USER_HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+/** An emulated user provisioned by `flamingo dev` / `@flamingo/emulator` for local multi-user testing. */
+export const ProjectDevUserSpecSchema = z
+  .object({
+    /** Short lowercase handle (also usable as `http://<handle>.localhost:<port>`). */
+    handle: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(DEV_USER_HANDLE_RE, "Handle must be 1-32 lowercase letters, digits, or hyphens."),
+    /** Display name shown in the site shell and `$actor`. */
+    name: z.string().trim().min(1).max(120),
+    /** Optional email address stored on the emulated user's profile and claims. */
+    email: z.string().trim().min(1).max(254).optional(),
+    /** Organization roles (default: `["member"]`; include `"admin"` for org admin). */
+    orgRoles: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
+    /** Database-scoped roles granted on the local project database (e.g. `["owner"]`, `["editor"]`, `["viewer"]`). */
+    dbRoles: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
+    /** Optional separate organization key (e.g. `"other"`) to test cross-org isolation (`ORG_MISMATCH`). */
+    org: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+export type ProjectDevUserSpec = z.infer<typeof ProjectDevUserSpecSchema>;
+
+/** Optional local development / emulator settings (`flamingo dev`); ignored by production `flamingo sync`. */
+export const ProjectDevConfigSchema = z
+  .object({
+    /** Local frontend dev server URL to proxy through `/sandbox/<token>/*` for HMR (e.g. `"http://localhost:5173"`). */
+    upstream: z
+      .string()
+      .url()
+      .refine((u) => u.startsWith("http://") || u.startsWith("https://"), "Must be an http:// or https:// URL.")
+      .optional(),
+    /** Additional or custom emulated users beyond the built-in owner/member/viewer presets. */
+    users: z.array(ProjectDevUserSpecSchema).max(64).optional(),
+  })
+  .strict();
+export type ProjectDevConfig = z.infer<typeof ProjectDevConfigSchema>;
 
 export const ProjectSeedDocumentSchema = z
   .object({
@@ -371,6 +413,8 @@ export const DatabaseProjectManifestSchema = z
     template: DatabaseTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */
     seed: z.string().min(1).optional(),
+    /** Optional local emulator settings (`flamingo dev`); ignored by production `flamingo sync`. */
+    dev: ProjectDevConfigSchema.optional(),
   })
   .strict();
 export type DatabaseProjectManifest = z.infer<typeof DatabaseProjectManifestSchema>;

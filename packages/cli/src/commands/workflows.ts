@@ -20,6 +20,8 @@ import { ROLES_COMMANDS } from "./workflows/roles.ts";
 import { THEME_COMMANDS } from "./workflows/theme.ts";
 import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
 import { DATABASE_COMMANDS } from "./workflows/database.ts";
+import { DEV_COMMANDS } from "./workflows/dev.ts";
+import { GIT_COMMANDS } from "./workflows/git.ts";
 import { ORG_TEAMS_COMMANDS } from "./workflows/org-teams.ts";
 import { APIS_CONNECTIONS_COMMANDS } from "./workflows/apis-connections.ts";
 
@@ -64,6 +66,8 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...OPEN_COMMANDS,
   ...COMPLETE_COMMANDS,
   ...PROJECT_COMMANDS,
+  ...GIT_COMMANDS,
+  ...DEV_COMMANDS,
   ...STARTERS_COMMANDS,
   ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,

@@ -91,7 +91,11 @@ export type SiteBridgeRpc = SiteBridgeApi & {
  * Fails open (returns null / no-ops) if the shell does not expose cache methods.
  */
 class BridgeCacheStorage implements FlamingoCacheStorage {
-  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {}
+  private readonly bridge: RpcStub<SiteBridgeApi>;
+
+  constructor(bridge: RpcStub<SiteBridgeApi>) {
+    this.bridge = bridge;
+  }
 
   async get(key: string): Promise<string | null> {
     try {
@@ -133,8 +137,10 @@ class BridgeCacheStorage implements FlamingoCacheStorage {
  */
 export class BridgeTransport implements FlamingoTransport {
   readonly cache: FlamingoCacheStorage;
+  private readonly bridge: RpcStub<SiteBridgeApi>;
 
-  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {
+  constructor(bridge: RpcStub<SiteBridgeApi>) {
+    this.bridge = bridge;
     this.cache = new BridgeCacheStorage(bridge);
   }
 
@@ -293,13 +299,14 @@ function connectToShell(): MessagePort {
 class SiteHandle implements FlamingoSite {
   readonly viewer: SiteViewer;
   readonly apis: FlamingoSite["apis"];
+  readonly info: SiteInfo;
+  private readonly bridge: RpcStub<SiteBridgeRpc>;
   #discovery?: Promise<PageApiStatus[]>;
   #fallbackListeners = new Set<(location: SiteLocation) => void>();
 
-  constructor(
-    private readonly bridge: RpcStub<SiteBridgeRpc>,
-    readonly info: SiteInfo,
-  ) {
+  constructor(bridge: RpcStub<SiteBridgeRpc>, info: SiteInfo) {
+    this.bridge = bridge;
+    this.info = info;
     this.viewer = info.viewer;
     // Only list() needs discovery. Share the in-flight request, then read fresh on
     // subsequent calls. A failed prefetch must never prevent database access.

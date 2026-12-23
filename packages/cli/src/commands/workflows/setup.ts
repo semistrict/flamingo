@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { FLAMINGO_COMMANDS, isCommandPermitted, type ScopeRequirement } from "@flamingo/commands";
 import { FlamingoError, normalizeScopes, type OrgOverview } from "@flamingo/protocol";
@@ -299,22 +298,10 @@ const statusCommand: CliCommand = {
   },
 };
 
-const devCommand: CliCommand = {
-  path: ["dev"],
-  category: "Setup & Context",
-  summary: "Run the local Flamingo server (in a Flamingo checkout)",
-  run: () =>
-    new Promise<number>((resolve) => {
-      const child = spawn("pnpm", ["--filter", "@flamingo/cloudflare", "dev"], { stdio: "inherit" });
-      child.on("close", (code) => resolve(code ?? 0));
-    }),
-};
-
 export const SETUP_COMMANDS = [
   loginCommand,
   logoutCommand,
   authScopesCommand,
   useCommand,
   statusCommand,
-  devCommand,
 ] as const;

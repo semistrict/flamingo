@@ -56,6 +56,18 @@ function closeSocketSafe(ws: WebSocket, code: number, reason: string): void {
   }
 }
 
+/**
+ * Return a Cloudflare Workers 101 WebSocket upgrade Response, falling back cleanly under Node
+ * (where standard Fetch `Response` forbids status 101) for `@flamingo/emulator`.
+ */
+function webSocketUpgradeResponse(client: WebSocket): Response {
+  try {
+    return new Response(null, { status: 101, webSocket: client });
+  } catch {
+    return { status: 101, webSocket: client, headers: new Headers() } as unknown as Response;
+  }
+}
+
 async function handlePendingAuthFrame(
   ctx: LiveQueryContext,
   ws: WebSocket,
@@ -181,7 +193,7 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
       closeSocketSafe(server, 1008, "Authentication timeout");
     }, PENDING_AUTH_TIMEOUT_MS);
     state.timers.set(socketId, timer);
-    return new Response(null, { status: 101, webSocket: client });
+    return webSocketUpgradeResponse(client);
   }
 
   const parsedPreAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
@@ -241,7 +253,7 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
   server.serializeAttachment(attachment);
   // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
   ctx.auth.storeSocketAuthSync(socketId, preAuth);
-  return new Response(null, { status: 101, webSocket: client });
+  return webSocketUpgradeResponse(client);
 }
 
 export async function handleMessage(

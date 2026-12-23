@@ -6,6 +6,7 @@ import {
   type OrgOverview,
   type OrgThemeRecord,
 } from "@flamingo/protocol";
+import { gitRemoteUrlFor } from "../api/git-api.ts";
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth, orgMemberOnly } from "../auth.ts";
 import { cloneDatabase } from "../copies.ts";
 import { resolveDatabaseSiteUrl } from "../lib/site-url.ts";
@@ -55,6 +56,8 @@ type OrgWorkspaceMethods = Pick<
   | "databaseDelete"
   | "databaseCheckpoint"
   | "databaseRollback"
+  | "databaseGitStatus"
+  | "databaseRecordGitDeploy"
   | "usageReport"
 >;
 
@@ -346,6 +349,40 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
     databaseRollback: (auth, input) => {
       assertDatabaseGrant(auth, input.databaseId);
       return rollbackDatabase(env, auth, input.databaseId, input.checkpointId);
+    },
+    databaseGitStatus: async (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      const status = await dbStub(auth, input.databaseId).getGitStatus(auth);
+      return {
+        orgId: auth.orgId,
+        databaseId: input.databaseId,
+        gitUrl: gitRemoteUrlFor(origin, auth.orgId, input.databaseId),
+        head: status.head,
+        refs: status.refs.map((r) => ({ name: r.name, oid: r.oid })),
+        objectCount: status.objectCount,
+        deploy: status.deploy
+          ? {
+              commit: status.deploy.commit,
+              ref: status.deploy.ref,
+              deployedAt: status.deploy.deployedAt,
+              deployedBy: status.deploy.deployedBy,
+            }
+          : null,
+      };
+    },
+    databaseRecordGitDeploy: async (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      const deploy = await dbStub(auth, input.databaseId).recordGitDeploy(auth, {
+        commit: input.commit,
+        ...(input.ref !== undefined ? { ref: input.ref } : {}),
+        ...(input.force !== undefined ? { force: input.force } : {}),
+      });
+      return {
+        commit: deploy.commit,
+        ref: deploy.ref,
+        deployedAt: deploy.deployedAt,
+        deployedBy: deploy.deployedBy,
+      };
     },
     usageReport: async (auth, { databaseId }) => {
       const org = await authorizedCatalog(env, auth, "billing:read", databaseId ? [databaseId] : undefined);

@@ -3,6 +3,7 @@ import { DATABASE_AUDIT_SQL } from "./audit-log.ts";
 import { CHANGE_LOG_TABLES_SQL } from "./change-log.ts";
 import { ASSET_TABLES_SQL } from "./database-assets.ts";
 import { CHECKPOINT_COLUMN_MIGRATIONS, CHECKPOINTS_TABLES_SQL } from "./database-checkpoints.ts";
+import { GIT_TABLES_SQL } from "./database-git.ts";
 import { IDEMPOTENCY_TABLE_SQL } from "./database-idempotency.ts";
 import { FULL_TEXT_TABLE_SQL, INDEX_TABLES_SQL, VECTOR_TABLES_SQL } from "./database-indexes.ts";
 import { KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
@@ -87,6 +88,7 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   deps.forgetDeclaredHashesSync();
   sql.exec(OBJECT_TABLES_SQL);
   sql.exec(UPLOAD_TABLES_SQL);
+  sql.exec(GIT_TABLES_SQL);
   // The org this database belongs to was first stored as `tenant_id`.
   sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
   deps.retireDeveloperRoleSync();

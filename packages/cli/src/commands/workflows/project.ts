@@ -13,6 +13,7 @@ import {
   watchProjectDirectory,
   type SyncSection,
 } from "../../project.ts";
+import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { withProcessSignals } from "./shared.ts";
 
 /** Derive a fallback database name from a POSIX or Windows project directory path. */
@@ -77,6 +78,7 @@ const syncCommand: CliCommand = {
     seed: { type: "boolean", description: "Also insert missing records from seed.jsonc / seed.json" },
     "no-checkpoint": { type: "boolean", description: "Skip the automatic pre-sync safety checkpoint" },
     "no-lint": { type: "boolean", description: "Override HTML lint/validation errors and push anyway" },
+    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc before syncing" },
     only: {
       type: "string",
       valueName: "list",
@@ -88,6 +90,19 @@ const syncCommand: CliCommand = {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const only = parseOnlySections(options.only);
     const isDryRun = options["dry-run"] === true;
+    const skipBuild = options["no-build"] === true;
+    const pagesSelected = !only || only.length === 0 || only.includes("pages");
+
+    if (!isDryRun && !skipBuild && pagesSelected) {
+      const preflight = await readProjectManifestOnly(targetDir);
+      if (preflight?.manifest.pages?.build) {
+        ctx.io.stderr(`Running pages.build: ${preflight.manifest.pages.build}`);
+        await runProjectPagesBuild(targetDir, preflight.manifest.pages.build, {
+          env: ctx.io.env,
+          onOutput: (line) => ctx.io.stderr(line),
+        });
+      }
+    }
 
     if (options.prune === true && !isDryRun) {
       const confirmed = await confirmDestructiveAction(ctx, "sync --prune", {

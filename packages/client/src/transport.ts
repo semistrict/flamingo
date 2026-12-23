@@ -109,12 +109,22 @@ class SharedRealtimeSocket {
   private expiresAt: number | null = null;
   private principalId: string | null | undefined;
 
+  private readonly url: string;
+  private readonly WsCtor: typeof globalThis.WebSocket;
+  private readonly getToken?: () => string | null | Promise<string | null>;
+  private readonly sessionId?: string;
+
   constructor(
-    private readonly url: string,
-    private readonly WsCtor: typeof globalThis.WebSocket,
-    private readonly getToken?: () => string | null | Promise<string | null>,
-    private readonly sessionId?: string,
-  ) {}
+    url: string,
+    WsCtor: typeof globalThis.WebSocket,
+    getToken?: () => string | null | Promise<string | null>,
+    sessionId?: string,
+  ) {
+    this.url = url;
+    this.WsCtor = WsCtor;
+    this.getToken = getToken;
+    this.sessionId = sessionId;
+  }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
     const sub: ActiveRealtimeSub = {
@@ -453,6 +463,7 @@ class SharedRealtimeSocket {
  * (the page is inside another app) through `root.embeddedSite()`, `getToken` returning its credential.
  */
 export class HttpTransport implements FlamingoTransport {
+  private readonly config: FlamingoClientConfig & { mode?: "token" | "site" | "embed"; enforceRules?: boolean };
   private readonly baseUrl: string;
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly WsCtor: typeof globalThis.WebSocket;
@@ -460,8 +471,9 @@ export class HttpTransport implements FlamingoTransport {
   readonly cache?: FlamingoCacheStorage;
 
   constructor(
-    private readonly config: FlamingoClientConfig & { mode?: "token" | "site" | "embed"; enforceRules?: boolean },
+    config: FlamingoClientConfig & { mode?: "token" | "site" | "embed"; enforceRules?: boolean },
   ) {
+    this.config = config;
     this.baseUrl = config.url.replace(/\/+$/, "");
     this.fetchFn = config.fetch ?? globalThis.fetch.bind(globalThis);
     this.WsCtor = config.WebSocket ?? globalThis.WebSocket;

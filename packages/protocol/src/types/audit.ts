@@ -36,6 +36,8 @@ const AUDIT_ACTIONS = [
   "apis.remove",
   "bindings.install",
   "bindings.remove",
+  "git.push",
+  "git.deploy",
 ] as const;
 
 const AuditActionSchema = z.enum(AUDIT_ACTIONS);
@@ -54,6 +56,7 @@ const AUDIT_RESOURCE_TYPES = [
   "page",
   "api",
   "binding",
+  "git",
 ] as const;
 const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
 export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -7,6 +8,7 @@ import { syncEmbeddedDocs } from "./sync-docs.ts";
 // Publish only the Node entrypoint. The workspace packages and the separately hosted
 // Bouncer client must all resolve at build time, without any consumer registry setup.
 syncEmbeddedDocs();
+execFileSync("node", ["../emulator/scripts/build-runtime.ts"], { stdio: "inherit" });
 mkdirSync("dist", { recursive: true });
 const { metafile } = await build({
   entryPoints: ["src/bin.ts"],
@@ -17,6 +19,12 @@ const { metafile } = await build({
   format: "esm",
   minify: true,
   metafile: true,
+  // CJS dependencies bundled into the ESM CLI (such as `ws`) use `require("events")`, etc.
+  banner: {
+    js: 'import { createRequire as __flCreateRequire } from "node:module"; const require = __flCreateRequire(import.meta.url);',
+  },
+  // Optional native performance addons of `ws` (pure JS fallback is bundled).
+  external: ["bufferutil", "utf-8-validate"],
 });
 chmodSync("dist/flamingo.js", 0o755);
 

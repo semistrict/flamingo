@@ -42,10 +42,18 @@ export function mintSandboxToken(
   } satisfies SandboxTokenPayload);
 }
 
+export interface VerifiedSandboxToken {
+  auth: AuthContext;
+  orgId: string;
+  databaseId: string;
+  hideChrome?: boolean;
+  embed?: boolean;
+}
+
 export async function readSandboxToken(
   env: Env,
   token: string,
-): Promise<{ auth: AuthContext; orgId: string; databaseId: string; hideChrome?: boolean; embed?: boolean } | null> {
+): Promise<VerifiedSandboxToken | null> {
   const now = Date.now();
   const payload = await unsealJson<SandboxTokenPayload>(env, "sandbox-token", token);
   if (

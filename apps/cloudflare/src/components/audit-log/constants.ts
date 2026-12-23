@@ -33,6 +33,8 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   "apis.remove": "Removed API",
   "bindings.install": "Installed binding",
   "bindings.remove": "Removed binding",
+  "git.push": "Pushed Git refs",
+  "git.deploy": "Deployed Git commit",
 };
 
 export const ORG_FILTER_ACTIONS: AuditAction[] = [
@@ -75,6 +77,8 @@ export const DB_FILTER_ACTIONS: AuditAction[] = [
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
+  "git.push",
+  "git.deploy",
 ];
 
 export const DATE_PRESET_OPTIONS: ReadonlyArray<{ value: AuditDatePreset; label: string }> = [
@@ -94,7 +98,9 @@ export function actionTone(action: AuditAction): string {
     action === "pages.publish" ||
     action === "apis.install" ||
     action === "bindings.install" ||
-    action === "agent.register"
+    action === "agent.register" ||
+    action === "git.push" ||
+    action === "git.deploy"
   ) {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200";
   }
@@ -182,6 +188,21 @@ export function formatDetails(entry: AuditLogEntry): string {
     case "org.theme.set":
     case "org.theme.reset":
       return typeof d.version === "number" ? `v${d.version}` : "";
+    case "git.deploy": {
+      const sha = typeof d.commit === "string" ? d.commit.slice(0, 12) : "";
+      const ref = typeof d.ref === "string" ? d.ref : "";
+      return [ref, sha].filter(Boolean).join(" · ");
+    }
+    case "git.push": {
+      const refs = Array.isArray(d.refs) ? d.refs : [];
+      return refs
+        .map((r) => {
+          const item = r as { ref?: string; newOid?: string };
+          return item.ref ? `${item.ref}${item.newOid ? ` (${item.newOid.slice(0, 8)})` : ""}` : "";
+        })
+        .filter(Boolean)
+        .join(", ");
+    }
     default:
       return Object.keys(d).length > 0 ? JSON.stringify(d) : "";
   }

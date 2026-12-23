@@ -174,6 +174,23 @@ export async function serveShell(
     }
     throw err;
   }
+  if (!page && env.EMULATOR?.upstreamConfigured && isLikelyHtmlSiteRoute(site.route)) {
+    const dbMeta = await env.ORG_DO.getByName(doNames.org(site.orgId))
+      .getDatabaseMeta(site.databaseId)
+      .catch(() => null);
+    page = {
+      pageId: "upstream-dev",
+      route: site.route || "/",
+      contentType: "text/html; charset=utf-8",
+      body: "",
+      cacheControl: "private, no-store",
+      etag: '"upstream-dev"',
+      hideChrome: false,
+      comments: true,
+      themeMode: "inherit",
+      databaseName: dbMeta?.name ?? "Local App",
+    };
+  }
   if (!page) {
     if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
     const notFoundHeaders = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
@@ -258,7 +275,17 @@ export async function serveShell(
     route: site.route,
   });
   return new Response(
-    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup, canonicalUrl, page.title),
+    request.method === "HEAD"
+      ? null
+      : renderShell(
+          config,
+          sandboxUrl,
+          shellBg,
+          shellThemeMarkup,
+          canonicalUrl,
+          page.title,
+          env.EMULATOR?.shellBarScriptUrl,
+        ),
     { headers },
   );
 }

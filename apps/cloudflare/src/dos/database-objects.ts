@@ -152,6 +152,12 @@ export class DatabaseObjects {
     return this.#newObject((keyId) => sitePreviewObjectKey(orgId, databaseId, keyId));
   }
 
+  /** Where a large Git object (`> 64 KiB`) is written in object storage under a per-object SSE-C key. */
+  async newGitObject(oid: string): Promise<NewObject> {
+    const { orgId, databaseId } = this.#scope();
+    return this.#newObject((keyId) => `orgs/${orgId}/dbs/${databaseId}/git/${oid}.${keyId}`);
+  }
+
   /**
    * How to read the stored site preview, or `null` when it must not be served: not this database's
    * preview, or a legacy one stored without a customer key (it is rendered again, encrypted).

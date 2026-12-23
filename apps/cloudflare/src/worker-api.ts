@@ -31,6 +31,7 @@ import { handleConsolePersonalConnectionsRequest } from "./api/console-personal-
 import { handleOAuthRequest } from "./api/oauth-api.ts";
 import { handleDocsRequest } from "./api/docs-api.ts";
 import { handleAssetsRequest } from "./api/assets-api.ts";
+import { handleGitRequest } from "./api/git-api.ts";
 import { handleRealtimeRequest } from "./api/realtime-api.ts";
 import { handleEmbedRequest } from "./api/embed-api.ts";
 
@@ -51,6 +52,11 @@ export async function handleWorkerApiRequest(
     if (secretError) return jsonError(secretError);
 
     const url = new URL(request.url);
+
+    if (env.EMULATOR?.handleRequest) {
+      const emulatorResponse = await env.EMULATOR.handleRequest(request, url);
+      if (emulatorResponse) return emulatorResponse;
+    }
 
     const accountResponse =
       (await handleBouncerRequest(request, env)) ??
@@ -85,7 +91,11 @@ export async function handleWorkerApiRequest(
       const sameOrigin = isSameOriginRequest(request, url);
       const session = sameOrigin ? await apiSession(request, env) : null;
       const previewCookie = sameOrigin ? sitePreviewCookieFrom(request) : null;
-      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie), RPC_SESSION_OPTIONS);
+      const rpcRoot = new FlamingoRpcRoot(env, url.origin, session, previewCookie);
+      if (env.EMULATOR?.handleRpc) {
+        return await env.EMULATOR.handleRpc(request, rpcRoot, RPC_SESSION_OPTIONS);
+      }
+      return await newWorkersRpcResponse(request, rpcRoot, RPC_SESSION_OPTIONS);
     }
 
     const oauth = await handleOAuthRequest(request, env, url);
@@ -103,6 +113,7 @@ export async function handleWorkerApiRequest(
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??
       (await handleAssetsRequest(request, env, url)) ??
+      (await handleGitRequest(request, env, url)) ??
       (await handleRealtimeRequest(request, env, url));
     if (response) return response;
 

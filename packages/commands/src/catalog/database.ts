@@ -14,21 +14,28 @@ export const DATABASE_COMMANDS = [
     name: "database_inspect",
     title: "Inspect Database",
     description: [
-      "Read a database's metadata or control-plane audit log (choose `section`, default `'summary'`):",
+      "Read a database's metadata, Git repo status, or control-plane audit log (choose `section`, default `'summary'`):",
       "`summary` — name, folder, collections with document counts and timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, and template status;",
+      "`git` — hosted Git remote URL, HEAD, refs, object count, and last deployed commit SHA;",
       "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, templates, rules, roles, checkpoints/rollbacks, hosted page publishes, API changes; excludes ordinary record CRUD).",
     ].join(" "),
     requiredScopes: ["org:read"],
     input: z.object({
       databaseId,
       section: z
-        .enum(["summary", "audit_log"])
+        .enum(["summary", "git", "audit_log"])
         .default("summary")
         .describe("Which database view to inspect (default 'summary')."),
       ...AuditFilterShape,
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input): Promise<unknown> => {
+      if (input.section === "git") {
+        if (!backend.databaseGitStatus) {
+          throw new Error("Git repository inspection is not supported by this backend.");
+        }
+        return backend.databaseGitStatus(auth, { databaseId: input.databaseId });
+      }
       if (input.section === "audit_log") {
         return backend.databaseAuditLog(auth, {
           databaseId: input.databaseId,
@@ -57,6 +64,7 @@ export const DATABASE_COMMANDS = [
       "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
       "`checkpoint` — save a checkpoint before risky writes or rule updates (`databaseId`, optional `label`);",
       `\`rollback\` — restore a database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`databaseId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
+      "`record_deploy` — stamp the deployed Git commit SHA on the database after pushing source and publishing compiled output (rejects stale non-descendant commits unless `force: true`);",
       "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves databases back to Unfiled) a shared organization folder.",
     ].join(" "),
     requiredScopes: ["db:manage"],
@@ -70,6 +78,7 @@ export const DATABASE_COMMANDS = [
             "delete",
             "checkpoint",
             "rollback",
+            "record_deploy",
             "folder_create",
             "folder_rename",
             "folder_delete",
@@ -106,6 +115,9 @@ export const DATABASE_COMMANDS = [
         confirmDatabaseId: z.string().min(1).optional().describe("For delete: must match databaseId."),
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
         checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
+        commit: z.string().regex(/^[0-9a-fA-F]{40}$/).optional().describe("For record_deploy: 40-char Git commit SHA-1."),
+        ref: z.string().min(1).max(256).optional().describe("For record_deploy: Git ref deployed (default HEAD)."),
+        allowNonDescendant: z.boolean().optional().describe("For record_deploy: allow deploying a non-descendant commit (e.g. rollback)."),
       })
       .superRefine((input, ctx) => {
         switch (input.action) {
@@ -184,6 +196,11 @@ export const DATABASE_COMMANDS = [
           case "rollback": {
             if (!input.databaseId) ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='rollback'." });
             if (!input.checkpointId) ctx.addIssue({ code: "custom", path: ["checkpointId"], message: "checkpointId is required for action='rollback'." });
+            break;
+          }
+          case "record_deploy": {
+            if (!input.databaseId) ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='record_deploy'." });
+            if (!input.commit) ctx.addIssue({ code: "custom", path: ["commit"], message: "commit (40-char SHA-1) is required for action='record_deploy'." });
             break;
           }
           case "folder_create": {
@@ -287,6 +304,17 @@ export const DATABASE_COMMANDS = [
             databaseId: input.databaseId!,
             checkpointId: input.checkpointId!,
           });
+        case "record_deploy": {
+          if (!backend.databaseRecordGitDeploy) {
+            throw new Error("Recording Git deployments is not supported by this backend.");
+          }
+          return backend.databaseRecordGitDeploy(auth, {
+            databaseId: input.databaseId!,
+            commit: input.commit!,
+            ...(input.ref !== undefined ? { ref: input.ref } : {}),
+            ...(input.allowNonDescendant !== undefined ? { force: input.allowNonDescendant } : {}),
+          });
+        }
         case "folder_create":
           return backend.folderCreate(auth, { name: input.name! });
         case "folder_rename":

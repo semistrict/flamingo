@@ -4,11 +4,15 @@ import type { FlamingoTransport } from "../transport.ts";
 /** Pending Asset wrapper resolved automatically by `@flamingo/client` on write. */
 export class AssetUpload {
   readonly kind = "flamingo_asset_upload" as const;
-  constructor(
-    readonly data: Blob | Uint8Array,
-    readonly filename: string,
-    readonly mimeType: string,
-  ) {}
+  readonly data: Blob | Uint8Array;
+  readonly filename: string;
+  readonly mimeType: string;
+
+  constructor(data: Blob | Uint8Array, filename: string, mimeType: string) {
+    this.data = data;
+    this.filename = filename;
+    this.mimeType = mimeType;
+  }
 }
 
 export const Asset = {

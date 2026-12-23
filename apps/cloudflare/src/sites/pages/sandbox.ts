@@ -33,6 +33,32 @@ export async function serveSandbox(
     return new Response(expiredSandboxHtml(), { status: 403, headers });
   }
 
+  if (env.EMULATOR?.serveUpstreamSandbox) {
+    try {
+      await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
+    } catch (err) {
+      headers.set("Cache-Control", "no-store");
+      return jsonError(err, headers);
+    }
+    const themeState = await loadTheme(env, sandbox.orgId, timing);
+    const sandboxBase = `/sandbox/${token}`;
+    const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    const injectPageBridge = !sandbox.hideChrome;
+    const themeRecord = sandbox.embed ? followingApp(themeState.record) : themeState.record;
+    return env.EMULATOR.serveUpstreamSandbox({
+      request,
+      sandbox,
+      token,
+      route,
+      search,
+      themeRecord,
+      themeMode: "inherit",
+      injectPageBridge,
+      injectHtml: (html, themeMarkup) =>
+        injectSandboxBootstrap(html, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup),
+    });
+  }
+
   let page: ResolvedSitePage | null;
   try {
     const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));

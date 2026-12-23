@@ -61,6 +61,9 @@ export async function readBouncerSession(
   env: Env,
   options: { refresh: boolean; expectSessionId?: string },
 ): Promise<BrowserSession> {
+  if (env.EMULATOR?.readSession) {
+    return env.EMULATOR.readSession(request);
+  }
   if (!isBouncerConfigured(env)) return { session: null, setCookie: [], sessionMismatch: false, impersonationEnded: false };
   const origin = resolveAppOrigin(env, request);
   const { user, actor, sessionId, setCookie, sessionMismatch, impersonationEnded } = await bouncerAuth(
