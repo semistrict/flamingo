@@ -56,6 +56,7 @@ import type {
   UsageReport,
   WorkspaceSummary,
 } from "@flamingo/protocol";
+import type { ServerFeature } from "./server-features.ts";
 
 /** An asset stored in one step from inline bytes (`assets_write({ action: "upload", contentBase64 })`). */
 export interface StagedAsset {
@@ -151,6 +152,8 @@ export type CommentsManageResult =
  * Node runtime implements the same interface.
  */
 export interface FlamingoBackend {
+  /** What this server has that some commands need: it offers no command that needs more. */
+  readonly features: ReadonlySet<ServerFeature>;
   /** Refuse (`FORBIDDEN_SCOPE`) unless the caller has the organization `admin` role; `action` says what for. */
   assertOrgAdmin(auth: AuthContext, action: string): Promise<void>;
   orgOverview(auth: AuthContext): Promise<OrgOverview>;

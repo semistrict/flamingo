@@ -19,6 +19,18 @@ describe("@flamingo/commands", () => {
     }
   });
 
+  it("refuses a command the server cannot run before anything else, saying what to do instead", async () => {
+    const backend = stubBackend({ features: new Set(["browser"]) });
+    // Not a matter of the caller's scopes or input: neither would help.
+    const err = await runCommand(commandNamed("code_execute"), backend, testAuth([]), {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FlamingoError);
+    expect(err).toMatchObject({
+      code: "NOT_FOUND",
+      details: { command: "code_execute", missingFeature: "code" },
+      hint: expect.stringContaining("Deploy the site"),
+    });
+  });
+
   it("validates records_get document paths, scopes, annotations, and normalizes path before calling backend.recordsGet", async () => {
     const get = commandNamed("records_get");
     expect(get.requiredScopes).toEqual(["data:read"]);

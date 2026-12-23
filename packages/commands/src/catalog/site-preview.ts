@@ -26,6 +26,7 @@ export const SITE_PREVIEW_COMMANDS = [
       "Follow org_inspect({ section: 'theme' }) styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),
     requiredScopes: ["data:read"],
+    needs: "browser",
     input: z.object({
       siteId: z
         .string()

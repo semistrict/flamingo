@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import type { FlamingoBackend } from "@flamingo/commands";
+import type { FlamingoBackend, ServerFeature } from "@flamingo/commands";
 import type { AuthContext } from "@flamingo/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli, type TransportFactory } from "./cli.ts";
@@ -24,8 +24,10 @@ const TEST_AUTH: AuthContext = {
 };
 
 function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): FlamingoBackend {
+  const features = new Set<ServerFeature>(["code", "browser"]);
   return new Proxy({} as FlamingoBackend, {
     get(_target, prop: string) {
+      if (prop === "features") return features;
       return async (_auth: AuthContext, input: unknown) => {
         calls.push({ tool: prop, input });
         if (prop === "siteCreate") {

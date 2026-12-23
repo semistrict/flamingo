@@ -35,7 +35,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `RULE_DENIED` | 403 | No | No `allow` statement in your Security Rules granted the request (`details.evaluations` lists each one checked, with its line). For queries and subscriptions: some matching document fails `allow list` — narrow the query |
 | `INVALID_RULES` | 400 | No | Rules failed to compile on apply; `details.diagnostics` lists each problem (with its line and column for rules) |
 | `IDENTITY_FORGERY` | 403 | No | Tampered, forged, or transplanted `$identity` token |
-| `NOT_FOUND` | 404 | No | Document, database, asset, checkpoint, or doc slug does not exist |
+| `NOT_FOUND` | 404 | No | Document, database, asset, checkpoint, or doc slug does not exist, or the server cannot run the command (`details.missingFeature`), as in the local emulator |
 | `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create` |
 | `IDEMPOTENCY_CONFLICT` | 409 | No | Same `idempotencyKey` reused with a different request payload |
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |

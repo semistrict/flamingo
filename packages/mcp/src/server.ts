@@ -9,6 +9,7 @@ import {
 import {
   FLAMINGO_COMMANDS,
   isCommandPermitted,
+  isCommandSupported,
   runCommand,
   type FlamingoBackend,
   type FlamingoCommand,
@@ -51,14 +52,12 @@ function listedInputSchema(input: FlamingoCommand["input"]): StandardSchemaWithJ
 }
 
 /**
- * The `/mcp` entrypoint to Flamingo's commands: one tool per command the caller's scopes
- * permit (progressive disclosure), each running the command against `backend` as `auth`.
+ * The `/mcp` entrypoint to Flamingo's commands: one tool per command this server can run and the
+ * caller's scopes permit (progressive disclosure), each running the command against `backend` as `auth`.
  */
 export function createFlamingoMcpServer({ backend, auth, siteAuth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
-  const server = new McpServer(
-    { name: "flamingo", version: "0.1.0" },
-    { instructions: `${PROJECT_SYNC_GUIDE}\n\n${SITE_THEME_GUIDE}\n\n${SITE_PREVIEW_GUIDE}` },
-  );
+  const guides = [PROJECT_SYNC_GUIDE, SITE_THEME_GUIDE, ...(backend.features.has("browser") ? [SITE_PREVIEW_GUIDE] : [])];
+  const server = new McpServer({ name: "flamingo", version: "0.1.0" }, { instructions: guides.join("\n\n") });
 
   const register = (command: FlamingoCommand) => {
     server.registerTool(
@@ -90,7 +89,7 @@ export function createFlamingoMcpServer({ backend, auth, siteAuth, recordToolCal
   };
 
   for (const command of FLAMINGO_COMMANDS) {
-    if (isCommandPermitted(auth, command)) register(command);
+    if (isCommandSupported(backend.features, command) && isCommandPermitted(auth, command)) register(command);
   }
   return server;
 }

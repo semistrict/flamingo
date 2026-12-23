@@ -54,7 +54,7 @@ export interface StartEmulatorOptions {
   siteDir?: string;
   /** Load `flamingo.rules`, `flamingo.jsonc`, and `apis/*.jsonc` from `projectDir` into `DatabaseDO` on startup. */
   loadProjectConfig?: boolean;
-  /** Watch declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `apis/`, `bindings/`) and reload on change. */
+  /** Watch declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `apis/`) and reload on change. */
   watchConfig?: boolean;
   /** Optional callback invoked when watched project config reloads or fails validation. */
   onConfigReload?: (event: { ok: true; files: string[] } | { ok: false; error: Error }) => void;
@@ -119,6 +119,8 @@ export interface EmulatorHandle {
   readonly gitUrl: string;
   readonly dashboardUrl: string;
   readonly upstream: string | undefined;
+  /** What the project has that the emulator cannot run, and so left out (`bindings/*.ts`, schedules). */
+  readonly skippedConfig: readonly string[];
   /** List all emulated users currently provisioned in this emulator. */
   listUsers(): EmulatedUserSummary[];
   /** Provision or update an emulated user (supports custom orgRoles, siteRoles, and separate orgs). */
@@ -429,8 +431,10 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   };
 
   let configWatcher: { close(): void } | null = null;
+  let skippedConfig: readonly string[] = [];
   if (options.projectDir && options.loadProjectConfig) {
     const initialCollected = await collectLocalConfigFiles(options.projectDir);
+    skippedConfig = initialCollected.skipped;
     if (initialCollected.files.size > 0) {
       const dbStub = workerEnv.DATABASE_DO.getByName(doNames.site(userStore.defaultOrg.orgId, siteId));
       await (
@@ -455,7 +459,6 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
         {
           rulesFilename: initialCollected.rulesFilename,
           apisDir: initialCollected.apisDir,
-          bindingsDir: initialCollected.bindingsDir,
         },
         async () => {
           try {
@@ -612,6 +615,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     gitUrl,
     dashboardUrl: `${origin}/_emulator/`,
     upstream,
+    skippedConfig,
     listUsers: () => userStore.listUsers().map((u) => userStore.summarize(u)),
     createUser: async (spec) => {
       const created = await userStore.upsertUser(spec);

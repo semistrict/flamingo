@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ScopeRequirement } from "@flamingo/commands";
-import { parseErrorEnvelope } from "@flamingo/protocol";
+import { FlamingoError, parseErrorEnvelope } from "@flamingo/protocol";
 
 // Only interpret the pieces of JSON Schema needed for CLI flags. Ignore endpoints,
 // external references and extensions. The server remains responsible for validation.
@@ -40,6 +40,8 @@ export type CommandDescriptorInspection =
   | { status: "forbidden"; requiredScopes: ScopeRequirement[] }
   | { status: "permitted"; command: DiscoveredCommand }
   | { status: "not_found" }
+  /** The server knows the command and says why it cannot run it. */
+  | { status: "unsupported"; error: FlamingoError }
   | { status: "unauthenticated" }
   | { status: "unavailable" };
 
@@ -158,6 +160,7 @@ export async function inspectCommandDescriptor(opts: {
 
     if (response.status === 404) {
       const envelope = parseErrorEnvelope(data);
+      if (envelope?.details?.missingFeature) return { status: "unsupported", error: FlamingoError.fromBody(envelope) };
       if (envelope?.code === "NOT_FOUND") return { status: "not_found" };
       return { status: "unavailable" };
     }

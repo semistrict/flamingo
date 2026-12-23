@@ -1,7 +1,9 @@
 import {
+  assertCommandSupported,
   FLAMINGO_COMMANDS,
   findCommand,
   isCommandPermitted,
+  isCommandSupported,
   runCommand,
   type FlamingoCommand,
 } from "@flamingo/commands";
@@ -18,6 +20,7 @@ import type { Env } from "./env.ts";
 import { resolveAuthContext, threadAuth } from "./auth.ts";
 import { buildFlamingoBackend } from "./backend.ts";
 import { bearerTokenFrom, jsonError } from "./http.ts";
+import { serverFeatures } from "./server-features.ts";
 
 const COMMAND_LIST_PATH = "/v1/commands";
 const COMMAND_ITEM_RE = /^\/v1\/commands\/([^/]+)$/;
@@ -159,8 +162,8 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 /**
  * Pure-HTTP JSON Command API (`/v1/commands` and `/v1/commands/:name`).
  *
- * Exposes every operation in `@flamingo/commands` (the exact same catalog as `/mcp` and the CLI)
- * over plain `curl`-friendly HTTP + JSON with `Authorization: Bearer <token>`.
+ * Exposes every operation in `@flamingo/commands` this server can run (the exact same catalog as
+ * `/mcp` and the CLI) over plain `curl`-friendly HTTP + JSON with `Authorization: Bearer <token>`.
  */
 export async function handleCommandApiRequest(
   request: Request,
@@ -185,9 +188,10 @@ export async function handleCommandApiRequest(
         origin: url.origin,
       });
     }
-    const visible = auth
-      ? FLAMINGO_COMMANDS.filter((cmd) => isCommandPermitted(auth!, cmd))
-      : FLAMINGO_COMMANDS;
+    const features = serverFeatures(env);
+    const visible = FLAMINGO_COMMANDS.filter(
+      (cmd) => isCommandSupported(features, cmd) && (!auth || isCommandPermitted(auth, cmd)),
+    );
     return Response.json(
       {
         authenticated: Boolean(auth),
@@ -221,6 +225,7 @@ export async function handleCommandApiRequest(
   }
 
   if (request.method === "GET") {
+    assertCommandSupported(serverFeatures(env), command);
     const token = bearerTokenFrom(request);
     let permitted: boolean | undefined;
     if (token) {

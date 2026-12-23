@@ -195,6 +195,8 @@ export async function connectFlamingo(
         return unauthenticatedError(opts?.serverUrl);
       case "forbidden":
         return forbiddenScopeError(name, inspection.requiredScopes, opts?.serverUrl);
+      case "unsupported":
+        return inspection.error;
       case "not_found":
         return unavailableCommandError(name, opts?.serverUrl, "not_found");
       case "permitted":

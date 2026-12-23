@@ -7,6 +7,7 @@ import { createBackendContext } from "./backend/helpers.ts";
 import { buildOrgWorkspaceBackend } from "./backend/org-workspace.ts";
 import { buildRecordsRulesBackend } from "./backend/records-rules.ts";
 import { buildViewsBrowserBackend } from "./backend/views-browser.ts";
+import { serverFeatures } from "./server-features.ts";
 
 /**
  * Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects.
@@ -20,6 +21,7 @@ export function buildFlamingoBackend(
 ): FlamingoBackend {
   const ctx = createBackendContext(env, origin, source, thread);
   return {
+    features: serverFeatures(env),
     ...buildOrgWorkspaceBackend(ctx),
     ...buildRecordsRulesBackend(ctx),
     ...buildApisCodeBackend(ctx),

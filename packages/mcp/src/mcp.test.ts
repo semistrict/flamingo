@@ -17,6 +17,16 @@ const toolNames = async (auth: AuthContext) =>
   (await (await connect({ backend: stubBackend({}), auth })).listTools()).tools.map((t) => t.name);
 
 describe("@flamingo/mcp", () => {
+  it("offers only what the server can run, and guides callers to nothing else", async () => {
+    const lacking = ["code_execute", "code_describe", "bindings_manage", "site_preview"];
+    const full = await connect({ backend: stubBackend({}), auth: testAuth() });
+    const bare = await connect({ backend: stubBackend({ features: new Set() }), auth: testAuth() });
+    const names = async (client: Client) => (await client.listTools()).tools.map((t) => t.name);
+    expect(await names(bare)).toEqual((await names(full)).filter((name) => !lacking.includes(name)));
+    expect(full.getInstructions()).toContain("site_preview");
+    expect(bare.getInstructions()).not.toContain("site_preview");
+  });
+
   it("lists only the tools the credential's scopes permit", async () => {
     const all = await toolNames(testAuth(["*"]));
     expect(all).toEqual([

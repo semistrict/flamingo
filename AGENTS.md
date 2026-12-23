@@ -37,14 +37,14 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 - `packages/protocol`: Shared wire schemas, query AST, error envelopes, Zod/Standard Schema types.
 - `packages/core`: Runtime-agnostic engine (Security Rules parser/interpreter, `queryHash` matcher, asset state machine, quota engine, Security Rules audit).
 - `packages/code-compiler`: `@flamingo/code-compiler`, the compiler isolate's modules: a Rust crate (oxc's transformer and isolated declarations) built to `wasm/compiler.wasm` (never committed) by `build.ts`, which this package's `typecheck`/`test` and the Worker's Vite build (`codeCompiler()` from `@flamingo/code-compiler/vite`) run first; it rebuilds only when the crate's sources changed. Building needs the pinned Rust toolchain and wasm-pack: `packages/code-compiler/scripts/install-toolchain.sh` (CI, the Docker image and hotbed steps run it).
-- `packages/commands`: `@flamingo/commands`, the single definition of every Flamingo command (name, description, Zod input, scopes, annotations) run against a runtime's `FlamingoBackend`. Add or change an operation here, never in an entrypoint.
+- `packages/commands`: `@flamingo/commands`, the single definition of every Flamingo command (name, description, Zod input, scopes, annotations) run against a runtime's `FlamingoBackend`. Add or change an operation here, never in an entrypoint. One that needs what not every server has (code, a browser) says so in `needs`, and servers without it, such as the emulator, do not offer it.
 - `packages/mcp`: The `/mcp` entrypoint: registers each command the caller's scopes permit as an MCP tool (progressive disclosure).
 - `packages/client`: `@flamingo/client` zero-dependency universal TypeScript SDK.
 - `packages/emulator`: `@flamingo/emulator`, local SQLite (`node:sqlite`) + disk R2 runtime running the exact Worker & DOs for `flamingo dev` and local integration tests.
 - `packages/cli`: `npx @semistrict/flamingo` CLI, an MCP client of `/mcp` (OAuth 2.1 `login`): every command is a subcommand (`records_query` → `npx @semistrict/flamingo records query`), plus local Git & dev workflows (`init`, `clone`, `dev`, `deploy`, `seed`, `watch`, `logs`, `assets`, `records`). Build the public Node.js package with `pnpm build:cli`.
 - `apps/cloudflare`: Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 bindings, built-in per-site Git Smart HTTP, `/console/*` UI, OAuth 2.1 `/mcp`.
 - `apps/server-node`: Future self-hosted Node + Postgres (+ optional Redis) runtime.
-- `tests/e2e`: Playwright end-to-end suite against the built Worker.
+- `tests/e2e`: Playwright end-to-end suite against the built Worker and CLI. CI runs it before every deploy, and a failure stops the deploy.
 - `tests/evals`: `@flamingo/evals`, agent evals: a real headless coding agent does a user's job against a fresh emulator, and a grader checks what the site then does.
 
 ## Context Pointers (Read On Demand)

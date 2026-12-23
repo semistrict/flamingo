@@ -92,7 +92,7 @@ const devCommand: CliCommand = {
   category: CATEGORY,
   summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from site.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. When ready, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from site.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. It cannot run code or render pages: stored bindings, schedules, code_execute and site_preview need a deployed site. When ready, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -200,6 +200,7 @@ const devCommand: CliCommand = {
         dataDir: emulator.dataDir,
         ...(localSiteDir ? { siteDir: localSiteDir } : {}),
         ...(emulator.upstream ? { upstream: emulator.upstream } : {}),
+        ...(emulator.skippedConfig.length > 0 ? { skipped: emulator.skippedConfig } : {}),
         users: userSummary,
         cliEnv: {
           FLAMINGO_URL: emulator.url,
@@ -220,6 +221,9 @@ const devCommand: CliCommand = {
       }
       if (emulator.upstream) {
         ctx.io.stderr(`  Upstream:  ${emulator.upstream} (HMR proxied through /sandbox/<token>/*)`);
+      }
+      if (emulator.skippedConfig.length > 0) {
+        ctx.io.stderr(`  Not run:   ${emulator.skippedConfig.join(", ")} (the emulator cannot run code; deploy to use them)`);
       }
       ctx.io.stderr("  Users (isolated browser tabs):");
       for (const u of userSummary) {

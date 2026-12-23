@@ -1,4 +1,5 @@
 import { RpcTarget } from "cloudflare:workers";
+import { missingFeatureError } from "@flamingo/commands";
 import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type WatchEvent } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
@@ -181,12 +182,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
   }
 
   #worker(): WorkerLoader {
-    if (!this.#loader) {
-      throw new FlamingoError("INTERNAL_ERROR", "This Flamingo deployment cannot run code.", {
-        retryable: false,
-        hint: "The operator must give the Worker a Dynamic Worker Loader binding named LOADER.",
-      });
-    }
+    if (!this.#loader) throw missingFeatureError("code");
     return this.#loader;
   }
 }

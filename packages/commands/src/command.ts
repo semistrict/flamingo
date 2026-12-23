@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { FlamingoError, hasScope, type AuthContext } from "@flamingo/protocol";
 import type { FlamingoBackend } from "./backend.ts";
+import { missingFeatureError, type ServerFeature } from "./server-features.ts";
 import { withSiteIds } from "./site-reference.ts";
 
 /** A scope a command needs: one scope, or any one of several. */
@@ -34,6 +35,8 @@ export interface FlamingoCommand<
   description: string;
   /** Every requirement must hold; connection management requires an explicit scope. */
   requiredScopes: readonly ScopeRequirement[];
+  /** What the server must have to run it. A server without it does not offer the command. */
+  needs?: ServerFeature;
   /**
    * Checks of the caller beyond its coarse `requiredScopes` (e.g. an organization role or a
    * per-action scope on a multi-action command) before the input is validated, so a caller who
@@ -65,6 +68,19 @@ export function isCommandPermitted(
   );
 }
 
+/** Whether a server with `features` can run `command`. */
+export function isCommandSupported(features: ReadonlySet<ServerFeature>, command: Pick<FlamingoCommand, "needs">): boolean {
+  return !command.needs || features.has(command.needs);
+}
+
+/** Refuse a command the server cannot run, whoever asks. */
+export function assertCommandSupported(
+  features: ReadonlySet<ServerFeature>,
+  command: Pick<FlamingoCommand, "name" | "needs">,
+): void {
+  if (command.needs && !features.has(command.needs)) throw missingFeatureError(command.needs, command.name);
+}
+
 /** Throw `FORBIDDEN_SCOPE` unless `auth` holds every scope requirement. */
 export function assertScopes(
   auth: Pick<AuthContext, "scopes">,
@@ -79,9 +95,10 @@ export function assertScopes(
 }
 
 /**
- * Run `command` from untrusted JSON, the way every entrypoint does: check the caller's scopes,
- * then its other permissions (`authorize`), validate `rawInput` against the command's input
- * schema, look up the sites it names, then run it. `onValidated` runs just before the command (e.g. to meter the call).
+ * Run `command` from untrusted JSON, the way every entrypoint does: check that the server can run
+ * it and the caller's scopes, then its other permissions (`authorize`), validate `rawInput` against
+ * the command's input schema, look up the sites it names, then run it. `onValidated` runs just
+ * before the command (e.g. to meter the call).
  * Failures are `FlamingoError`s, ready for the canonical error envelope.
  */
 export async function runCommand<TName extends string, TInput extends z.ZodObject, TOutput>(
@@ -94,6 +111,7 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
     onValidated?(input: z.output<TInput>, caller: AuthContext): Promise<void>;
   } = {},
 ): Promise<TOutput> {
+  assertCommandSupported(backend.features, command);
   if (!isCommandPermitted(auth, command)) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `This credential may not run ${command.name}.`, {
       details: { command: command.name, requiredScopes: command.requiredScopes },

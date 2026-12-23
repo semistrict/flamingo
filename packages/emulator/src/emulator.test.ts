@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Asset } from "@flamingo/client";
@@ -311,6 +311,31 @@ match /secrets/{secretId} {
     expect(patchRes.status).toBe(200);
     const delRes = await fetch(`${emu.url}/_emulator/users/qa`, { method: "DELETE" });
     expect(delRes.status).toBe(200);
+  });
+
+  it("does not offer what it cannot run, and names what it leaves out of the project", async () => {
+    const projectDir = makeTempDir("flamingo-emu-project-");
+    mkdirSync(join(projectDir, "bindings"));
+    writeFileSync(join(projectDir, "bindings", "tasks.ts"), "export class Tasks {}");
+    writeFileSync(join(projectDir, "flamingo.jsonc"), JSON.stringify({ name: "app", schedules: [] }));
+    const emu = await startEmulator({ dataDir: makeTempDir(), projectDir, loadProjectConfig: true, port: 0 });
+    handles.push(emu);
+    expect(emu.skippedConfig).toEqual(["bindings/tasks.ts", "flamingo.jsonc schedules"]);
+
+    const { commands } = (await (await fetch(`${emu.url}/v1/commands`)).json()) as { commands: { name: string }[] };
+    const names = commands.map((command) => command.name);
+    expect(names).toContain("records_query");
+    const refused = ["code_execute", "code_describe", "bindings_manage", "site_preview"];
+    expect(names.filter((name) => refused.includes(name))).toEqual([]);
+    // Asked for all the same, by a caller with an older list: an answer that says why.
+    for (const name of refused) {
+      const headers = { Authorization: `Bearer ${emu.asUser("owner").oauthToken}`, "Content-Type": "application/json" };
+      for (const init of [{}, { method: "POST", headers, body: "{}" }]) {
+        const res = await fetch(`${emu.url}/v1/commands/${name}`, init);
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ error: { code: "NOT_FOUND", details: { command: name } } });
+      }
+    }
   });
 
   it("proxies --upstream dev server HTML, ESM imports, and HMR WebSockets through /sandbox/<token>/*", async () => {

@@ -6,6 +6,7 @@ import puppeteer, {
   type HTTPRequest,
   type Page,
 } from "@cloudflare/puppeteer";
+import { missingFeatureError } from "@flamingo/commands";
 import {
   doNames,
   FlamingoError,
@@ -258,13 +259,7 @@ export function resolveBrowserBackend(env: Env): BrowserBackendAdapter {
     };
   }
 
-  throw new FlamingoError(
-    "UPSTREAM_UNAVAILABLE",
-    "No browser backend (BROWSER binding, BROWSER_CDP, or BROWSER_CDP_URL) is configured on this server.",
-    {
-      hint: "Enable `BROWSER: bindings.browser()` on Cloudflare, or set `BROWSER_CDP_URL` to a CDP browser endpoint.",
-    },
-  );
+  throw missingFeatureError("browser");
 }
 
 /** Normalize a database-relative route (e.g. `"/"`, `"tasks?status=open#top"`). Rejects absolute URLs. */

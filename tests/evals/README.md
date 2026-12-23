@@ -47,9 +47,9 @@ command its sandbox refused, or a tool that only works in production (below).
 - **The grader** acts as the site's members, through `@flamingo/client`, Git and Chromium. It never
   looks at how the agent got there, and no model judges anything.
 
-The emulator cannot run `code_execute`, stored bindings or `site_preview`, although it offers them.
-Agents try them, get an error and go another way, which costs the `mcp` surface a few calls that
-production would not. Compare a surface with itself, and do not write tasks that need those tools.
+The emulator cannot run code or render pages, so it does not offer `code_execute`, `code_describe`,
+`bindings_manage` or `site_preview`: agents have fewer tools here than in production. Do not write
+tasks that need them.
 
 ## Adding a task
 

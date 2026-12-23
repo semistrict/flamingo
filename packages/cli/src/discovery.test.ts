@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
-import { FLAMINGO_COMMANDS } from "@flamingo/commands";
+import { FLAMINGO_COMMANDS, missingFeatureError } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -146,6 +146,15 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
   expect(result.stderr).toContain("npx @semistrict/flamingo@latest");
   expect(result.stderr).not.toContain("FORBIDDEN_SCOPE");
   expect(result.stderr).not.toContain("Sign in");
+});
+
+it("passes on why the server cannot run a command instead of blaming the CLI's version", async () => {
+  const error = missingFeatureError("browser", "site_preview").toEnvelope();
+  const result = await run(["site", "preview", "--site", "site_test"], async () => Response.json(error, { status: 404 }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("cannot render pages, so it has no site_preview");
+  expect(result.stderr).toContain("browser of your own");
+  expect(result.stderr).not.toContain("npx @semistrict/flamingo@latest");
 });
 
 it("prints only the configured origin when a command is missing", async () => {

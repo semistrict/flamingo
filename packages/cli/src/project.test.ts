@@ -9,6 +9,7 @@ import { validateProjectOffline } from "./project.ts";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
+import { stubBackend } from "@flamingo/commands/testing";
 
 const AUTH = {
   orgId: "org_proj",
@@ -68,7 +69,7 @@ function makeMockBackend() {
 
   const transport: TransportFactory = async () => {
     const [client, server] = InMemoryTransport.createLinkedPair();
-    const mcp = createFlamingoMcpServer({ backend: backend as FlamingoBackend, auth: AUTH });
+    const mcp = createFlamingoMcpServer({ backend: stubBackend(backend), auth: AUTH });
     await mcp.connect(server);
     return client;
   };

@@ -335,17 +335,18 @@ function safeRelativePosix(root: string, abs: string): string | null {
  * Collect declarative config files (`flamingo.jsonc`, `flamingo.rules`, `apis/*.jsonc`) from
  * `projectDir` for in-process activation via `DatabaseDO.commitSiteFiles`.
  *
- * Stored bindings (`bindings/*.ts`) are omitted when the local emulator does not have a
- * Dynamic Worker Loader (`LOADER`), preventing startup errors on projects that define bindings.
+ * The emulator cannot run code, so stored bindings (`bindings/*.ts`) and the schedules that call
+ * them are left out, and named in `skipped`.
  */
 export async function collectLocalConfigFiles(projectDir: string): Promise<{
   files: Map<string, string>;
   rulesFilename: string;
   apisDir: string;
-  bindingsDir: string;
+  skipped: string[];
 }> {
   const root = resolve(projectDir);
   const files = new Map<string, string>();
+  const skipped = await listBindingFiles(root);
   const manifestInfo = await readManifestObject(root);
   let rulesRel = DEFAULT_RULES_FILENAME;
   let apisDirRel = DEFAULT_APIS_DIR;
@@ -358,8 +359,8 @@ export async function collectLocalConfigFiles(projectDir: string): Promise<{
     if (typeof obj.apis === "string" && obj.apis.trim()) {
       apisDirRel = obj.apis.trim().replaceAll("\\", "/").replace(/^\.\//, "");
     }
-    // Bindings / schedules require Dynamic Worker Loader (`LOADER`), which is disabled in the local emulator.
     if ("bindings" in obj || "schedules" in obj) {
+      if ("schedules" in obj) skipped.push(`${manifestInfo.filename} schedules`);
       delete obj.bindings;
       delete obj.schedules;
       files.set("flamingo.jsonc", JSON.stringify(obj, null, 2));
@@ -399,18 +400,27 @@ export async function collectLocalConfigFiles(projectDir: string): Promise<{
     files,
     rulesFilename: basename(rulesRel),
     apisDir: apisDirAbs,
-    bindingsDir: resolve(root, DEFAULT_BINDINGS_DIR),
+    skipped,
   };
+}
+
+/** The project's stored bindings, as paths relative to it. */
+async function listBindingFiles(root: string): Promise<string[]> {
+  const names = await readdir(resolve(root, DEFAULT_BINDINGS_DIR)).catch(() => []);
+  return names
+    .filter((name) => extname(name) === ".ts" && !name.startsWith("."))
+    .sort()
+    .map((name) => `${DEFAULT_BINDINGS_DIR}/${name}`);
 }
 
 /**
  * Watch ONLY declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `flamingo.json`,
- * `apis/`, `bindings/`) in `projectDir` — NEVER `dist/` or `pages.dir` so `pages.build` can
+ * `apis/`) in `projectDir` — NEVER `dist/` or `pages.dir` so `pages.build` can
  * never self-trigger reloads.
  */
 export function watchLocalProjectConfig(
   projectDir: string,
-  paths: { rulesFilename: string; apisDir: string; bindingsDir: string },
+  paths: { rulesFilename: string; apisDir: string },
   onReload: () => Promise<void>,
   debounceMs = 150,
 ): { close(): void } {
@@ -465,11 +475,10 @@ export function watchLocalProjectConfig(
     }
   }
 
-  for (const dirPath of [paths.apisDir, paths.bindingsDir]) {
-    if (!existsSync(dirPath)) continue;
+  if (existsSync(paths.apisDir)) {
     try {
       watchers.push(
-        fsWatch(dirPath, { recursive: false }, (_eventType, filename) => {
+        fsWatch(paths.apisDir, { recursive: false }, (_eventType, filename) => {
           if (filename && String(filename).startsWith(".")) return;
           trigger();
         }),

@@ -156,6 +156,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript declarations: every member is reached over RPC, so await methods and getters alike); do not guess or enumerate them from code.",
     ].join(" "),
     requiredScopes: ["data:read"],
+    needs: "code",
     input: z.object({
       siteId,
       code: CodeSourceSchema.describe("One TypeScript (or JavaScript) module: export default async function (env) { ... }."),
@@ -170,6 +171,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     description:
       "List what `env` holds for you in code_execute (`CALLER`, `DB`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (a binding's are extracted from its source: the classes and types its methods take and return, with their doc comments; every member is reached over RPC, so await getters too), and a binding's source when you may read it. `name: 'DB'` gives the declarations of `env.DB` (yours, under Security Rules) and of bindings' `this.env.DB` (no rules, plus `watch`).",
     requiredScopes: ["data:read"],
+    needs: "code",
     input: z.object({
       siteId,
       name: z.string().min(1).optional().describe("One env entry (e.g. 'DB' or a binding's name)."),
@@ -187,6 +189,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "`get` (`data:read`) — one binding's definition and source.",
     ].join(" "),
     requiredScopes: ["data:read"],
+    needs: "code",
     input: z
       .object({
         siteId,
