@@ -151,11 +151,11 @@ history.pushState({}, "", "./board?view=open");
     const turn1 = await agent.submitTurn(
       "Create a Flamingo database, deploy a live tasks web app to flamingo:pages, and seed an initial open task.",
       [
-        // Step 1: database_manage(create)
+        // Step 1: site_manage(create)
         fauxAssistantMessage(
           [
             fauxToolCall("flamingo_mcp", {
-              tool: "database_manage",
+              tool: "site_manage",
               arguments: { action: "create", name: "pi-live-app" },
             }),
           ],
@@ -175,7 +175,7 @@ history.pushState({}, "", "./board?view=open");
                 tool: "rules_manage",
                 arguments: {
                   action: "apply",
-                  databaseId,
+                  siteId: databaseId,
                   bundle: {
                     rules: `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -201,7 +201,7 @@ match /flamingo:apis/{api} {
                 tool: "apis_manage",
                 arguments: {
                   action: "install",
-                  databaseId,
+                  siteId: databaseId,
                   id: "echo",
                   api: {
                     hosts: ["postman-echo.com"],
@@ -215,7 +215,7 @@ match /flamingo:apis/{api} {
                 tool: "apis_manage",
                 arguments: {
                   action: "install",
-                  databaseId,
+                  siteId: databaseId,
                   id: "gh",
                   api: {
                     hosts: ["api.github.com"],
@@ -227,7 +227,7 @@ match /flamingo:apis/{api} {
                 tool: "assets_write",
                 arguments: {
                   action: "upload",
-                  databaseId,
+                  siteId: databaseId,
                   filename: "app.js",
                   mimeType: "application/javascript; charset=utf-8",
                   contentBase64: appJsBase64,
@@ -251,7 +251,7 @@ match /flamingo:apis/{api} {
               fauxToolCall("flamingo_mcp", {
                 tool: "records_mutate",
                 arguments: {
-                  databaseId,
+                  siteId: databaseId,
                   idempotencyKey: "deploy-site-v1",
                   operations: [
                     {
@@ -294,7 +294,7 @@ match /flamingo:apis/{api} {
     );
 
     expect(turn1.status).toBe("done");
-    expect(databaseId.startsWith("db_")).toBe(true);
+    expect(databaseId.startsWith("site_")).toBe(true);
     expect(assetId.startsWith("ast_")).toBe(true);
 
     // 5a. Unauthenticated requests to the hosted site are always rejected (even with permissive rules).
@@ -346,7 +346,7 @@ match /flamingo:apis/{api} {
           fauxToolCall("flamingo_mcp", {
             tool: "records_mutate",
             arguments: {
-              databaseId,
+              siteId: databaseId,
               idempotencyKey: "add-live-task-2",
               operations: [
                 {
@@ -379,7 +379,7 @@ match /flamingo:apis/{api} {
             tool: "assets_write",
             arguments: {
               action: "edit",
-              databaseId,
+              siteId: databaseId,
               path: "flamingo:pages/pg_app_js",
               field: "asset",
               edits: [{ target: `'connected'`, replacement: `'live-patched'` }],
@@ -404,7 +404,7 @@ match /flamingo:apis/{api} {
         [
           fauxToolCall("flamingo_mcp", {
             tool: "org_inspect",
-            arguments: { section: "usage", databaseId },
+            arguments: { section: "usage", siteId: databaseId },
           }),
         ],
         { stopReason: "toolUse" },

@@ -1,6 +1,6 @@
 import {
   doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AuthContext, type PageApiStatus, type PersonalConnectionPlacement,
+  type AuthContext, type SiteApiStatus, type PersonalConnectionPlacement,
   type ProviderId, type ProviderRequest,
 } from "@flamingo/protocol";
 import { getAtFieldPath } from "@flamingo/core";
@@ -259,7 +259,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       registration,
       maintainers: [] as string[],
       provider: provider?.id ?? null,
-      async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
+      async status(): Promise<Pick<SiteApiStatus, "auth" | "tokens" | "connected">> {
         return { auth: "headers", tokens: "viewer", connected: true };
       },
       start(): never {
@@ -306,7 +306,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   return {
     account, binding, client, kind: registration.kind, registration, maintainers: grant.maintainers,
     provider: provider?.id ?? null,
-    async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
+    async status(): Promise<Pick<SiteApiStatus, "auth" | "tokens" | "connected">> {
       if (personalRegistration) return { auth: "headers", tokens: "viewer", connected: true };
       if (!settings) return { auth: "headers", tokens: null, connected: null };
       const { connected } = await accountOwner(env, auth).accountStatus(account);

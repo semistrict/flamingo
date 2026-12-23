@@ -1,5 +1,5 @@
 import {
-  sanitizePageState,
+  sanitizeSiteState,
   SITE_HISTORY_INIT_MESSAGE,
   SITE_POPSTATE_MESSAGE,
 } from "@flamingo/protocol";
@@ -58,14 +58,14 @@ export class EmbedHistory implements ShellHistoryHandle {
     const route = this.#resolve(msg);
     if (!route) return;
     const push = msg.mode === "push";
-    const pageState = msg.state !== undefined ? sanitizePageState(msg.state) : push ? null : this.#current.pageState;
+    const pageState = msg.state !== undefined ? sanitizeSiteState(msg.state) : push ? null : this.#current.pageState;
     this.#enter({ document: this.#current.document, route, pageState }, push);
   }
 
   handleNavigateMessage(msg: Parameters<ShellHistoryHandle["handleNavigateMessage"]>[0]): void {
     const route = this.#resolve(msg);
     if (!route) return;
-    this.#enter({ document: ++this.#documents, route, pageState: sanitizePageState(msg.state ?? null) }, msg.replace !== true);
+    this.#enter({ document: ++this.#documents, route, pageState: sanitizeSiteState(msg.state ?? null) }, msg.replace !== true);
     this.#deps.load(route, this.#current.pageState);
   }
 

@@ -158,7 +158,7 @@ export function useInboxFeed({
     setError(null);
     try {
       const params = new URLSearchParams({ filter, limit: "40" });
-      if (databaseFilter) params.set("databaseId", databaseFilter);
+      if (databaseFilter) params.set("siteId", databaseFilter);
       const res = await fetch(`/api/console/inbox?${params.toString()}`, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
@@ -216,7 +216,7 @@ export function useInboxFeed({
         limit: "40",
         beforeSeq: String(nextBeforeSeq),
       });
-      if (databaseFilterRef.current) params.set("databaseId", databaseFilterRef.current);
+      if (databaseFilterRef.current) params.set("siteId", databaseFilterRef.current);
       const res = await fetch(`/api/console/inbox?${params.toString()}`, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
@@ -281,7 +281,7 @@ export function useInboxFeed({
     void (async () => {
       try {
         const params = new URLSearchParams({ filter: filterRef.current, limit: "40" });
-        if (databaseFilterRef.current) params.set("databaseId", databaseFilterRef.current);
+        if (databaseFilterRef.current) params.set("siteId", databaseFilterRef.current);
         const res = await fetch(`/api/console/inbox?${params.toString()}`, {
           headers: { Accept: "application/json" },
           signal: controller.signal,

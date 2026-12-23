@@ -16,7 +16,7 @@
   "rules": "flamingo.rules",
   // POLLS.list() finds the caller's own ballots by voter.
   "indexedFields": [{ "match": "ballots/{ballot}", "fields": ["voter", "poll"] }],
-  "pages": {
+  "site": {
     "dir": "pages",
     "spa": true,
     "theme": "inherit",

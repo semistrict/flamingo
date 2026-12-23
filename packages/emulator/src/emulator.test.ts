@@ -45,7 +45,7 @@ describe("@flamingo/emulator", () => {
   it("persists SQLite DO records, assets, and users across emulator restarts and supports reset", async () => {
     const dataDir = makeTempDir();
 
-    const emu1 = await startEmulator({ dataDir, port: 0, databaseName: "persist-demo" });
+    const emu1 = await startEmulator({ dataDir, port: 0, siteName: "persist-demo" });
     handles.push(emu1);
 
     const owner1 = emu1.asUser("owner");
@@ -58,15 +58,15 @@ describe("@flamingo/emulator", () => {
     expect(created.id).toBeTruthy();
 
     const orgId1 = emu1.orgId;
-    const dbId1 = emu1.databaseId;
+    const siteId1 = emu1.siteId;
     await emu1.close();
     handles.pop();
 
-    // Restart on the same dataDir — exact same org, DB, records, and R2 asset bytes survive.
-    const emu2 = await startEmulator({ dataDir, port: 0, databaseName: "persist-demo" });
+    // Restart on the same dataDir — exact same org, site, records, and R2 asset bytes survive.
+    const emu2 = await startEmulator({ dataDir, port: 0, siteName: "persist-demo" });
     handles.push(emu2);
     expect(emu2.orgId).toBe(orgId1);
-    expect(emu2.databaseId).toBe(dbId1);
+    expect(emu2.siteId).toBe(siteId1);
 
     const db2 = emu2.asUser("owner").client();
     const fetched = await db2.collection("docs").get(created.id);
@@ -80,11 +80,11 @@ describe("@flamingo/emulator", () => {
     await emu2.close();
     handles.pop();
 
-    // Reset wipes the dataDir and provisions a fresh org/database.
+    // Reset wipes the dataDir and provisions a fresh org/site.
     const emu3 = await startEmulator({ dataDir, port: 0, reset: true });
     handles.push(emu3);
     expect(emu3.orgId).not.toBe(orgId1);
-    expect(emu3.databaseId).not.toBe(dbId1);
+    expect(emu3.siteId).not.toBe(siteId1);
   });
 
   it("enforces real Security Rules across emulated users, live role updates, and cross-org isolation", async () => {
@@ -93,7 +93,7 @@ describe("@flamingo/emulator", () => {
       dataDir,
       port: 0,
       users: [
-        { handle: "editor", name: "Alice Editor", orgRoles: ["member"], dbRoles: ["editor"] },
+        { handle: "editor", name: "Alice Editor", orgRoles: ["member"], siteRoles: ["editor"] },
         { handle: "outsider", name: "External User", orgRoles: ["admin", "member"], org: "other-org" },
       ],
     });
@@ -157,7 +157,7 @@ match /secrets/{secretId} {
     });
 
     // Promote viewer -> editor live and verify write immediately succeeds.
-    await emu.updateUserRoles("viewer", { dbRoles: ["editor"] });
+    await emu.updateUserRoles("viewer", { siteRoles: ["editor"] });
     const promotedNote = await viewerDb.collection("notes").create({ text: "Now allowed" });
     expect(promotedNote.data.text).toBe("Now allowed");
 
@@ -300,13 +300,13 @@ match /secrets/{secretId} {
     const createUserRes = await fetch(`${emu.url}/_emulator/users`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ handle: "qa", name: "QA Tester", dbRoles: ["viewer"] }),
+      body: JSON.stringify({ handle: "qa", name: "QA Tester", siteRoles: ["viewer"] }),
     });
     expect(createUserRes.status).toBe(201);
     const patchRes = await fetch(`${emu.url}/_emulator/users/qa`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dbRoles: ["editor"] }),
+      body: JSON.stringify({ siteRoles: ["editor"] }),
     });
     expect(patchRes.status).toBe(200);
     const delRes = await fetch(`${emu.url}/_emulator/users/qa`, { method: "DELETE" });

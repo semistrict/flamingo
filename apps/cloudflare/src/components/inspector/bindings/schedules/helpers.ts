@@ -46,7 +46,7 @@ export async function fetchDatabaseSchedules(
   sessionId: string | null | undefined,
   signal: AbortSignal,
 ): Promise<BindingSchedule[]> {
-  const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/schedules`, {
+  const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/schedules`, {
     signal,
     headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
   });
@@ -65,7 +65,7 @@ export async function fetchScheduleRuns(
   sessionId: string | null | undefined,
 ): Promise<BindingScheduleRun[]> {
   const res = await fetch(
-    `/api/console/databases/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}/runs?limit=20`,
+    `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}/runs?limit=20`,
     {
       headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
     },
@@ -86,7 +86,7 @@ export async function patchScheduleEnabled(
   sessionId: string | null | undefined,
 ): Promise<{ ok: true; schedule?: BindingSchedule } | { ok: false; message: string }> {
   const res = await fetch(
-    `/api/console/databases/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}`,
+    `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}`,
     {
       method: "PATCH",
       headers: buildSessionHeaders(sessionId, {
@@ -114,7 +114,7 @@ export async function triggerScheduleRunNow(
   { ok: true; payload: Partial<ConsoleScheduleRunNowResponse> } | { ok: false; message: string }
 > {
   const res = await fetch(
-    `/api/console/databases/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}/run`,
+    `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}/run`,
     {
       method: "POST",
       headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
@@ -133,7 +133,7 @@ export async function deleteDatabaseSchedule(
   sessionId: string | null | undefined,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const res = await fetch(
-    `/api/console/databases/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}`,
+    `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(scheduleId)}`,
     {
       method: "DELETE",
       headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),

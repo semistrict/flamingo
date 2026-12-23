@@ -7,14 +7,14 @@ import { ACTION_LABELS, actionTone, formatDetails, formatTimestamp } from "./con
 
 export interface AuditEntryRowProps {
   entry: AuditLogEntry;
-  scope: "org" | "database";
+  scope: "org" | "site";
 }
 
 export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
   const canLinkDb =
     scope === "org" &&
-    entry.resourceType === "database" &&
-    entry.action !== "database.delete";
+    entry.resourceType === "site" &&
+    entry.action !== "site.delete";
   const detailsText = formatDetails(entry);
 
   return (
@@ -33,8 +33,8 @@ export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
         <div className="flex min-w-0 flex-col">
           {canLinkDb ? (
             <Link
-              to="/console/databases/$databaseId"
-              params={{ databaseId: entry.resourceId }}
+              to="/console/sites/$siteId"
+              params={{ siteId: entry.resourceId }}
               className="truncate text-xs font-medium text-foreground hover:text-primary"
             >
               {entry.resourceName ?? entry.resourceId}

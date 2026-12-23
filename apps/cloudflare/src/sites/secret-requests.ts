@@ -24,7 +24,7 @@ export async function handleSecretRequestPage(request: Request, env: Env, url: U
   const requestId = decodeURIComponent(match[3]!);
   try {
     const { auth } = await resolveSiteViewer(env, request, scope);
-    const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+    const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
     if (request.method === "GET") {
       return page(200, secretForm(await db.getSecretRequest(auth, requestId)));
     }

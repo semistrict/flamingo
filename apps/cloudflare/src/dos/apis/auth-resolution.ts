@@ -1,4 +1,4 @@
-import { FlamingoError, type AuthContext, type PageApi, type PageApiStatus } from "@flamingo/protocol";
+import { FlamingoError, type AuthContext, type SiteApi, type SiteApiStatus } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { denied, type Consumer } from "../connections.ts";
 import { INSTALLER_PRINCIPAL, type InstalledApi } from "../page-apis.ts";
@@ -98,8 +98,8 @@ export async function inspectPageApi(
   apiId: string,
 ): Promise<{
   id: string;
-  api: PageApi;
-  status: Omit<PageApiStatus, "connectUrl">;
+  api: SiteApi;
+  status: Omit<SiteApiStatus, "connectUrl">;
   consumer: Consumer | null;
 }> {
   deps.assertOrg(auth);

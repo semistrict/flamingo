@@ -8,18 +8,18 @@ import type { PrincipalType } from "./auth.ts";
 export type RefOnDelete = "none" | "cascade" | "restrict" | "nullify";
 
 /**
- * Cross-database reference marker.
- * Write `{ $dbRef: "db_...", path?: "col/rec" }`.
- * DatabaseDO validates the target database in the same org, auto-stamps `{ orgId, name, linkedAt }`,
- * and indexes `$dbRef` for querying. Deleting the target database is unrestricted (refs simply become dangling).
+ * Cross-site reference marker.
+ * Write `{ $siteRef: "site_...", path?: "col/rec" }`.
+ * DatabaseDO validates the target site in the same org, auto-stamps `{ orgId, name, linkedAt }`,
+ * and indexes `$siteRef` for querying. Deleting the target site is unrestricted (refs simply become dangling).
  */
-export interface DbRefMarker {
-  $dbRef: string;
-  /** Optional document path inside the referenced database (omit to reference the database itself). */
+export interface SiteRefMarker {
+  $siteRef: string;
+  /** Optional document path inside the referenced site's database (omit to reference the site itself). */
   path?: string;
-  /** Server-populated org ID of the referenced database. */
+  /** Server-populated org ID of the referenced site. */
   orgId?: string;
-  /** Server-populated display name of the referenced database. */
+  /** Server-populated display name of the referenced site. */
   name?: string;
   /** Server-populated ISO timestamp when the reference was created. */
   linkedAt?: string;

@@ -224,7 +224,7 @@ export class DatabaseCheckpointsStore {
     await this.deps.emitActivity(meta, hydrated, {
       kind: "checkpoint.create",
       title: label ? `Saved checkpoint "${label}"` : "Saved database checkpoint",
-      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
+      href: `/console/sites/${encodeURIComponent(meta.databaseId)}/checkpoints`,
       details: { checkpointId, ...(label ? { label } : {}) },
       nowIso: createdAt,
     });
@@ -436,7 +436,7 @@ export class DatabaseCheckpointsStore {
       title: rollback.label
         ? `Rolled back to "${rollback.label}"`
         : `Rolled back to checkpoint ${rollback.checkpointId}`,
-      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/checkpoints`,
+      href: `/console/sites/${encodeURIComponent(meta.databaseId)}/checkpoints`,
       details: { checkpointId: rollback.checkpointId, ...(rollback.label ? { label: rollback.label } : {}) },
     });
   }

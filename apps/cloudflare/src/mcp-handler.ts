@@ -71,14 +71,14 @@ async function peekMcpInitializeClientName(request: Request): Promise<string | n
   return null;
 }
 
-/** Meters one `/mcp` tool call (`mcp.tool_call`) and records the calling agent on the target DB. */
-async function recordToolCall(env: Env, auth: AuthContext, databaseId?: string): Promise<void> {
+/** Meters one `/mcp` tool call (`mcp.tool_call`) and records the calling agent on the target site. */
+async function recordToolCall(env: Env, auth: AuthContext, siteId?: string): Promise<void> {
   const tasks: Promise<unknown>[] = [
     env.ORG_DO.getByName(doNames.org(auth.orgId)).ingestUsageBatch([
       {
         eventId: createId("event"),
         orgId: auth.orgId,
-        databaseId: databaseId ?? null,
+        siteId: siteId ?? null,
         principalId: auth.uid,
         sessionId: auth.session?.id ?? null,
         metric: "mcp.tool_call",
@@ -88,9 +88,9 @@ async function recordToolCall(env: Env, auth: AuthContext, databaseId?: string):
     ]),
   ];
   const effectiveAgentName = auth.actorAgent?.name ?? auth.agent?.name ?? null;
-  if (databaseId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
+  if (siteId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
     tasks.push(
-      env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
+      env.DATABASE_DO.getByName(doNames.site(auth.orgId, siteId))
         .touchAgent(auth)
         .catch(() => {}),
     );
@@ -161,8 +161,8 @@ export async function handleMcpRequest(
       createFlamingoMcpServer({
         backend,
         auth,
-        databaseAuth: threadAuth(env, auth, thread),
-        recordToolCall: (caller, _toolName, databaseId) => recordToolCall(env, caller, databaseId),
+        siteAuth: threadAuth(env, auth, thread),
+        recordToolCall: (caller, _toolName, siteId) => recordToolCall(env, caller, siteId),
       }),
     { route: "/mcp" },
   );

@@ -1,6 +1,6 @@
 import {
   FlamingoError,
-  type DbRefMarker,
+  type SiteRefMarker,
   type ExpandedAsset,
   type RefOnDelete,
 } from "@flamingo/protocol";
@@ -11,9 +11,9 @@ export interface ExtractedRef {
   onDelete: RefOnDelete;
 }
 
-export interface ExtractedDbRef {
+export interface ExtractedSiteRef {
   fieldPath: string;
-  targetDatabaseId: string;
+  targetSiteId: string;
   targetOrgId?: string;
   targetPath: string | null;
 }
@@ -32,8 +32,8 @@ export function isRefMarker(
   return isPlainObject(v) && typeof v.$ref === "string" && v.$ref.length > 0;
 }
 
-export function isDbRefMarker(v: unknown): v is DbRefMarker {
-  return isPlainObject(v) && typeof v.$dbRef === "string" && v.$dbRef.length > 0;
+export function isSiteRefMarker(v: unknown): v is SiteRefMarker {
+  return isPlainObject(v) && typeof v.$siteRef === "string" && v.$siteRef.length > 0;
 }
 
 export function isTimestampMarker(v: unknown): v is { $ts: string } {
@@ -88,9 +88,9 @@ export function extractRefs(data: unknown): ExtractedRef[] {
   return refs;
 }
 
-/** Recursively extract all `$dbRef` cross-database markers anywhere in a document payload. */
-export function extractDbRefs(data: unknown): ExtractedDbRef[] {
-  const refs: ExtractedDbRef[] = [];
+/** Recursively extract all `$siteRef` cross-site markers anywhere in a document payload. */
+export function extractSiteRefs(data: unknown): ExtractedSiteRef[] {
+  const refs: ExtractedSiteRef[] = [];
   const walk = (node: unknown, prefix: string): void => {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
@@ -99,10 +99,10 @@ export function extractDbRefs(data: unknown): ExtractedDbRef[] {
       return;
     }
     if (!isPlainObject(node)) return;
-    if (isDbRefMarker(node)) {
+    if (isSiteRefMarker(node)) {
       refs.push({
         fieldPath: prefix,
-        targetDatabaseId: node.$dbRef,
+        targetSiteId: node.$siteRef,
         targetOrgId: typeof node.orgId === "string" ? node.orgId : undefined,
         targetPath: typeof node.path === "string" && node.path.length > 0 ? node.path : null,
       });
@@ -116,26 +116,26 @@ export function extractDbRefs(data: unknown): ExtractedDbRef[] {
   return refs;
 }
 
-/** Rebuild a document, replacing every `$dbRef` marker (anywhere in it) with `map(marker)`. */
-export function mapDbRefs(data: Record<string, unknown>, map: (ref: DbRefMarker) => DbRefMarker): Record<string, unknown> {
+/** Rebuild a document, replacing every `$siteRef` marker (anywhere in it) with `map(marker)`. */
+export function mapSiteRefs(data: Record<string, unknown>, map: (ref: SiteRefMarker) => SiteRefMarker): Record<string, unknown> {
   const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(walk);
     if (!isPlainObject(node)) return node;
-    if (isDbRefMarker(node)) return map(node);
+    if (isSiteRefMarker(node)) return map(node);
     return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
   };
   return walk(data) as Record<string, unknown>;
 }
 
 /**
- * Validate and auto-enrich `$dbRef` markers on write with server-verified metadata
+ * Validate and auto-enrich `$siteRef` markers on write with server-verified metadata
  * (`orgId`, `name`, `linkedAt`).
  */
-export async function processDbRefsForWrite(
+export async function processSiteRefsForWrite(
   data: Record<string, unknown>,
-  resolveTargetDb: (
-    ref: ExtractedDbRef,
-  ) => Promise<{ orgId: string; databaseId: string; name: string }>,
+  resolveTargetSite: (
+    ref: ExtractedSiteRef,
+  ) => Promise<{ orgId: string; siteId: string; name: string }>,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
   const walk = async (node: unknown, prefix: string): Promise<unknown> => {
@@ -145,19 +145,19 @@ export async function processDbRefsForWrite(
       );
     }
     if (!isPlainObject(node)) return node;
-    if (isDbRefMarker(node)) {
+    if (isSiteRefMarker(node)) {
       const targetPath = typeof node.path === "string" && node.path.length > 0 ? node.path : null;
-      const extracted: ExtractedDbRef = {
+      const extracted: ExtractedSiteRef = {
         fieldPath: prefix,
-        targetDatabaseId: node.$dbRef,
+        targetSiteId: node.$siteRef,
         targetOrgId: typeof node.orgId === "string" ? node.orgId : undefined,
         targetPath,
       };
-      const meta = await resolveTargetDb(extracted);
+      const meta = await resolveTargetSite(extracted);
       const linkedAt =
         typeof node.linkedAt === "string" && node.linkedAt.length > 0 ? node.linkedAt : nowIso;
-      const enriched: DbRefMarker = {
-        $dbRef: meta.databaseId,
+      const enriched: SiteRefMarker = {
+        $siteRef: meta.siteId,
         orgId: meta.orgId,
         name: meta.name,
         ...(targetPath ? { path: targetPath } : {}),

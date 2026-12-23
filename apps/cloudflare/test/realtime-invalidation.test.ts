@@ -30,7 +30,7 @@ async function bootstrapDatabase(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -46,7 +46,7 @@ async function bootstrapDatabase(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
   const ownerAuth: AuthContext = {
@@ -54,8 +54,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -67,8 +67,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: memberId,
     issuer: null,
-    member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: {},
@@ -129,7 +129,7 @@ async function openRealtimeSocket(
   query = "",
 ): Promise<{ ws: WebSocket; reader: ReturnType<typeof createWsReader> }> {
   const res = await SELF.fetch(
-    `https://flamingo.test/v1/orgs/${orgId}/dbs/${databaseId}/realtime${query}`,
+    `https://flamingo.test/v1/orgs/${orgId}/sites/${databaseId}/realtime${query}`,
     { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } },
   );
   expect(res.status).toBe(101);
@@ -265,8 +265,8 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
 
       // 8. recordExternalAudit -> ["audit", "meta"]
       await ctx.dbStub.recordExternalAudit({
-        action: "database.slug",
-        resourceType: "database",
+        action: "site.slug",
+        resourceType: "site",
         resourceId: ctx.databaseId,
         resourceName: "Renamed Reactive DB",
         actor: { id: ctx.ownerId, type: "user", source: "console" },

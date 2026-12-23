@@ -3,9 +3,9 @@ import {
   FlamingoError,
   type AuditSource,
   type AuthContext,
-  type CreateDatabaseInput,
-  type DatabaseMeta,
-  type DatabaseSummary,
+  type CreateSiteInput,
+  type SiteMeta,
+  type SiteSummary,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "./env.ts";
@@ -19,17 +19,17 @@ import {
   requireScope,
 } from "./auth.ts";
 
-/** Create a new isolated database in the caller's organization. */
+/** Create a new isolated site in the caller's organization. */
 export async function createDatabase(
   env: Env,
   caller: AuthContext,
-  input: CreateDatabaseInput,
+  input: CreateSiteInput,
   source: AuditSource = "api",
-): Promise<DatabaseMeta> {
-  requireScope(orgMemberOnly(caller), "db:manage");
+): Promise<SiteMeta> {
+  requireScope(orgMemberOnly(caller), "site:manage");
   const name = input.name?.trim();
   if (!name) {
-    throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
+    throw new FlamingoError("INVALID_QUERY", "Site 'name' is required.");
   }
   return env.ORG_DO.getByName(doNames.org(caller.orgId)).createDatabase({
     name,
@@ -41,20 +41,20 @@ export async function createDatabase(
   });
 }
 
-/** Summarize a database's catalog metadata + collections, pages, APIs, and assets in one call. */
+/** Summarize a site's catalog metadata + collections, deployed routes, APIs, and assets in one call. */
 export async function summarizeDatabase(
   env: Env,
   caller: AuthContext,
-  databaseId: string,
-): Promise<DatabaseSummary> {
-  assertDatabaseGrant(caller, databaseId);
+  siteId: string,
+): Promise<SiteSummary> {
+  assertDatabaseGrant(caller, siteId);
   const org = env.ORG_DO.getByName(doNames.org(caller.orgId));
-  const meta = await org.getDatabaseMeta(databaseId);
+  const meta = await org.getDatabaseMeta(siteId);
   if (!meta) {
-    throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+    throw new FlamingoError("NOT_FOUND", `Site '${siteId}' not found.`);
   }
   const folder = meta.folderId ? await org.getFolder(meta.folderId) : null;
-  return env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).summarize(caller, {
+  return env.DATABASE_DO.getByName(doNames.site(caller.orgId, siteId)).summarize(caller, {
     ownerId: meta.ownerId,
     folderId: folder?.id ?? null,
     folderName: folder?.name ?? null,
@@ -62,25 +62,25 @@ export async function summarizeDatabase(
   });
 }
 
-/** Shared catalog mutations target owned databases. Organization-wide actions require an admin. */
+/** Shared catalog mutations target owned sites. Organization-wide actions require an admin. */
 export async function authorizedCatalog(
   env: Env,
   auth: AuthContext,
-  scope: "db:manage" | "org:read" | "billing:read",
-  databaseIds?: readonly string[],
+  scope: "site:manage" | "org:read" | "billing:read",
+  siteIds?: readonly string[],
 ) {
   requireScope(orgMemberOnly(auth), scope);
-  if (databaseIds) {
+  if (siteIds) {
     if (
-      !Array.isArray(databaseIds) ||
-      !databaseIds.length ||
-      databaseIds.length > 100 ||
-      databaseIds.some((id) => typeof id !== "string" || !id || id !== id.trim())
+      !Array.isArray(siteIds) ||
+      !siteIds.length ||
+      siteIds.length > 100 ||
+      siteIds.some((id) => typeof id !== "string" || !id || id !== id.trim())
     ) {
-      throw new FlamingoError("INVALID_QUERY", "Provide between 1 and 100 valid database IDs.");
+      throw new FlamingoError("INVALID_QUERY", "Provide between 1 and 100 valid site IDs.");
     }
     const caller = orgMemberOnly(await currentMembership(env, auth));
-    await Promise.all([...new Set(databaseIds)].map((id) => assertDatabaseOwner(env, caller, id)));
+    await Promise.all([...new Set(siteIds)].map((id) => assertDatabaseOwner(env, caller, id)));
   } else {
     await assertOrgAdmin(env, auth, "manage shared folders or inspect organization-wide logs and usage");
   }
@@ -88,20 +88,20 @@ export async function authorizedCatalog(
 }
 
 /**
- * Require the caller to hold a grant for `databaseId` and, right now, its owner role
+ * Require the caller to hold a grant for `siteId` and, right now, its owner role
  * (roles live in the DatabaseDO; ones captured when the caller authenticated may be stale).
  */
 export async function assertDatabaseOwner(
   env: Env,
   caller: AuthContext,
-  databaseId: string,
-  action = "manage this database's settings",
+  siteId: string,
+  action = "manage this site's settings",
 ): Promise<void> {
-  const dbRoles = await databaseRoles(env, caller, databaseId);
-  if (!isDatabaseOwner({ ...caller, dbRoles })) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", `Only a database owner can ${action}.`, {
-      details: { databaseId, requiredRole: "owner" },
-      hint: "Ask a database owner to grant you the 'owner' role with roles_set.",
+  const siteRoles = await databaseRoles(env, caller, siteId);
+  if (!isDatabaseOwner({ ...caller, siteRoles })) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Only a site owner can ${action}.`, {
+      details: { siteId, requiredRole: "owner" },
+      hint: "Ask a site owner to grant you the 'owner' role with roles_manage.",
     });
   }
 }

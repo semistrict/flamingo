@@ -35,7 +35,7 @@ async function bootstrapOrg(label: string, opts?: { opsLimit?: number }) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -58,15 +58,15 @@ async function bootstrapOrg(label: string, opts?: { opsLimit?: number }) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
 
   const authFor = (uid: string, roles: string[]): AuthContext => ({
     orgId,
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-    dbRoles: uid === ownerId ? ["owner"] : [],
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+    siteRoles: uid === ownerId ? ["owner"] : [],
     agent: null,
     session: null,
     claims: {},
@@ -160,8 +160,8 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       principalType: "user",
       uid: "usr_owner",
       issuer: null,
-      member: { id: "mem_org_test:usr_owner", roles: ["admin"], dbGrants: ["*"] },
-      dbRoles: ["owner"],
+      member: { id: "mem_org_test:usr_owner", roles: ["admin"], siteGrants: ["*"] },
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: {},
@@ -302,11 +302,11 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       principalId: ctx.memberId,
       principalType: "user",
       roles: ["admin", "member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     const upgrade = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       { headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` } },
     );
     expect(upgrade.status).toBe(101);
@@ -333,7 +333,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       principalId: ctx.memberId,
       principalType: "user",
       roles: ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     await ctx.dbStub.createRecord(ctx.ownerAuth, "private", { secret: "v2" }, { id: "p2" });
@@ -346,7 +346,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       expect(subErr.code).toBe("RULE_DENIED");
     }
 
-    // Now allow public reads on /open, subscribe, then revoke member's dbGrants for this DB.
+    // Now allow public reads on /open, subscribe, then revoke member's siteGrants for this DB.
     await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /open/{id} {
@@ -362,7 +362,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       principalId: ctx.memberId,
       principalType: "user",
       roles: ["member"],
-      dbGrants: ["db_some_other_db"],
+      siteGrants: ["db_some_other_db"],
     });
 
     await ctx.dbStub.createRecord(ctx.ownerAuth, "open", { msg: "after-grant-revoke" }, { id: "o1" });
@@ -402,7 +402,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     });
 
     const upgrade = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       { headers: { Upgrade: "websocket", Authorization: `Bearer ${shortGrant.access_token}` } },
     );
     expect(upgrade.status).toBe(101);
@@ -488,7 +488,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
     // Create a second DB and perform one op -> leases another 1_000 (total 2_000 leased).
     const secondDb = await ctx.orgStub.createDatabase({ name: "temp-db", ownerId: ctx.ownerId });
-    const secondStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, secondDb.id));
+    const secondStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, secondDb.id));
     await secondStub.getRecord(ctx.ownerAuth, "items/probe");
     expect(await readOpsLeased()).toBe(2_000);
 
@@ -498,7 +498,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
     // A third DB can lease ops and write normally under the hard cap.
     const thirdDb = await ctx.orgStub.createDatabase({ name: "third-db", ownerId: ctx.ownerId });
-    const thirdStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, thirdDb.id));
+    const thirdStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, thirdDb.id));
     const rec = (await thirdStub.createRecord(
       ctx.ownerAuth,
       "items",
@@ -565,17 +565,17 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       displayName: "Ada Lovelace",
     });
 
-    // #16585: resolveViewerName falls back to UserDO displayName when session/claims have no name (e.g. pages_preview).
+    // #16585: resolveViewerName falls back to UserDO displayName when session/claims have no name (e.g. site_preview).
     expect(await resolveViewerName(env, ctx.ownerAuth, null)).toBe("Ada Lovelace");
 
     // #16593: rolesList / rolesSet via FlamingoBackend grant custom DB roles visible in rules.
     const backend = buildFlamingoBackend(env, "https://flamingo.test");
     await backend.rolesSet(ctx.ownerAuth, {
-      databaseId: ctx.databaseId,
+      siteId: ctx.databaseId,
       principalId: ctx.memberId,
       roles: ["approver"],
     });
-    const listed = await backend.rolesList(ctx.ownerAuth, { databaseId: ctx.databaseId });
+    const listed = await backend.rolesList(ctx.ownerAuth, { siteId: ctx.databaseId });
     expect(listed.roles).toContainEqual({ principalId: ctx.memberId, roles: ["approver"] });
 
     // #16594: With enforceRules: true ("View as member"), an owner/admin no longer bypasses Security Rules.
@@ -703,7 +703,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("rejects invalid subscriptions without registering or charging for a snapshot", async () => {
     const ctx = await bootstrapOrg("live-validate");
-    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
     });
     const ws = res.webSocket!;
@@ -742,7 +742,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       op: "create" as const, collection: "docs", id: `item${i}`, data: { i },
     })));
     await ctx.dbStub.createRecord(ctx.ownerAuth, "docs", { i: 100 }, { id: "last" });
-    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
     });
     const ws = res.webSocket!;
@@ -772,7 +772,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     const join = () => dbStub.createRecord(ownerAuth, "members", { joined: true }, { id: ctx.memberId });
     await join();
     await dbStub.createRecord(ownerAuth, "messages", { kind: "news", n: 0 }, { id: "z0" });
-    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
     });
     const ws = res.webSocket!;
@@ -841,7 +841,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     );
 
     const wsRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       {
         headers: {
           Upgrade: "websocket",

@@ -74,7 +74,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     const dataDir = await makeTempDir("flamingo-git-data-");
     const work = await makeTempDir("flamingo-git-work-");
 
-    let emu = await startEmulator({ dataDir, port: 0, databaseName: "git-site" });
+    let emu = await startEmulator({ dataDir, port: 0, siteName: "git-site" });
     emulators.push(emu);
 
     const owner = emu.asUser("owner");
@@ -83,7 +83,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
       handle: "alice",
       name: "Alice Owner",
       orgRoles: ["member"],
-      dbRoles: ["owner"],
+      siteRoles: ["owner"],
     });
 
     // 0. Unauthenticated request returns 401 with WWW-Authenticate: Basic for Git credential helpers.
@@ -119,7 +119,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
       refs: Array<{ name: string; oid: string }>;
       objectCount: number;
       deploy: { commit: string; ref: string } | null;
-    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(status1.gitUrl).toBe(emu.gitUrl);
     expect(status1.head).toBe("refs/heads/main");
     expect(status1.refs).toEqual([{ name: "refs/heads/main", oid: commit1 }]);
@@ -164,8 +164,8 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
 
     // 4. Branch creation (with a >64 KiB R2-backed blob) and remote branch deletion triggering GC.
     const statusBeforeBranch = await owner.mcpCall<{ objectCount: number }>(
-      "database_inspect",
-      { databaseId: emu.databaseId, section: "git" },
+      "site_inspect",
+      { siteId: emu.siteId, section: "git" },
     );
     await gitOk(["checkout", "-b", "feature/demo"], repoAlice);
     const featureLargeBlob = Buffer.alloc(70 * 1024);
@@ -177,16 +177,16 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     await gitOk(["push", "-u", "origin", "feature/demo"], repoAlice, alice.oauthToken);
 
     const statusWithBranch = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }>; objectCount: number }>(
-      "database_inspect",
-      { databaseId: emu.databaseId, section: "git" },
+      "site_inspect",
+      { siteId: emu.siteId, section: "git" },
     );
     expect(statusWithBranch.refs.map((r) => r.name)).toEqual(["refs/heads/feature/demo", "refs/heads/main"]);
     expect(statusWithBranch.objectCount).toBeGreaterThan(statusBeforeBranch.objectCount);
 
     await gitOk(["push", "origin", "--delete", "feature/demo"], repoAlice, alice.oauthToken);
     const statusAfterDelete = await owner.mcpCall<{ refs: Array<{ name: string; oid: string }>; objectCount: number }>(
-      "database_inspect",
-      { databaseId: emu.databaseId, section: "git" },
+      "site_inspect",
+      { siteId: emu.siteId, section: "git" },
     );
     expect(statusAfterDelete.refs).toEqual([{ name: "refs/heads/main", oid: commit3 }]);
     expect(statusAfterDelete.objectCount).toBe(statusBeforeBranch.objectCount);
@@ -194,7 +194,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     // 5. Automatic deploy commit tracking on refs/heads/main & refs/flamingo/deploy + ancestry guard.
     const statusAfterPush3 = await owner.mcpCall<{
       deploy: { commit: string; ref: string } | null;
-    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(statusAfterPush3.deploy?.commit).toBe(commit3);
     expect(statusAfterPush3.deploy?.ref).toBe("refs/heads/main");
 
@@ -230,7 +230,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(forcedDeployReply).toContain("ok refs/flamingo/deploy");
     const statusAfterForce = await owner.mcpCall<{
       deploy: { commit: string; ref: string } | null;
-    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(statusAfterForce.deploy?.commit).toBe(commit1);
     expect(statusAfterForce.deploy?.ref).toBe("refs/flamingo/deploy");
     expect(commit2).toBeTruthy();
@@ -239,7 +239,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     await emu.close();
     emulators.pop();
 
-    emu = await startEmulator({ dataDir, port: 0, databaseName: "git-site" });
+    emu = await startEmulator({ dataDir, port: 0, siteName: "git-site" });
     emulators.push(emu);
     const ownerAfterRestart = emu.asUser("owner");
 
@@ -252,7 +252,7 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
 
     const statusAfterRestart = await ownerAfterRestart.mcpCall<{
       deploy: { commit: string } | null;
-    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(statusAfterRestart.deploy?.commit).toBe(commit1);
   });
 });

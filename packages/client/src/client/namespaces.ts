@@ -3,10 +3,10 @@ import type {
   AuditLogQueryInput,
   AuditLogQueryResponse,
   CheckpointRecord,
-  CreateDatabaseInput,
-  DatabaseFolder,
-  DatabaseMeta,
-  DatabaseSummary,
+  CreateSiteInput,
+  SiteFolder,
+  SiteMeta,
+  SiteSummary,
   LogsQueryInput,
   LogsQueryResponse,
   LogsWatchInput,
@@ -21,35 +21,35 @@ import type { FlamingoTransport } from "../transport.ts";
 export function createOrgNamespace(transport: FlamingoTransport) {
   return {
     overview: (): Promise<OrgOverview> => transport.withOrg((org) => org.overview()),
-    /** Create a new isolated database in this organization. */
-    createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> =>
-      transport.withOrg((org) => org.createDatabase(input)),
-    deleteDatabase: (input: {
-      databaseId: string;
-      confirmDatabaseId: string;
-    }): Promise<{ deleted: true; databaseId: string }> =>
-      transport.withOrg((org) => org.deleteDatabase(input)),
-    renameDatabase: (input: { databaseId: string; name: string }): Promise<DatabaseMeta> =>
-      transport.withOrg((org) => org.renameDatabase(input)),
-    databaseSummary: (databaseId: string): Promise<DatabaseSummary> =>
-      transport.withOrg((org) => org.databaseSummary({ databaseId })),
-    createFolder: (input: { name: string }): Promise<DatabaseFolder> =>
+    /** Create a new isolated site in this organization. */
+    createSite: (input: CreateSiteInput): Promise<SiteMeta> =>
+      transport.withOrg((org) => org.createSite(input)),
+    deleteSite: (input: {
+      siteId: string;
+      confirmSiteId: string;
+    }): Promise<{ deleted: true; siteId: string }> =>
+      transport.withOrg((org) => org.deleteSite(input)),
+    renameSite: (input: { siteId: string; name: string }): Promise<SiteMeta> =>
+      transport.withOrg((org) => org.renameSite(input)),
+    siteSummary: (siteId: string): Promise<SiteSummary> =>
+      transport.withOrg((org) => org.siteSummary({ siteId })),
+    createFolder: (input: { name: string }): Promise<SiteFolder> =>
       transport.withOrg((org) => org.createFolder(input)),
-    renameFolder: (input: { folderId: string; name: string }): Promise<DatabaseFolder> =>
+    renameFolder: (input: { folderId: string; name: string }): Promise<SiteFolder> =>
       transport.withOrg((org) => org.renameFolder(input)),
     deleteFolder: (input: { folderId: string }): Promise<{ deleted: true; folderId: string }> =>
       transport.withOrg((org) => org.deleteFolder(input)),
-    moveDatabase: (input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> =>
-      transport.withOrg((org) => org.moveDatabase(input)),
-    moveDatabases: (input: {
-      databaseIds: string[];
+    moveSite: (input: { siteId: string; folderId: string | null }): Promise<SiteMeta> =>
+      transport.withOrg((org) => org.moveSite(input)),
+    moveSites: (input: {
+      siteIds: string[];
       folderId: string | null;
-    }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> =>
-      transport.withOrg((org) => org.moveDatabases(input)),
+    }): Promise<{ moved: SiteMeta[]; folderId: string | null }> =>
+      transport.withOrg((org) => org.moveSites(input)),
     auditLog: (input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> =>
       transport.withOrg((org) => org.auditLog(input)),
-    usageReport: (databaseId?: string): Promise<UsageReport> =>
-      transport.withOrg((org) => org.usageReport(databaseId ? { databaseId } : undefined)),
+    usageReport: (siteId?: string): Promise<UsageReport> =>
+      transport.withOrg((org) => org.usageReport(siteId ? { siteId } : undefined)),
   };
 }
 

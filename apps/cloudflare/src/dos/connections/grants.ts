@@ -1,7 +1,7 @@
 import {
   FlamingoError,
   type AuthContext,
-  type PageApi,
+  type SiteApi,
 } from "@flamingo/protocol";
 import { inspectConsumer } from "./inspection.ts";
 import {
@@ -58,7 +58,7 @@ export function writeGrantSync(
       policyUnchanged = true;
     } else {
       try {
-        const prevApi = JSON.parse(existingRow.policy) as PageApi;
+        const prevApi = JSON.parse(existingRow.policy) as SiteApi;
         policyUnchanged = effectiveGrantPolicyKey(prevApi) === effectiveGrantPolicyKey(consumer.api);
       } catch {
         policyUnchanged = false;

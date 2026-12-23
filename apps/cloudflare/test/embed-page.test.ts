@@ -5,7 +5,7 @@ import {
   SITE_POPSTATE_MESSAGE,
   SITE_TOOL_CALL_MESSAGE,
   type EmbedTool,
-  type PageApiStatus,
+  type SiteApiStatus,
   type SiteToolCallMessage,
 } from "@flamingo/protocol";
 import { EmbedHistory } from "../src/browser/embed/history.ts";
@@ -369,9 +369,9 @@ describe("who is looking at an embedded page", () => {
 
 describe("outside APIs in an embedded page", () => {
   it("work with the organization's credentials, and never ask the viewer for an account", async () => {
-    const api = (id: string, more: Partial<PageApiStatus>) => ({ id, name: null, hosts: [], auth: "headers", tokens: null, connected: null, connectUrl: null, ...more });
+    const api = (id: string, more: Partial<SiteApiStatus>) => ({ id, name: null, hosts: [], auth: "headers", tokens: null, connected: null, connectUrl: null, ...more });
     const apis = new ApiConnections({
-      config: { apiBase: "/v1/orgs/org_1/dbs/db_1", databaseId: "db_1" },
+      config: { apiBase: "/v1/orgs/org_1/sites/db_1", databaseId: "db_1" },
       access: {
         canConnectAccounts: false,
         fetch: async () => Response.json({ apis: [api("shared", {}), api("mine", { auth: "oauth2", connected: false }), api("pending", { needsGrant: true })] }),

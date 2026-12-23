@@ -65,8 +65,8 @@ export async function startEmbedStack({ dir, ports = {} }: {
     async createPanel(name, html = SIDE_PANEL_HTML) {
       const mcp = new McpClient(flamingo.url, await agentToken());
       const orgId = issuer.organizationId(OLIVE.org.id);
-      const { id: databaseId } = await mcp.call<{ id: string }>("database_manage", { action: "create", name });
-      const db = createClient({ url: flamingo.url, orgId, databaseId, getToken: agentToken, cache: false });
+      const { id: databaseId } = await mcp.call<{ id: string }>("site_manage", { action: "create", name });
+      const db = createClient({ url: flamingo.url, orgId, siteId: databaseId, getToken: agentToken, cache: false });
       await db.collection("flamingo:pages").create({ route: "/", title: name, body: html }, { id: "home" });
       return { orgId, databaseId, url: `${flamingo.url}/sites/${orgId}/${databaseId}/`, db };
     },

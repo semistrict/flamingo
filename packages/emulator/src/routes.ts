@@ -32,12 +32,12 @@ export interface EmulatorRouteDeps {
   getUpstream: () => string | undefined;
 }
 
-export function sitePathFor(orgId: string, databaseId: string): string {
-  return `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`;
+export function sitePathFor(orgId: string, siteId: string): string {
+  return `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(siteId)}/`;
 }
 
-export function subdomainSiteUrlFor(handle: string, port: number, orgId: string, databaseId: string): string {
-  return `http://${handle}.localhost:${port}${sitePathFor(orgId, databaseId)}`;
+export function subdomainSiteUrlFor(handle: string, port: number, orgId: string, siteId: string): string {
+  return `http://${handle}.localhost:${port}${sitePathFor(orgId, siteId)}`;
 }
 
 function decorateUser(
@@ -78,7 +78,7 @@ function renderEmulatorBarScript(): string {
     const active = status.activeUser;
     const users = status.users || [];
     const viaSubdomain = status.activeVia === "subdomain";
-    const roles = active ? [...(active.orgRoles || []), ...(active.dbRoles || []).map((r) => "db:" + r)].join(", ") : "signed out";
+    const roles = active ? [...(active.orgRoles || []), ...(active.siteRoles || []).map((r) => "site:" + r)].join(", ") : "signed out";
     const returnTo = encodeURIComponent(location.pathname + location.search + location.hash);
 
     shadow.innerHTML = \`
@@ -161,23 +161,23 @@ function renderEmulatorBarScript(): string {
 
 function renderDashboardHtml(deps: EmulatorRouteDeps, request: Request): string {
   const defaultOrg = deps.users.defaultOrg;
-  const defaultDbId = deps.users.defaultDatabaseId;
-  const sitePath = sitePathFor(defaultOrg.orgId, defaultDbId);
+  const defaultSiteId = deps.users.defaultSiteId;
+  const sitePath = sitePathFor(defaultOrg.orgId, defaultSiteId);
   const { user: activeUser, via } = deps.users.resolveRequestUser(request);
   const upstream = deps.getUpstream();
   const users = deps.users
     .listUsers()
-    .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultDbId));
+    .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultSiteId));
 
   const rows = users
     .map((u) => {
       const isActive = activeUser?.handle === u.handle;
       const orgBadge = u.orgKey === "main" ? u.orgRoles.join(", ") : `${u.orgKey}: ${u.orgRoles.join(", ")}`;
-      const dbBadge = u.dbRoles.length > 0 ? u.dbRoles.join(", ") : "none";
+      const siteBadge = u.siteRoles.length > 0 ? u.siteRoles.join(", ") : "none";
       return `<tr>
         <td><strong>${escapeHtml(u.name)}</strong> <code>@${escapeHtml(u.handle)}</code>${isActive ? ' <span class="tag active">active</span>' : ""}</td>
         <td><code>${escapeHtml(orgBadge)}</code></td>
-        <td><code>${escapeHtml(dbBadge)}</code></td>
+        <td><code>${escapeHtml(siteBadge)}</code></td>
         <td class="actions">
           <a class="btn primary" href="${escapeHtml(u.switchUrl)}">Switch here</a>
           <a class="btn" href="${escapeHtml(u.subdomainSiteUrl)}" target="_blank" rel="noopener">Isolated tab ↗</a>
@@ -243,7 +243,7 @@ function renderDashboardHtml(deps: EmulatorRouteDeps, request: Request): string 
       </div>
       <div class="meta">
         <div class="kv"><span>Organization</span><code>${escapeHtml(defaultOrg.orgId)}</code></div>
-        <div class="kv"><span>Database</span><code>${escapeHtml(defaultDbId)}</code></div>
+        <div class="kv"><span>Site</span><code>${escapeHtml(defaultSiteId)}</code></div>
         <div class="kv"><span>Data Directory</span><code>${escapeHtml(deps.getDataDir())}</code></div>
         ${upstream ? `<div class="kv"><span>Upstream HMR Server</span><code>${escapeHtml(upstream)}</code></div>` : ""}
       </div>
@@ -253,7 +253,7 @@ function renderDashboardHtml(deps: EmulatorRouteDeps, request: Request): string 
       <p class="muted">Use <strong>Switch here</strong> to change the session cookie in this tab, or <strong>Isolated tab</strong> to open side-by-side users with separate cookies, IndexedDB caches, and LiveQuery sockets via <code>&lt;handle&gt;.localhost</code>.</p>
       <table>
         <thead>
-          <tr><th>User</th><th>Org Roles</th><th>DB Roles</th><th>Actions</th></tr>
+          <tr><th>User</th><th>Org Roles</th><th>Site Roles</th><th>Actions</th></tr>
         </thead>
         <tbody>
           ${rows}
@@ -290,23 +290,23 @@ export async function handleEmulatorRequest(
 
   if (url.pathname === "/_emulator/status" && request.method === "GET") {
     const defaultOrg = deps.users.defaultOrg;
-    const defaultDbId = deps.users.defaultDatabaseId;
+    const defaultSiteId = deps.users.defaultSiteId;
     const resolved = deps.users.resolveRequestUser(request);
     const users = deps.users
       .listUsers()
-      .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultDbId));
+      .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultSiteId));
     return Response.json(
       {
         emulator: true,
         url: deps.getOrigin(),
         orgId: defaultOrg.orgId,
-        databaseId: defaultDbId,
-        siteUrl: `${deps.getOrigin()}${sitePathFor(defaultOrg.orgId, defaultDbId)}`,
+        siteId: defaultSiteId,
+        siteUrl: `${deps.getOrigin()}${sitePathFor(defaultOrg.orgId, defaultSiteId)}`,
         dataDir: deps.getDataDir(),
         upstream: deps.getUpstream() ?? null,
         activeVia: resolved.via,
         activeUser: resolved.user
-          ? decorateUser(deps.users.summarize(resolved.user), deps, defaultOrg.orgId, defaultDbId)
+          ? decorateUser(deps.users.summarize(resolved.user), deps, defaultOrg.orgId, defaultSiteId)
           : null,
         users,
       },
@@ -316,8 +316,8 @@ export async function handleEmulatorRequest(
 
   if (url.pathname === "/_emulator/switch" && (request.method === "GET" || request.method === "POST")) {
     const defaultOrg = deps.users.defaultOrg;
-    const defaultDbId = deps.users.defaultDatabaseId;
-    const fallback = sitePathFor(defaultOrg.orgId, defaultDbId);
+    const defaultSiteId = deps.users.defaultSiteId;
+    const fallback = sitePathFor(defaultOrg.orgId, defaultSiteId);
     const handle = (url.searchParams.get("user") ?? "").trim().toLowerCase();
     const returnTo = safeReturnTo(url.searchParams.get("return_to"), fallback);
 
@@ -341,10 +341,10 @@ export async function handleEmulatorRequest(
 
   if (url.pathname === "/_emulator/users" && request.method === "GET") {
     const defaultOrg = deps.users.defaultOrg;
-    const defaultDbId = deps.users.defaultDatabaseId;
+    const defaultSiteId = deps.users.defaultSiteId;
     const users = deps.users
       .listUsers()
-      .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultDbId));
+      .map((u) => decorateUser(deps.users.summarize(u), deps, defaultOrg.orgId, defaultSiteId));
     return Response.json({ users }, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -359,9 +359,9 @@ export async function handleEmulatorRequest(
     }
     const created = await deps.users.upsertUser(parsed.data);
     const defaultOrg = deps.users.defaultOrg;
-    const defaultDbId = deps.users.defaultDatabaseId;
+    const defaultSiteId = deps.users.defaultSiteId;
     return Response.json(
-      { user: decorateUser(deps.users.summarize(created), deps, defaultOrg.orgId, defaultDbId) },
+      { user: decorateUser(deps.users.summarize(created), deps, defaultOrg.orgId, defaultSiteId) },
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   }
@@ -373,16 +373,16 @@ export async function handleEmulatorRequest(
       name?: string;
       email?: string;
       orgRoles?: string[];
-      dbRoles?: string[];
+      siteRoles?: string[];
     } | null;
     if (!body || typeof body !== "object") {
       throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.");
     }
     const updated = await deps.users.updateUserRoles(handle, body);
     const defaultOrg = deps.users.defaultOrg;
-    const defaultDbId = deps.users.defaultDatabaseId;
+    const defaultSiteId = deps.users.defaultSiteId;
     return Response.json(
-      { user: decorateUser(deps.users.summarize(updated), deps, defaultOrg.orgId, defaultDbId) },
+      { user: decorateUser(deps.users.summarize(updated), deps, defaultOrg.orgId, defaultSiteId) },
       { headers: { "Cache-Control": "no-store" } },
     );
   }

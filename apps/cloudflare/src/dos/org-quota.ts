@@ -249,7 +249,7 @@ export class OrgQuotaStore {
 
       const softCapWarning = meta.ops_leased + grantedOps >= meta.ops_limit * SOFT_CAP_WARNING_RATIO;
       return {
-        databaseId: input.databaseId,
+        siteId: input.databaseId,
         grantedOps,
         grantedStorageBytes,
         hardLimit: meta.hard_limit === 1,
@@ -274,7 +274,7 @@ export class OrgQuotaStore {
 
       const hasDbScopedLeaseEvent = events.some(
         (ev) =>
-          ev.databaseId !== null &&
+          ev.siteId !== null &&
           (ev.metric === "asset.ingress_bytes" ||
             ev.metric === STORAGE_LEASE_RETURN_METRIC ||
             ev.metric === OPS_LEASE_RETURN_METRIC),
@@ -293,15 +293,15 @@ export class OrgQuotaStore {
           ev.metric === "asset.ingress_bytes" ||
           ev.metric === STORAGE_LEASE_RETURN_METRIC ||
           ev.metric === OPS_LEASE_RETURN_METRIC;
-        // Ignore late in-flight storage or lease-return flushes from databases that have already been deleted.
-        if (isDbScopedLeaseEvent && ev.databaseId !== null && liveDatabaseIds && !liveDatabaseIds.has(ev.databaseId)) {
+        // Ignore late in-flight storage or lease-return flushes from sites that have already been deleted.
+        if (isDbScopedLeaseEvent && ev.siteId !== null && liveDatabaseIds && !liveDatabaseIds.has(ev.siteId)) {
           continue;
         }
         const res = this.deps.sql.exec(
           `INSERT OR IGNORE INTO _usage_events (event_id, database_id, principal_id, session_id, metric, units, ts)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           ev.eventId,
-          ev.databaseId,
+          ev.siteId,
           ev.principalId,
           ev.sessionId,
           ev.metric,
@@ -321,7 +321,7 @@ export class OrgQuotaStore {
                VALUES (?, ?, ?, ?)
                ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
               hour,
-              ev.databaseId ?? "__org__",
+              ev.siteId ?? "__org__",
               ev.metric,
               ev.units,
             );
@@ -378,7 +378,7 @@ export class OrgQuotaStore {
     return { ingested };
   }
 
-  getUsageSummary(input?: { databaseId?: string }): UsageReport {
+  getUsageSummary(input?: { siteId?: string }): UsageReport {
     const meta = this.deps.transaction(() => this.currentQuotaMetaSync());
     const totals = Object.fromEntries(USAGE_METRICS.map((m) => [m, 0])) as Record<
       UsageMetric,
@@ -388,11 +388,11 @@ export class OrgQuotaStore {
     const rows = this.deps.sql
       .exec<{ metric: string; total: number }>(
         `SELECT metric, SUM(units) as total FROM _usage_rollups
-         WHERE bucket_hour >= ? AND bucket_hour < ? ${input?.databaseId ? "AND database_id = ?" : ""}
+         WHERE bucket_hour >= ? AND bucket_hour < ? ${input?.siteId ? "AND database_id = ?" : ""}
          GROUP BY metric`,
         meta.period_start.slice(0, 13),
         meta.period_end.slice(0, 13),
-        ...(input?.databaseId ? [input.databaseId] : []),
+        ...(input?.siteId ? [input.siteId] : []),
       )
       .toArray();
 
@@ -404,7 +404,7 @@ export class OrgQuotaStore {
 
     return {
       orgId: meta.org_id,
-      databaseId: input?.databaseId,
+      siteId: input?.siteId,
       periodStart: meta.period_start,
       periodEnd: meta.period_end,
       totals,

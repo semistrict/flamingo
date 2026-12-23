@@ -60,7 +60,7 @@ export function DatabaseRolesManager({
     setError(null);
     try {
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/roles`,
+        `/api/console/sites/${encodeURIComponent(databaseId)}/roles`,
         { headers: sessionHeaders },
       );
       const data = await res.json().catch(() => ({}));
@@ -102,7 +102,7 @@ export function DatabaseRolesManager({
 
   async function applyPrincipalRoles(principalId: string, nextRoles: string[]) {
     const res = await fetch(
-      `/api/console/databases/${encodeURIComponent(databaseId)}/roles`,
+      `/api/console/sites/${encodeURIComponent(databaseId)}/roles`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -180,7 +180,7 @@ export function DatabaseRolesManager({
     setError(null);
     try {
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/roles/${encodeURIComponent(grant.principalId)}`,
+        `/api/console/sites/${encodeURIComponent(databaseId)}/roles/${encodeURIComponent(grant.principalId)}`,
         {
           method: "DELETE",
           headers: sessionHeaders,

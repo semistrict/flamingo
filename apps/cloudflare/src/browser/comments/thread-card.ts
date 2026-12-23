@@ -1,4 +1,4 @@
-import type { PageAnchor, RecordEnvelope } from "@flamingo/protocol";
+import type { SiteAnchor, RecordEnvelope } from "@flamingo/protocol";
 import { colorForId, initialsFor, relativeTime, type CommentAuthorData } from "./format.ts";
 import { ICONS, svgIcon } from "./styles.ts";
 
@@ -221,7 +221,7 @@ export function renderThreadCard(
   card.addEventListener("mouseenter", () => deps.onHoverThread(thread.id));
   card.addEventListener("mouseleave", () => deps.onHoverThread(null));
 
-  const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
+  const anchor = (thread.data.anchor as SiteAnchor | undefined) ?? { type: "page" };
   card.addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     if (target?.closest("button, textarea, input, a, .reply-wrap, .msg-tools")) return;

@@ -9,7 +9,7 @@ import { deployTestConfigDo } from "./git-site-helper.ts";
 
 async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
-    sub, name: sub, org_id: bouncerOrgId, org_name: "Connections", roles, permissions: ["db:manage"],
+    sub, name: sub, org_id: bouncerOrgId, org_name: "Connections", roles, permissions: ["site:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -17,8 +17,8 @@ async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["m
   const uid = me.user.id;
   const orgId = me.org.orgId;
   const auth: AuthContext = {
-    uid, orgId, member: { id: "mem_" + orgId + ":" + uid, roles, dbGrants: ["*"] },
-    dbRoles: [], principalType: "user", claims: {}, session: null, agent: null, scopes: ["*"], issuer: null,
+    uid, orgId, member: { id: "mem_" + orgId + ":" + uid, roles, siteGrants: ["*"] },
+    siteRoles: [], principalType: "user", claims: {}, session: null, agent: null, scopes: ["*"], issuer: null,
   };
   const org = env.ORG_DO.getByName(doNames.org(orgId));
   const base = APP_ORIGIN + "/v1/orgs/" + orgId;
@@ -33,8 +33,8 @@ async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["m
   };
   async function createDatabase(name: string) {
     const { id } = await org.createDatabase({ name, ownerId: uid });
-    const db = env.DATABASE_DO.getByName(doNames.database(orgId, id));
-    const api = base + "/dbs/" + id + "/apis";
+    const db = env.DATABASE_DO.getByName(doNames.site(orgId, id));
+    const api = base + "/sites/" + id + "/apis";
     const grant = async (name: string, alias: string, automated = false) => {
       const { requests, connections } = await dashboard();
       const { generation } = requests.find(r => r.alias === alias && r.db === id)!;
@@ -63,15 +63,15 @@ it("keeps guest sessions out of the shared catalog and connection manager", asyn
     const { apiKey } = await org.issueApiKey({ principalId: uid, principalType: "user", scopes: ["*"] });
     for (const credentials of [headers, { Authorization: "Bearer " + apiKey }]) {
       const me = await SELF.fetch(APP_ORIGIN + "/auth/me", { headers: credentials });
-      expect(await me.json()).toMatchObject({ org: { databases: [], folders: [], agents: [], oidcProviders: [] } });
+      expect(await me.json()).toMatchObject({ org: { sites: [], folders: [], agents: [], oidcProviders: [] } });
     }
     const consoleRequest = (path: string, method: string, body?: object) =>
       SELF.fetch(APP_ORIGIN + "/api/console/" + path, {
         headers: { ...headers, "Content-Type": "application/json" }, method, body: JSON.stringify(body),
       });
-    expect((await consoleRequest("databases", "POST", { name: "New" })).status).toBe(403);
-    expect((await consoleRequest("databases/" + db.id, "PATCH", { name: "Renamed" })).status).toBe(403);
-    expect((await consoleRequest("databases/" + db.id + "/folder", "PATCH", { folderId: null })).status).toBe(403);
+    expect((await consoleRequest("sites", "POST", { name: "New" })).status).toBe(403);
+    expect((await consoleRequest("sites/" + db.id, "PATCH", { name: "Renamed" })).status).toBe(403);
+    expect((await consoleRequest("sites/" + db.id + "/folder", "PATCH", { folderId: null })).status).toBe(403);
     expect((await consoleRequest("folders", "POST", { name: "New" })).status).toBe(403);
     expect((await consoleRequest("folders/" + folder.id, "DELETE")).status).toBe(403);
     expect((await consoleRequest("audit-log", "GET")).status).toBe(403);
@@ -170,7 +170,7 @@ it.each(["google", "custom"])("isolates %s OAuth tokens per database with separa
     const sales = await setup("sales");
     const support = await setup("support");
     const databaseId = sales.split("/").at(-2)!;
-    const link = await connectionTool(login, "connections_connect", { databaseId, api: "events" });
+    const link = await connectionTool(login, "connections_connect", { siteId: databaseId, api: "events" });
     const approval = await SELF.fetch(link.url, { headers: alice.headers, redirect: "manual" });
     expect(approval.headers.get("Location")).toBe(sales + "/events/connect");
     const bouncer = globalThis.fetch;
@@ -224,7 +224,7 @@ it.each(["google", "custom"])("isolates %s OAuth tokens per database with separa
       const state = await connectionTool(login, "connections_inspect");
       expect(state.accounts).toEqual([{ app: name, label: "custom-user" }]);
       expect(JSON.stringify(state)).not.toContain("test-access");
-      expect(await connectionTool(login, "connections_manage", { name, action: "disconnect_here", databaseId, api: "events" })).toMatchObject({ status: "disconnected" });
+      expect(await connectionTool(login, "connections_manage", { name, action: "disconnect_here", siteId: databaseId, api: "events" })).toMatchObject({ status: "disconnected" });
     } else await SELF.fetch(sales + "/events/connection", { method: "DELETE", headers: alice.headers });
     expect((await invoke(sales)).status).toBe(409);
     expect((await invoke(support)).status).toBe(200);
@@ -304,7 +304,7 @@ it("manages connections through scoped user MCP calls without delegating persona
     const token = fakeBouncer.signAccessToken(claims);
     const inspect = () => connectionTool(token, "connections_inspect") as Promise<ConnectionsDashboard>;
     const manage = (action: string, data: object = {}) => connectionTool(token, "connections_manage", { action, name: "billing", ...data });
-    for (const limited of [{ scope: "org:read db:manage", permissions: ["connections:manage"] }, { actor_type: "agent" }]) {
+    for (const limited of [{ scope: "org:read site:manage", permissions: ["connections:manage"] }, { actor_type: "agent" }]) {
       const restricted = fakeBouncer.signAccessToken({ ...claims, ...limited });
       await expect(connectionTool(restricted, "connections_inspect")).rejects.toThrow(/tool.*(not found|unknown)|unknown tool/i);
     }
@@ -332,12 +332,12 @@ it("manages connections through scoped user MCP calls without delegating persona
     expect(await manage("create", { registration, secret: "key-first" })).toMatchObject({ status: "applied" });
     const snapshot = async () => (await inspect()).connections[0]!;
     const revision = (await snapshot()).revision;
-    const binding = { databaseId: request!.db, api: request!.alias, generation: request!.generation, revision };
+    const binding = { siteId: request!.db, api: request!.alias, generation: request!.generation, revision };
     expect(await manage("grant", { ...binding, generation: "stale" })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
     const ready = await connectionTool(token, "connections_inspect");
     expect(ready.requests[0].approval).toMatchObject(binding);
     expect(await connectionTool(token, "connections_manage", ready.requests[0].approval)).toMatchObject({ status: "applied" });
-    expect(await connectionTool(token, "connections_connect", { databaseId: request!.db, api: "balance" })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+    expect(await connectionTool(token, "connections_connect", { siteId: request!.db, api: "balance" })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
     expect(await manage("suspend", { revision })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
     expect((await inspect()).requests).toEqual([]);
     expect(JSON.stringify(await inspect())).not.toContain("key-first");
@@ -366,7 +366,7 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
     const other = await signIn("github-other");
     const token = fakeBouncer.signAccessToken({
       client_id: "flamingo-cli", jti: "github", sub: "github-owner", org_id: "org_connections",
-      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+      roles: ["member"], scope: "org:read connections:manage site:manage data:read data:write",
     });
     const { db, api, grant } = await owner.createDatabase("Projects");
     const databaseId = api.split("/").at(-2)!;
@@ -388,7 +388,7 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
         },
       },
     });
-    const listedApis = await connectionTool(token, "apis_manage", { action: "list", databaseId });
+    const listedApis = await connectionTool(token, "apis_manage", { action: "list", siteId: databaseId });
     expect(listedApis).toMatchObject({
       apis: [expect.objectContaining({ id: "projects", hosts: ["api.github.com"] })],
     });
@@ -639,7 +639,7 @@ it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE +
     const { api, db, grant } = await owner.createDatabase("Ops");
     const token = fakeBouncer.signAccessToken({
       client_id: "flamingo-cli", jti: "cf-1", sub: "cf-owner", org_id: "org_connections_cf",
-      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+      roles: ["member"], scope: "org:read connections:manage site:manage data:read data:write",
     });
 
     const { providers } = await connectionTool(token, "connections_catalog");
@@ -1003,7 +1003,7 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     const { api, db, grant } = await owner.createDatabase("AwsOps");
     const token = fakeBouncer.signAccessToken({
       client_id: "flamingo-cli", jti: "aws-1", sub: "aws-owner", org_id: "org_connections_aws",
-      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+      roles: ["member"], scope: "org:read connections:manage site:manage data:read data:write",
     });
 
     const roleArn = "arn:aws:iam::123456789012:role/flamingo-ops-readonly";
@@ -1101,12 +1101,12 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     const badReqPartition = (await owner.dashboard()).requests.find(r => r.alias === "bad-partition")!;
     expect(await connectionTool(token, "connections_manage", {
       action: "grant", name: "aws-prod", revision: conn2.revision,
-      databaseId: badReqPartition.db, api: "bad-partition", generation: badReqPartition.generation, automated: true,
+      siteId: badReqPartition.db, api: "bad-partition", generation: badReqPartition.generation, automated: true,
     })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
     const badReqSsrf = (await owner.dashboard()).requests.find(r => r.alias === "bad-ssrf")!;
     expect(await connectionTool(token, "connections_manage", {
       action: "grant", name: "aws-prod", revision: conn2.revision,
-      databaseId: badReqSsrf.db, api: "bad-ssrf", generation: badReqSsrf.generation, automated: true,
+      siteId: badReqSsrf.db, api: "bad-ssrf", generation: badReqSsrf.generation, automated: true,
     })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
 
     // Install & grant valid AWS service endpoints in the same partition (no per-connection service allowlist required)

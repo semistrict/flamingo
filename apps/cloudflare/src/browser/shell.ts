@@ -49,7 +49,7 @@ const http = new HttpTransport({
   WebSocket: isolated ? WebSocket : realtime?.transportSocket(),
   url: location.origin,
   orgId: config.orgId,
-  databaseId: config.databaseId,
+  siteId: config.databaseId,
   mode: "site",
   ...(viewAsMember ? { enforceRules: true } : {}),
 });

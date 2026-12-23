@@ -86,7 +86,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   });
 
   const config = {
-    url: "https://api.flamingo.dev", orgId: "org_1", databaseId: "db_1",
+    url: "https://api.flamingo.dev", orgId: "org_1", siteId: "site_1",
     WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
   };
 
@@ -441,7 +441,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       getToken: () => "tok_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
@@ -559,7 +559,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       getToken: () => "tok_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
@@ -619,7 +619,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
 
@@ -680,7 +680,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
 
@@ -730,7 +730,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
       }
     }
     class FakeOrg extends RpcTarget {
-      database() {
+      site() {
         return new FakeDb();
       }
     }
@@ -751,7 +751,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
       const db = createClient({
         url: "https://api.flamingo.dev",
         orgId: "org_1",
-        databaseId: "db_1",
+        siteId: "site_1",
         getToken: () => "tok_1",
         fetch: mockFetch,
         WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
@@ -844,7 +844,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db1 = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
     });
@@ -868,7 +868,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db2 = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
     });
@@ -907,7 +907,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db3 = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
     });
@@ -922,7 +922,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache: false,
     });
@@ -983,7 +983,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const dbMux = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache: false,
     });
@@ -1008,7 +1008,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     const dbAuth = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       getToken: async () => {
         tokenAttempts += 1;
         if (tokenAttempts === 1) throw new Error("transient refresh failure");
@@ -1055,7 +1055,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
       }
     }
     class FakeOrg2 extends RpcTarget {
-      database() {
+      site() {
         return new FakeDb2();
       }
     }
@@ -1076,7 +1076,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
       const dbOps = createClient({
         url: "https://api.flamingo.dev",
         orgId: "org_1",
-        databaseId: "db_1",
+        siteId: "site_1",
         fetch: mockFetch,
         WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
         cache: false,

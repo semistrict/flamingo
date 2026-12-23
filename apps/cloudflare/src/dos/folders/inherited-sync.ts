@@ -1,7 +1,7 @@
 import {
   ORG_MEMBERS_PRINCIPAL_ID,
   type InheritedRoleGrant,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
 } from "@flamingo/protocol";
 import {
   findFolderByIdSync,
@@ -17,7 +17,7 @@ import {
 export function getEffectiveInheritedRolesForDatabaseSync(
   sql: SqlStorage,
   folderId: string | null,
-  defaultDbAccess: OrgDefaultDbAccess,
+  defaultDbAccess: OrgDefaultSiteAccess,
 ): InheritedRoleGrant[] {
   const grants: InheritedRoleGrant[] = [];
   if (folderId) {

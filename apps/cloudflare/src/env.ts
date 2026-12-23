@@ -1,5 +1,5 @@
 import type { BrowserWorker } from "@cloudflare/puppeteer";
-import type { OrgThemeRecord, PageThemeMode } from "@flamingo/protocol";
+import type { OrgThemeRecord, SiteThemeMode } from "@flamingo/protocol";
 import type { RpcSessionOptions } from "capnweb";
 import type { BrowserSession } from "./bouncer/types.ts";
 import type { OrgDO } from "./dos/org-do.ts";
@@ -25,7 +25,7 @@ export interface EmulatorHooks {
   /** Resolve a hosted site file directly from a local project directory on disk (zero DB/Git upload on save). */
   resolveLocalSitePage?(input: {
     orgId: string;
-    databaseId: string;
+    siteId: string;
     route: string;
     viewerIsOwner: boolean;
   }): Promise<ResolvedSitePage | null>;
@@ -39,7 +39,7 @@ export interface EmulatorHooks {
     route: string;
     search: string;
     themeRecord: OrgThemeRecord | null;
-    themeMode: PageThemeMode;
+    themeMode: SiteThemeMode;
     injectPageBridge: boolean;
     injectHtml: (html: string, themeMarkup: string) => string;
   }): Promise<Response>;
@@ -55,11 +55,11 @@ export interface Env {
   MEMBER_DO: DurableObjectNamespace<MemberDO>;
   DATABASE_DO: DurableObjectNamespace<DatabaseDO>;
   ASSETS_BUCKET: R2Bucket;
-  /** Cloudflare Browser Rendering binding for `pages_preview` (headless Chromium). */
+  /** Cloudflare Browser Rendering binding for `site_preview` (headless Chromium). */
   BROWSER?: BrowserWorker;
   /** Optional `workerd` external-service binding to a private-network CDP server (e.g. Chromium sidecar or host `agent-browser`). */
   BROWSER_CDP?: Fetcher;
-  /** Optional external CDP endpoint (`http://...` or `ws://...`, e.g. `agent-browser get cdp-url` or Chromium sidecar) for `pages_preview` outside Cloudflare. */
+  /** Optional external CDP endpoint (`http://...` or `ws://...`, e.g. `agent-browser get cdp-url` or Chromium sidecar) for `site_preview` outside Cloudflare. */
   BROWSER_CDP_URL?: string;
   /** Dynamic Worker Loader: runs `code_execute` code and stored bindings (`flamingo:bindings`) in isolates of their own. */
   LOADER?: WorkerLoader;

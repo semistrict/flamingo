@@ -65,7 +65,7 @@ export async function runCli(
     const resolveConfig = (values: CliArgs["options"], projectDir?: string) => resolveCliConfig({
       flags: {
         server: str(values.server),
-        db: str(values.db),
+        site: str(values.site),
         org: str(values.org),
         profile: str(values.profile),
       },

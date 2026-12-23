@@ -2,6 +2,7 @@ import {
   appendSlugSuffix,
   FlamingoError,
   isReservedSubdomain,
+  isValidSiteId,
   isValidSlug,
   MAX_SLUG_LENGTH,
   SLUG_PATTERN,
@@ -22,7 +23,6 @@ export const SLUG_TABLES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_database_slug_aliases_db ON _database_slug_aliases(database_id);
 `;
 
-const RAW_DATABASE_ID_RE = /^db_[A-Za-z0-9]+$/;
 const MAX_COLLISION_ATTEMPTS = 1000;
 
 export interface ResolvedDatabaseSlug {
@@ -32,8 +32,8 @@ export interface ResolvedDatabaseSlug {
   redirectFrom?: string;
 }
 
-/** Validate and normalize a user-supplied database or organization slug. */
-export function validateSlugInput(rawSlug: string, kind: "database" | "organization" = "database"): string {
+/** Validate and normalize a user-supplied site or organization slug. */
+export function validateSlugInput(rawSlug: string, kind: "site" | "organization" = "site"): string {
   const slug = rawSlug.trim().toLowerCase();
   if (!SLUG_PATTERN.test(slug)) {
     throw new FlamingoError(
@@ -78,7 +78,7 @@ export class OrgSlugStore {
 
   /** Validate an explicit slug and verify it is available before performing external I/O. */
   assertRequestedAvailableSync(requestedSlug: string, excludeDatabaseId: string): string {
-    const slug = validateSlugInput(requestedSlug, "database");
+    const slug = validateSlugInput(requestedSlug, "site");
     this.assertAvailableSync(slug, excludeDatabaseId);
     return slug;
   }
@@ -101,7 +101,7 @@ export class OrgSlugStore {
     }
 
     if (requestedSlug !== undefined) {
-      const slug = validateSlugInput(requestedSlug, "database");
+      const slug = validateSlugInput(requestedSlug, "site");
       this.assertAvailableSync(slug, databaseId);
       this.upsertSync(databaseId, slug, nowIso);
       return slug;
@@ -126,13 +126,13 @@ export class OrgSlugStore {
   }
 
   /**
-   * Resolve a database slug (or raw `db_...` ID) within this organization.
+   * Resolve a site slug (or raw `site_...` ID) within this organization.
    */
   resolve(rawSlug: string): ResolvedDatabaseSlug | null {
     const trimmed = rawSlug.trim();
     if (!trimmed) return null;
 
-    if (RAW_DATABASE_ID_RE.test(trimmed)) {
+    if (isValidSiteId(trimmed)) {
       const row = this.sql
         .exec<{ id: string; slug: string | null }>(
           `SELECT d.id, s.slug

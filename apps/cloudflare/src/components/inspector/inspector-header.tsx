@@ -82,7 +82,7 @@ export function InspectorHeader({
     setTogglingStar(true);
     setStarred(next);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
         method: "POST",
         headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
         body: JSON.stringify({ starred: next }),
@@ -105,7 +105,7 @@ export function InspectorHeader({
     setTogglingMute(true);
     setMuted(next);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/mute`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/mute`, {
         method: "POST",
         headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
         body: JSON.stringify({ muted: next }),
@@ -325,9 +325,9 @@ export function InspectorHeader({
               <MoreHorizontal className="size-4" />
             </MenuTrigger>
             <MenuContent align="end" className="min-w-52">
-              <MenuItem onClick={() => void handleCopy(db.id, "database ID")}>
+              <MenuItem onClick={() => void handleCopy(db.id, "site ID")}>
                 <Copy className="size-3.5" />
-                <span>Copy database ID</span>
+                <span>Copy site ID</span>
               </MenuItem>
               {db.hasSite && (
                 <MenuItem onClick={() => void handleCopy(siteUrl, "site URL")}>
@@ -350,7 +350,7 @@ export function InspectorHeader({
                   <MenuSeparator />
                   <MenuItem variant="destructive" onClick={onRequestDeleteDb}>
                     <Trash2 className="size-3.5" />
-                    <span>Delete database…</span>
+                    <span>Delete site…</span>
                   </MenuItem>
                 </>
               )}

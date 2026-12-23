@@ -8,12 +8,12 @@ import {
   SITE_LOG_MESSAGE,
   SITE_NAVIGATE_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
-  SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
+  SITE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
   SITE_SCROLL_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   type EmbedHostInfo,
-  type PageBridgeRpcApi,
+  type SiteBridgeRpcApi,
 } from "@flamingo/protocol";
 import {
   SANDBOX_EXPIRED_MESSAGE,
@@ -60,7 +60,7 @@ export interface FrameBridgeOptions {
 
 export interface FrameBridge {
   getFrame(): HTMLIFrameElement;
-  getPageBridge(): RpcStub<PageBridgeRpcApi> | null;
+  getPageBridge(): RpcStub<SiteBridgeRpcApi> | null;
   loadPageBridge(): void;
   replaceFrame(sandboxUrl: string, initialPageState: unknown): void;
   mountInitialFrame(sandboxUrl: string, initialPageState: unknown): void;
@@ -78,7 +78,7 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
 
   /** Bridges of the document currently in the frame (it may connect more than once). */
   let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
-  let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
+  let pageBridge: RpcStub<SiteBridgeRpcApi> | null = null;
   let frameReady = false;
   const listening = new AbortController();
 
@@ -192,11 +192,11 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
         case SITE_CONNECT_MESSAGE:
           if (event.ports[0]) connectPage(event.ports[0]);
           break;
-        case SITE_PAGE_BRIDGE_CONNECT_MESSAGE:
+        case SITE_BRIDGE_CONNECT_MESSAGE:
           if (event.ports[0]) {
             pageBridge =
               comments?.connectPageBridge(event.ports[0]) ??
-              newMessagePortRpcSession<PageBridgeRpcApi>(event.ports[0]);
+              newMessagePortRpcSession<SiteBridgeRpcApi>(event.ports[0]);
             getSharedView()?.connect(pageBridge);
           }
           break;

@@ -39,7 +39,7 @@ function createBearerShellFixture(opts: {
   viewerIsOwner?: boolean;
   starred?: boolean;
   memberRoles?: string[];
-  dbRoles?: string[];
+  siteRoles?: string[];
 } = {}) {
   const contentType = opts.contentType ?? "text/html; charset=utf-8";
   const page = {
@@ -55,7 +55,7 @@ function createBearerShellFixture(opts: {
 
   const db = {
     resolveSitePage: vi.fn(async (): Promise<typeof page | null> => page),
-    getPrincipalRoles: vi.fn(async () => opts.dbRoles ?? ["owner"]),
+    getPrincipalRoles: vi.fn(async () => opts.siteRoles ?? ["owner"]),
   };
   const org = {
     verifyApiKey: vi.fn(async () => ({
@@ -71,7 +71,7 @@ function createBearerShellFixture(opts: {
     getMemberContext: vi.fn(async () => ({
       id: "mem_org_wave31:usr_alice",
       roles: opts.memberRoles ?? ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
       teams: [],
       isGuest: false,
     })),
@@ -270,19 +270,19 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
       "index.html": "<!doctype html><html><body>Hello</body></html>",
     });
 
-    // 1. Real DatabaseDO.resolveSitePage returns viewerIsOwner=true for DB owner (even when auth.dbRoles is empty!)
-    const ownerPage = await t.dbStub.resolveSitePage({ ...t.owner, dbRoles: [] }, "/");
+    // 1. Real DatabaseDO.resolveSitePage returns viewerIsOwner=true for DB owner (even when auth.siteRoles is empty!)
+    const ownerPage = await t.dbStub.resolveSitePage({ ...t.owner, siteRoles: [] }, "/");
     expect((ownerPage as { viewerIsOwner?: boolean } | null)?.viewerIsOwner).toBe(true);
 
     // 2. Real DatabaseDO.resolveSitePage returns viewerIsOwner=false for non-owner member
-    const memberPage = await t.dbStub.resolveSitePage({ ...t.member, dbRoles: [] }, "/");
+    const memberPage = await t.dbStub.resolveSitePage({ ...t.member, siteRoles: [] }, "/");
     expect((memberPage as { viewerIsOwner?: boolean } | null)?.viewerIsOwner).toBe(false);
 
     // 3. Real DatabaseDO.resolveSitePage returns viewerIsOwner=false under roleSimulation of ["member"]
     const simulatedAuth: AuthContext = {
       ...t.owner,
-      member: { id: `mem_${t.owner.orgId}:${t.owner.uid}`, roles: [], dbGrants: [t.databaseId] },
-      dbRoles: ["member"],
+      member: { id: `mem_${t.owner.orgId}:${t.owner.uid}`, roles: [], siteGrants: [t.databaseId] },
+      siteRoles: ["member"],
       roleSimulation: {
         roles: ["member"],
         authorizedByUid: t.owner.uid!,
@@ -293,15 +293,15 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
     expect((simPage as { viewerIsOwner?: boolean } | null)?.viewerIsOwner).toBe(false);
 
     // Verify preview cookie with roleSimulation produces viewerIsOwner=false in embedded ShellConfig
-    const { env, db } = createBearerShellFixture({ viewerIsOwner: false, dbRoles: ["owner"] });
+    const { env, db } = createBearerShellFixture({ viewerIsOwner: false, siteRoles: ["owner"] });
     const simToken = await mintSitePreviewToken(env, {
       auth: {
         orgId: "org_wave31",
         uid: "usr_alice",
         principalType: "user",
         issuer: null,
-        member: { id: "mem_org_wave31:usr_alice", roles: [], dbGrants: ["db_1"] },
-        dbRoles: ["member"],
+        member: { id: "mem_org_wave31:usr_alice", roles: [], siteGrants: ["db_1"] },
+        siteRoles: ["member"],
         claims: {},
         scopes: ["*"],
         agent: null,
@@ -337,17 +337,17 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
           org_id: "org_shell_star",
           org_name: "Star Org",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { Cookie: cookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Starred Site" }),
       });
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string };
-      const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+      const realDb = realEnv.DATABASE_DO.getByName(doNames.site(created.orgId, created.id));
       await deployTestSiteDo(
         realDb,
         {
@@ -355,8 +355,8 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
           uid: created.ownerId,
           principalType: "user",
           issuer: null,
-          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           claims: {},
           scopes: ["*"],
           agent: null,
@@ -410,7 +410,7 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
           org_name: "Parallel Team",
           org_slug: orgSlug,
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
           iat: nowSec,
           exp: nowSec + expOffset,
         });
@@ -420,14 +420,14 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
         refresh_token: "rt_w33_par_1",
       });
 
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { Cookie: initialCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Improvement Hub" }),
       });
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
-      const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+      const realDb = realEnv.DATABASE_DO.getByName(doNames.site(created.orgId, created.id));
       await deployTestSiteDo(
         realDb,
         {
@@ -435,8 +435,8 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
           uid: created.ownerId,
           principalType: "user",
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           claims: {},
           scopes: ["*"],
           agent: null,
@@ -741,21 +741,21 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
           org_name: "M2 Team",
           org_slug: orgSlug,
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
           iat: nowSec,
           exp: nowSec + 3600,
         }),
         refresh_token: "rt_m2_owner_1",
       });
 
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { Cookie: ownerCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "M2 App" }),
       });
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
-      const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+      const realDb = realEnv.DATABASE_DO.getByName(doNames.site(created.orgId, created.id));
       await deployTestSiteDo(
         realDb,
         {
@@ -763,8 +763,8 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
           uid: created.ownerId,
           principalType: "user",
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${created.orgId}:${created.ownerId}`, roles: ["admin"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           claims: {},
           scopes: ["*"],
           agent: null,

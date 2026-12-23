@@ -6,7 +6,7 @@ import {
   ORG_MEMBERS_PRINCIPAL_ID,
   type AuditLogQueryResponse,
   type AuthContext,
-  type DatabaseFolder,
+  type SiteFolder,
   type OrgOverview,
 } from "@flamingo/protocol";
 import type {
@@ -56,7 +56,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         principalId: uid,
         principalType: "user",
         roles: uid === ownerId ? ["admin"] : ["member"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       });
     }
 
@@ -71,11 +71,11 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       member: {
         id: `mem_${orgId}:${uid}`,
         roles: uid === ownerId ? ["admin"] : ["member"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
         teams,
       },
       teams,
-      dbRoles: [],
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -96,7 +96,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       ownerId,
       folderId: folder.id,
     });
-    const db1Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db1.id));
+    const db1Stub = env.DATABASE_DO.getByName(doNames.site(orgId, db1.id));
     await applyTestRulesDo(db1Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db1Stub.createRecord(ownerAuth, "items", { title: "Seed" }, { id: "doc1" });
 
@@ -145,7 +145,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       ownerId,
       folderId: folder.id,
     });
-    const db2Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db2.id));
+    const db2Stub = env.DATABASE_DO.getByName(doNames.site(orgId, db2.id));
     await applyTestRulesDo(db2Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db2Stub.createRecord(ownerAuth, "items", { title: "Seed 2" }, { id: "doc2" });
     expect(await db2Stub.getRecord(daveAuth, "items/doc2")).toBeTruthy();
@@ -153,7 +153,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
 
     // Unfiled DB3 has no inherited roles until moved into the folder
     const db3 = await orgStub.createDatabase({ name: "Moved DB", ownerId });
-    const db3Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db3.id));
+    const db3Stub = env.DATABASE_DO.getByName(doNames.site(orgId, db3.id));
     await applyTestRulesDo(db3Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db3Stub.createRecord(ownerAuth, "items", { title: "Seed 3" }, { id: "doc3" });
     expect((await failure(db3Stub.getRecord(bobAuth, "items/doc3"))).code).toBe("RULE_DENIED");
@@ -204,8 +204,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       principalType: "agent",
       uid: createId("agent"),
       issuer: null,
-      member: { id: `mem_${orgId}:agt`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:agt`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: { id: "agt_1", kind: "runtime", scopes: ["*"] },
       session: null,
       claims: {},
@@ -213,7 +213,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     };
     expect(await t.dbStub.getRecord(agentAuth, "items/secret1")).toBeTruthy();
 
-    // 3. Guest via isGuest: true (even with dbGrants including this DB) MUST NOT inherit '*'
+    // 3. Guest via isGuest: true (even with siteGrants including this DB) MUST NOT inherit '*'
     const guestId = createId("user");
     const guestAuth1: AuthContext = {
       orgId,
@@ -221,8 +221,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       uid: guestId,
       issuer: null,
       isGuest: true,
-      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], dbGrants: [t.databaseId], isGuest: true },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], siteGrants: [t.databaseId], isGuest: true },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -236,8 +236,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       principalType: "user",
       uid: guestId,
       issuer: null,
-      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], dbGrants: [t.databaseId] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], siteGrants: [t.databaseId] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -259,7 +259,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       uid: "usr_anon_visitor",
       issuer: null,
       member: null,
-      dbRoles: [],
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -297,7 +297,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           org_name: "Wave29A Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const memberCookie = await fakeBouncer.signIn({
@@ -308,7 +308,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           org_name: "Wave29A Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const guestCookie = await fakeBouncer.signIn({
@@ -333,7 +333,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         }),
       );
 
-      const dbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const dbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(adminCookie, true),
         body: JSON.stringify({ name: "Default Access DB" }),
@@ -347,14 +347,14 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         headers: sameOriginHeaders(memberCookie),
       });
       expect(getDefaultRes.status).toBe(200);
-      expect(await getDefaultRes.json()).toEqual({ defaultDbAccess: "none" });
+      expect(await getDefaultRes.json()).toEqual({ defaultSiteAccess: "none" });
 
       // Non-admin member & guest get 403
       const [memberPutDefault, guestGetDefault] = await Promise.all([
         SELF.fetch(`${APP_ORIGIN}/api/console/org/default-access`, {
           method: "PUT",
           headers: sameOriginHeaders(memberCookie, true),
-          body: JSON.stringify({ defaultDbAccess: "viewer" }),
+          body: JSON.stringify({ defaultSiteAccess: "viewer" }),
         }),
         SELF.fetch(`${APP_ORIGIN}/api/console/org/default-access`, {
           headers: sameOriginHeaders(guestCookie),
@@ -368,24 +368,24 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         const putRes = await SELF.fetch(`${APP_ORIGIN}/api/console/org/default-access`, {
           method: "PUT",
           headers: sameOriginHeaders(adminCookie, true),
-          body: JSON.stringify({ defaultDbAccess: level }),
+          body: JSON.stringify({ defaultSiteAccess: level }),
         });
         expect(putRes.status).toBe(200);
         expect(putRes.headers.get("Cache-Control")).toBe("no-store");
-        expect(await putRes.json()).toEqual({ defaultDbAccess: level });
+        expect(await putRes.json()).toEqual({ defaultSiteAccess: level });
 
         const [overviewRaw, rolesRes] = await Promise.all([
           orgStub.getInternalOverview(),
           SELF.fetch(
-            `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/roles`,
+            `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/roles`,
             { headers: sameOriginHeaders(adminCookie) },
           ),
         ]);
         const overview = overviewRaw as unknown as OrgOverview;
-        expect(overview.defaultDbAccess).toBe(level);
+        expect(overview.defaultSiteAccess).toBe(level);
         expect(rolesRes.status).toBe(200);
         const shareState = (await rolesRes.json()) as DatabaseShareState;
-        expect(shareState.defaultDbAccess).toBe(level);
+        expect(shareState.defaultSiteAccess).toBe(level);
         const orgDefaultGrant = shareState.inheritedGrants?.find((g) => g.source === "org_default");
         if (level === "none") {
           expect(orgDefaultGrant).toBeUndefined();
@@ -420,7 +420,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           org_name: "Wave29A Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const memberCookie = await fakeBouncer.signIn({
@@ -431,7 +431,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           org_name: "Wave29A Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const [adminUserId, memberUserId] = await Promise.all([
@@ -456,9 +456,9 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         body: JSON.stringify({ name: "Shared Workspace" }),
       });
       expect(folderRes.status).toBe(201);
-      const folder = (await folderRes.json()) as DatabaseFolder;
+      const folder = (await folderRes.json()) as SiteFolder;
 
-      const dbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const dbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(adminCookie, true),
         body: JSON.stringify({ name: "Shared DB", folderId: folder.id }),
@@ -504,7 +504,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           },
         ),
         SELF.fetch(
-          `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/roles`,
+          `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/roles`,
           {
             method: "PUT",
             headers: sameOriginHeaders(adminCookie, true),
@@ -526,7 +526,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       });
 
       const dbRolesGet = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/roles`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/roles`,
         { headers: sameOriginHeaders(adminCookie) },
       );
       expect(dbRolesGet.status).toBe(200);
@@ -543,7 +543,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       // Delete direct '*' grant on DB and folder '*' grant
       const [dbWildcardDel, folderWildcardDel] = await Promise.all([
         SELF.fetch(
-          `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/roles/${encodeURIComponent("*")}`,
+          `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/roles/${encodeURIComponent("*")}`,
           { method: "DELETE", headers: sameOriginHeaders(adminCookie) },
         ),
         SELF.fetch(
@@ -568,11 +568,11 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
           { headers: sameOriginHeaders(adminCookie) },
         ),
         SELF.fetch(
-          `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/audit-log?since=${encodeURIComponent(pastIso)}&until=${encodeURIComponent(futureIso)}`,
+          `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/audit-log?since=${encodeURIComponent(pastIso)}&until=${encodeURIComponent(futureIso)}`,
           { headers: sameOriginHeaders(adminCookie) },
         ),
         SELF.fetch(
-          `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(createdDb.id)}/audit-log?until=${encodeURIComponent(pastIso)}`,
+          `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(createdDb.id)}/audit-log?until=${encodeURIComponent(pastIso)}`,
           { headers: sameOriginHeaders(adminCookie) },
         ),
       ]);
@@ -607,8 +607,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       principalType: "user",
       uid,
       issuer: null,
-      member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -625,7 +625,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       ownerId,
       folderId: folder.id,
     });
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, db.id));
     await applyTestRulesDo(dbStub, ownerAuth, { rules: ROLE_GATED_RULES });
     await dbStub.createRecord(ownerAuth, "items", { title: "v1" }, { id: "doc1" });
 
@@ -741,15 +741,15 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     await orgStub.initOrg({ orgId, name: "M3 Parity Org", opsLimit: 100_000 });
     const folder = await orgStub.createFolder({ name: "Shared" });
     const db = await orgStub.createDatabase({ name: "Parity DB", ownerId, folderId: folder.id });
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, db.id));
 
     const ownerAuth: AuthContext = {
       orgId,
       principalType: "user",
       uid: ownerId,
       issuer: null,
-      member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -760,8 +760,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       principalType: "user",
       uid: memberId,
       issuer: null,
-      member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -777,8 +777,8 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       uid: guestId,
       issuer: null,
       isGuest: true,
-      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], dbGrants: [db.id], isGuest: true },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${guestId}`, roles: ["guest"], siteGrants: [db.id], isGuest: true },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -826,7 +826,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
         principalId: uid,
         principalType: "user",
         roles: uid === ownerId ? ["admin"] : ["guest"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       });
     }
 
@@ -870,26 +870,26 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     const guestCaller = (uid: string) => ({
       uid,
       isGuest: true,
-      member: { id: `mem_${orgId}:${uid}`, roles: ["guest"], dbGrants: ["*"], isGuest: true },
+      member: { id: `mem_${orgId}:${uid}`, roles: ["guest"], siteGrants: ["*"], isGuest: true },
     });
 
     // Direct folder guest discovers Partner DB + Partner Folder, NOT Internal DB
     const directOverview = (await orgStub.getOverview(guestCaller(guestDirectId))) as unknown as OrgOverview;
-    expect(directOverview.databases.map((d) => d.id)).toEqual([partnerDb.id]);
+    expect(directOverview.sites.map((d) => d.id)).toEqual([partnerDb.id]);
     expect(directOverview.folders.map((f) => f.id)).toEqual([sharedFolder.id]);
 
     // Team folder guest discovers Partner DB + Partner Folder, NOT Internal DB
     const teamOverview = (await orgStub.getOverview(guestCaller(guestTeamId))) as unknown as OrgOverview;
-    expect(teamOverview.databases.map((d) => d.id)).toEqual([partnerDb.id]);
+    expect(teamOverview.sites.map((d) => d.id)).toEqual([partnerDb.id]);
     expect(teamOverview.folders.map((f) => f.id)).toEqual([sharedFolder.id]);
 
     // Outsider guest sees neither DB (never inherits '*' folder or org default)
     const outsiderOverview = (await orgStub.getOverview(guestCaller(guestOutsiderId))) as unknown as OrgOverview;
-    expect(outsiderOverview.databases).toEqual([]);
+    expect(outsiderOverview.sites).toEqual([]);
     expect(outsiderOverview.folders).toEqual([]);
 
     // Stakeholder resolution includes concrete usr_* folder grant (guestDirectId), never '*' or tm_*
-    const partnerDbStub = env.DATABASE_DO.getByName(doNames.database(orgId, partnerDb.id));
+    const partnerDbStub = env.DATABASE_DO.getByName(doNames.site(orgId, partnerDb.id));
     const stakeholders = await runInDurableObject(partnerDbStub, (instance) => {
       // Access the underlying roles store's stakeholder resolution via DatabaseDO's internal stores
       const stores = (instance as unknown as { stores: { rolesStore: { listStakeholderUserIdsSync(): string[] } } }).stores;
@@ -901,7 +901,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     expect(stakeholders).not.toContain(contractorTeam.id);
 
     // Org-only DB with '*' folder grant must NOT include '*' as stakeholder
-    const orgOnlyDbStub = env.DATABASE_DO.getByName(doNames.database(orgId, orgOnlyDb.id));
+    const orgOnlyDbStub = env.DATABASE_DO.getByName(doNames.site(orgId, orgOnlyDb.id));
     const orgOnlyStakeholders = await runInDurableObject(orgOnlyDbStub, (instance) => {
       const stores = (instance as unknown as { stores: { rolesStore: { listStakeholderUserIdsSync(): string[] } } }).stores;
       return stores.rolesStore.listStakeholderUserIdsSync();

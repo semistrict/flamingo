@@ -14,7 +14,7 @@ import pkg from "../package.json" with { type: "json" };
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "flamingo-discovery-"));
-  await writeFile(join(dir, ".flamingo.json"), JSON.stringify({ server: "https://project.test", db: "db_test" }));
+  await writeFile(join(dir, ".flamingo.json"), JSON.stringify({ server: "https://project.test", site: "site_test" }));
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -31,7 +31,7 @@ function tool(name: string, properties: Record<string, unknown> = {}) {
 }
 
 const report = tool("reports_run_daily", {
-  databaseId: { type: "string" },
+  siteId: { type: "string" },
   action: { enum: ["all_rows", "summary"] },
   maxRows: { type: "integer" },
   verbose: { type: "boolean" },
@@ -89,7 +89,7 @@ it("discovers a new action-dispatched command, expands its actions, renders help
   ], fetchCatalog, report.name);
   expect(result).toMatchObject({ code: 0, stderr: "" });
   expect(result.invoke).toHaveBeenCalledExactlyOnceWith({
-    action: "all_rows", databaseId: "db_test", maxRows: 4, verbose: true, filters: { open: true },
+    action: "all_rows", siteId: "site_test", maxRows: 4, verbose: true, filters: { open: true },
   });
   const [url, init] = fetchCatalog.mock.calls.at(-1)!;
   expect(String(url)).toBe("https://project.test/v1/commands?schemas=1");
@@ -135,7 +135,7 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
     ),
   );
   const result = await run(
-    ["records", "mutate", "--db", "db_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    ["records", "mutate", "--site", "site_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
     fetchCatalog,
   );
   expect(result.code).toBe(1);
@@ -150,7 +150,7 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
 
 it("prints only the configured origin when a command is missing", async () => {
   const result = await run(
-    ["records", "mutate", "--db", "db_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    ["records", "mutate", "--site", "site_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
     async () => new Response(null, { status: 404 }),
     undefined,
     { FLAMINGO_URL: "https://user:secret@custom.test:8443/private?key=sensitive#fragment" },

@@ -1,9 +1,9 @@
-import type { PageBridgeIconName } from "@flamingo/protocol";
+import type { SiteBridgeIconName } from "@flamingo/protocol";
 import type { PageBridgeDom } from "./types.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const ICON_PATHS: Readonly<Record<PageBridgeIconName, string[]>> = {
+const ICON_PATHS: Readonly<Record<SiteBridgeIconName, string[]>> = {
   comment: [
     "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5L3.25 13.75A.5.5 0 0 1 2.5 13.36V3.5Z",
   ],
@@ -13,7 +13,7 @@ const ICON_PATHS: Readonly<Record<PageBridgeIconName, string[]>> = {
   ],
 };
 
-export function svgIcon(name: PageBridgeIconName | undefined, size = 13): SVGSVGElement {
+export function svgIcon(name: SiteBridgeIconName | undefined, size = 13): SVGSVGElement {
   const paths = ICON_PATHS[name ?? "comment"] ?? ICON_PATHS.comment;
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");

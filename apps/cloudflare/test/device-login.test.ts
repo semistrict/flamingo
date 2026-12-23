@@ -78,7 +78,7 @@ async function member(roles: string[], scopes: string[]) {
   await org.initOrg({ orgId, name: "Device Login Org", opsLimit: 1_000 });
   await env.USER_DO.getByName(doNames.user(userId)).upsertUser({ userId, displayName: "Dana" });
   await env.MEMBER_DO.getByName(doNames.member(orgId, userId)).upsertMember({
-    orgId, principalId: userId, principalType: "user", roles, dbGrants: ["*"],
+    orgId, principalId: userId, principalType: "user", roles, siteGrants: ["*"],
   });
   const { apiKey } = await org.issueApiKey({ principalId: userId, principalType: "user", scopes });
   return { orgId, userId, org, apiKey };

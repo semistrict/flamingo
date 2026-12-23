@@ -27,7 +27,7 @@ export const API_OAUTH_CALLBACK_PATH = "/oauth/apis/callback";
 export const MAX_API_PROXY_BODY_BYTES = 10 * 1024 * 1024;
 
 export function databaseStub(env: Env, scope: ApiScope) {
-  return env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  return env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
 }
 
 /** The caller of a fetch-style API request (not a navigation), holding `requiredScope`. */

@@ -1,4 +1,4 @@
-import { FlamingoError, matchProviderByHosts, type AuthContext, type PageApiStatus } from "@flamingo/protocol";
+import { FlamingoError, matchProviderByHosts, type AuthContext, type SiteApiStatus } from "@flamingo/protocol";
 import type { SharedApiCallPlan } from "../../dos/shared-api.ts";
 import type { Env } from "../../env.ts";
 import { isVouchedFor } from "../../trusted-issuers/issuers.ts";
@@ -28,10 +28,10 @@ async function recordApiFailure(
 export async function listApis(request: Request, env: Env, url: URL, scope: ApiScope): Promise<Response> {
   const auth = await apiCaller(request, env, scope, "data:read");
   const statuses = await databaseStub(env, scope).listPageApis(auth);
-  const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
+  const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/sites/${encodeURIComponent(scope.databaseId)}/apis`;
   // Connecting takes a browser signed in to Flamingo.
   const canConnect = !isVouchedFor(env, auth);
-  const apis: PageApiStatus[] = statuses.map((s) => ({
+  const apis: SiteApiStatus[] = statuses.map((s) => ({
     ...s,
     connectUrl: canConnect && s.auth === "oauth2" ? `${base}/${encodeURIComponent(s.id)}/connect` : null,
   }));

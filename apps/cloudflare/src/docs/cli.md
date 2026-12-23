@@ -16,7 +16,7 @@ The CLI exposes the MCP commands and adds local workflows for people and agents.
 - **Unified logs:** query recent logs (`npx @semistrict/flamingo logs`) or follow live (`npx @semistrict/flamingo logs -f`).
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill ships with the CLI (`npx @semistrict/flamingo docs`, `npx @semistrict/flamingo docs search`, `npx @semistrict/flamingo skill`) — zero network calls or source downloads required.
 - **Project & user defaults:** save your server, organization, and database once with `npx @semistrict/flamingo use` (or commit `.flamingo.json` per repo).
-- **Flat MCP command parity:** every MCP tool is exposed as idiomatic flat subcommands — action-dispatched tools expand directly into subcommands with no `manage` or `--action` flag (e.g. `npx @semistrict/flamingo database create app`, `npx @semistrict/flamingo rules audit`, `npx @semistrict/flamingo connections rotate`), and section-dispatched inspect tools accept a positional section (e.g. `npx @semistrict/flamingo org inspect theme`).
+- **Flat MCP command parity:** every MCP tool is exposed as idiomatic flat subcommands — action-dispatched tools expand directly into subcommands with no `manage` or `--action` flag (e.g. `npx @semistrict/flamingo site create app`, `npx @semistrict/flamingo rules audit`, `npx @semistrict/flamingo connections rotate`), and section-dispatched inspect tools accept a positional section (e.g. `npx @semistrict/flamingo org inspect theme`).
 
 ## How commands stay current
 
@@ -48,7 +48,7 @@ npx @semistrict/flamingo login --device --server https://flamingo.semistrict.com
 npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com --workspace-name "Scratch App"
 
 # 2. Save default database (user config, or --local for .flamingo.json)
-npx @semistrict/flamingo use --db db_your_database
+npx @semistrict/flamingo use --site db_your_database
 
 # 3. Inspect active context and sign-in status (including temporary Claim URL / expiry)
 npx @semistrict/flamingo status
@@ -82,8 +82,8 @@ Headless runtimes and CI pass an OAuth 2.1 access token via `--token` or `FLAMIN
 
 Configuration precedence (highest to lowest):
 
-1. CLI flags (`--server`, `--db`, `--org`, `--token`)
-2. Environment variables (`FLAMINGO_URL`, `FLAMINGO_DATABASE_ID`, `FLAMINGO_ORG_ID`, `FLAMINGO_TOKEN`)
+1. CLI flags (`--server`, `--site`, `--org`, `--token`)
+2. Environment variables (`FLAMINGO_URL`, `FLAMINGO_SITE_ID`, `FLAMINGO_ORG_ID`, `FLAMINGO_TOKEN`)
 3. Nearest `.flamingo.json` walking upward from the current directory
 4. User defaults in `~/.config/flamingo/config.json` (written by `npx @semistrict/flamingo login` and `npx @semistrict/flamingo use`)
 
@@ -281,7 +281,7 @@ npx @semistrict/flamingo sync my-app --prune --watch
 npx @semistrict/flamingo sync my-app --only rules,pages --no-checkpoint
 
 # Pull a live database's rules, indexes, APIs (secrets redacted), bindings, and pages onto disk
-npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
+npx @semistrict/flamingo pull ./downloaded-app --site db_your_database
 ```
 
 - **Organization connections & 11-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic) and scope bundles, then install with `flamingo apis install --id github --preset github --bundles '["repos-read"]'` (or declare `auth: { "type": "connection", "name": "reports" }` with exact or wildcard paths like `/repos/*`). Run `flamingo login --connections` and `flamingo connections inspect` to review pending requests, `flamingo connections test --name <name>` to verify credentials, `flamingo connections grant` to approve, or `flamingo connections delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
@@ -290,7 +290,7 @@ npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 
 ## Hosted Sites (`flamingo:pages`)
 
-Every database hosts a sandboxed live app at `/sites/<orgId>/<databaseId>/` backed by `flamingo:pages`. Before writing any HTML, run `pnpm dlx @semistrict/flamingo org inspect theme` and read the org guidelines. Inherit the page background, text and fonts. Keep outer wrappers transparent and use the injected CSS variables for colors and surfaces.
+Every database hosts a sandboxed live app at `/sites/<orgId>/<siteId>/` backed by `flamingo:pages`. Before writing any HTML, run `pnpm dlx @semistrict/flamingo org inspect theme` and read the org guidelines. Inherit the page background, text and fonts. Keep outer wrappers transparent and use the injected CSS variables for colors and surfaces.
 
 ```sh
 # Publish a local directory (only uploads changed files; binaries become $assets)
@@ -309,22 +309,22 @@ npx @semistrict/flamingo pages pull ./site
 npx @semistrict/flamingo pages list
 
 # Visually preview a saved page (dark mode default; supports desktop/mobile/tablet & light mode)
-npx @semistrict/flamingo pages preview --route / --out preview.png
-npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png
-npx @semistrict/flamingo pages preview --route / --color-scheme light --out light.png
+npx @semistrict/flamingo site preview --route / --out preview.png
+npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png
+npx @semistrict/flamingo site preview --route / --color-scheme light --out light.png
 
 # Preview unsaved draft HTML inside the database's live sandbox before pushing
-npx @semistrict/flamingo pages preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
+npx @semistrict/flamingo site preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
 
 # Verify live site health (preview runtime errors + error-level logs) for one DB or all org sites
-npx @semistrict/flamingo sites check --db db_your_database
-npx @semistrict/flamingo sites check --all --device mobile
-npx @semistrict/flamingo pages check --db db_your_database --route /dashboard --since 2026-12-18T00:00:00Z
+npx @semistrict/flamingo site check --site db_your_database
+npx @semistrict/flamingo site check --all --device mobile
+npx @semistrict/flamingo pages check --site db_your_database --route /dashboard --since 2026-12-18T00:00:00Z
 ```
 
-`sites check` (also aliased as `pages check`) runs `pages_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single database (`--db`) or every database with hosted pages in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ databaseId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
+`sites check` (also aliased as `pages check`) runs `site_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single database (`--site`) or every database with hosted pages in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ siteId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
 
-Whenever `pages push` (or `pages push --watch`) publishes changes (uploads or prunes), it prints a `next` verification hint: open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors, alongside `npx @semistrict/flamingo pages preview --route / --out preview.png` (and `--device mobile`) for desktop/mobile visual checks. If the live URL is unavailable (e.g. a token without `org:read`), pass `--org <orgId>` or save it with `npx @semistrict/flamingo use --org <orgId>`.
+Whenever `pages push` (or `pages push --watch`) publishes changes (uploads or prunes), it prints a `next` verification hint: open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors, alongside `npx @semistrict/flamingo site preview --route / --out preview.png` (and `--device mobile`) for desktop/mobile visual checks. If the live URL is unavailable (e.g. a token without `org:read`), pass `--org <orgId>` or save it with `npx @semistrict/flamingo use --org <orgId>`.
 
 Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
 
@@ -474,18 +474,18 @@ npx @semistrict/flamingo org theme push ./theme                                 
 
 npx @semistrict/flamingo inbox list                                                        # List unread inbox events
 npx @semistrict/flamingo inbox watch --timeout 25000                                       # Long-poll for new inbox events
-npx @semistrict/flamingo inbox notify "Review ready" --db db_...                           # Post an inbox notification
-npx @semistrict/flamingo inbox star --database-id db_...                                   # Star a database in your workspace
+npx @semistrict/flamingo inbox notify "Review ready" --site site_...                           # Post an inbox notification
+npx @semistrict/flamingo inbox star --database-id site_...                                   # Star a database in your workspace
 npx @semistrict/flamingo inbox mark-read --all                                             # Mark all unread inbox events read
 
-npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
-npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
-npx @semistrict/flamingo database create "billing" --folder fld_...                        # Create a DB inside a folder
-npx @semistrict/flamingo database clone "billing-staging" --db db_...                      # Clone a DB (rules, docs, files: what you may read)
-npx @semistrict/flamingo database update --db db_... --name "billing-prod"                 # Rename a database
-npx @semistrict/flamingo database update --db db_... --folder-id fld_...                   # Move one DB into a folder
-npx @semistrict/flamingo database update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs
-npx @semistrict/flamingo database folder-create --name "Production"                        # Create a shared folder
-npx @semistrict/flamingo database folder-rename --folder-id fld_... --name "Core"          # Rename a folder
-npx @semistrict/flamingo database folder-delete --folder-id fld_...                        # Delete folder (unfiles its DBs)
+npx @semistrict/flamingo site inspect --site site_...                                      # Inspect collections, pages, APIs & assets
+npx @semistrict/flamingo site inspect audit-log --site site_... --action pages.publish     # Per-database control-plane audit log
+npx @semistrict/flamingo site create "billing" --folder fld_...                        # Create a DB inside a folder
+npx @semistrict/flamingo site clone "billing-staging" --site site_...                      # Clone a DB (rules, docs, files: what you may read)
+npx @semistrict/flamingo site update --site site_... --name "billing-prod"                 # Rename a database
+npx @semistrict/flamingo site update --site site_... --folder-id fld_...                   # Move one DB into a folder
+npx @semistrict/flamingo site update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs
+npx @semistrict/flamingo site folder-create --name "Production"                        # Create a shared folder
+npx @semistrict/flamingo site folder-rename --folder-id fld_... --name "Core"          # Rename a folder
+npx @semistrict/flamingo site folder-delete --folder-id fld_...                        # Delete folder (unfiles its DBs)
 ```

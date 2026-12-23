@@ -1,4 +1,4 @@
-import type { AuthContext, PageApi, PageApiStatus } from "@flamingo/protocol";
+import type { AuthContext, SiteApi, SiteApiStatus } from "@flamingo/protocol";
 import type { Consumer } from "./connections.ts";
 import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
@@ -64,8 +64,8 @@ export class DatabaseApisRuntimeStore {
     apiId: string,
   ): Promise<{
     id: string;
-    api: PageApi;
-    status: Omit<PageApiStatus, "connectUrl">;
+    api: SiteApi;
+    status: Omit<SiteApiStatus, "connectUrl">;
     consumer: Consumer | null;
   }> {
     return inspectPageApi(this.deps, auth, apiId);
@@ -79,7 +79,7 @@ export class DatabaseApisRuntimeStore {
   }
 
   /** APIs this caller may invoke, with OAuth connection status. */
-  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
+  async listPageApis(auth: AuthContext): Promise<Array<Omit<SiteApiStatus, "connectUrl">>> {
     return listPageApis(this.deps, auth);
   }
 

@@ -106,15 +106,15 @@ test("a page and an agent use the same binding: db.env() through the shell, a cl
 }) => {
   const org = await bootstrapOrg(flamingo.url, "Bindings E2E");
   const databaseId = await createDatabase(org, "polls");
-  await org.mcp.call("rules_manage", { action: "apply", databaseId, bundle: { rules: RULES, indexes: [] } });
+  await org.mcp.call("rules_manage", { action: "apply", siteId: databaseId, bundle: { rules: RULES, indexes: [] } });
   await org.mcp.call("bindings_manage", {
     action: "install",
-    databaseId,
+    siteId: databaseId,
     name: "POLLS",
     binding: { description: "Polls: vote once each; nobody reads the ballots.", source: POLLS },
   });
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: [
       { op: "create", collection: "flamingo:pages", id: "pg_index", data: { route: "/", contentType: "text/html; charset=utf-8", body: INDEX_HTML } },
       {

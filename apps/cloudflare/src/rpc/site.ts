@@ -5,8 +5,8 @@ import {
   RESERVED_COMMENTS_COLLECTION,
   type AuthContext,
   type CommentsDatabaseRpcApi,
-  type DatabaseAgentInfo,
-  type PageLogInput,
+  type SiteAgentInfo,
+  type SiteLogInput,
   type SiteDatabaseRpcApi,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
@@ -53,7 +53,7 @@ export class SiteDatabaseCapability extends ConnectedDatabaseCapability implemen
     });
   }
 
-  reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
+  reportLogs(entries: SiteLogInput[]): Promise<{ accepted: number; dropped: number }> {
     const ctx = this[DB_INTERNAL];
     return ctx.run("data:read", (auth) => ctx.stub(auth.orgId).recordPageLogs(auth, entries));
   }
@@ -112,7 +112,7 @@ export class CommentsDatabaseCapability extends GuardedDatabaseCapability implem
     super(env, commentsAuth, databaseId, origin, pageViewer(env, commentsAuth, databaseId), COMMENTS_GUARD_POLICY);
   }
 
-  actors(): Promise<DatabaseAgentInfo[]> {
+  actors(): Promise<SiteAgentInfo[]> {
     const ctx = this[DB_INTERNAL];
     return ctx.run("data:read", (auth) => ctx.stub(auth.orgId).listActors(auth));
   }

@@ -16,7 +16,7 @@ import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
-const CATEGORY = "Orgs, Databases & Sessions" as const;
+const CATEGORY = "Orgs, Sites & Sessions" as const;
 const MAX_TEAM_NAME_CHARS = 96;
 const MAX_TEAM_DESCRIPTION_CHARS = 1024;
 const MIN_TEAM_SLUG_CHARS = 2;
@@ -49,17 +49,17 @@ function parseOptionalNonEmpty(
   return trimmed;
 }
 
-function parseExplicitDatabaseFlag(raw: string | boolean | undefined): string | undefined {
+function parseExplicitSiteFlag(raw: string | boolean | undefined): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string") {
-    throw new FlamingoError("INVALID_QUERY", "--db must be a non-empty database name or ID.", {
-      details: { field: "db", value: raw },
+    throw new FlamingoError("INVALID_QUERY", "--site must be a non-empty site name or ID.", {
+      details: { field: "site", value: raw },
     });
   }
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "--db must be a non-empty database name or ID.", {
-      details: { field: "db", value: raw },
+    throw new FlamingoError("INVALID_QUERY", "--site must be a non-empty site name or ID.", {
+      details: { field: "site", value: raw },
     });
   }
   return trimmed;
@@ -267,9 +267,9 @@ function parseTeamRole(raw: string | boolean | undefined): TeamRole | undefined 
 const orgInfoCommand: CliCommand = {
   path: ["org", "info"],
   category: CATEGORY,
-  summary: "Show organization overview (databases, folders, quotas, agents, and IdPs)",
+  summary: "Show organization overview (sites, folders, quotas, agents, and IdPs)",
   description:
-    "Shortcut for org_inspect({ section: 'overview' }). Lists accessible databases, shared folders, active quotas, registered agents, and identity providers.",
+    "Shortcut for org_inspect({ section: 'overview' }). Lists accessible sites, shared folders, active quotas, registered agents, and identity providers.",
   async run(ctx) {
     const result = await (await ctx.connect()).call("org_inspect", { section: "overview" });
     printJson(ctx.io, result);
@@ -281,13 +281,13 @@ const orgUsageCommand: CliCommand = {
   category: CATEGORY,
   summary: "Show organization operation accounting and remaining quotas",
   description:
-    "Shortcut for org_inspect({ section: 'usage' }) (requires billing:read). Pass --db <id> to filter usage to a single database.",
+    "Shortcut for org_inspect({ section: 'usage' }) (requires billing:read). Pass --site <id> to filter usage to a single site.",
   async run(ctx, { options }) {
-    const dbFlag = parseExplicitDatabaseFlag(options.db);
-    const databaseId = dbFlag !== undefined ? await ctx.resolveDatabaseId(dbFlag) : undefined;
+    const siteFlag = parseExplicitSiteFlag(options.site);
+    const siteId = siteFlag !== undefined ? await ctx.resolveSiteId(siteFlag) : undefined;
     const result = await (await ctx.connect()).call("org_inspect", {
       section: "usage",
-      ...(databaseId !== undefined ? { databaseId } : {}),
+      ...(siteId !== undefined ? { siteId } : {}),
     });
     printJson(ctx.io, result);
   },
@@ -303,12 +303,12 @@ const orgAuditCommand: CliCommand = {
     action: {
       type: "string",
       valueName: "action",
-      description: "Filter by audit action (e.g. 'database.create', 'org.theme.set', 'agent.register')",
+      description: "Filter by audit action (e.g. 'site.create', 'org.theme.set', 'agent.register')",
     },
     "resource-type": {
       type: "string",
       valueName: "type",
-      description: "Filter by resource type (e.g. 'org', 'database', 'folder', 'agent')",
+      description: "Filter by resource type (e.g. 'org', 'site', 'folder', 'agent')",
     },
     "resource-id": {
       type: "string",
@@ -379,7 +379,7 @@ const teamsListCommand: CliCommand = {
 const teamsGetCommand: CliCommand = {
   path: ["teams", "get"],
   category: CATEGORY,
-  summary: "Inspect a team's members and database roles",
+  summary: "Inspect a team's members and site roles",
   description: "Shortcut for org_inspect({ section: 'teams', teamId }).",
   positionals: [{ name: "teamId" }],
   async run(ctx, { positionals: [rawTeamId] }) {
@@ -432,7 +432,7 @@ const teamsRenameCommand: CliCommand = {
   summary: "Rename an organization team (and optionally update its description)",
   supportsDryRun: true,
   description:
-    "Shortcut for teams_manage({ action: 'update', teamId, name, description? }). Database roles granted to team:<slug> survive renames. Pass --dry-run to validate and preview offline.",
+    "Shortcut for teams_manage({ action: 'update', teamId, name, description? }). Site roles granted to team:<slug> survive renames. Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "teamId" }, { name: "name" }],
   options: {
     description: {

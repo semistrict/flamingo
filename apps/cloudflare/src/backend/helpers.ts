@@ -3,7 +3,7 @@ import {
   FlamingoError,
   type AuditSource,
   type AuthContext,
-  type DatabaseMeta,
+  type SiteMeta,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant } from "../auth.ts";
@@ -26,25 +26,25 @@ export function createBackendContext(
     return env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
   };
 
-  const dbStub = (auth: AuthContext, databaseId: string) => {
-    // MCP authenticates once per request, without a database: check the grant per call.
-    assertDatabaseGrant(auth, databaseId);
-    return env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  const dbStub = (auth: AuthContext, siteId: string) => {
+    // MCP authenticates once per request, without a site: check the grant per call.
+    assertDatabaseGrant(auth, siteId);
+    return env.DATABASE_DO.getByName(doNames.site(auth.orgId, siteId));
   };
 
   const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
 
-  const withSiteUrl = <T extends DatabaseMeta>(db: T, orgSlug: string | null, force = false): T => ({
-    ...db,
+  const withSiteUrl = <T extends SiteMeta>(site: T, orgSlug: string | null, force = false): T => ({
+    ...site,
     siteUrl: resolveDatabaseSiteUrl({
       origin,
       subdomainBase: siteSubdomainBase,
-      orgId: db.orgId,
+      orgId: site.orgId,
       orgSlug,
-      databaseId: db.id,
-      databaseSlug: db.slug,
-      siteRoute: db.siteRoute,
-      hasSite: Boolean(db.hasSite) || force,
+      databaseId: site.id,
+      databaseSlug: site.slug,
+      siteRoute: site.siteRoute,
+      hasSite: Boolean(site.hasSite) || force,
     }),
   });
 

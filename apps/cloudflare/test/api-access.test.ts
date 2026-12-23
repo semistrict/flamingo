@@ -12,7 +12,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     org_id: bouncerOrgId,
     org_name: "API Access Org",
     roles,
-    permissions: ["db:manage"],
+    permissions: ["site:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -24,8 +24,8 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
   const auth: AuthContext = {
     uid,
     orgId,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+    siteRoles: [],
     principalType: "user",
     claims: { name: sub },
     session: null,
@@ -43,14 +43,14 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
       redirect: "manual",
     });
   const createDb = async (name: string) => {
-    const res = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+    const res = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
     expect(res.status).toBe(201);
     const meta = (await res.json()) as { id: string; name: string };
-    const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    const db = env.DATABASE_DO.getByName(doNames.site(orgId, meta.id));
     await applyTestRulesDo(db, auth, {
       rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
       indexes: [],
@@ -58,7 +58,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     return {
       id: meta.id,
       db,
-      apiBase: `${base}/dbs/${meta.id}/apis`,
+      apiBase: `${base}/sites/${meta.id}/apis`,
     };
   };
   return { uid, orgId, auth, headers, base, manage, createDb };
@@ -151,7 +151,7 @@ describe("API access routes & per-database OAuth token isolation", () => {
         grantState: "needs_setup",
         canSetup: true,
         canApprove: false,
-        databaseTitle: "Ops Tracker",
+        siteTitle: "Ops Tracker",
       });
       expect("availableResourceTypes" in s1).toBe(false);
       expect("resources" in s1).toBe(false);
@@ -181,7 +181,7 @@ describe("API access routes & per-database OAuth token isolation", () => {
       expect(
         inbox.events.some(
           (item) =>
-            item.databaseId === dbId &&
+            item.siteId === dbId &&
             item.title.toLowerCase().includes("github"),
         ),
       ).toBe(true);

@@ -19,7 +19,7 @@ test("a CLI thread resumes its session and polls ordinary records across a Worke
           FLAMINGO_CONFIG_DIR: join(stateRoot, "config"),
           FLAMINGO_URL: org.baseUrl,
           FLAMINGO_TOKEN: org.token,
-          FLAMINGO_DATABASE_ID: databaseId,
+          FLAMINGO_SITE_ID: databaseId,
           T3CODE_THREAD_ID: "planning",
         },
       });

@@ -34,14 +34,14 @@ export function printCommandDryRun(
   toolName: string,
   payload: Record<string, unknown>,
   options: {
-    requiresDatabaseId?: boolean;
-    includeConfirmDatabaseId?: boolean;
-    confirmDatabaseId?: string;
+    requiresSiteId?: boolean;
+    includeConfirmSiteId?: boolean;
+    confirmSiteId?: string;
     validateSchema?: boolean;
   } = {},
 ): void {
-  const requiresDatabaseId = options.requiresDatabaseId === true;
-  const previewDb = ctx.defaultDatabaseId?.trim();
+  const requiresSiteId = options.requiresSiteId === true;
+  const previewSite = ctx.defaultSiteId?.trim();
 
   if (options.validateSchema === false) {
     printJson(ctx.io, {
@@ -50,7 +50,7 @@ export function printCommandDryRun(
       dryRun: true,
       validated: true,
       input: {
-        ...(requiresDatabaseId && previewDb ? { databaseId: previewDb } : {}),
+        ...(requiresSiteId && previewSite ? { siteId: previewSite } : {}),
         ...payload,
       },
     });
@@ -62,10 +62,10 @@ export function printCommandDryRun(
     throw new FlamingoError("INTERNAL_ERROR", `Missing command definition for '${toolName}'.`);
   }
   const inputForValidation: Record<string, unknown> = {
-    ...(requiresDatabaseId ? { databaseId: previewDb || "<databaseId>" } : {}),
+    ...(requiresSiteId ? { siteId: previewSite || "<siteId>" } : {}),
     ...payload,
-    ...(options.includeConfirmDatabaseId
-      ? { confirmDatabaseId: options.confirmDatabaseId ?? (previewDb || "<databaseId>") }
+    ...(options.includeConfirmSiteId
+      ? { confirmSiteId: options.confirmSiteId ?? (previewSite || "<siteId>") }
       : {}),
   };
   const parsed = spec.input.safeParse(inputForValidation);
@@ -81,8 +81,8 @@ export function printCommandDryRun(
   }
   const data = parsed.data as Record<string, unknown>;
   let validated: Record<string, unknown>;
-  if (requiresDatabaseId && !previewDb) {
-    const { databaseId: _db, confirmDatabaseId: _confirm, ...rest } = data;
+  if (requiresSiteId && !previewSite) {
+    const { siteId: _site, confirmSiteId: _confirm, ...rest } = data;
     validated = rest;
   } else {
     validated = data;

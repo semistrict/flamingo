@@ -1,4 +1,4 @@
-import type { PageApiStatus, ThemeAppearance } from "@flamingo/protocol";
+import type { SiteApiStatus, ThemeAppearance } from "@flamingo/protocol";
 import { SITE_REQUEST_HEADER } from "../../sites/shell-config.ts";
 import { appendNodes, CHROME_ICONS, chromeIcon, el } from "./dom.ts";
 
@@ -27,7 +27,7 @@ export interface ApiConnectionPresentation {
 
 export interface ConnectionsSectionOptions {
   apisUrl: string;
-  onOpenApiAccess: (apiId: string) => Promise<PageApiStatus | void>;
+  onOpenApiAccess: (apiId: string) => Promise<SiteApiStatus | void>;
   onDisconnectApi?: (apiId: string) => Promise<void>;
   fetcher?: typeof fetch;
 }
@@ -46,7 +46,7 @@ export interface PageMenuPopoverOptions {
   viewAsMember?: boolean;
   onToggleViewAsMember?: () => void;
   apisUrl?: string;
-  onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
+  onOpenApiAccess?: (apiId: string) => Promise<SiteApiStatus | void>;
   onDisconnectApi?: (apiId: string) => Promise<void>;
   onWillOpen?: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -74,8 +74,8 @@ const APPEARANCE_OPTIONS: ReadonlyArray<{
   { mode: "dark", label: "Dark", icon: CHROME_ICONS.moon },
 ];
 
-/** Classify a `PageApiStatus` into a concise badge and actions for the Page Menu. */
-export function describeApiConnection(api: PageApiStatus): ApiConnectionPresentation {
+/** Classify a `SiteApiStatus` into a concise badge and actions for the Page Menu. */
+export function describeApiConnection(api: SiteApiStatus): ApiConnectionPresentation {
   const displayName = api.name?.trim() || api.id;
   if (api.grantState === "needs_connect" || (api.auth === "oauth2" && api.connected === false)) {
     return { displayName, badgeText: "Sign in required", tone: "action", actionKind: "connect", actionLabel: "Connect" };
@@ -157,7 +157,7 @@ export function createConnectionsSection(opts: ConnectionsSectionOptions): Conne
   let loading = false;
   let accessModalOpen = false;
   let errorText: string | null = null;
-  let apis: PageApiStatus[] | null = null;
+  let apis: SiteApiStatus[] | null = null;
   let fetchedAt = 0;
   let requestSeq = 0;
   const busyById = new Map<string, "access" | "disconnect">();
@@ -173,7 +173,7 @@ export function createConnectionsSection(opts: ConnectionsSectionOptions): Conne
       if (!res.ok) throw new Error(await readErrorMessage(res, `Could not load connections (HTTP ${res.status}).`));
       const payload = (await res.json()) as { apis?: unknown } | null;
       if (seq !== requestSeq) return;
-      apis = Array.isArray(payload?.apis) ? (payload.apis as PageApiStatus[]) : [];
+      apis = Array.isArray(payload?.apis) ? (payload.apis as SiteApiStatus[]) : [];
       fetchedAt = Date.now();
     } catch (err) {
       if (seq !== requestSeq) return;
@@ -428,10 +428,10 @@ export function createPageMenuPopover(opts: PageMenuPopoverOptions): PageMenuPop
     });
 
     const inspectLink = el("a", "menu-link-row");
-    inspectLink.href = `/console/databases/${encodeURIComponent(opts.databaseId)}`;
+    inspectLink.href = `/console/sites/${encodeURIComponent(opts.databaseId)}`;
     appendNodes(
       inspectLink,
-      el("span", "menu-link-label", "Inspect database"),
+      el("span", "menu-link-label", "Inspect site"),
       chromeIcon(CHROME_ICONS.arrowRight, 13),
     );
 

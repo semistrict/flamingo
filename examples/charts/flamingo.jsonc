@@ -11,7 +11,7 @@
     "highlights": ["Real-time LiveQuery charts", "Zero-credential USGS API bridge", "Responsive Dark & Light theme"]
   },
   "rules": "flamingo.rules",
-  "pages": {
+  "site": {
     "dir": "pages",
     "theme": "inherit",
     "routes": {

@@ -326,21 +326,21 @@ export function TeamDetailCard({
                 </TableBody>
               </Table>
 
-              {details && details.databases.length > 0 && (
+              {details && details.sites.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Shared Databases ({details.databases.length})
+                    Shared Sites ({details.sites.length})
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {details.databases.map((dbGrant) => (
+                    {details.sites.map((siteGrant) => (
                       <Badge
-                        key={dbGrant.databaseId}
+                        key={siteGrant.siteId}
                         variant="outline"
                         className="gap-1 font-mono text-[11px]"
                       >
                         <Database className="size-3 text-muted-foreground" />
-                        <span>{dbGrant.databaseId}</span>
-                        <span className="text-muted-foreground">({dbGrant.roles.join(", ")})</span>
+                        <span>{siteGrant.siteId}</span>
+                        <span className="text-muted-foreground">({siteGrant.roles.join(", ")})</span>
                       </Badge>
                     ))}
                   </div>

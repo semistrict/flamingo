@@ -81,10 +81,10 @@ export function createDatabaseStores(input: {
 
   const hydrateAuth = (auth: AuthContext): AuthContext => {
     if (auth.roleSimulation) {
-      const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
+      const simulated = { ...auth, siteRoles: [...auth.roleSimulation.roles] };
       return { ...simulated, session: runtime.sessions.currentSessionSync(simulated) };
     }
-    const withRoles = { ...auth, dbRoles: runtime.rolesStore.rolesForAuth(auth) };
+    const withRoles = { ...auth, siteRoles: runtime.rolesStore.rolesForAuth(auth) };
     return { ...withRoles, session: runtime.sessions.currentSessionSync(withRoles) };
   };
 

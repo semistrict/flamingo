@@ -13,7 +13,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
@@ -41,8 +41,8 @@ export interface DatabaseCardProps {
   isGuest?: boolean;
   sessionId?: string | null;
   referenceNowMs: number;
-  folders: DatabaseFolder[];
-  dbFolder: DatabaseFolder | null;
+  folders: SiteFolder[];
+  dbFolder: SiteFolder | null;
   siteHref: string | null;
   showFolderBadge: boolean;
   inOpenedView: boolean;
@@ -98,9 +98,9 @@ export function DatabaseCard({
   async function handleCopyId() {
     try {
       await navigator.clipboard.writeText(db.id);
-      toastManager.add({ title: "Copied database ID", type: "success" });
+      toastManager.add({ title: "Copied site ID", type: "success" });
     } catch {
-      toastManager.add({ title: "Could not copy database ID", type: "error" });
+      toastManager.add({ title: "Could not copy site ID", type: "error" });
     }
   }
 
@@ -135,8 +135,8 @@ export function DatabaseCard({
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <Link
-              to="/console/databases/$databaseId"
-              params={{ databaseId: db.id }}
+              to="/console/sites/$siteId"
+              params={{ siteId: db.id }}
               className="truncate text-sm font-semibold text-foreground transition-colors hover:text-primary sm:text-base"
             >
               {db.name}
@@ -160,7 +160,7 @@ export function DatabaseCard({
               disabled={isStarring}
               onClick={() => onToggleStar(db)}
               title={db.starred ? `Unstar ${db.name}` : `Star ${db.name}`}
-              aria-label={db.starred ? `Unstar database ${db.name}` : `Star database ${db.name}`}
+              aria-label={db.starred ? `Unstar site ${db.name}` : `Star site ${db.name}`}
               aria-pressed={db.starred}
               className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-all hover:bg-accent ${
                 db.starred
@@ -189,7 +189,7 @@ export function DatabaseCard({
               <MenuContent align="end" className="min-w-48">
                 <MenuItem onClick={() => void handleCopyId()}>
                   <Copy className="size-3.5" />
-                  <span>Copy database ID</span>
+                  <span>Copy site ID</span>
                 </MenuItem>
                 {!isGuest && folders.length > 0 && (
                   <MenuSub>
@@ -219,11 +219,11 @@ export function DatabaseCard({
                     <MenuSeparator />
                     <MenuItem onClick={() => onRename(db)}>
                       <Pencil className="size-3.5" />
-                      <span>Rename database…</span>
+                      <span>Rename site…</span>
                     </MenuItem>
                     <MenuItem variant="destructive" onClick={() => onDelete(db)}>
                       <Trash2 className="size-3.5" />
-                      <span>Delete database…</span>
+                      <span>Delete site…</span>
                     </MenuItem>
                   </>
                 )}
@@ -276,7 +276,7 @@ export function DatabaseCard({
               size="sm"
               variant="secondary"
               className="h-8 rounded-lg px-2.5"
-              render={<Link to="/console/databases/$databaseId" params={{ databaseId: db.id }} />}
+              render={<Link to="/console/sites/$siteId" params={{ siteId: db.id }} />}
             >
               <span>Open</span>
               <ArrowRight className="hidden size-3.5 @[240px]:inline" />

@@ -36,7 +36,7 @@ const followerEvictors = new WeakMap<InboxFollower, () => void>();
 
 export function wakeFollowers(followers: Set<InboxFollower>, event: InboxEvent): void {
   for (const follower of [...followers]) {
-    if (follower.databaseId && event.databaseId !== follower.databaseId) continue;
+    if (follower.siteId && event.siteId !== follower.siteId) continue;
     if (follower.unreadOnly && event.readAt !== null) continue;
     follower.wake();
   }
@@ -44,11 +44,11 @@ export function wakeFollowers(followers: Set<InboxFollower>, event: InboxEvent):
 
 export function wakeFollowersForStateChange(
   followers: Set<InboxFollower>,
-  databaseId?: string | null,
+  siteId?: string | null,
 ): void {
   for (const follower of [...followers]) {
     if (follower.unreadOnly) continue;
-    if (databaseId !== undefined && follower.databaseId && follower.databaseId !== databaseId) {
+    if (siteId !== undefined && follower.siteId && follower.siteId !== siteId) {
       continue;
     }
     follower.wake();
@@ -70,7 +70,7 @@ export function appendInboxEvent(
   const sql = storage.sql;
 
   const event = storage.transactionSync(() => {
-    const dbState = input.databaseId ? getDatabaseRowSync(sql, input.databaseId) : null;
+    const dbState = input.siteId ? getDatabaseRowSync(sql, input.siteId) : null;
     const isMuted = dbState?.muted === 1 && input.kind !== "notification" && input.kind !== "role.set";
     const readAt = input.markRead || isMuted ? createdAt : null;
 
@@ -100,8 +100,8 @@ export function appendInboxEvent(
          RETURNING seq`,
         id,
         input.kind,
-        input.databaseId ?? null,
-        input.databaseName ?? null,
+        input.siteId ?? null,
+        input.siteName ?? null,
         title,
         body,
         href,
@@ -145,9 +145,9 @@ export function queryInbox(sql: SqlStorage, input: InboxQueryInput = {}): InboxQ
     where.push("archived_at IS NOT NULL");
   }
 
-  if (q.databaseId) {
+  if (q.siteId) {
     where.push("database_id = ?");
-    params.push(q.databaseId);
+    params.push(q.siteId);
   }
   if (q.kind) {
     where.push("kind = ?");
@@ -173,7 +173,7 @@ export function queryInbox(sql: SqlStorage, input: InboxQueryInput = {}): InboxQ
     nextBeforeSeq: hasMore ? slice.at(-1)!.seq : null,
     lastSeq: lastInboxSeq(sql),
     unreadCount: unreadCount(sql),
-    unreadByKind: unreadByKindSync(sql, q.databaseId),
+    unreadByKind: unreadByKindSync(sql, q.siteId),
   };
 }
 
@@ -204,9 +204,9 @@ export async function watchInbox(
   const read = (): InboxEvent[] => {
     const where: string[] = ["archived_at IS NULL", "seq > ?"];
     const params: SqlStorageValue[] = [afterSeq];
-    if (w.databaseId) {
+    if (w.siteId) {
       where.push("database_id = ?");
-      params.push(w.databaseId);
+      params.push(w.siteId);
     }
     if (w.unreadOnly) {
       where.push("read_at IS NULL");
@@ -237,7 +237,7 @@ export async function watchInbox(
         resolve(result);
       };
       const follower: InboxFollower = {
-        databaseId: w.databaseId,
+        siteId: w.siteId,
         unreadOnly: w.unreadOnly,
         wake: () => finish("woken"),
       };
@@ -270,7 +270,7 @@ export async function watchInbox(
     events,
     lastSeq: events.at(-1)?.seq ?? Math.max(afterSeq, lastInboxSeq(sql)),
     unreadCount: unreadCount(sql),
-    unreadByKind: unreadByKindSync(sql, w.databaseId),
+    unreadByKind: unreadByKindSync(sql, w.siteId),
     timedOut,
     ...(evicted ? { evicted: true } : {}),
   };

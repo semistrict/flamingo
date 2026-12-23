@@ -23,7 +23,7 @@ function downloadExportFile(content: string, filename: string, mimeType: string)
 }
 
 export interface AuditExportMenuProps {
-  scope: "org" | "database";
+  scope: "org" | "site";
   databaseId?: string;
   entries: AuditLogEntry[];
   hasMoreEntries: boolean;

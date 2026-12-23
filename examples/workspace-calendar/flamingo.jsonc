@@ -12,7 +12,7 @@
     "requiresConnections": ["workspace-calendar"]
   },
   "rules": "flamingo.rules",
-  "pages": {
+  "site": {
     "dir": "pages",
     "theme": "inherit",
     "routes": {

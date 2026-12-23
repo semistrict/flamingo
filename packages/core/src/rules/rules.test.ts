@@ -24,8 +24,8 @@ const member = (uid: string, roles: string[] = []): AuthContext => ({
   principalType: "user",
   uid,
   issuer: "https://idp.example.com",
-  member: { id: `mem_org_1:${uid}`, roles, dbGrants: ["*"] },
-  dbRoles: [],
+  member: { id: `mem_org_1:${uid}`, roles, siteGrants: ["*"] },
+  siteRoles: [],
   agent: null,
   session: null,
   claims: { email: `${uid}@example.com` },
@@ -38,7 +38,7 @@ const nonMember: AuthContext = {
   uid: "usr_outsider",
   issuer: null,
   member: null,
-  dbRoles: [],
+  siteRoles: [],
   agent: null,
   session: null,
   claims: {},
@@ -51,7 +51,7 @@ const unauthenticated: AuthContext = {
   uid: null,
   issuer: null,
   member: null,
-  dbRoles: [],
+  siteRoles: [],
   agent: null,
   session: null,
   claims: {},
@@ -594,7 +594,7 @@ describe("rules evaluation", () => {
   it("lets database owners, admins, and service principals bypass rules", () => {
     const rules = rulesFor(`match /{document=**} { allow read, write: if false; }`);
     const input = { method: "delete" as const, path: "x/1", resource: null };
-    expect(rules.authorize({ ...input, auth: { ...member("usr_owner"), dbRoles: ["owner"] } })).toEqual({
+    expect(rules.authorize({ ...input, auth: { ...member("usr_owner"), siteRoles: ["owner"] } })).toEqual({
       allowed: true,
       bypass: "owner",
       evaluations: [],
@@ -604,9 +604,9 @@ describe("rules evaluation", () => {
     expect(allowed(rules, { ...input, auth: member("usr_alice") })).toBe(false);
     // Any other role is the database's own, which rules judge like everyone else: there is no
     // 'developer' role.
-    expect(allowed(rules, { ...input, auth: { ...member("usr_dev"), dbRoles: ["developer", "editor"] } })).toBe(false);
+    expect(allowed(rules, { ...input, auth: { ...member("usr_dev"), siteRoles: ["developer", "editor"] } })).toBe(false);
     // Even stale dbRoles cannot bypass rules if the caller is not an org member.
-    expect(allowed(rules, { ...input, auth: { ...nonMember, dbRoles: ["owner"] } })).toBe(false);
+    expect(allowed(rules, { ...input, auth: { ...nonMember, siteRoles: ["owner"] } })).toBe(false);
   });
 
   it("throws self-healing RULE_DENIED errors with a rule trace for org members only", () => {
@@ -916,15 +916,15 @@ describe("default rules", () => {
     `);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
     const strict = new DatabaseRules(compiled.rules, { get: () => null }, { bypassOwners: false });
-    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"] };
-    const editor: AuthContext = { ...member("usr_ed"), dbRoles: ["editor"] };
+    const owner: AuthContext = { ...member("usr_owner"), siteRoles: ["owner"] };
+    const editor: AuthContext = { ...member("usr_ed"), siteRoles: ["editor"] };
     const input = { method: "create" as const, path: "notes/n1", resource: null, requestData: {} };
     expect(strict.authorize({ ...input, auth: owner }).allowed).toBe(true);
     expect(strict.authorize({ ...input, auth: editor }).allowed).toBe(false);
   });
 
   it("lets the database owner write everything by bypassing rules", () => {
-    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"] };
+    const owner: AuthContext = { ...member("usr_owner"), siteRoles: ["owner"] };
     expect(rules.authorize({ method: "create", path: "tasks/t1", auth: owner, resource: null, requestData: {} })).toEqual({
       allowed: true,
       bypass: "owner",
@@ -944,7 +944,7 @@ describe("default rules", () => {
     // Owner simulating ["viewer"]: loses the owner bypass, can read, cannot create
     const ownerAsViewer: AuthContext = {
       ...member("usr_owner", ["admin"]),
-      dbRoles: ["owner"],
+      siteRoles: ["owner"],
       roleSimulation: { roles: ["viewer"], authorizedByUid: "usr_owner" },
     };
     expect(customRules.authorize({ method: "get", path: "tasks/t1", auth: ownerAsViewer, resource: null })).toMatchObject({
@@ -959,7 +959,7 @@ describe("default rules", () => {
     const ownerAsAliceEditor: AuthContext = {
       ...member("usr_alice", []),
       uid: "usr_alice",
-      dbRoles: ["editor"],
+      siteRoles: ["editor"],
       roleSimulation: { roles: ["editor"], uid: "usr_alice", displayName: "Alice", authorizedByUid: "usr_owner" },
     };
     expect(
@@ -1106,7 +1106,7 @@ describe("organization team claims", () => {
       { id: "tm_2", slug: "design", role: "member" },
     ],
     isGuest: true,
-    dbRoles: ["viewer"],
+    siteRoles: ["viewer"],
     claims: { flamingo: { teams: ["finance"], team_leads: ["design"], is_guest: false } },
   };
 
@@ -1131,7 +1131,7 @@ describe("built-in flamingo:comments rules", () => {
   const commentsRules = new DatabaseRules(compiledCommentsRules(), { get: () => null }, { bypassOwners: false });
   const shellAlice: AuthContext = { ...member("usr_alice"), surface: "comments" };
   const shellBob: AuthContext = { ...member("usr_bob"), surface: "comments" };
-  const shellOwner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"], surface: "comments" };
+  const shellOwner: AuthContext = { ...member("usr_owner"), siteRoles: ["owner"], surface: "comments" };
   const pageAlice: AuthContext = { ...member("usr_alice"), surface: null };
   const namedAgent: AuthContext = {
     ...member("usr_alice"),
@@ -1188,7 +1188,7 @@ describe("built-in flamingo:comments rules", () => {
       { author: { id: "usr_alice", isOwner: false }, body: "Original reply" },
       "usr_alice",
     );
-    const consoleOwner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"], surface: null };
+    const consoleOwner: AuthContext = { ...member("usr_owner"), siteRoles: ["owner"], surface: null };
     const longNamedAgent: AuthContext = {
       ...member("usr_alice"),
       agent: { id: "agt_long", name: "A".repeat(120), kind: "coding", scopes: [] },

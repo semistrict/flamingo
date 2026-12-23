@@ -43,8 +43,12 @@ export interface InboxEventGroup {
 
 export function eventAppearance(kind: InboxEventKind): InboxEventAppearance {
   switch (kind) {
-    case "pages.publish":
-    case "pages.delete":
+    case "git.deploy":
+    case "site.create":
+    case "site.clone":
+    case "site.rename":
+    case "site.move":
+    case "site.delete":
       return {
         icon: Globe,
         tone: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",

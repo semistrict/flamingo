@@ -16,27 +16,27 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-export const Route = createFileRoute("/console/databases/$databaseId")({
+export const Route = createFileRoute("/console/sites/$siteId")({
   validateSearch: validateInspectorSearch,
   loader: ({ params, location }) => {
     const col = new URLSearchParams(location.searchStr).get("collection")?.trim() || undefined;
-    return getInspectorState({ data: { databaseId: params.databaseId, collection: col } });
+    return getInspectorState({ data: { siteId: params.siteId, collection: col } });
   },
   head: ({ loaderData }) => ({
     meta: [
       {
         title: loaderData?.overview
           ? `${loaderData.overview.database.name} — Flamingo Inspector`
-          : "Database Inspector — Flamingo",
+          : "Site Inspector — Flamingo",
       },
     ],
   }),
-  component: DatabaseInspectorLayoutRoute,
+  component: SiteInspectorLayoutRoute,
 });
 
-function DatabaseInspectorLayoutRoute() {
+function SiteInspectorLayoutRoute() {
   const data = Route.useLoaderData();
-  const { databaseId } = Route.useParams();
+  const { siteId } = Route.useParams();
   const search = Route.useSearch();
   const location = useLocation();
   const childParams = useParams({ strict: false }) as { tab?: string };
@@ -51,11 +51,11 @@ function DatabaseInspectorLayoutRoute() {
         <Card className="w-full">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <span>🦩</span> Sign in to inspect database
+              <span>🦩</span> Sign in to inspect site
             </CardTitle>
             <CardDescription>
               Sign in with Bouncer to browse collections, records, security rules, and checkpoints
-              for <code className="font-mono text-xs">{databaseId}</code>.
+              for <code className="font-mono text-xs">{siteId}</code>.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center gap-2">
@@ -76,10 +76,10 @@ function DatabaseInspectorLayoutRoute() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
               <ShieldAlert className="size-4" />
-              Unable to inspect database
+              Unable to inspect site
             </CardTitle>
             <CardDescription>
-              {data.error ?? `Database '${databaseId}' could not be loaded.`}
+              {data.error ?? `Site '${siteId}' could not be loaded.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -96,7 +96,7 @@ function DatabaseInspectorLayoutRoute() {
   return (
     <>
       <DatabaseInspector
-        key={databaseId}
+        key={siteId}
         overview={data.overview}
         impersonating={data.session?.impersonating}
         initialCollection={data.selectedCollection}

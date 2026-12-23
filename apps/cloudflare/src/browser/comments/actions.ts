@@ -1,7 +1,7 @@
 import type { RpcStub } from "capnweb";
 import type {
   CommentsDatabaseRpcApi,
-  PageAnchor,
+  SiteAnchor,
   RecordEnvelope,
 } from "@flamingo/protocol";
 import { extractMentions } from "./format.ts";
@@ -76,7 +76,7 @@ export function formatError(err: unknown): string {
 }
 
 export interface CommentsActions {
-  createThread(anchor: PageAnchor, body: string): Promise<RecordEnvelope>;
+  createThread(anchor: SiteAnchor, body: string): Promise<RecordEnvelope>;
   submitReply(threadId: string, body: string): Promise<void>;
   toggleResolve(thread: RecordEnvelope): Promise<void>;
   toggleReaction(targetPath: string, emoji: string): Promise<void>;
@@ -95,7 +95,7 @@ export function createCommentsActions(deps: {
 }): CommentsActions {
   const { ns, commentsDb, store, getActiveRoute, getViewerUid, onChanged, showToast } = deps;
 
-  async function createThread(anchor: PageAnchor, body: string): Promise<RecordEnvelope> {
+  async function createThread(anchor: SiteAnchor, body: string): Promise<RecordEnvelope> {
     const created = await commentsDb().create(ns, {
       route: getActiveRoute(),
       status: "open",

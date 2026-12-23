@@ -1,7 +1,7 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 
-/** Valid database Console Inspector route tabs (matches `/console/databases/$databaseId/$tab`). */
+/** Valid site Console Inspector route tabs (matches `/console/sites/$siteId/$tab`). */
 export const INSPECTOR_TABS = [
   "records",
   "comments",
@@ -15,9 +15,9 @@ export const INSPECTOR_TABS = [
 
 const INSPECTOR_TAB_SET = new Set<string>(INSPECTOR_TABS);
 
-interface DatabaseSummaryLike {
+interface SiteSummaryLike {
   siteUrl?: string | null;
-  database?: { siteUrl?: string | null };
+  site?: { siteUrl?: string | null };
 }
 
 const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -155,12 +155,12 @@ function appendSiteRoute(
 const openCommand: CliCommand = {
   path: ["open"],
   category: "Hosted Sites",
-  summary: "Open the current database's live hosted site (or Console Inspector with --console) in your browser",
+  summary: "Open the current site's live hosted URL (or Console Inspector with --console) in your browser",
   positionals: [{ name: "route", optional: true }],
   options: {
     console: {
       type: "boolean",
-      description: "Open the Flamingo Console Inspector (/console/databases/<id>) instead of the hosted site",
+      description: "Open the Flamingo Console Inspector (/console/sites/<id>) instead of the hosted site",
     },
     tab: {
       type: "string",
@@ -199,24 +199,24 @@ const openCommand: CliCommand = {
       );
     }
 
-    const databaseId = await ctx.resolveDatabaseId();
+    const siteId = await ctx.resolveSiteId();
 
     let hasCanonicalSiteUrl = false;
     let finalUrl: URL;
     if (isConsole) {
       const path = rawTab
-        ? `/console/databases/${encodeURIComponent(databaseId)}/${encodeURIComponent(rawTab)}`
-        : `/console/databases/${encodeURIComponent(databaseId)}`;
+        ? `/console/sites/${encodeURIComponent(siteId)}/${encodeURIComponent(rawTab)}`
+        : `/console/sites/${encodeURIComponent(siteId)}`;
       finalUrl = new URL(path, serverOrigin);
     } else {
       const connection = await ctx.connect();
-      const summary = (await connection.call("database_inspect", {
-        databaseId,
+      const summary = (await connection.call("site_inspect", {
+        siteId,
         section: "summary",
-      })) as DatabaseSummaryLike;
+      })) as SiteSummaryLike;
       const canonical =
         (typeof summary.siteUrl === "string" && summary.siteUrl.trim()) ||
-        (typeof summary.database?.siteUrl === "string" && summary.database.siteUrl.trim()) ||
+        (typeof summary.site?.siteUrl === "string" && summary.site.siteUrl.trim()) ||
         undefined;
 
       if (canonical) {
@@ -225,7 +225,7 @@ const openCommand: CliCommand = {
       } else {
         const orgId = await ctx.resolveOrgId();
         const fallbackSiteUrl = new URL(
-          `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/`,
+          `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(siteId)}/`,
           serverOrigin,
         ).href;
         finalUrl = appendSiteRoute(fallbackSiteUrl, route ?? "", serverUrl, { allowSubdomain: false });
@@ -246,7 +246,7 @@ const openCommand: CliCommand = {
 
     printJson(ctx.io, {
       url: finalUrl.href,
-      databaseId,
+      siteId,
       target: isConsole ? "console" : "site",
       opened,
     });

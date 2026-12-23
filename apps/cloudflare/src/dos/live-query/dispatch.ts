@@ -3,7 +3,7 @@ import {
   toFlamingoError,
   validateLiveQueryLimit,
   type AuthContext,
-  type DatabaseChangeArea,
+  type SiteChangeArea,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
   type MemberContext,
@@ -476,8 +476,8 @@ export async function dispatchChangesNow(
   return batchOverflow.size > 0 || resyncOverflow.size > 0;
 }
 
-export function classifyChangeAreas(changes: readonly LiveQueryChange[]): DatabaseChangeArea[] {
-  const areas = new Set<DatabaseChangeArea>();
+export function classifyChangeAreas(changes: readonly LiveQueryChange[]): SiteChangeArea[] {
+  const areas = new Set<SiteChangeArea>();
   for (const ch of changes) {
     if (isCommentsPath(ch.collectionPath)) {
       areas.add("comments");
@@ -497,7 +497,7 @@ export function classifyChangeAreas(changes: readonly LiveQueryChange[]): Databa
  */
 export function broadcastInvalidationNow(
   ctx: LiveQueryContext,
-  areas: readonly DatabaseChangeArea[],
+  areas: readonly SiteChangeArea[],
   seq?: number,
 ): void {
   if (areas.length === 0) return;

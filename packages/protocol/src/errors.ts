@@ -55,7 +55,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   ORG_MISMATCH: {
     status: 403,
     retryable: false,
-    defaultHint: "Verify orgId and databaseId via org_inspect.",
+    defaultHint: "Verify orgId and siteId via org_inspect.",
   },
   SESSION_FORBIDDEN: {
     status: 403,
@@ -155,7 +155,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   STORAGE_LIMIT_EXCEEDED: {
     status: 507,
     retryable: false,
-    defaultHint: "Delete obsolete records/assets or create a new database via database_manage({ action: 'create' }).",
+    defaultHint: "Delete obsolete records/assets or create a new site via site_manage({ action: 'create' }).",
   },
   API_NOT_CONNECTED: {
     status: 409,

@@ -1,4 +1,4 @@
-import type { DatabaseFolder, DatabaseMeta } from "@flamingo/protocol";
+import type { SiteFolder, SiteMeta } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
 import {
   DEFAULT_DATABASE_SORT,
@@ -51,7 +51,7 @@ export const DATABASE_FILTER_LABELS: Record<DatabaseFilterKey, string> = {
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export function sortFolders(list: DatabaseFolder[]): DatabaseFolder[] {
+export function sortFolders(list: SiteFolder[]): SiteFolder[] {
   return [...list].sort(
     (a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
@@ -95,8 +95,8 @@ export function buildFilterSearch(filter: string): WorkspaceSearch {
   return filter.trim() ? { q: filter } : {};
 }
 
-/** A database the API just created (`DatabaseMeta`) as a console list item. */
-export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
+/** A database the API just created (`SiteMeta`) as a console list item. */
+export function toConsoleItem(meta: SiteMeta): ConsoleDatabaseItem {
   return {
     id: meta.id,
     name: meta.name,
@@ -125,7 +125,7 @@ export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
 
 export function computeHomeCounts(params: {
   databases: ConsoleDatabaseItem[];
-  folderById: Map<string, DatabaseFolder>;
+  folderById: Map<string, SiteFolder>;
   unreadInboxCount: number;
 }): HomeCounts {
   const { databases, folderById, unreadInboxCount } = params;
@@ -152,7 +152,7 @@ export function computeFilterCounts(
   ctx: {
     currentUserId: string;
     referenceNowMs: number;
-    folderById: Map<string, DatabaseFolder>;
+    folderById: Map<string, SiteFolder>;
   },
 ): FilterChipCounts {
   let site = 0;
@@ -240,7 +240,7 @@ export function filterDatabasesByChips(
   ctx: {
     currentUserId: string;
     referenceNowMs: number;
-    folderById: Map<string, DatabaseFolder>;
+    folderById: Map<string, SiteFolder>;
   },
 ): ConsoleDatabaseItem[] {
   if (activeFilters.length === 0) return [...databases];
@@ -294,7 +294,7 @@ export function selectViewDatabases(params: {
   selection: ActiveSelection;
   currentUserId: string;
   referenceNowMs: number;
-  folderById: Map<string, DatabaseFolder>;
+  folderById: Map<string, SiteFolder>;
   sort?: DatabaseSortKey;
   activeFilters?: readonly DatabaseFilterKey[];
 }): ConsoleDatabaseItem[] {
@@ -364,7 +364,7 @@ export function countMatchingDatabases(databases: ConsoleDatabaseItem[], filter:
 
 export function getViewHeader(params: {
   selection: ActiveSelection;
-  activeFolder: DatabaseFolder | null;
+  activeFolder: SiteFolder | null;
   viewDatabaseCount: number;
   scopeDatabaseCount: number;
   totalDatabaseCount: number;
@@ -393,7 +393,7 @@ export function getViewHeader(params: {
     if (scopeDatabaseCount === 0) {
       return {
         title: name,
-        subtitle: `No databases in ${name} yet.`,
+        subtitle: `No sites in ${name} yet.`,
       };
     }
     const filterPart =
@@ -404,7 +404,7 @@ export function getViewHeader(params: {
       effectiveFilters.length > 0
         ? `${viewDatabaseCount} of ${scopeDatabaseCount}`
         : `${scopeDatabaseCount}`;
-    const noun = scopeDatabaseCount === 1 && effectiveFilters.length === 0 ? "database" : "databases";
+    const noun = scopeDatabaseCount === 1 && effectiveFilters.length === 0 ? "site" : "sites";
     return {
       title: name,
       subtitle: `${countPart} ${noun} in ${name}${filterPart} · ${sortPhrase}`,
@@ -422,8 +422,8 @@ export function getViewHeader(params: {
     case "databases": {
       if (totalDatabaseCount === 0) {
         return {
-          title: "Databases",
-          subtitle: `No databases in ${orgName} yet.`,
+          title: "Sites",
+          subtitle: `No sites in ${orgName} yet.`,
         };
       }
       const filterPart =
@@ -432,10 +432,10 @@ export function getViewHeader(params: {
           : "";
       const countPart =
         activeFilters.length > 0
-          ? `${viewDatabaseCount} of ${totalDatabaseCount} databases`
-          : `${totalDatabaseCount} ${totalDatabaseCount === 1 ? "database" : "databases"}`;
+          ? `${viewDatabaseCount} of ${totalDatabaseCount} sites`
+          : `${totalDatabaseCount} ${totalDatabaseCount === 1 ? "site" : "sites"}`;
       return {
-        title: "Databases",
+        title: "Sites",
         subtitle: `${countPart}${filterPart} · ${sortPhrase}`,
       };
     }
@@ -444,8 +444,8 @@ export function getViewHeader(params: {
         title: "Starred",
         subtitle:
           viewDatabaseCount === 0
-            ? "Star databases you return to often for quick access from the sidebar."
-            : `${viewDatabaseCount} starred ${viewDatabaseCount === 1 ? "database" : "databases"}`,
+            ? "Star sites you return to often for quick access from the sidebar."
+            : `${viewDatabaseCount} starred ${viewDatabaseCount === 1 ? "site" : "sites"}`,
       };
   }
 }

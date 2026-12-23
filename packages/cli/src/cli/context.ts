@@ -39,9 +39,9 @@ export interface RunCliOptions {
   fetchCatalog?: typeof globalThis.fetch;
   /** Custom WebSocket factory for `flamingo watch` (defaults to globalThis.WebSocket). */
   webSocketFactory?: WebSocketFactory;
-  /** Custom fetch implementation for asset/page transfers (defaults to globalThis.fetch). */
+  /** Custom fetch implementation for asset/site transfers (defaults to globalThis.fetch). */
   fetch?: typeof globalThis.fetch;
-  /** Optional abort signal for long-running commands (`watch`, `pages push --watch`). */
+  /** Optional abort signal for long-running commands (`watch`, `dev`). */
   signal?: AbortSignal;
 }
 
@@ -106,7 +106,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
   let connection: FlamingoConnection | undefined;
   let cachedOrgId = resolvedConfig.org.value;
   let cachedOverview: OrgOverview | undefined;
-  const resolvedDatabases = new Map<string, string>();
+  const resolvedSites = new Map<string, string>();
 
   const connect = async () => {
     if (connection) return connection;
@@ -150,43 +150,43 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     return cachedOverview;
   };
 
-  const resolveDatabaseId = async (raw?: string): Promise<string> => {
-    const value = (raw ?? resolvedConfig.db.value)?.trim();
+  const resolveSiteId = async (raw?: string): Promise<string> => {
+    const value = (raw ?? resolvedConfig.site.value)?.trim();
     if (!value) {
       throw new Error(
-        "Missing database: pass --db <name-or-id>, set FLAMINGO_DATABASE_ID, or run 'npx @semistrict/flamingo use --db <databaseId>'.",
+        "Missing site: pass --site <name-or-id>, set FLAMINGO_SITE_ID, run 'npx @semistrict/flamingo use --site <siteId>', or run inside a cloned site Git repo.",
       );
     }
-    if (value.startsWith("db_")) return value;
+    if (value.startsWith("site_")) return value;
     const cacheKey = value.toLowerCase();
-    const cached = resolvedDatabases.get(cacheKey);
+    const cached = resolvedSites.get(cacheKey);
     if (cached) return cached;
 
     const overview = await fetchOverview();
-    const matches = overview.databases.filter((d) => d.name.trim().toLowerCase() === cacheKey);
+    const matches = overview.sites.filter((s) => s.name.trim().toLowerCase() === cacheKey);
     if (matches.length === 1) {
       const match = matches[0]!;
-      resolvedDatabases.set(cacheKey, match.id);
-      commandIo.stderr(`Using database: ${match.name} (${match.id})`);
+      resolvedSites.set(cacheKey, match.id);
+      commandIo.stderr(`Using site: ${match.name} (${match.id})`);
       return match.id;
     }
     if (matches.length > 1) {
-      const list = matches.map((d) => `${d.name} (${d.id})`).join(", ");
+      const list = matches.map((s) => `${s.name} (${s.id})`).join(", ");
       throw new FlamingoError(
         "INVALID_QUERY",
-        `Database name '${value}' is ambiguous (${matches.length} matches): ${list}.`,
+        `Site name '${value}' is ambiguous (${matches.length} matches): ${list}.`,
         {
-          details: { query: value, matches: matches.map((d) => ({ id: d.id, name: d.name })) },
-          hint: `Pass an explicit database ID with --db <id> (for example, --db ${matches[0]!.id}).`,
+          details: { query: value, matches: matches.map((s) => ({ id: s.id, name: s.name })) },
+          hint: `Pass an explicit site ID with --site <id> (for example, --site ${matches[0]!.id}).`,
         },
       );
     }
-    const available = overview.databases.map((d) => `${d.name} (${d.id})`).join(", ");
-    throw new FlamingoError("NOT_FOUND", `No database named '${value}' found in this organization.`, {
-      details: { query: value, availableDatabases: overview.databases.map((d) => ({ id: d.id, name: d.name })) },
+    const available = overview.sites.map((s) => `${s.name} (${s.id})`).join(", ");
+    throw new FlamingoError("NOT_FOUND", `No site named '${value}' found in this organization.`, {
+      details: { query: value, availableSites: overview.sites.map((s) => ({ id: s.id, name: s.name })) },
       hint: available
-        ? `Available databases: ${available}. Pass --db <name-or-id> or run 'npx @semistrict/flamingo org inspect'.`
-        : "Run 'npx @semistrict/flamingo database create <name>' to create a database, or 'npx @semistrict/flamingo org inspect' to list databases.",
+        ? `Available sites: ${available}. Pass --site <name-or-id> or run 'npx @semistrict/flamingo org inspect'.`
+        : "Run 'npx @semistrict/flamingo site create <name>' to create a site, or 'npx @semistrict/flamingo org inspect' to list sites.",
     });
   };
 
@@ -199,7 +199,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     mcpUrl,
     requireServerUrl,
     requireMcpUrl,
-    defaultDatabaseId: resolvedConfig.db.value,
+    defaultSiteId: resolvedConfig.site.value,
     defaultOrgId: resolvedConfig.org.value,
     profile,
     quiet,
@@ -213,7 +213,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
       cachedOrgId = overview.orgId;
       return cachedOrgId;
     },
-    resolveDatabaseId,
+    resolveSiteId,
     webSocketFactory,
     fetch: fetchFn,
     signal,

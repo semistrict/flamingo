@@ -12,17 +12,17 @@ export { callInstalledApi } from "./apis/proxy.ts";
 
 /**
  * HTTP API for outside APIs installed in `flamingo:apis`:
- * - `GET  /v1/orgs/:t/dbs/:d/apis`: APIs the caller may invoke, with OAuth connection status.
- * - `ANY  /v1/orgs/:t/dbs/:d/apis/proxy/<host>/<path>`: forward a request, adding the credential.
- * - `GET  /v1/orgs/:t/dbs/:d/apis/:apiId/connect`: start the OAuth sign-in (a popup navigation).
- * - `DELETE /v1/orgs/:t/dbs/:d/apis/:apiId/connection`: forget the caller's connection.
+ * - `GET  /v1/orgs/:orgId/sites/:siteId/apis`: APIs the caller may invoke, with OAuth connection status.
+ * - `ANY  /v1/orgs/:orgId/sites/:siteId/apis/proxy/<host>/<path>`: forward a request, adding the credential.
+ * - `GET  /v1/orgs/:orgId/sites/:siteId/apis/:apiId/connect`: start the OAuth sign-in (a popup navigation).
+ * - `DELETE /v1/orgs/:orgId/sites/:siteId/apis/:apiId/connection`: forget the caller's connection.
  * - `GET  /oauth/apis/callback`: the OAuth redirect URI (fixed, to register with providers).
  *
  * Callers authenticate with a bearer token, or (hosted sites' shells) the session cookie plus the
  * `X-Flamingo-Site` header, which cross-site requests cannot send.
  */
 
-const APIS_RE = /^\/v1\/orgs\/([^/]+)\/dbs\/([^/]+)\/apis(?:\/(.*))?$/;
+const APIS_RE = /^\/v1\/orgs\/([^/]+)\/sites\/([^/]+)\/apis(?:\/(.*))?$/;
 
 export async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === API_OAUTH_CALLBACK_PATH && request.method === "GET") {

@@ -35,7 +35,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "admin",
       roles: ["admin"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const ownerCookie = await fakeBouncer.signIn({
@@ -46,7 +46,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const memberCookie = await fakeBouncer.signIn({
@@ -57,7 +57,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const guestCookie = await fakeBouncer.signIn({
@@ -74,7 +74,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
 
   const ownerUid = await deriveUserId(BOUNCER_ISSUER, ownerSub);
 
-  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
     method: "POST",
     headers: sameOriginHeaders(ownerCookie, true),
     body: JSON.stringify({ name: "Pages & Code DB" }),
@@ -106,7 +106,7 @@ describe("Console Bindings Read-Only API (Git-managed)", () => {
         "org_console_bindings_readonly",
         "sub_cbindings",
       );
-      const dbBase = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`;
+      const dbBase = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}`;
       const bindingsUrl = `${dbBase}/bindings`;
       const greeterUrl = `${bindingsUrl}/GREETER`;
       const executeUrl = `${dbBase}/code/execute`;
@@ -163,8 +163,8 @@ describe("Console Bindings Read-Only API (Git-managed)", () => {
       const ownerAuth: AuthContext = {
         uid: ownerUid,
         orgId: dbMeta.orgId,
-        member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: ["owner"],
+        member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: ["owner"],
         principalType: "user",
         claims: { name: "Owen Owner" },
         session: null,
@@ -173,7 +173,7 @@ describe("Console Bindings Read-Only API (Git-managed)", () => {
         issuer: BOUNCER_ISSUER,
         personalSession: true,
       };
-      const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
       await deployTestConfigDo(db, ownerAuth, {
         bindings: {
           GREETER: {

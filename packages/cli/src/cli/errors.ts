@@ -115,7 +115,7 @@ export function toCliErrorEnvelope(err: unknown): FlamingoErrorEnvelope {
     }
     if (
       err.message.startsWith("Usage:") ||
-      err.message.startsWith("Missing database:") ||
+      err.message.startsWith("Missing site:") ||
       err.message.startsWith("--")
     ) {
       return new FlamingoError("INVALID_QUERY", err.message, {

@@ -2,7 +2,7 @@ const CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 export const ID_PREFIXES = {
   org: "org",
-  database: "db",
+  site: "site",
   folder: "fld",
   user: "usr",
   member: "mem",
@@ -123,6 +123,14 @@ export function parseApiKey(raw: string): ParsedApiKey | null {
   };
 }
 
+/** Canonical site ID format (`site_...`). */
+export const SITE_ID_PATTERN = /^site_[A-Za-z0-9_-]{1,80}$/;
+
+/** Returns true when `id` is a syntactically valid Flamingo site ID (`site_...`). */
+export function isValidSiteId(id: string): boolean {
+  return SITE_ID_PATTERN.test(id);
+}
+
 /**
  * Deterministic Durable Object name helpers matching docs/architecture.md.
  */
@@ -130,7 +138,7 @@ export const doNames = {
   org: (orgId: string) => `org:${orgId}`,
   user: (userId: string) => `usr:${userId}`,
   member: (orgId: string, principalId: string) => `mem:${orgId}:${principalId}`,
-  database: (orgId: string, databaseId: string) => `db:${orgId}:${databaseId}`,
+  site: (orgId: string, siteId: string) => `site:${orgId}:${siteId}`,
   /** A pending device login, kept by a `UserDO` of its own until it is redeemed or expires. */
   deviceCode: (userCode: string) => `dev:${userCode}`,
 } as const;

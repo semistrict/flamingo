@@ -1,6 +1,6 @@
 import {
   slugifyMentionHandle,
-  type DatabaseAgentInfo,
+  type SiteAgentInfo,
   type PresenceViewer,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -21,7 +21,7 @@ export interface CommentsStore {
   isKnownAgentHandle(handle: string): boolean;
   threadMentionsAgent(thread: RecordEnvelope): boolean;
   getMentionCandidates(): MentionCandidate[];
-  setDbAgents(actors: DatabaseAgentInfo[]): void;
+  setDbAgents(actors: SiteAgentInfo[]): void;
   setPresenceViewers(viewers: PresenceViewer[]): void;
   setDetachedIds(ids: string[]): void;
 }
@@ -30,7 +30,7 @@ export function createCommentsStore(
   ns: string,
   onThreadRemoved?: (threadId: string) => void,
 ): CommentsStore {
-  let dbAgents: DatabaseAgentInfo[] = [];
+  let dbAgents: SiteAgentInfo[] = [];
   let presenceViewers: PresenceViewer[] = [];
 
   const threadsById = new Map<string, RecordEnvelope>();

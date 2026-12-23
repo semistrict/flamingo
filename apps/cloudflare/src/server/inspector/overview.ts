@@ -12,7 +12,7 @@ import { loadInspectorState } from "./load-state.ts";
 import type { InspectorPageData } from "./types.ts";
 
 export const getInspectorState = createServerFn({ method: "GET" })
-  .validator((input: { databaseId: string; collection?: string }) => input)
+  .validator((input: { siteId: string; collection?: string }) => input)
   .handler(async ({ data }): Promise<InspectorPageData> => {
     const request = getRequest();
     const url = new URL(request.url);
@@ -36,7 +36,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         env,
         url,
         session,
-        databaseId: data.databaseId,
+        databaseId: data.siteId,
         collection: data.collection,
       });
     } catch (err) {

@@ -20,7 +20,7 @@ export type UsageMetric = (typeof USAGE_METRICS)[number];
 export interface UsageEvent {
   eventId: string;
   orgId: string;
-  databaseId: string | null;
+  siteId: string | null;
   principalId: string | null;
   sessionId: string | null;
   metric: UsageMetric;
@@ -29,7 +29,7 @@ export interface UsageEvent {
 }
 
 export interface QuotaLease {
-  databaseId: string;
+  siteId: string;
   grantedOps: number;
   grantedStorageBytes: number;
   hardLimit: boolean;
@@ -39,7 +39,7 @@ export interface QuotaLease {
 
 export interface UsageReport {
   orgId: string;
-  databaseId?: string;
+  siteId?: string;
   periodStart: string;
   periodEnd: string;
   totals: Record<UsageMetric, number>;

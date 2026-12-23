@@ -34,21 +34,21 @@ export const BUILTIN_DEV_USERS: readonly ProjectDevUserSpec[] = [
     name: "Local Owner",
     email: "owner@local.flamingo",
     orgRoles: ["admin", "member"],
-    dbRoles: ["owner"],
+    siteRoles: ["owner"],
   },
   {
     handle: "member",
     name: "Local Member",
     email: "member@local.flamingo",
     orgRoles: ["member"],
-    dbRoles: [],
+    siteRoles: [],
   },
   {
     handle: "viewer",
     name: "Local Viewer",
     email: "viewer@local.flamingo",
     orgRoles: ["member"],
-    dbRoles: ["viewer"],
+    siteRoles: ["viewer"],
   },
 ];
 
@@ -123,7 +123,7 @@ export interface EmulatedUserSummary {
   name: string;
   email: string;
   orgRoles: string[];
-  dbRoles: string[];
+  siteRoles: string[];
   builtin: boolean;
 }
 
@@ -149,11 +149,11 @@ export class EmulatedUserStore {
     return this.state.orgs[this.state.defaultOrgKey]!;
   }
 
-  get defaultDatabaseId(): string {
-    if (!this.state.defaultDatabaseId) {
-      throw new FlamingoError("INTERNAL_ERROR", "Emulator default database has not been initialized.");
+  get defaultSiteId(): string {
+    if (!this.state.defaultSiteId) {
+      throw new FlamingoError("INTERNAL_ERROR", "Emulator default site has not been initialized.");
     }
-    return this.state.defaultDatabaseId;
+    return this.state.defaultSiteId;
   }
 
   /** Ensure an organization exists in `state.orgs` and `OrgDO`. */
@@ -203,33 +203,33 @@ export class EmulatedUserStore {
       member: {
         id: `mem_${owner.userId}`,
         roles: [...owner.orgRoles],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       },
-      dbRoles: ["owner"],
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: { name: owner.name, email: owner.email, preferred_username: owner.handle },
     };
   }
 
-  /** Ensure the default project database exists inside the primary org. */
-  async ensureDefaultDatabase(name?: string): Promise<string> {
+  /** Ensure the default project site exists inside the primary org. */
+  async ensureDefaultSite(name?: string): Promise<string> {
     const org = this.defaultOrg;
-    if (this.state.defaultDatabaseId) {
-      return this.state.defaultDatabaseId;
+    if (this.state.defaultSiteId) {
+      return this.state.defaultSiteId;
     }
-    const dbName = name?.trim() || this.state.defaultDatabaseName || "local-app";
+    const siteName = name?.trim() || this.state.defaultSiteName || "local-app";
     const owner = this.state.users.owner;
     if (!owner) {
-      throw new FlamingoError("INTERNAL_ERROR", "Provision 'owner' before creating the default database.");
+      throw new FlamingoError("INTERNAL_ERROR", "Provision 'owner' before creating the default site.");
     }
     const orgStub = this.env.ORG_DO.getByName(doNames.org(org.orgId));
     const created = (await (orgStub.createDatabase as (input: unknown) => Promise<{ id: string }>)({
-      name: dbName,
+      name: siteName,
       ownerId: owner.userId,
     })) as { id: string };
-    this.state.defaultDatabaseId = created.id;
-    this.state.defaultDatabaseName = dbName;
+    this.state.defaultSiteId = created.id;
+    this.state.defaultSiteName = siteName;
     savePersistedState(this.dataDir, this.state);
     return created.id;
   }
@@ -237,13 +237,13 @@ export class EmulatedUserStore {
   /** Provision or update an emulated user in `OrgDO`, `UserDO`, `MemberDO`, and (if in main org) `DatabaseDO`. */
   async upsertUser(
     spec: ProjectDevUserSpec & { builtin?: boolean },
-    options?: { applyDbRoles?: boolean },
+    options?: { applySiteRoles?: boolean },
   ): Promise<PersistedEmulatedUser> {
     const handle = normalizeHandle(spec.handle);
     const orgKey = spec.org?.trim() || this.state.defaultOrgKey;
     const org = await this.ensureOrg(orgKey);
     const orgRoles = normalizeRoleList(spec.orgRoles, ["member"]);
-    const dbRoles = normalizeRoleList(spec.dbRoles, []);
+    const siteRoles = normalizeRoleList(spec.siteRoles, []);
     const existing = this.state.users[handle];
     const userId = existing && existing.orgId === org.orgId ? existing.userId : createId("user");
     const email = spec.email?.trim() || `${handle}@local.flamingo`;
@@ -262,7 +262,7 @@ export class EmulatedUserStore {
       principalId: userId,
       principalType: "user",
       roles: orgRoles.length > 0 ? orgRoles : ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     const orgStub = this.env.ORG_DO.getByName(doNames.org(org.orgId));
@@ -303,7 +303,7 @@ export class EmulatedUserStore {
       name: spec.name.trim(),
       email,
       orgRoles: orgRoles.length > 0 ? orgRoles : ["member"],
-      dbRoles,
+      siteRoles,
       apiKey,
       oauthToken,
       ...(spec.builtin || existing?.builtin ? { builtin: true } : {}),
@@ -311,29 +311,29 @@ export class EmulatedUserStore {
     this.state.users[handle] = record;
     savePersistedState(this.dataDir, this.state);
 
-    if (options?.applyDbRoles !== false && this.state.defaultDatabaseId && org.orgId === this.defaultOrg.orgId) {
-      await this.syncUserDatabaseRoles(record, this.state.defaultDatabaseId);
+    if (options?.applySiteRoles !== false && this.state.defaultSiteId && org.orgId === this.defaultOrg.orgId) {
+      await this.syncUserSiteRoles(record, this.state.defaultSiteId);
     }
 
     return record;
   }
 
-  /** Apply a user's `dbRoles` to a specific database inside the same org. */
-  async syncUserDatabaseRoles(user: PersistedEmulatedUser, databaseId: string): Promise<void> {
+  /** Apply a user's `siteRoles` to a specific site inside the same org. */
+  async syncUserSiteRoles(user: PersistedEmulatedUser, siteId: string): Promise<void> {
     if (user.orgId !== this.defaultOrg.orgId) return;
-    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(user.orgId, databaseId));
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.site(user.orgId, siteId));
     await (dbStub.setPrincipalRoles as (auth: AuthContext, pid: string, roles: string[]) => Promise<unknown>)(
       this.ownerAuthContext(),
       user.userId,
-      user.dbRoles,
+      user.siteRoles,
     );
   }
 
-  /** Update an existing user's orgRoles and/or dbRoles live. */
+  /** Update an existing user's orgRoles and/or siteRoles live. */
   async updateUserRoles(
     handle: string,
-    patch: { orgRoles?: string[]; dbRoles?: string[]; name?: string; email?: string },
-    databaseId?: string,
+    patch: { orgRoles?: string[]; siteRoles?: string[]; name?: string; email?: string },
+    siteId?: string,
   ): Promise<PersistedEmulatedUser> {
     const key = normalizeHandle(handle);
     const existing = this.state.users[key];
@@ -346,15 +346,15 @@ export class EmulatedUserStore {
         name: patch.name ?? existing.name,
         email: patch.email ?? existing.email,
         orgRoles: patch.orgRoles ?? existing.orgRoles,
-        dbRoles: patch.dbRoles ?? existing.dbRoles,
+        siteRoles: patch.siteRoles ?? existing.siteRoles,
         org: existing.orgKey,
         builtin: existing.builtin,
       },
-      { applyDbRoles: false },
+      { applySiteRoles: false },
     );
-    const targetDb = databaseId ?? this.state.defaultDatabaseId;
-    if (targetDb && updated.orgId === this.defaultOrg.orgId) {
-      await this.syncUserDatabaseRoles(updated, targetDb);
+    const targetSite = siteId ?? this.state.defaultSiteId;
+    if (targetSite && updated.orgId === this.defaultOrg.orgId) {
+      await this.syncUserSiteRoles(updated, targetSite);
     }
     return updated;
   }
@@ -369,8 +369,8 @@ export class EmulatedUserStore {
     if (existing.handle === "owner") {
       throw new FlamingoError("INVALID_QUERY", "Cannot delete the built-in 'owner' user.");
     }
-    if (this.state.defaultDatabaseId && existing.orgId === this.defaultOrg.orgId) {
-      const dbStub = this.env.DATABASE_DO.getByName(doNames.database(existing.orgId, this.state.defaultDatabaseId));
+    if (this.state.defaultSiteId && existing.orgId === this.defaultOrg.orgId) {
+      const dbStub = this.env.DATABASE_DO.getByName(doNames.site(existing.orgId, this.state.defaultSiteId));
       await (dbStub.setPrincipalRoles as (auth: AuthContext, pid: string, roles: string[]) => Promise<unknown>)(
         this.ownerAuthContext(),
         existing.userId,
@@ -404,7 +404,7 @@ export class EmulatedUserStore {
       name: user.name,
       email: user.email,
       orgRoles: [...user.orgRoles],
-      dbRoles: [...user.dbRoles],
+      siteRoles: [...user.siteRoles],
       builtin: Boolean(user.builtin),
     };
   }

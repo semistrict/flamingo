@@ -6,8 +6,8 @@ import {
   type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
-  type PageApiGrantState,
-  type PageApiStatus,
+  type SiteApiGrantState,
+  type SiteApiStatus,
   type SiteBridgeApi,
   type SiteHost,
   type SiteInfo,
@@ -22,7 +22,7 @@ import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
-export type { ApiAccessRequestOptions, PageApiGrantState, PageApiStatus, SiteHost, SiteLocation, SiteNavigateOptions };
+export type { ApiAccessRequestOptions, SiteApiGrantState, SiteApiStatus, SiteHost, SiteLocation, SiteNavigateOptions };
 
 const SITE_HISTORY_BRIDGE_KEY = Symbol.for("flamingo.siteHistory");
 
@@ -81,9 +81,9 @@ function fallbackSiteLocation(): SiteLocation {
   };
 }
 
-/** Cap'n Web bridge interface exposed by the trusted Flamingo shell to sandboxed pages. */
+/** Cap'n Web bridge interface exposed by the trusted Flamingo shell to sandboxed sites. */
 export type SiteBridgeRpc = SiteBridgeApi & {
-  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<SiteApiStatus>;
 };
 
 /**
@@ -197,13 +197,15 @@ export class BridgeTransport implements FlamingoTransport {
   }
 }
 
-/** The hosted page itself: who is viewing it, its clean URL/history state, and the outside APIs it may call. */
+/** The hosted site itself: its database (`site.db`), who is viewing it, its clean URL/history state, and outside APIs. */
 export interface FlamingoSite {
+  /** This site's reactive database client (same instance as the top-level `db` returned by `createSiteClient()`). */
+  readonly db: FlamingoClient;
   readonly info: SiteInfo;
   readonly viewer: SiteViewer;
   /** Clean site-relative location (never includes `/sandbox/<token>`). */
   readonly location: SiteLocation;
-  /** The app the page is shown inside of, if any: its context, its look, and suggesting prompts to it. */
+  /** The app the site is shown inside of, if any: its context, its look, and suggesting prompts to it. */
   readonly host: SiteHost;
   /** Navigate to another route, query, or hash within this site (updates real browser history). */
   navigate(to: string, options?: SiteNavigateOptions): void;
@@ -217,39 +219,40 @@ export interface FlamingoSite {
   onNavigate(listener: (location: SiteLocation) => void): () => void;
   /** Outside APIs installed in `flamingo:apis` that this viewer may call. */
   readonly apis: {
-    list(): Promise<PageApiStatus[]>;
+    list(): Promise<SiteApiStatus[]>;
     open(name: string): {
       fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-      status(): Promise<PageApiStatus | null>;
+      status(): Promise<SiteApiStatus | null>;
       /**
        * Open Flamingo's trusted Shell Connection Access modal for this API.
-       * Resolves with the latest `PageApiStatus` (including `grantState`).
+       * Resolves with the latest `SiteApiStatus` (including `grantState`).
        */
-      requestAccess(options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
-      connect(): Promise<PageApiStatus>;
+      requestAccess(options?: ApiAccessRequestOptions): Promise<SiteApiStatus>;
+      connect(): Promise<SiteApiStatus>;
       disconnect(): Promise<void>;
     };
     /**
      * Sign this viewer in to an OAuth API. Call it from a click handler: Flamingo opens the
      * provider's sign-in in a popup. Resolves with the API's status once the popup closes.
      */
-    connect(apiId: string): Promise<PageApiStatus>;
+    connect(apiId: string): Promise<SiteApiStatus>;
     disconnect(apiId: string): Promise<void>;
   };
   /** `fetch()` for installed outside APIs: Flamingo adds the credential and forwards the request. */
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-  /** Save data as a file in the viewer's browser (pages cannot start downloads themselves). */
+  /** Save data as a file in the viewer's browser (sites cannot start downloads themselves). */
   download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void>;
   /** Ask the Flamingo shell to open an external http(s) URL in a new tab (confirms off-site links with the viewer). */
   open(url: string | URL): Promise<void>;
 }
 
 /**
- * Connect a hosted page to its database, as the person viewing it.
+ * Connect a hosted site to its database, as the person viewing it.
  *
  * ```ts
  * import { createSiteClient } from "/__flamingo/client.js";
  * const { db, site } = await createSiteClient();
+ * // `site.db` is the same FlamingoClient instance as `db`.
  * ```
  */
 export async function createSiteClient(options: { timeoutMs?: number } = {}): Promise<{
@@ -260,13 +263,14 @@ export async function createSiteClient(options: { timeoutMs?: number } = {}): Pr
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new FlamingoError("INTERNAL_ERROR", "The page's Flamingo shell did not answer.", { retryable: true })),
+      () => reject(new FlamingoError("INTERNAL_ERROR", "The site's Flamingo shell did not answer.", { retryable: true })),
       options.timeoutMs ?? 10_000,
     );
   });
   try {
     const info = await Promise.race([bridge.info(), timeout]);
-    return { db: new FlamingoClient(new BridgeTransport(bridge)), site: new SiteHandle(bridge, info) };
+    const db = new FlamingoClient(new BridgeTransport(bridge));
+    return { db, site: new SiteHandle(bridge, info, db) };
   } catch (err) {
     throw normalizeRpcError(err);
   } finally {
@@ -275,14 +279,14 @@ export async function createSiteClient(options: { timeoutMs?: number } = {}): Pr
 }
 
 /**
- * Ask the shell for a bridge. The page sends its own end of a fresh `MessageChannel` with the
+ * Ask the shell for a bridge. The site sends its own end of a fresh `MessageChannel` with the
  * request, so the shell's answer can only ever reach this document (never one that replaced it).
  */
 function connectToShell(): MessagePort {
   const win = globalThis as unknown as Window;
   if (typeof win.parent === "undefined" || win.parent === win) {
-    throw new FlamingoError("INVALID_QUERY", "createSiteClient() only works inside a hosted Flamingo page (flamingo:pages).", {
-      hint: "Outside hosted pages, use createClient({ url, orgId, databaseId, getToken }).",
+    throw new FlamingoError("INVALID_QUERY", "createSiteClient() only works inside a hosted Flamingo site.", {
+      hint: "Outside hosted sites, use createClient({ url, orgId, siteId, getToken }).",
     });
   }
   const channel = new MessageChannel();
@@ -297,14 +301,16 @@ function connectToShell(): MessagePort {
 }
 
 class SiteHandle implements FlamingoSite {
+  readonly db: FlamingoClient;
   readonly viewer: SiteViewer;
   readonly apis: FlamingoSite["apis"];
   readonly info: SiteInfo;
   private readonly bridge: RpcStub<SiteBridgeRpc>;
-  #discovery?: Promise<PageApiStatus[]>;
+  #discovery?: Promise<SiteApiStatus[]>;
   #fallbackListeners = new Set<(location: SiteLocation) => void>();
 
-  constructor(bridge: RpcStub<SiteBridgeRpc>, info: SiteInfo) {
+  constructor(bridge: RpcStub<SiteBridgeRpc>, info: SiteInfo, db: FlamingoClient) {
+    this.db = db;
     this.bridge = bridge;
     this.info = info;
     this.viewer = info.viewer;
@@ -334,7 +340,7 @@ class SiteHandle implements FlamingoSite {
     };
   }
 
-  private async listApis(): Promise<PageApiStatus[]> {
+  private async listApis(): Promise<SiteApiStatus[]> {
     try {
       return await this.bridge.apis();
     } catch (err) {
@@ -342,7 +348,7 @@ class SiteHandle implements FlamingoSite {
     }
   }
 
-  private async requestAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+  private async requestAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<SiteApiStatus> {
     try {
       const status = await this.bridge.requestApiAccess(apiId, options);
       this.#discovery = undefined;
@@ -353,7 +359,7 @@ class SiteHandle implements FlamingoSite {
     }
   }
 
-  private async connect(apiId: string): Promise<PageApiStatus> {
+  private async connect(apiId: string): Promise<SiteApiStatus> {
     try {
       // The shell opens the sign-in popup; the click that led here lets it do so.
       const status = await this.bridge.connectApi(apiId);

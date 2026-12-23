@@ -4,7 +4,7 @@ import { parseCsvImport } from "@flamingo/core/csv";
 import { FlamingoError, MAX_BATCH_OPS, parseCollectionPath, parseDocumentPath } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { fetchSingleRecord } from "../../assets.ts";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { exportRecords, importRecords, parseImportPayload, readJsonObject, writeExportFile } from "../../records.ts";
 import { parsePositiveInt } from "./shared.ts";
 
@@ -16,8 +16,8 @@ const recordsGetCommand: CliCommand = {
     "Fetches one record by exact document path via `records_get` (evaluating Security Rules `allow get` rather than `allow list`), with automatic fallback to `records_query` against older servers.",
   positionals: [{ name: "path" }],
   async run(ctx, { positionals: [docPath] }) {
-    const databaseId = await requireDatabaseId(ctx);
-    const record = await fetchSingleRecord(await ctx.connect(), databaseId, docPath!);
+    const siteId = await requireSiteId(ctx);
+    const record = await fetchSingleRecord(await ctx.connect(), siteId, docPath!);
     printJson(ctx.io, record);
   },
 };
@@ -39,9 +39,9 @@ const recordsCreateCommand: CliCommand = {
     }
     const cleanCollection = parseCollectionPath(collection!).collectionPath;
     const data = await readJsonObject(rawData, "record data");
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId,
+      siteId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [
         {
@@ -74,9 +74,9 @@ const recordsUpdateCommand: CliCommand = {
     const { documentPath } = parseDocumentPath(docPath!);
     const data = await readJsonObject(rawData, "patch data");
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId,
+      siteId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [{ op: "update", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}), data }],
     });
@@ -101,9 +101,9 @@ const recordsDeleteCommand: CliCommand = {
       supportsDryRun: false,
     });
     if (!confirmed) return 1;
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId,
+      siteId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [{ op: "delete", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}) }],
     });
@@ -121,15 +121,15 @@ const recordsExportCommand: CliCommand = {
     "collection-group": { type: "boolean", description: "Treat --collection as a collection group name" },
     tree: { type: "string", valueName: "prefix", description: "Export recursively under this prefix (default '*' for whole DB)" },
     format: { type: "string", valueName: "ndjson|json", description: "Output format: ndjson (default) or json" },
-    "include-system": { type: "boolean", description: "Include reserved flamingo:* collections (e.g. flamingo:pages)" },
+    "include-system": { type: "boolean", description: "Include reserved flamingo:* collections" },
   },
   async run(ctx, { positionals: [outFile], options }) {
     const formatRaw = typeof options.format === "string" ? options.format.toLowerCase() : "ndjson";
     if (formatRaw !== "ndjson" && formatRaw !== "json") {
       throw new FlamingoError("INVALID_QUERY", "--format must be 'ndjson' or 'json'.");
     }
-    const databaseId = await requireDatabaseId(ctx);
-    const records = await exportRecords(await ctx.connect(), databaseId, {
+    const siteId = await requireSiteId(ctx);
+    const records = await exportRecords(await ctx.connect(), siteId, {
       collection: typeof options.collection === "string" ? options.collection : undefined,
       collectionGroup: options["collection-group"] === true,
       tree: typeof options.tree === "string" ? options.tree : undefined,
@@ -186,7 +186,7 @@ const recordsImportCommand: CliCommand = {
     const dryRun = options["dry-run"] === true;
     const result = dryRun && modeRaw === "create"
       ? { total: entries.length, created: entries.length, updated: 0, batches: Math.ceil(entries.length / MAX_BATCH_OPS), dryRun }
-      : await importRecords(await ctx.connect(), await requireDatabaseId(ctx), entries, {
+      : await importRecords(await ctx.connect(), await requireSiteId(ctx), entries, {
           mode: modeRaw,
           checkpoint: options.checkpoint === true,
           dryRun,

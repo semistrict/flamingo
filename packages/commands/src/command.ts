@@ -89,7 +89,7 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
   auth: AuthContext,
   rawInput: unknown,
   options: {
-    databaseAuth?(databaseId: string): Promise<AuthContext>;
+    siteAuth?(siteId: string): Promise<AuthContext>;
     onValidated?(input: z.output<TInput>, caller: AuthContext): Promise<void>;
   } = {},
 ): Promise<TOutput> {
@@ -110,8 +110,8 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
       hint: `Fix the fields in details.issues and retry. ${command.name}'s description lists every field it takes.`,
     });
   }
-  const databaseId = parsed.data.databaseId;
-  const caller = typeof databaseId === "string" && options.databaseAuth ? await options.databaseAuth(databaseId) : auth;
+  const siteId = parsed.data.siteId;
+  const caller = typeof siteId === "string" && options.siteAuth ? await options.siteAuth(siteId) : auth;
   await options.onValidated?.(parsed.data, caller);
   return command.run(backend, caller, parsed.data);
 }

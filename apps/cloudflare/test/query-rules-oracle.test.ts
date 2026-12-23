@@ -31,7 +31,7 @@ async function bootstrapOracleDb(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -51,16 +51,16 @@ async function bootstrapOracleDb(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `oracle-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
-  const authFor = (uid: string, roles: string[], dbRoles: string[] = []): AuthContext => ({
+  const authFor = (uid: string, roles: string[], siteRoles: string[] = []): AuthContext => ({
     orgId,
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-    dbRoles,
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+    siteRoles,
     agent: null,
     session: null,
     claims: {},
@@ -88,7 +88,7 @@ function queryReq(overrides: Partial<QueryRequest> & { collection: string }): Qu
 
 async function openRealtimeSocket(orgId: string, databaseId: string, token: string) {
   const res = await SELF.fetch(
-    `https://flamingo.test/v1/orgs/${orgId}/dbs/${databaseId}/realtime`,
+    `https://flamingo.test/v1/orgs/${orgId}/sites/${databaseId}/realtime`,
     { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } },
   );
   expect(res.status).toBe(101);

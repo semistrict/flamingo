@@ -23,7 +23,7 @@ import { INPUT_OPTION, type InputField, type JsonSchema, type ServerCliCommand }
 /**
  * CLI subcommands derived from Flamingo MCP commands:
  * - Single-operation tools like `records_query` become `flamingo records query`.
- * - Section-dispatched tools (`org_inspect`, `database_inspect`, `connections_inspect`) keep an
+ * - Section-dispatched tools (`org_inspect`, `site_inspect`, `connections_inspect`) keep an
  *   optional `[section]` positional while preserving their `--action` audit-log filter.
  * - Action-dispatched tools (`*_manage`, `rules_inspect`, `view_edit`, and any
  *   discovered server tool with an `action` enum) expand directly into one flat CLI subcommand

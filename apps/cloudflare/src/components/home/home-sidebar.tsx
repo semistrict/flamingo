@@ -15,7 +15,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
 import {
   buildWorkspaceSearch,
@@ -43,8 +43,8 @@ export function buildMagicNavItems(counts: HomeCounts): MagicNavItem[] {
   return [
     {
       view: "databases",
-      label: "Databases",
-      shortLabel: "Databases",
+      label: "Sites",
+      shortLabel: "Sites",
       count: counts.all,
       icon: Database,
     },
@@ -67,7 +67,7 @@ function toFolderSearch(search: WorkspaceSearch): WorkspaceSearch {
 export interface HomeMobileNavProps {
   selection: ActiveSelection;
   magicItems: MagicNavItem[];
-  folders: DatabaseFolder[];
+  folders: SiteFolder[];
   counts: HomeCounts;
   unreadInboxCount: number;
   filterSearch: WorkspaceSearch;
@@ -167,7 +167,7 @@ export interface HomeSidebarProps {
   selection: ActiveSelection;
   magicItems: MagicNavItem[];
   starredSidebarItems: ConsoleDatabaseItem[];
-  folders: DatabaseFolder[];
+  folders: SiteFolder[];
   counts: HomeCounts;
   unreadInboxCount: number;
   filterSearch: WorkspaceSearch;
@@ -178,8 +178,8 @@ export interface HomeSidebarProps {
   onTargetDrop: (e: DragEvent, targetFolderId: string | null) => void;
   onRecordSiteOpen: (db: ConsoleDatabaseItem) => void;
   onCreateFolder: () => void;
-  onRenameFolder: (folder: DatabaseFolder) => void;
-  onDeleteFolder: (folder: DatabaseFolder) => void;
+  onRenameFolder: (folder: SiteFolder) => void;
+  onDeleteFolder: (folder: SiteFolder) => void;
   isOrgAdmin?: boolean;
 }
 
@@ -203,7 +203,7 @@ export function HomeSidebar({
   onDeleteFolder,
   isOrgAdmin,
 }: HomeSidebarProps) {
-  const [sharingFolder, setSharingFolder] = useState<DatabaseFolder | null>(null);
+  const [sharingFolder, setSharingFolder] = useState<SiteFolder | null>(null);
   const [roleCountOverrides, setRoleCountOverrides] = useState<Record<string, number>>({});
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
   const isSelectedFolder = (folderId: string) =>
@@ -212,7 +212,7 @@ export function HomeSidebar({
 
   return (
     <aside className="hidden md:block">
-      <nav aria-label="Database organization" className="sticky top-20 space-y-6">
+      <nav aria-label="Site organization" className="sticky top-20 space-y-6">
         {/* Inbox */}
         <div className="space-y-1">
           <Link
@@ -298,8 +298,8 @@ export function HomeSidebar({
                     className="group flex items-center rounded-lg text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
                   >
                     <Link
-                      to="/console/databases/$databaseId"
-                      params={{ databaseId: db.id }}
+                      to="/console/sites/$siteId"
+                      params={{ siteId: db.id }}
                       className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
                     >
                       <Star className="size-3.5 shrink-0 fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400" />

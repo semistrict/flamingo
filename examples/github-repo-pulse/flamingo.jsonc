@@ -19,7 +19,7 @@
     "requiresConnections": ["github"],
   },
   "rules": "flamingo.rules",
-  "pages": {
+  "site": {
     "dir": "pages",
     "spa": true,
     "theme": "inherit",

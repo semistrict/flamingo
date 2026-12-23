@@ -1,4 +1,4 @@
-import { DatabaseSurfaceSchema, doNames, FlamingoError } from "@flamingo/protocol";
+import { SiteSurfaceSchema, doNames, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import { isSameOriginRequest } from "../../http.ts";
 import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
@@ -17,21 +17,21 @@ export interface ConsoleDatabaseSlugResponse {
   canonicalUrl: string;
 }
 
-const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
-const CONSOLE_DATABASE_SLUG_RE = /^\/api\/console\/databases\/([^/]+)\/slug$/;
-const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
-const CONSOLE_DATABASE_STAR_RE = /^\/api\/console\/databases\/([^/]+)\/star$/;
-const CONSOLE_DATABASE_MUTE_RE = /^\/api\/console\/databases\/([^/]+)\/mute$/;
-const CONSOLE_DATABASE_OPEN_RE = /^\/api\/console\/databases\/([^/]+)\/open$/;
-const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
+const CONSOLE_SITE_RE = /^\/api\/console\/sites\/([^/]+)$/;
+const CONSOLE_SITE_SLUG_RE = /^\/api\/console\/sites\/([^/]+)\/slug$/;
+const CONSOLE_SITE_FOLDER_RE = /^\/api\/console\/sites\/([^/]+)\/folder$/;
+const CONSOLE_SITE_STAR_RE = /^\/api\/console\/sites\/([^/]+)\/star$/;
+const CONSOLE_SITE_MUTE_RE = /^\/api\/console\/sites\/([^/]+)\/mute$/;
+const CONSOLE_SITE_OPEN_RE = /^\/api\/console\/sites\/([^/]+)\/open$/;
+const CONSOLE_SITE_PREVIEW_RE = /^\/api\/console\/sites\/([^/]+)\/site-preview$/;
 
 export async function handleConsoleDatabasesCrudRequest(
   request: Request,
   env: Env,
   url: URL,
 ): Promise<Response | null> {
-  if (url.pathname === "/api/console/databases" && request.method === "POST") {
-    const session = await requireApiSession(request, env, "create a database");
+  if (url.pathname === "/api/console/sites" && request.method === "POST") {
+    const session = await requireApiSession(request, env, "create a site");
     const body = (await request.json()) as {
       name?: string;
       id?: string;
@@ -50,7 +50,7 @@ export async function handleConsoleDatabasesCrudRequest(
     return Response.json(dbMeta, { status: 201, headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbSlugMatch = CONSOLE_DATABASE_SLUG_RE.exec(url.pathname);
+  const dbSlugMatch = CONSOLE_SITE_SLUG_RE.exec(url.pathname);
   if (dbSlugMatch) {
     if (request.method !== "GET") {
       return methodNotAllowed("GET", request.method);
@@ -60,7 +60,7 @@ export async function handleConsoleDatabasesCrudRequest(
       request,
       env,
       databaseId,
-      "view this database's URL slug and redirects",
+      "view this site's URL slug and redirects",
     );
     const [meta, orgSlug, aliases] = await Promise.all([
       org.getDatabaseMeta(databaseId),
@@ -68,7 +68,7 @@ export async function handleConsoleDatabasesCrudRequest(
       org.listDatabaseSlugAliases(databaseId),
     ]);
     if (!meta) {
-      throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+      throw new FlamingoError("NOT_FOUND", `Site '${databaseId}' not found.`);
     }
     const slug = meta.slug ?? null;
     const canonicalUrl = resolveDatabaseSiteUrl({
@@ -91,12 +91,12 @@ export async function handleConsoleDatabasesCrudRequest(
     return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbSitePreviewMatch = CONSOLE_DATABASE_SITE_PREVIEW_RE.exec(url.pathname);
+  const dbSitePreviewMatch = CONSOLE_SITE_PREVIEW_RE.exec(url.pathname);
   if (dbSitePreviewMatch && request.method === "GET") {
     if (request.headers.get("Sec-Fetch-Site") === "cross-site" || !isSameOriginRequest(request, url)) {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Site previews are only served to Flamingo's own pages.");
     }
-    const session = await requireApiSession(request, env, "view a database site preview");
+    const session = await requireApiSession(request, env, "view a site preview");
     const databaseId = decodeURIComponent(dbSitePreviewMatch[1]!);
     const auth = await resolveAuthFromBouncerSession(env, session, {
       orgId: session.orgId,
@@ -112,7 +112,7 @@ export async function handleConsoleDatabasesCrudRequest(
     });
   }
 
-  const dbRenameMatch = CONSOLE_DATABASE_RE.exec(url.pathname);
+  const dbRenameMatch = CONSOLE_SITE_RE.exec(url.pathname);
   if (dbRenameMatch && request.method === "PATCH") {
     const databaseId = decodeURIComponent(dbRenameMatch[1]!);
     const body = (await request.json().catch(() => null)) as {
@@ -122,23 +122,23 @@ export async function handleConsoleDatabasesCrudRequest(
     const hasName = body !== null && body.name !== undefined;
     const hasSlug = body !== null && body.slug !== undefined;
     if (!hasName && !hasSlug) {
-      throw new FlamingoError("INVALID_QUERY", "Provide database 'name' and/or 'slug'.");
+      throw new FlamingoError("INVALID_QUERY", "Provide site 'name' and/or 'slug'.");
     }
     if (hasName && typeof body.name !== "string") {
-      throw new FlamingoError("INVALID_QUERY", "Database 'name' must be a string.");
+      throw new FlamingoError("INVALID_QUERY", "Site 'name' must be a string.");
     }
     if (hasSlug && typeof body.slug !== "string") {
-      throw new FlamingoError("INVALID_QUERY", "Database 'slug' must be a string.");
+      throw new FlamingoError("INVALID_QUERY", "Site 'slug' must be a string.");
     }
-    const normalizedSlug = hasSlug ? validateSlugInput(body.slug as string, "database") : null;
+    const normalizedSlug = hasSlug ? validateSlugInput(body.slug as string, "site") : null;
 
     const session = await requireApiSession(
       request,
       env,
-      hasSlug && !hasName ? "update a database URL slug" : "rename a database",
+      hasSlug && !hasName ? "update a site URL slug" : "rename a site",
     );
     const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
-    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const org = await authorizedCatalog(env, auth, "site:manage", [databaseId]);
     const actor = auditActorFromSession(session);
 
     const [updated, orgSlug] = await Promise.all([
@@ -169,25 +169,25 @@ export async function handleConsoleDatabasesCrudRequest(
   }
 
   if (dbRenameMatch && request.method === "DELETE") {
-    const session = await requireApiSession(request, env, "delete a database");
+    const session = await requireApiSession(request, env, "delete a site");
     const databaseId = decodeURIComponent(dbRenameMatch[1]!);
-    const body = (await request.json().catch(() => null)) as { confirmDatabaseId?: unknown } | null;
-    if (body && body.confirmDatabaseId !== undefined && body.confirmDatabaseId !== databaseId) {
-      throw new FlamingoError("INVALID_QUERY", "confirmDatabaseId must match databaseId.");
+    const body = (await request.json().catch(() => null)) as { confirmSiteId?: unknown } | null;
+    if (body && body.confirmSiteId !== undefined && body.confirmSiteId !== databaseId) {
+      throw new FlamingoError("INVALID_QUERY", "confirmSiteId must match siteId.");
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
-    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const org = await authorizedCatalog(env, auth, "site:manage", [databaseId]);
     const deleted = await org.deleteDatabase({
       databaseId,
       confirmDatabaseId: databaseId,
       actor: auditActorFromSession(session),
     });
-    return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ deleted: deleted.deleted, siteId: deleted.databaseId }, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbFolderMatch = CONSOLE_DATABASE_FOLDER_RE.exec(url.pathname);
+  const dbFolderMatch = CONSOLE_SITE_FOLDER_RE.exec(url.pathname);
   if (dbFolderMatch && request.method === "PATCH") {
-    const session = await requireApiSession(request, env, "move a database");
+    const session = await requireApiSession(request, env, "move a site");
     const databaseId = decodeURIComponent(dbFolderMatch[1]!);
     const body = (await request.json().catch(() => null)) as { folderId?: string | null } | null;
     if (body === null || !("folderId" in body)) {
@@ -197,7 +197,7 @@ export async function handleConsoleDatabasesCrudRequest(
       throw new FlamingoError("INVALID_QUERY", "'folderId' must be a string or null.");
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
-    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const org = await authorizedCatalog(env, auth, "site:manage", [databaseId]);
     const updated = await org.moveDatabase({
       databaseId,
       folderId: body.folderId,
@@ -206,9 +206,9 @@ export async function handleConsoleDatabasesCrudRequest(
     return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbStarMatch = CONSOLE_DATABASE_STAR_RE.exec(url.pathname);
+  const dbStarMatch = CONSOLE_SITE_STAR_RE.exec(url.pathname);
   if (dbStarMatch && request.method === "POST") {
-    const session = await requireApiSession(request, env, "star a database");
+    const session = await requireApiSession(request, env, "star a site");
     const databaseId = decodeURIComponent(dbStarMatch[1]!);
     const body = (await request.json().catch(() => null)) as { starred?: unknown } | null;
     if (!body || typeof body.starred !== "boolean") {
@@ -220,9 +220,9 @@ export async function handleConsoleDatabasesCrudRequest(
     return Response.json(state, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbMuteMatch = CONSOLE_DATABASE_MUTE_RE.exec(url.pathname);
+  const dbMuteMatch = CONSOLE_SITE_MUTE_RE.exec(url.pathname);
   if (dbMuteMatch && request.method === "POST") {
-    const session = await requireApiSession(request, env, "mute database notifications");
+    const session = await requireApiSession(request, env, "mute site notifications");
     const databaseId = decodeURIComponent(dbMuteMatch[1]!);
     const body = (await request.json().catch(() => null)) as { muted?: unknown } | null;
     if (!body || typeof body.muted !== "boolean") {
@@ -234,12 +234,12 @@ export async function handleConsoleDatabasesCrudRequest(
     return Response.json(state, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const dbOpenMatch = CONSOLE_DATABASE_OPEN_RE.exec(url.pathname);
+  const dbOpenMatch = CONSOLE_SITE_OPEN_RE.exec(url.pathname);
   if (dbOpenMatch && request.method === "POST") {
-    const session = await requireApiSession(request, env, "record database open");
+    const session = await requireApiSession(request, env, "record site open");
     const databaseId = decodeURIComponent(dbOpenMatch[1]!);
     const body = ((await request.json().catch(() => null)) ?? {}) as { surface?: unknown };
-    const parsedSurface = DatabaseSurfaceSchema.safeParse(body.surface ?? "inspector");
+    const parsedSurface = SiteSurfaceSchema.safeParse(body.surface ?? "inspector");
     if (!parsedSurface.success) {
       throw new FlamingoError("INVALID_QUERY", "'surface' must be 'inspector' or 'site'.");
     }

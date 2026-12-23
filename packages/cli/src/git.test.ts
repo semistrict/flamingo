@@ -88,7 +88,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
         FLAMINGO_CONFIG_DIR: work,
         FLAMINGO_TOKEN: "flgo_test_secret_token",
       },
-      stdinText: "protocol=https\nhost=flamingo.example.com\npath=v1/orgs/org_1/dbs/db_1/git\n\n",
+      stdinText: "protocol=https\nhost=flamingo.example.com\npath=v1/orgs/org_1/sites/site_1/git\n\n",
     });
     expect(res.code).toBe(0);
     expect(res.stdout).toBe("username=flamingo\npassword=flgo_test_secret_token");
@@ -99,7 +99,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     const configDir = await makeDir("flamingo-cli-git-cfg-");
     const workspace = await makeDir("flamingo-cli-git-ws-");
 
-    const emu = await startEmulator({ dataDir, port: 0, databaseName: "versioned-site" });
+    const emu = await startEmulator({ dataDir, port: 0, siteName: "versioned-site" });
     emulators.push(emu);
     const owner = emu.asUser("owner");
 
@@ -108,7 +108,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
       FLAMINGO_CONFIG_DIR: configDir,
       FLAMINGO_URL: emu.url,
       FLAMINGO_ORG_ID: emu.orgId,
-      FLAMINGO_DATABASE_ID: emu.databaseId,
+      FLAMINGO_SITE_ID: emu.siteId,
       FLAMINGO_TOKEN: owner.oauthToken,
     };
 
@@ -122,7 +122,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
         {
           name: "versioned-site",
           rules: "flamingo.rules",
-          pages: {
+          site: {
             dir: "dist",
             build:
               "node -e \"const fs=require('fs');fs.mkdirSync('dist',{recursive:true});const t=fs.readFileSync('src/message.txt','utf8').trim();fs.writeFileSync('dist/index.html','<!doctype html><html><body><h1 id=msg>'+t+'</h1></body></html>');\"",
@@ -153,13 +153,13 @@ describe("flamingo git-credential, clone, and deploy", () => {
     await rm(join(devA, "src/untracked.txt"));
 
     // Untracked `.flamingo.jsonc` is ignored by the dirty-tree check, and `--dry-run` on an existing DB runs `pages.build` before previewing.
-    await writeFile(join(devA, ".flamingo.jsonc"), `// local project link\n${JSON.stringify({ db: emu.databaseId })}\n`, "utf8");
+    await writeFile(join(devA, ".flamingo.jsonc"), `// local project link\n${JSON.stringify({ site: emu.siteId })}\n`, "utf8");
     const dryRunRes = await execCli(["deploy", "--dry-run", "--no-lint"], { cwd: devA, env: baseEnv });
     expect(dryRunRes.code, dryRunRes.stderr).toBe(0);
-    const dryRunJson = JSON.parse(dryRunRes.stdout) as { dryRun: boolean; commit: string; databaseId: string };
+    const dryRunJson = JSON.parse(dryRunRes.stdout) as { dryRun: boolean; commit: string; siteId: string };
     expect(dryRunJson.dryRun).toBe(true);
     expect(dryRunJson.commit).toBe(v1Sha);
-    expect(dryRunJson.databaseId).toBe(emu.databaseId);
+    expect(dryRunJson.siteId).toBe(emu.siteId);
     expect(await readFile(join(devA, "dist/index.html"), "utf8")).toContain("Version 1 from Git");
     await rm(join(devA, ".flamingo.jsonc"));
     await rm(join(devA, "dist"), { recursive: true, force: true });
@@ -194,14 +194,14 @@ describe("flamingo git-credential, clone, and deploy", () => {
 
     // 2. Second developer clones via `flamingo clone` into `dev-b`.
     const devB = join(workspace, "dev-b");
-    const cloneRes = await execCli(["clone", emu.databaseId, devB], { cwd: workspace, env: baseEnv });
+    const cloneRes = await execCli(["clone", emu.siteId, devB], { cwd: workspace, env: baseEnv });
     expect(cloneRes.code, cloneRes.stderr).toBe(0);
-    const cloneJson = JSON.parse(cloneRes.stdout) as { cloned: boolean; gitUrl: string; databaseId: string };
+    const cloneJson = JSON.parse(cloneRes.stdout) as { cloned: boolean; gitUrl: string; siteId: string };
     expect(cloneJson.cloned).toBe(true);
     expect(cloneJson.gitUrl).toBe(emu.gitUrl);
     expect(await readFile(join(devB, "src/message.txt"), "utf8")).toBe("Version 1 from Git");
-    const linkCfg = JSON.parse(await readFile(join(devB, ".flamingo.json"), "utf8")) as { db: string };
-    expect(linkCfg.db).toBe(emu.databaseId);
+    const linkCfg = JSON.parse(await readFile(join(devB, ".flamingo.json"), "utf8")) as { site: string };
+    expect(linkCfg.site).toBe(emu.siteId);
 
     // 3. Dev B edits, commits, and deploys v2!
     await writeFile(join(devB, "src/message.txt"), "Version 2 from Dev B", "utf8");

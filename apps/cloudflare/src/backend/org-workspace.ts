@@ -35,19 +35,19 @@ type OrgWorkspaceMethods = Pick<
   | "orgAuditLog"
   | "orgThemeGet"
   | "orgThemeSet"
-  | "databaseCreate"
-  | "databaseUpdate"
-  | "databaseSummary"
-  | "databaseAuditLog"
-  | "databaseMove"
-  | "databaseMoveMany"
+  | "siteCreate"
+  | "siteUpdate"
+  | "siteSummary"
+  | "siteAuditLog"
+  | "siteMove"
+  | "siteMoveMany"
   | "folderCreate"
   | "folderRename"
   | "folderDelete"
-  | "databaseDelete"
-  | "databaseCheckpoint"
-  | "databaseRollback"
-  | "databaseGitStatus"
+  | "siteDelete"
+  | "siteCheckpoint"
+  | "siteRollback"
+  | "siteGitStatus"
   | "usageReport"
 >;
 
@@ -78,7 +78,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         ...raw,
         orgSlug,
         siteSubdomainBase,
-        databases: raw.databases.map((db) => withSiteUrl(db, orgSlug)),
+        sites: raw.sites.map((site) => withSiteUrl(site, orgSlug)),
       };
     },
     teamsList: async (auth) => {
@@ -107,29 +107,29 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         memberStub(auth).getWorkspaceState(),
       ]);
       const overview = rawOverview as unknown as OrgOverview;
-      const byDbId = new Map(ws.databases.map((entry) => [entry.databaseId, entry]));
-      const starred = overview.databases
-        .filter((db) => byDbId.get(db.id)?.starred)
-        .map((db) => {
-          const m = byDbId.get(db.id)!;
+      const bySiteId = new Map(ws.sites.map((entry) => [entry.siteId, entry]));
+      const starred = overview.sites
+        .filter((site) => bySiteId.get(site.id)?.starred)
+        .map((site) => {
+          const m = bySiteId.get(site.id)!;
           return {
-            databaseId: db.id,
-            name: db.name,
-            hasSite: Boolean(db.hasSite),
+            siteId: site.id,
+            name: site.name,
+            hasSite: Boolean(site.hasSite),
             starredAt: m.starredAt,
             lastOpenedAt: m.lastOpenedAt,
-            updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
+            updatedAt: site.updatedAt ?? site.siteUpdatedAt ?? site.createdAt,
           };
         })
         .sort((a, b) => (b.starredAt ?? "").localeCompare(a.starredAt ?? ""));
-      const recentlyOpened = overview.databases
-        .filter((db) => Boolean(byDbId.get(db.id)?.lastOpenedAt))
-        .map((db) => {
-          const m = byDbId.get(db.id)!;
+      const recentlyOpened = overview.sites
+        .filter((site) => Boolean(bySiteId.get(site.id)?.lastOpenedAt))
+        .map((site) => {
+          const m = bySiteId.get(site.id)!;
           return {
-            databaseId: db.id,
-            name: db.name,
-            hasSite: Boolean(db.hasSite),
+            siteId: site.id,
+            name: site.name,
+            hasSite: Boolean(site.hasSite),
             lastOpenedAt: m.lastOpenedAt!,
             lastOpenedSurface: m.lastOpenedSurface,
             openCount: m.openCount,
@@ -137,16 +137,16 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         })
         .sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))
         .slice(0, 25);
-      const recentlyEdited = overview.databases
-        .map((db) => {
-          const m = byDbId.get(db.id);
+      const recentlyEdited = overview.sites
+        .map((site) => {
+          const m = bySiteId.get(site.id);
           return {
-            databaseId: db.id,
-            name: db.name,
-            hasSite: Boolean(db.hasSite),
-            updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
-            lastEditSummary: db.lastEditSummary ?? null,
-            lastEditedBy: db.lastEditedBy ?? null,
+            siteId: site.id,
+            name: site.name,
+            hasSite: Boolean(site.hasSite),
+            updatedAt: site.updatedAt ?? site.siteUpdatedAt ?? site.createdAt,
+            lastEditSummary: site.lastEditSummary ?? null,
+            lastEditedBy: site.lastEditedBy ?? null,
             editedByMeAt: m?.lastEditedAt ?? null,
           };
         })
@@ -170,18 +170,18 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       if (input.recipientUserId && input.recipientUserId !== auth.uid) {
         await assertOrgAdmin(env, auth, "send inbox notifications to other organization members");
       }
-      const dbMeta = input.databaseId
-        ? await orgStub(auth).getDatabaseMeta(input.databaseId).catch(() => null)
+      const siteMeta = input.siteId
+        ? await orgStub(auth).getDatabaseMeta(input.siteId).catch(() => null)
         : null;
       return memberStub(auth, targetUserId).appendInboxEvent({
         kind: "notification",
-        databaseId: input.databaseId ?? null,
-        databaseName: dbMeta?.name ?? null,
+        siteId: input.siteId ?? null,
+        siteName: siteMeta?.name ?? null,
         title: input.title,
         body: input.body ?? null,
         href:
           input.href ??
-          (input.databaseId ? `/console/databases/${encodeURIComponent(input.databaseId)}` : null),
+          (input.siteId ? `/console/sites/${encodeURIComponent(input.siteId)}` : null),
         actor: auditActorFromAuth(auth, source),
         dedupeKey: input.dedupeKey ?? null,
         markRead: false,
@@ -193,7 +193,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         ...(input.upToSeq !== undefined ? { upToSeq: input.upToSeq } : {}),
         ...(input.all !== undefined ? { all: input.all } : {}),
         ...(input.unread !== undefined ? { unread: input.unread } : {}),
-        ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+        ...(input.siteId !== undefined ? { siteId: input.siteId } : {}),
         ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
       }),
     inboxArchive: (auth, input) =>
@@ -201,13 +201,13 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
         ...(input.archived !== undefined ? { archived: input.archived } : {}),
         ...(input.allRead !== undefined ? { allRead: input.allRead } : {}),
-        ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+        ...(input.siteId !== undefined ? { siteId: input.siteId } : {}),
         ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
       }),
     workspaceSetStarred: (auth, input) =>
-      memberStub(auth).setDatabaseStarred(input.databaseId, input.starred),
+      memberStub(auth).setDatabaseStarred(input.siteId, input.starred),
     workspaceSetMuted: (auth, input) =>
-      memberStub(auth).setDatabaseMuted(input.databaseId, input.muted),
+      memberStub(auth).setDatabaseMuted(input.siteId, input.muted),
     orgAuditLog: async (auth, input) => (await authorizedCatalog(env, auth, "org:read")).queryAuditLog(input),
     orgThemeGet: async (auth) => {
       const record = (await orgStub(auth).getOrgTheme()) as OrgThemeRecord | null;
@@ -225,7 +225,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       };
       return resolveOrgTheme(record);
     },
-    databaseCreate: async (auth, input) => {
+    siteCreate: async (auth, input) => {
       const member = orgMemberOnly(auth);
       const [created, orgSlug] = await Promise.all([
         createDatabase(env, member, input, source),
@@ -233,18 +233,23 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       ]);
       return withSiteUrl(created, orgSlug);
     },
-    databaseUpdate: async (auth, input) => {
-      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+    siteUpdate: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "site:manage", [input.siteId]);
       const [updated, orgSlug] = await Promise.all([
-        org.updateDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.updateDatabase({
+          databaseId: input.siteId,
+          name: input.name,
+          slug: input.slug,
+          actor: auditActorFromAuth(auth, source),
+        }),
         org.getOrgSlug().catch(() => null),
       ]);
       return withSiteUrl(updated, orgSlug, input.slug !== undefined);
     },
-    databaseSummary: async (auth, input) => {
+    siteSummary: async (auth, input) => {
       const [summary, slugCtx] = await Promise.all([
-        summarizeDatabase(env, auth, input.databaseId),
-        fetchDatabaseSlugContext(auth, input.databaseId),
+        summarizeDatabase(env, auth, input.siteId),
+        fetchDatabaseSlugContext(auth, input.siteId),
       ]);
       const hasSite = summary.pages.length > 0;
       const primaryRoute =
@@ -254,7 +259,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         subdomainBase: siteSubdomainBase,
         orgId: auth.orgId,
         orgSlug: slugCtx.orgSlug,
-        databaseId: input.databaseId,
+        databaseId: input.siteId,
         databaseSlug: slugCtx.databaseSlug,
         siteRoute: primaryRoute,
         hasSite,
@@ -262,56 +267,70 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       const siteExtra = siteUrl ? { siteUrl } : {};
       return {
         ...summary,
-        database: {
-          ...summary.database,
+        site: {
+          ...summary.site,
           ...(slugCtx.databaseSlug ? { slug: slugCtx.databaseSlug } : {}),
           ...siteExtra,
         },
         ...siteExtra,
       };
     },
-    databaseAuditLog: (auth, { databaseId, ...query }) =>
-      dbStub(auth, databaseId).queryAuditLog(auth, query),
-    databaseMove: async (auth, input) => {
-      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+    siteAuditLog: (auth, { siteId, ...query }) =>
+      dbStub(auth, siteId).queryAuditLog(auth, query),
+    siteMove: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "site:manage", [input.siteId]);
       const [updated, orgSlug] = await Promise.all([
-        org.moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.moveDatabase({
+          databaseId: input.siteId,
+          folderId: input.folderId,
+          actor: auditActorFromAuth(auth, source),
+        }),
         org.getOrgSlug().catch(() => null),
       ]);
       return withSiteUrl(updated, orgSlug);
     },
-    databaseMoveMany: async (auth, input) => {
-      const org = await authorizedCatalog(env, auth, "db:manage", input.databaseIds);
+    siteMoveMany: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "site:manage", input.siteIds);
       const [result, orgSlug] = await Promise.all([
-        org.moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.moveDatabases({
+          databaseIds: input.siteIds,
+          folderId: input.folderId,
+          actor: auditActorFromAuth(auth, source),
+        }),
         org.getOrgSlug().catch(() => null),
       ]);
       return {
         ...result,
-        moved: result.moved.map((db) => withSiteUrl(db, orgSlug)),
+        moved: result.moved.map((site) => withSiteUrl(site, orgSlug)),
       };
     },
     folderCreate: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage")).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+      (await authorizedCatalog(env, auth, "site:manage")).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderRename: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage")).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+      (await authorizedCatalog(env, auth, "site:manage")).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderDelete: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage")).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
-    databaseDelete: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
-    databaseCheckpoint: (auth, input) =>
-      dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
-    databaseRollback: (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
-      return rollbackDatabase(env, auth, input.databaseId, input.checkpointId);
+      (await authorizedCatalog(env, auth, "site:manage")).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
+    siteDelete: async (auth, input) => {
+      const res = await (await authorizedCatalog(env, auth, "site:manage", [input.siteId])).deleteDatabase({
+        databaseId: input.siteId,
+        confirmDatabaseId: input.confirmSiteId,
+        actor: auditActorFromAuth(auth, source),
+      });
+      return { deleted: res.deleted, siteId: res.databaseId };
     },
-    databaseGitStatus: async (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
-      const status = await dbStub(auth, input.databaseId).getGitStatus(auth);
+    siteCheckpoint: (auth, input) =>
+      dbStub(auth, input.siteId).createCheckpoint(auth, input.label),
+    siteRollback: (auth, input) => {
+      assertDatabaseGrant(auth, input.siteId);
+      return rollbackDatabase(env, auth, input.siteId, input.checkpointId);
+    },
+    siteGitStatus: async (auth, input) => {
+      assertDatabaseGrant(auth, input.siteId);
+      const status = await dbStub(auth, input.siteId).getGitStatus(auth);
       return {
         orgId: auth.orgId,
-        databaseId: input.databaseId,
-        gitUrl: gitRemoteUrlFor(origin, auth.orgId, input.databaseId),
+        siteId: input.siteId,
+        gitUrl: gitRemoteUrlFor(origin, auth.orgId, input.siteId),
         head: status.head,
         refs: status.refs.map((r) => ({ name: r.name, oid: r.oid })),
         objectCount: status.objectCount,
@@ -325,9 +344,9 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
           : null,
       };
     },
-    usageReport: async (auth, { databaseId }) => {
-      const org = await authorizedCatalog(env, auth, "billing:read", databaseId ? [databaseId] : undefined);
-      return org.getUsageReport({ databaseId });
+    usageReport: async (auth, { siteId }) => {
+      const org = await authorizedCatalog(env, auth, "billing:read", siteId ? [siteId] : undefined);
+      return org.getUsageReport({ siteId });
     },
   };
 }

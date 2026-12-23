@@ -51,11 +51,11 @@ export interface ConsoleScheduleRunsResponse {
 
 const MAX_CONSOLE_SCHEDULE_REQUEST_BYTES = 32 * 1024;
 
-const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
-const CONSOLE_DATABASE_SCHEDULES_RE = /^\/api\/console\/databases\/([^/]+)\/schedules$/;
-const CONSOLE_DATABASE_SCHEDULE_ITEM_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)$/;
-const CONSOLE_DATABASE_SCHEDULE_RUN_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)\/run$/;
-const CONSOLE_DATABASE_SCHEDULE_RUNS_RE = /^\/api\/console\/databases\/([^/]+)\/schedules\/([^/]+)\/runs$/;
+const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/sites\/([^/]+)\/bindings$/;
+const CONSOLE_DATABASE_SCHEDULES_RE = /^\/api\/console\/sites\/([^/]+)\/schedules$/;
+const CONSOLE_DATABASE_SCHEDULE_ITEM_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)$/;
+const CONSOLE_DATABASE_SCHEDULE_RUN_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)\/run$/;
+const CONSOLE_DATABASE_SCHEDULE_RUNS_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)\/runs$/;
 
 async function plainRpc<T>(call: Promise<unknown>): Promise<T> {
   const result = await call;

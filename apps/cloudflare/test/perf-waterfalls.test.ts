@@ -9,8 +9,8 @@ import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 
 const auth: AuthContext = {
   orgId: "org", uid: "viewer", principalType: "user", issuer: null,
-  member: { id: "member", roles: [], dbGrants: ["db"] },
-  dbRoles: [], claims: {}, scopes: ["*"], agent: null, session: null,
+  member: { id: "member", roles: [], siteGrants: ["db"] },
+  siteRoles: [], claims: {}, scopes: ["*"], agent: null, session: null,
 };
 
 function siteFixture(contentType: string) {
@@ -140,7 +140,7 @@ describe("independent reads and writes", () => {
     init.resolve();
     await vi.waitFor(() => expect(upsertUser).toHaveBeenCalledOnce());
     expect(linkOrg).toHaveBeenCalledOnce();
-    expect(upsertMember).toHaveBeenCalledWith(expect.not.objectContaining({ dbGrants: expect.anything() }));
+    expect(upsertMember).toHaveBeenCalledWith(expect.not.objectContaining({ siteGrants: expect.anything() }));
     user.reject(new Error("offline"));
     await expect(pending).rejects.toThrow("offline");
     await syncBouncerIdentityToDos(env, claims);

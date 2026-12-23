@@ -17,7 +17,7 @@ export async function setup(label: string, names: { owner: string; member: strin
       principalId,
       principalType: "user",
       roles: ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
   const { id: databaseId } = await orgStub.createDatabase({ name: `code-${label}`, ownerId });
@@ -26,14 +26,14 @@ export async function setup(label: string, names: { owner: string; member: strin
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: { name: uid === ownerId ? names.owner : names.member },
     scopes,
   });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, databaseId));
   return {
     databaseId,
     dbStub,

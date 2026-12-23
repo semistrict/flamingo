@@ -6,7 +6,7 @@ import {
   createId,
   doNames,
   type AuthContext,
-  type PagePreviewInput,
+  type SitePreviewInput,
   type RecordEnvelope,
   type OrgOverview,
 } from "@flamingo/protocol";
@@ -26,7 +26,7 @@ import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.t
 import { deployTestSiteDo } from "./git-site-helper.ts";
 
 
-function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInput {
+function defaultInput(overrides: Partial<SitePreviewInput> = {}): SitePreviewInput {
   return {
     device: "desktop",
     fullPage: true,
@@ -48,17 +48,17 @@ async function seedOrgDb() {
     principalId: ownerId,
     principalType: "user",
     roles: ["admin", "member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
   const dbMeta = await orgStub.createDatabase({ name: "preview-db", ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   const auth: AuthContext = {
     orgId,
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -67,7 +67,7 @@ async function seedOrgDb() {
   return { orgId, ownerId, databaseId: dbMeta.id, orgStub, dbStub, auth };
 }
 
-describe("pages_preview (Cloudflare Browser Rendering)", () => {
+describe("site_preview (Cloudflare Browser Rendering)", () => {
   it("normalizes routes and rejects absolute or protocol-relative URLs", () => {
     expect(normalizePreviewRoute(undefined)).toEqual({
       routePath: "",
@@ -184,7 +184,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       "https://flamingo.test",
       auth,
       defaultInput({
-        databaseId,
+        siteId: databaseId,
         route: "/board?tab=open",
         html: "<!doctype html><html><head><title>Draft Board</title></head><body><div id='app'></div></body></html>",
         width: 1024,
@@ -197,7 +197,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     expect(st.closed).toBe(true);
     expect(st.visitedUrl).toBe(`https://flamingo.test/sites/${orgId}/${databaseId}/board?tab=open`);
 
-    // Preview cookie is HttpOnly, SameSite=Strict, and sealed strictly to this database.
+    // Preview cookie is HttpOnly, SameSite=Strict, and sealed strictly to this site.
     expect(st.cookies).toHaveLength(1);
     expect(st.cookies[0]).toMatchObject({
       name: SITE_PREVIEW_COOKIE,
@@ -209,7 +209,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     });
     const decoded = await readSitePreviewToken(env, String(st.cookies[0]!.value), { orgId, databaseId });
     expect(decoded).toMatchObject({ orgId, databaseId, hideChrome: true });
-    expect(await readSitePreviewToken(env, String(st.cookies[0]!.value), { orgId, databaseId: "db_other" })).toBeNull();
+    expect(await readSitePreviewToken(env, String(st.cookies[0]!.value), { orgId, databaseId: "site_other" })).toBeNull();
 
     // Shell and sandbox HTML were both synthesized with CSP and bootstrap injection.
     const shell = st.responded.get(`https://flamingo.test/sites/${orgId}/${databaseId}/board?tab=open`);
@@ -245,12 +245,12 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
     // Missing route fails before browser launch
     await expect(
-      previewPage({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", auth, defaultInput({ databaseId, route: "/nope" }), neverLaunch),
+      previewPage({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", auth, defaultInput({ siteId: databaseId, route: "/nope" }), neverLaunch),
     ).rejects.toThrow("No page matches route '/nope'");
 
     // Non-HTML route fails before browser launch
     await expect(
-      previewPage({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", auth, defaultInput({ databaseId, route: "/app.js" }), neverLaunch),
+      previewPage({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", auth, defaultInput({ siteId: databaseId, route: "/app.js" }), neverLaunch),
     ).rejects.toThrow("not HTML");
     expect(neverLaunch).not.toHaveBeenCalled();
 
@@ -264,7 +264,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       { ...env, BROWSER: FAKE_BROWSER },
       "https://flamingo.test",
       auth,
-      defaultInput({ databaseId, route: "/" }),
+      defaultInput({ siteId: databaseId, route: "/" }),
       savedFake.launcher,
     );
     expect(res.siteUrl).toBe(`https://flamingo.test/sites/${orgId}/${databaseId}/`);
@@ -545,7 +545,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // 7. Lazy backfill: resetting site metadata to NULL re-syncs from DatabaseDO on getOverview()
     await orgStub.resetDatabaseSiteInfo(databaseId);
     const overviewAfterReset = (await orgStub.getOverview(auth)) as unknown as OrgOverview;
-    expect(overviewAfterReset.databases.find((d) => d.id === databaseId)).toMatchObject({
+    expect(overviewAfterReset.sites.find((d) => d.id === databaseId)).toMatchObject({
       hasSite: true,
       siteRoute: "/",
       sitePreviewVersion: afterThemeChange?.sitePreviewVersion,
@@ -667,7 +667,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       uid: "usr_outsider",
       issuer: null,
       member: null,
-      dbRoles: [],
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -742,8 +742,8 @@ describe("database catalog site tracking & R2-cached home previews", () => {
         principalType: "user",
         uid: "usr_preview_actions",
         issuer: null,
-        member: { id: "mem_1", roles: ["admin"], dbGrants: ["*"] },
-        dbRoles: ["owner"],
+        member: { id: "mem_1", roles: ["admin"], siteGrants: ["*"] },
+        siteRoles: ["owner"],
         agent: null,
         session: null,
         claims: {},

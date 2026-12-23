@@ -18,37 +18,37 @@ async function setupMultiUserOrg(label: string) {
     principalId: adminId,
     principalType: "user",
     roles: ["admin"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
   await env.MEMBER_DO.getByName(doNames.member(orgId, userAId)).upsertMember({
     orgId,
     principalId: userAId,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
-  // Non-admin org member with db:manage scope and NO grant on User A's private database.
+  // Non-admin org member with site:manage scope and NO grant on User A's private database.
   await env.MEMBER_DO.getByName(doNames.member(orgId, userBId)).upsertMember({
     orgId,
     principalId: userBId,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["db_b_src"],
+    siteGrants: ["db_b_src"],
   });
 
   const folder = await orgStub.createFolder({ name: "Confidential Payroll", actor: null });
 
-  const authFor = (uid: string, roles: string[], dbGrants: string[]): AuthContext => ({
+  const authFor = (uid: string, roles: string[], siteGrants: string[]): AuthContext => ({
     orgId,
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: { name: uid },
-    scopes: ["db:manage", "data:read", "data:write", "org:read"],
+    scopes: ["site:manage", "data:read", "data:write", "org:read"],
   });
 
   return {
@@ -83,7 +83,7 @@ describe("provisionDatabase cross-user ID isolation (M2)", () => {
     expect(await orgStub.getDatabaseSlug("db_secret_m2")).toBeNull();
 
     // 1. User B probing createDatabase with User A's private database id must get VERSION_CONFLICT,
-    //    never disclose User A's DatabaseMeta, and never mutate slug state.
+    //    never disclose User A's SiteMeta, and never mutate slug state.
     const createProbeErr = await failure(
       createDatabase(env, userB, { id: "db_secret_m2", name: "probe" }),
     );

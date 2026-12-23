@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/components/home/folder-share-dialog", () => ({
   FolderShareDialog: () => null,
 }));
-import { doNames, type DatabaseFolder } from "@flamingo/protocol";
+import { doNames, type SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../src/server/console-fns.ts";
 import { env as realEnv } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
@@ -71,13 +71,13 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
     ];
     const counts = computeHomeCounts({
       databases: dbs,
-      folderById: new Map<string, DatabaseFolder>(),
+      folderById: new Map<string, SiteFolder>(),
       unreadInboxCount: 2,
     });
     const navItems = buildMagicNavItems(counts);
 
     expect(navItems.map((i) => i.view)).toEqual(["databases", "starred"]);
-    expect(navItems.map((i) => i.label)).toEqual(["Databases", "Starred"]);
+    expect(navItems.map((i) => i.label)).toEqual(["Sites", "Starred"]);
     expect(navItems.map((i) => i.count)).toEqual([2, 1]);
   });
 
@@ -145,7 +145,7 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
   });
 
   it("supports combinable filter chips (Has site, Created by me, New 24h, Unfiled) and URL search state", () => {
-    const folder: DatabaseFolder = {
+    const folder: SiteFolder = {
       id: "fld_ops",
       orgId: "org_test",
       name: "Ops",
@@ -234,8 +234,8 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       sort: "opened",
       activeFilters: [],
     });
-    expect(defaultHeader.title).toBe("Databases");
-    expect(defaultHeader.subtitle).toBe("4 databases · sorted by recently opened");
+    expect(defaultHeader.title).toBe("Sites");
+    expect(defaultHeader.subtitle).toBe("4 sites · sorted by recently opened");
 
     const filteredHeader = getViewHeader({
       selection: { kind: "magic", view: "databases" },
@@ -248,9 +248,9 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       sort: "edited",
       activeFilters: ["site", "mine"],
     });
-    expect(filteredHeader.title).toBe("Databases");
+    expect(filteredHeader.title).toBe("Sites");
     expect(filteredHeader.subtitle).toBe(
-      "1 of 4 databases · Has site + Created by me · sorted by recently edited",
+      "1 of 4 sites · Has site + Created by me · sorted by recently edited",
     );
 
     expect(databaseSitePath("org_1", "db_1", "/index.html", null)).toBe("/sites/org_1/db_1/");
@@ -292,7 +292,7 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
           org_id: "org_home_ux_redirect",
           org_name: "UX Org",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const headers = { Cookie: cookie };
@@ -302,11 +302,11 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
         expect(res.status, retiredPath).toBe(404);
       }
 
-      // `/console` renders 200 directly with Databases header (not "Sites") and hides stale `unfiled` badge when no folders exist
+      // `/console` renders 200 directly with Sites header and hides stale `unfiled` badge when no folders exist
       const homeRes = await SELF.fetch(`${APP_ORIGIN}/console?filter=unfiled`, { headers });
       expect(homeRes.status).toBe(200);
       const html = await homeRes.text();
-      expect(html).toContain("Databases");
+      expect(html).toContain("Sites");
       expect(html).not.toContain("Clear filters");
 
       // Create a folder and verify sidebar & mobile nav links preserve sort & filter (stripping `unfiled` on folder links) (L5)
@@ -341,7 +341,7 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       expect(settingsHtml).toMatch(/<aside[^>]*>[\s\S]*Databases[\s\S]*<h1[^>]*>Settings<\/h1>[\s\S]*aria-label="Settings sections"[\s\S]*<\/aside>/);
 
       // `/console/inbox` preloads initial events via SSR so first paint renders real events with ZERO "Loading inbox…" spinner
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { ...headers, Origin: APP_ORIGIN, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Inbox Preload DB" }),
@@ -351,8 +351,8 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       const memberStub = realEnv.MEMBER_DO.getByName(doNames.member(createdDb.orgId, createdDb.ownerId));
       await memberStub.appendInboxEvent({
         kind: "comment.mention",
-        databaseId: createdDb.id,
-        databaseName: "Inbox Preload DB",
+        siteId: createdDb.id,
+        siteName: "Inbox Preload DB",
         title: "SSR Preloaded Mention Event",
         body: "Mentioned directly in first paint",
         markRead: false,

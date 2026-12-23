@@ -1,4 +1,4 @@
-import type { PageApiStatus, PresenceViewer, ThemeAppearance } from "@flamingo/protocol";
+import type { PresenceViewer, SiteApiStatus, ThemeAppearance } from "@flamingo/protocol";
 import { createPageMenuPopover, describeApiConnection } from "./chrome/connections-popover.ts";
 import {
   appendNodes,
@@ -50,7 +50,7 @@ export interface MountChromeOptions {
   viewAsMember?: boolean;
   onToggleViewAsMember?: () => void;
   apisUrl?: string;
-  onOpenApiAccess?: (apiId: string) => Promise<PageApiStatus | void>;
+  onOpenApiAccess?: (apiId: string) => Promise<SiteApiStatus | void>;
   onDisconnectApi?: (apiId: string) => Promise<void>;
   onCollapsedChange?: (collapsed: boolean) => void;
   fetcher?: typeof fetch;
@@ -69,7 +69,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   revealStrip.setAttribute("aria-hidden", "true");
 
   const bar = el("header", "bar");
-  bar.setAttribute("aria-label", "Flamingo database bar");
+  bar.setAttribute("aria-label", "Flamingo site bar");
 
   const left = el("div", "left");
   const brand = el("a", "brand");
@@ -79,8 +79,8 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   appendNodes(brand, el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
 
   const dbPill = el("a", "db-pill");
-  dbPill.href = `/console/databases/${encodeURIComponent(opts.databaseId)}`;
-  dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;
+  dbPill.href = `/console/sites/${encodeURIComponent(opts.databaseId)}`;
+  dbPill.title = `Inspect site: ${opts.databaseName} (${opts.databaseId})`;
   appendNodes(dbPill, el("span", "db-pill-text", opts.databaseName));
 
   appendNodes(left, brand, el("span", "sep", "/"), dbPill);

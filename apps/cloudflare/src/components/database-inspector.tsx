@@ -296,8 +296,8 @@ export function DatabaseInspector({
 
   function handleTabChange(tab: InspectorTab) {
     void navigate({
-      to: "/console/databases/$databaseId/$tab",
-      params: { databaseId: db.id, tab },
+      to: "/console/sites/$siteId/$tab",
+      params: { siteId: db.id, tab },
       search: selectedCollection ? { collection: selectedCollection } : {},
       replace: false,
     });
@@ -392,7 +392,7 @@ export function DatabaseInspector({
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList className="flex-wrap">
-              <TabsTrigger value="records"><Database className="size-3.5" />Records</TabsTrigger>
+              <TabsTrigger value="records"><Database className="size-3.5" />Database</TabsTrigger>
               {overview.isOwner && (
                 <>
                   <TabsTrigger value="comments">
@@ -550,7 +550,7 @@ export function DatabaseInspector({
 
           <TabsContent value="audit">
             <AuditLogPanel
-              scope="database"
+              scope="site"
               databaseId={overview.database.id}
               liveVersion={areaVersions.audit + reconnectCount}
             />

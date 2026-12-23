@@ -103,7 +103,7 @@ export function sanitizeAuditEntryForExport(entry: AuditLogEntry): AuditLogEntry
   return {
     id: entry.id,
     orgId: entry.orgId,
-    ...(entry.databaseId !== undefined ? { databaseId: entry.databaseId } : {}),
+    ...(entry.siteId !== undefined ? { siteId: entry.siteId } : {}),
     action: entry.action,
     resourceType: entry.resourceType,
     resourceId: entry.resourceId,
@@ -161,25 +161,25 @@ export function serializeAuditEntriesToJson(entries: readonly AuditLogEntry[]): 
  * Build a filesystem-safe filename for exported audit logs.
  */
 export function buildAuditExportFilename(
-  scope: "org" | "database",
+  scope: "org" | "site",
   ext: "csv" | "json",
-  databaseId?: string,
+  siteId?: string,
   now: Date = new Date(),
 ): string {
   const dateStamp = Number.isNaN(now.getTime())
     ? "export"
     : now.toISOString().slice(0, 10);
 
-  if (scope === "database" && databaseId) {
-    const sanitized = databaseId
+  if (scope === "site" && siteId) {
+    const sanitized = siteId
       .replace(/[^a-zA-Z0-9_-]+/g, "-")
       .replace(/-+/g, "-")
       .replace(/^[-_]+|[-_]+$/g, "");
     if (sanitized) {
-      return `audit-db-${sanitized}-${dateStamp}.${ext}`;
+      return `audit-site-${sanitized}-${dateStamp}.${ext}`;
     }
-    return `audit-db-${dateStamp}.${ext}`;
+    return `audit-site-${dateStamp}.${ext}`;
   }
 
-  return `audit-${scope === "database" ? "db" : "org"}-${dateStamp}.${ext}`;
+  return `audit-${scope === "site" ? "site" : "org"}-${dateStamp}.${ext}`;
 }

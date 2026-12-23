@@ -40,7 +40,7 @@ export function sessionAccess(
   { enforceRules }: { enforceRules: boolean },
 ): ShellAccess {
   const site = (root: Root) =>
-    root.site({ orgId, databaseId, ...(enforceRules ? { enforceRules } : {}) }) as unknown as SiteDatabase;
+    root.site({ orgId, siteId: databaseId, ...(enforceRules ? { enforceRules } : {}) }) as unknown as SiteDatabase;
   return {
     site: () => site(server.root()),
     siteOnce: () => site(rootOnce()),
@@ -60,14 +60,14 @@ export interface EmbedCredentials {
 /** Access by the credential of an embedded page's viewer (`embed/credential.ts`); no cookies. */
 export class EmbedAccess implements ShellAccess {
   readonly canConnectAccounts = false;
-  readonly #page: { orgId: string; databaseId: string };
+  readonly #page: { orgId: string; siteId: string };
   readonly #server: ServerConnection;
   readonly #credentials: EmbedCredentials;
   /** One capability for everything on a connection, so that a new credential reaches it all. */
   #held: { root: Root; site: RpcStub<EmbeddedSiteRpcApi>; credential: string } | null = null;
 
   constructor({ orgId, databaseId }: ShellConfig, server: ServerConnection, credentials: EmbedCredentials) {
-    this.#page = { orgId, databaseId };
+    this.#page = { orgId, siteId: databaseId };
     this.#server = server;
     this.#credentials = credentials;
   }

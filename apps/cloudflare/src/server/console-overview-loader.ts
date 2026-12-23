@@ -2,12 +2,12 @@ import {
   doNames,
   type AuditActor,
   type AuthContext,
-  type DatabaseFolder,
-  type DatabaseSurface,
-  type MemberDatabaseState,
+  type MemberSiteState,
   type MemberWorkspaceState,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
   type OrgOverview,
+  type SiteFolder,
+  type SiteSurface,
 } from "@flamingo/protocol";
 import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
@@ -32,7 +32,7 @@ export interface ConsoleDatabaseItem {
   starred: boolean;
   starredAt: string | null;
   lastOpenedAt: string | null;
-  lastOpenedSurface: DatabaseSurface | null;
+  lastOpenedSurface: SiteSurface | null;
   openCount: number;
   lastEditedByMeAt: string | null;
   muted: boolean;
@@ -43,14 +43,14 @@ export interface ConsoleOverview {
   name: string;
   orgSlug: string | null;
   siteSubdomainBase: string | null;
-  /** Baseline role granted to all non-guest org members on every database in this org. */
-  defaultDbAccess?: OrgDefaultDbAccess;
+  /** Baseline role granted to all non-guest org members on every site in this org. */
+  defaultSiteAccess?: OrgDefaultSiteAccess;
   quota: {
     opsUsed: number;
     opsLimit: number;
   };
   databases: ConsoleDatabaseItem[];
-  folders: DatabaseFolder[];
+  folders: SiteFolder[];
   /** Current user's unread inbox event count in this org. */
   unreadInboxCount: number;
   /** Latest inbox sequence number for live watching. */
@@ -153,8 +153,8 @@ export function buildConsoleOverview(
   access?: { isOrgAdmin: boolean; isGuest: boolean },
 ): ConsoleOverview | null {
   if (!rawOverview) return null;
-  const byDbId = new Map<string, MemberDatabaseState>(
-    (workspace?.databases ?? []).map((entry) => [entry.databaseId, entry]),
+  const byDbId = new Map<string, MemberSiteState>(
+    (workspace?.sites ?? []).map((entry) => [entry.siteId, entry]),
   );
   const orgSlug = rawOverview.orgSlug ?? null;
   const siteSubdomainBase = normalizeSubdomainBase(siteCtx.env.SITE_SUBDOMAIN_BASE);
@@ -163,14 +163,14 @@ export function buildConsoleOverview(
     name: rawOverview.name,
     orgSlug,
     siteSubdomainBase,
-    ...(rawOverview.defaultDbAccess !== undefined
-      ? { defaultDbAccess: rawOverview.defaultDbAccess }
+    ...(rawOverview.defaultSiteAccess !== undefined
+      ? { defaultSiteAccess: rawOverview.defaultSiteAccess }
       : {}),
     quota: {
       opsUsed: rawOverview.quota.opsUsed,
       opsLimit: rawOverview.quota.opsLimit,
     },
-    databases: rawOverview.databases.map((db) => {
+    databases: rawOverview.sites.map((db) => {
       const m = byDbId.get(db.id);
       const slug = db.slug ?? null;
       const hasSite = Boolean(db.hasSite);

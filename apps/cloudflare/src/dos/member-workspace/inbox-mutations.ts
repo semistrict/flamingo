@@ -15,7 +15,7 @@ export function markInboxRead(
     upToSeq?: number;
     all?: boolean;
     unread?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   },
 ): {
@@ -24,7 +24,7 @@ export function markInboxRead(
   unreadByKind: Partial<Record<InboxEventKind, number>>;
 } {
   const now = new Date().toISOString();
-  const databaseId = input.databaseId?.trim() || undefined;
+  const databaseId = input.siteId?.trim() || undefined;
   const kinds = normalizeBulkKinds(input.kinds);
   const sql = storage.sql;
   let wakeDatabaseId: string | null | undefined = databaseId;
@@ -82,7 +82,7 @@ export function archiveInbox(
     eventId?: string;
     archived?: boolean;
     allRead?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   },
 ): {
@@ -91,7 +91,7 @@ export function archiveInbox(
   unreadByKind: Partial<Record<InboxEventKind, number>>;
 } {
   const now = new Date().toISOString();
-  const databaseId = input.databaseId?.trim() || undefined;
+  const databaseId = input.siteId?.trim() || undefined;
   const kinds = normalizeBulkKinds(input.kinds);
   const sql = storage.sql;
   let wakeDatabaseId: string | null | undefined = databaseId;

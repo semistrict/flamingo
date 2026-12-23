@@ -9,8 +9,8 @@ import {
 } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { loadProject, loadSeedDocuments } from "../../project/load.ts";
-import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
-import { deriveProjectDatabaseName } from "./project.ts";
+import { readProjectManifestOnly, runProjectSiteBuild } from "../../project/build.ts";
+import { deriveProjectSiteName } from "./project.ts";
 import { withProcessSignals } from "./shared.ts";
 
 const CATEGORY = "Local Emulator & Dev";
@@ -52,7 +52,7 @@ async function seedEmulatorProject(
     do {
       const res: { records: Array<{ path: string }>; nextCursor: string | null } =
         await owner.mcpCall("records_query", {
-          databaseId: emulator.databaseId,
+          siteId: emulator.siteId,
           collection: col,
           limit: 100,
           ...(cursor ? { cursor } : {}),
@@ -79,7 +79,7 @@ async function seedEmulatorProject(
     }));
     for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
       await owner.mcpCall("records_mutate", {
-        databaseId: emulator.databaseId,
+        siteId: emulator.siteId,
         operations: ops.slice(i, i + MAX_BATCH_OPS),
       });
     }
@@ -92,7 +92,7 @@ const devCommand: CliCommand = {
   category: CATEGORY,
   summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from pages.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. When ready, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from site.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. When ready, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -104,12 +104,12 @@ const devCommand: CliCommand = {
       valueName: "url",
       description: "Proxy /sandbox/<token>/* to a local dev server (e.g. http://localhost:5173) for HMR",
     },
-    "pages-dir": {
+    "site-dir": {
       type: "string",
       valueName: "dir",
-      description: "Override static pages directory served from disk (default: pages.dir in flamingo.jsonc or pages/)",
+      description: "Override static site directory served from disk (default: site.dir in flamingo.jsonc or site/)",
     },
-    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc on startup" },
+    "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc on startup" },
     seed: { type: "boolean", description: "Insert missing records from seed.jsonc / seed.json on startup" },
     "no-watch": { type: "boolean", description: "Load project config once on startup without watching config files" },
   },
@@ -127,42 +127,42 @@ const devCommand: CliCommand = {
     const upstream =
       (typeof options.upstream === "string" && options.upstream.trim() ? options.upstream.trim() : undefined) ??
       manifest?.dev?.upstream;
-    const pagesDirOverride =
-      typeof options["pages-dir"] === "string" && options["pages-dir"].trim()
-        ? resolve(targetDir, options["pages-dir"].trim())
+    const siteDirOverride =
+      typeof options["site-dir"] === "string" && options["site-dir"].trim()
+        ? resolve(targetDir, options["site-dir"].trim())
         : undefined;
-    const databaseName = manifest?.name || deriveProjectDatabaseName(targetDir);
+    const siteName = manifest?.name || deriveProjectSiteName(targetDir);
     const skipBuild = options["no-build"] === true;
 
-    if (!upstream && !skipBuild && manifest?.pages?.build) {
-      ctx.io.stderr(`Running pages.build: ${manifest.pages.build}`);
-      await runProjectPagesBuild(targetDir, manifest.pages.build, {
+    if (!upstream && !skipBuild && manifest?.site?.build) {
+      ctx.io.stderr(`Running site.build: ${manifest.site.build}`);
+      await runProjectSiteBuild(targetDir, manifest.site.build, {
         env: ctx.io.env,
         onOutput: (line) => ctx.io.stderr(line),
       });
     }
 
-    let localPagesDir: string | undefined;
+    let localSiteDir: string | undefined;
     if (!upstream) {
-      const candidate = pagesDirOverride ?? resolve(targetDir, manifest?.pages?.dir ?? "pages");
+      const candidate = siteDirOverride ?? resolve(targetDir, manifest?.site?.dir ?? "site");
       if (await isDir(candidate)) {
-        localPagesDir = candidate;
+        localSiteDir = candidate;
       }
     }
 
     const emulator: EmulatorHandle = await startEmulator({
       projectDir: targetDir,
-      pagesDir: localPagesDir,
+      siteDir: localSiteDir,
       loadProjectConfig: Boolean(preflight),
       watchConfig: Boolean(preflight) && options["no-watch"] !== true,
       onConfigReload: (event) => {
         if (event.ok) {
-          ctx.io.stderr(`Reloaded local config (${event.files.join(", ")}) into ${emulator.databaseId}.`);
+          ctx.io.stderr(`Reloaded local config (${event.files.join(", ")}) into ${emulator.siteId}.`);
         } else {
           ctx.io.stderr(`Local config reload error: ${event.error.message}`);
         }
       },
-      databaseName,
+      siteName,
       host,
       port,
       dataDir,
@@ -196,15 +196,15 @@ const devCommand: CliCommand = {
         gitUrl: emulator.gitUrl,
         dashboardUrl: emulator.dashboardUrl,
         orgId: emulator.orgId,
-        databaseId: emulator.databaseId,
+        siteId: emulator.siteId,
         dataDir: emulator.dataDir,
-        ...(localPagesDir ? { pagesDir: localPagesDir } : {}),
+        ...(localSiteDir ? { siteDir: localSiteDir } : {}),
         ...(emulator.upstream ? { upstream: emulator.upstream } : {}),
         users: userSummary,
         cliEnv: {
           FLAMINGO_URL: emulator.url,
           FLAMINGO_ORG_ID: emulator.orgId,
-          FLAMINGO_DATABASE_ID: emulator.databaseId,
+          FLAMINGO_SITE_ID: emulator.siteId,
           FLAMINGO_TOKEN: owner.oauthToken,
         },
         ...(seedResult ? { seed: seedResult } : {}),
@@ -215,15 +215,15 @@ const devCommand: CliCommand = {
       ctx.io.stderr(`  Git:       ${emulator.gitUrl}`);
       ctx.io.stderr(`  Dashboard: ${emulator.dashboardUrl}`);
       ctx.io.stderr(`  Data dir:  ${emulator.dataDir}`);
-      if (localPagesDir) {
-        ctx.io.stderr(`  Pages dir: ${localPagesDir} (served directly from disk)`);
+      if (localSiteDir) {
+        ctx.io.stderr(`  Site dir:  ${localSiteDir} (served directly from disk)`);
       }
       if (emulator.upstream) {
         ctx.io.stderr(`  Upstream:  ${emulator.upstream} (HMR proxied through /sandbox/<token>/*)`);
       }
       ctx.io.stderr("  Users (isolated browser tabs):");
       for (const u of userSummary) {
-        const roles = [...u.orgRoles, ...u.dbRoles.map((r) => `db:${r}`)].join(", ");
+        const roles = [...u.orgRoles, ...u.siteRoles.map((r) => `site:${r}`)].join(", ");
         ctx.io.stderr(`    @${u.handle} (${roles}): ${u.subdomainSiteUrl}`);
       }
       ctx.io.stderr("Press Ctrl+C to stop.\n");

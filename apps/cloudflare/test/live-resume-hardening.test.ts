@@ -39,7 +39,7 @@ async function bootstrapDatabase(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -55,7 +55,7 @@ async function bootstrapDatabase(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
   const ownerAuth: AuthContext = {
@@ -63,8 +63,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -114,7 +114,7 @@ function createWsReader(ws: WebSocket) {
 
 async function openRealtimeSocket(orgId: string, databaseId: string, token: string) {
   const res = await SELF.fetch(
-    `https://flamingo.test/v1/orgs/${orgId}/dbs/${databaseId}/realtime`,
+    `https://flamingo.test/v1/orgs/${orgId}/sites/${databaseId}/realtime`,
     { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } },
   );
   expect(res.status).toBe(101);
@@ -129,8 +129,8 @@ function makeAuth(orgId: string, uid: string): AuthContext {
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     teams: [],
     agent: null,
     session: null,
@@ -286,7 +286,7 @@ describe("afterSeq resume ordering race (H2)", () => {
     const freshMember: MemberContext = {
       id: `mem_${orgId}:${uid}`,
       roles: ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
       teams: [],
     };
 

@@ -32,7 +32,7 @@ flamingo connections create --name workspace-calendar \
 flamingo connections inspect
 ```
 
-Follow the private link to supply the secret before inspecting. Review the request for this database. Save the request’s `approval` object as `approval.json` outside the project and run `flamingo connections grant --input @approval.json`, or pass the object directly to `connections_manage`. Run `flamingo connections connect --api agenda --db "$DB"` or open the link from `connections_connect({databaseId,api:"agenda"})`. Each viewer authorizes their own Google account.
+Follow the private link to supply the secret before inspecting. Review the request for this site. Save the request’s `approval` object as `approval.json` outside the project and run `flamingo connections grant --input @approval.json`, or pass the object directly to `connections_manage`. Run `flamingo connections connect --api agenda --site "$SITE"` or open the link from `connections_connect({siteId,api:"agenda"})`. Each viewer authorizes their own Google account.
 
 ## Try a second database
 

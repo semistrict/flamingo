@@ -207,19 +207,19 @@ describe("saved-queries storage helpers", () => {
 describe("buildShareableInspectorQueryUrl", () => {
   it("preserves pathname and encodes collection and q cleanly", () => {
     expect(
-      buildShareableInspectorQueryUrl("/console/databases/db_1", "tasks", "status==open"),
-    ).toBe("/console/databases/db_1?collection=tasks&q=status%3D%3Dopen");
+      buildShareableInspectorQueryUrl("/console/sites/site_1", "tasks", "status==open"),
+    ).toBe("/console/sites/site_1?collection=tasks&q=status%3D%3Dopen");
 
     expect(
       buildShareableInspectorQueryUrl(
-        "https://console.example.com/console/databases/db_1/records?old=1#section",
+        "https://console.example.com/console/sites/site_1/records?old=1#section",
         "users/u1/notes",
         "priority==high",
       ),
-    ).toBe("https://console.example.com/console/databases/db_1/records?collection=users%2Fu1%2Fnotes&q=priority%3D%3Dhigh");
+    ).toBe("https://console.example.com/console/sites/site_1/records?collection=users%2Fu1%2Fnotes&q=priority%3D%3Dhigh");
 
-    expect(buildShareableInspectorQueryUrl("/console/databases/db_1?foo=bar", "tasks", "   ")).toBe(
-      "/console/databases/db_1?collection=tasks",
+    expect(buildShareableInspectorQueryUrl("/console/sites/site_1?foo=bar", "tasks", "   ")).toBe(
+      "/console/sites/site_1?collection=tasks",
     );
   });
 });

@@ -31,10 +31,10 @@ export function fuzzyScore(query: string, target: string): number {
 export function filterPaletteItems(allItems: PaletteItem[], query: string): PaletteItem[] {
   const trimmed = query.trim();
   if (!trimmed) {
-    // Show up to 6 top databases first when query is empty, plus all views/settings/actions.
-    const topDbs = allItems.filter((item) => item.group === "Databases").slice(0, 6);
-    const rest = allItems.filter((item) => item.group !== "Databases");
-    return [...topDbs, ...rest];
+    // Show up to 6 top sites first when query is empty, plus all views/settings/actions.
+    const topSites = allItems.filter((item) => item.group === "Sites").slice(0, 6);
+    const rest = allItems.filter((item) => item.group !== "Sites");
+    return [...topSites, ...rest];
   }
   return allItems
     .map((item) => ({

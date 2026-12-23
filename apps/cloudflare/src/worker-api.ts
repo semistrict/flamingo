@@ -123,7 +123,7 @@ export async function handleWorkerApiRequest(
     ) {
       return Response.json(
         new FlamingoError("NOT_FOUND", `Route '${request.method} ${url.pathname}' not found.`, {
-          hint: "Read GET /llms.txt for Flamingo endpoints (/auth/temporary, /v1/commands, /rpc, /mcp, /sites/:org/:db/*).",
+          hint: "Read GET /llms.txt for Flamingo endpoints (/auth/temporary, /v1/commands, /rpc, /mcp, /v1/orgs/:org/sites/:site/*, /sites/:org/:site/*).",
         }).toEnvelope(),
         { status: 404 },
       );

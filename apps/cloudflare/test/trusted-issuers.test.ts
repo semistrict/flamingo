@@ -254,7 +254,7 @@ describe("an agent with an assertion", () => {
     const ada = vouched("Ada", "member");
     const { uid, orgId } = await idsOf(ada);
     const token = await agentToken(ada);
-    const { id: databaseId } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name: "Launch" });
+    const { id: databaseId } = await callTool<{ id: string }>(token, "site_manage", { action: "create", name: "Launch" });
     await deployTestSiteHttp(SELF.fetch.bind(SELF), {
       origin: APP_ORIGIN,
       orgId,
@@ -272,12 +272,12 @@ describe("an agent with an assertion", () => {
 match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.auth.token.sub == "${ada.sub}"; }`,
     });
     const thread = { "X-Flamingo-Thread": "thread-1" };
-    await callTool(token, "session_start", { databaseId, name: "Launch" }, thread);
+    await callTool(token, "session_start", { siteId: databaseId, name: "Launch" }, thread);
     const operations = [{ op: "create", collection: "notes", id: "n1", data: { text: "Hi", by: { $identity: true } } }];
-    await callTool(token, "records_mutate", { databaseId, operations }, thread);
-    const overview = await callTool<{ orgId: string; name: string; databases: { id: string }[] }>(token, "org_inspect");
+    await callTool(token, "records_mutate", { siteId: databaseId, operations }, thread);
+    const overview = await callTool<{ orgId: string; name: string; sites: { id: string }[] }>(token, "org_inspect");
     expect(overview).toMatchObject({ orgId, name: "Acme" });
-    expect(overview.databases.map(({ id }) => id)).toEqual([databaseId]);
+    expect(overview.sites.map(({ id }) => id)).toEqual([databaseId]);
 
     // The same person in a panel, a colleague there too, and the same person again in what they signed.
     const inPanel = await openEmbed(`${pageUrl}?flamingo_embed=1`, await embedCredential({ who: ada, uid, orgId }));
@@ -287,8 +287,8 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
       viewer: { uid: bob.uid },
       viewerIsOwner: false,
     });
-    const db = newHttpBatchRpcSession<FlamingoRpcRootApi>(`${APP_ORIGIN}/rpc`).authenticate({ orgId, token }).database(databaseId);
-    const note = await callTool<{ data: { by: IdentityValue } }>(token, "records_get", { databaseId, path: "notes/n1" });
+    const db = newHttpBatchRpcSession<FlamingoRpcRootApi>(`${APP_ORIGIN}/rpc`).authenticate({ orgId, token }).site(databaseId);
+    const note = await callTool<{ data: { by: IdentityValue } }>(token, "records_get", { siteId: databaseId, path: "notes/n1" });
     expect(await db.verifyIdentity(note.data.by, { path: "notes/n1", field: "by" })).toMatchObject({ valid: true, payload: { actorId: uid } });
   });
 
@@ -296,9 +296,9 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
     const [ada, bob] = [vouched("Ada", "admin"), vouched("Bob", "member")];
     const { orgId, uid } = await idsOf(ada);
     const bobs = await agentToken(bob);
-    const { id: databaseId } = await callTool<{ id: string }>(bobs, "database_manage", { action: "create", name: "Bob's" });
+    const { id: databaseId } = await callTool<{ id: string }>(bobs, "site_manage", { action: "create", name: "Bob's" });
     const manage = async (token: string) =>
-      callTool(token, "roles_manage", { databaseId, action: "set", principalId: uid, roles: ["reader"] });
+      callTool(token, "roles_manage", { siteId: databaseId, action: "set", principalId: uid, roles: ["reader"] });
     // An organization's admins act as owners of all its databases.
     const asAdmin = await agentToken(ada);
     const earlier = await fakeIssuer.assertion(ada, TOKEN_AUDIENCE);
@@ -322,11 +322,11 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
 
   it("is told plainly what takes a Flamingo sign-in", async () => {
     const token = await agentToken(vouched("Ada", "admin"));
-    const { id: databaseId } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name: "Launch" });
+    const { id: databaseId } = await callTool<{ id: string }>(token, "site_manage", { action: "create", name: "Launch" });
     for (const [tool, args] of [
       ["org_inspect", { section: "connections" }],
-      ["apis_manage", { databaseId, action: "request_secret", path: "flamingo:apis/example", field: "auth.headers.Authorization" }],
-      ["connections_connect", { databaseId, api: "example" }],
+      ["apis_manage", { siteId: databaseId, action: "request_secret", path: "flamingo:apis/example", field: "auth.headers.Authorization" }],
+      ["connections_connect", { siteId: databaseId, api: "example" }],
     ] as const) {
       await expect(callTool(token, tool, args), tool).rejects.toThrow(
         /"code":\s*"FORBIDDEN_SCOPE"[^]*is not available to organizations that come from d7\.semistrict\.com/,

@@ -34,7 +34,7 @@ export interface UploadBytesResult {
  */
 export async function uploadAsset(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   input: {
     body: UploadBody;
     filename: string;
@@ -49,7 +49,7 @@ export async function uploadAsset(
   if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
     const bytes = input.body instanceof Uint8Array ? input.body : new Uint8Array(await input.body.arrayBuffer());
     const staged = (await connection.call("assets_write", {
-      databaseId,
+      siteId,
       action: "upload",
       filename: input.filename,
       mimeType,
@@ -59,7 +59,7 @@ export async function uploadAsset(
   }
 
   const intent = (await connection.call("assets_write", {
-    databaseId,
+    siteId,
     action: "upload",
     filename: input.filename,
     mimeType,
@@ -94,7 +94,7 @@ export interface PutLocalAssetResult extends UploadBytesResult {
 /** Upload a local file (or `-` for stdin) as an asset, optionally attaching it to a record field. */
 export async function putLocalAsset(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   options: PutLocalAssetOptions,
 ): Promise<PutLocalAssetResult> {
   const fromStdin = options.file === "-";
@@ -105,7 +105,7 @@ export async function putLocalAsset(
     throw new FlamingoError("INVALID_QUERY", `File '${options.file}' is empty; assets must be at least 1 byte.`);
   }
 
-  const uploaded = await uploadAsset(connection, databaseId, {
+  const uploaded = await uploadAsset(connection, siteId, {
     body,
     filename,
     mimeType: options.mimeType,
@@ -116,7 +116,7 @@ export async function putLocalAsset(
     const { documentPath } = parseDocumentPath(options.attachPath);
     const field = options.field ?? "asset";
     await connection.call("records_mutate", {
-      databaseId,
+      siteId,
       operations: [
         {
           op: "update",
@@ -161,12 +161,12 @@ export function asExpandedAsset(value: unknown): ExpandedAssetField | undefined 
 
 export async function fetchSingleRecord(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   docPath: string,
 ): Promise<RecordEnvelope> {
   const parsed = parseDocumentPath(docPath);
   return connection.call("records_get", {
-    databaseId,
+    siteId,
     path: parsed.documentPath,
   });
 }
@@ -185,7 +185,7 @@ export interface DownloadAssetResult {
  */
 export async function downloadRecordAsset(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   options: {
     docPath: string;
     field?: string;
@@ -194,7 +194,7 @@ export async function downloadRecordAsset(
   },
 ): Promise<{ result: DownloadAssetResult; bytes: Uint8Array }> {
   const field = options.field ?? "asset";
-  const record = await fetchSingleRecord(connection, databaseId, options.docPath);
+  const record = await fetchSingleRecord(connection, siteId, options.docPath);
   const asset = asExpandedAsset(getNestedField(record.data, field));
   if (!asset) {
     throw new FlamingoError("NOT_FOUND", `Field '${field}' on '${record.path}' is not an $asset.`);

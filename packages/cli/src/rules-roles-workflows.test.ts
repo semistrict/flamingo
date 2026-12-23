@@ -114,15 +114,15 @@ describe("flamingo rules & roles CLI workflows", () => {
     };
     const rulesGet = vi.fn<FlamingoBackend["rulesGet"]>(async () => activeBundle);
 
-    const res = await runTestCli(["rules", "status", "--db", "db_1"], {
+    const res = await runTestCli(["rules", "status", "--site", "site_1"], {
       backend: { rulesGet },
     });
     expect(res.code, res.stderr).toBe(0);
     expect(rulesGet).toHaveBeenCalledTimes(1);
-    expect(rulesGet.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(rulesGet.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(res.stdout)).toEqual(activeBundle);
 
-    const dryRejected = await runTestCli(["rules", "status", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["rules", "status", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -151,20 +151,20 @@ describe("flamingo rules & roles CLI workflows", () => {
       .mockResolvedValueOnce(passReport)
       .mockResolvedValueOnce(failReport);
 
-    const passed = await runTestCli(["rules", "audit", "--db", "db_1"], {
+    const passed = await runTestCli(["rules", "audit", "--site", "site_1"], {
       backend: { securityAudit },
     });
     expect(passed.code, passed.stderr).toBe(0);
-    expect(securityAudit.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(securityAudit.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(passed.stdout)).toEqual(passReport);
 
-    const failed = await runTestCli(["rules", "audit", "--db", "db_1"], {
+    const failed = await runTestCli(["rules", "audit", "--site", "site_1"], {
       backend: { securityAudit },
     });
     expect(failed.code).toBe(1);
     expect(JSON.parse(failed.stdout)).toEqual(failReport);
 
-    const dryRejected = await runTestCli(["rules", "audit", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["rules", "audit", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -187,13 +187,13 @@ describe("flamingo rules & roles CLI workflows", () => {
     const rulesTest = vi.fn<FlamingoBackend["rulesTest"]>(async () => testResult);
 
     // Minimal invocation against active rules
-    const simple = await runTestCli(["rules", "test", "get", "tasks/t_1", "--db", "db_1"], {
+    const simple = await runTestCli(["rules", "test", "get", "tasks/t_1", "--site", "site_1"], {
       backend: { rulesTest },
     });
     expect(simple.code, simple.stderr).toBe(0);
     expect(rulesTest).toHaveBeenCalledTimes(1);
     expect(rulesTest.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       method: "get",
       path: "tasks/t_1",
     });
@@ -210,8 +210,8 @@ describe("flamingo rules & roles CLI workflows", () => {
         "test",
         "update",
         "tasks/t_1",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--rules",
         draftPath,
         "--auth",
@@ -226,7 +226,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(withDraftAndInline.code, withDraftAndInline.stderr).toBe(0);
     expect(rulesTest).toHaveBeenCalledTimes(2);
     expect(rulesTest.mock.calls[1]![1]).toMatchObject({
-      databaseId: "db_1",
+      siteId: "site_1",
       method: "update",
       path: "tasks/t_1",
       rules: draftSource,
@@ -259,8 +259,8 @@ describe("flamingo rules & roles CLI workflows", () => {
         "test",
         "create",
         "notes/n_1",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--rules",
         "notes.rules",
         "--auth",
@@ -275,7 +275,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(withFiles.code, withFiles.stderr).toBe(0);
     expect(rulesTest).toHaveBeenCalledTimes(3);
     expect(rulesTest.mock.calls[2]![1]).toMatchObject({
-      databaseId: "db_1",
+      siteId: "site_1",
       method: "create",
       path: "notes/n_1",
       auth: {
@@ -288,7 +288,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(rulesTest.mock.calls[2]![1].rules).toContain("match /notes/{id}");
 
     // Read-only `rules test` rejects --dry-run offline
-    const dryRejected = await runTestCli(["rules", "test", "get", "tasks/t_1", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["rules", "test", "get", "tasks/t_1", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -371,15 +371,15 @@ describe("flamingo rules & roles CLI workflows", () => {
     };
     const rolesList = vi.fn<FlamingoBackend["rolesList"]>(async () => rolesPayload);
 
-    const res = await runTestCli(["roles", "list", "--db", "db_1"], {
+    const res = await runTestCli(["roles", "list", "--site", "site_1"], {
       backend: { rolesList },
     });
     expect(res.code, res.stderr).toBe(0);
     expect(rolesList).toHaveBeenCalledTimes(1);
-    expect(rolesList.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(rolesList.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(res.stdout)).toEqual(rolesPayload);
 
-    const dryRejected = await runTestCli(["roles", "list", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["roles", "list", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -398,8 +398,8 @@ describe("flamingo rules & roles CLI workflows", () => {
       roles: input.roles,
     }));
 
-    // Offline --dry-run with --db
-    const dryWithDb = await runTestCli(["roles", "set", "usr_alice", "editor,reviewer", "--db", "db_1", "--dry-run"], {
+    // Offline --dry-run with --site
+    const dryWithDb = await runTestCli(["roles", "set", "usr_alice", "editor,reviewer", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dryWithDb.code, dryWithDb.stderr).toBe(0);
@@ -410,14 +410,14 @@ describe("flamingo rules & roles CLI workflows", () => {
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "set",
         principalId: "usr_alice",
         roles: ["editor", "reviewer"],
       },
     });
 
-    // Offline --dry-run without --db omits placeholder databaseId
+    // Offline --dry-run without --site omits placeholder siteId
     const dryNoDb = await runTestCli(["roles", "set", "team:eng", "owner, editor, editor", "--dry-run"], {
       failOnConnect: true,
     });
@@ -436,13 +436,13 @@ describe("flamingo rules & roles CLI workflows", () => {
     });
 
     // Live call with comma-separated roles
-    const commaRes = await runTestCli(["roles", "set", "usr_alice", "editor, reviewer", "--db", "db_1"], {
+    const commaRes = await runTestCli(["roles", "set", "usr_alice", "editor, reviewer", "--site", "site_1"], {
       backend: { rolesSet },
     });
     expect(commaRes.code, commaRes.stderr).toBe(0);
     expect(rolesSet).toHaveBeenCalledTimes(1);
     expect(rolesSet.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       principalId: "usr_alice",
       roles: ["editor", "reviewer"],
     });
@@ -452,13 +452,13 @@ describe("flamingo rules & roles CLI workflows", () => {
     });
 
     // Live call with multiple positional role arguments
-    const multiPosRes = await runTestCli(["roles", "set", "agt_bot", "owner", "reviewer", "--db", "db_1"], {
+    const multiPosRes = await runTestCli(["roles", "set", "agt_bot", "owner", "reviewer", "--site", "site_1"], {
       backend: { rolesSet },
     });
     expect(multiPosRes.code, multiPosRes.stderr).toBe(0);
     expect(rolesSet).toHaveBeenCalledTimes(2);
     expect(rolesSet.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       principalId: "agt_bot",
       roles: ["owner", "reviewer"],
     });
@@ -489,7 +489,7 @@ describe("flamingo rules & roles CLI workflows", () => {
 
     // Blank principalId fails offline before prompting or connecting.
     const confirmSpy = vi.fn(async () => true);
-    const blankPrincipal = await runTestCli(["roles", "revoke", "   ", "--db", "db_1", "--json-errors"], {
+    const blankPrincipal = await runTestCli(["roles", "revoke", "   ", "--site", "site_1", "--json-errors"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -498,7 +498,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(JSON.parse(blankPrincipal.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
 
-    // Missing --db MUST fail BEFORE prompting the user.
+    // Missing --site MUST fail BEFORE prompting the user.
     const missingDb = await runTestCli(["roles", "revoke", "usr_alice", "--json-errors"], {
       failOnConnect: true,
       isInteractive: true,
@@ -509,7 +509,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(missingDb.transport).not.toHaveBeenCalled();
 
     // Non-interactive without --force fails fast with canonical hint.
-    const blocked = await runTestCli(["roles", "revoke", "usr_alice", "--db", "db_1", "--json-errors"], {
+    const blocked = await runTestCli(["roles", "revoke", "usr_alice", "--site", "site_1", "--json-errors"], {
       failOnConnect: true,
     });
     expect(blocked.code).toBe(1);
@@ -517,14 +517,14 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(JSON.parse(blocked.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        details: { command: "roles revoke db_1 usr_alice", destructive: true },
+        details: { command: "roles revoke site_1 usr_alice", destructive: true },
         hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
       },
     });
 
     // Interactive decline aborts cleanly with zero network calls.
     const prompts: string[] = [];
-    const declined = await runTestCli(["roles", "revoke", "usr_alice", "--db", "db_1"], {
+    const declined = await runTestCli(["roles", "revoke", "usr_alice", "--site", "site_1"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: async (prompt) => {
@@ -533,11 +533,11 @@ describe("flamingo rules & roles CLI workflows", () => {
       },
     });
     expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm roles revoke db_1 usr_alice? [y/N]"]);
+    expect(prompts).toEqual(["Confirm roles revoke site_1 usr_alice? [y/N]"]);
     expect(declined.stderr).toContain("Aborted.");
 
     // Interactive accept calls rules_manage set_roles with roles: [].
-    const accepted = await runTestCli(["roles", "revoke", "usr_alice", "--db", "db_1"], {
+    const accepted = await runTestCli(["roles", "revoke", "usr_alice", "--site", "site_1"], {
       backend: { rolesSet },
       isInteractive: true,
       confirm: async (prompt) => {
@@ -548,7 +548,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(accepted.code, accepted.stderr).toBe(0);
     expect(rolesSet).toHaveBeenCalledTimes(1);
     expect(rolesSet.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       principalId: "usr_alice",
       roles: [],
     });
@@ -558,7 +558,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     });
 
     // --force skips interactive prompt and executes revoke.
-    const forced = await runTestCli(["roles", "revoke", "team:eng", "--db", "db_1", "--force"], {
+    const forced = await runTestCli(["roles", "revoke", "team:eng", "--site", "site_1", "--force"], {
       backend: { rolesSet },
       isInteractive: true,
       confirm: confirmSpy,
@@ -567,13 +567,13 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(rolesSet).toHaveBeenCalledTimes(2);
     expect(rolesSet.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       principalId: "team:eng",
       roles: [],
     });
 
-    // --dry-run validates offline without prompting or connecting (with and without --db).
-    const dryWithDb = await runTestCli(["roles", "revoke", "usr_alice", "--db", "db_1", "--dry-run"], {
+    // --dry-run validates offline without prompting or connecting (with and without --site).
+    const dryWithDb = await runTestCli(["roles", "revoke", "usr_alice", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -587,7 +587,7 @@ describe("flamingo rules & roles CLI workflows", () => {
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "set",
         principalId: "usr_alice",
         roles: [],

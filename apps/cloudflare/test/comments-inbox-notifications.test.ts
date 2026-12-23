@@ -35,7 +35,7 @@ async function registerOrgMember(orgId: string, uid: string): Promise<void> {
     principalId: uid,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
 }
 
@@ -89,7 +89,7 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     const bobAuth = asShellComments({
       ...t.member,
       uid: bobUid,
-      member: { id: `mem_${orgId}:${bobUid}`, roles: ["member"], dbGrants: ["*"] },
+      member: { id: `mem_${orgId}:${bobUid}`, roles: ["member"], siteGrants: ["*"] },
       claims: { name: "Bob" },
     });
     const ownerAuth = asShellComments(t.owner);
@@ -118,7 +118,7 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     expect(createEv).toBeDefined();
     expect(createEv).toMatchObject({
       kind: "comment.create",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       href: expectedHref1,
       readAt: null,
     });
@@ -208,7 +208,7 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     expect(replyEvents).toHaveLength(1);
     expect(replyEvents[0]).toMatchObject({
       kind: "comment.reply",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       href: expectedHref1,
       readAt: null,
       repeatCount: 2,
@@ -240,7 +240,7 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     expect(resolveEv).toBeDefined();
     expect(resolveEv).toMatchObject({
       kind: "comment.resolve",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       href: expectedHref1,
       readAt: null,
     });
@@ -298,7 +298,7 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     const bobAuth = asShellComments({
       ...t.member,
       uid: bobUid,
-      member: { id: `mem_${orgId}:${bobUid}`, roles: ["member"], dbGrants: ["*"] },
+      member: { id: `mem_${orgId}:${bobUid}`, roles: ["member"], siteGrants: ["*"] },
       claims: { name: "Bob" },
     });
     const ownerAuth = asShellComments(t.owner);

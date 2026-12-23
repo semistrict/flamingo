@@ -90,7 +90,7 @@ export function useInboxActions({
         body: JSON.stringify({
           eventId: event.id,
           unread,
-          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -131,7 +131,7 @@ export function useInboxActions({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           all: true,
-          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
           ...(activeKinds ? { kinds: activeKinds } : {}),
         }),
       });
@@ -156,7 +156,7 @@ export function useInboxActions({
       applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
       if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
         const matchesScope = (item: InboxEvent) =>
-          (!activeDbFilter || item.databaseId === activeDbFilter) &&
+          (!activeDbFilter || item.siteId === activeDbFilter) &&
           (!activeKindSet || activeKindSet.has(item.kind));
         setListState((prev) => ({
           ...prev,
@@ -229,7 +229,7 @@ export function useInboxActions({
         body: JSON.stringify({
           eventId: event.id,
           archived,
-          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -273,7 +273,7 @@ export function useInboxActions({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           allRead: true,
-          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
           ...(activeKinds ? { kinds: activeKinds } : {}),
         }),
       });
@@ -303,7 +303,7 @@ export function useInboxActions({
         databaseFilterRef.current === activeDbFilter
       ) {
         const matchesScope = (item: InboxEvent) =>
-          (!activeDbFilter || item.databaseId === activeDbFilter) &&
+          (!activeDbFilter || item.siteId === activeDbFilter) &&
           (!activeKindSet || activeKindSet.has(item.kind));
         setListState((prev) => ({
           ...prev,

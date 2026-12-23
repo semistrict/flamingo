@@ -6,7 +6,7 @@ import {
   type BindingScheduleRun,
   type BindingScheduleStatus,
   type BindingScheduleTrigger,
-  type DatabaseChangeArea,
+  type SiteChangeArea,
 } from "@flamingo/protocol";
 import type { StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
@@ -111,7 +111,7 @@ export interface CreatorMembership {
   active: boolean;
   isOrgAdmin: boolean;
   teams: string[];
-  dbGrants: string[];
+  siteGrants: string[];
 }
 
 export interface DatabaseSchedulesDependencies {
@@ -135,7 +135,7 @@ export interface DatabaseSchedulesDependencies {
     auth: AuthContext,
     input: DatabaseActivityInput,
   ): Promise<void>;
-  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
+  broadcastInvalidation?(areas: readonly SiteChangeArea[]): void;
   resolveCreatorMembership?(orgId: string, uid: string): Promise<CreatorMembership>;
 }
 

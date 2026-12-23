@@ -3,7 +3,7 @@ import {
   FlamingoError,
   type ActorAgentContext,
   type AuditActor,
-  type DatabaseMeta,
+  type SiteMeta,
 } from "@flamingo/protocol";
 import {
   rowToDatabaseMeta,
@@ -26,9 +26,9 @@ export async function provisionDatabase(
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   },
-): Promise<{ database: DatabaseMeta; created: boolean }> {
+): Promise<{ database: SiteMeta; created: boolean }> {
   const meta = deps.getMetaOrThrow();
-  const dbId = input.id ?? createId("database");
+  const dbId = input.id ?? createId("site");
   const folderId = input.folderId?.trim() || null;
   const now = new Date().toISOString();
 
@@ -81,7 +81,7 @@ export async function provisionDatabase(
   // Re-check folder existence after async DatabaseDO init (in case folder was deleted concurrently)
   const finalFolderRow = folderId ? deps.folders.findByIdSync(folderId) : null;
   const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
-  const createSummary = "Created database";
+  const createSummary = "Created site";
 
   const nowMs = Date.now();
   const { assignedSlug, hasInheritedGrants } = deps.transactionSync(() => {
@@ -113,8 +113,8 @@ export async function provisionDatabase(
       );
     }
     deps.audit.recordSync({
-      action: "database.create",
-      resourceType: "database",
+      action: "site.create",
+      resourceType: "site",
       resourceId: dbId,
       resourceName: input.name,
       actor: resolvedActor,
@@ -132,10 +132,10 @@ export async function provisionDatabase(
       orgId: meta.org_id,
       databaseId: dbId,
       databaseName: input.name,
-      kind: "database.create",
+      kind: "site.create",
       title: `${createSummary} "${input.name}"`,
       body: finalFolderRow ? `Folder: ${finalFolderRow.name}` : null,
-      href: `/console/databases/${encodeURIComponent(dbId)}`,
+      href: `/console/sites/${encodeURIComponent(dbId)}`,
       actor: resolvedActor,
       recipientUserIds: [input.ownerId],
       touchOrg: false,

@@ -17,7 +17,7 @@ const TEST_AUTH: AuthContext = {
   uid: "usr_test",
   issuer: null,
   member: null,
-  dbRoles: ["owner"],
+  siteRoles: ["owner"],
   agent: null,
   session: null,
   claims: {},
@@ -364,7 +364,7 @@ describe("isFlamingoMarkerObject", () => {
     expect(isFlamingoMarkerObject({ $ref: "users/u1" })).toBe(true);
     expect(isFlamingoMarkerObject({ $asset: "ast_123" })).toBe(true);
     expect(isFlamingoMarkerObject({ $ts: "2026-12-19T00:00:00.000Z" })).toBe(true);
-    expect(isFlamingoMarkerObject({ $dbRef: "db_123", name: "Main" })).toBe(true);
+    expect(isFlamingoMarkerObject({ $siteRef: "db_123", name: "Main" })).toBe(true);
     expect(isFlamingoMarkerObject({ $secret: true })).toBe(true);
   });
 
@@ -380,7 +380,7 @@ describe("isFlamingoMarkerObject", () => {
     expect(isFlamingoMarkerObject({ $ref: 123 })).toBe(false);
     expect(isFlamingoMarkerObject({ $asset: null })).toBe(false);
     expect(isFlamingoMarkerObject({ $ts: true })).toBe(false);
-    expect(isFlamingoMarkerObject({ $dbRef: 123 })).toBe(false);
+    expect(isFlamingoMarkerObject({ $siteRef: 123 })).toBe(false);
     expect(isFlamingoMarkerObject({ $secret: false })).toBe(false);
     expect(isFlamingoMarkerObject({ $secret: "yes" })).toBe(false);
   });
@@ -454,7 +454,7 @@ describe("sanitizeRecordDataForDuplicate", () => {
     expect(original).toEqual(snapshot);
   });
 
-  it("preserves $ref, $asset, $ts, $dbRef, regular fields, and non-marker shapes intact", () => {
+  it("preserves $ref, $asset, $ts, $siteRef, regular fields, and non-marker shapes intact", () => {
     const original = {
       name: "Project",
       count: 7,
@@ -463,7 +463,7 @@ describe("sanitizeRecordDataForDuplicate", () => {
       owner: { $ref: "users/u1" },
       cover: { $asset: "ast_123" },
       createdAt: { $ts: "2026-12-19T00:00:00.000Z" },
-      linkedDb: { $dbRef: "db_123", name: "Main" },
+      linkedDb: { $siteRef: "db_123", name: "Main" },
       notSecret: { $secret: false },
       notIdentity: { $identity: true },
       tags: ["alpha", "beta"],

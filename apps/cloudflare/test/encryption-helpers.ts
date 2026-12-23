@@ -20,15 +20,15 @@ export async function setupOrg(label: string) {
     principalId: ownerId,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
   const owner: AuthContext = {
     orgId,
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: {},
@@ -40,7 +40,7 @@ export async function setupOrg(label: string) {
     name: "security-bot",
     kind: "runtime",
     roles: ["admin"],
-    scopes: ["org:read", "org:manage", "db:manage", "data:read", "data:write", "assets:write"],
+    scopes: ["org:read", "org:manage", "site:manage", "data:read", "data:write", "assets:write"],
   });
   const tokenRes = await SELF.fetch(`${ORIGIN}/oauth/token`, {
     method: "POST",
@@ -69,7 +69,7 @@ export async function setupOrg(label: string) {
   /** A new database whose alarm the test drives ({@link holdAlarms}): its tasks run only when the test runs them. */
   const createDatabase = async (name: string) => {
     const meta = await orgStub.createDatabase({ name, ownerId });
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, meta.id));
     await holdAlarms(dbStub);
     return { databaseId: meta.id, dbStub };
   };

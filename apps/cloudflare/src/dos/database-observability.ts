@@ -1,7 +1,7 @@
 import {
   FlamingoError,
   MAX_LOG_MESSAGE_LENGTH,
-  PageLogBatchSchema,
+  SiteLogBatchSchema,
   slugifyMentionHandle,
   stripSandboxUrls,
   toFlamingoError,
@@ -9,14 +9,14 @@ import {
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
   type AuthContext,
-  type DatabaseAgentInfo,
+  type SiteAgentInfo,
   type InboxDetailValue,
   type InboxEventKind,
   type LogsQueryInput,
   type LogsQueryResponse,
   type LogsWatchInput,
   type LogsWatchResponse,
-  type PageLogInput,
+  type SiteLogInput,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { reportDatabaseActivity } from "../activity.ts";
@@ -102,7 +102,7 @@ export class DatabaseObservabilityStore {
   constructor(private readonly deps: DatabaseObservabilityDependencies) {}
 
   async getSiteContext(auth: AuthContext): Promise<{
-    agents: DatabaseAgentInfo[];
+    agents: SiteAgentInfo[];
     currentUser: {
       uid: string | null;
       name: string | null;
@@ -141,11 +141,11 @@ export class DatabaseObservabilityStore {
   }
 
   /** Record the console output and errors a hosted page reported while `auth` (its viewer) used it. */
-  async recordPageLogs(auth: AuthContext, input: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
+  async recordPageLogs(auth: AuthContext, input: SiteLogInput[]): Promise<{ accepted: number; dropped: number }> {
     this.deps.assertOrg(auth);
-    const parsed = PageLogBatchSchema.safeParse(input);
+    const parsed = SiteLogBatchSchema.safeParse(input);
     if (!parsed.success) {
-      throw new FlamingoError("INVALID_QUERY", `Invalid page log entries: ${parsed.error.issues[0]?.message ?? "malformed"}.`);
+      throw new FlamingoError("INVALID_QUERY", `Invalid site log entries: ${parsed.error.issues[0]?.message ?? "malformed"}.`);
     }
     const actor = actorFromAuth(this.deps.hydrateAuth(auth));
     return this.deps.logs.appendPageEntries(
@@ -155,7 +155,7 @@ export class DatabaseObservabilityStore {
         const cleanStack = entry.stack ? stripSandboxUrls(entry.stack).slice(0, MAX_LOG_MESSAGE_LENGTH) : undefined;
         return {
           level: entry.level,
-          source: "page" as const,
+          source: "site" as const,
           message: entry.repeat && entry.repeat > 1 ? `${cleanMsg} (×${entry.repeat})` : cleanMsg,
           route: entry.route ?? null,
           actor,
@@ -252,7 +252,7 @@ export class DatabaseObservabilityStore {
       kind: input.kind,
       title: input.title,
       body: input.body ?? null,
-      href: input.href ?? `/console/databases/${encodeURIComponent(meta.databaseId)}`,
+      href: input.href ?? `/console/sites/${encodeURIComponent(meta.databaseId)}`,
       actor,
       details: input.details,
       recipientUserIds: this.deps.rolesStore.listStakeholderUserIdsSync(auth),
@@ -273,6 +273,6 @@ export class DatabaseObservabilityStore {
   ): Promise<AuditLogQueryResponse> {
     const meta = this.deps.assertOrg(auth);
     this.deps.hydrateAuth(auth);
-    return this.deps.audit.querySync({ orgId: meta.orgId, databaseId: meta.databaseId }, input);
+    return this.deps.audit.querySync({ orgId: meta.orgId, siteId: meta.databaseId }, input);
   }
 }

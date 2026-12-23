@@ -44,7 +44,7 @@ Every Flamingo operation — the exact same catalog exposed over `/mcp` and the 
 curl -s https://flamingo.semistrict.com/v1/commands
 
 # Full description + JSON Schema for one command
-curl -s https://flamingo.semistrict.com/v1/commands/database_manage
+curl -s https://flamingo.semistrict.com/v1/commands/site_manage
 
 # Include all JSON Schemas in one response
 curl -s 'https://flamingo.semistrict.com/v1/commands?schemas=1'
@@ -74,7 +74,7 @@ curl -s https://flamingo.semistrict.com/auth/me \
 ### Create a real database
 
 ```bash
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_manage \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
   -d '{"action":"create","name":"my-app"}'
@@ -83,25 +83,25 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
 ### Write, update (`ifVersion`), query, and watch records
 
 ```bash
-DB="db_..."
+DB="site_..."
 
 # Create records atomically
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"tasks\",\"data\":{\"title\":\"Launch API\",\"status\":\"open\"}}]}"
+  -d "{\"siteId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"tasks\",\"data\":{\"title\":\"Launch API\",\"status\":\"open\"}}]}"
 
 # Query records
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_query \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"collection\":\"tasks\",\"where\":{\"status\":\"open\"}}"
+  -d "{\"siteId\":\"$DB\",\"collection\":\"tasks\",\"where\":{\"status\":\"open\"}}"
 
 # Long-poll for live changes (no WebSocket required)
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_watch \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"collection\":\"tasks\",\"timeoutMs\":10000}"
+  -d "{\"siteId\":\"$DB\",\"collection\":\"tasks\",\"timeoutMs\":10000}"
 ```
 
 ### Manage Security Rules (plan, apply, audit, test)
@@ -111,13 +111,13 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_watch \
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"get\"}"
+  -d "{\"siteId\":\"$DB\",\"action\":\"get\"}"
 
 # Apply updated Security Rules
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_manage \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"apply\",\"bundle\":{\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}}"
+  -d "{\"siteId\":\"$DB\",\"action\":\"apply\",\"bundle\":{\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}}"
 ```
 
 ### Sync a full project or hosted site with the CLI
@@ -126,7 +126,7 @@ When you have shell access and want normal filesystem editing (recursive grep, l
 
 ```bash
 # 1. Download (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/)
-npx @semistrict/flamingo pull ./my-app --db "$DB"
+npx @semistrict/flamingo pull ./my-app --site "$DB"
 
 # 2. Edit locally with your normal file/grep/replace tools
 
@@ -141,43 +141,43 @@ npx @semistrict/flamingo sync ./my-app
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"upload\",\"filename\":\"index.html\",\"mimeType\":\"text/html\",\"contentText\":\"<!doctype html><html><body><h1>Live on Flamingo</h1></body></html>\"}"
+  -d "{\"siteId\":\"$DB\",\"action\":\"upload\",\"filename\":\"index.html\",\"mimeType\":\"text/html\",\"contentText\":\"<!doctype html><html><body><h1>Live on Flamingo</h1></body></html>\"}"
 
 # Bind the uploaded assetId to a flamingo:pages route
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"flamingo:pages\",\"id\":\"home\",\"data\":{\"route\":\"/\",\"contentType\":\"text/html\",\"asset\":{\"\$asset\":\"ast_...\"}}}]}"
+  -d "{\"siteId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"flamingo:pages\",\"id\":\"home\",\"data\":{\"route\":\"/\",\"contentType\":\"text/html\",\"asset\":{\"\$asset\":\"ast_...\"}}}]}"
 
 # Patch an existing text asset in place without re-uploading the whole file
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"edit\",\"path\":\"flamingo:pages/home\",\"edits\":[{\"target\":\"Live on Flamingo\",\"replacement\":\"Live from pure curl\"}]}"
+  -d "{\"siteId\":\"$DB\",\"action\":\"edit\",\"path\":\"flamingo:pages/home\",\"edits\":[{\"target\":\"Live on Flamingo\",\"replacement\":\"Live from pure curl\"}]}"
 
 # Render & visually inspect your live app (JSON metadata + base64 PNG, or raw PNG with Accept: image/png)
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/pages_preview \
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_preview \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"route\":\"/\"}"
+  -d "{\"siteId\":\"$DB\",\"route\":\"/\"}"
 
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/pages_preview \
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_preview \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
   -H 'Accept: image/png' \
-  -d "{\"databaseId\":\"$DB\",\"route\":\"/\"}" -o preview.png
+  -d "{\"siteId\":\"$DB\",\"route\":\"/\"}" -o preview.png
 ```
 
 ### Binary uploads (`<1 MiB` or up to 5 GiB)
 
 - **Under 1 MiB (single step):**
   ```bash
-  curl -s -X POST "https://flamingo.semistrict.com/v1/orgs/$ORG/dbs/$DB/assets/upload?filename=logo.png" \
+  curl -s -X POST "https://flamingo.semistrict.com/v1/orgs/$ORG/sites/$DB/assets/upload?filename=logo.png" \
     -H "Authorization: Bearer $TOK" \
     -H 'Content-Type: image/png' \
     --data-binary @logo.png
   ```
-- **Up to 5 GiB (2-phase upload intent):** call `POST /v1/commands/assets_write` with `{"databaseId":"...","action":"upload","filename":"video.mp4","mimeType":"video/mp4","sizeBytes":12345678}` and `curl -X PUT --data-binary @video.mp4 "$UPLOAD_URL"`.
+- **Up to 5 GiB (2-phase upload intent):** call `POST /v1/commands/assets_write` with `{"siteId":"...","action":"upload","filename":"video.mp4","mimeType":"video/mp4","sizeBytes":12345678}` and `curl -X PUT --data-binary @video.mp4 "$UPLOAD_URL"`.
 
 ### Errors & Self-Healing Hints
 

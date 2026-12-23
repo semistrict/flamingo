@@ -41,7 +41,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "admin",
       roles: ["admin"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const ownerCookie = await fakeBouncer.signIn({
@@ -52,7 +52,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const memberCookie = await fakeBouncer.signIn({
@@ -63,7 +63,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const guestCookie = await fakeBouncer.signIn({
@@ -81,7 +81,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
   const ownerUid = await deriveUserId(BOUNCER_ISSUER, ownerSub);
   const memberUid = await deriveUserId(BOUNCER_ISSUER, memberSub);
 
-  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
     method: "POST",
     headers: sameOriginHeaders(ownerCookie, true),
     body: JSON.stringify({ name: "Comments Moderation DB" }),
@@ -115,16 +115,16 @@ describe("Console Comments Moderation API", () => {
           dbMeta,
         } = await setupConsoleUsers("org_console_comments_api", "sub_ccomments");
 
-        const commentsUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/comments`;
-        const dbStub = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+        const commentsUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/comments`;
+        const dbStub = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
 
         const ownerShellAuth: AuthContext = {
           orgId: dbMeta.orgId,
           principalType: "user",
           uid: ownerUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           agent: null,
           session: null,
           claims: { name: "Owen Owner" },
@@ -136,8 +136,8 @@ describe("Console Comments Moderation API", () => {
           principalType: "user",
           uid: memberUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${memberUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: [],
+          member: { id: `mem_${dbMeta.orgId}:${memberUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: [],
           agent: null,
           session: null,
           claims: { name: "Maya Member" },
@@ -149,8 +149,8 @@ describe("Console Comments Moderation API", () => {
           principalType: "user",
           uid: ownerUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           agent: null,
           actorAgent: { id: "agt_triage", name: "Triage Bot", handle: "triage-bot", kind: "coding" },
           session: null,
@@ -455,7 +455,7 @@ describe("Console Comments Moderation API", () => {
   );
 
   it(
-    "supports POST /api/console/databases/:id/comments/:threadId/replies with owner authz, validation, @mentions, and persistence",
+    "supports POST /api/console/sites/:id/comments/:threadId/replies with owner authz, validation, @mentions, and persistence",
     { timeout: 30_000 },
     async () => {
       fakeBouncer.reset();
@@ -471,16 +471,16 @@ describe("Console Comments Moderation API", () => {
           dbMeta,
         } = await setupConsoleUsers("org_console_comments_reply", "sub_ccreply");
 
-        const commentsUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/comments`;
-        const dbStub = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+        const commentsUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/comments`;
+        const dbStub = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
 
         const ownerShellAuth: AuthContext = {
           orgId: dbMeta.orgId,
           principalType: "user",
           uid: ownerUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           agent: null,
           session: null,
           claims: { name: "Owen Owner" },
@@ -492,8 +492,8 @@ describe("Console Comments Moderation API", () => {
           principalType: "user",
           uid: memberUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${memberUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: [],
+          member: { id: `mem_${dbMeta.orgId}:${memberUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: [],
           agent: null,
           session: null,
           claims: { name: "Maya Member" },
@@ -626,7 +626,7 @@ describe("Console Comments Moderation API", () => {
         const adminReply = (await adminReplyRes.json()) as ConsoleCommentReply;
         expect(adminReply.author).toMatchObject({ name: "Ada Admin", isAgent: false, isOwner: true });
 
-        // Subsequent GET /api/console/databases/:id/comments includes both replies in order
+        // Subsequent GET /api/console/sites/:id/comments includes both replies in order
         const listRes = await SELF.fetch(commentsUrl, { headers: sameOriginHeaders(ownerCookie) });
         expect(listRes.status).toBe(200);
         const listed = (await listRes.json()) as ConsoleDatabaseCommentsResponse;
@@ -647,7 +647,7 @@ describe("Console Comments Moderation API", () => {
   );
 
   it(
-    "supports POST /api/console/databases/:id/comments and tracks exact openCommentCount in db.inspectOverview",
+    "supports POST /api/console/sites/:id/comments and tracks exact openCommentCount in db.inspectOverview",
     { timeout: 30_000 },
     async () => {
       fakeBouncer.reset();
@@ -662,16 +662,16 @@ describe("Console Comments Moderation API", () => {
           dbMeta,
         } = await setupConsoleUsers("org_console_comments_create", "sub_cccreate");
 
-        const commentsUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/comments`;
-        const dbStub = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+        const commentsUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/comments`;
+        const dbStub = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
 
         const ownerAuth: AuthContext = {
           orgId: dbMeta.orgId,
           principalType: "user",
           uid: ownerUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           agent: null,
           session: null,
           claims: { name: "Owen Owner" },

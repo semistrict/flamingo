@@ -3,11 +3,10 @@ import type {
   ActorAgentContext,
   AuditActor,
   AuthContext,
-  DatabaseAgentInfo,
-  DatabaseCopyOrigin,
   PresenceViewer,
   QueryResponse,
   QuotaLease,
+  SiteAgentInfo,
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "../audit-log.ts";
 import type { DatabaseAssetsStore } from "../database-assets.ts";
@@ -154,7 +153,7 @@ export interface DatabaseInspectorOverview {
     siteRoute: string | null;
   };
   isOwner: boolean;
-  agents: DatabaseAgentInfo[];
+  agents: SiteAgentInfo[];
   totalRecords: number;
   openCommentCount: number;
   collections: Array<{

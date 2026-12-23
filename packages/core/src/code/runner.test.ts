@@ -188,7 +188,7 @@ const CALLER: AuthContext = {
   uid: "usr_1",
   issuer: null,
   member: null,
-  dbRoles: [],
+  siteRoles: [],
   agent: null,
   session: null,
   claims: {},

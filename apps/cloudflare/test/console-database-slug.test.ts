@@ -21,7 +21,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "admin",
       roles: ["admin"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const ownerCookie = await fakeBouncer.signIn({
@@ -32,7 +32,7 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const memberCookie = await fakeBouncer.signIn({
@@ -43,11 +43,11 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
       org_name: `${prefix} Org`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
 
-  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
     method: "POST",
     headers: sameOriginHeaders(ownerCookie, true),
     body: JSON.stringify({ name: "Slug Test DB" }),
@@ -75,8 +75,8 @@ describe("Console Database Slug API", () => {
           "org_console_slug_api",
           "sub_cslug",
         );
-        const slugUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/slug`;
-        const dbUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`;
+        const slugUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/slug`;
+        const dbUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}`;
 
         // 401 unauthenticated
         const unauthRes = await SELF.fetch(slugUrl, { method: "GET" });

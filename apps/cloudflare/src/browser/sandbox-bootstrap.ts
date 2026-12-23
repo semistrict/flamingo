@@ -3,7 +3,7 @@ import {
   decodeInitFrameName,
   extractInitialSitePath,
   resolveSiteHistoryUrl,
-  sanitizePageState,
+  sanitizeSiteState,
   SITE_APPEARANCE_MESSAGE,
   SITE_HISTORY_GO_MESSAGE,
   SITE_HISTORY_INIT_MESSAGE,
@@ -328,7 +328,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       scrollCollapse.expand();
     } else if (msg.type === SITE_HISTORY_INIT_MESSAGE) {
       if (!stateMutated && !stateInitializedFromName && currentState === null) {
-        currentState = sanitizePageState(msg.state);
+        currentState = sanitizeSiteState(msg.state);
       }
     } else if (msg.type === SITE_POPSTATE_MESSAGE) {
       const prevPath = currentPath;
@@ -338,7 +338,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       currentPath = typeof msg.path === "string" && msg.path.startsWith("/") ? msg.path : "/";
       currentSearch = typeof msg.search === "string" && msg.search.startsWith("?") ? msg.search : "";
       currentHash = typeof msg.hash === "string" && msg.hash.startsWith("#") ? stripReservedShellHash(msg.hash) : "";
-      currentState = sanitizePageState(msg.state);
+      currentState = sanitizeSiteState(msg.state);
       syncFrameUrl();
       resetScrollCollapse();
       notify();
@@ -407,7 +407,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       if (!target) {
         throw new DOMException(`Failed to execute '${method}' on 'History': URL is outside this site.`, "SecurityError");
       }
-      const nextState = sanitizePageState(state);
+      const nextState = sanitizeSiteState(state);
       commitHistory(mode, target, nextState);
     };
   }
@@ -444,7 +444,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
       if (!target) {
         throw new DOMException("Failed to execute 'navigate' on 'FlamingoSite': URL is outside this site.", "SecurityError");
       }
-      const nextState = sanitizePageState(opts.state);
+      const nextState = sanitizeSiteState(opts.state);
       if (opts.reload) {
         send({
           type: SITE_NAVIGATE_MESSAGE,

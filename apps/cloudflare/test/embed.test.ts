@@ -106,7 +106,7 @@ describe("the grant for an app's word", () => {
     expect(await openEmbed(panel.url, null, bearer)).toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
     expect(await openEmbed(panel.url, "flgembed.made.up.x", bearer)).toMatchObject({ code: "UNAUTHENTICATED" });
     await expect(
-      Promise.resolve(rpc().embeddedSite({ orgId: owner.orgId, databaseId: panel.id, credential: "" }).database().query({ collection: "x" })),
+      Promise.resolve(rpc().embeddedSite({ orgId: owner.orgId, siteId: panel.id, credential: "" }).database().query({ collection: "x" })),
     ).rejects.toThrow("UNAUTHENTICATED");
   });
 
@@ -169,7 +169,7 @@ describe("an embed grant", () => {
     expect(page.headers.get("Content-Security-Policy")).toContain("frame-ancestors http: https:");
     expect(await page.text()).toContain("<h1>Hi</h1>");
 
-    const site = { orgId: owner.orgId, databaseId: panel.id, credential };
+    const site = { orgId: owner.orgId, siteId: panel.id, credential };
     // Default rules: members read, only owners write.
     await expect(Promise.resolve(rpc().embeddedSite(site).database().create("notes", { a: 1 }))).rejects.toThrow("RULE_DENIED");
     const asOwner = { ...site, credential: await embedCredential(owner) };
@@ -182,8 +182,8 @@ describe("an embed grant", () => {
     const credential = await embedCredential(owner);
     const bearer = { Authorization: `Bearer ${credential}` };
     const statuses = await Promise.all([
-      post("/api/console/databases", { name: "x" }, { ...bearer, Origin: APP_ORIGIN, [EMBED_CREDENTIAL_HEADER]: credential }),
-      post(`/v1/orgs/${owner.orgId}/dbs/${panel.id}/assets/upload?filename=a.txt`, "text", bearer),
+      post("/api/console/sites", { name: "x" }, { ...bearer, Origin: APP_ORIGIN, [EMBED_CREDENTIAL_HEADER]: credential }),
+      post(`/v1/orgs/${owner.orgId}/sites/${panel.id}/assets/upload?filename=a.txt`, "text", bearer),
       post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, bearer),
     ]).then((all) => all.map((res) => res.status));
     expect(statuses).toEqual([401, 401, 401]);
@@ -217,7 +217,7 @@ describe("an embed grant", () => {
 
   it("is taken over by the next one in a page that is open, for the same viewer only", async () => {
     const { owner, reader, panel } = await setup();
-    const site = { orgId: owner.orgId, databaseId: panel.id };
+    const site = { orgId: owner.orgId, siteId: panel.id };
     const embedded = await connectRpc().embeddedSite({ ...site, credential: await embedCredential(reader) });
     const database = await embedded.database();
     await expect(Promise.resolve(embedded.renew(await embedCredential(owner)))).rejects.toThrow("another viewer");
@@ -245,7 +245,7 @@ describe("an embed grant", () => {
       principalId: reader.uid,
       principalType: "user",
       roles: ["member"],
-      dbGrants: ["db_other"],
+      siteGrants: ["db_other"],
     });
     expect(await openEmbed(panel.url, credential)).toMatchObject({ status: 403, code: "FORBIDDEN_SCOPE" });
   });
@@ -253,7 +253,7 @@ describe("an embed grant", () => {
 
 describe("live queries of an embedded page", () => {
   async function connect(panel: Awaited<ReturnType<typeof createPanel>>) {
-    const res = await SELF.fetch(`${APP_ORIGIN}/v1/orgs/${panel.auth.orgId}/dbs/${panel.id}/realtime?flamingo_embed=1`, {
+    const res = await SELF.fetch(`${APP_ORIGIN}/v1/orgs/${panel.auth.orgId}/sites/${panel.id}/realtime?flamingo_embed=1`, {
       headers: { Upgrade: "websocket", Origin: APP_ORIGIN },
     });
     expect(res.status).toBe(101);

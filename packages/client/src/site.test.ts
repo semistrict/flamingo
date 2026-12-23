@@ -5,7 +5,7 @@ import {
   type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
-  type PageApiStatus,
+  type SiteApiStatus,
   type RecordEnvelope,
   type SiteBridgeApi,
 } from "@flamingo/protocol";
@@ -53,15 +53,15 @@ class FakeShellBridge extends RpcTarget {
   info() {
     return {
       orgId: "org_1",
-      databaseId: "db_1",
-      databaseName: "Test DB",
+      siteId: "site_1",
+      siteName: "Test Site",
       viewer: { uid: "usr_1", name: "Ada", principalType: "user" as const },
     };
   }
 
-  discover = vi.fn(async (): Promise<PageApiStatus[]> => []);
+  discover = vi.fn(async (): Promise<SiteApiStatus[]> => []);
   requestAccessSpy = vi.fn(
-    async (apiId: string, _options?: ApiAccessRequestOptions): Promise<PageApiStatus> => ({
+    async (apiId: string, _options?: ApiAccessRequestOptions): Promise<SiteApiStatus> => ({
       id: apiId,
       name: apiId,
       hosts: ["api.github.com"],
@@ -77,7 +77,7 @@ class FakeShellBridge extends RpcTarget {
     return this.discover();
   }
 
-  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<SiteApiStatus> {
     return this.requestAccessSpy(apiId, options);
   }
 
@@ -215,9 +215,10 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
 
   it("starts live queries while API discovery is pending and shares the pending list", async () => {
     const shell = new FakeShellBridge();
-    const pending = Promise.withResolvers<PageApiStatus[]>();
+    const pending = Promise.withResolvers<SiteApiStatus[]>();
     const apis = shell.discover.mockReturnValueOnce(pending.promise);
     await withShell(shell, async ({ db, site }) => {
+      expect(site.db).toBe(db);
       const list = site.apis.list();
       const notes = db.collection("notes").live();
       try {
@@ -236,7 +237,7 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
 
   it("keeps the database usable and allows a retry after discovery fails", async () => {
     const shell = new FakeShellBridge();
-    const pending = Promise.withResolvers<PageApiStatus[]>();
+    const pending = Promise.withResolvers<SiteApiStatus[]>();
     shell.discover.mockReturnValueOnce(pending.promise);
     await withShell(shell, async ({ site, db }) => {
       const list = site.apis.list();
@@ -263,8 +264,8 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
 
   it("forwards site.apis.open(name).requestAccess(...) and clears cached discovery", async () => {
     const shell = new FakeShellBridge();
-    const initialList = Promise.withResolvers<PageApiStatus[]>();
-    const githubStatus: PageApiStatus = {
+    const initialList = Promise.withResolvers<SiteApiStatus[]>();
+    const githubStatus: SiteApiStatus = {
       id: "github",
       provider: "github",
       name: "GitHub",
@@ -315,7 +316,7 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
 
   it("fetches fresh status in site.apis.open(name).status() and normalizes requestAccess RPC errors", async () => {
     const shell = new FakeShellBridge();
-    const githubStatus: PageApiStatus = {
+    const githubStatus: SiteApiStatus = {
       id: "github",
       provider: "github",
       name: "GitHub",

@@ -17,12 +17,12 @@ await db.collection("posts").create({
 });
 ```
 
-- Files under **1 MiB** upload in a single request (`POST /v1/orgs/:orgId/dbs/:dbId/assets/upload`).
+- Files under **1 MiB** upload in a single request (`POST /v1/orgs/:orgId/sites/:siteId/assets/upload`).
 - Larger files (up to **5 GiB**) use a 2-phase upload: `createAssetIntent`, then the upload it describes (one `PUT`, or the file in parts, below), then attach `{ "$asset": "ast_..." }` to a record. The SDK does all of it for you, and reads a `File` or `Blob` part by part instead of loading it into memory.
 - Every upload is a file of its own, even when its content matches another file's.
 - An intent describes the upload one of two ways. With `uploadUrl` (a file up to 32 MiB), `PUT` the whole file there. With `multipart` instead (a larger file), upload it in parts, as in the example below. Either way the intent is all you need: every upload and download goes through Flamingo.
 - An upload URL stores the file once: send the returned `uploadHeaders` exactly. Once the file is uploaded, the URL cannot replace it, even before the file is attached to a record; to change a file, upload a new one.
-- Unreferenced files are kept for **30 days** after the last record referencing them stops doing so, then deleted. That is as far back as a rollback (`database_manage({ action: "rollback" })`) reaches, so rolling a database back never brings back a record whose file is gone. (A file you upload but never attach to a record is discarded when its upload URL expires.)
+- Unreferenced files are kept for **30 days** after the last record referencing them stops doing so, then deleted. That is as far back as a rollback (`site_manage({ action: "rollback" })`) reaches, so rolling a database back never brings back a record whose file is gone. (A file you upload but never attach to a record is discarded when its upload URL expires.)
 
 ### Uploading in parts
 

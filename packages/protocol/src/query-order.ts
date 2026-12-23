@@ -28,7 +28,7 @@ export function getDataFieldValue(data: Record<string, unknown>, fieldPath: stri
 
 /**
  * The value equality and ordering compare: timestamps as epoch milliseconds (or their text when
- * unparseable), `$ref` / `$dbRef` markers as their target.
+ * unparseable), `$ref` / `$siteRef` markers as their target.
  */
 export function normalizeComparable(v: unknown): unknown {
   if (v !== null && typeof v === "object" && !Array.isArray(v)) {
@@ -38,7 +38,7 @@ export function normalizeComparable(v: unknown): unknown {
       return Number.isFinite(ms) ? ms : obj.$ts;
     }
     if (typeof obj.$ref === "string" && obj.$ref.length > 0) return obj.$ref;
-    if (typeof obj.$dbRef === "string" && obj.$dbRef.length > 0) return obj.$dbRef;
+    if (typeof obj.$siteRef === "string" && obj.$siteRef.length > 0) return obj.$siteRef;
   }
   return v;
 }

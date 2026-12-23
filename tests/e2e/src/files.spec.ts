@@ -20,7 +20,7 @@ const LARGE_BYTES = PART_BYTES + 3 * 1024 * 1024;
 /** Commit a file to a record and read the record back: the file as its expanded `$asset` value. */
 async function commitAndRead(org: Org, databaseId: string, id: string, assetId: string): Promise<ExpandedAsset> {
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: [{ op: "create", collection: "files", id, data: { name: id, file: { $asset: assetId } } }],
   });
   const record = await org.client(databaseId).collection("files").get(id);
@@ -105,7 +105,7 @@ test.describe("files are uploaded and downloaded through Worker-signed URLs", ()
     const afterAbort = await fetch(second.multipart!.complete.url, { method: "POST" });
     expect((await errorOf(afterAbort)).code).toBe("NOT_FOUND");
     const commit = await org.mcp.fails("records_mutate", {
-      databaseId,
+      siteId: databaseId,
       operations: [{ op: "create", collection: "files", id: "abandoned", data: { file: { $asset: second.assetId } } }],
     });
     expect(commit.code).toMatch(/ASSET_NOT_UPLOADED|NOT_FOUND/);

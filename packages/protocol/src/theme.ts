@@ -2,7 +2,7 @@ import { z } from "zod";
 import { UNSAFE_CSS_VALUE_RE } from "./embed.ts";
 
 export type ThemeAppearance = "dark" | "light" | "system";
-export type PageThemeMode = "inherit" | "flamingo" | "none";
+export type SiteThemeMode = "inherit" | "flamingo" | "none";
 
 export const MAX_ORG_THEME_CUSTOM_CSS_BYTES = 64 * 1024;
 export const MAX_ORG_THEME_GUIDELINES_CHARS = 4_000;
@@ -550,7 +550,7 @@ function renderThemeStylesheetLinks(theme: OrgThemeInput | null): string[] {
 }
 
 /** Render the `<style>` CSS body for a hosted site page. */
-export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: SiteThemeMode = "inherit"): string {
   if (mode === "none") return "";
   const effectiveRecord = mode === "flamingo" ? null : record;
   const resolved = resolveOrgTheme(effectiveRecord);
@@ -563,7 +563,7 @@ export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThem
 }
 
 /** Render `<link>` (Google Fonts + org `/npm/` token sheets) + `<style id="flamingo-theme">` for `<head>`. */
-export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: SiteThemeMode = "inherit"): string {
   if (mode === "none") return "";
   const effectiveRecord = mode === "flamingo" ? null : record;
   const css = renderSiteThemeCss(effectiveRecord, mode);
@@ -578,7 +578,7 @@ export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: P
  * Flamingo shell (`/sites/...`) so the top bar and built-in overlays inherit the org's theme
  * without executing arbitrary page `customCss` rules in the authenticated shell.
  */
-export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: SiteThemeMode = "inherit"): string {
   const effectiveRecord = mode === "flamingo" ? null : record;
   const resolved = resolveOrgTheme(effectiveRecord);
   let css = renderThemeVariablesCss(resolved, effectiveRecord?.theme ?? null);
@@ -592,7 +592,7 @@ export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: 
 }
 
 /** Background CSS value for the outer shell page (`/sites/...`) to avoid flashes before iframe paint. */
-export function resolveShellBackgroundCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): {
+export function resolveShellBackgroundCss(record: OrgThemeRecord | null, mode: SiteThemeMode = "inherit"): {
   background: string;
   lightBackground?: string;
 } {

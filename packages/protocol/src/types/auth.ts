@@ -24,7 +24,7 @@ export interface ActorAgentContext {
   kind: "coding" | "runtime";
 }
 
-export interface DatabaseAgentInfo {
+export interface SiteAgentInfo {
   id: string;
   name: string;
   handle: string;
@@ -37,7 +37,7 @@ export interface MemberContext {
   isGuest?: boolean;
   id: string;
   roles: string[];
-  dbGrants: string[];
+  siteGrants: string[];
 }
 
 export type AgentSessionStatus = "active" | "paused" | "closed";
@@ -79,8 +79,8 @@ export interface AuthContext {
   uid: string | null;
   issuer: string | null;
   member: MemberContext | null;
-  /** Database-scoped roles (e.g. 'owner', 'editor', 'viewer') within the target DatabaseDO. */
-  dbRoles: string[];
+  /** Site-scoped roles (e.g. 'owner', 'editor', 'viewer') within the target site. */
+  siteRoles: string[];
   agent: AgentContext | null;
   /** Optional active agent metadata (populated for both headless agents and interactive MCP coding agents). */
   actorAgent?: ActorAgentContext | null;

@@ -254,8 +254,8 @@ export function ScheduleDialog({
     setSaveError(null);
     try {
       const endpoint = isEdit
-        ? `/api/console/databases/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(schedule.id)}`
-        : `/api/console/databases/${encodeURIComponent(databaseId)}/schedules`;
+        ? `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(schedule.id)}`
+        : `/api/console/sites/${encodeURIComponent(databaseId)}/schedules`;
       const res = await fetch(endpoint, {
         method: isEdit ? "PATCH" : "POST",
         headers: buildSessionHeaders(sessionId, {

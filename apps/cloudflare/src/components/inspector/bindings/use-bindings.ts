@@ -28,7 +28,7 @@ export function useBindings({
       setError(null);
       try {
         const res = await fetch(
-          `/api/console/databases/${encodeURIComponent(databaseId)}/bindings`,
+          `/api/console/sites/${encodeURIComponent(databaseId)}/bindings`,
           {
             signal,
             headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),

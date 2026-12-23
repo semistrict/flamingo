@@ -3,22 +3,22 @@ import type {
   AuditActor,
   AuditLogQueryInput,
   AuditLogQueryResponse,
-  DatabaseSummary,
-  DatabaseTemplateInfo,
-  DatabaseTemplateInput,
+  SiteSummary,
+  SiteTemplateInfo,
+  SiteTemplateInput,
   AgentSessionRecord,
   AssetIntentRequest,
   AssetIntentResponse,
   AuthContext,
   BatchOperation,
-  CloneDatabaseInput,
-  CreateDatabaseInput,
+  CloneSiteInput,
+  CreateSiteInput,
   CreateSessionInput,
-  DatabaseCopyResult,
+  SiteCopyResult,
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
-  OrgDefaultDbAccess,
+  OrgDefaultSiteAccess,
   QueryRequest,
   QueryRequestInput,
   QueryResponse,
@@ -34,7 +34,7 @@ import type { CommentsDatabaseRpcApi, SiteDatabaseRpcApi } from "./site.ts";
 import type { LogsQueryInput, LogsQueryResponse, LogsWatchInput, LogsWatchResponse } from "./logs.ts";
 import type { EnvInfo } from "./code.ts";
 
-export interface DatabaseFolder {
+export interface SiteFolder {
   id: string;
   orgId: string;
   name: string;
@@ -42,7 +42,7 @@ export interface DatabaseFolder {
   roleCount?: number;
 }
 
-export interface DatabaseMeta {
+export interface SiteMeta {
   id: string;
   orgId: string;
   name: string;
@@ -51,37 +51,37 @@ export interface DatabaseMeta {
   ownerId: string | null;
   folderId?: string | null;
   createdAt: string;
-  /** ISO timestamp of the latest recorded edit to this database (records, pages, rules, rename, etc.). */
+  /** ISO timestamp of the latest recorded edit to this site (records, git deploys, rules, rename, etc.). */
   updatedAt?: string | null;
-  /** Actor who most recently edited this database, when known. */
+  /** Actor who most recently edited this site, when known. */
   lastEditedBy?: AuditActor | null;
-  /** Short human-readable summary of the latest edit (e.g. "Published /", "Updated tasks"). */
+  /** Short human-readable summary of the latest edit (e.g. "Deployed site", "Updated tasks"). */
   lastEditSummary?: string | null;
-  /** Whether this database currently publishes at least one HTML page in `flamingo:pages`. */
+  /** Whether this site currently serves deployed HTML files. */
   hasSite?: boolean;
   /** Primary entry route for the hosted site (typically `"/"`), or `null` when `hasSite` is false. */
   siteRoute?: string | null;
   /** Canonical short hosted site URL (e.g. `https://<org>.<base>/<slug>/` or `/s/<org>/<slug>/`), or `null` when unavailable. */
   siteUrl?: string | null;
-  /** ISO timestamp of the latest `flamingo:pages` modification, or `null` when `hasSite` is false. */
+  /** ISO timestamp of the latest site deploy modification, or `null` when `hasSite` is false. */
   siteUpdatedAt?: string | null;
-  /** Version token combining the site's current page revision and org theme version for preview caching. */
+  /** Version token combining the site's current revision and org theme version for preview caching. */
   sitePreviewVersion?: string | null;
   /** Whether an up-to-date rendered site preview image is already cached for `sitePreviewVersion`. */
   sitePreviewCached?: boolean;
 }
 
 /** A clone and what was copied into it (`null` when its `id` already existed: a retry copies nothing). */
-export interface ClonedDatabase {
-  database: DatabaseMeta;
-  copied: DatabaseCopyResult | null;
+export interface ClonedSite {
+  site: SiteMeta;
+  copied: SiteCopyResult | null;
   /** The clone lacks documents of its source that its owner could not read (also said on a retry). */
   partial: boolean;
 }
 
 /**
- * A page shown inside another app, as the viewer that app vouches for. Only Flamingo's own shell
- * around the page holds this; the page gets no more than its `database()`.
+ * A site shown inside another app, as the viewer that app vouches for. Only Flamingo's own shell
+ * around the site holds this; the site gets no more than its `database()`.
  */
 export interface EmbeddedSiteRpcApi {
   database(): Promise<SiteDatabaseRpcApi>;
@@ -97,13 +97,13 @@ export interface OrgOverview {
   /** Normalized base host for org-subdomain site URLs (e.g. `"flamingo.semistrict.com"`), when configured. */
   siteSubdomainBase?: string | null;
   plan: string;
-  defaultDbAccess?: OrgDefaultDbAccess;
+  defaultSiteAccess?: OrgDefaultSiteAccess;
   /** True while this organization is an unclaimed temporary workspace. */
   temporary?: boolean;
   /** ISO 8601 timestamp when an unclaimed temporary workspace expires. */
   temporaryExpiresAt?: string | null;
-  databases: DatabaseMeta[];
-  folders: DatabaseFolder[];
+  sites: SiteMeta[];
+  folders: SiteFolder[];
   agents: Array<{
     id: string;
     name: string;
@@ -127,10 +127,10 @@ export interface CheckpointRecord {
 }
 
 /**
- * Capability granted only to principals holding the database-scoped `owner` role
- * (the user who created the database, or anyone they granted `owner`), or the org's admins.
+ * Capability granted only to principals holding the site-scoped `owner` role
+ * (the user who created the site, or anyone they granted `owner`), or the org's admins.
  */
-export interface DatabaseAdminRpcApi {
+export interface SiteAdminRpcApi {
   rulesGet(): Promise<ActiveRulesBundle>;
   rulesTest(input: RulesTestInput): Promise<RulesTestResult>;
   securityAudit(): Promise<SecurityAuditReport>;
@@ -140,14 +140,14 @@ export interface DatabaseAdminRpcApi {
   checkpoint(label?: string): Promise<CheckpointRecord>;
   rollback(checkpointId: string): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
-  /** This database's log of page console output, failed requests and outside API failures, newest first. */
+  /** This site's log of console output, failed requests and outside API failures, newest first. */
   logs(input?: LogsQueryInput): Promise<LogsQueryResponse>;
   /** Follow the log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
   watchLogs(input?: LogsWatchInput): Promise<LogsWatchResponse>;
 }
 
-/** Capability scoped to a single DatabaseDO for the authenticated caller. */
-export interface DatabaseRpcApi {
+/** Capability scoped to a single Site for the authenticated caller. */
+export interface SiteRpcApi {
   get(path: string): Promise<RecordEnvelope | null>;
   create(
     collection: string,
@@ -184,7 +184,7 @@ export interface DatabaseRpcApi {
     reason?: string;
     payload?: {
       orgId: string;
-      databaseId: string;
+      siteId: string;
       recordPath: string;
       fieldPath: string;
       sessionId: string | null;
@@ -195,7 +195,7 @@ export interface DatabaseRpcApi {
       issuedAt: string;
     };
   }>;
-  admin(): Promise<DatabaseAdminRpcApi>;
+  admin(): Promise<SiteAdminRpcApi>;
   /**
    * What this connection's `env` holds: the caller (`env.CALLER`), and the stored bindings
    * (`flamingo:bindings`) `allow invoke` admits it to (`env.<NAME>`). `env.DB` is this capability.
@@ -213,25 +213,25 @@ export interface DatabaseRpcApi {
 /** Capability scoped to an OrgDO after authenticating with an OIDC JWT, OAuth 2.1 token, or API key. */
 export interface OrgRpcApi {
   overview(): Promise<OrgOverview>;
-  /** Create a new isolated database in this organization. */
-  createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta>;
-  deleteDatabase(input: {
-    databaseId: string;
-    confirmDatabaseId: string;
-  }): Promise<{ deleted: true; databaseId: string }>;
-  renameDatabase(input: { databaseId: string; name: string }): Promise<DatabaseMeta>;
-  databaseSummary(input: { databaseId: string }): Promise<DatabaseSummary>;
-  createFolder(input: { name: string }): Promise<DatabaseFolder>;
-  renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder>;
+  /** Create a new isolated site in this organization. */
+  createSite(input: CreateSiteInput): Promise<SiteMeta>;
+  deleteSite(input: {
+    siteId: string;
+    confirmSiteId: string;
+  }): Promise<{ deleted: true; siteId: string }>;
+  renameSite(input: { siteId: string; name: string }): Promise<SiteMeta>;
+  siteSummary(input: { siteId: string }): Promise<SiteSummary>;
+  createFolder(input: { name: string }): Promise<SiteFolder>;
+  renameFolder(input: { folderId: string; name: string }): Promise<SiteFolder>;
   deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
-  moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
-  moveDatabases(input: {
-    databaseIds: string[];
+  moveSite(input: { siteId: string; folderId: string | null }): Promise<SiteMeta>;
+  moveSites(input: {
+    siteIds: string[];
     folderId: string | null;
-  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }>;
+  }): Promise<{ moved: SiteMeta[]; folderId: string | null }>;
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
-  usageReport(input?: { databaseId?: string }): Promise<UsageReport>;
-  database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi>;
+  usageReport(input?: { siteId?: string }): Promise<UsageReport>;
+  site(siteId: string, opts?: { sessionId?: string }): Promise<SiteRpcApi>;
 }
 
 /** Unauthenticated Cap'n Web root entrypoint exposed at `/rpc` (HTTP batch & WebSocket). */
@@ -245,12 +245,12 @@ export interface FlamingoRpcRootApi {
    * A hosted site's database as its viewer sees it: requires a signed-in member of the site's
    * organization (via same-origin browser session or preview cookie). Data-plane only (see `SiteDatabaseRpcApi`).
    */
-  site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi>;
+  site(input: { orgId: string; siteId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi>;
   /**
-   * A hosted site's page inside another app, as the viewer `credential` stands for (never the
+   * A hosted site inside another app, as the viewer `credential` stands for (never the
    * browser session: its frame may be on any site).
    */
-  embeddedSite(input: { orgId: string; databaseId: string; credential: string }): Promise<EmbeddedSiteRpcApi>;
+  embeddedSite(input: { orgId: string; siteId: string; credential: string }): Promise<EmbeddedSiteRpcApi>;
   /**
    * An attenuated database capability minted for the built-in Shell Comments UI.
    * Scoped strictly to `flamingo:comments` (and its `replies`/`reactions` subcollections) plus `actors()`,
@@ -258,6 +258,6 @@ export interface FlamingoRpcRootApi {
    */
   comments(input: {
     orgId: string;
-    databaseId: string;
+    siteId: string;
   }): Promise<CommentsDatabaseRpcApi>;
 }

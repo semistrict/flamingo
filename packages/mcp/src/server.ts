@@ -17,13 +17,13 @@ import {
 export interface CreateFlamingoMcpOptions {
   backend: FlamingoBackend;
   auth: AuthContext;
-  databaseAuth?(databaseId: string): Promise<AuthContext>;
+  siteAuth?(siteId: string): Promise<AuthContext>;
   /**
    * Meters each tool call, exactly once, whatever its outcome (every `/mcp` invocation counts):
-   * with its `databaseId` once its arguments are valid (before the command runs), without one when
-   * it is refused earlier (the caller's role, or invalid arguments, which name no database to trust).
+   * with its `siteId` once its arguments are valid (before the command runs), without one when
+   * it is refused earlier (the caller's role, or invalid arguments, which name no site to trust).
    */
-  recordToolCall?: (auth: AuthContext, toolName: string, databaseId?: string) => Promise<void>;
+  recordToolCall?: (auth: AuthContext, toolName: string, siteId?: string) => Promise<void>;
 }
 
 /** A tool result's text: the command's JSON output, or the canonical error envelope. */
@@ -54,7 +54,7 @@ function listedInputSchema(input: FlamingoCommand["input"]): StandardSchemaWithJ
  * The `/mcp` entrypoint to Flamingo's commands: one tool per command the caller's scopes
  * permit (progressive disclosure), each running the command against `backend` as `auth`.
  */
-export function createFlamingoMcpServer({ backend, auth, databaseAuth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
+export function createFlamingoMcpServer({ backend, auth, siteAuth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
   const server = new McpServer(
     { name: "flamingo", version: "0.1.0" },
     { instructions: `${PROJECT_SYNC_GUIDE}\n\n${SITE_THEME_GUIDE}\n\n${SITE_PREVIEW_GUIDE}` },
@@ -71,14 +71,14 @@ export function createFlamingoMcpServer({ backend, auth, databaseAuth, recordToo
       },
       async (rawInput: unknown) => {
         let metered = false;
-        const meter = async (databaseId?: string, caller = auth) => {
+        const meter = async (siteId?: string, caller = auth) => {
           metered = true;
-          await recordToolCall?.(caller, command.name, databaseId);
+          await recordToolCall?.(caller, command.name, siteId);
         };
         try {
           const output = await runCommand(command, backend, auth, rawInput, {
-            databaseAuth,
-            onValidated: (input, caller) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined, caller),
+            siteAuth,
+            onValidated: (input, caller) => meter(typeof input.siteId === "string" ? input.siteId : undefined, caller),
           });
           return command.formatResult ? { content: command.formatResult(output) } : textResult(output);
         } catch (err) {

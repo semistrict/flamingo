@@ -37,7 +37,7 @@ export function buildCliCommand(
       .filter((value): value is string => typeof value === "string" && /^[a-z][a-z0-9_-]*$/.test(value))
       .map((value) => value.replaceAll("_", "-")),
     path,
-    category: CATEGORY_BY_GROUP[path[0]!] ?? "Orgs, Databases & Sessions",
+    category: CATEGORY_BY_GROUP[path[0]!] ?? "Orgs, Sites & Sessions",
     summary: fixedAction !== undefined ? formatActionSummary(command, fixedAction) : command.title,
     supportsDryRun: true,
     description: [

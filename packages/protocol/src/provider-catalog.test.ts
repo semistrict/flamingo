@@ -4,9 +4,9 @@ import {
   ApiApproveBodySchema,
   findProviderById,
   matchProviderByHosts,
-  PAGE_API_GRANT_STATES,
-  PageApiGrantStateSchema,
-  PageApiSchema,
+  SITE_API_GRANT_STATES,
+  SiteApiGrantStateSchema,
+  SiteApiSchema,
   ProjectApiSpecSchema,
   PROVIDER_CATALOG,
 } from "./index.ts";
@@ -44,11 +44,11 @@ describe("provider-catalog & simplified API access contracts", () => {
   });
 
   it("uses the simplified grant states and access request / approval schemas", () => {
-    expect(PAGE_API_GRANT_STATES).toEqual(["ready", "needs_setup", "needs_grant", "needs_connect"]);
-    for (const state of PAGE_API_GRANT_STATES) {
-      expect(PageApiGrantStateSchema.parse(state)).toBe(state);
+    expect(SITE_API_GRANT_STATES).toEqual(["ready", "needs_setup", "needs_grant", "needs_connect"]);
+    for (const state of SITE_API_GRANT_STATES) {
+      expect(SiteApiGrantStateSchema.parse(state)).toBe(state);
     }
-    expect(PageApiGrantStateSchema.safeParse("needs_resource").success).toBe(false);
+    expect(SiteApiGrantStateSchema.safeParse("needs_resource").success).toBe(false);
 
     expect(ApiAccessRequestOptionsSchema.parse({})).toEqual({});
     expect(ApiAccessRequestOptionsSchema.parse({ reason: "Sync pull requests" })).toEqual({
@@ -61,13 +61,13 @@ describe("provider-catalog & simplified API access contracts", () => {
     expect(ApiApproveBodySchema.safeParse({ resources: [] }).success).toBe(false);
   });
 
-  it("rejects removed API subsetting, gatekeeper, and resource fields on PageApiSchema and ProjectApiSpecSchema", () => {
+  it("rejects removed API subsetting, gatekeeper, and resource fields on SiteApiSchema and ProjectApiSpecSchema", () => {
     const base = {
       name: "GitHub",
       hosts: ["api.github.com"],
       auth: { type: "connection", name: "github" },
     };
-    expect(PageApiSchema.parse(base)).toMatchObject({
+    expect(SiteApiSchema.parse(base)).toMatchObject({
       name: "GitHub",
       hosts: ["api.github.com"],
       paths: ["/"],
@@ -85,7 +85,7 @@ describe("provider-catalog & simplified API access contracts", () => {
       { ...base, resourceTypes: [{ kind: "repo", label: "Repo" }] },
       { ...base, auth: { type: "connection", name: "github", allowedOperations: [{ header: "X-Amz-Target", values: ["Get"] }] } },
     ]) {
-      expect(PageApiSchema.safeParse(bad).success).toBe(false);
+      expect(SiteApiSchema.safeParse(bad).success).toBe(false);
       expect(ProjectApiSpecSchema.safeParse(bad).success).toBe(false);
     }
     expect(ProjectApiSpecSchema.safeParse({ preset: "github", bundles: ["profile"] }).success).toBe(false);

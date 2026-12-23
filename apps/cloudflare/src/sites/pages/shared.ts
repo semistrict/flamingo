@@ -3,7 +3,7 @@ import type { Env } from "../../env.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
 
 export function databaseStub(env: Env, orgId: string, databaseId: string) {
-  return env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+  return env.DATABASE_DO.getByName(doNames.site(orgId, databaseId));
 }
 
 export function loadTheme(env: Env, orgId: string, timing: ServerTiming) {

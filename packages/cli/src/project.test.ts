@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FlamingoError, parseJsonc, type RecordEnvelope } from "@flamingo/protocol";
 import { runCli, type TransportFactory } from "./cli.ts";
-import { deriveProjectDatabaseName } from "./commands/workflows/project.ts";
+import { deriveProjectSiteName } from "./commands/workflows/project.ts";
 import { validateProjectOffline } from "./project.ts";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
@@ -15,8 +15,8 @@ const AUTH = {
   principalType: "user" as const,
   uid: "usr_owner",
   issuer: null,
-  member: { id: "mem_1", roles: ["admin"], dbGrants: ["*"] },
-  dbRoles: ["owner"],
+  member: { id: "mem_1", roles: ["admin"], siteGrants: ["*"] },
+  siteRoles: ["owner"],
   agent: null,
   session: null,
   claims: {},
@@ -117,36 +117,36 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
     const initJson = JSON.parse(initRes.stdout) as { files: string[]; gitInitialized: boolean };
     expect(initJson.files).toContain("flamingo.jsonc");
     expect(initJson.files).toContain("flamingo.rules");
-    expect(initJson.files).toContain("pages/index.html");
+    expect(initJson.files).toContain("site/index.html");
     expect(initJson.gitInitialized).toBe(true);
     await expect(access(join(projectDir, ".git"))).resolves.toBeUndefined();
 
     const rawManifest = await readFile(join(projectDir, "flamingo.jsonc"), "utf8");
-    expect(rawManifest).toContain("// Flamingo database project manifest");
+    expect(rawManifest).toContain("// Flamingo site project manifest");
     expect(parseJsonc<{ schemaVersion: number }>(rawManifest)).toMatchObject({
       schemaVersion: 1,
     });
 
     const validation = await validateProjectOffline(projectDir);
     expect(validation.rules).toMatchObject({ valid: true });
-    expect(validation.pages?.routes).toContain("/index.html");
+    expect(validation.site?.routes).toContain("/index.html");
   });
 
   it("supports `flamingo seed` with idempotency and offline --dry-run", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "seeded-app");
-    await mkdir(join(projectDir, "pages"), { recursive: true });
+    await mkdir(join(projectDir, "site"), { recursive: true });
     await writeFile(
       join(projectDir, "flamingo.jsonc"),
       `{
   "schemaVersion": 1,
   "name": "seeded-app",
-  "pages": { "dir": "pages", "spa": true },
+  "site": { "dir": "site", "spa": true },
   "seed": "seed.jsonc",
 }
 `,
     );
-    await writeFile(join(projectDir, "pages", "index.html"), "<!doctype html><h1>Seeded</h1>\n");
+    await writeFile(join(projectDir, "site", "index.html"), "<!doctype html><h1>Seeded</h1>\n");
     await writeFile(
       join(projectDir, "seed.jsonc"),
       `// Initial seed data
@@ -158,20 +158,20 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
 `,
     );
 
-    const dry = await run(["seed", projectDir, "--db", "db_live", "--dry-run"]);
+    const dry = await run(["seed", projectDir, "--site", "site_live", "--dry-run"]);
     expect(dry.code, dry.stderr).toBe(0);
     expect(JSON.parse(dry.stdout)).toMatchObject({
       dryRun: true,
-      databaseId: "db_live",
+      siteId: "site_live",
       seed: { documentCount: 1 },
     });
 
-    const first = await run(["seed", projectDir, "--db", "db_live"], { transport: mock.transport });
+    const first = await run(["seed", projectDir, "--site", "site_live"], { transport: mock.transport });
     expect(first.code, first.stderr).toBe(0);
     expect(JSON.parse(first.stdout).seed).toEqual({ created: 1, skipped: 0, total: 1 });
     expect(mock.records.has("channels/general")).toBe(true);
 
-    const second = await run(["seed", projectDir, "--db", "db_live"], { transport: mock.transport });
+    const second = await run(["seed", projectDir, "--site", "site_live"], { transport: mock.transport });
     expect(second.code, second.stderr).toBe(0);
     expect(JSON.parse(second.stdout).seed).toEqual({ created: 0, skipped: 1, total: 1 });
   });
@@ -202,14 +202,14 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
   });
 
   it("derives project database names from both POSIX and Windows paths (L4)", () => {
-    expect(deriveProjectDatabaseName("C:\\Users\\alice\\my-app")).toBe("my-app");
-    expect(deriveProjectDatabaseName("C:\\Users\\alice\\my-app\\")).toBe("my-app");
-    expect(deriveProjectDatabaseName("C:/Users/alice/my-app/")).toBe("my-app");
-    expect(deriveProjectDatabaseName("/Users/alice/my-app")).toBe("my-app");
-    expect(deriveProjectDatabaseName("/Users/alice/my-app/")).toBe("my-app");
-    expect(deriveProjectDatabaseName("my-app")).toBe("my-app");
-    expect(deriveProjectDatabaseName("C:\\")).toBe("flamingo-app");
-    expect(deriveProjectDatabaseName("/")).toBe("flamingo-app");
-    expect(deriveProjectDatabaseName("")).toBe("flamingo-app");
+    expect(deriveProjectSiteName("C:\\Users\\alice\\my-app")).toBe("my-app");
+    expect(deriveProjectSiteName("C:\\Users\\alice\\my-app\\")).toBe("my-app");
+    expect(deriveProjectSiteName("C:/Users/alice/my-app/")).toBe("my-app");
+    expect(deriveProjectSiteName("/Users/alice/my-app")).toBe("my-app");
+    expect(deriveProjectSiteName("/Users/alice/my-app/")).toBe("my-app");
+    expect(deriveProjectSiteName("my-app")).toBe("my-app");
+    expect(deriveProjectSiteName("C:\\")).toBe("flamingo-app");
+    expect(deriveProjectSiteName("/")).toBe("flamingo-app");
+    expect(deriveProjectSiteName("")).toBe("flamingo-app");
   });
 });

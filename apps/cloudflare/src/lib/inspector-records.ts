@@ -205,14 +205,14 @@ export function inferQuickFilterFacets(records: readonly InspectorRecordItem[]):
   return candidates.slice(0, 3).map(({ field, chips }) => ({ field, chips }));
 }
 
-/** Whether `value` is a Flamingo marker object (`$ts`, `$asset`, `$dbRef`, `$ref`, `$secret`, `$identity`). */
+/** Whether `value` is a Flamingo marker object (`$ts`, `$asset`, `$siteRef`, `$ref`, `$secret`, `$identity`). */
 export function isFlamingoMarkerObject(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
   return (
     typeof obj.$ts === "string" ||
     typeof obj.$asset === "string" ||
-    typeof obj.$dbRef === "string" ||
+    typeof obj.$siteRef === "string" ||
     typeof obj.$ref === "string" ||
     typeof obj.$identity === "string" ||
     obj.$secret === true

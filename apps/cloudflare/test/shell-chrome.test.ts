@@ -1,4 +1,4 @@
-import { FlamingoError, type PageApiStatus } from "@flamingo/protocol";
+import { FlamingoError, type SiteApiStatus } from "@flamingo/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CHROME_EXPAND_COOLDOWN_MS,
@@ -13,7 +13,7 @@ import { createScrollCollapseController } from "../src/browser/chrome/scroll-col
 import { CHROME_STYLE } from "../src/browser/chrome/styles.ts";
 import { CONTROLS_CSS } from "../src/browser/comments/styles.ts";
 
-function apiStatus(overrides: Partial<PageApiStatus> & { id: string }): PageApiStatus {
+function apiStatus(overrides: Partial<SiteApiStatus> & { id: string }): SiteApiStatus {
   return {
     name: null,
     hosts: ["api.example.com"],
@@ -454,7 +454,7 @@ describe("describeApiConnection", () => {
           connected: null,
           connectionName: null,
           grantState: "ready",
-          credentialSource: "database",
+          credentialSource: "site",
           personalSupported: false,
         }),
       ),
@@ -569,7 +569,7 @@ describe("createPageMenuPopover", () => {
       onSetAppearance,
       viewAsMember: false,
       onToggleViewAsMember,
-      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      apisUrl: "/v1/orgs/org_1/sites/db_1/apis",
       onOpenApiAccess,
       fetcher: fetcher as unknown as typeof fetch,
     });
@@ -587,7 +587,7 @@ describe("createPageMenuPopover", () => {
     await flushAsync();
 
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledWith("/v1/orgs/org_1/dbs/db_1/apis", {
+    expect(fetcher).toHaveBeenCalledWith("/v1/orgs/org_1/sites/db_1/apis", {
       headers: { "X-Flamingo-Site": "1", "Cache-Control": "no-store" },
     });
     expect(handle.isOpen()).toBe(true);
@@ -623,7 +623,7 @@ describe("createPageMenuPopover", () => {
 
     const links = popover.findAll((node) => node.tagName === "A");
     expect(links.some((l) => l.href === "/console/settings/connections" && l.target === "_blank" && l.rel === "noopener")).toBe(true);
-    expect(links.some((l) => l.href === "/console/databases/db_1" && l.collectText().includes("Inspect database"))).toBe(true);
+    expect(links.some((l) => l.href === "/console/sites/db_1" && l.collectText().includes("Inspect site"))).toBe(true);
 
     // Escape closes menu and restores focus to trigger.
     doc.dispatch("keydown", { key: "Escape" });
@@ -636,7 +636,7 @@ describe("createPageMenuPopover", () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ apis: [] }), { status: 200 }));
     const handle = createPageMenuPopover({
       databaseId: "db_1",
-      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      apisUrl: "/v1/orgs/org_1/sites/db_1/apis",
       onOpenApiAccess: vi.fn(async () => undefined),
       fetcher: fetcher as unknown as typeof fetch,
     });
@@ -653,7 +653,7 @@ describe("createPageMenuPopover", () => {
 
   it("wires Connect / Use personal token to onOpenApiAccess and Disconnect to DELETE .../connection with refresh", async () => {
     const doc = setupFakeDocument();
-    let currentApis: PageApiStatus[] = [
+    let currentApis: SiteApiStatus[] = [
       apiStatus({
         id: "github",
         name: "GitHub <script>alert(1)</script>",
@@ -675,7 +675,7 @@ describe("createPageMenuPopover", () => {
 
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
-      if (init?.method === "DELETE" && url === "/v1/orgs/org_1/dbs/db_1/apis/github/connection") {
+      if (init?.method === "DELETE" && url === "/v1/orgs/org_1/sites/db_1/apis/github/connection") {
         currentApis = [
           apiStatus({
             id: "github",
@@ -700,7 +700,7 @@ describe("createPageMenuPopover", () => {
 
     const handle = createPageMenuPopover({
       databaseId: "db_1",
-      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      apisUrl: "/v1/orgs/org_1/sites/db_1/apis",
       onOpenApiAccess,
       fetcher: fetcher as unknown as typeof fetch,
     });
@@ -722,7 +722,7 @@ describe("createPageMenuPopover", () => {
     await flushAsync();
     await flushAsync();
 
-    expect(fetcher).toHaveBeenCalledWith("/v1/orgs/org_1/dbs/db_1/apis/github/connection", {
+    expect(fetcher).toHaveBeenCalledWith("/v1/orgs/org_1/sites/db_1/apis/github/connection", {
       method: "DELETE",
       headers: { "X-Flamingo-Site": "1", "Cache-Control": "no-store" },
     });
@@ -745,7 +745,7 @@ describe("createPageMenuPopover", () => {
 
   it("routes Disconnect through onDisconnectApi and surfaces shared-view errors cleanly without crashing", async () => {
     setupFakeDocument();
-    const apis: PageApiStatus[] = [
+    const apis: SiteApiStatus[] = [
       apiStatus({
         id: "github",
         name: "GitHub",
@@ -778,7 +778,7 @@ describe("createPageMenuPopover", () => {
 
     const handle = createPageMenuPopover({
       databaseId: "db_1",
-      apisUrl: "/v1/orgs/org_1/dbs/db_1/apis",
+      apisUrl: "/v1/orgs/org_1/sites/db_1/apis",
       onOpenApiAccess,
       onDisconnectApi,
       fetcher: fetcher as unknown as typeof fetch,
@@ -918,7 +918,7 @@ describe("uniform 28px pill styling & mountChrome top bar", () => {
         realtime,
         appearancePreference: "system",
         onSetAppearance: vi.fn(),
-        apisUrl: "/v1/orgs/org_1/dbs/db_tracker/apis",
+        apisUrl: "/v1/orgs/org_1/sites/db_tracker/apis",
         onOpenApiAccess: vi.fn(async () => undefined),
         onCollapsedChange,
         fetcher: fetcher as unknown as typeof fetch,

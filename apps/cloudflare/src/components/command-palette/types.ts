@@ -14,7 +14,7 @@ export interface CommandPaletteProps {
   compactTrigger?: boolean;
 }
 
-export type CommandGroup = "Current Database" | "Databases" | "Views" | "Settings" | "Actions";
+export type CommandGroup = "Current Site" | "Sites" | "Views" | "Settings" | "Actions";
 
 export interface PaletteItem {
   id: string;
@@ -40,8 +40,8 @@ export interface PaletteSection {
 }
 
 export const GROUP_ORDER: ReadonlyArray<CommandGroup> = [
-  "Current Database",
-  "Databases",
+  "Current Site",
+  "Sites",
   "Views",
   "Settings",
   "Actions",

@@ -33,7 +33,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const db2 = await orgStub.createDatabase({ name: "Second App", ownerId: t.owner.uid! });
 
     // Owner stars db2; other member does NOT see it starred
-    const starred = await t.backend.workspaceSetStarred(t.owner, { databaseId: db2.id, starred: true });
+    const starred = await t.backend.workspaceSetStarred(t.owner, { siteId: db2.id, starred: true });
     expect(starred.starred).toBe(true);
     expect(starred.starredAt).toBeTruthy();
     expect((await otherMember.getDatabaseWorkspaceState(db2.id))?.starred ?? false).toBe(false);
@@ -54,18 +54,18 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     await t.dbStub.createRecord(t.owner, "tasks", { title: "Ship inbox" });
 
     const summary = await t.backend.orgWorkspace(t.owner);
-    expect(summary.starred.map((s) => s.databaseId)).toEqual([db2.id]);
-    expect(summary.recentlyOpened.map((r) => ({ id: r.databaseId, surface: r.lastOpenedSurface }))).toEqual([
+    expect(summary.starred.map((s) => s.siteId)).toEqual([db2.id]);
+    expect(summary.recentlyOpened.map((r) => ({ id: r.siteId, surface: r.lastOpenedSurface }))).toEqual([
       { id: db2.id, surface: "site" },
       { id: t.databaseId, surface: "inspector" },
     ]);
 
-    const editedDb1 = summary.recentlyEdited.find((d) => d.databaseId === t.databaseId);
+    const editedDb1 = summary.recentlyEdited.find((d) => d.siteId === t.databaseId);
     expect(editedDb1?.lastEditSummary).toContain("tasks");
     expect(editedDb1?.editedByMeAt).toBeTruthy();
 
     // Unstarring removes from starred list while keeping open history
-    await t.backend.workspaceSetStarred(t.owner, { databaseId: db2.id, starred: false });
+    await t.backend.workspaceSetStarred(t.owner, { siteId: db2.id, starred: false });
     const afterUnstar = await t.backend.orgWorkspace(t.owner);
     expect(afterUnstar.starred).toEqual([]);
     expect(afterUnstar.recentlyOpened).toHaveLength(2);
@@ -83,7 +83,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     expect(memberUnread.unreadCount).toBe(1);
     expect(memberUnread.events[0]).toMatchObject({
       kind: "role.set",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       readAt: null,
     });
 
@@ -127,7 +127,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const ownerUnreadAfterConn = await ownerMember.queryInbox({ filter: "unread" });
     expect(ownerUnreadAfterConn.events.some((e) => e.kind === "connection.manage")).toBe(true);
 
-    // Destructive / rollback events (`database.delete`, `checkpoint.rollback`) ONLY notify OTHER
+    // Destructive / rollback events (`site.delete`, `checkpoint.rollback`) ONLY notify OTHER
     // stakeholders (never the acting user's own delete/rollback unless forceUnreadForUserIds includes them).
     await ownerMember.markInboxRead({ all: true });
     await otherMember.markInboxRead({ all: true });
@@ -152,7 +152,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       orgId,
       databaseId: t.databaseId,
       databaseName: "Demo",
-      kind: "database.delete",
+      kind: "site.delete",
       title: "Deleted Demo",
       actor: { type: "user", id: t.owner.uid!, name: "Owner", source: "console" },
       recipientUserIds: [t.owner.uid!, t.member.uid!],
@@ -161,7 +161,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     });
     expect((await ownerMember.getWorkspaceState()).inboxLastSeq).toBe(ownerSeqBeforeRollback);
     const memberUnreadAfterDelete = await otherMember.queryInbox({ filter: "unread" });
-    expect(memberUnreadAfterDelete.events.some((e) => e.kind === "database.delete")).toBe(true);
+    expect(memberUnreadAfterDelete.events.some((e) => e.kind === "site.delete")).toBe(true);
 
     // Verify exported INBOX_NOTIFICATION_KINDS matches the exact human-worthy allowlist
     expect([...INBOX_NOTIFICATION_KINDS].sort()).toEqual(
@@ -172,7 +172,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
         "comment.reply",
         "comment.resolve",
         "connection.manage",
-        "database.delete",
+        "site.delete",
         "notification",
         "role.set",
       ].sort(),
@@ -181,16 +181,16 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // Coalescing repeated notifications with the same dedupeKey increments repeatCount and keeps 1 row
     const first = await ownerMember.appendInboxEvent({
       kind: "records.write",
-      databaseId: t.databaseId,
-      databaseName: "Demo",
+      siteId: t.databaseId,
+      siteName: "Demo",
       title: "Updated tasks",
       dedupeKey: "burst-1",
       markRead: false,
     });
     const second = await ownerMember.appendInboxEvent({
       kind: "records.write",
-      databaseId: t.databaseId,
-      databaseName: "Demo",
+      siteId: t.databaseId,
+      siteName: "Demo",
       title: "Updated tasks",
       dedupeKey: "burst-1",
       markRead: false,
@@ -201,11 +201,11 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     expect(allAfterBurst.events.filter((e) => e.kind === "records.write")).toHaveLength(1);
 
     // Muting a database marks automatic events read automatically, while explicit notifications stay unread
-    await t.backend.workspaceSetMuted(t.owner, { databaseId: t.databaseId, muted: true });
+    await t.backend.workspaceSetMuted(t.owner, { siteId: t.databaseId, muted: true });
     const mutedEvent = await ownerMember.appendInboxEvent({
       kind: "rules.apply",
-      databaseId: t.databaseId,
-      databaseName: "Demo",
+      siteId: t.databaseId,
+      siteName: "Demo",
       title: "Applied rules v2",
       markRead: false,
     });
@@ -214,7 +214,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const directNotif = await t.backend.inboxNotify(t.owner, {
       title: "Approval needed",
       body: "Agent finished drafting the dashboard",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
     });
     expect(directNotif.readAt).toBeNull();
     expect(directNotif.kind).toBe("notification");
@@ -268,36 +268,36 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // Seed unread events across multiple categories and databases
     const aMention = await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbA,
-      databaseName: "Alpha",
+      siteId: dbA,
+      siteName: "Alpha",
       title: "Mention in Alpha",
       markRead: false,
     });
     const aReply = await ownerMember.appendInboxEvent({
       kind: "comment.reply",
-      databaseId: dbA,
-      databaseName: "Alpha",
+      siteId: dbA,
+      siteName: "Alpha",
       title: "Reply in Alpha",
       markRead: false,
     });
     const aPublish = await ownerMember.appendInboxEvent({
-      kind: "pages.publish",
-      databaseId: dbA,
-      databaseName: "Alpha",
+      kind: "git.deploy",
+      siteId: dbA,
+      siteName: "Alpha",
       title: "Publish in Alpha",
       markRead: false,
     });
     const bMention = await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbB,
-      databaseName: "Beta",
+      siteId: dbB,
+      siteName: "Beta",
       title: "Mention in Beta",
       markRead: false,
     });
     const bPublish = await ownerMember.appendInboxEvent({
-      kind: "pages.publish",
-      databaseId: dbB,
-      databaseName: "Beta",
+      kind: "git.deploy",
+      siteId: dbB,
+      siteName: "Beta",
       title: "Publish in Beta",
       markRead: false,
     });
@@ -305,13 +305,13 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // 1. Mark read scoped by kinds + databaseId (also verify deduplication of kinds)
     const markedCommentsA = await ownerMember.markInboxRead({
       all: true,
-      databaseId: dbA,
+      siteId: dbA,
       kinds: ["comment.mention", "comment.reply", "comment.mention"],
     });
     expect(markedCommentsA).toEqual({
       updated: 2,
       unreadCount: 3,
-      unreadByKind: { "pages.publish": 1 },
+      unreadByKind: { "git.deploy": 1 },
     });
 
     const unreadAfterStep1 = await ownerMember.queryInbox({ filter: "unread" });
@@ -322,12 +322,12 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // 2. upToSeq with kinds (without databaseId) marks only matching kind <= upToSeq
     const markedUpToPublish = await ownerMember.markInboxRead({
       upToSeq: aPublish.seq,
-      kinds: ["pages.publish"],
+      kinds: ["git.deploy"],
     });
     expect(markedUpToPublish).toEqual({
       updated: 1,
       unreadCount: 2,
-      unreadByKind: { "comment.mention": 1, "pages.publish": 1 },
+      unreadByKind: { "comment.mention": 1, "git.deploy": 1 },
     });
 
     const unreadAfterStep2 = await ownerMember.queryInbox({ filter: "unread" });
@@ -336,8 +336,8 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // 3. Seed a read comment.mention in dbB too so archiving dbA comments proves dbB stays untouched
     const bReadMention = await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbB,
-      databaseName: "Beta",
+      siteId: dbB,
+      siteName: "Beta",
       title: "Already read mention in Beta",
       markRead: true,
     });
@@ -345,7 +345,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // Archive read events scoped to comment.mention + comment.reply in dbA
     const archivedCommentsA = await ownerMember.archiveInbox({
       allRead: true,
-      databaseId: dbA,
+      siteId: dbA,
       kinds: ["comment.mention", "comment.reply"],
     });
     expect(archivedCommentsA).toEqual({
@@ -370,24 +370,24 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // 4. Verify backend forwarding of databaseId + kinds
     const backendMarkedB = await t.backend.inboxMarkRead(t.owner, {
       all: true,
-      databaseId: dbB,
+      siteId: dbB,
       kinds: ["comment.mention"],
     });
     expect(backendMarkedB).toEqual({
       updated: 1,
       unreadCount: 1,
-      unreadByKind: { "pages.publish": 1 },
+      unreadByKind: { "git.deploy": 1 },
     });
 
     const backendArchivedB = await t.backend.inboxArchive(t.owner, {
       allRead: true,
-      databaseId: dbB,
+      siteId: dbB,
       kinds: ["comment.mention"],
     });
     expect(backendArchivedB).toEqual({
       updated: 2,
       unreadCount: 1,
-      unreadByKind: { "pages.publish": 1 },
+      unreadByKind: { "git.deploy": 1 },
     });
 
     // 5. Reject invalid / empty kinds with INVALID_QUERY
@@ -407,7 +407,14 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       "comment.mention",
       "comment.resolve",
     ]);
-    expect(kindsForInboxCategory("sites")).toEqual(["pages.publish", "pages.delete"]);
+    expect(kindsForInboxCategory("sites")).toEqual([
+      "site.create",
+      "site.clone",
+      "site.rename",
+      "site.move",
+      "site.delete",
+      "git.deploy",
+    ]);
 
     const covered = new Set<string>();
     for (const category of INBOX_CATEGORIES) {
@@ -436,31 +443,31 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     // Seed unread, read, and archived events across databases and kinds
     await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbA,
+      siteId: dbA,
       title: "Mention 1 in A",
       markRead: false,
     });
     await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbA,
+      siteId: dbA,
       title: "Mention 2 in A",
       markRead: false,
     });
     await ownerMember.appendInboxEvent({
-      kind: "pages.publish",
-      databaseId: dbA,
+      kind: "git.deploy",
+      siteId: dbA,
       title: "Publish in A",
       markRead: false,
     });
     await ownerMember.appendInboxEvent({
       kind: "comment.reply",
-      databaseId: dbA,
+      siteId: dbA,
       title: "Already read reply in A",
       markRead: true,
     });
     const toArchive = await ownerMember.appendInboxEvent({
       kind: "rules.apply",
-      databaseId: dbA,
+      siteId: dbA,
       title: "Archived rule in A",
       markRead: false,
     });
@@ -468,13 +475,13 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
 
     await ownerMember.appendInboxEvent({
       kind: "comment.reply",
-      databaseId: dbB,
+      siteId: dbB,
       title: "Unread reply in B",
       markRead: false,
     });
     await ownerMember.appendInboxEvent({
       kind: "notification",
-      databaseId: null,
+      siteId: null,
       title: "Org-wide alert",
       markRead: false,
     });
@@ -484,20 +491,20 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     expect(orgWide.unreadCount).toBe(5);
     expect(orgWide.unreadByKind).toEqual({
       "comment.mention": 2,
-      "pages.publish": 1,
+      "git.deploy": 1,
       "comment.reply": 1,
       notification: 1,
     });
 
     // Database-scoped query returns unreadByKind scoped to that database
-    const scopedA = await ownerMember.queryInbox({ filter: "all", databaseId: dbA });
+    const scopedA = await ownerMember.queryInbox({ filter: "all", siteId: dbA });
     expect(scopedA.unreadCount).toBe(5);
     expect(scopedA.unreadByKind).toEqual({
       "comment.mention": 2,
-      "pages.publish": 1,
+      "git.deploy": 1,
     });
 
-    const scopedB = await ownerMember.queryInbox({ filter: "unread", databaseId: dbB });
+    const scopedB = await ownerMember.queryInbox({ filter: "unread", siteId: dbB });
     expect(scopedB.unreadByKind).toEqual({
       "comment.reply": 1,
     });
@@ -530,19 +537,19 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
 
     const evMention = await ownerMember.appendInboxEvent({
       kind: "comment.mention",
-      databaseId: dbA,
+      siteId: dbA,
       title: "Mention in A",
       markRead: false,
     });
     const evPublish = await ownerMember.appendInboxEvent({
-      kind: "pages.publish",
-      databaseId: dbA,
+      kind: "git.deploy",
+      siteId: dbA,
       title: "Publish in A",
       markRead: false,
     });
     const evOtherDb = await ownerMember.appendInboxEvent({
       kind: "notification",
-      databaseId: dbB,
+      siteId: dbB,
       title: "Notice in B",
       markRead: false,
     });
@@ -554,11 +561,11 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const tReadStart = Date.now();
     const watchOnRead = ownerMember.watchInbox({ afterSeq: seq, unreadOnly: false, timeoutMs: 5_000 });
     const unreadOnlyOnRead = ownerMember.watchInbox({ afterSeq: seq, unreadOnly: true, timeoutMs: 80 });
-    const readRes = await ownerMember.markInboxRead({ eventId: evMention.id, databaseId: dbA });
+    const readRes = await ownerMember.markInboxRead({ eventId: evMention.id, siteId: dbA });
     expect(readRes).toEqual({
       updated: 1,
       unreadCount: 2,
-      unreadByKind: { "pages.publish": 1 },
+      unreadByKind: { "git.deploy": 1 },
     });
     const resAfterRead = await watchOnRead;
     expect(Date.now() - tReadStart).toBeLessThan(2_000);
@@ -567,7 +574,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       lastSeq: seq,
       unreadCount: 2,
       unreadByKind: {
-        "pages.publish": 1,
+        "git.deploy": 1,
         notification: 1,
       },
       timedOut: false,
@@ -578,7 +585,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       lastSeq: seq,
       unreadCount: 2,
       unreadByKind: {
-        "pages.publish": 1,
+        "git.deploy": 1,
         notification: 1,
       },
       timedOut: true,
@@ -589,20 +596,20 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const tArchiveStart = Date.now();
     const watchScopedOnArchive = ownerMember.watchInbox({
       afterSeq: seq,
-      databaseId: dbA,
+      siteId: dbA,
       unreadOnly: false,
       timeoutMs: 5_000,
     });
     const unreadOnlyOnArchive = ownerMember.watchInbox({
       afterSeq: seq,
-      databaseId: dbA,
+      siteId: dbA,
       unreadOnly: true,
       timeoutMs: 80,
     });
     const archiveRes = await ownerMember.archiveInbox({
       eventId: evPublish.id,
       archived: true,
-      databaseId: dbA,
+      siteId: dbA,
     });
     expect(archiveRes).toEqual({
       updated: 1,
@@ -631,7 +638,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     const tBulkStart = Date.now();
     const watchOnBulk = ownerMember.watchInbox({
       afterSeq: seq,
-      databaseId: dbB,
+      siteId: dbB,
       unreadOnly: false,
       timeoutMs: 5_000,
     });
@@ -660,7 +667,7 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
     });
     const freshUnread = await ownerMember.appendInboxEvent({
       kind: "notification",
-      databaseId: dbB,
+      siteId: dbB,
       title: "Fresh unread alert",
       markRead: false,
     });
@@ -784,8 +791,8 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       id: "ev_1",
       seq: 40,
       kind: "comment.mention" as const,
-      databaseId: "db_1",
-      databaseName: "Demo",
+      siteId: "db_1",
+      siteName: "Demo",
       title: "Fresh mention",
       body: null,
       href: null,

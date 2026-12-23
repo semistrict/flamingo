@@ -28,7 +28,7 @@ type Org = Awaited<ReturnType<typeof setupOrg>>;
 const absolute = (url: string) => (url.startsWith("/") ? `${ORIGIN}${url}` : url);
 
 async function proxyUpload(org: Org, databaseId: string, filename: string, mimeType: string, body: string) {
-  const res = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=${filename}`, {
+  const res = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=${filename}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${org.accessToken}`, "Content-Type": mimeType },
     body,
@@ -274,7 +274,7 @@ describe("asset GC claims what it deletes", () => {
     // An object whose queued deletion is due: GC then deletes from storage before anything else.
     if (opts.somethingQueued) {
       await runInDurableObject(dbStub, (_i, state) => {
-        state.storage.sql.exec("INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)", `orgs/${org.orgId}/dbs/${databaseId}/assets/ast_leftover`, 0);
+        state.storage.sql.exec("INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)", `orgs/${org.orgId}/sites/${databaseId}/assets/ast_leftover`, 0);
       });
     }
     let referenced: unknown = null;

@@ -25,17 +25,19 @@ const EXPECTED_BY_CATEGORY: Record<SpecificInboxCategory, readonly InboxEventKin
   ],
   notifications: ["notification"],
   data: [
-    "database.create",
-    "database.clone",
-    "database.rename",
-    "database.move",
-    "database.delete",
     "records.write",
     "rules.apply",
     "checkpoint.create",
     "checkpoint.rollback",
   ],
-  sites: ["pages.publish", "pages.delete"],
+  sites: [
+    "site.create",
+    "site.clone",
+    "site.rename",
+    "site.move",
+    "site.delete",
+    "git.deploy",
+  ],
 };
 
 describe("inbox-categories", () => {
@@ -54,7 +56,7 @@ describe("inbox-categories", () => {
       { value: "access", label: "Access & Approvals" },
       { value: "notifications", label: "Notifications" },
       { value: "data", label: "Database & Rollbacks" },
-      { value: "sites", label: "Sites & Pages" },
+      { value: "sites", label: "Sites & Deploys" },
     ]);
   });
 
@@ -67,7 +69,7 @@ describe("inbox-categories", () => {
     ]);
     expect(
       visibleInboxCategoryOptions({
-        events: [{ kind: "pages.publish" }],
+        events: [{ kind: "git.deploy" }],
       }).map((o) => o.value),
     ).toEqual(["all", "comments", "access", "notifications", "sites"]);
     expect(

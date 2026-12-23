@@ -12,10 +12,10 @@ import {
   matchProviderByHosts,
   type ApiAccessContext,
   type AuthContext,
-  type DatabaseMeta,
-  type PageApi,
-  type PageApiGrantState,
-  type PageApiStatus,
+  type SiteMeta,
+  type SiteApi,
+  type SiteApiGrantState,
+  type SiteApiStatus,
   type PersonalConnectionAccessState,
   type Provider,
 } from "@flamingo/protocol";
@@ -49,8 +49,8 @@ interface DatabaseScope {
 
 interface InspectedPageApi {
   id: string;
-  api: PageApi;
-  status: Omit<PageApiStatus, "connectUrl">;
+  api: SiteApi;
+  status: Omit<SiteApiStatus, "connectUrl">;
   consumer: Consumer | null;
 }
 
@@ -110,7 +110,7 @@ async function buildAccessState(
   scope: DatabaseScope,
   auth: AuthContext,
   inspected: InspectedPageApi,
-  dbMeta: DatabaseMeta | null,
+  dbMeta: SiteMeta | null,
   infoArg: ConnectionConsumerInspection | null | undefined,
   opts: { isSharedView: boolean; hasBearer: boolean },
 ) {
@@ -150,12 +150,12 @@ async function buildAccessState(
   const canSetup = isOrgAdmin || isMaintainer;
   const canApprove = Boolean(info && info.exists && !info.suspended && (isOrgAdmin || isMaintainer));
 
-  const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
+  const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/sites/${encodeURIComponent(scope.databaseId)}/apis`;
 
-  let authType: PageApi["auth"]["type"] = inspected.status.auth;
+  let authType: SiteApi["auth"]["type"] = inspected.status.auth;
   let tokens: "viewer" | "installer" | null = inspected.status.tokens;
   let connected: boolean | null = inspected.status.connected;
-  let grantState: PageApiGrantState = "ready";
+  let grantState: SiteApiGrantState = "ready";
   let needsGrant = false;
   let personalConnection: PersonalConnectionAccessState | null = null;
 
@@ -274,13 +274,13 @@ async function buildAccessState(
     canSetup,
     canApprove,
     setupUrl,
-    databaseTitle: dbMeta?.name ?? "Database",
+    siteTitle: dbMeta?.name ?? "Site",
     requestedScopes,
     requestedAutomation: Boolean(info?.automated),
     ...(personalConnection ? { personalConnection } : {}),
   };
 
-  const status: PageApiStatus = {
+  const status: SiteApiStatus = {
     id: inspected.id,
     ...(providerEntry ? { provider: providerEntry.id } : {}),
     name: inspected.api.name ?? null,
@@ -305,7 +305,7 @@ async function handleGetAccess(
   apiId: string,
 ): Promise<Response> {
   const { auth, isSharedView, hasBearer } = await resolveCaller(request, env, scope, "data:read");
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
   const [inspected, dbMeta] = await Promise.all([
     db.inspectPageApi(auth, apiId),
@@ -333,7 +333,7 @@ async function handleApprove(
       details: { issues: parsed.error.issues },
     });
   }
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
   const [inspected, dbMeta] = await Promise.all([
     db.inspectPageApi(auth, apiId),
@@ -375,7 +375,7 @@ async function handleRequestAdmin(
       details: { issues: parsed.error.issues },
     });
   }
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
   const [inspected, dbMeta, viewerName] = await Promise.all([
     db.inspectPageApi(auth, apiId),
@@ -422,7 +422,7 @@ async function handlePersonalConnect(
       details: { issues: parsed.error.issues },
     });
   }
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
   const org = env.ORG_DO.getByName(doNames.org(scope.orgId));
   const [inspected, dbMeta] = await Promise.all([
     db.inspectPageApi(auth, apiId),
@@ -537,7 +537,7 @@ async function handlePersonalConnect(
   return Response.json(updated.access, { headers: NO_STORE_HEADERS });
 }
 
-/** Route `/v1/orgs/:t/dbs/:d/apis/:apiId/{access,approve,request-admin,personal-connect}`. */
+/** Route `/v1/orgs/:org/sites/:site/apis/:apiId/{access,approve,request-admin,personal-connect}`. */
 export async function handleApiResourceRoute(
   request: Request,
   env: Env,

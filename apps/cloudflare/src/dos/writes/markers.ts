@@ -5,7 +5,7 @@ import {
   slugifyMentionHandle,
   type AuthContext,
 } from "@flamingo/protocol";
-import { isDatabaseOwner, processDbRefsForWrite } from "@flamingo/core";
+import { isDatabaseOwner, processSiteRefsForWrite } from "@flamingo/core";
 import type { DatabaseWritesDependencies, DatabaseWritesMeta } from "./types.ts";
 
 export function resolveCallerDisplayName(auth: AuthContext): string | null {
@@ -85,11 +85,11 @@ export async function resolveDbRefsForWrite(
   existingData?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const orgStub = deps.env.ORG_DO.getByName(doNames.org(meta.orgId));
-  const cache = new Map<string, { orgId: string; databaseId: string; name: string }>();
+  const cache = new Map<string, { orgId: string; siteId: string; name: string }>();
 
-  // Map existing $dbRef entries by (fieldPath, targetDatabaseId) so an unchanged dangling ref
-  // does not block unrelated updates on a record after the target DB is deleted.
-  const existingByField = new Map<string, { databaseId: string; orgId: string; name: string }>();
+  // Map existing $siteRef entries by (fieldPath, targetSiteId) so an unchanged dangling ref
+  // does not block unrelated updates on a record after the target site is deleted.
+  const existingByField = new Map<string, { siteId: string; orgId: string; name: string }>();
   if (existingData) {
     const collectExisting = (node: unknown, prefix: string): void => {
       if (Array.isArray(node)) {
@@ -100,11 +100,11 @@ export async function resolveDbRefsForWrite(
       }
       if (!node || typeof node !== "object") return;
       const obj = node as Record<string, unknown>;
-      if (typeof obj.$dbRef === "string" && obj.$dbRef.length > 0) {
-        existingByField.set(`${prefix}|${obj.$dbRef}`, {
-          databaseId: obj.$dbRef,
+      if (typeof obj.$siteRef === "string" && obj.$siteRef.length > 0) {
+        existingByField.set(`${prefix}|${obj.$siteRef}`, {
+          siteId: obj.$siteRef,
           orgId: typeof obj.orgId === "string" ? obj.orgId : meta.orgId,
-          name: typeof obj.name === "string" ? obj.name : obj.$dbRef,
+          name: typeof obj.name === "string" ? obj.name : obj.$siteRef,
         });
         return;
       }
@@ -115,28 +115,28 @@ export async function resolveDbRefsForWrite(
     collectExisting(existingData, "");
   }
 
-  return processDbRefsForWrite(
+  return processSiteRefsForWrite(
     data,
     async (ref) => {
       if (ref.targetOrgId && ref.targetOrgId !== meta.orgId) {
         throw new FlamingoError(
           "ORG_MISMATCH",
-          `Cross-org $dbRef to org '${ref.targetOrgId}' is not permitted.`,
+          `Cross-org $siteRef to org '${ref.targetOrgId}' is not permitted.`,
         );
       }
-      const hit = cache.get(ref.targetDatabaseId);
+      const hit = cache.get(ref.targetSiteId);
       if (hit) return hit;
-      const dbMeta = await orgStub.getDatabaseMeta(ref.targetDatabaseId);
-      if (!dbMeta) {
-        const prev = existingByField.get(`${ref.fieldPath}|${ref.targetDatabaseId}`);
+      const siteMeta = await orgStub.getDatabaseMeta(ref.targetSiteId);
+      if (!siteMeta) {
+        const prev = existingByField.get(`${ref.fieldPath}|${ref.targetSiteId}`);
         if (prev) return prev;
         throw new FlamingoError(
           "NOT_FOUND",
-          `Referenced database '${ref.targetDatabaseId}' not found in org '${meta.orgId}'.`,
+          `Referenced site '${ref.targetSiteId}' not found in org '${meta.orgId}'.`,
         );
       }
-      const resolved = { orgId: dbMeta.orgId, databaseId: dbMeta.id, name: dbMeta.name };
-      cache.set(ref.targetDatabaseId, resolved);
+      const resolved = { orgId: siteMeta.orgId, siteId: siteMeta.id, name: siteMeta.name };
+      cache.set(ref.targetSiteId, resolved);
       return resolved;
     },
     nowIso,

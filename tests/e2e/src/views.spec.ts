@@ -24,7 +24,7 @@ test("single-use links connect only the intended tab and isolate views until sto
     <div contenteditable="true" id="edit">Private draft</div><div style="height:1500px"></div>
   </body></html>`;
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: ["/details", "/other"].map((route) => ({
       op: "create", collection: "flamingo:pages", data: { route, contentType: "text/html", body },
     })),
@@ -32,7 +32,7 @@ test("single-use links connect only the intended tab and isolate views until sto
   const inThread = (thread: string) => async (...args: string[]) => {
     const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
       env: { FLAMINGO_CONFIG_DIR: stateRoot, FLAMINGO_TOKEN: org.token, FLAMINGO_URL: org.baseUrl,
-        FLAMINGO_DATABASE_ID: databaseId, T3CODE_THREAD_ID: thread },
+        FLAMINGO_SITE_ID: databaseId, T3CODE_THREAD_ID: thread },
     });
     return args.includes("--tree") ? stdout.trimEnd() : JSON.parse(stdout);
   };
@@ -87,7 +87,7 @@ test("single-use links connect only the intended tab and isolate views until sto
     where: { route: "/details" },
   });
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: [{ op: "update", path: detailsPages.records[0]!.path, data: { comments: false } }],
   });
   const second = await page.context().newPage();

@@ -7,14 +7,16 @@ import {
   matchApiPath,
   matchProviderByHosts,
   OAUTH_PRESETS,
-  PageApiSchema,
+  SiteApiSchema,
   ProjectApiSpecSchema,
   PROVIDER_CATALOG,
   resolveOAuthConfig,
   createId,
-  DatabaseNameSchema,
+  doNames,
+  isValidSiteId,
+  SiteNameSchema,
   defaultCloneName,
-  DatabaseProjectManifestSchema,
+  SiteProjectManifestSchema,
   FlamingoError,
   formatApiKey,
   googleFontsUrlForTheme,
@@ -37,12 +39,18 @@ import {
 } from "./index.ts";
 
 describe("@flamingo/protocol", () => {
-  it("generates prefixed time-sortable IDs", () => {
+  it("generates prefixed time-sortable IDs and validates site IDs", () => {
     const a = createId("org", 1_700_000_000_000);
     const b = createId("org", 1_700_000_001_000);
     expect(a.startsWith("org_")).toBe(true);
     expect(b.startsWith("org_")).toBe(true);
     expect(a < b).toBe(true);
+    const s = createId("site", 1_700_000_000_000);
+    expect(s.startsWith("site_")).toBe(true);
+    expect(isValidSiteId(s)).toBe(true);
+    expect(isValidSiteId("site_my-site_1")).toBe(true);
+    expect(isValidSiteId("db_123")).toBe(false);
+    expect(doNames.site(a, s)).toBe(`site:${a}:${s}`);
   });
 
   it("generates IDs that keep creation order within one millisecond", () => {
@@ -56,10 +64,10 @@ describe("@flamingo/protocol", () => {
     expect(later.startsWith("aud_")).toBe(true);
   });
 
-  it("names clones after their source, within the database name limit", () => {
+  it("names clones after their source, within the site name limit", () => {
     expect(defaultCloneName("billing")).toBe("billing (copy)");
     const long = defaultCloneName("x".repeat(64));
-    expect([long.length, long.endsWith(" (copy)"), DatabaseNameSchema.safeParse(long).success]).toEqual([64, true, true]);
+    expect([long.length, long.endsWith(" (copy)"), SiteNameSchema.safeParse(long).success]).toEqual([64, true, true]);
   });
 
   it("formats and parses prefix-routed API keys", () => {
@@ -284,10 +292,11 @@ describe("@flamingo/protocol", () => {
         "name": "agent-board", /* inline block comment */
         "description": "URLs like https://example.com//a/*b*/ stay intact",
         "rules": "flamingo.rules",
-        "pages": {
-          "dir": "pages",
+        "site": {
+          "dir": "site",
           "spa": true,
           "theme": "inherit",
+          "redirects": { "/old": "/new" },
           "routes": {
             "/embed.html": { "hideChrome": true, "theme": "none", },
           },
@@ -307,17 +316,17 @@ describe("@flamingo/protocol", () => {
       }
     `;
     const parsed = parseJsonc(raw, "flamingo.jsonc");
-    const manifest = DatabaseProjectManifestSchema.parse(parsed);
+    const manifest = SiteProjectManifestSchema.parse(parsed);
     expect(manifest.name).toBe("agent-board");
     expect(manifest.description).toBe("URLs like https://example.com//a/*b*/ stay intact");
-    expect(manifest.pages?.routes?.["/embed.html"]?.theme).toBe("none");
+    expect(manifest.site?.routes?.["/embed.html"]?.theme).toBe("none");
     expect(typeof manifest.apis).toBe("object");
 
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 
   it("validates optional starter metadata and explicit aws_oidc connection APIs in flamingo.jsonc manifests", () => {
-    const manifest = DatabaseProjectManifestSchema.parse(
+    const manifest = SiteProjectManifestSchema.parse(
       parseJsonc(`{
         "schemaVersion": 1,
         "name": "aws-ops",
@@ -356,17 +365,17 @@ describe("@flamingo/protocol", () => {
     expect(typeof manifest.apis === "object" && manifest.apis !== null && "aws" in manifest.apis).toBe(true);
 
     // Backwards compatibility: manifests without `starter` remain valid.
-    expect(DatabaseProjectManifestSchema.parse({ schemaVersion: 1, name: "legacy" }).starter).toBeUndefined();
+    expect(SiteProjectManifestSchema.parse({ schemaVersion: 1, name: "legacy" }).starter).toBeUndefined();
 
     // Reject invalid starter slugs and categories.
     expect(
-      DatabaseProjectManifestSchema.safeParse({
+      SiteProjectManifestSchema.safeParse({
         schemaVersion: 1,
         starter: { slug: "Bad_Slug", title: "X", summary: "Y", category: "ops" },
       }).success,
     ).toBe(false);
     expect(
-      DatabaseProjectManifestSchema.safeParse({
+      SiteProjectManifestSchema.safeParse({
         schemaVersion: 1,
         starter: { slug: "ok-slug", title: "X", summary: "Y", category: "unknown" },
       }).success,
@@ -413,7 +422,7 @@ describe("connection providers", () => {
       hosts: [host],
       auth: { type: "connection" as const, name: id },
     };
-    expect(PageApiSchema.parse(explicitApi)).toMatchObject({ hosts: [host], auth: { type: "connection", name: id, scopes: [], tools: [] } });
+    expect(SiteApiSchema.parse(explicitApi)).toMatchObject({ hosts: [host], auth: { type: "connection", name: id, scopes: [], tools: [] } });
     expect(ProjectApiSpecSchema.parse(explicitApi)).toMatchObject({ hosts: [host], auth: { type: "connection", name: id, scopes: [], tools: [] } });
     if (provider.oauth) {
       expect(provider.setup.oauth).toMatch(/^https:\/\//);
@@ -767,11 +776,11 @@ describe("connection providers", () => {
   });
 
   it("rejects protocol-relative and backslash open-redirect inbox hrefs", () => {
-    expect(sanitizeInboxHref("/sites/org_1/db_1/pricing#fl-comment=rec_1")).toBe(
-      "/sites/org_1/db_1/pricing#fl-comment=rec_1",
+    expect(sanitizeInboxHref("/sites/org_1/site_1/pricing#fl-comment=rec_1")).toBe(
+      "/sites/org_1/site_1/pricing#fl-comment=rec_1",
     );
-    expect(sanitizeInboxHref("/console/databases/db_1?tab=records")).toBe(
-      "/console/databases/db_1?tab=records",
+    expect(sanitizeInboxHref("/console/sites/site_1/records")).toBe(
+      "/console/sites/site_1/records",
     );
 
     for (const bad of [
@@ -789,7 +798,7 @@ describe("connection providers", () => {
     }
 
     expect(
-      InboxNotifySchema.safeParse({ title: "Hi", href: "/sites/org_1/db_1/pricing#fl-comment=rec_1" }).success,
+      InboxNotifySchema.safeParse({ title: "Hi", href: "/sites/org_1/site_1/pricing#fl-comment=rec_1" }).success,
     ).toBe(true);
   });
 });

@@ -98,13 +98,13 @@ export function callbackPage(
   message: string,
   apiId: string | null,
   setCookie: string,
-  databaseId?: string,
+  siteId?: string,
 ): Response {
   const nonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
   const notify = apiId
     ? `<script nonce="${nonce}">
 // The popup cut its opener (see the connect page): tell the site's shell over a same-origin channel.
-new BroadcastChannel(${JSON.stringify(API_CONNECTED_MESSAGE)}).postMessage(${JSON.stringify({ apiId, databaseId }).replaceAll("<", "\\u003c")});
+new BroadcastChannel(${JSON.stringify(API_CONNECTED_MESSAGE)}).postMessage(${JSON.stringify({ apiId, siteId }).replaceAll("<", "\\u003c")});
 setTimeout(() => window.close(), 300);
 </script>`
     : "";

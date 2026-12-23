@@ -22,9 +22,9 @@ export async function currentMember(env: Env, orgId: string, uid: string): Promi
 /** A thread only correlates calls within this authenticated principal and database. */
 export function threadAuth(env: Env, auth: AuthContext, thread: string | null) {
   if (!thread) return undefined;
-  return async (databaseId: string): Promise<AuthContext> => {
-    assertDatabaseGrant(auth, databaseId);
-    const db = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  return async (siteId: string): Promise<AuthContext> => {
+    assertDatabaseGrant(auth, siteId);
+    const db = env.DATABASE_DO.getByName(doNames.site(auth.orgId, siteId));
     const session = await db.threadSession(auth, thread);
     if (auth.session && auth.session.id !== session?.id) {
       throw new FlamingoError("SESSION_FORBIDDEN", "This credential is bound to another session.");
@@ -62,27 +62,27 @@ export async function currentMembership(env: Env, snapshot: AuthContext): Promis
   if (snapshot.principalType === "service") return snapshot;
   const member = snapshot.uid && await currentMember(env, snapshot.orgId, snapshot.uid);
   if (!member) throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
-  return { ...snapshot, ...refreshedMember(snapshot, member), dbRoles: [] };
+  return { ...snapshot, ...refreshedMember(snapshot, member), siteRoles: [] };
 }
 
 export async function databaseRoles(
   env: Env,
   auth: Pick<AuthContext, "orgId" | "uid" | "member" | "teams" | "isGuest"> &
     Partial<Pick<AuthContext, "principalType" | "temporary">>,
-  databaseId: string,
+  siteId: string,
 ): Promise<string[]> {
-  assertDatabaseGrant(auth, databaseId);
+  assertDatabaseGrant(auth, siteId);
   const teams = auth.teams ?? auth.member?.teams ?? [];
   const includeOrgMembers = isEligibleForOrgMemberRoles(auth);
   const roles = auth.uid
-    ? await env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
+    ? await env.DATABASE_DO.getByName(doNames.site(auth.orgId, siteId))
         .getPrincipalRoles(auth.uid, teams.map((team) => team.id), includeOrgMembers)
     : [];
-  if (auth.isGuest || auth.member?.isGuest) assertGuestGrant(auth.member, roles, databaseId);
+  if (auth.isGuest || auth.member?.isGuest) assertGuestGrant(auth.member, roles, siteId);
   return roles;
 }
 
-/** Guests have database access only. They cannot manage the shared catalog or inspect org-wide logs. */
+/** Guests have site access only. They cannot manage the shared catalog or inspect org-wide logs. */
 export function orgMemberOnly(auth: AuthContext): AuthContext {
   if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot manage or inspect organization-wide resources.");
@@ -90,21 +90,21 @@ export function orgMemberOnly(auth: AuthContext): AuthContext {
   return auth;
 }
 
-/** A wildcard grant alone never opens a database to a guest, even with permissive rules. */
-export function assertGuestGrant(member: MemberContext | null, dbRoles: string[], databaseId: string): void {
-  if (!dbRoles.length && !member?.dbGrants.includes(databaseId)) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", "Guests need an explicit grant to this database.", {
-      details: { databaseId },
-      hint: "Ask a database owner to grant you or one of your teams a database role.",
+/** A wildcard grant alone never opens a site to a guest, even with permissive rules. */
+export function assertGuestGrant(member: MemberContext | null, siteRoles: string[], siteId: string): void {
+  if (!siteRoles.length && !member?.siteGrants.includes(siteId)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Guests need an explicit grant to this site.", {
+      details: { siteId },
+      hint: "Ask a site owner to grant you or one of your teams a site role.",
     });
   }
 }
 
-/** Org members reach a database only through their grants (`*` or its id); others are checked by the caller. */
-export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, databaseId: string): void {
-  if (auth.member && !auth.member.dbGrants.includes("*") && !auth.member.dbGrants.includes(databaseId)) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${auth.uid}' lacks access grant for database '${databaseId}'.`, {
-      details: { databaseId },
+/** Org members reach a site only through their grants (`*` or its id); others are checked by the caller. */
+export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, siteId: string): void {
+  if (auth.member && !auth.member.siteGrants.includes("*") && !auth.member.siteGrants.includes(siteId)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${auth.uid}' lacks access grant for site '${siteId}'.`, {
+      details: { siteId },
     });
   }
 }

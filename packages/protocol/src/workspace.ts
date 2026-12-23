@@ -1,18 +1,18 @@
 import { z } from "zod";
 import type { AuditActor } from "./types.ts";
 
-/** Where a user opened a database in Flamingo. */
-export const DATABASE_SURFACES = ["inspector", "site"] as const;
-export const DatabaseSurfaceSchema = z.enum(DATABASE_SURFACES);
-export type DatabaseSurface = z.infer<typeof DatabaseSurfaceSchema>;
+/** Where a user opened a site in Flamingo. */
+export const SITE_SURFACES = ["inspector", "site"] as const;
+export const SiteSurfaceSchema = z.enum(SITE_SURFACES);
+export type SiteSurface = z.infer<typeof SiteSurfaceSchema>;
 
-/** Per-member state for one database inside an organization (stored in `MemberDO`). */
-export interface MemberDatabaseState {
-  databaseId: string;
+/** Per-member state for one site inside an organization (stored in `MemberDO`). */
+export interface MemberSiteState {
+  siteId: string;
   starred: boolean;
   starredAt: string | null;
   lastOpenedAt: string | null;
-  lastOpenedSurface: DatabaseSurface | null;
+  lastOpenedSurface: SiteSurface | null;
   openCount: number;
   lastEditedAt: string | null;
   lastEditSummary: string | null;
@@ -22,19 +22,18 @@ export interface MemberDatabaseState {
 
 /** Per-member workspace summary returned to the Console, MCP, and CLI. */
 export interface MemberWorkspaceState {
-  databases: MemberDatabaseState[];
+  sites: MemberSiteState[];
   unreadCount: number;
   inboxLastSeq: number;
 }
 
 export const INBOX_EVENT_KINDS = [
-  "database.create",
-  "database.clone",
-  "database.rename",
-  "database.move",
-  "database.delete",
-  "pages.publish",
-  "pages.delete",
+  "site.create",
+  "site.clone",
+  "site.rename",
+  "site.move",
+  "site.delete",
+  "git.deploy",
   "records.write",
   "rules.apply",
   "role.set",
@@ -76,8 +75,8 @@ export interface InboxEvent {
   seq: number;
   id: string;
   kind: InboxEventKind;
-  databaseId: string | null;
-  databaseName: string | null;
+  siteId: string | null;
+  siteName: string | null;
   title: string;
   body: string | null;
   href: string | null;
@@ -92,8 +91,8 @@ export interface InboxEvent {
 
 export interface AppendInboxEventInput {
   kind: InboxEventKind;
-  databaseId?: string | null;
-  databaseName?: string | null;
+  siteId?: string | null;
+  siteName?: string | null;
   title: string;
   body?: string | null;
   href?: string | null;
@@ -111,7 +110,7 @@ export interface AppendInboxEventInput {
 
 export const InboxQuerySchema = z.object({
   filter: InboxFilterSchema.default("unread"),
-  databaseId: z.string().min(1).optional(),
+  siteId: z.string().min(1).optional(),
   kind: InboxEventKindSchema.optional(),
   beforeSeq: z.number().int().positive().optional(),
   limit: z.number().int().min(1).max(MAX_INBOX_QUERY_LIMIT).default(40),
@@ -128,7 +127,7 @@ export interface InboxQueryResponse {
 
 export const InboxWatchSchema = z.object({
   afterSeq: z.number().int().nonnegative().optional(),
-  databaseId: z.string().min(1).optional(),
+  siteId: z.string().min(1).optional(),
   unreadOnly: z.boolean().default(false),
   timeoutMs: z.number().int().min(0).max(MAX_INBOX_WATCH_TIMEOUT_MS).default(25_000),
   maxEvents: z.number().int().min(1).max(100).default(50),
@@ -167,7 +166,7 @@ export function sanitizeInboxHref(raw: string | null | undefined): string | null
 export const InboxNotifySchema = z.object({
   title: z.string().trim().min(1).max(MAX_INBOX_TITLE_LENGTH),
   body: z.string().trim().max(MAX_INBOX_BODY_LENGTH).optional(),
-  databaseId: z.string().min(1).optional(),
+  siteId: z.string().min(1).optional(),
   href: z
     .string()
     .trim()
@@ -186,7 +185,7 @@ export interface WorkspaceSummary {
   orgId: string;
   unreadCount: number;
   starred: Array<{
-    databaseId: string;
+    siteId: string;
     name: string;
     hasSite: boolean;
     starredAt: string | null;
@@ -194,15 +193,15 @@ export interface WorkspaceSummary {
     updatedAt: string | null;
   }>;
   recentlyOpened: Array<{
-    databaseId: string;
+    siteId: string;
     name: string;
     hasSite: boolean;
     lastOpenedAt: string;
-    lastOpenedSurface: DatabaseSurface | null;
+    lastOpenedSurface: SiteSurface | null;
     openCount: number;
   }>;
   recentlyEdited: Array<{
-    databaseId: string;
+    siteId: string;
     name: string;
     hasSite: boolean;
     updatedAt: string;

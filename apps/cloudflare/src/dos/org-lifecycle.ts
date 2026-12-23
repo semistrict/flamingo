@@ -1,9 +1,9 @@
 import {
   FlamingoError,
   isValidSlug,
-  OrgDefaultDbAccessSchema,
+  OrgDefaultSiteAccessSchema,
   type AuditActor,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
 } from "@flamingo/protocol";
 import type { AuditEntryInput } from "./audit-log.ts";
 import {
@@ -15,8 +15,8 @@ import {
   TEMPORARY_STORAGE_LIMIT_BYTES,
 } from "./org-quota.ts";
 
-export function parseOrgDefaultDbAccess(raw: unknown): OrgDefaultDbAccess {
-  const parsed = OrgDefaultDbAccessSchema.safeParse(raw);
+export function parseOrgDefaultDbAccess(raw: unknown): OrgDefaultSiteAccess {
+  const parsed = OrgDefaultSiteAccessSchema.safeParse(raw);
   return parsed.success ? parsed.data : "none";
 }
 
@@ -160,7 +160,7 @@ export class OrgLifecycleStore {
     return row;
   }
 
-  getDefaultDbAccessSync(): OrgDefaultDbAccess {
+  getDefaultDbAccessSync(): OrgDefaultSiteAccess {
     return parseOrgDefaultDbAccess(this.getMetaOrNull()?.default_db_access);
   }
 
@@ -180,14 +180,14 @@ export class OrgLifecycleStore {
   }
 
   async setDefaultDbAccess(
-    level: OrgDefaultDbAccess,
+    level: OrgDefaultSiteAccess,
     actor?: AuditActor | null,
-  ): Promise<{ defaultDbAccess: OrgDefaultDbAccess }> {
-    const parsed = OrgDefaultDbAccessSchema.safeParse(level);
+  ): Promise<{ defaultSiteAccess: OrgDefaultSiteAccess }> {
+    const parsed = OrgDefaultSiteAccessSchema.safeParse(level);
     if (!parsed.success) {
       throw new FlamingoError(
         "INVALID_QUERY",
-        "Org default database access must be 'none', 'viewer', or 'editor'.",
+        "Org default site access must be 'none', 'viewer', or 'editor'.",
       );
     }
     const nextLevel = parsed.data;
@@ -209,14 +209,14 @@ export class OrgLifecycleStore {
         resourceId: meta.org_id,
         resourceName: meta.name,
         actor: actor ?? this.deps.fallbackActor(null),
-        details: { previousDefaultDbAccess: previous, defaultDbAccess: nextLevel },
+        details: { previousDefaultSiteAccess: previous, defaultSiteAccess: nextLevel },
         nowIso,
       });
       return this.deps.enqueueAllDatabasesInheritedRoleSyncSync(nowMs);
     });
 
     await this.deps.dispatchInheritedRoleSync(enqueuedCount);
-    return { defaultDbAccess: nextLevel };
+    return { defaultSiteAccess: nextLevel };
   }
 
   /**

@@ -1,6 +1,6 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Security Rules & Indexes" as const;
@@ -46,13 +46,13 @@ function parseRoles(rawArgs: readonly string[]): string[] {
 const rolesListCommand: CliCommand = {
   path: ["roles", "list"],
   category: CATEGORY,
-  summary: "List database-scoped roles granted to principals",
+  summary: "List site-scoped roles granted to principals",
   description:
-    "Shortcut for roles_manage({ databaseId, action: 'list' }). Lists every principal and its database-scoped roles (request.auth.token.flamingo.roles).",
+    "Shortcut for roles_manage({ siteId, action: 'list' }). Lists every principal and its site-scoped roles (request.auth.token.flamingo.roles).",
   async run(ctx) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("roles_manage", {
-      databaseId,
+      siteId,
       action: "list",
     });
     printJson(ctx.io, result);
@@ -62,10 +62,10 @@ const rolesListCommand: CliCommand = {
 const rolesSetCommand: CliCommand = {
   path: ["roles", "set"],
   category: CATEGORY,
-  summary: "Grant or replace database-scoped roles for a principal",
+  summary: "Grant or replace site-scoped roles for a principal",
   supportsDryRun: true,
   description:
-    "Shortcut for roles_manage({ databaseId, action: 'set', principalId, roles }). Pass a role name, comma-separated list (e.g. 'owner,editor'), or multiple role arguments. Pass --dry-run to validate and preview offline.",
+    "Shortcut for roles_manage({ siteId, action: 'set', principalId, roles }). Pass a role name, comma-separated list (e.g. 'owner,editor'), or multiple role arguments. Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "principalId" }, { name: "roles", variadic: true }],
   async run(ctx, { positionals: [rawPrincipalId, ...rawRoles], options }) {
     const principalId = parsePrincipalId(rawPrincipalId);
@@ -76,12 +76,12 @@ const rolesSetCommand: CliCommand = {
       roles,
     };
     if (options["dry-run"] === true) {
-      printCommandDryRun(ctx, "roles set", "roles_manage", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "roles set", "roles_manage", actionPayload, { requiresSiteId: true });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("roles_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);
@@ -91,10 +91,10 @@ const rolesSetCommand: CliCommand = {
 const rolesRevokeCommand: CliCommand = {
   path: ["roles", "revoke"],
   category: CATEGORY,
-  summary: "Revoke all database-scoped roles for a principal",
+  summary: "Revoke all site-scoped roles for a principal",
   supportsDryRun: true,
   description:
-    "Shortcut for roles_manage({ databaseId, action: 'set', principalId, roles: [] }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
+    "Shortcut for roles_manage({ siteId, action: 'set', principalId, roles: [] }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
   positionals: [{ name: "principalId" }],
   async run(ctx, { positionals: [rawPrincipalId], options }) {
     const principalId = parsePrincipalId(rawPrincipalId);
@@ -104,17 +104,17 @@ const rolesRevokeCommand: CliCommand = {
       roles: [] as string[],
     };
     if (options["dry-run"] === true) {
-      printCommandDryRun(ctx, "roles revoke", "roles_manage", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "roles revoke", "roles_manage", actionPayload, { requiresSiteId: true });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
-    const confirmed = await confirmDestructiveAction(ctx, `roles revoke ${databaseId} ${principalId}`, {
+    const siteId = await requireSiteId(ctx);
+    const confirmed = await confirmDestructiveAction(ctx, `roles revoke ${siteId} ${principalId}`, {
       force: options.force === true,
       supportsDryRun: true,
     });
     if (!confirmed) return 1;
     const result = await (await ctx.connect()).call("roles_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);

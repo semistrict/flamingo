@@ -7,7 +7,7 @@ import {
   type AssetIntentResponse,
   type AuthContext,
   type BatchOperation,
-  type DatabaseRpcApi,
+  type SiteRpcApi,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
   type EnvInfo,
@@ -83,7 +83,7 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
       origin,
       current,
       policy,
-      stub: (orgId = auth.orgId) => worker.DATABASE_DO.getByName(doNames.database(orgId, databaseId)),
+      stub: (orgId = auth.orgId) => worker.DATABASE_DO.getByName(doNames.site(orgId, databaseId)),
       run: <T>(scope: string, fn: (resolved: AuthContext) => Promise<T>, check?: () => void): Promise<T> =>
         rpcGuard(async () => {
           requireScope(auth, scope);
@@ -205,7 +205,7 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
   verifyIdentity(
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
-  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
+  ): ReturnType<SiteRpcApi["verifyIdentity"]> {
     const ctx = this[DB_INTERNAL];
     return ctx.run("data:read", async (auth) => {
       const res = await ctx.stub(auth.orgId).verifyIdentity(auth, identity, expected);
@@ -245,7 +245,7 @@ export abstract class ConnectedDatabaseCapability extends GuardedDatabaseCapabil
   // A binding instance captures its caller. Drop it when the caller's authority changes.
   async #connection(auth: AuthContext) {
     const ctx = this[DB_INTERNAL];
-    const roles = auth.roleSimulation ? auth.dbRoles : await databaseRoles(ctx.worker, auth, ctx.databaseId);
+    const roles = auth.roleSimulation ? auth.siteRoles : await databaseRoles(ctx.worker, auth, ctx.databaseId);
     const authority = JSON.stringify([auth.member, roles, auth.teams, auth.isGuest, auth.session, auth.scopes]);
     if (!this.#code || this.#codeAuthority !== authority) {
       this.#code?.close();

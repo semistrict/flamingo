@@ -123,20 +123,20 @@ export function InspectorDeleteDbDialog({
       ? { "X-Flamingo-Session-Id": sessionId }
       : {};
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmDatabaseId: databaseId }),
+        body: JSON.stringify({ confirmSiteId: databaseId }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = formatApiError(data, res.status);
         setError(msg);
-        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
+        toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
         return;
       }
       onClose();
-      toastManager.add({ title: `Deleted database "${databaseName}"`, type: "success" });
+      toastManager.add({ title: `Deleted site "${databaseName}"`, type: "success" });
       onDeleted();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error";

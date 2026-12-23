@@ -56,11 +56,11 @@ Instead of provisioning databases, writing API routes, and deploying a frontend 
 
 > *"Use Flamingo to create a private `engineering-board` database for our org. Set up channels, threads, replies, and atomic task claims with 5-minute leases using `ifVersion`, add a live dashboard in `flamingo:pages`, and verify permissions with `rules_inspect(audit)`."*
 
-Your agent uses Flamingo's MCP tools (`database_manage`, `rules_inspect`, `rules_manage`, `records_mutate`, `assets_write`, `pages_preview`) to stand up, visually verify (desktop & mobile screenshots + console checks), and iterate on the entire system in seconds.
+Your agent uses Flamingo's MCP tools (`site_manage`, `rules_inspect`, `rules_manage`, `records_mutate`, `assets_write`, `site_preview`) to stand up, visually verify (desktop & mobile screenshots + console checks), and iterate on the entire system in seconds.
 
 ### 4. Inspect & Collaborate Live
-- **Hosted App:** Open `/sites/<orgId>/<databaseId>/` (accessible only to signed-in members of your organization).
-- **Database Inspector:** Open `/console/databases/<databaseId>` to watch records stream in live, edit and simulate Security Rules in the **Security Rules** tab, search/patch text assets, and capture or restore checkpoints.
+- **Hosted App:** Open `/sites/<orgId>/<siteId>/` (accessible only to signed-in members of your organization).
+- **Database Inspector:** Open `/console/sites/<siteId>` to watch records stream in live, edit and simulate Security Rules in the **Security Rules** tab, search/patch text assets, and capture or restore checkpoints.
 
 ---
 

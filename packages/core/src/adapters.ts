@@ -2,7 +2,7 @@ import type {
   ActiveRulesBundle,
   AuthContext,
   BatchOperation,
-  DatabaseRulesBundle,
+  SiteRulesBundle,
   QueryRequest,
   QueryResponse,
   RecordEnvelope,
@@ -12,7 +12,7 @@ import type {
 
 export interface MutationEventEnvelope {
   orgId: string;
-  databaseId: string;
+  siteId: string;
   seq: number;
   collectionPath: string;
   collectionName: string;
@@ -47,7 +47,7 @@ export interface StorageAdapter {
     opts?: { idempotencyKey?: string },
   ): Promise<{ results: unknown[] }>;
   getRules(): Promise<ActiveRulesBundle>;
-  applyRules(bundle: DatabaseRulesBundle, auth: AuthContext): Promise<{ version: number }>;
+  applyRules(bundle: SiteRulesBundle, auth: AuthContext): Promise<{ version: number }>;
 }
 
 /** Adapter seam for in-DO hibernating WebSockets (v1) and future Node/Redis Pub/Sub. */

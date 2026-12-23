@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +32,7 @@ export function CreateDatabaseDialog({
   orgName: string;
   dbName: string;
   dbFolderId: string;
-  folders: DatabaseFolder[];
+  folders: SiteFolder[];
   creating: boolean;
   error: string | null;
   onOpenChange: (open: boolean) => void;
@@ -44,9 +44,9 @@ export function CreateDatabaseDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>New database</DialogTitle>
+          <DialogTitle>New site</DialogTitle>
           <DialogDescription>
-            Provision an isolated database in{" "}
+            Provision an isolated site and database in{" "}
             <strong className="text-foreground">{orgName}</strong>.
           </DialogDescription>
         </DialogHeader>
@@ -95,7 +95,7 @@ export function CreateDatabaseDialog({
               ) : (
                 <>
                   <Plus className="size-4" />
-                  <span>Create database</span>
+                  <span>Create site</span>
                 </>
               )}
             </Button>

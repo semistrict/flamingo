@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Folder, Share2 } from "lucide-react";
-import type { DatabaseFolder, Team } from "@flamingo/protocol";
+import type { SiteFolder, Team } from "@flamingo/protocol";
 import type {
   FolderShareState,
   ResolvedOrgMember,
@@ -23,7 +23,7 @@ import { RoleGrantsList } from "./share/role-grants-list";
 import { sortRoleGrants } from "./share/share-helpers";
 
 export interface FolderShareDialogProps {
-  folder: DatabaseFolder | null;
+  folder: SiteFolder | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onGrantsCountChange?: (folderId: string, count: number) => void;
@@ -213,8 +213,8 @@ export function FolderShareDialog({
             <span className="truncate">Share folder &ldquo;{folder?.name ?? ""}&rdquo;</span>
           </DialogTitle>
           <DialogDescription>
-            Roles granted on a folder automatically apply to every database inside it, including
-            databases added or moved into this folder later.
+            Roles granted on a folder automatically apply to every site inside it, including
+            sites added or moved into this folder later.
           </DialogDescription>
         </DialogHeader>
 
@@ -247,13 +247,13 @@ export function FolderShareDialog({
               compact
               busyPrincipalId={busyPrincipalId}
               readOnly={!canManage}
-              emptyMessage="No folder-level grants yet. Databases in this folder use their own roles and the organization default."
+              emptyMessage="No folder-level grants yet. Sites in this folder use their own roles and the organization default."
               footerNote={
                 canManage ? (
                   <>
                     Automatic roles appear in{" "}
                     <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code>{" "}
-                    for your Security Rules. Database management always requires the{" "}
+                    for your Security Rules. Site management always requires the{" "}
                     <code className="font-mono text-[10px]">owner</code> role (or org admin). Guests
                     never inherit &ldquo;All org members&rdquo;.
                   </>

@@ -115,17 +115,17 @@ describe("flamingo CLI: server commands", () => {
     }
   });
 
-  it("runs a tool with options coerced from its input schema and --db as the default database", async () => {
+  it("runs a tool with options coerced from its input schema and --site as the default database", async () => {
     const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async () => emptyPage);
     const res = await flamingo(
-      ["records", "query", "--collection", "tasks", "--limit", "5", "--explain", "--select", '["title"]', "--db", "db_1"],
+      ["records", "query", "--collection", "tasks", "--limit", "5", "--explain", "--select", '["title"]', "--site", "site_1"],
       { recordsQuery },
     );
 
     expect(res).toMatchObject({ code: 0, stderr: "" });
     expect(JSON.parse(res.stdout)).toEqual(emptyPage);
     expect(recordsQuery).toHaveBeenCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 5, explain: true, select: ["title"] },
     });
   });
@@ -152,7 +152,7 @@ describe("flamingo CLI: server commands", () => {
         ? { entries: [entry(3, "third")], lastSeq: 3, timedOut: false }
         : { entries: [], lastSeq: input.afterSeq ?? 3, timedOut: true },
     );
-    const res = await flamingo(["logs", "-f", "--db", "db_1", "-n", "2", "--level", "warn", "--timeout", "1s"], {
+    const res = await flamingo(["logs", "-f", "--site", "site_1", "-n", "2", "--level", "warn", "--timeout", "1s"], {
       logsQuery,
       logsWatch,
     });
@@ -163,12 +163,12 @@ describe("flamingo CLI: server commands", () => {
       "2026-12-06T00:00:02.000Z WARN  request second [RULE_DENIED] (Alice)",
       "2026-12-06T00:00:03.000Z WARN  request third [RULE_DENIED] (Alice)",
     ]);
-    expect(logsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_1", minLevel: "warn", limit: 2 }));
-    expect(logsWatch.mock.calls[0]![1]).toMatchObject({ databaseId: "db_1", minLevel: "warn", afterSeq: 2 });
+    expect(logsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_1", minLevel: "warn", limit: 2 }));
+    expect(logsWatch.mock.calls[0]![1]).toMatchObject({ siteId: "site_1", minLevel: "warn", afterSeq: 2 });
     expect(logsWatch.mock.calls[1]![1]).toMatchObject({ afterSeq: 3 });
 
     // One-shot query mode without --follow
-    const oneShot = await flamingo(["logs", "--db", "db_1", "--json"], { logsQuery });
+    const oneShot = await flamingo(["logs", "--site", "site_1", "--json"], { logsQuery });
     expect(oneShot.code).toBe(0);
     expect(JSON.parse(oneShot.stdout)).toMatchObject({ lastSeq: 2 });
   });
@@ -181,7 +181,7 @@ describe("flamingo CLI: server commands", () => {
       createdAt: "2026-12-05T00:00:00.000Z",
     }));
     const res = await flamingo(
-      ["database", "folder-create", "--input", '{"name":"From JSON"}', "--name", "Board"],
+      ["site", "folder-create", "--input", '{"name":"From JSON"}', "--name", "Board"],
       { folderCreate },
     );
 
@@ -213,16 +213,16 @@ describe("flamingo CLI: server commands", () => {
       return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
     };
 
-    const res1 = await runWithAgent(["records", "query", "--collection", "tasks", "--db", "db_1", "--agent", "Codex"]);
+    const res1 = await runWithAgent(["records", "query", "--collection", "tasks", "--site", "site_1", "--agent", "Codex"]);
     expect(res1.code).toBe(0);
-    const res2 = await runWithAgent(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+    const res2 = await runWithAgent(["records", "query", "--collection", "tasks", "--site", "site_1"], {
       FLAMINGO_AGENT_NAME: "Claude Code",
     });
     expect(res2.code).toBe(0);
     expect(seenAgentNames).toEqual(["Codex", "Claude Code"]);
   });
 
-  it("manages connections through MCP and scopes only database actions to --db", async () => {
+  it("manages connections through MCP and scopes only database actions to --site", async () => {
     const calls: unknown[] = [];
     const backend: Partial<FlamingoBackend> = {
       connectionsManage: async (_, input) => { calls.push(input); return { status: "applied" }; },
@@ -230,14 +230,14 @@ describe("flamingo CLI: server commands", () => {
       connectionsConnect: async (_, input) => ({ url: "https://example.test/v1/orgs/org/connections?connect=" + input.api }),
     };
     const scopes = ["connections:manage", "data:write"];
-    const run = (...args: string[]) => flamingo(["connections", ...args, "--db", "db_1"], backend, scopes);
+    const run = (...args: string[]) => flamingo(["connections", ...args, "--site", "site_1"], backend, scopes);
     expect((await run("inspect", "members")).stdout).toContain("members");
     const registration = { kind: "oauth2", preset: "google", clientId: "client", host: "calendarmcp.googleapis.com" };
     expect((await run("create", "--name", "calendar", "--registration", JSON.stringify(registration))).code).toBe(0);
     expect((await run("grant", "--name", "calendar", "--api", "agenda", "--revision", "r", "--generation", "g")).code).toBe(0);
     expect(calls).toEqual([
       { action: "create", name: "calendar", registration },
-      { action: "grant", name: "calendar", databaseId: "db_1", api: "agenda", revision: "r", generation: "g" },
+      { action: "grant", name: "calendar", siteId: "site_1", api: "agenda", revision: "r", generation: "g" },
     ]);
     expect((await run("connect", "--api", "agenda", "--print")).stdout).toContain("connect=agenda");
     expect((await run("create", "--secret", "unsafe")).code).not.toBe(0);
@@ -258,7 +258,7 @@ describe("flamingo CLI: server commands", () => {
       const code = await runCli(["view", "open", "--name", "Left", "--route", "/details", ...extra], {
         io: {
           openUrl, stdout: (msg) => output.push(msg), stderr: (msg) => output.push(msg),
-          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DATABASE_ID: "db_1", FLAMINGO_URL: "https://example.test" },
+          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_SITE_ID: "site_1", FLAMINGO_URL: "https://example.test" },
         },
         transport: async () => {
           const [client, server] = InMemoryTransport.createLinkedPair();
@@ -304,7 +304,7 @@ describe("flamingo CLI: server commands", () => {
             FLAMINGO_CONFIG_DIR: configDir,
             FLAMINGO_URL: "http://127.0.0.1:8787",
             T3CODE_THREAD_ID: "private-thread",
-            FLAMINGO_DATABASE_ID: "db_1",
+            FLAMINGO_SITE_ID: "site_1",
             ...extra,
           },
         },
@@ -319,7 +319,7 @@ describe("flamingo CLI: server commands", () => {
       return JSON.parse(out[0]!);
     };
     expect(await run(["session", "start", "--name", "Invoices"])).toEqual({
-      ...info, pageAuthoring: {
+      ...info, siteAuthoring: {
         guide: expect.stringContaining("org inspect theme"), appearance: "dark", guidelines: "Use compact typography.",
       },
     });
@@ -336,7 +336,7 @@ describe("flamingo CLI: server commands", () => {
 
   it("validates input locally against the command's schema", async () => {
     const recordsQuery = vi.fn();
-    const res = await flamingo(["records", "query", "--db", "db_1", "--limit", "500"], { recordsQuery });
+    const res = await flamingo(["records", "query", "--site", "site_1", "--limit", "500"], { recordsQuery });
 
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("INVALID_QUERY: Invalid input for records_query");
@@ -345,20 +345,20 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("reports server errors with their hint", async () => {
-    const res = await flamingo(["rules", "status", "--db", "db_x"], {
+    const res = await flamingo(["rules", "status", "--site", "site_x"], {
       rulesGet: async () => {
-        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with npx @semistrict/flamingo org inspect." });
+        throw new FlamingoError("NOT_FOUND", "No database 'site_x'.", { hint: "List databases with npx @semistrict/flamingo org inspect." });
       },
     });
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with npx @semistrict/flamingo org inspect.");
+    expect(res.stderr).toBe("NOT_FOUND: No database 'site_x'.\nHint: List databases with npx @semistrict/flamingo org inspect.");
   });
 
   it("explains which scopes a command the credential cannot see needs when the server confirms permitted=false", async () => {
     const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
     const res = await flamingo(
-      ["records", "mutate", "--db", "db_1", "--force", "--operations", JSON.stringify(operations)],
+      ["records", "mutate", "--site", "site_1", "--force", "--operations", JSON.stringify(operations)],
       {},
       ["data:read"],
       { fetchCatalog: makeCommandCatalogFetch(["data:read"]), env: { FLAMINGO_TOKEN: "tok_read" } },
@@ -371,7 +371,7 @@ describe("flamingo CLI: server commands", () => {
 
   it("does not emit FORBIDDEN_SCOPE without positive server evidence when descriptor inspection is unavailable", async () => {
     const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
-    const res = await flamingo(["records", "mutate", "--db", "db_1", "--force", "--operations", JSON.stringify(operations)], {}, [
+    const res = await flamingo(["records", "mutate", "--site", "site_1", "--force", "--operations", JSON.stringify(operations)], {}, [
       "data:read",
     ]);
 
@@ -388,7 +388,7 @@ describe("flamingo CLI: server commands", () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const listCursors: Array<string | undefined> = [];
-    const code = await runCli(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+    const code = await runCli(["records", "query", "--collection", "tasks", "--site", "site_1"], {
       io: {
         stdout: (m) => stdout.push(m),
         stderr: (m) => stderr.push(m),
@@ -452,7 +452,7 @@ describe("flamingo CLI: server commands", () => {
   it("preserves the original ProtocolError when listTools() itself fails", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
-    const code = await runCli(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+    const code = await runCli(["records", "query", "--collection", "tasks", "--site", "site_1"], {
       io: {
         stdout: (m) => stdout.push(m),
         stderr: (m) => stderr.push(m),
@@ -498,7 +498,7 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("exits non-zero when the security audit fails", async () => {
-    const res = await flamingo(["rules", "audit", "--db", "db_1"], {
+    const res = await flamingo(["rules", "audit", "--site", "site_1"], {
       securityAudit: async () => ({
         version: "1.0.0",
         state: "fail",
@@ -512,7 +512,7 @@ describe("flamingo CLI: server commands", () => {
 
   it("writes the PNG screenshot to --out and prints clean metadata JSON for pages preview", async () => {
     const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async () => ({
       screenshotBase64: Buffer.from(pngBytes).toString("base64"),
       mimeType: "image/png",
       device: "mobile",
@@ -529,8 +529,8 @@ describe("flamingo CLI: server commands", () => {
       failedRequests: [],
     }));
     const outFile = join(configDir, "preview.png");
-    const res = await flamingo(["pages", "preview", "--html", "<h1>Hi</h1>", "--device", "mobile", "--out", outFile], {
-      pagesPreview,
+    const res = await flamingo(["site", "preview", "--html", "<h1>Hi</h1>", "--device", "mobile", "--out", outFile], {
+      sitePreview,
     });
 
     expect(res.code).toBe(0);
@@ -558,10 +558,10 @@ describe("flamingo CLI: help and sign-in", () => {
     const overview = await flamingo(["--help"]);
     expect(overview.code).toBe(0);
     expect(overview.stdout).toContain("Usage: npx @semistrict/flamingo <command>");
-    expect(overview.stdout).toContain("pages push <dir>");
+    expect(overview.stdout).toContain("deploy [dir]");
     expect(overview.stdout).toContain("records query");
-    expect(overview.stdout).toContain("database folder-create");
-    expect(overview.stdout).not.toContain("database manage");
+    expect(overview.stdout).toContain("site folder-create");
+    expect(overview.stdout).not.toContain("site manage");
 
     const group = await flamingo(["rules"]);
     expect(group.stdout).toContain("rules status");
@@ -649,7 +649,7 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
       },
     };
 
-    const envJson = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], failingBackend, undefined, {
+    const envJson = await flamingo(["records", "get", "tasks/t_1", "--site", "site_1"], failingBackend, undefined, {
       env: { FLAMINGO_JSON_ERRORS: "1" },
     });
     expect(envJson.code).toBe(1);
@@ -675,7 +675,7 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
 
     // Explicit --no-json-errors overrides FLAMINGO_JSON_ERRORS=1 back to human-friendly output
     const overridden = await flamingo(
-      ["records", "get", "tasks/t_1", "--db", "db_1", "--no-json-errors"],
+      ["records", "get", "tasks/t_1", "--site", "site_1", "--no-json-errors"],
       failingBackend,
       undefined,
       { env: { FLAMINGO_JSON_ERRORS: "1" } },
@@ -702,10 +702,10 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
     const recordsGet = vi.fn<FlamingoBackend["recordsGet"]>(async () => rec);
     const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async () => emptyPage);
 
-    const res = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], { recordsGet, recordsQuery });
+    const res = await flamingo(["records", "get", "tasks/t_1", "--site", "site_1"], { recordsGet, recordsQuery });
     expect(res.code).toBe(0);
     expect(JSON.parse(res.stdout)).toEqual(rec);
-    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", path: "tasks/t_1" });
+    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { siteId: "site_1", path: "tasks/t_1" });
     expect(recordsQuery).not.toHaveBeenCalled();
 
     // Document NOT_FOUND and RULE_DENIED from records_get propagate directly without querying
@@ -714,7 +714,7 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
       new FlamingoError("RULE_DENIED", "Denied get."),
     ]) {
       const qSpy = vi.fn<FlamingoBackend["recordsQuery"]>(async () => ({ ...emptyPage, records: [rec] }));
-      const failRes = await flamingo(["records", "get", "tasks/missing", "--db", "db_1", "--json-errors"], {
+      const failRes = await flamingo(["records", "get", "tasks/missing", "--site", "site_1", "--json-errors"], {
         recordsGet: async () => {
           throw err;
         },
@@ -730,8 +730,8 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
       throw new Error(`unexpected ${name}`);
     });
     const fakeConn = { call, callDiscovered: vi.fn(), close: vi.fn() } as unknown as FlamingoConnection;
-    expect(await fetchSingleRecord(fakeConn, "db_1", "tasks/t_1")).toEqual(rec);
-    expect(call).toHaveBeenCalledWith("records_get", { databaseId: "db_1", path: "tasks/t_1" });
+    expect(await fetchSingleRecord(fakeConn, "site_1", "tasks/t_1")).toEqual(rec);
+    expect(call).toHaveBeenCalledWith("records_get", { siteId: "site_1", path: "tasks/t_1" });
   });
 
   it("exits cleanly without uncaught EPIPE when piped to a consumer that closes stdout early", async () => {

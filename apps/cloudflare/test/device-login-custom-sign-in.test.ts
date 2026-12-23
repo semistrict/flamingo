@@ -31,7 +31,7 @@ describe("device login on a site with its own sign-in", () => {
     };
     await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({ orgId, name: "Acme", opsLimit: 1_000 });
     await env.MEMBER_DO.getByName(doNames.member(orgId, userId)).upsertMember({
-      orgId, principalId: userId, principalType: "user", roles: ["member"], dbGrants: ["*"],
+      orgId, principalId: userId, principalType: "user", roles: ["member"], siteGrants: ["*"],
     });
   });
 

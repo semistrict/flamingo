@@ -1,13 +1,13 @@
 import { RpcTarget } from "capnweb";
 import type {
-  PageAnchor,
-  PageBridgeRpcApi,
-  PageHighlightRangeSpec,
-  PageMarkerSpec,
-  PagePointAnchor,
-  PageSelectionActionSpec,
-  PageTextAnchor,
-  PageVisualActionSpec,
+  SiteAnchor,
+  SiteBridgeRpcApi,
+  SiteHighlightRangeSpec,
+  SiteMarkerSpec,
+  SitePointAnchor,
+  SiteSelectionActionSpec,
+  SiteTextAnchor,
+  SiteVisualActionSpec,
   ViewAction,
 } from "@flamingo/protocol";
 import { pageView } from "../view-page.ts";
@@ -16,7 +16,7 @@ import { scrollToAnchor } from "./interactions.ts";
 import { renderVisualControl, scheduleRender, setActiveVisualTarget } from "./overlays.ts";
 import type { PageBridgeState } from "./types.ts";
 
-export class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
+export class PageBridgeTarget extends RpcTarget implements SiteBridgeRpcApi {
   readonly #view: ReturnType<typeof pageView>;
 
   constructor(
@@ -49,12 +49,12 @@ export class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
     this.#view.clear();
   }
 
-  async setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void> {
+  async setSelectionActions(ownerId: string, actions: SiteSelectionActionSpec[]): Promise<void> {
     if (actions.length === 0) this.state.selectionActionsByOwner.delete(ownerId);
     else this.state.selectionActionsByOwner.set(ownerId, actions);
   }
 
-  async setVisualActions(ownerId: string, actions: PageVisualActionSpec[]): Promise<void> {
+  async setVisualActions(ownerId: string, actions: SiteVisualActionSpec[]): Promise<void> {
     if (actions.length === 0) this.state.visualActionsByOwner.delete(ownerId);
     else this.state.visualActionsByOwner.set(ownerId, actions);
     renderVisualControl(this.state);
@@ -62,8 +62,8 @@ export class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
 
   async setHighlights(
     ownerId: string,
-    items: PageHighlightRangeSpec[],
-    draft: PageTextAnchor | null = null,
+    items: SiteHighlightRangeSpec[],
+    draft: SiteTextAnchor | null = null,
   ): Promise<void> {
     if (items.length === 0 && !draft) this.state.highlightsByOwner.delete(ownerId);
     else this.state.highlightsByOwner.set(ownerId, { items, draft });
@@ -72,15 +72,15 @@ export class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
 
   async setMarkers(
     ownerId: string,
-    markers: PageMarkerSpec[],
-    draft: PagePointAnchor | null = null,
+    markers: SiteMarkerSpec[],
+    draft: SitePointAnchor | null = null,
   ): Promise<void> {
     if (markers.length === 0 && !draft) this.state.markersByOwner.delete(ownerId);
     else this.state.markersByOwner.set(ownerId, { markers, draft });
     scheduleRender(this.state);
   }
 
-  async scrollTo(anchor: PageAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void> {
+  async scrollTo(anchor: SiteAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void> {
     scrollToAnchor(this.state, anchor, opts);
   }
 

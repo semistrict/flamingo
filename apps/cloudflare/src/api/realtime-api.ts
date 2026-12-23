@@ -1,6 +1,6 @@
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { PENDING_AUTH_HEADER } from "../dos/live-query/types.ts";
-import { EMBED_PARAMETER, THREAD_HEADER, doNames, FlamingoError, hasScope } from "@flamingo/protocol";
+import { EMBED_PARAMETER, THREAD_HEADER, doNames, FlamingoError, hasScope, isValidSiteId } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { resolveAuthContext, threadAuth } from "../auth.ts";
@@ -9,17 +9,16 @@ import { resolveSitePreviewCookie, siteViewerAuth } from "../sites/viewer.ts";
 import { apiSession } from "./shared.ts";
 
 const REALTIME_PATTERN = new URLPattern({
-  pathname: "/v1/orgs/:orgId/dbs/:databaseId/realtime",
+  pathname: "/v1/orgs/:orgId/sites/:siteId/realtime",
 });
 const REALTIME_ORG_ID_RE = /^org_[A-Za-z0-9_-]{1,80}$/;
-const REALTIME_DB_ID_RE = /^db_[A-Za-z0-9_-]{1,80}$/;
 
 export async function handleRealtimeRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   // Hibernating WebSocket LiveQuery Upgrade -> DatabaseDO
   const rtMatch = REALTIME_PATTERN.exec(url);
   if (rtMatch) {
     const orgId = rtMatch.pathname.groups.orgId!;
-    const databaseId = rtMatch.pathname.groups.databaseId!;
+    const databaseId = rtMatch.pathname.groups.siteId!;
     const rtToken = bearerTokenFrom(request) ?? url.searchParams.get("token");
     const rtSessionId =
       request.headers.get("X-Flamingo-Session") ??
@@ -34,7 +33,7 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
         : null;
     const session = !rtToken && !preview && sameOrigin ? await apiSession(request, env) : null;
 
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, databaseId));
     const headers = new Headers(request.headers);
     // Only the code runner opens a binding's socket, never a client.
     headers.delete(BINDING_SOCKET_HEADER);
@@ -44,8 +43,8 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
       }
-      // Refuse unauthenticated upgrades for malformed or non-existent databases before touching DatabaseDO.
-      if (!REALTIME_ORG_ID_RE.test(orgId) || !REALTIME_DB_ID_RE.test(databaseId)) {
+      // Refuse unauthenticated upgrades for malformed or non-existent sites before touching DatabaseDO.
+      if (!REALTIME_ORG_ID_RE.test(orgId) || !isValidSiteId(databaseId)) {
         await siteViewerAuth(env, null, { orgId, databaseId, sessionId: rtSessionId });
       }
       const existingDb = await env.ORG_DO.getByName(doNames.org(orgId))

@@ -3,7 +3,7 @@ import { SITE_AUTHORING_HINT, hasScope, type AuthContext, AuditLogQuerySchema } 
 import type { FlamingoBackend } from "../backend.ts";
 
 // Optional guidance must never turn a successful creation or registration into a failed command.
-export async function pageAuthoring(backend: FlamingoBackend, auth: AuthContext) {
+export async function siteAuthoring(backend: FlamingoBackend, auth: AuthContext) {
   const theme = hasScope(auth, "org:read") ? await backend.orgThemeGet(auth).catch(() => null) : null;
   return {
     guide: SITE_AUTHORING_HINT,
@@ -11,7 +11,7 @@ export async function pageAuthoring(backend: FlamingoBackend, auth: AuthContext)
   };
 }
 
-export const databaseId = z.string().min(1);
+export const siteId = z.string().min(1);
 
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
 

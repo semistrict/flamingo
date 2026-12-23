@@ -116,9 +116,9 @@ export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
 ]);
 export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
 
-export const DATABASE_CHANGE_AREAS = [
+export const SITE_CHANGE_AREAS = [
   "records",
-  "pages",
+  "site",
   "bindings",
   "comments",
   "rules",
@@ -128,7 +128,7 @@ export const DATABASE_CHANGE_AREAS = [
   "audit",
   "meta",
 ] as const;
-export type DatabaseChangeArea = (typeof DATABASE_CHANGE_AREAS)[number];
+export type SiteChangeArea = (typeof SITE_CHANGE_AREAS)[number];
 
 export type LiveQueryServerFrame =
   /**
@@ -162,6 +162,6 @@ export type LiveQueryServerFrame =
       message: string;
       resyncRequired: true;
     }
-  | { op: "invalidate"; areas: DatabaseChangeArea[]; seq: number }
+  | { op: "invalidate"; areas: SiteChangeArea[]; seq: number }
   | { op: "pong" }
   | { op: "error"; subId?: string; code: string; message: string; hint?: string };

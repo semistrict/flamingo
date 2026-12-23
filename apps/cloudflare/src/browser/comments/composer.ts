@@ -1,4 +1,4 @@
-import type { PageAnchor } from "@flamingo/protocol";
+import type { SiteAnchor } from "@flamingo/protocol";
 import { COMMENTS_SIDEBAR_WIDTH_PX, ICONS, svgIcon } from "./styles.ts";
 
 export interface MentionCandidate {
@@ -11,7 +11,7 @@ export interface OpenComposerOptions {
   hostShadow: ShadowRoot;
   getFrame: () => HTMLIFrameElement;
   sidebarOpen: boolean;
-  anchor: PageAnchor;
+  anchor: SiteAnchor;
   route: string;
   x: number;
   y: number;

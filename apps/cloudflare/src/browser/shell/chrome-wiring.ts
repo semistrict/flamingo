@@ -1,7 +1,7 @@
 import {
   SITE_SCROLL_MESSAGE,
   type ApiAccessRequestOptions,
-  type PageApiStatus,
+  type SiteApiStatus,
   type ThemeAppearance,
 } from "@flamingo/protocol";
 import type { ShellConfig } from "../../sites/shell-config.ts";
@@ -49,7 +49,7 @@ export interface ShellChromeOptions {
 
 export interface ShellChromeMount {
   chrome: ChromeHandle | null;
-  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<PageApiStatus>;
+  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<SiteApiStatus>;
 }
 
 export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
@@ -57,7 +57,7 @@ export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
 
   let chrome: ChromeHandle | null = null;
 
-  async function requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+  async function requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<SiteApiStatus> {
     apis.assertMayChange(apiId, "connecting");
     chrome?.setPinned("access-modal", true);
     try {
@@ -86,7 +86,7 @@ export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
                 starred: config.starred,
                 onToggleStar: async (nextStarred) => {
                   const res = await fetch(
-                    `/api/console/databases/${encodeURIComponent(config.databaseId)}/star`,
+                    `/api/console/sites/${encodeURIComponent(config.databaseId)}/star`,
                     {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },

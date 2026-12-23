@@ -96,8 +96,14 @@ async function hydrateAndPruneConnections(
         continue;
       }
       activeGrants.push({
-        ...grant,
-        databaseName: entry?.status === "found" ? entry.name : null,
+        siteId: grant.databaseId,
+        apiAlias: grant.apiAlias,
+        generation: grant.generation,
+        hosts: grant.hosts,
+        paths: grant.paths,
+        methods: grant.methods,
+        grantedAt: grant.grantedAt,
+        siteName: entry?.status === "found" ? entry.name : null,
       });
     }
     return { ...conn, grants: activeGrants };

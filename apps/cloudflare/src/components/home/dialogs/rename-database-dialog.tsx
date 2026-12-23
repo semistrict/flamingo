@@ -40,7 +40,7 @@ export function RenameDatabaseDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Rename database</DialogTitle>
+          <DialogTitle>Rename site</DialogTitle>
           <DialogDescription>
             Update the display name for{" "}
             <strong className="text-foreground">{renamingDb?.name}</strong>. Its ID (
@@ -50,7 +50,7 @@ export function RenameDatabaseDialog({
 
         <form onSubmit={onSubmit} className="space-y-4">
           <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-muted-foreground">Database name</span>
+            <span className="text-xs font-medium text-muted-foreground">Site name</span>
             <Input
               value={renameInput}
               onChange={(e) => onRenameInputChange(e.target.value)}
@@ -72,7 +72,7 @@ export function RenameDatabaseDialog({
                   <span>Saving…</span>
                 </>
               ) : (
-                <span>Rename database</span>
+                <span>Rename site</span>
               )}
             </Button>
           </DialogFooter>

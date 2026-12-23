@@ -17,11 +17,11 @@ import {
   type BrowserRoleInfo,
   type OrgOverview,
   type OrgThemeRecord,
-  type PagePreviewAction,
-  type PagePreviewConsoleEntry,
-  type PagePreviewFailedRequest,
-  type PagePreviewInput,
-  type PagePreviewResult,
+  type SitePreviewAction,
+  type SitePreviewConsoleEntry,
+  type SitePreviewFailedRequest,
+  type SitePreviewInput,
+  type SitePreviewResult,
 } from "@flamingo/protocol";
 import { assertDatabaseGrant } from "../auth.ts";
 import type { Env } from "../env.ts";
@@ -345,7 +345,7 @@ export function mapBrowserError(err: unknown): FlamingoError {
   const message = err instanceof Error ? err.message : String(err);
   if (/\b429\b|rate limit|browser time limit|too many/i.test(message)) {
     return new FlamingoError("RATE_LIMITED", `Browser rendering rate limit reached: ${message}`, {
-      hint: "Wait a moment and retry pages_preview.",
+      hint: "Wait a moment and retry site_preview.",
       cause: err,
     });
   }
@@ -413,23 +413,23 @@ export async function preparePreview(
   origin: string,
   auth: AuthContext,
   input: Pick<
-    PagePreviewInput,
-    "databaseId" | "route" | "html" | "colorScheme" | "hideChrome" | "asRoles" | "asUser"
+    SitePreviewInput,
+    "siteId" | "route" | "html" | "colorScheme" | "hideChrome" | "asRoles" | "asUser"
   >,
   opts?: { cookieTtlMs?: number },
 ): Promise<PreparedPreview> {
   const originUrl = new URL(origin);
   const interceptedHtml = new Map<string, { body: string; headers: Record<string, string> }>();
 
-  const { auth: previewAuth, roleInfo } = await resolvePreviewAuth(env, auth, input.databaseId, {
+  const { auth: previewAuth, roleInfo } = await resolvePreviewAuth(env, auth, input.siteId, {
     asRoles: input.asRoles,
     asUser: input.asUser,
   });
 
-  // Mode 3: Standalone inline HTML (no database).
-  if (!input.databaseId) {
+  // Mode 3: Standalone inline HTML (no site).
+  if (!input.siteId) {
     if (!input.html) {
-      throw new FlamingoError("INVALID_QUERY", "Provide 'databaseId' or 'html' to preview.");
+      throw new FlamingoError("INVALID_QUERY", "Provide 'siteId' or 'html' to preview.");
     }
     const standaloneThemeMarkup = renderSiteThemeHeadMarkup(
       { version: 0, updatedAt: "", updatedBy: null, theme: { appearance: input.colorScheme } },
@@ -452,8 +452,8 @@ export async function preparePreview(
     };
   }
 
-  // Modes 1 & 2: Database-backed hosted site (saved route or draft HTML).
-  const databaseId = input.databaseId;
+  // Modes 1 & 2: Site-backed hosted site (saved route or draft HTML).
+  const databaseId = input.siteId;
   assertDatabaseGrant(auth, databaseId);
   const route = normalizePreviewRoute(input.route);
 
@@ -467,23 +467,23 @@ export async function preparePreview(
     ttlMs: opts?.cookieTtlMs,
   });
 
-  // Mode 2: Draft inline HTML rendered inside this database's live Flamingo sandbox.
+  // Mode 2: Draft inline HTML rendered inside this site's live Flamingo sandbox.
   if (input.html !== undefined) {
     const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
     const [overview, themeRecord] = (await Promise.all([
       orgStub.getOverview(auth),
       orgStub.getOrgTheme(),
     ])) as [OrgOverview, OrgThemeRecord | null];
-    const dbMeta = overview.databases.find((d) => d.id === databaseId);
+    const dbMeta = overview.sites.find((d) => d.id === databaseId);
     if (!dbMeta) {
-      throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`, {
-        hint: "Discover accessible databases with org_inspect.",
+      throw new FlamingoError("NOT_FOUND", `Site '${databaseId}' not found.`, {
+        hint: "Discover accessible sites with org_inspect.",
       });
     }
     const sandboxBase = `/sandbox/${await mintSandboxToken(env, previewAuth, databaseId)}`;
     const sandboxPathname = `${sandboxBase}${route.pathname}`;
     const sandboxUrl = `${sandboxPathname}${route.search}`;
-    const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/dbs/${encodeURIComponent(databaseId)}`;
+    const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/sites/${encodeURIComponent(databaseId)}`;
     const viewerName = await resolveViewerName(env, previewAuth);
     const cachePartition = shellCachePartition(previewAuth);
     const config: ShellConfig = {
@@ -532,8 +532,8 @@ export async function preparePreview(
     };
   }
 
-  // Mode 1: Saved `flamingo:pages` route — pre-check page & permissions before launching Chromium.
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  // Mode 1: Saved site route — pre-check page & permissions before launching Chromium.
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(auth.orgId, databaseId));
   let resolved;
   try {
     resolved = await dbStub.resolveSitePage(previewAuth, route.routePath);
@@ -541,7 +541,7 @@ export async function preparePreview(
     throw toFlamingoError(err);
   }
   if (!resolved) {
-    throw new FlamingoError("NOT_FOUND", `No page matches route '${route.display}' in database '${databaseId}'.`, {
+    throw new FlamingoError("NOT_FOUND", `No page matches route '${route.display}' in site '${databaseId}'.`, {
       hint: "Deploy your site (`npx @semistrict/flamingo deploy` or `git push`), or pass 'html' to preview unsaved HTML.",
     });
   }
@@ -549,7 +549,7 @@ export async function preparePreview(
     throw new FlamingoError(
       "INVALID_QUERY",
       `Route '${route.display}' serves '${resolved.contentType}', not HTML.`,
-      { hint: "Pass an HTML route (such as '/') to pages_preview." },
+      { hint: "Pass an HTML route (such as '/') to site_preview." },
     );
   }
 
@@ -566,7 +566,7 @@ export async function preparePreview(
   };
 }
 
-async function runPreviewActions(frame: Frame, actions: readonly PagePreviewAction[]): Promise<void> {
+async function runPreviewActions(frame: Frame, actions: readonly SitePreviewAction[]): Promise<void> {
   for (const action of actions) {
     if (action.op === "wait") {
       if (action.selector) {
@@ -612,9 +612,9 @@ export async function previewPage(
   env: Env,
   origin: string,
   auth: AuthContext,
-  input: PagePreviewInput,
+  input: SitePreviewInput,
   launcher: PreviewBrowserLauncher = defaultLauncher,
-): Promise<PagePreviewResult> {
+): Promise<SitePreviewResult> {
   // Always validate route, permissions, and page existence before checking/launching Chromium.
   const prepared = await preparePreview(env, origin, auth, input);
   const backend = resolveBrowserBackend(env);
@@ -622,9 +622,9 @@ export async function previewPage(
   const originUrl = new URL(origin);
   const device = resolvePreviewDevice(input);
 
-  const consoleEntries: PagePreviewConsoleEntry[] = [];
+  const consoleEntries: SitePreviewConsoleEntry[] = [];
   const pageErrors: string[] = [];
-  const failedRequests: PagePreviewFailedRequest[] = [];
+  const failedRequests: SitePreviewFailedRequest[] = [];
   let consoleTruncated = false;
   let pageErrorsTruncated = false;
   let failedRequestsTruncated = false;
@@ -645,7 +645,7 @@ export async function previewPage(
     }
     pageErrors.push(truncateText(message));
   };
-  const pushFailedRequest = (entry: PagePreviewFailedRequest) => {
+  const pushFailedRequest = (entry: SitePreviewFailedRequest) => {
     if (failedRequests.length >= MAX_FAILED_REQUESTS) {
       failedRequestsTruncated = true;
       return;
@@ -852,7 +852,7 @@ export async function previewPage(
       fullPage: false,
     });
 
-    const truncated: PagePreviewResult["truncated"] =
+    const truncated: SitePreviewResult["truncated"] =
       consoleTruncated || pageErrorsTruncated || failedRequestsTruncated || screenshotHeightTruncated
         ? {
             ...(consoleTruncated ? { console: true } : {}),

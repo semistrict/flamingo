@@ -17,7 +17,7 @@ export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export const LogLevelSchema = z.enum(LOG_LEVELS);
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 
-export const LOG_SOURCES = ["page", "request", "api", "code"] as const;
+export const LOG_SOURCES = ["site", "request", "api", "code"] as const;
 export const LogSourceSchema = z.enum(LOG_SOURCES);
 export type LogSource = z.infer<typeof LogSourceSchema>;
 
@@ -89,8 +89,8 @@ export interface LogsWatchResponse {
   timedOut: boolean;
 }
 
-/** One console call or error a sandboxed page reported (validated and rate-limited per viewer). */
-export const PageLogInputSchema = z.object({
+/** One console call or error a sandboxed site reported (validated and rate-limited per viewer). */
+export const SiteLogInputSchema = z.object({
   level: LogLevelSchema,
   message: z.string(),
   route: z.string().max(2_048).optional(),
@@ -99,8 +99,8 @@ export const PageLogInputSchema = z.object({
   /** How many identical consecutive entries this one stands for. */
   repeat: z.number().int().min(1).optional(),
 });
-export type PageLogInput = z.infer<typeof PageLogInputSchema>;
+export type SiteLogInput = z.infer<typeof SiteLogInputSchema>;
 
-/** At most this many page entries are sent at once. */
-export const MAX_PAGE_LOG_BATCH = 50;
-export const PageLogBatchSchema = z.array(PageLogInputSchema).max(MAX_PAGE_LOG_BATCH);
+/** At most this many site entries are sent at once. */
+export const MAX_SITE_LOG_BATCH = 50;
+export const SiteLogBatchSchema = z.array(SiteLogInputSchema).max(MAX_SITE_LOG_BATCH);

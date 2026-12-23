@@ -53,8 +53,8 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
     const deleted = await deleteBouncerOrgAsApp(env, url.origin, orgId);
     return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
   }
-  const superadminDbsMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases$/.exec(url.pathname);
-  const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/sql$/.exec(url.pathname);
+  const superadminSitesMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/sites$/.exec(url.pathname);
+  const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/sites\/([^/]+)\/sql$/.exec(url.pathname);
   if (url.pathname === "/v1/superadmin/me" && request.method === "GET") {
     const { userId } = await requireSuperadmin(request, env, url.origin);
     return Response.json(
@@ -62,7 +62,7 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
       { headers: { "Cache-Control": "no-store" } },
     );
   }
-  if (url.pathname === "/v1/superadmin/databases" && request.method === "GET") {
+  if (url.pathname === "/v1/superadmin/sites" && request.method === "GET") {
     await requireSuperadmin(request, env, url.origin);
     const extraOrgIds = (url.searchParams.get("orgIds") ?? "")
       .split(",")
@@ -88,11 +88,11 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
       bouncerOrgId: string | null;
       name: string | null;
       slug: string | null;
-      databases: OrgOverview["databases"];
+      sites: OrgOverview["sites"];
       error?: string;
     }> = [];
-    const databases: Array<
-      OrgOverview["databases"][number] & { orgId: string; orgName: string | null; bouncerOrgId: string | null }
+    const sites: Array<
+      OrgOverview["sites"][number] & { orgId: string; orgName: string | null; bouncerOrgId: string | null }
     > = [];
     for (let i = 0; i < targets.length; i += 10) {
       const chunk = targets.slice(i, i + 10);
@@ -100,35 +100,35 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
         chunk.map(async (target) => {
           try {
             const overview = (await env.ORG_DO.getByName(doNames.org(target.orgId)).getInternalOverview()) as OrgOverview;
-            return { ...target, name: target.name ?? overview.name, databases: overview.databases };
+            return { ...target, name: target.name ?? overview.name, sites: overview.sites };
           } catch (err) {
             const fe = toFlamingoError(err);
             if (fe.code === "NOT_FOUND") {
-              return { ...target, databases: [] as OrgOverview["databases"] };
+              return { ...target, sites: [] as OrgOverview["sites"] };
             }
-            return { ...target, databases: [] as OrgOverview["databases"], error: fe.message };
+            return { ...target, sites: [] as OrgOverview["sites"], error: fe.message };
           }
         }),
       );
       for (const entry of settled) {
         orgs.push(entry);
-        for (const db of entry.databases) {
-          databases.push({ ...db, orgId: entry.orgId, orgName: entry.name, bouncerOrgId: entry.bouncerOrgId });
+        for (const site of entry.sites) {
+          sites.push({ ...site, orgId: entry.orgId, orgName: entry.name, bouncerOrgId: entry.bouncerOrgId });
         }
       }
     }
-    return Response.json({ orgs, databases }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ orgs, sites }, { headers: { "Cache-Control": "no-store" } });
   }
-  if (superadminDbsMatch && request.method === "GET") {
+  if (superadminSitesMatch && request.method === "GET") {
     await requireSuperadmin(request, env, url.origin);
-    const orgId = decodeURIComponent(superadminDbsMatch[1]!);
-    const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getInternalOverview()) as OrgOverview;
-    return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
+    const orgId = decodeURIComponent(superadminSitesMatch[1]!);
+    const { sites } = (await env.ORG_DO.getByName(doNames.org(orgId)).getInternalOverview()) as OrgOverview;
+    return Response.json({ orgId, sites }, { headers: { "Cache-Control": "no-store" } });
   }
   if (superadminSqlMatch && request.method === "POST") {
     await requireSuperadmin(request, env, url.origin);
     const orgId = decodeURIComponent(superadminSqlMatch[1]!);
-    const databaseId = decodeURIComponent(superadminSqlMatch[2]!);
+    const siteId = decodeURIComponent(superadminSqlMatch[2]!);
     const body = (await request.json()) as { statements?: Array<{ sql?: unknown; params?: unknown }> };
     const statements = (body.statements ?? []).map((st, i) => {
       if (typeof st.sql !== "string" || !st.sql.trim() || (st.params !== undefined && !Array.isArray(st.params))) {
@@ -139,7 +139,7 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
     if (statements.length === 0) {
       throw new FlamingoError("INVALID_QUERY", "Provide at least one statement in 'statements'.");
     }
-    const result = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).superadminExecSql(statements);
+    const result = await env.DATABASE_DO.getByName(doNames.site(orgId, siteId)).superadminExecSql(statements);
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   }
   return null;
@@ -179,7 +179,7 @@ export async function handleBootstrapRequest(request: Request, env: Env, url: UR
       principalId: ownerUserId,
       principalType: "user",
       roles: ["admin", "member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
     const ownerKey = await orgStub.issueApiKey({
       principalId: ownerUserId,

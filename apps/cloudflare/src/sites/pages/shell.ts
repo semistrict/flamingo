@@ -4,7 +4,7 @@ import {
   resolveOrgTheme,
   resolveShellBackgroundCss,
   toFlamingoError,
-  type PageThemeMode,
+  type SiteThemeMode,
 } from "@flamingo/protocol";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import { BouncerSessionError, type BrowserSession } from "../../bouncer.ts";
@@ -159,9 +159,9 @@ export async function serveShell(
     if (env.EMULATOR?.resolveLocalSitePage) {
       const local = await env.EMULATOR.resolveLocalSitePage({
         orgId: site.orgId,
-        databaseId: site.databaseId,
+        siteId: site.databaseId,
         route: site.route,
-        viewerIsOwner: Boolean(auth.dbRoles?.includes("owner") || auth.member?.roles.includes("admin")),
+        viewerIsOwner: Boolean(auth.siteRoles?.includes("owner") || auth.member?.roles.includes("admin")),
       });
       if (local) return local;
     }
@@ -239,7 +239,7 @@ export async function serveShell(
     return new Response(null, { status: 302, headers });
   }
 
-  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
   const [themeState, viewerName, memberDbState] = await (async () => {
     if (eagerMetadata) {
       const settled = await eagerMetadata;

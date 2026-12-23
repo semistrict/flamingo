@@ -82,12 +82,12 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
 
   return {
     commentsManage: async (auth, input: CommentsManageInput): Promise<CommentsManageResult> => {
-      const db = dbStub(auth, input.databaseId);
-      const fetchSlugContext = () => fetchDatabaseSlugContext(auth, input.databaseId);
+      const db = dbStub(auth, input.siteId);
+      const fetchSlugContext = () => fetchDatabaseSlugContext(auth, input.siteId);
       const commentUrlFor = (
         slugCtx: { orgSlug: string | null; databaseSlug: string | null },
         route: string,
-      ): string => formatDatabasePageUrl(auth, input.databaseId, slugCtx, route);
+      ): string => formatDatabasePageUrl(auth, input.siteId, slugCtx, route);
 
       switch (input.action) {
         case "list": {
@@ -202,7 +202,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
 
           const listResult: Extract<CommentsManageResult, { action: "list" }> & { truncated?: boolean } = {
             action: "list",
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             status: statusFilter,
             route: routeFilter,
             mention: mentionFilter,
@@ -224,7 +224,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           const threadRecord = threadSettled.value;
           if (!threadRecord) {
             throw new FlamingoError("NOT_FOUND", `Comment thread '${input.threadId}' not found.`, {
-              hint: "Call comments_manage({ databaseId, action: 'list', status: 'all' }) to see available threads.",
+              hint: "Call comments_manage({ siteId, action: 'list', status: 'all' }) to see available threads.",
             });
           }
           if (repliesSettled.status === "rejected") throw repliesSettled.reason;
@@ -257,7 +257,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
             replies,
             reactions: aggregateCommentReactionsMap(threadReactionsRes.records),
           });
-          return { action: "get", databaseId: input.databaseId, thread };
+          return { action: "get", siteId: input.siteId, thread };
         }
         case "create": {
           const route = input.route !== undefined ? normalizeCommentRoute(input.route) : "/";
@@ -280,7 +280,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           const url = commentUrlFor(slugCtx, route);
           return {
             action: "create",
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             thread: toCommentThreadItem(created, { url, replyCount: 0, reactions: {} }),
             url,
           };
@@ -290,7 +290,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           const parent = (await db.getRecord(auth, threadPath)) as RecordEnvelope | null;
           if (!parent) {
             throw new FlamingoError("NOT_FOUND", `Comment thread '${input.threadId}' not found.`, {
-              hint: "Call comments_manage({ databaseId, action: 'list', status: 'all' }) to verify the threadId before replying.",
+              hint: "Call comments_manage({ siteId, action: 'list', status: 'all' }) to verify the threadId before replying.",
             });
           }
           const body = input.body.trim();
@@ -301,7 +301,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           })) as RecordEnvelope;
           return {
             action: "reply",
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             threadId: input.threadId,
             reply: toCommentReplyItem(created),
           };
@@ -324,7 +324,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           const route = readStoredCommentRoute(updated.data.route);
           return {
             action: input.action,
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             thread: toCommentThreadItem(updated, {
               url: commentUrlFor(slugCtx, route),
               replyCount: repliesRes.records.length,
@@ -333,8 +333,8 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
         }
         case "delete": {
           const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
-          const dbRoles = await databaseRoles(env, auth, input.databaseId);
-          const isOwner = isDatabaseOwner({ ...auth, dbRoles });
+          const siteRoles = await databaseRoles(env, auth, input.siteId);
+          const isOwner = isDatabaseOwner({ ...auth, siteRoles });
           if (input.replyId) {
             const replyPath = `${threadPath}/replies/${input.replyId}`;
             const { deletedChildren } = await deleteCommentSubtree(db, auth, replyPath, {
@@ -343,7 +343,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
             });
             return {
               action: "delete",
-              databaseId: input.databaseId,
+              siteId: input.siteId,
               deleted: true,
               threadId: input.threadId,
               replyId: input.replyId,
@@ -356,7 +356,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
           });
           return {
             action: "delete",
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             deleted: true,
             threadId: input.threadId,
             ...(deletedChildren > 0 ? { deletedChildren } : {}),

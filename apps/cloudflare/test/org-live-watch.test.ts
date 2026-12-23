@@ -203,7 +203,7 @@ describe("Wave 29H-2 — OrgDO Live Push Watch & Console Org Watch API", () => {
     const overview = (await orgStub.getOverview({
       uid: ownerId,
       isGuest: false,
-      member: { id: ownerId, roles: ["admin"], dbGrants: ["*"] },
+      member: { id: ownerId, roles: ["admin"], siteGrants: ["*"] },
     })) as unknown as OrgOverview;
 
     expect(typeof overview.eventsSeq).toBe("number");
@@ -243,7 +243,7 @@ describe("Wave 29H-2 — OrgDO Live Push Watch & Console Org Watch API", () => {
           org_name: "Live Watch Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
 
@@ -255,7 +255,7 @@ describe("Wave 29H-2 — OrgDO Live Push Watch & Console Org Watch API", () => {
 
       await delay(50);
       const tMutateStart = Date.now();
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(cookie, true),
         body: JSON.stringify({ name: "Live HTTP Watch DB" }),

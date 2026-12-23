@@ -1,7 +1,7 @@
 import { AssetTextEditSchema, FlamingoError } from "@flamingo/protocol";
 import { z } from "zod";
 import { downloadRecordAsset, putLocalAsset } from "../../assets.ts";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { readJsonInput, readJsonObject } from "../../records.ts";
 import { parsePositiveInt } from "./shared.ts";
 
@@ -20,8 +20,8 @@ const assetsPutCommand: CliCommand = {
     "if-version": { type: "string", valueName: "number", description: "Optimistic concurrency version for --attach" },
   },
   async run(ctx, { positionals: [file], options }) {
-    const databaseId = await requireDatabaseId(ctx);
-    const result = await putLocalAsset(await ctx.connect(), databaseId, {
+    const siteId = await requireSiteId(ctx);
+    const result = await putLocalAsset(await ctx.connect(), siteId, {
       file: file!,
       filename: typeof options.filename === "string" ? options.filename : undefined,
       mimeType: typeof options["mime-type"] === "string" ? options["mime-type"] : undefined,
@@ -43,8 +43,8 @@ const assetsDownloadCommand: CliCommand = {
     field: { type: "string", valueName: "name", description: "Field path containing the $asset (default 'asset')" },
   },
   async run(ctx, { positionals: [docPath, outFile], options }) {
-    const databaseId = await requireDatabaseId(ctx);
-    const { result, bytes } = await downloadRecordAsset(await ctx.connect(), databaseId, {
+    const siteId = await requireSiteId(ctx);
+    const { result, bytes } = await downloadRecordAsset(await ctx.connect(), siteId, {
       docPath: docPath!,
       field: typeof options.field === "string" ? options.field : undefined,
       outFile,
@@ -89,9 +89,9 @@ const assetsEditCommand: CliCommand = {
     }
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
     if (ifVersion !== undefined) input.ifVersion = ifVersion;
-    if (input.databaseId === undefined) input.databaseId = await requireDatabaseId(ctx);
-    else if (typeof input.databaseId === "string" && !input.databaseId.startsWith("db_")) {
-      input.databaseId = await ctx.resolveDatabaseId(input.databaseId);
+    if (input.siteId === undefined) input.siteId = await requireSiteId(ctx);
+    else if (typeof input.siteId === "string" && !input.siteId.startsWith("site_")) {
+      input.siteId = await ctx.resolveSiteId(input.siteId);
     }
     const res = await (await ctx.connect()).call("assets_write", input as never);
     printJson(ctx.io, res);

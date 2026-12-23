@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  PAGE_API_METHODS,
+  SITE_API_METHODS,
   ProviderPresetSchema,
   findProviderById,
   ConnectionNameSchema,
@@ -9,7 +9,7 @@ import {
   CodeSourceSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "../command.ts";
-import { databaseId, READ_ONLY, peekStringField } from "./shared.ts";
+import { siteId, READ_ONLY, peekStringField } from "./shared.ts";
 
 const authMode = z.enum(["oauth2", "oauth", "service", "header", "bearer", "basic", "headers", "query"]);
 const credentialKind = (mode: z.infer<typeof authMode>) =>
@@ -54,20 +54,20 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     description: [
       "Inspect Git-deployed outside APIs (`apis/*.jsonc`, for hosted pages' `site.fetch(url)`) and mint one-time secret entry links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
-      "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret for an installed API `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
+      "`request_secret` (`site:manage`) — mint a one-time 1-hour link where a database owner types a secret for an installed API `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
     ].join(" "),
-    requiredScopes: [["data:read", "db:manage"]],
+    requiredScopes: [["data:read", "site:manage"]],
     authorize: async (_backend, auth, rawInput) => {
       const action = peekStringField(rawInput, "action");
       if (action === "list") {
         assertScopes(auth, "apis_manage", ["data:read"]);
       } else if (action === "request_secret") {
-        assertScopes(auth, "apis_manage", ["db:manage"]);
+        assertScopes(auth, "apis_manage", ["site:manage"]);
       }
     },
     input: z
       .object({
-        databaseId,
+        siteId,
         action: z.enum(["list", "request_secret"]).describe("Outside API or secret operation."),
         path: z.string().min(1).optional().describe("For request_secret: target API path (e.g. 'flamingo:apis/github')."),
         field: z.string().min(1).optional().describe("For request_secret: target field path (e.g. 'auth.clientSecret')."),
@@ -83,10 +83,10 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "list":
-          return backend.apisList(auth, { databaseId: input.databaseId });
+          return backend.apisList(auth, { siteId: input.siteId });
         case "request_secret":
           return backend.secretsRequest(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             path: input.path!,
             field: input.field!,
             ...(input.label !== undefined ? { label: input.label } : {}),
@@ -123,7 +123,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     title: "Connect Your Provider Account",
     description: "Return a browser link for a person to review an installed OAuth connection and authorize their own account. This command never approves on their behalf or returns provider tokens.",
     requiredScopes: ["data:write"],
-    input: z.object({ databaseId, api: ConnectionNameSchema.describe("Local API alias in the chosen database.") }),
+    input: z.object({ siteId, api: ConnectionNameSchema.describe("Local API alias in the chosen database.") }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => backend.connectionsConnect(auth, input),
   }),
@@ -135,10 +135,10 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "Send an HTTP request to an installed outside API as yourself (Flamingo adds the credential), e.g. to check an installation. Returns status, headers and up to 64 KiB of body text.",
     requiredScopes: ["data:write"],
     input: z.object({
-      databaseId,
+      siteId,
       url: z.string().url(),
       api: ConnectionNameSchema.optional().describe("Local binding name, required when a host has multiple bindings."),
-      method: z.enum(PAGE_API_METHODS).default("GET"),
+      method: z.enum(SITE_API_METHODS).default("GET"),
       headers: z.record(z.string(), z.string()).optional(),
       body: z.string().optional(),
     }),
@@ -157,7 +157,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId,
+      siteId,
       code: CodeSourceSchema.describe("One TypeScript (or JavaScript) module: export default async function (env) { ... }."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -171,7 +171,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "List what `env` holds for you in code_execute (`CALLER`, `DB`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (a binding's are extracted from its source: the classes and types its methods take and return, with their doc comments; every member is reached over RPC, so await getters too), and a binding's source when you may read it. `name: 'DB'` gives the declarations of `env.DB` (yours, under Security Rules) and of bindings' `this.env.DB` (no rules, plus `watch`).",
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId,
+      siteId,
       name: z.string().min(1).optional().describe("One env entry (e.g. 'DB' or a binding's name)."),
     }),
     annotations: READ_ONLY,
@@ -189,7 +189,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     requiredScopes: ["data:read"],
     input: z
       .object({
-        databaseId,
+        siteId,
         action: z.enum(["list", "get"]).describe("Binding inspection operation."),
         name: BindingNameSchema.optional().describe("For get: the binding's name in env (e.g. TRACKER)."),
       })
@@ -202,9 +202,9 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "list":
-          return backend.bindingsList(auth, { databaseId: input.databaseId });
+          return backend.bindingsList(auth, { siteId: input.siteId });
         case "get":
-          return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name! });
+          return backend.bindingsGet(auth, { siteId: input.siteId, name: input.name! });
       }
     },
   }),

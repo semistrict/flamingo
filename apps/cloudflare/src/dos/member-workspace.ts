@@ -1,13 +1,13 @@
 import type {
   AppendInboxEventInput,
-  DatabaseSurface,
+  SiteSurface,
   InboxEvent,
   InboxEventKind,
   InboxQueryInput,
   InboxQueryResponse,
   InboxWatchInput,
   InboxWatchResponse,
-  MemberDatabaseState,
+  MemberSiteState,
   MemberWorkspaceState,
 } from "@flamingo/protocol";
 import { archiveInbox, markInboxRead } from "./member-workspace/inbox-mutations.ts";
@@ -53,23 +53,23 @@ export class MemberWorkspaceStore {
     return getWorkspaceState(this.storage.sql);
   }
 
-  getDatabaseState(databaseId: string): MemberDatabaseState | null {
+  getDatabaseState(databaseId: string): MemberSiteState | null {
     return getDatabaseState(this.storage.sql, databaseId);
   }
 
-  setDatabaseStarred(databaseId: string, starred: boolean): MemberDatabaseState {
+  setDatabaseStarred(databaseId: string, starred: boolean): MemberSiteState {
     return setDatabaseStarred(this.storage, databaseId, starred);
   }
 
-  setDatabaseMuted(databaseId: string, muted: boolean): MemberDatabaseState {
+  setDatabaseMuted(databaseId: string, muted: boolean): MemberSiteState {
     return setDatabaseMuted(this.storage, databaseId, muted);
   }
 
   recordDatabaseOpen(input: {
     databaseId: string;
-    surface: DatabaseSurface;
+    surface: SiteSurface;
     openedAt?: string;
-  }): MemberDatabaseState {
+  }): MemberSiteState {
     return recordDatabaseOpen(this.storage, input);
   }
 
@@ -77,7 +77,7 @@ export class MemberWorkspaceStore {
     databaseId: string;
     summary?: string | null;
     editedAt?: string;
-  }): MemberDatabaseState {
+  }): MemberSiteState {
     return recordDatabaseEdit(this.storage, input);
   }
 
@@ -106,7 +106,7 @@ export class MemberWorkspaceStore {
     upToSeq?: number;
     all?: boolean;
     unread?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   }): {
     updated: number;
@@ -120,7 +120,7 @@ export class MemberWorkspaceStore {
     eventId?: string;
     archived?: boolean;
     allRead?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   }): {
     updated: number;

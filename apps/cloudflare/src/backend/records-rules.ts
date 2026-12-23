@@ -32,19 +32,19 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
   const { origin, dbStub } = ctx;
 
   return {
-    logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
-    logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
-    rulesGet: (auth, input) => dbStub(auth, input.databaseId).rulesGet(auth),
-    rulesTest: (auth, { databaseId, ...input }) => dbStub(auth, databaseId).rulesTest(auth, input),
+    logsQuery: (auth, { siteId, ...query }) => dbStub(auth, siteId).queryLogs(auth, query),
+    logsWatch: (auth, { siteId, ...watch }) => dbStub(auth, siteId).watchLogs(auth, watch),
+    rulesGet: (auth, input) => dbStub(auth, input.siteId).rulesGet(auth),
+    rulesTest: (auth, { siteId, ...input }) => dbStub(auth, siteId).rulesTest(auth, input),
     rolesList: async (auth, input) => ({
-      roles: await dbStub(auth, input.databaseId).listPrincipalRoles(auth),
+      roles: await dbStub(auth, input.siteId).listPrincipalRoles(auth),
     }),
     rolesSet: (auth, input) =>
-      dbStub(auth, input.databaseId).setPrincipalRoles(auth, input.principalId, input.roles),
-    securityAudit: (auth, input) => dbStub(auth, input.databaseId).securityAudit(auth),
+      dbStub(auth, input.siteId).setPrincipalRoles(auth, input.principalId, input.roles),
+    securityAudit: (auth, input) => dbStub(auth, input.siteId).securityAudit(auth),
     recordsGet: async (auth, input) => {
       const parsed = parseDocumentPath(input.path);
-      const record = (await dbStub(auth, input.databaseId).getRecord(
+      const record = (await dbStub(auth, input.siteId).getRecord(
         auth,
         parsed.documentPath,
       )) as RecordEnvelope | null;
@@ -54,18 +54,18 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
       return absolutizeAssetUrls(record, origin);
     },
     recordsQuery: async (auth, input) =>
-      absolutizeAssetUrls(await dbStub(auth, input.databaseId).queryRecords(auth, input.query), origin),
+      absolutizeAssetUrls(await dbStub(auth, input.siteId).queryRecords(auth, input.query), origin),
     recordsWatch: async (auth, input) =>
-      absolutizeAssetUrls(await dbStub(auth, input.databaseId).watchRecords(auth, input.watch), origin),
+      absolutizeAssetUrls(await dbStub(auth, input.siteId).watchRecords(auth, input.watch), origin),
     recordsMutate: async (auth, input) =>
       absolutizeAssetUrls(
-        await dbStub(auth, input.databaseId).batch(auth, input.operations, {
+        await dbStub(auth, input.siteId).batch(auth, input.operations, {
           idempotencyKey: input.idempotencyKey,
         }),
         origin,
       ),
     assetsUpload: async (auth, input) => {
-      const db = dbStub(auth, input.databaseId);
+      const db = dbStub(auth, input.siteId);
       if (input.contentBase64 !== undefined && input.contentText !== undefined) {
         throw new FlamingoError("INVALID_QUERY", "Pass only one of 'contentText' or 'contentBase64', not both.");
       }
@@ -105,7 +105,7 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
       );
     },
     assetsReadText: (auth, input) =>
-      dbStub(auth, input.databaseId).readRecordAssetText(auth, {
+      dbStub(auth, input.siteId).readRecordAssetText(auth, {
         path: input.path,
         field: input.field ?? "asset",
         startLine: input.startLine,
@@ -114,7 +114,7 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
         caseSensitive: input.caseSensitive,
       }),
     assetsEdit: (auth, input) =>
-      dbStub(auth, input.databaseId).editRecordAsset(auth, {
+      dbStub(auth, input.siteId).editRecordAsset(auth, {
         path: input.path,
         field: input.field ?? "asset",
         edits: input.edits,

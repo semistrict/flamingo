@@ -111,13 +111,13 @@ export function applyFreshMember(
           error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
         };
       }
-      if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
+      if (!freshMember.siteGrants.includes("*") && !freshMember.siteGrants.includes(databaseId)) {
         return {
           ok: false,
           error: new FlamingoError(
             "FORBIDDEN_SCOPE",
-            `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`,
-            { details: { databaseId } },
+            `Principal '${actorUid}' lacks access grant for site '${databaseId}'.`,
+            { details: { siteId: databaseId } },
           ),
         };
       }
@@ -131,12 +131,12 @@ export function applyFreshMember(
         member: {
           id: freshMember.id,
           roles: [...freshMember.roles],
-          dbGrants: [...freshMember.dbGrants],
+          siteGrants: [...freshMember.siteGrants],
           teams: freshMember.teams,
           isGuest: actorIsGuest,
         },
         teams: freshMember.teams,
-        dbRoles: [],
+        siteRoles: [],
         agent: null,
         session: null,
         claims: {},
@@ -145,11 +145,11 @@ export function applyFreshMember(
       };
       const actorAuth: AuthContext = {
         ...actorAuthBase,
-        dbRoles: rolesForAuth(actorAuthBase),
+        siteRoles: rolesForAuth(actorAuthBase),
       };
       if (actorIsGuest) {
         try {
-          assertGuestGrant(freshMember, actorAuth.dbRoles, databaseId);
+          assertGuestGrant(freshMember, actorAuth.siteRoles, databaseId);
         } catch (error) {
           return { ok: false, error: toFlamingoError(error) };
         }
@@ -159,8 +159,8 @@ export function applyFreshMember(
           ok: false,
           error: new FlamingoError(
             "FORBIDDEN_SCOPE",
-            "Role simulation requires the 'owner' role on this database.",
-            { details: { databaseId, requiredRole: "owner" } },
+            "Role simulation requires the 'owner' role on this site.",
+            { details: { siteId: databaseId, requiredRole: "owner" } },
           ),
         };
       }
@@ -176,13 +176,13 @@ export function applyFreshMember(
       error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
     };
   }
-  if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
+  if (!freshMember.siteGrants.includes("*") && !freshMember.siteGrants.includes(databaseId)) {
     return {
       ok: false,
       error: new FlamingoError(
         "FORBIDDEN_SCOPE",
-        `Principal '${raw.uid}' lacks access grant for database '${databaseId}'.`,
-        { details: { databaseId } },
+        `Principal '${raw.uid}' lacks access grant for site '${databaseId}'.`,
+        { details: { siteId: databaseId } },
       ),
     };
   }
@@ -196,16 +196,16 @@ export function applyFreshMember(
     }
   }
   const prevRoles = raw.member?.roles ?? [];
-  const prevGrants = raw.member?.dbGrants ?? [];
+  const prevGrants = raw.member?.siteGrants ?? [];
   const changed =
     !raw.member ||
     raw.member.id !== freshMember.id ||
     raw.isGuest !== isGuest ||
     JSON.stringify(raw.teams) !== JSON.stringify(teams) ||
     prevRoles.length !== freshMember.roles.length ||
-    prevGrants.length !== freshMember.dbGrants.length ||
+    prevGrants.length !== freshMember.siteGrants.length ||
     prevRoles.some((r, i) => r !== freshMember.roles[i]) ||
-    prevGrants.some((g, i) => g !== freshMember.dbGrants[i]);
+    prevGrants.some((g, i) => g !== freshMember.siteGrants[i]);
   if (!changed) {
     return { ok: true, auth: raw, changed: false };
   }

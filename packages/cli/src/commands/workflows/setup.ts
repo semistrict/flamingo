@@ -182,9 +182,9 @@ const authScopesCommand: CliCommand = {
 const useCommand: CliCommand = {
   path: ["use"],
   category: "Setup & Context",
-  summary: "Save default --server, --db, --org, and --profile (user config or .flamingo.json)",
+  summary: "Save default --server, --site, --org, and --profile (user config or .flamingo.json)",
   description:
-    "Pass global flags (--server, --db, --org, --profile) to save defaults so you do not have to repeat them on every command. Pass an empty string (e.g. --db '') to clear one field, or --clear to reset the config file. Use --local to write .flamingo.json in the current directory.",
+    "Pass global flags (--server, --site, --org, --profile) to save defaults so you do not have to repeat them on every command. Pass an empty string (e.g. --site '') to clear one field, or --clear to reset the config file. Use --local to write .flamingo.json in the current directory.",
   options: {
     local: { type: "boolean", description: `Write ${PROJECT_CONFIG_FILENAME} in the current directory instead of user config` },
     clear: { type: "boolean", description: "Clear all saved defaults in the target config file" },
@@ -195,23 +195,23 @@ const useCommand: CliCommand = {
       : ctx.resolvedConfig.userConfigPath;
 
     if (options.clear === true) {
-      const updated = await updateConfigFile(targetPath, { server: null, db: null, org: null, profile: null });
+      const updated = await updateConfigFile(targetPath, { server: null, site: null, org: null, profile: null });
       printJson(ctx.io, { path: targetPath, config: updated });
       return;
     }
 
-    const patch: { server?: string | null; db?: string | null; org?: string | null; profile?: string | null } = {};
+    const patch: { server?: string | null; site?: string | null; org?: string | null; profile?: string | null } = {};
     if (typeof options.server === "string") {
       patch.server = options.server.trim() ? parseServerUrl(options.server) : null;
     }
-    if (typeof options.db === "string") patch.db = options.db.trim() || null;
+    if (typeof options.site === "string") patch.site = options.site.trim() || null;
     if (typeof options.org === "string") patch.org = options.org.trim() || null;
     if (typeof options.profile === "string") patch.profile = options.profile.trim() || null;
 
     if (Object.keys(patch).length === 0) {
       printJson(ctx.io, {
         server: ctx.resolvedConfig.server,
-        db: ctx.resolvedConfig.db,
+        site: ctx.resolvedConfig.site,
         org: ctx.resolvedConfig.org,
         profile: ctx.resolvedConfig.profile,
         projectConfigPath: ctx.resolvedConfig.projectConfigPath ?? null,
@@ -228,7 +228,7 @@ const useCommand: CliCommand = {
 const statusCommand: CliCommand = {
   path: ["status"],
   category: "Setup & Context",
-  summary: "Show active server, database, profile, scopes, config sources, and sign-in status",
+  summary: "Show active server, site, profile, scopes, config sources, and sign-in status",
   options: {
     offline: { type: "boolean", description: "Skip contacting the server (only show local config and credentials)" },
   },
@@ -251,7 +251,7 @@ const statusCommand: CliCommand = {
     };
     const summary: Record<string, unknown> = {
       server: ctx.resolvedConfig.server.value ? ctx.resolvedConfig.server : null,
-      db: ctx.resolvedConfig.db.value ? ctx.resolvedConfig.db : null,
+      site: ctx.resolvedConfig.site.value ? ctx.resolvedConfig.site : null,
       org: ctx.resolvedConfig.org.value ? ctx.resolvedConfig.org : null,
       profile: ctx.resolvedConfig.profile,
       auth: authInfo,
@@ -278,7 +278,7 @@ const statusCommand: CliCommand = {
                   temporaryExpiresAt: overview.temporaryExpiresAt ?? stored.temporary?.expiresAt ?? null,
                 }
               : {}),
-            databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
+            sites: overview.sites.map((s) => ({ id: s.id, name: s.name })),
           };
           if (overview.temporary !== true && stored.temporary && !ctx.token) {
             // The human claimed the temporary workspace on Bouncer: clear stale local temporary metadata.

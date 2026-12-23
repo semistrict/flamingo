@@ -1,6 +1,6 @@
 import type { DragEvent } from "react";
 import { Plus, Search } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type {
   DatabaseFilterKey,
@@ -26,14 +26,14 @@ export interface DatabaseListProps {
   sessionId?: string | null;
   referenceNowMs: number;
   selection: ActiveSelection;
-  activeFolder: DatabaseFolder | null;
+  activeFolder: SiteFolder | null;
   viewHeader: ViewHeader;
   databases: ConsoleDatabaseItem[];
   viewDatabases: ConsoleDatabaseItem[];
   filteredDatabases: ConsoleDatabaseItem[];
   totalMatchesAcrossAll: number;
-  folders: DatabaseFolder[];
-  folderById: Map<string, DatabaseFolder>;
+  folders: SiteFolder[];
+  folderById: Map<string, SiteFolder>;
   sort: DatabaseSortKey;
   activeFilters: readonly DatabaseFilterKey[];
   filterCounts: FilterChipCounts;
@@ -111,7 +111,7 @@ export function DatabaseList({
           searchPlaceholder={
             selection.kind === "folder" && activeFolder
               ? `Filter in ${activeFolder.name}…`
-              : "Filter databases…"
+              : "Filter sites…"
           }
           sort={sort}
           activeFilters={activeFilters}
@@ -129,24 +129,24 @@ export function DatabaseList({
             <Input
               value={filter}
               onChange={(e) => onFilterChange(e.target.value)}
-              placeholder="Filter databases…"
-              aria-label="Filter databases"
+              placeholder="Filter sites…"
+              aria-label="Filter sites"
               className="pl-9"
             />
           </div>
         )
       )}
 
-      {/* Database Cards or Empty States */}
+      {/* Site Cards or Empty States */}
       {databases.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
-          <p className="text-sm font-medium text-foreground">No databases yet</p>
+          <p className="text-sm font-medium text-foreground">No sites yet</p>
           <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-            Create your first database, then deploy pages, rules, and bindings with Git.
+            Create your first site, then deploy static builds, Security Rules, and bindings with Git.
           </p>
           <Button size="sm" className="mt-4" onClick={() => onCreateDatabase()}>
             <Plus className="size-3.5" />
-            <span>New database</span>
+            <span>New site</span>
           </Button>
         </div>
       ) : filteredDatabases.length === 0 ? (
@@ -155,13 +155,13 @@ export function DatabaseList({
             <p>
               {hasQuery ? (
                 <>
-                  No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
+                  No sites in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
                   match &ldquo;{filter}&rdquo;
                   {hasActiveFilters ? " with the selected filters." : "."}
                 </>
               ) : (
                 <>
-                  No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
+                  No sites in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
                   match the selected filters.
                 </>
               )}
@@ -181,7 +181,7 @@ export function DatabaseList({
                   onClick={() => onSelect({ kind: "magic", view: "databases" })}
                 >
                   Show {totalMatchesAcrossAll}{" "}
-                  {totalMatchesAcrossAll === 1 ? "match" : "matches"} in Databases
+                  {totalMatchesAcrossAll === 1 ? "match" : "matches"} in Sites
                 </Button>
               )}
             </div>
@@ -192,20 +192,20 @@ export function DatabaseList({
             {selection.kind === "folder" && activeFolder ? (
               <>
                 <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                  Create a database here, or move an existing one from Databases into{" "}
+                  Create a site here, or move an existing one from Sites into{" "}
                   {activeFolder.name}.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <Button size="sm" onClick={() => onCreateDatabase()}>
                     <Plus className="size-3.5" />
-                    <span>New database in {activeFolder.name}</span>
+                    <span>New site in {activeFolder.name}</span>
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={() => onSelect({ kind: "magic", view: "databases" })}
                   >
-                    Browse all databases
+                    Browse all sites
                   </Button>
                 </div>
               </>
@@ -216,7 +216,7 @@ export function DatabaseList({
                 className="mt-4"
                 onClick={() => onSelect({ kind: "magic", view: "databases" })}
               >
-                View all databases
+                View all sites
               </Button>
             )}
           </div>

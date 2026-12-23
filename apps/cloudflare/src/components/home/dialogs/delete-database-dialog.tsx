@@ -48,12 +48,12 @@ export function DeleteDatabaseDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete database &ldquo;{deletingDb?.name}&rdquo;?</AlertDialogTitle>
+          <AlertDialogTitle>Delete site &ldquo;{deletingDb?.name}&rdquo;?</AlertDialogTitle>
           <AlertDialogDescription>
             This permanently deletes{" "}
             <strong className="text-foreground">{deletingDb?.name}</strong> (
             <code className="font-mono text-xs">{deletingDb?.id}</code>) along with all of its
-            records, Security Rules, hosted pages, assets, checkpoints, and role grants. This
+            records, Security Rules, deployed files, assets, checkpoints, and role grants. This
             action cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -91,7 +91,7 @@ export function DeleteDatabaseDialog({
               ) : (
                 <>
                   <Trash2 className="size-4" />
-                  <span>Delete database</span>
+                  <span>Delete site</span>
                 </>
               )}
             </Button>

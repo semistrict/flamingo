@@ -63,7 +63,7 @@ export async function loadInspectorState(input: {
   const { env, url, session, databaseId, collection } = input;
   try {
     const auth = await resolveInspectorAuth(env, session, databaseId);
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(session.orgId, databaseId));
     const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
     const memberStub = env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId));
 

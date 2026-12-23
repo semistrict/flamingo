@@ -7,7 +7,7 @@ import {
   type InboxDetailValue,
   type InboxEvent,
   type InboxEventKind,
-  type MemberDatabaseState,
+  type MemberSiteState,
 } from "@flamingo/protocol";
 
 export const createEventId = monotonicIdFactory("event");
@@ -82,7 +82,7 @@ export type InboxEventRow = {
 };
 
 export interface InboxFollower {
-  databaseId?: string;
+  siteId?: string;
   unreadOnly: boolean;
   wake: () => void;
 }
@@ -105,9 +105,9 @@ export function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-export function toDatabaseState(row: MemberDatabaseRow): MemberDatabaseState {
+export function toDatabaseState(row: MemberDatabaseRow): MemberSiteState {
   return {
-    databaseId: row.database_id,
+    siteId: row.database_id,
     starred: row.starred === 1,
     starredAt: row.starred_at,
     lastOpenedAt: row.last_opened_at,
@@ -142,8 +142,8 @@ export function toInboxEvent(row: InboxEventRow): InboxEvent {
     seq: row.seq,
     id: row.id,
     kind: row.kind as InboxEventKind,
-    databaseId: row.database_id,
-    databaseName: row.database_name,
+    siteId: row.database_id,
+    siteName: row.database_name,
     title: row.title,
     body: row.body,
     href: row.href,

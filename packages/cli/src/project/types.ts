@@ -1,16 +1,16 @@
 import type {
   BindingDefinition,
-  DatabaseProjectManifest,
   ProjectApiSpec,
+  SiteProjectManifest,
 } from "@flamingo/protocol";
 
 export interface LoadedProject {
   dir: string;
   manifestPath: string;
-  manifest: DatabaseProjectManifest;
+  manifest: SiteProjectManifest;
   rulesPath?: string;
   rulesSource?: string;
-  pagesDir?: string;
+  siteDir?: string;
   apis: Record<string, ProjectApiSpec>;
   apisDir?: string;
   /** Stored bindings by name, their files read and checked. */
@@ -21,23 +21,23 @@ export interface LoadedProject {
 export interface OfflineProjectValidationResult {
   projectDir: string;
   manifestPath: string;
-  databaseId: null;
+  siteId: null;
   dryRun: true;
   offline: true;
   valid: true;
   hasChanges: boolean;
-  wouldCreateDatabase?: boolean;
+  wouldCreateSite?: boolean;
   rules?: { valid: true; indexesCount: number };
   apis?: { count: number; ids: string[] };
   bindings?: { count: number; names: string[] };
-  pages?: { count: number; routes: string[] };
+  site?: { count: number; routes: string[] };
   seed?: { total: number };
 }
 
 export interface InitProjectOptions {
   name?: string;
   force?: boolean;
-  withPages?: boolean;
+  withSite?: boolean;
 }
 
 export interface InitProjectResult {

@@ -2,12 +2,12 @@ import {
   doNames,
   FlamingoError,
   ORG_MEMBERS_PRINCIPAL_ID,
-  OrgDefaultDbAccessSchema,
-  type DatabaseFolder,
+  OrgDefaultSiteAccessSchema,
+  type SiteFolder,
   type InheritedRoleGrant,
   type LogLevel,
   type LogSource,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
   type Team,
 } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
@@ -49,13 +49,13 @@ export interface DatabaseShareState {
   databaseId: string;
   grants: ResolvedRoleGrant[];
   inheritedGrants?: ResolvedInheritedRoleGrant[];
-  defaultDbAccess?: OrgDefaultDbAccess;
+  defaultSiteAccess?: OrgDefaultSiteAccess;
   members: ResolvedOrgMember[];
   teams: Team[];
 }
 
 export interface FolderShareState {
-  folder: DatabaseFolder;
+  folder: SiteFolder;
   grants: ResolvedRoleGrant[];
   members: ResolvedOrgMember[];
   teams: Team[];
@@ -65,10 +65,10 @@ export interface FolderShareState {
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_FOLDER_ROLES_RE = /^\/api\/console\/folders\/([^/]+)\/roles$/;
 const CONSOLE_FOLDER_ROLE_PRINCIPAL_RE = /^\/api\/console\/folders\/([^/]+)\/roles\/([^/]+)$/;
-const CONSOLE_DATABASE_ROLES_RE = /^\/api\/console\/databases\/([^/]+)\/roles$/;
-const CONSOLE_DATABASE_ROLE_PRINCIPAL_RE = /^\/api\/console\/databases\/([^/]+)\/roles\/([^/]+)$/;
-const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
-const CONSOLE_DATABASE_LOGS_RE = /^\/api\/console\/databases\/([^/]+)\/logs(\/watch)?$/;
+const CONSOLE_DATABASE_ROLES_RE = /^\/api\/console\/sites\/([^/]+)\/roles$/;
+const CONSOLE_DATABASE_ROLE_PRINCIPAL_RE = /^\/api\/console\/sites\/([^/]+)\/roles\/([^/]+)$/;
+const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/sites\/([^/]+)\/audit-log$/;
+const CONSOLE_DATABASE_LOGS_RE = /^\/api\/console\/sites\/([^/]+)\/logs(\/watch)?$/;
 
 function normalizeRolePrincipalId(raw: string): string {
   const trimmed = raw.trim();
@@ -233,7 +233,7 @@ export async function handleConsoleRolesRequest(
       databaseId,
       grants,
       inheritedGrants,
-      defaultDbAccess,
+      defaultSiteAccess: defaultDbAccess,
       members,
       teams,
     };
@@ -297,7 +297,7 @@ export async function handleConsoleLogsAndFoldersRequest(
     const session = await requireApiSession(request, env, "read database logs");
     const databaseId = decodeURIComponent(dbLogsMatch[1]!);
     const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
-    const db = env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId));
+    const db = env.DATABASE_DO.getByName(doNames.site(session.orgId, databaseId));
     const filter = logFilterFromSearch(url.searchParams);
     const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined);
     const result =
@@ -319,7 +319,7 @@ export async function handleConsoleLogsAndFoldersRequest(
     const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
     const limitParam = url.searchParams.get("limit");
     const result = await env.DATABASE_DO.getByName(
-      doNames.database(session.orgId, databaseId),
+      doNames.site(session.orgId, databaseId),
     ).queryAuditLog(auth, {
       ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
       ...(url.searchParams.get("resourceType")
@@ -356,26 +356,26 @@ export async function handleConsoleLogsAndFoldersRequest(
   }
 
   if (url.pathname === "/api/console/org/default-access" && request.method === "GET") {
-    const session = await requireApiSession(request, env, "view default database access");
+    const session = await requireApiSession(request, env, "view default site access");
     const auth = await resolveAuthFromBouncerSession(env, session);
     orgMemberOnly(await currentMembership(env, auth));
     const org = env.ORG_DO.getByName(doNames.org(session.orgId));
-    const defaultDbAccess = await org.getDefaultDbAccess();
-    return Response.json({ defaultDbAccess }, { headers: { "Cache-Control": "no-store" } });
+    const defaultSiteAccess = await org.getDefaultDbAccess();
+    return Response.json({ defaultSiteAccess }, { headers: { "Cache-Control": "no-store" } });
   }
 
   if (url.pathname === "/api/console/org/default-access" && request.method === "PUT") {
-    const session = await requireApiSession(request, env, "update default database access");
-    const body = (await request.json().catch(() => null)) as { defaultDbAccess?: unknown } | null;
-    const parsed = OrgDefaultDbAccessSchema.safeParse(body?.defaultDbAccess);
+    const session = await requireApiSession(request, env, "update default site access");
+    const body = (await request.json().catch(() => null)) as { defaultSiteAccess?: unknown } | null;
+    const parsed = OrgDefaultSiteAccessSchema.safeParse(body?.defaultSiteAccess);
     if (!parsed.success) {
       throw new FlamingoError(
         "INVALID_QUERY",
-        "Request body must include defaultDbAccess of 'none', 'viewer', or 'editor'.",
+        "Request body must include defaultSiteAccess of 'none', 'viewer', or 'editor'.",
       );
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
-    await assertOrgAdmin(env, auth, "update default database access");
+    await assertOrgAdmin(env, auth, "update default site access");
     const org = env.ORG_DO.getByName(doNames.org(session.orgId));
     const result = await org.setDefaultDbAccess(parsed.data, auditActorFromSession(session));
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
@@ -471,7 +471,7 @@ export async function handleConsoleLogsAndFoldersRequest(
       throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
-    const org = await authorizedCatalog(env, auth, "db:manage");
+    const org = await authorizedCatalog(env, auth, "site:manage");
     const folder = await org.createFolder({
       name: body.name,
       actor: auditActorFromSession(session),
@@ -488,7 +488,7 @@ export async function handleConsoleLogsAndFoldersRequest(
       throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
     }
     const auth = await resolveAuthFromBouncerSession(env, session);
-    const org = await authorizedCatalog(env, auth, "db:manage");
+    const org = await authorizedCatalog(env, auth, "site:manage");
     const folder = await org.renameFolder({
       folderId,
       name: body.name,
@@ -501,7 +501,7 @@ export async function handleConsoleLogsAndFoldersRequest(
     const session = await requireApiSession(request, env, "delete a folder");
     const folderId = decodeURIComponent(folderMatch[1]!);
     const auth = await resolveAuthFromBouncerSession(env, session);
-    const org = await authorizedCatalog(env, auth, "db:manage");
+    const org = await authorizedCatalog(env, auth, "site:manage");
     const deleted = await org.deleteFolder({
       folderId,
       actor: auditActorFromSession(session),

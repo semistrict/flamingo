@@ -256,7 +256,7 @@ describe("scan byte budget", () => {
     );
 
     const { apiKey } = await org.orgStub.issueApiKey({ principalId: org.ownerId, principalType: "user", scopes: ["*"] });
-    const wsRes = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/realtime`, {
+    const wsRes = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/realtime`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${apiKey}` },
     });
     const ws = wsRes.webSocket!;

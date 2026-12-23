@@ -15,7 +15,7 @@ import { DB_FILTER_ACTIONS, ORG_FILTER_ACTIONS } from "./audit-log/constants.ts"
 import { useAuditLog } from "./audit-log/use-audit-log.ts";
 
 interface AuditLogPanelProps {
-  scope: "org" | "database";
+  scope: "org" | "site";
   databaseId?: string;
   title?: string;
   description?: string;

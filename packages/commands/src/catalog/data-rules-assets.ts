@@ -16,7 +16,7 @@ import {
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "../command.ts";
-import { databaseId, READ_ONLY, peekStringField, forwardIssues } from "./shared.ts";
+import { siteId, READ_ONLY, peekStringField, forwardIssues } from "./shared.ts";
 
 export const DATA_RULES_ASSETS_COMMANDS = [
   defineCommand({
@@ -31,7 +31,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     requiredScopes: ["rules:read"],
     input: z
       .object({
-        databaseId,
+        siteId,
         action: z
           .enum(["get", "test", "audit"])
           .default("get")
@@ -60,10 +60,10 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "get":
-          return backend.rulesGet(auth, { databaseId: input.databaseId });
+          return backend.rulesGet(auth, { siteId: input.siteId });
         case "test":
           return backend.rulesTest(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             method: input.method!,
             path: input.path!,
             ...(input.rules !== undefined ? { rules: input.rules } : {}),
@@ -72,7 +72,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
             ...(input.requestData !== undefined ? { requestData: input.requestData } : {}),
           });
         case "audit":
-          return backend.securityAudit(auth, { databaseId: input.databaseId });
+          return backend.securityAudit(auth, { siteId: input.siteId });
       }
     },
   }),
@@ -96,7 +96,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     },
     input: z
       .object({
-        databaseId,
+        siteId,
         action: z.enum(["list", "set"]).describe("Database role operation."),
         principalId: z.string().min(1).optional().describe("For action='set': user, agent or team ID, or team:<slug> (e.g. team:engineering)."),
         roles: z.array(z.string().min(1)).optional().describe("For action='set': roles to assign (replaces existing; pass [] to clear)."),
@@ -110,10 +110,10 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     run: (backend, auth, input): Promise<unknown> => {
       if (input.action === "list") {
-        return backend.rolesList(auth, { databaseId: input.databaseId });
+        return backend.rolesList(auth, { siteId: input.siteId });
       }
       return backend.rolesSet(auth, {
-        databaseId: input.databaseId,
+        siteId: input.siteId,
         principalId: input.principalId!,
         roles: input.roles!,
       });
@@ -128,7 +128,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     requiredScopes: ["data:read"],
     input: z
       .object({
-        databaseId,
+        siteId,
         path: z.string().min(1).describe("Document path with an even number of segments, e.g. 'tasks/t_1'."),
       })
       .superRefine((input, ctx) => {
@@ -145,7 +145,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     annotations: { ...READ_ONLY, openWorldHint: false },
     run: (backend, auth, input) =>
       backend.recordsGet(auth, {
-        databaseId: input.databaseId,
+        siteId: input.siteId,
         path: parseDocumentPath(input.path).documentPath,
       }),
   }),
@@ -157,7 +157,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for `rules_manage({ action: 'apply' })`; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId,
+      siteId,
       collection: z.string().min(1),
       collectionGroup: z.boolean().default(false),
       recursive: z.boolean().default(false),
@@ -171,7 +171,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       explain: z.boolean().default(false),
     }),
     annotations: READ_ONLY,
-    run: (backend, auth, { databaseId, ...query }) => backend.recordsQuery(auth, { databaseId, query }),
+    run: (backend, auth, { siteId, ...query }) => backend.recordsQuery(auth, { siteId, query }),
   }),
 
   defineCommand({
@@ -186,7 +186,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     ].join(" "),
     requiredScopes: ["data:read"],
     input: LiveQuerySchema.extend({
-      databaseId,
+      siteId,
       includeInitial: z.boolean().optional(),
       afterSeq: z.number().int().nonnegative().optional(),
       events: z.array(LiveQueryEventTypeSchema).min(1).optional(),
@@ -195,7 +195,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       maxEvents: z.number().int().min(1).max(100).default(50),
     }),
     annotations: READ_ONLY,
-    run: (backend, auth, { databaseId, ...watch }) => backend.recordsWatch(auth, { databaseId, watch }),
+    run: (backend, auth, { siteId, ...watch }) => backend.recordsWatch(auth, { siteId, watch }),
   }),
 
   defineCommand({
@@ -205,7 +205,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`).",
     requiredScopes: ["data:write"],
     input: z.object({
-      databaseId,
+      siteId,
       operations: z.array(BatchOperationSchema).min(1).max(100),
       idempotencyKey: z.string().min(1).optional(),
     }),
@@ -223,7 +223,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId,
+      siteId,
       mode: z.enum(["query", "watch"]).default("query").describe("Read mode: 'query' (newest first) or 'watch' (long-poll after afterSeq)."),
       minLevel: LogsQuerySchema.shape.minLevel,
       sources: LogsQuerySchema.shape.sources,
@@ -239,7 +239,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     run: (backend, auth, input): Promise<unknown> => {
       if (input.mode === "watch") {
         return backend.logsWatch(auth, {
-          databaseId: input.databaseId,
+          siteId: input.siteId,
           ...(input.minLevel !== undefined ? { minLevel: input.minLevel } : {}),
           ...(input.sources !== undefined ? { sources: input.sources } : {}),
           ...(input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
@@ -248,7 +248,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         });
       }
       return backend.logsQuery(auth, {
-        databaseId: input.databaseId,
+        siteId: input.siteId,
         ...(input.minLevel !== undefined ? { minLevel: input.minLevel } : {}),
         ...(input.sources !== undefined ? { sources: input.sources } : {}),
         ...(input.search !== undefined ? { search: input.search } : {}),
@@ -266,7 +266,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       "Read a line range or search substring matches inside a text-based $asset field on a record (e.g. HTML/JS/CSS/JSON/Markdown) without downloading the whole file.",
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId,
+      siteId,
       path: z.string().min(1),
       field: z.string().min(1).default("asset"),
       startLine: z.number().int().min(1).optional(),
@@ -294,7 +294,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     },
     input: z
       .object({
-        databaseId,
+        siteId,
         action: z.enum(["upload", "edit"]).describe("Asset write operation: 'upload' or 'edit'."),
         filename: z.string().min(1).optional().describe("For action='upload': asset filename."),
         mimeType: z.string().min(1).optional().describe("For action='upload': MIME type."),
@@ -319,7 +319,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     run: async (backend, auth, input): Promise<unknown> => {
       if (input.action === "upload") {
         return backend.assetsUpload(auth, {
-          databaseId: input.databaseId,
+          siteId: input.siteId,
           filename: input.filename!,
           mimeType: input.mimeType!,
           ...(input.sizeBytes !== undefined ? { sizeBytes: input.sizeBytes } : {}),
@@ -328,7 +328,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         });
       }
       return backend.assetsEdit(auth, {
-        databaseId: input.databaseId,
+        siteId: input.siteId,
         path: input.path!,
         field: input.field ?? "asset",
         edits: input.edits!,

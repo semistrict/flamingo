@@ -76,10 +76,10 @@ const NO_STORE = { headers: { "Cache-Control": "no-store" } };
 const MAX_COMMENT_BODY_LEN = 10_000;
 const MAX_COMMENT_QUOTE_LEN = 2_000;
 const MAX_COMMENT_ROUTE_LEN = 2_048;
-const COMMENTS_RE = /^\/api\/console\/databases\/([^/]+)\/comments$/;
-const THREAD_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)$/;
-const REPLIES_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)\/replies$/;
-const REPLY_RE = /^\/api\/console\/databases\/([^/]+)\/comments\/([^/]+)\/replies\/([^/]+)$/;
+const COMMENTS_RE = /^\/api\/console\/sites\/([^/]+)\/comments$/;
+const THREAD_RE = /^\/api\/console\/sites\/([^/]+)\/comments\/([^/]+)$/;
+const REPLIES_RE = /^\/api\/console\/sites\/([^/]+)\/comments\/([^/]+)\/replies$/;
+const REPLY_RE = /^\/api\/console\/sites\/([^/]+)\/comments\/([^/]+)\/replies\/([^/]+)$/;
 
 function decodeSegment(raw: string, label: string): string {
   try {
@@ -130,7 +130,7 @@ async function requireConsoleDbOwner(request: Request, env: Env, databaseId: str
     session,
     auth: caller,
     org: env.ORG_DO.getByName(doNames.org(session.orgId)),
-    db: env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId)),
+    db: env.DATABASE_DO.getByName(doNames.site(session.orgId, databaseId)),
   };
 }
 
@@ -230,7 +230,7 @@ function groupCommentThreads(
     );
 }
 
-/** Owner-only Console Comments moderation routes (`/api/console/databases/:id/comments*`). */
+/** Owner-only Console Comments moderation routes (`/api/console/sites/:id/comments*`). */
 export async function handleConsoleCommentsRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   const listMatch = COMMENTS_RE.exec(url.pathname);
   const threadMatch = THREAD_RE.exec(url.pathname);

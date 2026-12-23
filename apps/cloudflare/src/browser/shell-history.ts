@@ -1,13 +1,13 @@
 import {
   isReservedShellHash,
   RESERVED_SHELL_HASH_RE,
-  sanitizePageState,
+  sanitizeSiteState,
   SITE_HISTORY_INIT_MESSAGE,
   SITE_POPSTATE_MESSAGE,
   stripReservedShellHash,
 } from "@flamingo/protocol";
 
-export { isReservedShellHash, RESERVED_SHELL_HASH_RE, sanitizePageState, stripReservedShellHash };
+export { isReservedShellHash, RESERVED_SHELL_HASH_RE, sanitizeSiteState, stripReservedShellHash };
 
 export interface ShellRoute {
   path: string;
@@ -150,7 +150,7 @@ export function createShellHistory(deps: ShellHistoryDeps): ShellHistoryHandle {
       : 0;
   let minIndex = 0;
   let maxIndex = currentIndex;
-  let currentPageState: unknown = existingMatches ? sanitizePageState(existing!.pageState) : null;
+  let currentPageState: unknown = existingMatches ? sanitizeSiteState(existing!.pageState) : null;
   let lastRawHash = location.hash;
 
   const makeEntry = (docId: number, index: number, route: ShellRoute, pageState: unknown): ShellHistoryState => ({
@@ -191,7 +191,7 @@ export function createShellHistory(deps: ShellHistoryDeps): ShellHistoryHandle {
     const state = isShellHistoryState(event.state) ? event.state : null;
     if (state && state.docId === currentDocId) {
       currentRoute = next;
-      currentPageState = sanitizePageState(state.pageState);
+      currentPageState = sanitizeSiteState(state.pageState);
       if (typeof state.index === "number" && Number.isFinite(state.index)) {
         currentIndex = state.index;
         minIndex = Math.min(minIndex, currentIndex);
@@ -232,7 +232,7 @@ export function createShellHistory(deps: ShellHistoryDeps): ShellHistoryHandle {
     nextDocId = Math.max(nextDocId, adoptedDocId);
     const nextIndex =
       state && typeof state.index === "number" && Number.isFinite(state.index) ? state.index : currentIndex;
-    const nextPageState = sanitizePageState(state?.pageState ?? null);
+    const nextPageState = sanitizeSiteState(state?.pageState ?? null);
     try {
       history.replaceState(makeEntry(adoptedDocId, nextIndex, next, nextPageState), "", location.href);
     } catch {
@@ -265,7 +265,7 @@ export function createShellHistory(deps: ShellHistoryDeps): ShellHistoryHandle {
       if (!target) return;
       document.title = typeof msg.title === "string" && msg.title ? msg.title.slice(0, 200) : deps.databaseName;
       const mode = msg.mode === "push" ? "push" : "replace";
-      const nextPageState = msg.state !== undefined ? sanitizePageState(msg.state) : mode === "push" ? null : currentPageState;
+      const nextPageState = msg.state !== undefined ? sanitizeSiteState(msg.state) : mode === "push" ? null : currentPageState;
       const nextRoute: ShellRoute = { path: target.path, search: target.search, hash: target.hash };
       const routeChanged =
         nextRoute.path !== currentRoute.path || nextRoute.search !== currentRoute.search || nextRoute.hash !== currentRoute.hash;
@@ -303,7 +303,7 @@ export function createShellHistory(deps: ShellHistoryDeps): ShellHistoryHandle {
       const isReplace = msg.replace === true || target.url.href === location.href;
       const nextIndex = isReplace ? currentIndex : currentIndex + 1;
       const nextRoute: ShellRoute = { path: target.path, search: target.search, hash: target.hash };
-      const nextPageState = sanitizePageState(msg.state ?? null);
+      const nextPageState = sanitizeSiteState(msg.state ?? null);
       const entry = makeEntry(nextDoc, nextIndex, nextRoute, nextPageState);
 
       try {

@@ -5,7 +5,7 @@ import {
   QueryRequestSchema,
   type AuthContext,
   type BatchOperation,
-  type DatabaseProjectManifest,
+  type SiteProjectManifest,
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import { pageEnv as openPageEnv } from "./env-client.ts";
@@ -19,7 +19,7 @@ import { deployTestConfigDo } from "./git-site-helper.ts";
 /** examples/issue-tracker deployed via Git, with Maya leading and Devon a member. */
 async function issueTracker() {
   const t = await setup("issue-tracker", { owner: "Maya Chen", member: "Devon Patel" });
-  const manifest = parseJsonc<DatabaseProjectManifest>(MANIFEST);
+  const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
   await deployTestConfigDo(t.dbStub, t.owner, {
     rules: RULES,
     indexes: manifest.indexes ?? [],
@@ -32,12 +32,12 @@ async function issueTracker() {
   const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
   const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-    await t.backend.recordsMutate(t.owner, { databaseId: t.databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
+    await t.backend.recordsMutate(t.owner, { siteId: t.databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
   }
   const [installed] = await t.dbStub.listBindings(t.owner);
   // Every member agents call is annotated, so its declarations say exactly what it does.
   expect(installed?.typeWarnings ?? []).toEqual([]);
-  const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { databaseId: t.databaseId, code });
+  const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { siteId: t.databaseId, code });
   /** `db.env()` in the hosted page, as `viewer`. */
   const pageEnv = (viewer: AuthContext) => openPageEnv<{ TRACKER: any }>(viewer, t.databaseId);
   return { ...t, run, pageEnv };
@@ -46,10 +46,10 @@ async function issueTracker() {
 describe("examples/issue-tracker: people (the page) and agents work the tracker through env.TRACKER's objects", () => {
   it("shows members' agents the TRACKER binding, with the declarations its TypeScript makes", async () => {
     const t = await issueTracker();
-    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toEqual(
+    await expect(t.backend.codeDescribe(t.member, { siteId: t.databaseId })).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "TRACKER", kind: "binding", methods: ["issue", "mine", "search", "team"] })]),
     );
-    const { types } = (await t.backend.codeDescribe(t.member, { databaseId: t.databaseId, name: "TRACKER" })) as { types: string };
+    const { types } = (await t.backend.codeDescribe(t.member, { siteId: t.databaseId, name: "TRACKER" })) as { types: string };
     for (const declaration of [
       "export default class Tracker {",
       "team(key: string): Promise<Team>;",
@@ -159,7 +159,7 @@ describe("examples/issue-tracker: people (the page) and agents work the tracker 
     await page.TRACKER.issue("ENG-110").delete();
     expect(await t.readDoc(`issues/${id}`)).toBeNull();
     const { records } = await t.backend.recordsQuery(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       query: QueryRequestSchema.parse({ collection: `issues/${id}/comments` }),
     });
     expect(records).toEqual([]);

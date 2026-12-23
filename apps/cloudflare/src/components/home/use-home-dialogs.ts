@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
-import type { DatabaseFolder, DatabaseMeta } from "@flamingo/protocol";
+import type { SiteFolder, SiteMeta } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { PENDING_CONSOLE_ACTION_KEY } from "@/components/command-palette";
 import { toastManager } from "@/components/ui/toast";
@@ -13,10 +13,10 @@ import {
 
 export function useHomeDialogs(params: {
   selection: ActiveSelection;
-  activeFolder: DatabaseFolder | null;
+  activeFolder: SiteFolder | null;
   sessionId?: string | null;
   setDatabases: Dispatch<SetStateAction<ConsoleDatabaseItem[]>>;
-  setFolders: Dispatch<SetStateAction<DatabaseFolder[]>>;
+  setFolders: Dispatch<SetStateAction<SiteFolder[]>>;
   setNewDbIds: Dispatch<SetStateAction<Set<string>>>;
   setReferenceNowMs: Dispatch<SetStateAction<number>>;
   onSelect: (next: ActiveSelection, opts?: { replace?: boolean }) => void;
@@ -44,13 +44,13 @@ export function useHomeDialogs(params: {
 
   // Create / Rename Folder modal state
   const [folderDialogMode, setFolderDialogMode] = useState<"create" | "rename" | null>(null);
-  const [editingFolder, setEditingFolder] = useState<DatabaseFolder | null>(null);
+  const [editingFolder, setEditingFolder] = useState<SiteFolder | null>(null);
   const [folderNameInput, setFolderNameInput] = useState("");
   const [savingFolder, setSavingFolder] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
 
   // Delete Folder confirmation state
-  const [deletingFolder, setDeletingFolder] = useState<DatabaseFolder | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<SiteFolder | null>(null);
   const [confirmingDeleteFolder, setConfirmingDeleteFolder] = useState(false);
 
   // Rename Database modal state
@@ -93,7 +93,7 @@ export function useHomeDialogs(params: {
     setFolderDialogMode("create");
   }
 
-  function openRenameFolderModal(folder: DatabaseFolder) {
+  function openRenameFolderModal(folder: SiteFolder) {
     setEditingFolder(folder);
     setFolderNameInput(folder.name);
     setFolderError(null);
@@ -124,7 +124,7 @@ export function useHomeDialogs(params: {
     setSavingDbRename(true);
     setRenameDbError(null);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(renamingDb.id)}`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(renamingDb.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ name: trimmed }),
@@ -139,7 +139,7 @@ export function useHomeDialogs(params: {
         prev.map((d) => (d.id === updated.id ? { ...d, name: updated.name } : d)),
       );
       setRenamingDb(null);
-      toastManager.add({ title: `Renamed database to "${updated.name}"`, type: "success" });
+      toastManager.add({ title: `Renamed site to "${updated.name}"`, type: "success" });
     } catch (err) {
       setRenameDbError(err instanceof Error ? err.message : "Network error");
     } finally {
@@ -154,23 +154,23 @@ export function useHomeDialogs(params: {
     setDeletingDatabase(true);
     setDeleteDbError(null);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(target.id)}`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(target.id)}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmDatabaseId: target.id }),
+        body: JSON.stringify({ confirmSiteId: target.id }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = formatApiError(data, res.status);
         setDeleteDbError(msg);
-        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
+        toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
         return;
       }
       setDatabases((prev) => prev.filter((item) => item.id !== target.id));
       setDeletingDb(null);
       setDeleteDbConfirmInput("");
       toastManager.add({
-        title: `Deleted database "${target.name}"`,
+        title: `Deleted site "${target.name}"`,
         description: target.id,
         type: "success",
       });
@@ -191,7 +191,7 @@ export function useHomeDialogs(params: {
     setCreatingDb(true);
     setCreateError(null);
     try {
-      const res = await fetch("/api/console/databases", {
+      const res = await fetch("/api/console/sites", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({
@@ -203,10 +203,10 @@ export function useHomeDialogs(params: {
       if (!res.ok) {
         const msg = formatApiError(data, res.status);
         setCreateError(msg);
-        toastManager.add({ title: "Database creation failed", description: msg, type: "error" });
+        toastManager.add({ title: "Site creation failed", description: msg, type: "error" });
         return;
       }
-      const created = data as DatabaseMeta;
+      const created = data as SiteMeta;
       setReferenceNowMs(Date.now());
       setDatabases((prev) => [toConsoleItem(created), ...prev]);
       setNewDbIds((prev) => new Set(prev).add(created.id));
@@ -249,7 +249,7 @@ export function useHomeDialogs(params: {
         setFolderError(msg);
         return;
       }
-      const saved = data as DatabaseFolder;
+      const saved = data as SiteFolder;
       setFolders((prev) =>
         sortFolders(isRename ? prev.map((f) => (f.id === saved.id ? saved : f)) : [...prev, saved]),
       );
@@ -295,7 +295,7 @@ export function useHomeDialogs(params: {
       setDeletingFolder(null);
       toastManager.add({
         title: `Deleted folder "${target.name}"`,
-        description: "Databases inside were moved to Unfiled.",
+        description: "Sites inside were moved to Unfiled.",
         type: "success",
       });
     } catch (err) {

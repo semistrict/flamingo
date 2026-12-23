@@ -160,7 +160,7 @@ describe("scheduled tasks", () => {
     const org = await setupOrg("tasks-deleted");
     // Not through `org.createDatabase`: this database arms its alarm as in production.
     const { id: databaseId } = await org.orgStub.createDatabase({ name: "tasks", ownerId: org.ownerId });
-    const dbStub: DbStub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+    const dbStub: DbStub = env.DATABASE_DO.getByName(doNames.site(org.orgId, databaseId));
     const alarm = () => runInDurableObject(dbStub, (_i, state) => state.storage.getAlarm());
     // Usage to send to the organization later: a scheduled task, and the alarm that runs it.
     await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a" });

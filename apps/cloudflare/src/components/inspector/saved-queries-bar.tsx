@@ -184,7 +184,7 @@ export function SavedQueriesBar({
   async function handleCopyLink(item: SavedInspectorQuery) {
     try {
       const originPath =
-        typeof window !== "undefined" ? window.location.href : `/console/databases/${databaseId}`;
+        typeof window !== "undefined" ? window.location.href : `/console/sites/${databaseId}`;
       const url = buildShareableInspectorQueryUrl(originPath, item.collection, item.query);
       await navigator.clipboard.writeText(url);
       toastManager.add({

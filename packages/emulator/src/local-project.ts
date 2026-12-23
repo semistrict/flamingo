@@ -7,7 +7,7 @@ import {
   DEFAULT_RULES_FILENAME,
   parseJsonc,
   PROJECT_MANIFEST_FILENAMES,
-  type PageThemeMode,
+  type SiteThemeMode,
 } from "@flamingo/protocol";
 import type { LocalResolvedSitePage } from "./runtime/load-worker.ts";
 
@@ -142,7 +142,7 @@ interface LocalSiteOptions {
   spa: boolean;
   hideChrome: boolean;
   comments: boolean;
-  theme?: PageThemeMode;
+  theme?: SiteThemeMode;
   ignore: string[];
   redirects?: Record<string, string>;
 }
@@ -194,23 +194,23 @@ async function readLocalSiteOptions(projectDir?: string): Promise<LocalSiteOptio
   if (!projectDir) return defaults;
   const manifest = await readManifestObject(projectDir);
   if (!manifest) return defaults;
-  const pagesCfg =
-    manifest.obj.pages && typeof manifest.obj.pages === "object" && !Array.isArray(manifest.obj.pages)
-      ? (manifest.obj.pages as Record<string, unknown>)
+  const siteCfg =
+    manifest.obj.site && typeof manifest.obj.site === "object" && !Array.isArray(manifest.obj.site)
+      ? (manifest.obj.site as Record<string, unknown>)
       : null;
-  if (!pagesCfg) return defaults;
+  if (!siteCfg) return defaults;
   return {
-    spa: pagesCfg.spa !== false,
-    hideChrome: pagesCfg.hideChrome === true,
-    comments: pagesCfg.comments !== false,
+    spa: siteCfg.spa !== false,
+    hideChrome: siteCfg.hideChrome === true,
+    comments: siteCfg.comments !== false,
     theme:
-      pagesCfg.theme === "none" || pagesCfg.theme === "flamingo" || pagesCfg.theme === "inherit"
-        ? pagesCfg.theme
+      siteCfg.theme === "none" || siteCfg.theme === "flamingo" || siteCfg.theme === "inherit"
+        ? siteCfg.theme
         : undefined,
-    ignore: Array.isArray(pagesCfg.ignore)
-      ? pagesCfg.ignore.filter((v): v is string => typeof v === "string")
+    ignore: Array.isArray(siteCfg.ignore)
+      ? siteCfg.ignore.filter((v): v is string => typeof v === "string")
       : [],
-    redirects: parseRedirects(pagesCfg.redirects),
+    redirects: parseRedirects(siteCfg.redirects),
   };
 }
 
@@ -228,9 +228,9 @@ async function tryStatFile(absPath: string): Promise<{ size: number; mtimeMs: nu
  * Resolve a hosted site route straight from `pagesDir` on disk (zero DB/Git upload on save).
  */
 export async function resolveLocalSitePageFromDir(options: {
-  pagesDir: string;
+  siteDir: string;
   projectDir?: string;
-  databaseName: string;
+  siteName: string;
   route: string;
   viewerIsOwner: boolean;
 }): Promise<LocalResolvedSitePage | null> {
@@ -244,14 +244,14 @@ export async function resolveLocalSitePageFromDir(options: {
       pageId: cleanRoute,
       route: redirectTarget,
       redirectTo: redirectTarget,
-      databaseName: options.databaseName,
+      databaseName: options.siteName,
       contentType: inferSiteContentType(redirectTarget),
       cacheControl: "no-store",
       etag: "",
     };
   }
 
-  const root = resolve(options.pagesDir);
+  const root = resolve(options.siteDir);
   const candidates =
     cleanRoute === "/"
       ? ["/index.html"]
@@ -284,13 +284,13 @@ export async function resolveLocalSitePageFromDir(options: {
   const { route: matchedRoute, abs: matchedAbs, stat: matchedStat } = matched;
   const contentType = inferSiteContentType(matchedRoute);
   const etag = `"local-${Math.trunc(matchedStat.mtimeMs)}-${matchedStat.size}"`;
-  const themeMode: PageThemeMode | undefined =
+  const themeMode: SiteThemeMode | undefined =
     siteOpts.theme === "none" || siteOpts.theme === "flamingo" ? siteOpts.theme : undefined;
 
   const base: Omit<LocalResolvedSitePage, "body" | "bodyBytes" | "title"> = {
     pageId: matchedRoute,
     route: matchedRoute === "/index.html" ? "/" : matchedRoute,
-    databaseName: options.databaseName,
+    databaseName: options.siteName,
     contentType,
     cacheControl: "no-store",
     etag,

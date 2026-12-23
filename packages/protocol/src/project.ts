@@ -3,7 +3,7 @@ import {
   ConnectionAuthSchema,
   ConnectionNameSchema,
   OAuthPresetSchema,
-  PAGE_API_METHODS,
+  SITE_API_METHODS,
   RESERVED_PROXY_HEADERS,
 } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
@@ -12,25 +12,25 @@ import { SecretValueSchema } from "./secrets.ts";
 import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
   CompositeIndexSpecSchema,
-  DatabaseTemplateInputSchema,
+  SiteTemplateInputSchema,
   FullTextFieldsSpecSchema,
   IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
 } from "./types.ts";
 
 /**
- * On-disk Flamingo database project format (`flamingo.jsonc`).
+ * On-disk Flamingo site project format (`flamingo.jsonc`).
  *
- * Captures all developer-/agent-configured aspects of a database in a portable,
+ * Captures all developer-/agent-configured aspects of a site in a portable,
  * Git-friendly JSONC manifest alongside plain-text Security Rules (`flamingo.rules`),
- * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), stored bindings'
+ * hosted site files (`site/`), outside API declarations (`apis/*.jsonc`), stored bindings'
  * modules (`bindings/*.ts`), and optional bootstrap seed records (`seed.jsonc`).
  */
 
 export const PROJECT_MANIFEST_FILENAME = "flamingo.jsonc";
 export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as const;
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
-export const DEFAULT_PAGES_DIR = "pages";
+export const DEFAULT_SITE_DIR = "site";
 export const DEFAULT_APIS_DIR = "apis";
 /** Where `flamingo pull` writes stored bindings' modules. */
 export const DEFAULT_BINDINGS_DIR = "bindings";
@@ -233,7 +233,7 @@ export const ProjectApiSpecSchema = z
       .min(1)
       .max(16),
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
-    methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
+    methods: z.array(z.enum(SITE_API_METHODS)).min(1).default([...SITE_API_METHODS]),
     auth: ProjectApiAuthSchema,
   })
   .strict();
@@ -256,9 +256,9 @@ export const ProjectBindingSpecSchema = z
   .strict();
 export type ProjectBindingSpec = z.infer<typeof ProjectBindingSpecSchema>;
 
-export const PageThemeModeSchema = z.enum(["inherit", "flamingo", "none"]);
+export const SiteThemeModeSchema = z.enum(["inherit", "flamingo", "none"]);
 
-export const ProjectPageRouteOverrideSchema = z
+export const ProjectSiteRouteOverrideSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
     slug: z
@@ -270,43 +270,50 @@ export const ProjectPageRouteOverrideSchema = z
         `Slug must be 1-${MAX_SLUG_LENGTH} lowercase letters, digits, or hyphens, starting and ending with a letter or digit.`,
       )
       .refine((v) => v !== "__flamingo" && v !== "sandbox", {
-        message: "This page slug is reserved by Flamingo.",
+        message: "This route slug is reserved by Flamingo.",
       })
       .optional(),
     spaFallback: z.boolean().optional(),
     hideChrome: z.boolean().optional(),
-    theme: PageThemeModeSchema.optional(),
+    theme: SiteThemeModeSchema.optional(),
     cacheControl: z.string().min(1).optional(),
     contentType: z.string().min(1).optional(),
   })
   .strict();
-export type ProjectPageRouteOverride = z.infer<typeof ProjectPageRouteOverrideSchema>;
+export type ProjectSiteRouteOverride = z.infer<typeof ProjectSiteRouteOverrideSchema>;
 
-export const ProjectPagesConfigSchema = z
+export const ProjectSiteRedirectsSchema = z.union([
+  z.record(z.string().startsWith("/"), z.string().min(1)),
+  z.array(z.object({ from: z.string().startsWith("/"), to: z.string().min(1) }).strict()),
+]);
+
+export const ProjectSiteConfigSchema = z
   .object({
-    /** Directory relative to the project root containing site files (default: `"pages"`). */
+    /** Directory relative to the project root containing site files (default: `"site"`). */
     dir: z.string().min(1).optional(),
-    /** Optional shell command that compiles source files into `pages.dir` before `sync` or `dev`. */
+    /** Optional shell command that compiles source files into `site.dir` before `deploy` or `dev`. */
     build: z.string().trim().min(1).max(1000).optional(),
     /** Mark `/index.html` with `spaFallback: true`. */
     spa: z.boolean().optional(),
     /** White-label HTML pages by hiding the Flamingo top bar. */
     hideChrome: z.boolean().optional(),
-    /** Default page theme mode for HTML pages (`"inherit"` | `"flamingo"` | `"none"`). */
-    theme: PageThemeModeSchema.optional(),
-    /** Default `Cache-Control` header for synced pages. */
+    /** Default site theme mode for HTML pages (`"inherit"` | `"flamingo"` | `"none"`). */
+    theme: SiteThemeModeSchema.optional(),
+    /** Default `Cache-Control` header for deployed site files. */
     cacheControl: z.string().min(1).optional(),
-    /** Validate and lint HTML pages before syncing (default: `true`; set `false` to override). */
+    /** Declarative route redirects (map `{ "/old": "/new" }` or array `[{ from, to }]`). */
+    redirects: ProjectSiteRedirectsSchema.optional(),
+    /** Validate and lint HTML files before deploying (default: `true`; set `false` to override). */
     lint: z.boolean().optional(),
     /** Store all files as R2 assets instead of inlining small text files. */
     alwaysAsset: z.boolean().optional(),
     /** Extra ignore patterns (filenames, relative prefixes, or `*.ext`). */
     ignore: z.array(z.string().min(1)).optional(),
     /** Optional per-route metadata overrides (keys like `"/embed.html"` or `"/index.html"`). */
-    routes: z.record(z.string().startsWith("/"), ProjectPageRouteOverrideSchema).optional(),
+    routes: z.record(z.string().startsWith("/"), ProjectSiteRouteOverrideSchema).optional(),
   })
   .strict();
-export type ProjectPagesConfig = z.infer<typeof ProjectPagesConfigSchema>;
+export type ProjectSiteConfig = z.infer<typeof ProjectSiteConfigSchema>;
 
 const DEV_USER_HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
@@ -325,15 +332,15 @@ export const ProjectDevUserSpecSchema = z
     email: z.string().trim().min(1).max(254).optional(),
     /** Organization roles (default: `["member"]`; include `"admin"` for org admin). */
     orgRoles: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
-    /** Database-scoped roles granted on the local project database (e.g. `["owner"]`, `["editor"]`, `["viewer"]`). */
-    dbRoles: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
+    /** Site-scoped roles granted on the local project site (e.g. `["owner"]`, `["editor"]`, `["viewer"]`). */
+    siteRoles: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
     /** Optional separate organization key (e.g. `"other"`) to test cross-org isolation (`ORG_MISMATCH`). */
     org: z.string().trim().min(1).max(64).optional(),
   })
   .strict();
 export type ProjectDevUserSpec = z.infer<typeof ProjectDevUserSpecSchema>;
 
-/** Optional local development / emulator settings (`flamingo dev`); ignored by production `flamingo sync`. */
+/** Optional local development / emulator settings (`flamingo dev`); ignored by production `flamingo deploy`. */
 export const ProjectDevConfigSchema = z
   .object({
     /** Local frontend dev server URL to proxy through `/sandbox/<token>/*` for HMR (e.g. `"http://localhost:5173"`). */
@@ -387,11 +394,11 @@ export const ProjectStarterMetadataSchema = z
   .strict();
 export type ProjectStarterMetadata = z.infer<typeof ProjectStarterMetadataSchema>;
 
-export const DatabaseProjectManifestSchema = z
+export const SiteProjectManifestSchema = z
   .object({
     $schema: z.string().optional(),
     schemaVersion: z.literal(1).default(1),
-    /** Default database name used by `flamingo sync --create` (and recorded by `flamingo pull`). */
+    /** Default site name used by `flamingo deploy --create`. */
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(2000).optional(),
     /** Optional built-in starter gallery metadata (used to bundle interactive Day-1 starters). */
@@ -402,7 +409,7 @@ export const DatabaseProjectManifestSchema = z
     indexedFields: z.array(IndexedFieldsSpecSchema).optional(),
     fullTextFields: z.array(FullTextFieldsSpecSchema).optional(),
     vectorFields: z.array(VectorFieldsSpecSchema).optional(),
-    pages: ProjectPagesConfigSchema.optional(),
+    site: ProjectSiteConfigSchema.optional(),
     /**
      * Outside APIs (`flamingo:apis`): either a directory path containing `<id>.jsonc` / `<id>.json`
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
@@ -413,12 +420,12 @@ export const DatabaseProjectManifestSchema = z
     /** Optional declarative cron schedules for stored bindings (reconciled on Git push). */
     schedules: z.array(BindingScheduleCreateSchema).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
-    template: DatabaseTemplateInputSchema.nullable().optional(),
+    template: SiteTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */
     seed: z.string().min(1).optional(),
-    /** Optional local emulator settings (`flamingo dev`); ignored by production `flamingo sync`. */
+    /** Optional local emulator settings (`flamingo dev`); ignored by production `flamingo deploy`. */
     dev: ProjectDevConfigSchema.optional(),
   })
   .strict();
-export type DatabaseProjectManifest = z.infer<typeof DatabaseProjectManifestSchema>;
-export type DatabaseProjectManifestInput = z.input<typeof DatabaseProjectManifestSchema>;
+export type SiteProjectManifest = z.infer<typeof SiteProjectManifestSchema>;
+export type SiteProjectManifestInput = z.input<typeof SiteProjectManifestSchema>;

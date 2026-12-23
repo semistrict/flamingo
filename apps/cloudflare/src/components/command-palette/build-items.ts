@@ -17,7 +17,7 @@ export function resolveRouteContext(
   pathname: string,
   currentDatabaseId?: string,
 ): PaletteRouteContext {
-  const match = /^\/console\/databases\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
+  const match = /^\/console\/sites\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
   let routeDbId: string | undefined;
   if (match?.[1]) {
     try {
@@ -58,16 +58,16 @@ export function buildPaletteItems({
           : targetDbId;
         return {
           id: `current-db:${jump.tab}`,
-          group: "Current Database",
+          group: "Current Site",
           label: jump.label,
           subtitle: jump.subtitle,
-          keywords: `current database inspector ${jump.tab} ${jump.label} ${jump.keywords} ${dbHint}`,
+          keywords: `current site inspector ${jump.tab} ${jump.label} ${jump.keywords} ${dbHint}`,
           icon: jump.icon,
           active: routeContext.activeTab === jump.tab,
           onSelect: () => {
             void navigate({
-              to: "/console/databases/$databaseId/$tab",
-              params: { databaseId: targetDbId, tab: jump.tab },
+              to: "/console/sites/$siteId/$tab",
+              params: { siteId: targetDbId, tab: jump.tab },
             });
           },
         };
@@ -88,10 +88,10 @@ export function buildPaletteItems({
       .join(" · ");
     return {
       id: `db:${db.id}`,
-      group: "Databases",
+      group: "Sites",
       label: db.name,
       subtitle,
-      keywords: `${db.name} ${slug ? `${slug} /${slug} ` : ""}${db.id} database ${db.starred ? "starred favorite" : ""} ${db.hasSite ? "site live page" : ""}`,
+      keywords: `${db.name} ${slug ? `${slug} /${slug} ` : ""}${db.id} site ${db.starred ? "starred favorite" : ""} ${db.hasSite ? "site live" : ""}`,
       icon: db.hasSite ? Globe : Database,
       starred: db.starred,
       hasSite: db.hasSite,
@@ -104,7 +104,7 @@ export function buildPaletteItems({
           );
           return;
         }
-        void navigate({ to: "/console/databases/$databaseId", params: { databaseId: db.id } });
+        void navigate({ to: "/console/sites/$siteId", params: { siteId: db.id } });
       },
     };
   });

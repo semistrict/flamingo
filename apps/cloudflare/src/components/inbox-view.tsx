@@ -208,7 +208,7 @@ export function InboxView({
                     key={event.id}
                     event={event}
                     currentUserId={currentUserId}
-                    database={event.databaseId ? (dbById.get(event.databaseId) ?? null) : null}
+                    database={event.siteId ? (dbById.get(event.siteId) ?? null) : null}
                     nowMs={nowMs}
                     isFocused={focusedEventId === event.id}
                     hasActiveFocus={focusedEventId !== null}

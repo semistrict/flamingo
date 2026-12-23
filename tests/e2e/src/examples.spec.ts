@@ -41,7 +41,7 @@ async function installExample(org: Org, example: string, seed = true): Promise<s
   // A home of its own: nothing of whoever runs the tests (a `flamingo login`, defaults) applies.
   const home = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--db", databaseId, ...(seed ? ["--seed"] : [])], {
+    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--site", databaseId, ...(seed ? ["--seed"] : [])], {
       env: {
         ...process.env,
         HOME: home,
@@ -52,7 +52,7 @@ async function installExample(org: Org, example: string, seed = true): Promise<s
       },
       maxBuffer: 16 * 1024 * 1024,
     });
-    expect(JSON.parse(stdout)).toMatchObject({ databaseId });
+    expect(JSON.parse(stdout)).toMatchObject({ siteId: databaseId });
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -138,7 +138,7 @@ test("examples/polls: synced by the CLI, its page opens, votes, changes a vote a
   });
 
   // The agent votes too: the open page shows it at once, pushed by POLLS (no reload, no polling).
-  await org.mcp.call("code_execute", { databaseId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
+  await org.mcp.call("code_execute", { siteId: databaseId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
   await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("1 · 50%");
   await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 50%");
   await expect(offsite).toContainText("you voted Lisbon");
@@ -224,7 +224,7 @@ test("examples/charts: CSV import updates the open site and the public feed uses
   const importSales = async () => {
     const { stdout } = await promisify(execFile)(process.execPath, [
       CLI, "records", "import", join(REPO, "examples/charts/sales.csv"),
-      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--db", databaseId,
+      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", databaseId,
     ], {
       env: { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId },
     });

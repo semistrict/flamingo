@@ -1,5 +1,5 @@
 import { Loader2, Trash2 } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -18,7 +18,7 @@ export function DeleteFolderDialog({
   onClose,
   onConfirm,
 }: {
-  deletingFolder: DatabaseFolder | null;
+  deletingFolder: SiteFolder | null;
   databaseCount: number;
   confirming: boolean;
   onClose: () => void;
@@ -37,7 +37,7 @@ export function DeleteFolderDialog({
           <AlertDialogDescription>
             {databaseCount === 0
               ? "This folder is empty and will be permanently removed."
-              : `The ${databaseCount} ${databaseCount === 1 ? "database" : "databases"} inside will not be deleted—they will be moved back to Unfiled.`}
+              : `The ${databaseCount} ${databaseCount === 1 ? "site" : "sites"} inside will not be deleted—they will be moved back to Unfiled.`}
           </AlertDialogDescription>
         </AlertDialogHeader>
 

@@ -1,10 +1,10 @@
 import { resolve, win32 } from "node:path";
 import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { initProject, loadProject, loadSeedDocuments, seedProject } from "../../project.ts";
 
-/** Derive a fallback database name from a POSIX or Windows project directory path. */
-export function deriveProjectDatabaseName(targetDir: string): string {
+/** Derive a fallback site name from a POSIX or Windows project directory path. */
+export function deriveProjectSiteName(targetDir: string): string {
   const trimmed = targetDir.replace(/[\\/]+$/, "");
   const name = win32.basename(trimmed);
   if (!name || /^[a-zA-Z]:$/.test(name)) return "flamingo-app";
@@ -14,33 +14,33 @@ export function deriveProjectDatabaseName(targetDir: string): string {
 const initCommand: CliCommand = {
   path: ["init"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Scaffold a new Git-backed Flamingo project directory (flamingo.jsonc + rules + pages/)",
+  summary: "Scaffold a new Git-backed Flamingo site project directory (flamingo.jsonc + rules + site/)",
   description:
     SITE_AUTHORING_HINT +
-    "\n\nCreates a Git-backed Flamingo project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter pages/, and runs `git init -b main` if not already in a Git repository. Run locally with `npx @semistrict/flamingo dev` and deploy with `npx @semistrict/flamingo deploy --create`.",
+    "\n\nCreates a Git-backed Flamingo site project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter site/, and runs `git init -b main` if not already in a Git repository. Run locally with `npx @semistrict/flamingo dev` and deploy with `npx @semistrict/flamingo deploy --create`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
-    name: { type: "string", valueName: "name", description: "Database name in flamingo.jsonc (default: directory name)" },
-    "no-pages": { type: "boolean", description: "Skip scaffolding the starter pages/ directory" },
+    name: { type: "string", valueName: "name", description: "Site name in flamingo.jsonc (default: directory name)" },
+    "no-site": { type: "boolean", description: "Skip scaffolding the starter site/ directory" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const result = await initProject(targetDir, {
       name: typeof options.name === "string" ? options.name : undefined,
-      withPages: options["no-pages"] !== true,
+      withSite: options["no-site"] !== true,
       force: options.force === true,
     });
-    printJson(ctx.io, options["no-pages"] ? result : { ...result, pageAuthoring: { guide: SITE_AUTHORING_HINT } });
+    printJson(ctx.io, options["no-site"] ? result : { ...result, siteAuthoring: { guide: SITE_AUTHORING_HINT } });
   },
 };
 
 const seedCommand: CliCommand = {
   path: ["seed"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Insert missing records from seed.jsonc / seed.json into a live database",
+  summary: "Insert missing records from seed.jsonc / seed.json into a live site's database",
   supportsDryRun: true,
   description:
-    "Reads seed.jsonc (or seed.json, or the path configured in flamingo.jsonc) in <dir> (default '.') and inserts any records that do not already exist in the target database. Pass --dry-run to preview counts without writing.",
+    "Reads seed.jsonc (or seed.json, or the path configured in flamingo.jsonc) in <dir> (default '.') and inserts any records that do not already exist in the target site's database. Pass --dry-run to preview counts without writing.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     file: { type: "string", valueName: "path", description: "Override seed JSON/JSONC file path" },
@@ -64,7 +64,7 @@ const seedCommand: CliCommand = {
       const docs = await loadSeedDocuments(seedPath);
       printJson(ctx.io, {
         projectDir: project.dir,
-        ...(ctx.defaultDatabaseId ? { databaseId: ctx.defaultDatabaseId } : {}),
+        ...(ctx.defaultSiteId ? { siteId: ctx.defaultSiteId } : {}),
         seedPath,
         dryRun: true,
         offline: true,
@@ -72,9 +72,9 @@ const seedCommand: CliCommand = {
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const connection = await ctx.connect();
-    const result = await seedProject(connection, databaseId, targetDir, {
+    const result = await seedProject(connection, siteId, targetDir, {
       ...(seedPathOverride ? { seedPath: seedPathOverride } : {}),
     });
     printJson(ctx.io, {

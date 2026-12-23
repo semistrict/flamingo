@@ -2,7 +2,7 @@ import {
   ConnectionRegistrationSchema,
   type ConnectionRegistration,
   FlamingoError,
-  type PageApi,
+  type SiteApi,
 } from "@flamingo/protocol";
 import { DatabaseKeyring, KEY_TABLES_SQL, type SealedValue } from "../database-keyring.ts";
 import type { Env } from "../../env.ts";
@@ -57,7 +57,7 @@ export interface Consumer {
   db: string;
   alias: string;
   generation: string;
-  api: PageApi;
+  api: SiteApi;
 }
 
 export interface Connection {
@@ -99,7 +99,7 @@ export interface MaintainedGrantConsumer {
   generation: string;
   isUserOAuth: boolean;
   registration: Registration;
-  api: PageApi | null;
+  api: SiteApi | null;
 }
 
 export interface StoredConnection {
@@ -114,7 +114,7 @@ export interface InstalledGrantMatch {
   instance: string | undefined;
 }
 
-export function effectiveGrantPolicyKey(api: PageApi): string {
+export function effectiveGrantPolicyKey(api: SiteApi): string {
   const auth = api.auth;
   return JSON.stringify({
     hosts: api.hosts,

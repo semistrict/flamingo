@@ -48,7 +48,7 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
   it("handles Protocol v2 info/refs, receive-pack (inline + R2 large blob), upload-pack fetch, and deploy ancestry", async () => {
     const org = await setupOrg("git-worker");
     const { databaseId } = await org.createDatabase("git-db");
-    const base = `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git`;
+    const base = `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/git`;
     const authHeader = { Authorization: `Bearer ${org.accessToken}` };
 
     // 1. Unauthenticated returns 401 Basic challenge.
@@ -167,8 +167,8 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
       objectCount: number;
       deploy: { commit: string; ref: string; deployedAt: string; deployedBy: string | null } | null;
     }>(
-      "database_inspect",
-      { databaseId, section: "git" },
+      "site_inspect",
+      { siteId: databaseId, section: "git" },
     );
     expect(inspected.isError).toBe(false);
     expect(inspected.body.gitUrl).toBe(base);
@@ -195,7 +195,7 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
   it("GCs orphaned R2/SQLite objects on branch delete and force-push", async () => {
     const org = await setupOrg("git-hardening");
     const { databaseId } = await org.createDatabase("git-gc-db");
-    const base = `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git`;
+    const base = `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/git`;
     const authHeader = { Authorization: `Bearer ${org.accessToken}` };
 
     // 1. Push main with a small commit (3 objects: commit, tree, blob).
@@ -247,8 +247,8 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(pushFeature.status).toBe(200);
     expect(new TextDecoder().decode(new Uint8Array(await pushFeature.arrayBuffer()))).toContain("ok refs/heads/feature");
 
-    const statusBeforeDelete = await org.mcp<{ objectCount: number }>("database_inspect", {
-      databaseId,
+    const statusBeforeDelete = await org.mcp<{ objectCount: number }>("site_inspect", {
+      siteId: databaseId,
       section: "git",
     });
     expect(statusBeforeDelete.isError).toBe(false);
@@ -268,8 +268,8 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(deleteFeature.status).toBe(200);
     expect(new TextDecoder().decode(new Uint8Array(await deleteFeature.arrayBuffer()))).toContain("ok refs/heads/feature");
 
-    const statusAfterDelete = await org.mcp<{ objectCount: number }>("database_inspect", {
-      databaseId,
+    const statusAfterDelete = await org.mcp<{ objectCount: number }>("site_inspect", {
+      siteId: databaseId,
       section: "git",
     });
     expect(statusAfterDelete.isError).toBe(false);
@@ -302,8 +302,8 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
 
     // mainCommit's 3 objects were unreferenced and collected; only rewriteCommit's 3 objects remain.
     const statusAfterForcePush = await org.mcp<{ objectCount: number; refs: Array<{ name: string; oid: string }> }>(
-      "database_inspect",
-      { databaseId, section: "git" },
+      "site_inspect",
+      { siteId: databaseId, section: "git" },
     );
     expect(statusAfterForcePush.isError).toBe(false);
     expect(statusAfterForcePush.body.refs).toEqual([{ name: "refs/heads/main", oid: rewriteCommit.oid }]);
@@ -344,7 +344,7 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
       headers: authHeader,
       ref: "refs/heads/main",
       files: {
-        "flamingo.jsonc": JSON.stringify({ pages: { dir: "web" } }),
+        "flamingo.jsonc": JSON.stringify({ site: { dir: "web" } }),
         "web/index.html": "<!doctype html><h1>From Main Branch</h1>",
         "web/about.html": "<!doctype html><h1>About Main</h1>",
       },
@@ -459,7 +459,7 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
       files: { "temp.txt": "ephemeral" },
     });
     const deleteScratch = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git/git-receive-pack`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/git/git-receive-pack`,
       {
         method: "POST",
         headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },

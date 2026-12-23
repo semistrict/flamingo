@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { assertScopes, defineCommand } from "../command.ts";
-import { databaseId, peekStringField } from "./shared.ts";
+import { siteId, peekStringField } from "./shared.ts";
 
 export const COMMENTS_COMMANDS = [
   defineCommand({
@@ -34,7 +34,7 @@ export const COMMENTS_COMMANDS = [
     },
     input: z
       .object({
-        databaseId: databaseId.describe("Target database ID."),
+        siteId: siteId.describe("Target database ID."),
         action: z
           .enum(["list", "get", "create", "reply", "resolve", "reopen", "delete"])
           .describe("Comment operation: 'list', 'get', 'create', 'reply', 'resolve', 'reopen', or 'delete'."),
@@ -134,7 +134,7 @@ export const COMMENTS_COMMANDS = [
       switch (input.action) {
         case "list":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "list",
             ...(input.route !== undefined ? { route: input.route } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
@@ -143,13 +143,13 @@ export const COMMENTS_COMMANDS = [
           });
         case "get":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "get",
             threadId: input.threadId!,
           });
         case "create":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "create",
             ...(input.route !== undefined ? { route: input.route } : {}),
             body: input.body!.trim(),
@@ -157,26 +157,26 @@ export const COMMENTS_COMMANDS = [
           });
         case "reply":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "reply",
             threadId: input.threadId!,
             body: input.body!.trim(),
           });
         case "resolve":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "resolve",
             threadId: input.threadId!,
           });
         case "reopen":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "reopen",
             threadId: input.threadId!,
           });
         case "delete":
           return backend.commentsManage(auth, {
-            databaseId: input.databaseId,
+            siteId: input.siteId,
             action: "delete",
             threadId: input.threadId!,
             ...(input.replyId !== undefined ? { replyId: input.replyId } : {}),

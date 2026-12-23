@@ -77,9 +77,9 @@ function makeOverview(): OrgOverview {
     orgId: "org_1",
     name: "Acme Corp",
     plan: "pro",
-    databases: [
+    sites: [
       {
-        id: "db_1",
+        id: "site_1",
         orgId: "org_1",
         ownerId: "usr_1",
         name: "Tasks App",
@@ -197,14 +197,14 @@ describe("flamingo apis & connections CLI workflows", () => {
     }
   });
 
-  it("handles `connections list` via connections_inspect({ section: 'overview' }) without requiring --db", async () => {
+  it("handles `connections list` via connections_inspect({ section: 'overview' }) without requiring --site", async () => {
     const overview = makeConnectionsOverview();
     const connectionsInspect = vi.fn<FlamingoBackend["connectionsInspect"]>(async () => overview);
 
     const res = await runTestCli(["connections", "list"], {
       backend: { connectionsInspect },
       scopes: CONNECTIONS_SCOPES,
-      env: { FLAMINGO_DATABASE_ID: "db_env_ignored" },
+      env: { FLAMINGO_SITE_ID: "site_env_ignored" },
     });
     expect(res.code, res.stderr).toBe(0);
     expect(connectionsInspect).toHaveBeenCalledTimes(1);
@@ -260,30 +260,30 @@ describe("flamingo apis & connections CLI workflows", () => {
     });
   });
 
-  it("handles `apis list` via apis_manage({ action: 'list', databaseId }) and rejects --dry-run offline", async () => {
+  it("handles `apis list` via apis_manage({ action: 'list', siteId }) and rejects --dry-run offline", async () => {
     const payload = makeApisListPayload();
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => makeOverview());
     const apisList = vi.fn<FlamingoBackend["apisList"]>(async () => payload);
 
     // Works with direct database ID.
-    const byId = await runTestCli(["apis", "list", "--db", "db_1"], {
+    const byId = await runTestCli(["apis", "list", "--site", "site_1"], {
       backend: { apisList },
     });
     expect(byId.code, byId.stderr).toBe(0);
     expect(apisList).toHaveBeenCalledTimes(1);
-    expect(apisList.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(apisList.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(byId.stdout)).toEqual(payload);
 
     // Resolves friendly database name via orgOverview.
-    const byName = await runTestCli(["apis", "list", "--db", "Tasks App"], {
+    const byName = await runTestCli(["apis", "list", "--site", "Tasks App"], {
       backend: { orgOverview, apisList },
     });
     expect(byName.code, byName.stderr).toBe(0);
     expect(apisList).toHaveBeenCalledTimes(2);
-    expect(apisList.mock.calls[1]![1]).toEqual({ databaseId: "db_1" });
+    expect(apisList.mock.calls[1]![1]).toEqual({ siteId: "site_1" });
 
     // Read-only `apis list` rejects --dry-run offline.
-    const dryRejected = await runTestCli(["apis", "list", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["apis", "list", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -297,28 +297,28 @@ describe("flamingo apis & connections CLI workflows", () => {
     const payload = makeApisListPayload();
     const apisList = vi.fn<FlamingoBackend["apisList"]>(async () => payload);
 
-    const found = await runTestCli(["apis", "get", "  github  ", "--db", "db_1"], {
+    const found = await runTestCli(["apis", "get", "  github  ", "--site", "site_1"], {
       backend: { apisList },
     });
     expect(found.code, found.stderr).toBe(0);
     expect(apisList).toHaveBeenCalledTimes(1);
-    expect(apisList.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(apisList.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(found.stdout)).toEqual(payload.apis[0]);
 
     // Missing API returns NOT_FOUND.
-    const missing = await runTestCli(["apis", "get", "linear", "--db", "db_1", "--json-errors"], {
+    const missing = await runTestCli(["apis", "get", "linear", "--site", "site_1", "--json-errors"], {
       backend: { apisList },
     });
     expect(missing.code).toBe(1);
     expect(JSON.parse(missing.stderr)).toMatchObject({
       error: {
         code: "NOT_FOUND",
-        message: "Outside API 'linear' was not found in database 'db_1'.",
-        details: { databaseId: "db_1", id: "linear" },
+        message: "Outside API 'linear' was not found in site 'site_1'.",
+        details: { siteId: "site_1", id: "linear" },
       },
     });
 
-    // Missing --db fails before connecting.
+    // Missing --site fails before connecting.
     const missingDb = await runTestCli(["apis", "get", "github", "--json-errors"], {
       failOnConnect: true,
     });
@@ -326,7 +326,7 @@ describe("flamingo apis & connections CLI workflows", () => {
     expect(missingDb.transport).not.toHaveBeenCalled();
 
     // Read-only `apis get` rejects --dry-run offline.
-    const dryRejected = await runTestCli(["apis", "get", "github", "--db", "db_1", "--dry-run", "--json-errors"], {
+    const dryRejected = await runTestCli(["apis", "get", "github", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -342,12 +342,12 @@ describe("flamingo apis & connections CLI workflows", () => {
       path: input.path,
       field: input.field,
       label: input.label ?? null,
-      url: "https://flamingo.test/secrets/org_1/db_1/sreq_1",
+      url: "https://flamingo.test/secrets/org_1/site_1/sreq_1",
       expiresAt: "2026-12-19T10:00:00.000Z",
       fulfilledAt: null,
     }));
 
-    // Offline --dry-run with --db and --label (normalizes leading slash on path).
+    // Offline --dry-run with --site and --label (normalizes leading slash on path).
     const dryWithDbAndLabel = await runTestCli(
       [
         "apis",
@@ -356,8 +356,8 @@ describe("flamingo apis & connections CLI workflows", () => {
         "auth.clientSecret",
         "--label",
         "  GitHub OAuth Client Secret  ",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--dry-run",
       ],
       { failOnConnect: true },
@@ -370,7 +370,7 @@ describe("flamingo apis & connections CLI workflows", () => {
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "request_secret",
         path: "flamingo:apis/github",
         field: "auth.clientSecret",
@@ -378,7 +378,7 @@ describe("flamingo apis & connections CLI workflows", () => {
       },
     });
 
-    // Offline --dry-run without --db or --label omits placeholder databaseId and label.
+    // Offline --dry-run without --site or --label omits placeholder siteId and label.
     const dryNoDb = await runTestCli(
       ["apis", "request-secret", "flamingo:apis/stripe", "auth.headers.Authorization", "--dry-run"],
       { failOnConnect: true },
@@ -399,13 +399,13 @@ describe("flamingo apis & connections CLI workflows", () => {
 
     // Live call without --label.
     const createdMinimal = await runTestCli(
-      ["apis", "request-secret", "flamingo:apis/github", "auth.clientSecret", "--db", "db_1"],
+      ["apis", "request-secret", "flamingo:apis/github", "auth.clientSecret", "--site", "site_1"],
       { backend: { secretsRequest } },
     );
     expect(createdMinimal.code, createdMinimal.stderr).toBe(0);
     expect(secretsRequest).toHaveBeenCalledTimes(1);
     expect(secretsRequest.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       path: "flamingo:apis/github",
       field: "auth.clientSecret",
     });
@@ -425,15 +425,15 @@ describe("flamingo apis & connections CLI workflows", () => {
         "auth.headers.Authorization",
         "--label",
         "Stripe Live API Key",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
       ],
       { backend: { secretsRequest } },
     );
     expect(createdWithLabel.code, createdWithLabel.stderr).toBe(0);
     expect(secretsRequest).toHaveBeenCalledTimes(2);
     expect(secretsRequest.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       path: "flamingo:apis/stripe",
       field: "auth.headers.Authorization",
       label: "Stripe Live API Key",
@@ -454,25 +454,25 @@ describe("flamingo apis & connections CLI workflows", () => {
       ["connections", "get", "bad.name", "--json-errors"],
       ["connections", "get", "c".repeat(65), "--json-errors"],
       // apis get
-      ["apis", "get", "   ", "--db", "db_1", "--json-errors"],
-      ["apis", "get", ".", "--db", "db_1", "--json-errors"],
-      ["apis", "get", "..", "--db", "db_1", "--json-errors"],
-      ["apis", "get", "a..b", "--db", "db_1", "--json-errors"],
-      ["apis", "get", "foo/bar", "--db", "db_1", "--json-errors"],
-      ["apis", "get", "has space", "--db", "db_1", "--json-errors"],
-      ["apis", "get", "a".repeat(129), "--db", "db_1", "--json-errors"],
+      ["apis", "get", "   ", "--site", "site_1", "--json-errors"],
+      ["apis", "get", ".", "--site", "site_1", "--json-errors"],
+      ["apis", "get", "..", "--site", "site_1", "--json-errors"],
+      ["apis", "get", "a..b", "--site", "site_1", "--json-errors"],
+      ["apis", "get", "foo/bar", "--site", "site_1", "--json-errors"],
+      ["apis", "get", "has space", "--site", "site_1", "--json-errors"],
+      ["apis", "get", "a".repeat(129), "--site", "site_1", "--json-errors"],
       // apis request-secret
-      ["apis", "request-secret", "   ", "auth.clientSecret", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis", "auth.clientSecret", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:unknown/github", "auth.clientSecret", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "   ", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "bad field", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", ".auth", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "auth..secret", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "__proto__.secret", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "auth.constructor", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "prototype", "--db", "db_1", "--json-errors"],
-      ["apis", "request-secret", "flamingo:apis/github", "auth.clientSecret", "--label", "   ", "--db", "db_1", "--json-errors"],
+      ["apis", "request-secret", "   ", "auth.clientSecret", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis", "auth.clientSecret", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:unknown/github", "auth.clientSecret", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "   ", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "bad field", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", ".auth", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "auth..secret", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "__proto__.secret", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "auth.constructor", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "prototype", "--site", "site_1", "--json-errors"],
+      ["apis", "request-secret", "flamingo:apis/github", "auth.clientSecret", "--label", "   ", "--site", "site_1", "--json-errors"],
       [
         "apis",
         "request-secret",
@@ -480,8 +480,8 @@ describe("flamingo apis & connections CLI workflows", () => {
         "auth.clientSecret",
         "--label",
         "x".repeat(201),
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--json-errors",
       ],
     ];

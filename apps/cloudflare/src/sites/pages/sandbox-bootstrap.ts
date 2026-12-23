@@ -12,7 +12,7 @@ export {
   MAX_HISTORY_STATE_BYTES,
   RESERVED_SHELL_HASH_RE,
   resolveSiteHistoryUrl,
-  sanitizePageState,
+  sanitizeSiteState,
   stripReservedShellHash,
   type ClassifiedSiteLink,
   type ResolvedSiteRoute,

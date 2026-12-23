@@ -5,11 +5,11 @@ import {
   type AuditLogQueryResponse,
   type AuthContext,
   type CommentsDatabaseRpcApi,
-  type CreateDatabaseInput,
-  type DatabaseFolder,
-  type DatabaseMeta,
-  type DatabaseRpcApi,
-  type DatabaseSummary,
+  type CreateSiteInput,
+  type SiteFolder,
+  type SiteMeta,
+  type SiteRpcApi,
+  type SiteSummary,
   type EmbeddedSiteRpcApi,
   type FlamingoRpcRootApi,
   type OrgOverview,
@@ -54,8 +54,8 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
     return currentMembership(this.env, this.auth);
   }
 
-  #manage(databaseIds?: string[]) {
-    return authorizedCatalog(this.env, this.auth, "db:manage", databaseIds);
+  #manage(siteIds?: string[]) {
+    return authorizedCatalog(this.env, this.auth, "site:manage", siteIds);
   }
 
   overview(): Promise<OrgOverview> {
@@ -63,36 +63,45 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
       .getOverview(await this.#caller("org:read")));
   }
 
-  createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta> {
-    return rpcGuard(async () => createDatabase(this.env, await this.#caller("db:manage"), input, "rpc"));
+  createSite(input: CreateSiteInput): Promise<SiteMeta> {
+    return rpcGuard(async () => createDatabase(this.env, await this.#caller("site:manage"), input, "rpc"));
   }
 
-  deleteDatabase(input: {
-    databaseId: string;
-    confirmDatabaseId: string;
-  }): Promise<{ deleted: true; databaseId: string }> {
+  deleteSite(input: {
+    siteId: string;
+    confirmSiteId: string;
+  }): Promise<{ deleted: true; siteId: string }> {
+    return rpcGuard(async () => {
+      const res = await (await this.#manage([input.siteId])).deleteDatabase({
+        databaseId: input.siteId,
+        confirmDatabaseId: input.confirmSiteId,
+        actor: auditActorFromAuth(this.auth, "rpc"),
+      });
+      return { deleted: true as const, siteId: res.databaseId };
+    });
+  }
+
+  renameSite(input: { siteId: string; name: string }): Promise<SiteMeta> {
     return rpcGuard(async () =>
-      (await this.#manage([input.databaseId])).deleteDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+      (await this.#manage([input.siteId])).renameDatabase({
+        databaseId: input.siteId,
+        name: input.name,
+        actor: auditActorFromAuth(this.auth, "rpc"),
+      }),
     );
   }
 
-  renameDatabase(input: { databaseId: string; name: string }): Promise<DatabaseMeta> {
-    return rpcGuard(async () =>
-      (await this.#manage([input.databaseId])).renameDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
-    );
+  siteSummary(input: { siteId: string }): Promise<SiteSummary> {
+    return rpcGuard(async () => summarizeDatabase(this.env, await this.#caller("org:read"), input.siteId));
   }
 
-  databaseSummary(input: { databaseId: string }): Promise<DatabaseSummary> {
-    return rpcGuard(async () => summarizeDatabase(this.env, await this.#caller("org:read"), input.databaseId));
-  }
-
-  createFolder(input: { name: string }): Promise<DatabaseFolder> {
+  createFolder(input: { name: string }): Promise<SiteFolder> {
     return rpcGuard(async () =>
       (await this.#manage()).createFolder({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
     );
   }
 
-  renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder> {
+  renameFolder(input: { folderId: string; name: string }): Promise<SiteFolder> {
     return rpcGuard(async () =>
       (await this.#manage()).renameFolder({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
     );
@@ -104,18 +113,26 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
     );
   }
 
-  moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> {
+  moveSite(input: { siteId: string; folderId: string | null }): Promise<SiteMeta> {
     return rpcGuard(async () =>
-      (await this.#manage([input.databaseId])).moveDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+      (await this.#manage([input.siteId])).moveDatabase({
+        databaseId: input.siteId,
+        folderId: input.folderId,
+        actor: auditActorFromAuth(this.auth, "rpc"),
+      }),
     );
   }
 
-  moveDatabases(input: {
-    databaseIds: string[];
+  moveSites(input: {
+    siteIds: string[];
     folderId: string | null;
-  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+  }): Promise<{ moved: SiteMeta[]; folderId: string | null }> {
     return rpcGuard(async () =>
-      (await this.#manage(input.databaseIds)).moveDatabases({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+      (await this.#manage(input.siteIds)).moveDatabases({
+        databaseIds: input.siteIds,
+        folderId: input.folderId,
+        actor: auditActorFromAuth(this.auth, "rpc"),
+      }),
     );
   }
 
@@ -123,31 +140,31 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
     return rpcGuard(async () => (await authorizedCatalog(this.env, this.auth, "org:read")).queryAuditLog(input));
   }
 
-  usageReport(input?: { databaseId?: string }): Promise<UsageReport> {
+  usageReport(input?: { siteId?: string }): Promise<UsageReport> {
     return rpcGuard(async () => {
-      const ids = input?.databaseId ? [input.databaseId] : undefined;
+      const ids = input?.siteId ? [input.siteId] : undefined;
       const org = await authorizedCatalog(this.env, this.auth, "billing:read", ids);
-      return org.getUsageReport(input);
+      return org.getUsageReport(input?.siteId ? { siteId: input.siteId } : undefined);
     });
   }
 
-  database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi> {
+  site(siteId: string, opts?: { sessionId?: string }): Promise<SiteRpcApi> {
     return rpcGuard(async () => {
       const dbAuth =
         !this.rawToken && this.cookieSession
           ? await resolveAuthFromBouncerSession(this.env, this.cookieSession, {
               orgId: this.auth.orgId,
-              databaseId,
+              databaseId: siteId,
               sessionId: opts?.sessionId ?? this.auth.session?.id,
             })
           : await resolveAuthContext(this.env, {
               orgId: this.auth.orgId,
               token: this.rawToken,
               origin: this.origin,
-              databaseId,
+              databaseId: siteId,
               sessionId: opts?.sessionId ?? this.auth.session?.id,
             });
-      return new DatabaseCapability(this.env, dbAuth, databaseId, this.origin);
+      return new DatabaseCapability(this.env, dbAuth, siteId, this.origin);
     });
   }
 }
@@ -155,7 +172,7 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
 /**
  * Cap'n Web root RpcTarget exposed at `/rpc` (HTTP batch + WebSocket).
  * In-band capability authentication: callers invoke `authenticate()` and pipeline
- * `.database(dbId).create(...)` in a single network round-trip.
+ * `.site(siteId).create(...)` in a single network round-trip.
  */
 export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
   constructor(
@@ -189,34 +206,36 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
     });
   }
 
-  site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi> {
+  site(input: { orgId: string; siteId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi> {
     return rpcGuard(async () => {
-      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
-      const baseAuth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
+      const target = { orgId: input.orgId, databaseId: input.siteId };
+      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, target);
+      const baseAuth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, target));
       const auth: AuthContext = {
         ...baseAuth,
         surface: null,
         ...(input.enforceRules ? { enforceRules: true } : {}),
       };
-      return new SiteDatabaseCapability(this.env, auth, input.databaseId, this.origin);
+      return new SiteDatabaseCapability(this.env, auth, input.siteId, this.origin);
     });
   }
 
-  embeddedSite(input: { orgId: string; databaseId: string; credential: string }): Promise<EmbeddedSiteRpcApi> {
+  embeddedSite(input: { orgId: string; siteId: string; credential: string }): Promise<EmbeddedSiteRpcApi> {
     return rpcGuard(async () => {
-      const { orgId, databaseId, credential } = input;
-      return new EmbeddedSiteCapability(this.env, { orgId, databaseId }, String(credential), this.origin ?? "");
+      const { orgId, siteId, credential } = input;
+      return new EmbeddedSiteCapability(this.env, { orgId, databaseId: siteId }, String(credential), this.origin ?? "");
     });
   }
 
   comments(input: {
     orgId: string;
-    databaseId: string;
+    siteId: string;
   }): Promise<CommentsDatabaseRpcApi> {
     return rpcGuard(async () => {
-      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
-      const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
-      return new CommentsDatabaseCapability(this.env, auth, input.databaseId, this.origin);
+      const target = { orgId: input.orgId, databaseId: input.siteId };
+      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, target);
+      const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, target));
+      return new CommentsDatabaseCapability(this.env, auth, input.siteId, this.origin);
     });
   }
 }

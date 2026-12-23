@@ -9,7 +9,7 @@ import {
   type QueryWhere,
 } from "@flamingo/protocol";
 import { z } from "zod";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { readJsonInput } from "../../records.ts";
 import { threadContext } from "../sessions.ts";
 import { parseDurationMs, parseEventFilter, watchRecords } from "../../watch.ts";
@@ -46,7 +46,7 @@ const watchCommand: CliCommand = {
     session: { type: "string", valueName: "id", description: "Bind the subscription to an AgentSession ID" },
   },
   async run(ctx, { positionals: [posTarget], options }) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const recursive = options.recursive === true;
     const collectionGroup = options["collection-group"] === true;
     const rawTarget = posTarget ?? (typeof options.collection === "string" ? options.collection : undefined);
@@ -91,7 +91,7 @@ const watchCommand: CliCommand = {
       watchRecords({
         serverUrl: ctx.requireServerUrl(),
         orgId,
-        databaseId,
+        siteId,
         token: bearerToken,
         thread: threadContext(ctx.io.env),
         sessionId: typeof options.session === "string" ? options.session : undefined,

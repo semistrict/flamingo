@@ -4,7 +4,7 @@ import {
   validateInspectorSearch,
 } from "@/components/console-ux-helpers.ts";
 
-export const Route = createFileRoute("/console/databases/$databaseId/$tab")({
+export const Route = createFileRoute("/console/sites/$siteId/$tab")({
   validateSearch: validateInspectorSearch,
   beforeLoad: ({ params }) => {
     if (!isInspectorRouteTab(params.tab)) {

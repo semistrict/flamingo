@@ -1,6 +1,6 @@
 import { oauthSettings, probeProvider, resolveConnectionProbe } from "../dos/shared-api.ts";
 import {
-  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, matchProviderByHosts, toFlamingoError,
+  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, isValidSiteId, matchProviderByHosts, toFlamingoError,
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
 import { getAwsCallerIdentity } from "@flamingo/core";
@@ -36,21 +36,21 @@ async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSes
 
 async function dashboard(env: Env, origin: string, auth: AuthContext) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
-  const [connections, accounts, { databases }, workloadIdentityIssuer] = await Promise.all([
+  const [connections, accounts, { sites }, workloadIdentityIssuer] = await Promise.all([
     org.listConnections(auth, origin),
     env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(),
     org.getOverview(auth) as Promise<OrgOverview>,
     org.getWorkloadIdentityIssuer(origin),
   ]);
   const maintained = connections.filter(c => c.manages).map(c => c.name);
-  const allowed = auth.member!.dbGrants;
-  const visible = databases.filter(db => allowed.includes("*") || allowed.includes(db.id));
+  const allowed = auth.member!.siteGrants;
+  const visible = sites.filter(site => allowed.includes("*") || allowed.includes(site.id));
   const consumers: Consumer[] = [];
   let incomplete = false;
   // Read live declarations so copies, deletions and edits need no second catalog.
   for (let i = 0; i < visible.length; i += 8) {
-    const results = await Promise.allSettled(visible.slice(i, i + 8).map(db =>
-      env.DATABASE_DO.getByName(doNames.database(auth.orgId, db.id)).connectionRequests(auth, maintained),
+    const results = await Promise.allSettled(visible.slice(i, i + 8).map(site =>
+      env.DATABASE_DO.getByName(doNames.site(auth.orgId, site.id)).connectionRequests(auth, maintained),
     ));
     for (const result of results) {
       if (result.status === "fulfilled") consumers.push(...result.value);
@@ -94,13 +94,13 @@ export function describeRequest(c: Consumer) {
 }
 
 async function review(env: Env, auth: AuthContext, db: string, alias: string) {
-  if (!/^db_[a-zA-Z0-9_-]+$/.test(db) || !alias) {
+  if (!isValidSiteId(db) || !alias) {
     throw new FlamingoError("INVALID_QUERY", "Refresh Connections to review this request.");
   }
   assertDatabaseGrant(auth, db);
   const meta = await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseMeta(db);
-  if (!meta) throw new FlamingoError("NOT_FOUND", "Database not found.");
-  return env.DATABASE_DO.getByName(doNames.database(auth.orgId, db)).connectionRequest(alias, auth.orgId);
+  if (!meta) throw new FlamingoError("NOT_FOUND", "Site not found.");
+  return env.DATABASE_DO.getByName(doNames.site(auth.orgId, db)).connectionRequest(alias, auth.orgId);
 }
 
 type Draft = { orgId: string; uid: string; exp: number; input: ConnectionChange };
@@ -139,7 +139,7 @@ export async function inspectConnections(env: Env, origin: string, auth: AuthCon
     if (!current) return request;
     return { ...request, approval: {
       action: "grant", name: current.name, revision: current.revision,
-      databaseId: request.db, api: request.alias, generation: request.generation,
+      siteId: request.db, api: request.alias, generation: request.generation,
     } satisfies ConnectionChange };
   });
   return { ...state, requests, callbackUrl: new URL("/oauth/apis/callback", origin).href, url: managerUrl(origin, auth).href };
@@ -149,16 +149,16 @@ export function managerUrl(origin: string, auth: AuthContext) {
   return new URL("/v1/orgs/" + encodeURIComponent(auth.orgId) + "/connections", origin);
 }
 
-export async function connectLink(env: Env, origin: string, auth: AuthContext, input: { databaseId: string; api: string }) {
+export async function connectLink(env: Env, origin: string, auth: AuthContext, input: { siteId: string; api: string }) {
   requireFlamingoSignIn(env, auth, "Connecting outside accounts");
-  assertDatabaseGrant(auth, input.databaseId);
-  const db = env.DATABASE_DO.getByName(doNames.database(auth.orgId, input.databaseId));
+  assertDatabaseGrant(auth, input.siteId);
+  const db = env.DATABASE_DO.getByName(doNames.site(auth.orgId, input.siteId));
   const consumer = await db.viewerConnection(auth, input.api);
   if (!consumer || !await env.ORG_DO.getByName(doNames.org(auth.orgId)).canConnect(auth, consumer)) {
-    denied("Choose a shared OAuth API with an active database grant.");
+    denied("Choose a shared OAuth API with an active site grant.");
   }
   const url = managerUrl(origin, auth);
-  url.searchParams.set("db", input.databaseId);
+  url.searchParams.set("site", input.siteId);
   url.searchParams.set("connect", input.api);
   return { url: url.href };
 }
@@ -285,8 +285,8 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
   if (action === "disconnect" || action === "disconnect_here") {
     let grant: string | undefined;
     if (action === "disconnect_here") {
-      await databaseRoles(env, auth, input.databaseId!);
-      grant = await org.accountGrant(auth, name, input.databaseId!, input.api!);
+      await databaseRoles(env, auth, input.siteId!);
+      grant = await org.accountGrant(auth, name, input.siteId!, input.api!);
     }
     await member.disconnectAccount(name, grant);
     return { action, name, status: "disconnected" };
@@ -297,7 +297,7 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
     case "rotate": change = { action, secret: secret! }; break;
     case "maintainers": change = { action, members: [...new Set(input.members!)] }; break;
     case "grant": {
-      const consumer = await review(env, auth, input.databaseId!, input.api!);
+      const consumer = await review(env, auth, input.siteId!, input.api!);
       if (consumer.generation !== input.generation) denied("The request changed. Inspect the connection again.");
       change = { action, consumer, automated: input.automated ?? false };
       break;
@@ -414,7 +414,7 @@ function formChange(form: FormData, uid: string) {
   }
   if (action === "maintainers") input.members = value("members").split(/[\s,]+/).filter(Boolean);
   if (action === "grant") Object.assign(input, {
-    databaseId: value("db"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
+    siteId: value("db") || value("site"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
   });
   if (action === "revoke") input.grant = value("grant");
   const parsed = ConnectionChangeSchema.safeParse(input);
@@ -444,13 +444,13 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
       else if (url.searchParams.has("draft")) {
         settings.hash = "draft=" + encodeURIComponent(url.searchParams.get("draft")!);
       } else if (url.searchParams.has("connect")) {
-        const db = url.searchParams.get("db") ?? "";
+        const site = url.searchParams.get("site") ?? "";
         const api = url.searchParams.get("connect")!;
-        if (!/^db_[a-zA-Z0-9_-]+$/.test(db) || !/^[a-zA-Z0-9_-]{1,64}$/.test(api)) denied();
-        const viewer = await resolveAuthFromBouncerSession(env, session, { orgId, databaseId: db });
-        const target = env.DATABASE_DO.getByName(doNames.database(orgId, db));
+        if (!isValidSiteId(site) || !/^[a-zA-Z0-9_-]{1,64}$/.test(api)) denied();
+        const viewer = await resolveAuthFromBouncerSession(env, session, { orgId, databaseId: site });
+        const target = env.DATABASE_DO.getByName(doNames.site(orgId, site));
         if (!await target.viewerConnection(viewer, api)) denied();
-        return Response.redirect(new URL("/v1/orgs/" + encodeURIComponent(orgId) + "/dbs/" + db + "/apis/" + api + "/connect", url).href, 302);
+        return Response.redirect(new URL("/v1/orgs/" + encodeURIComponent(orgId) + "/sites/" + site + "/apis/" + api + "/connect", url).href, 302);
       }
       return new Response(null, { status: 302, headers: { ...headers, Location: settings.href } });
     }

@@ -21,8 +21,8 @@ import type { EnvConnection } from "./env.ts";
  * How a `FlamingoClient` reaches Flamingo. `HttpTransport` talks to the HTTP API directly
  * (servers, agents, CLIs); a hosted page's transport goes through its shell (see `site.ts`).
  */
-/** A (promise-pipelined) database capability. */
-export type DatabaseHandle = ReturnType<RpcStub<OrgRpcApi>["database"]>;
+/** A (promise-pipelined) site database capability. */
+export type DatabaseHandle = ReturnType<RpcStub<OrgRpcApi>["site"]>;
 /** A (promise-pipelined) organization capability. */
 export type OrgHandle = ReturnType<RpcStub<FlamingoRpcRootApi>["authenticate"]>;
 
@@ -53,7 +53,7 @@ export interface FlamingoTransport {
 export interface FlamingoClientConfig {
   url: string;
   orgId: string;
-  databaseId: string;
+  siteId: string;
   getToken?: () => string | null | Promise<string | null>;
   sessionId?: string;
   fetch?: typeof globalThis.fetch;
@@ -482,12 +482,12 @@ export class HttpTransport implements FlamingoTransport {
     } else if (config.cache) {
       this.cache = config.cache;
     } else if ((config.mode ?? "token") === "token" && config.cacheScope && typeof indexedDB !== "undefined") {
-      this.cache = new IndexedDBCacheStorage(this.baseUrl, config.orgId, config.databaseId, config.cacheScope);
+      this.cache = new IndexedDBCacheStorage(this.baseUrl, config.orgId, config.siteId, config.cacheScope);
     }
   }
 
-  private dbUrl(suffix: string): string {
-    return `${this.baseUrl}/v1/orgs/${encodeURIComponent(this.config.orgId)}/dbs/${encodeURIComponent(this.config.databaseId)}${suffix}`;
+  private siteUrl(suffix: string): string {
+    return `${this.baseUrl}/v1/orgs/${encodeURIComponent(this.config.orgId)}/sites/${encodeURIComponent(this.config.siteId)}${suffix}`;
   }
 
   /** One HTTP batch: the calls `fn` makes on `root` (and pipelines on its results) go in one round trip. */
@@ -508,14 +508,14 @@ export class HttpTransport implements FlamingoTransport {
   }
 
   private database(root: RpcStub<FlamingoRpcRootApi>, token: string): DatabaseHandle {
-    const { orgId, databaseId, sessionId, enforceRules } = this.config;
+    const { orgId, siteId, sessionId, enforceRules } = this.config;
     switch (this.config.mode) {
       case "site":
-        return root.site({ orgId, databaseId, ...(enforceRules ? { enforceRules } : {}) }) as unknown as DatabaseHandle;
+        return root.site({ orgId, siteId, ...(enforceRules ? { enforceRules } : {}) }) as unknown as DatabaseHandle;
       case "embed":
-        return root.embeddedSite({ orgId, databaseId, credential: token }).database() as unknown as DatabaseHandle;
+        return root.embeddedSite({ orgId, siteId, credential: token }).database() as unknown as DatabaseHandle;
       default:
-        return this.authenticate(root, token).database(databaseId, { sessionId });
+        return this.authenticate(root, token).site(siteId, { sessionId });
     }
   }
 
@@ -541,11 +541,11 @@ export class HttpTransport implements FlamingoTransport {
     };
   }
 
-  /** Pipeline any calls on the root, organization and database capabilities in one HTTP batch. */
+  /** Pipeline any calls on the root, organization and site capabilities in one HTTP batch. */
   withRpc<T>(fn: (handles: RpcHandles) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => {
       const org = this.authenticate(root, token);
-      return fn({ root, org, db: org.database(this.config.databaseId, { sessionId: this.config.sessionId }) });
+      return fn({ root, org, db: org.site(this.config.siteId, { sessionId: this.config.sessionId }) });
     });
   }
 
@@ -557,7 +557,7 @@ export class HttpTransport implements FlamingoTransport {
       if (token && this.config.mode === "embed") headers[EMBED_CREDENTIAL_HEADER] = token;
       else if (token) headers.Authorization = `Bearer ${token}`;
       if (this.config.sessionId) headers["X-Flamingo-Session"] = this.config.sessionId;
-      const res = await this.fetchFn(`${this.dbUrl("/assets/upload")}?${new URLSearchParams({ filename })}`, {
+      const res = await this.fetchFn(`${this.siteUrl("/assets/upload")}?${new URLSearchParams({ filename })}`, {
         method: "POST",
         headers,
         body: data as BodyInit,
@@ -577,7 +577,7 @@ export class HttpTransport implements FlamingoTransport {
     if (!this.realtime) {
       const query = this.config.enforceRules ? "?enforceRules=1" : this.config.mode === "embed" ? `?${EMBED_PARAMETER}=1` : "";
       this.realtime = new SharedRealtimeSocket(
-        this.dbUrl(`/realtime${query}`).replace(/^http/, "ws"),
+        this.siteUrl(`/realtime${query}`).replace(/^http/, "ws"),
         this.WsCtor,
         this.config.getToken,
         this.config.sessionId,

@@ -69,11 +69,11 @@ function makeEvent(overrides: Partial<InboxEvent> = {}): InboxEvent {
     seq: 42,
     id: "evt_42",
     kind: "notification",
-    databaseId: "db_1",
-    databaseName: "Notes",
+    siteId: "site_1",
+    siteName: "Notes",
     title: "Deploy finished",
     body: "Published 3 routes.",
-    href: "/console/databases/db_1",
+    href: "/console/sites/site_1",
     actor: null,
     details: {},
     repeatCount: 1,
@@ -89,9 +89,9 @@ const sampleOverview: OrgOverview = {
   orgId: "org_1",
   name: "Acme",
   plan: "pro",
-  databases: [
+  sites: [
     {
-      id: "db_notes",
+      id: "site_notes",
       orgId: "org_1",
       ownerId: null,
       name: "Notes",
@@ -113,7 +113,7 @@ const sampleOverview: OrgOverview = {
 };
 
 describe("flamingo inbox CLI workflows", () => {
-  it("lists inbox events defaulting to unread and maps --filter, --kind, --limit, --before-seq, and --db", async () => {
+  it("lists inbox events defaulting to unread and maps --filter, --kind, --limit, --before-seq, and --site", async () => {
     const inboxQuery = vi.fn<FlamingoBackend["inboxQuery"]>(async (): Promise<InboxQueryResponse> => ({
       events: [makeEvent()],
       nextBeforeSeq: 41,
@@ -133,28 +133,28 @@ describe("flamingo inbox CLI workflows", () => {
         "--filter",
         "archived",
         "--kind",
-        "pages.publish",
+        "git.deploy",
         "--limit",
         "25",
         "--before-seq",
         "100",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
       ],
       { backend: { inboxQuery } },
     );
     expect(filtered.code, filtered.stderr).toBe(0);
     expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), {
       filter: "archived",
-      databaseId: "db_1",
-      kind: "pages.publish",
+      siteId: "site_1",
+      kind: "git.deploy",
       limit: 25,
       beforeSeq: 100,
     });
   });
 
-  it("does not silently filter inbox commands by ambient .flamingo.json or FLAMINGO_DATABASE_ID, and resolves explicit --db names", async () => {
-    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ db: "db_from_project" }));
+  it("does not silently filter inbox commands by ambient .flamingo.json or FLAMINGO_SITE_ID, and resolves explicit --site names", async () => {
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ site: "site_from_project" }));
 
     const inboxQuery = vi.fn<FlamingoBackend["inboxQuery"]>(async (): Promise<InboxQueryResponse> => ({
       events: [],
@@ -173,33 +173,33 @@ describe("flamingo inbox CLI workflows", () => {
 
     const listAmbient = await runTestCli(["inbox", "list"], {
       backend: { inboxQuery },
-      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+      env: { FLAMINGO_SITE_ID: "site_from_env" },
     });
     expect(listAmbient.code, listAmbient.stderr).toBe(0);
     expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), { filter: "unread" });
 
     const watchAmbient = await runTestCli(["inbox", "watch"], {
       backend: { inboxWatch },
-      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+      env: { FLAMINGO_SITE_ID: "site_from_env" },
     });
     expect(watchAmbient.code, watchAmbient.stderr).toBe(0);
     expect(inboxWatch).toHaveBeenLastCalledWith(expect.anything(), {});
 
     const notifyAmbient = await runTestCli(["inbox", "notify", "Org alert"], {
       backend: { inboxNotify },
-      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+      env: { FLAMINGO_SITE_ID: "site_from_env" },
     });
     expect(notifyAmbient.code, notifyAmbient.stderr).toBe(0);
     expect(inboxNotify).toHaveBeenLastCalledWith(expect.anything(), { title: "Org alert" });
 
-    const listNamed = await runTestCli(["inbox", "list", "--db", "Notes"], {
+    const listNamed = await runTestCli(["inbox", "list", "--site", "Notes"], {
       backend: { inboxQuery, orgOverview },
     });
     expect(listNamed.code, listNamed.stderr).toBe(0);
     expect(orgOverview).toHaveBeenCalledTimes(1);
     expect(inboxQuery).toHaveBeenLastCalledWith(expect.anything(), {
       filter: "unread",
-      databaseId: "db_notes",
+      siteId: "site_notes",
     });
   });
 
@@ -222,7 +222,7 @@ describe("flamingo inbox CLI workflows", () => {
     expect(readRes.transport).not.toHaveBeenCalled();
   });
 
-  it("marks a single event or all unread events as read (including --db and --kind scoping)", async () => {
+  it("marks a single event or all unread events as read (including --site and --kind scoping)", async () => {
     const inboxMarkRead = vi.fn<FlamingoBackend["inboxMarkRead"]>(async () => ({ updated: 1, unreadCount: 0 }));
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => sampleOverview);
 
@@ -236,28 +236,28 @@ describe("flamingo inbox CLI workflows", () => {
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { all: true });
 
     const scopedByDbAndKind = await runTestCli(
-      ["inbox", "mark-read", "--all", "--db", "Notes", "--kind", "comment.mention,comment.reply,comment.mention"],
+      ["inbox", "mark-read", "--all", "--site", "Notes", "--kind", "comment.mention,comment.reply,comment.mention"],
       { backend: { inboxMarkRead, orgOverview } },
     );
     expect(scopedByDbAndKind.code, scopedByDbAndKind.stderr).toBe(0);
     expect(orgOverview).toHaveBeenCalledTimes(1);
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
       all: true,
-      databaseId: "db_notes",
+      siteId: "site_notes",
       kinds: ["comment.mention", "comment.reply"],
     });
 
-    // Ambient .flamingo.json / FLAMINGO_DATABASE_ID must NOT silently scope mark-read --all
-    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ db: "db_from_project" }));
+    // Ambient .flamingo.json / FLAMINGO_SITE_ID must NOT silently scope mark-read --all
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ site: "site_from_project" }));
     const ambientAll = await runTestCli(["inbox", "mark-read", "--all"], {
       backend: { inboxMarkRead },
-      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+      env: { FLAMINGO_SITE_ID: "site_from_env" },
     });
     expect(ambientAll.code, ambientAll.stderr).toBe(0);
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), { all: true });
   });
 
-  it("archives a single event or all read events (including --db and --kind scoping)", async () => {
+  it("archives a single event or all read events (including --site and --kind scoping)", async () => {
     const inboxArchive = vi.fn<FlamingoBackend["inboxArchive"]>(async () => ({ updated: 2, unreadCount: 0 }));
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => sampleOverview);
 
@@ -271,34 +271,34 @@ describe("flamingo inbox CLI workflows", () => {
     expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), { allRead: true });
 
     const scopedByDbAndKind = await runTestCli(
-      ["inbox", "archive", "--read", "--db", "Notes", "--kind", "pages.publish"],
+      ["inbox", "archive", "--read", "--site", "Notes", "--kind", "git.deploy"],
       { backend: { inboxArchive, orgOverview } },
     );
     expect(scopedByDbAndKind.code, scopedByDbAndKind.stderr).toBe(0);
     expect(orgOverview).toHaveBeenCalledTimes(1);
     expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), {
       allRead: true,
-      databaseId: "db_notes",
-      kinds: ["pages.publish"],
+      siteId: "site_notes",
+      kinds: ["git.deploy"],
     });
 
-    // Ambient .flamingo.json / FLAMINGO_DATABASE_ID must NOT silently scope archive --read
-    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ db: "db_from_project" }));
+    // Ambient .flamingo.json / FLAMINGO_SITE_ID must NOT silently scope archive --read
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ site: "site_from_project" }));
     const ambientRead = await runTestCli(["inbox", "archive", "--read"], {
       backend: { inboxArchive },
-      env: { FLAMINGO_DATABASE_ID: "db_from_env" },
+      env: { FLAMINGO_SITE_ID: "site_from_env" },
     });
     expect(ambientRead.code, ambientRead.stderr).toBe(0);
     expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), { allRead: true });
   });
 
-  it("posts notifications with optional --body, --href, --to, --dedupe-key, and --db", async () => {
+  it("posts notifications with optional --body, --href, --to, --dedupe-key, and --site", async () => {
     const inboxNotify = vi.fn<FlamingoBackend["inboxNotify"]>(async (_auth, input) =>
       makeEvent({
         title: input.title,
         body: input.body ?? null,
         href: input.href ?? null,
-        databaseId: input.databaseId ?? null,
+        siteId: input.siteId ?? null,
       }),
     );
 
@@ -310,13 +310,13 @@ describe("flamingo inbox CLI workflows", () => {
         "--body",
         "PR #42 needs approval",
         "--href",
-        "/console/databases/db_1",
+        "/console/sites/site_1",
         "--to",
         "usr_2",
         "--dedupe-key",
         "pr-42",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
       ],
       { backend: { inboxNotify } },
     );
@@ -325,15 +325,15 @@ describe("flamingo inbox CLI workflows", () => {
     expect(inboxNotify).toHaveBeenCalledWith(expect.anything(), {
       title: "Review ready",
       body: "PR #42 needs approval",
-      href: "/console/databases/db_1",
+      href: "/console/sites/site_1",
       recipientUserId: "usr_2",
       dedupeKey: "pr-42",
-      databaseId: "db_1",
+      siteId: "site_1",
     });
-    expect(JSON.parse(res.stdout)).toMatchObject({ title: "Review ready", databaseId: "db_1" });
+    expect(JSON.parse(res.stdout)).toMatchObject({ title: "Review ready", siteId: "site_1" });
   });
 
-  it("watches for new inbox events with --after-seq, --unread, --timeout, --max-events, and --db", async () => {
+  it("watches for new inbox events with --after-seq, --unread, --timeout, --max-events, and --site", async () => {
     const inboxWatch = vi.fn<FlamingoBackend["inboxWatch"]>(async (): Promise<InboxWatchResponse> => ({
       events: [makeEvent({ seq: 43, id: "evt_43" })],
       lastSeq: 43,
@@ -342,7 +342,7 @@ describe("flamingo inbox CLI workflows", () => {
     }));
 
     const res = await runTestCli(
-      ["inbox", "watch", "--after-seq", "42", "--unread", "--timeout", "15000", "--max-events", "10", "--db", "db_1"],
+      ["inbox", "watch", "--after-seq", "42", "--unread", "--timeout", "15000", "--max-events", "10", "--site", "site_1"],
       { backend: { inboxWatch } },
     );
 
@@ -352,7 +352,7 @@ describe("flamingo inbox CLI workflows", () => {
       unreadOnly: true,
       timeoutMs: 15000,
       maxEvents: 10,
-      databaseId: "db_1",
+      siteId: "site_1",
     });
     expect(JSON.parse(res.stdout)).toMatchObject({ lastSeq: 43, timedOut: false });
   });
@@ -374,7 +374,7 @@ describe("flamingo inbox CLI workflows", () => {
           "inbox",
           "mark-read",
           "--all",
-          "--db",
+          "--site",
           "Notes",
           "--kind",
           "comment.mention,comment.reply",
@@ -384,7 +384,7 @@ describe("flamingo inbox CLI workflows", () => {
         expectedInput: {
           action: "mark_read",
           all: true,
-          databaseId: "Notes",
+          siteId: "Notes",
           kinds: ["comment.mention", "comment.reply"],
         },
       },
@@ -399,13 +399,13 @@ describe("flamingo inbox CLI workflows", () => {
         expectedInput: { action: "archive", allRead: true },
       },
       {
-        argv: ["inbox", "archive", "--read", "--db", "Notes", "--kind", "pages.publish", "--dry-run"],
+        argv: ["inbox", "archive", "--read", "--site", "Notes", "--kind", "git.deploy", "--dry-run"],
         expectedCommand: "inbox archive",
         expectedInput: {
           action: "archive",
           allRead: true,
-          databaseId: "Notes",
-          kinds: ["pages.publish"],
+          siteId: "Notes",
+          kinds: ["git.deploy"],
         },
       },
       {
@@ -421,7 +421,7 @@ describe("flamingo inbox CLI workflows", () => {
           "usr_2",
           "--dedupe-key",
           "build-1",
-          "--db",
+          "--site",
           "Notes",
           "--dry-run",
         ],
@@ -430,7 +430,7 @@ describe("flamingo inbox CLI workflows", () => {
           action: "notify",
           title: "Build green",
           body: "All checks passed",
-          databaseId: "Notes",
+          siteId: "Notes",
           href: "/console/inbox",
           recipientUserId: "usr_2",
           dedupeKey: "build-1",
@@ -452,7 +452,7 @@ describe("flamingo inbox CLI workflows", () => {
     }
   });
 
-  it("enforces mutual exclusion, rejects bulk-only --db/--kind on single event mutations, and validates options with INVALID_QUERY", async () => {
+  it("enforces mutual exclusion, rejects bulk-only --site/--kind on single event mutations, and validates options with INVALID_QUERY", async () => {
     const cases: string[][] = [
       // Mutual exclusion / missing selector
       ["inbox", "mark-read", "--json-errors"],
@@ -462,14 +462,14 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "archive", "evt_42", "--read", "--json-errors"],
       ["inbox", "archive", "   ", "--json-errors"],
       // Bulk-only flags rejected on single-event mutations & invalid bulk flag values
-      ["inbox", "mark-read", "evt_42", "--db", "db_1", "--json-errors"],
+      ["inbox", "mark-read", "evt_42", "--site", "site_1", "--json-errors"],
       ["inbox", "mark-read", "evt_42", "--kind", "notification", "--json-errors"],
-      ["inbox", "mark-read", "--all", "--db", "   ", "--json-errors"],
+      ["inbox", "mark-read", "--all", "--site", "   ", "--json-errors"],
       ["inbox", "mark-read", "--all", "--kind", "unknown.kind", "--json-errors"],
       ["inbox", "mark-read", "--all", "--kind", "comment.mention,", "--json-errors"],
-      ["inbox", "archive", "evt_42", "--db", "db_1", "--json-errors"],
+      ["inbox", "archive", "evt_42", "--site", "site_1", "--json-errors"],
       ["inbox", "archive", "evt_42", "--kind", "notification", "--json-errors"],
-      ["inbox", "archive", "--read", "--db", "   ", "--json-errors"],
+      ["inbox", "archive", "--read", "--site", "   ", "--json-errors"],
       ["inbox", "archive", "--read", "--kind", "unknown.kind", "--json-errors"],
       ["inbox", "archive", "--read", "--kind", " ", "--json-errors"],
       // list option validation
@@ -480,7 +480,7 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "list", "--limit", "1e2", "--json-errors"],
       ["inbox", "list", "--before-seq", "0", "--json-errors"],
       ["inbox", "list", "--before-seq", "-3", "--json-errors"],
-      ["inbox", "list", "--db", "   ", "--json-errors"],
+      ["inbox", "list", "--site", "   ", "--json-errors"],
       // notify option validation
       ["inbox", "notify", "   ", "--json-errors"],
       ["inbox", "notify", "x".repeat(161), "--json-errors"],
@@ -491,7 +491,7 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "notify", "Hi", "--to", "   ", "--json-errors"],
       ["inbox", "notify", "Hi", "--dedupe-key", "   ", "--json-errors"],
       ["inbox", "notify", "Hi", "--dedupe-key", "k".repeat(121), "--json-errors"],
-      ["inbox", "notify", "Hi", "--db", "   ", "--json-errors"],
+      ["inbox", "notify", "Hi", "--site", "   ", "--json-errors"],
       // watch option validation
       ["inbox", "watch", "--after-seq", "-1", "--json-errors"],
       ["inbox", "watch", "--after-seq", "abc", "--json-errors"],
@@ -501,7 +501,7 @@ describe("flamingo inbox CLI workflows", () => {
       ["inbox", "watch", "--max-events", "0", "--json-errors"],
       ["inbox", "watch", "--max-events", "101", "--json-errors"],
       ["inbox", "watch", "--max-events", "1.5", "--json-errors"],
-      ["inbox", "watch", "--db", "   ", "--json-errors"],
+      ["inbox", "watch", "--site", "   ", "--json-errors"],
     ];
 
     for (const argv of cases) {

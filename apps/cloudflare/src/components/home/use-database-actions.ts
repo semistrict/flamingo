@@ -1,5 +1,5 @@
 import { useCallback, useState, type Dispatch, type DragEvent, type SetStateAction } from "react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { toastManager } from "@/components/ui/toast";
 import { buildSessionHeaders, formatApiError } from "@/components/home/home-helpers";
@@ -7,7 +7,7 @@ import { buildSessionHeaders, formatApiError } from "@/components/home/home-help
 export function useDatabaseActions(params: {
   databases: ConsoleDatabaseItem[];
   setDatabases: Dispatch<SetStateAction<ConsoleDatabaseItem[]>>;
-  folderById: Map<string, DatabaseFolder>;
+  folderById: Map<string, SiteFolder>;
   sessionId?: string | null;
   setReferenceNowMs: Dispatch<SetStateAction<number>>;
 }) {
@@ -30,7 +30,7 @@ export function useDatabaseActions(params: {
     );
 
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/folder`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/folder`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ folderId: normalized }),
@@ -41,7 +41,7 @@ export function useDatabaseActions(params: {
           prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
         );
         toastManager.add({
-          title: "Could not move database",
+          title: "Could not move site",
           description: formatApiError(data, res.status),
           type: "error",
         });
@@ -86,7 +86,7 @@ export function useDatabaseActions(params: {
       ),
     );
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ starred: nextStarred }),
@@ -136,7 +136,7 @@ export function useDatabaseActions(params: {
         prev.map((item) => (item.id === databaseId ? { ...item, muted } : item)),
       );
       try {
-        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/mute`, {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/mute`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...buildSessionHeaders(sessionId) },
           body: JSON.stringify({ muted }),
@@ -178,7 +178,7 @@ export function useDatabaseActions(params: {
           : item,
       ),
     );
-    void fetch(`/api/console/databases/${encodeURIComponent(db.id)}/open`, {
+    void fetch(`/api/console/sites/${encodeURIComponent(db.id)}/open`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...sessionHeaders },
       body: JSON.stringify({ surface: "site" }),

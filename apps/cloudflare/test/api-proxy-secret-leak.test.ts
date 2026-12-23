@@ -13,7 +13,7 @@ async function signInMember(sub: string, bouncerOrgId: string, roles: string[] =
     org_id: bouncerOrgId,
     org_name: "Proxy Secret Leak Org",
     roles,
-    permissions: ["db:manage"],
+    permissions: ["site:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -25,8 +25,8 @@ async function signInMember(sub: string, bouncerOrgId: string, roles: string[] =
   const auth: AuthContext = {
     uid,
     orgId,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+    siteRoles: [],
     principalType: "user",
     claims: { name: sub },
     session: null,
@@ -119,14 +119,14 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       const owner = await signInMember("h1-owner", bouncerOrgId, ["member"]);
       const viewer = await signInMember("h1-viewer", bouncerOrgId, ["member"]);
 
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { ...owner.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Secret Leak Test DB" }),
       });
       expect(createRes.status).toBe(201);
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
-      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(owner.orgId, dbMeta.id));
 
       // Deploy a database-local outside API with query + header $secret credentials and allow invoke rules.
       await deployTestConfigDo(db, owner.auth, {
@@ -152,7 +152,7 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
         },
       });
 
-      const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/api.example.com/v1/items`;
+      const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/sites/${encodeURIComponent(dbMeta.id)}/apis/proxy/api.example.com/v1/items`;
       const assertNoSecrets = (headers: Headers) => {
         const dump = allHeaderValues(headers);
         expect(dump).not.toContain(querySecret);
@@ -236,14 +236,14 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       const bouncerOrgId = "org_h1_proxy_nonsecret_preserve";
       const owner = await signInMember("h1-ns-owner", bouncerOrgId, ["member"]);
 
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { ...owner.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Non-Secret Preserve DB" }),
       });
       expect(createRes.status).toBe(201);
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
-      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(owner.orgId, dbMeta.id));
 
       await deployTestConfigDo(db, owner.auth, {
         apis: {
@@ -265,7 +265,7 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
         },
       });
 
-      const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/plain.example.com/v1/items`;
+      const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/sites/${encodeURIComponent(dbMeta.id)}/apis/proxy/plain.example.com/v1/items`;
       const res = await SELF.fetch(proxyUrl, { headers: owner.headers });
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
@@ -300,14 +300,14 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       const owner = await signInMember("m3-denied-owner", bouncerOrgId, ["member"]);
       const viewer = await signInMember("m3-denied-viewer", bouncerOrgId, ["member"]);
 
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { ...owner.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "M3 Denied Stream DB" }),
       });
       expect(createRes.status).toBe(201);
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
-      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(owner.orgId, dbMeta.id));
 
       await deployTestConfigDo(db, owner.auth, {
         rules: `match /flamingo:apis/{api} {\n  allow invoke: if false;\n}\n`,
@@ -341,7 +341,7 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       );
 
       const proxyUrl = new URL(
-        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/denied.example.com/v1/upload`,
+        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/sites/${encodeURIComponent(dbMeta.id)}/apis/proxy/denied.example.com/v1/upload`,
       );
       const req = new Request(proxyUrl, {
         method: "POST",
@@ -382,14 +382,14 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       const owner = await signInMember("m3-bounded-owner", bouncerOrgId, ["member"]);
       const viewer = await signInMember("m3-bounded-viewer", bouncerOrgId, ["member"]);
 
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: { ...owner.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "M3 Bounded Stream DB" }),
       });
       expect(createRes.status).toBe(201);
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
-      const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(owner.orgId, dbMeta.id));
 
       await deployTestConfigDo(db, owner.auth, {
         rules: `match /flamingo:apis/{api} {\n  allow invoke: if true;\n}\n`,
@@ -405,7 +405,7 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       });
 
       const proxyUrl = new URL(
-        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/bounded.example.com/v1/upload`,
+        `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/sites/${encodeURIComponent(dbMeta.id)}/apis/proxy/bounded.example.com/v1/upload`,
       );
 
       // 1. Oversized chunked stream (20 MiB total, no Content-Length) must be cancelled early with 413

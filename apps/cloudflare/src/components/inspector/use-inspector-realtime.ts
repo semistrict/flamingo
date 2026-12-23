@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  DatabaseChangeArea,
+  SiteChangeArea,
   LiveQueryClientFrame,
   LiveQueryServerFrame,
   PresenceViewer,
@@ -30,7 +30,7 @@ export interface InspectorFrameEffect {
   closeAndReconnect?: { code: number; reason: string };
   errorNotification?: InspectorRealtimeError;
   presenceViewers?: PresenceViewer[];
-  invalidateAreas?: DatabaseChangeArea[];
+  invalidateAreas?: SiteChangeArea[];
   recordEvent?: {
     event: Extract<LiveQueryServerFrame, { op: "event" }>["event"];
     record: Extract<LiveQueryServerFrame, { op: "event" }>["record"];
@@ -230,16 +230,16 @@ export interface InspectorRealtimeState {
   liveSeq: number;
   livePresence: PresenceViewer[];
   flashedPaths: Map<string, "create" | "update">;
-  areaVersions: Record<DatabaseChangeArea, number>;
+  areaVersions: Record<SiteChangeArea, number>;
   reconnectCount: number;
   resyncVersion: number;
   lastError: InspectorRealtimeError | null;
 }
 
-function createInitialAreaVersions(): Record<DatabaseChangeArea, number> {
+function createInitialAreaVersions(): Record<SiteChangeArea, number> {
   return {
     records: 0,
-    pages: 0,
+    site: 0,
     bindings: 0,
     comments: 0,
     rules: 0,
@@ -271,7 +271,7 @@ export function useInspectorRealtime({
   const [flashedPaths, setFlashedPaths] = useState<Map<string, "create" | "update">>(
     () => new Map(),
   );
-  const [areaVersions, setAreaVersions] = useState<Record<DatabaseChangeArea, number>>(
+  const [areaVersions, setAreaVersions] = useState<Record<SiteChangeArea, number>>(
     createInitialAreaVersions,
   );
   const [reconnectCount, setReconnectCount] = useState(0);
@@ -327,7 +327,7 @@ export function useInspectorRealtime({
     setLastError(null);
 
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/realtime?mode=inspector`;
+    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(databaseId)}/realtime?mode=inspector`;
 
     const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
 

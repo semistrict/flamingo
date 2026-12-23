@@ -13,7 +13,7 @@ export function hasScope(auth: Pick<AuthContext, "scopes">, scope: string): bool
 /** The scopes every organization member's credentials may carry (MCP tools, OAuth clients, API keys). */
 export const FLAMINGO_MCP_SCOPES = [
   "org:read",
-  "db:manage",
+  "site:manage",
   "rules:read",
   "rules:write",
   "data:read",

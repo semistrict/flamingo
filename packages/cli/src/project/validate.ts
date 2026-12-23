@@ -12,7 +12,7 @@ export async function validateProjectOffline(
   dir: string,
   options: {
     seed?: boolean;
-    wouldCreateDatabase?: boolean;
+    wouldCreateSite?: boolean;
   } = {},
 ): Promise<OfflineProjectValidationResult> {
   const project = await loadProject(dir);
@@ -48,10 +48,10 @@ export async function validateProjectOffline(
   const bindingsOut: OfflineProjectValidationResult["bindings"] =
     manifest.bindings !== undefined ? { count: bindingNames.length, names: bindingNames } : undefined;
 
-  let pagesOut: OfflineProjectValidationResult["pages"];
-  if (project.pagesDir) {
-    const files = await collectSiteFiles(project.pagesDir, manifest.pages?.ignore ?? []);
-    pagesOut = { count: files.length, routes: files.map((f) => f.route) };
+  let siteOut: OfflineProjectValidationResult["site"];
+  if (project.siteDir) {
+    const files = await collectSiteFiles(project.siteDir, manifest.site?.ignore ?? []);
+    siteOut = { count: files.length, routes: files.map((f) => f.route) };
   }
 
   let seedOut: OfflineProjectValidationResult["seed"];
@@ -71,23 +71,23 @@ export async function validateProjectOffline(
     rulesOut ||
       (apisOut && apisOut.count > 0) ||
       (bindingsOut && bindingsOut.count > 0) ||
-      (pagesOut && pagesOut.count > 0) ||
+      (siteOut && siteOut.count > 0) ||
       (seedOut && seedOut.total > 0),
   );
 
   return {
     projectDir: project.dir,
     manifestPath: project.manifestPath,
-    databaseId: null,
+    siteId: null,
     dryRun: true,
     offline: true,
     valid: true,
     hasChanges,
-    ...(options.wouldCreateDatabase ? { wouldCreateDatabase: true } : {}),
+    ...(options.wouldCreateSite ? { wouldCreateSite: true } : {}),
     ...(rulesOut ? { rules: rulesOut } : {}),
     ...(apisOut ? { apis: apisOut } : {}),
     ...(bindingsOut ? { bindings: bindingsOut } : {}),
-    ...(pagesOut ? { pages: pagesOut } : {}),
+    ...(siteOut ? { site: siteOut } : {}),
     ...(seedOut ? { seed: seedOut } : {}),
   };
 }

@@ -47,7 +47,7 @@ class FakeOrgTarget extends RpcTarget {
     super();
   }
 
-  async database() {
+  async site() {
     return new FakeDbTarget(this.uploads, this.onBatch);
   }
 }
@@ -80,7 +80,7 @@ function clientWithUploads(uploads: ReturnType<typeof createFakeUploadServer>) {
     return uploads.fetch(input, init);
   }) as typeof globalThis.fetch;
   vi.stubGlobal("fetch", fetch);
-  return createClient({ url: "https://api.flamingo.dev", orgId: "org_1", databaseId: "db_1", getToken: () => "t", fetch, cache: false });
+  return createClient({ url: "https://api.flamingo.dev", orgId: "org_1", siteId: "site_1", getToken: () => "t", fetch, cache: false });
 }
 
 const PART = 512 * 1024;
@@ -112,7 +112,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
       const db = createClient({
         url: "https://api.flamingo.dev",
         orgId: "org_1",
-        databaseId: "db_1",
+        siteId: "site_1",
         getToken: () => "token_abc",
         fetch: mockFetch,
       });
@@ -155,7 +155,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       getToken: () => "token_abc",
       fetch: mockFetch,
       cache: false,
@@ -264,7 +264,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       getToken: () => "tok_123",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });

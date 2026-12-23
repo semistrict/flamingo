@@ -46,7 +46,7 @@ export function InboxEventRow({
   const Icon = appearance.icon;
   const isUnread = event.readAt === null && event.archivedAt === null;
   const actor = formatActorLabel(event.actor, currentUserId);
-  const dbName = database?.name ?? event.databaseName;
+  const dbName = database?.name ?? event.siteName;
   const isMuted = Boolean(database?.muted);
   const isExternalSite = Boolean(event.href?.startsWith("/sites/"));
 
@@ -164,7 +164,7 @@ export function InboxEventRow({
             <ArchiveRestore className="size-3.5" />
           )}
         </button>
-        {event.databaseId && database && (
+        {event.siteId && database && (
           <button
             type="button"
             onClick={() => onToggleMute(database.id, !isMuted)}

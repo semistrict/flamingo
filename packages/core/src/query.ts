@@ -56,14 +56,14 @@ export function computeQueryHash(
   return `${prefix}:${canonicalizeValue(where ?? {}, false)}`;
 }
 
-type ComparableMarkerKind = "$ts" | "$ref" | "$dbRef" | null;
+type ComparableMarkerKind = "$ts" | "$ref" | "$siteRef" | null;
 
 function markerKind(v: unknown): ComparableMarkerKind {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
   const obj = v as Record<string, unknown>;
   if (typeof obj.$ts === "string" && obj.$ts.length > 0 && Object.keys(obj).length === 1) return "$ts";
   if (typeof obj.$ref === "string" && obj.$ref.length > 0) return "$ref";
-  if (typeof obj.$dbRef === "string" && obj.$dbRef.length > 0) return "$dbRef";
+  if (typeof obj.$siteRef === "string" && obj.$siteRef.length > 0) return "$siteRef";
   return null;
 }
 
@@ -82,8 +82,8 @@ function deepEquals(a: unknown, b: unknown): boolean {
   if (ka === "$ref") {
     return (a as { $ref: string }).$ref === (b as { $ref: string }).$ref;
   }
-  if (ka === "$dbRef") {
-    return (a as { $dbRef: string }).$dbRef === (b as { $dbRef: string }).$dbRef;
+  if (ka === "$siteRef") {
+    return (a as { $siteRef: string }).$siteRef === (b as { $siteRef: string }).$siteRef;
   }
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {

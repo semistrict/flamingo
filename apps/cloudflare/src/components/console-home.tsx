@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import type {
   ConsoleDatabaseItem,
   ConsoleOverview,
@@ -88,7 +88,7 @@ export function ConsoleHome({
   const navigate = useNavigate();
   const router = useRouter();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
-  const [folders, setFolders] = useState<DatabaseFolder[]>(() =>
+  const [folders, setFolders] = useState<SiteFolder[]>(() =>
     sortFolders(initialOverview.folders),
   );
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
@@ -385,7 +385,7 @@ export function ConsoleHome({
     setReferenceNowMs,
     onSelect: setSelection,
     onOpenDatabase: (databaseId) =>
-      void navigate({ to: "/console/databases/$databaseId", params: { databaseId } }),
+      void navigate({ to: "/console/sites/$siteId", params: { siteId: databaseId } }),
   });
 
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
@@ -483,7 +483,7 @@ export function ConsoleHome({
               {!isSelectedMagic("inbox") && (
                 <Button onClick={() => dialogs.openCreateModal()}>
                   <Plus className="size-4" />
-                  <span>New database</span>
+                  <span>New site</span>
                 </Button>
               )}
             </div>

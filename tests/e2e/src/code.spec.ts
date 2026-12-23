@@ -15,7 +15,7 @@ const RULES = `match /notes/{note} {
 test("code_execute's env.DB is the caller's database, as a page's is", async ({ flamingo }) => {
   const org = await bootstrapOrg(flamingo.url, "Code env.DB");
   const databaseId = await createDatabase(org, "notes");
-  await org.mcp.call("rules_manage", { action: "apply", databaseId, bundle: { rules: RULES, indexes: [] } });
+  await org.mcp.call("rules_manage", { action: "apply", siteId: databaseId, bundle: { rules: RULES, indexes: [] } });
 
   // code_describe lists DB with the caller and the bindings.
   const described = await org.mcp.call<Array<{ name: string }>>("code_describe", { databaseId });
@@ -49,7 +49,7 @@ test("code_execute's env.DB is the caller's database, as a page's is", async ({ 
 
   // An error the code lets through fails the run with Flamingo's own code.
   const uncaught = await org.mcp.fails("code_execute", {
-    databaseId,
+    siteId: databaseId,
     code: `export default (env: any) => env.DB.delete("flamingo:bindings/X")`,
   });
   expect(uncaught.code).toBe("FORBIDDEN_SCOPE");

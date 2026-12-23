@@ -46,7 +46,7 @@ export interface ExportRecordsOptions {
  */
 export async function exportRecords(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   options: ExportRecordsOptions = {},
 ): Promise<RecordEnvelope[]> {
   const useRecursive = options.tree !== undefined || (!options.collection && !options.collectionGroup);
@@ -59,7 +59,7 @@ export async function exportRecords(
   let cursor: string | null = null;
   do {
     const page: QueryResponse = await connection.call("records_query", {
-      databaseId,
+      siteId,
       collection,
       collectionGroup,
       recursive: useRecursive,
@@ -184,7 +184,7 @@ export interface ImportRecordsResult {
 /** Import records in atomic batches of up to 100 operations. */
 export async function importRecords(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   entries: readonly ImportableRecord[],
   options: ImportRecordsOptions = {},
 ): Promise<ImportRecordsResult> {
@@ -194,7 +194,7 @@ export async function importRecords(
   if (mode === "upsert") {
     const withIds = entries.filter((e) => e.id !== undefined);
     for (const collection of new Set(withIds.map((entry) => entry.collection))) {
-      const existing = await exportRecords(connection, databaseId, { collection, includeSystem: true });
+      const existing = await exportRecords(connection, siteId, { collection, includeSystem: true });
       for (const rec of existing) existingPaths.add(rec.path);
     }
   }
@@ -226,16 +226,16 @@ export async function importRecords(
 
   const checkpoint =
     options.checkpoint && operations.length > 0
-      ? ((await connection.call("database_manage", {
+      ? ((await connection.call("site_manage", {
           action: "checkpoint",
-          databaseId,
+          siteId,
           label: "pre-records-import",
         })) as CheckpointRecord)
       : undefined;
 
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await connection.call("records_mutate", {
-      databaseId,
+      siteId,
       operations: operations.slice(i, i + MAX_BATCH_OPS),
     });
   }

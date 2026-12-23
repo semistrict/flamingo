@@ -12,10 +12,10 @@ export const GLOBAL_OPTIONS = {
     valueName: "token",
     description: "OAuth access token (FLAMINGO_TOKEN); default: your 'npx @semistrict/flamingo login' sign-in",
   },
-  db: {
+  site: {
     type: "string",
     valueName: "name-or-id",
-    description: "Database name or ID for commands that take one (FLAMINGO_DATABASE_ID / config)",
+    description: "Site name or ID for commands that take one (FLAMINGO_SITE_ID / config / Git remote)",
   },
   org: {
     type: "string",

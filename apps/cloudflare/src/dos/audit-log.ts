@@ -109,7 +109,7 @@ export class AuditLogStore {
     );
   }
 
-  querySync(scope: { orgId: string; databaseId?: string }, input?: AuditLogQueryInput): AuditLogQueryResponse {
+  querySync(scope: { orgId: string; siteId?: string }, input?: AuditLogQueryInput): AuditLogQueryResponse {
     const parsed = AuditLogQuerySchema.safeParse(input ?? {});
     if (!parsed.success) {
       throw new FlamingoError(

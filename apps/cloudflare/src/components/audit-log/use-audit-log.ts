@@ -3,7 +3,7 @@ import type { AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
 import { resolveAuditDateRange, type AuditDatePreset } from "@/lib/audit-export.ts";
 
 interface UseAuditLogOptions {
-  scope: "org" | "database";
+  scope: "org" | "site";
   databaseId?: string;
   liveVersion?: number;
 }
@@ -55,8 +55,8 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
         if (dateRange.until) params.set("until", dateRange.until);
         if (opts.cursor) params.set("cursor", opts.cursor);
         const basePath =
-          scope === "database" && databaseId
-            ? `/api/console/databases/${encodeURIComponent(databaseId)}/audit-log`
+          scope === "site" && databaseId
+            ? `/api/console/sites/${encodeURIComponent(databaseId)}/audit-log`
             : "/api/console/audit-log";
         const res = await fetch(`${basePath}?${params.toString()}`, {
           signal: controller.signal,

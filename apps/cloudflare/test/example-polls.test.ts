@@ -3,7 +3,7 @@ import {
   parseJsonc,
   type AuthContext,
   type BatchOperation,
-  type DatabaseProjectManifest,
+  type SiteProjectManifest,
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import MANIFEST from "../../../examples/polls/flamingo.jsonc?raw";
@@ -17,7 +17,7 @@ import { deployTestConfigDo } from "./git-site-helper.ts";
 /** examples/polls deployed via Git, with Ada as owner and Ben a member. */
 async function pollsExample() {
   const t = await setup("polls", { owner: "Ada", member: "Ben" });
-  const manifest = parseJsonc<DatabaseProjectManifest>(MANIFEST);
+  const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
   await deployTestConfigDo(t.dbStub, t.owner, {
     rules: RULES,
     indexes: manifest.indexes ?? [],
@@ -28,7 +28,7 @@ async function pollsExample() {
   });
   const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
   const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
-  await t.backend.recordsMutate(t.owner, { databaseId: t.databaseId, operations });
+  await t.backend.recordsMutate(t.owner, { siteId: t.databaseId, operations });
   const [installed] = await t.dbStub.listBindings(t.owner);
   // Every member agents call is annotated, so its declarations say exactly what it does.
   expect(installed?.typeWarnings ?? []).toEqual([]);
@@ -76,7 +76,7 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
 
     // Ada's agent's code sees the same totals: one binding, for pages and agents alike.
     const run = await t.backend.codeExecute(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async (env) => {
         await env.POLLS.poll("offsite").vote("Kyoto");
         return env.POLLS.poll("offsite").results();

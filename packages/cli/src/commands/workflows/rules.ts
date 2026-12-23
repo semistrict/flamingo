@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseRules } from "@flamingo/core";
 import { FlamingoError, RulesTestInputSchema, type RuleMethod } from "@flamingo/protocol";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { readRulesFile } from "../../rules.ts";
 
 const CATEGORY = "Security Rules & Indexes" as const;
@@ -152,11 +152,11 @@ const rulesStatusCommand: CliCommand = {
   category: CATEGORY,
   summary: "Inspect the active Security Rules, indexes, and field settings",
   description:
-    "Shortcut for rules_inspect({ databaseId, action: 'get' }). Prints the active Security Rules source, JSON AST, version, indexes, indexedFields, fullTextFields, and vectorFields.",
+    "Shortcut for rules_inspect({ siteId, action: 'get' }). Prints the active Security Rules source, JSON AST, version, indexes, indexedFields, fullTextFields, and vectorFields.",
   async run(ctx) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("rules_inspect", {
-      databaseId,
+      siteId,
       action: "get",
     });
     printJson(ctx.io, result);
@@ -168,11 +168,11 @@ const rulesAuditCommand: CliCommand = {
   category: CATEGORY,
   summary: "Audit active Security Rules for compile errors, overly broad writes, and empty rulesets",
   description:
-    "Shortcut for rules_inspect({ databaseId, action: 'audit' }). Exits with status 1 when the audit state is 'fail'.",
+    "Shortcut for rules_inspect({ siteId, action: 'audit' }). Exits with status 1 when the audit state is 'fail'.",
   async run(ctx) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("rules_inspect", {
-      databaseId,
+      siteId,
       action: "audit",
     });
     printJson(ctx.io, result);
@@ -185,7 +185,7 @@ const rulesTestCommand: CliCommand = {
   category: CATEGORY,
   summary: "Simulate a Security Rules check for <method> <path> against active or draft rules",
   description:
-    "Shortcut for rules_inspect({ databaseId, action: 'test', method, path, rules?, auth?, resource?, requestData? }). Validates method, path, draft rules file, and JSON inputs offline before contacting the server.",
+    "Shortcut for rules_inspect({ siteId, action: 'test', method, path, rules?, auth?, resource?, requestData? }). Validates method, path, draft rules file, and JSON inputs offline before contacting the server.",
   positionals: [{ name: "method" }, { name: "path" }],
   options: {
     rules: {
@@ -251,9 +251,9 @@ const rulesTestCommand: CliCommand = {
       });
     }
 
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("rules_inspect", {
-      databaseId,
+      siteId,
       action: "test",
       ...parsed.data,
     });

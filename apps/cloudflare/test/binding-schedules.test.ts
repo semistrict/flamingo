@@ -67,7 +67,7 @@ async function setupConsoleDatabase(label: string) {
       org_name: `Schedule Org ${label}`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
   const memberCookie = await fakeBouncer.signIn({
@@ -78,11 +78,11 @@ async function setupConsoleDatabase(label: string) {
       org_name: `Schedule Org ${label}`,
       role: "member",
       roles: ["member"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
 
-  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+  const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
     method: "POST",
     headers: sameOriginHeaders(ownerCookie, true),
     body: JSON.stringify({ name: `Schedules DB ${label}` }),
@@ -93,8 +93,8 @@ async function setupConsoleDatabase(label: string) {
   const ownerAuth: AuthContext = {
     uid: ownerUid,
     orgId: dbMeta.orgId,
-    member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     principalType: "user",
     claims: { name: "Owen Owner" },
     session: null,
@@ -103,7 +103,7 @@ async function setupConsoleDatabase(label: string) {
     issuer: BOUNCER_ISSUER,
     personalSession: true,
   };
-  const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+  const db = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
   await holdAlarms(db);
 
   return { dbMeta, ownerCookie, memberCookie, ownerUid, ownerAuth, db };
@@ -116,7 +116,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     try {
       const { dbMeta, ownerCookie, memberCookie, ownerAuth, db } =
         await setupConsoleDatabase("crud");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       // 1-4. Auth (401), non-owner authz (403), method not allowed (405), and missing binding (404)
       const [unauth, memberList, memberCreate, badMethod, missingBinding] = await Promise.all([
@@ -274,7 +274,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     const restore = fakeBouncer.install();
     try {
       const { dbMeta, ownerCookie, ownerAuth, db } = await setupConsoleDatabase("manual-run");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       // Seed tasks and install binding
       await db.createRecord(ownerAuth, "tasks", { status: "open", title: "Ship Wave 29B" }, { id: "t1" });
@@ -360,7 +360,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     try {
       const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
         await setupConsoleDatabase("failing-run");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       await deployTestConfigDo(db, ownerAuth, {
         bindings: {
@@ -403,7 +403,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       );
       expect(failureNotif).toBeTruthy();
       expect(failureNotif!.body).toContain("upstream billing timeout");
-      expect(failureNotif!.href).toBe(`/console/databases/${encodeURIComponent(dbMeta.id)}/bindings`);
+      expect(failureNotif!.href).toBe(`/console/sites/${encodeURIComponent(dbMeta.id)}/bindings`);
     } finally {
       restore();
     }
@@ -414,7 +414,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     const restore = fakeBouncer.install();
     try {
       const { dbMeta, ownerCookie, ownerAuth, db } = await setupConsoleDatabase("due-alarm");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       await db.createRecord(ownerAuth, "tasks", { status: "open", title: "Task A" }, { id: "t1" });
       await deployTestConfigDo(db, ownerAuth, {
@@ -512,7 +512,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     try {
       const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
         await setupConsoleDatabase("safety");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       const bindingWithReservedNames = `export default class Rollups {
         async summarize(): Promise<{ ok: true }> { return { ok: true }; }
@@ -650,7 +650,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     try {
       const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
         await setupConsoleDatabase("autopause");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       await deployTestConfigDo(db, ownerAuth, {
         bindings: {
@@ -742,7 +742,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
           org_name: "Demoted Admin Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const adminCookie = await fakeBouncer.signIn({
@@ -753,11 +753,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
           org_name: "Demoted Admin Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
 
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(creatorCookie, true),
         body: JSON.stringify({ name: "Demoted Admin DB" }),
@@ -769,8 +769,8 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       const creatorAuth: AuthContext = {
         uid: creatorUid,
         orgId: dbMeta.orgId,
-        member: { id: `mem_${dbMeta.orgId}:${creatorUid}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: ["owner"],
+        member: { id: `mem_${dbMeta.orgId}:${creatorUid}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: ["owner"],
         principalType: "user",
         claims: { name: "Casey Creator" },
         session: null,
@@ -779,7 +779,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         issuer: BOUNCER_ISSUER,
         personalSession: true,
       };
-      const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
       await holdAlarms(db);
 
       await deployTestConfigDo(db, creatorAuth, {
@@ -789,7 +789,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       });
 
       // Org admin (NOT a direct DB owner) creates a schedule -> created_by_org_admin = 1
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
       const createRes = await SELF.fetch(baseUrl, {
         method: "POST",
         headers: sameOriginHeaders(adminCookie, true),
@@ -827,7 +827,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         principalId: adminUid,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       });
 
       const refreshed = (
@@ -866,7 +866,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     try {
       const { dbMeta, ownerCookie, ownerUid, ownerAuth, db } =
         await setupConsoleDatabase("removed-member");
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       await deployTestConfigDo(db, ownerAuth, {
         bindings: {
@@ -935,7 +935,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         principalId: ownerUid,
         principalType: "user",
         roles: ["guest"],
-        dbGrants: [dbMeta.id],
+        siteGrants: [dbMeta.id],
       });
 
       const guestDueMs = Date.parse(guestSched.nextRunAt!);
@@ -983,7 +983,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       await org.addTeamMember({ teamId: team.id, userId: memberUid, role: "member" });
       await db.setPrincipalRoles(ownerAuth, team.id, ["owner"]);
 
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
       const createRes = await SELF.fetch(baseUrl, {
         method: "POST",
         headers: sameOriginHeaders(memberCookie, true),
@@ -1033,7 +1033,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
     }
   });
 
-  it("auto-pauses scheduled binding when creator's dbGrants no longer include the database (M1)", { timeout: 30_000 }, async () => {
+  it("auto-pauses scheduled binding when creator's siteGrants no longer include the database (M1)", { timeout: 30_000 }, async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -1049,7 +1049,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         },
       });
 
-      const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
+      const baseUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/schedules`;
       const createRes = await SELF.fetch(baseUrl, {
         method: "POST",
         headers: sameOriginHeaders(ownerCookie, true),
@@ -1064,14 +1064,14 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       expect(createRes.status).toBe(201);
       const created = ((await createRes.json()) as ConsoleScheduleMutationResponse).schedule;
 
-      // Narrow the creator's dbGrants in MemberDO so they can no longer access this database
+      // Narrow the creator's siteGrants in MemberDO so they can no longer access this database
       const memberStub = env.MEMBER_DO.getByName(doNames.member(dbMeta.orgId, ownerUid));
       await memberStub.upsertMember({
         orgId: dbMeta.orgId,
         principalId: ownerUid,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["db_some_other_database"],
+        siteGrants: ["db_some_other_database"],
       });
 
       await db.runDueSchedules(Date.parse(created.nextRunAt!));

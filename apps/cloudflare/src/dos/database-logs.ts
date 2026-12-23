@@ -175,7 +175,7 @@ export class DatabaseLogStore {
       if (budget?.dropped) {
         notices.push({
           level: "warn",
-          source: "page",
+          source: "site",
           message: `${budget.dropped} page log ${budget.dropped === 1 ? "entry was" : "entries were"} dropped: a viewer may log ${PAGE_LOG_ENTRIES_PER_MINUTE} per minute.`,
           code: "LOG_RATE_LIMITED",
           actor: entries[0]?.actor ?? null,

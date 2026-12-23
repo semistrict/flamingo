@@ -9,7 +9,7 @@ import { AuditExportMenu } from "./audit-export-menu.tsx";
 import { ACTION_LABELS, DATE_PRESET_OPTIONS } from "./constants.ts";
 
 export interface AuditFilterBarProps {
-  scope: "org" | "database";
+  scope: "org" | "site";
   databaseId?: string;
   title?: string;
   description?: string;
@@ -55,13 +55,13 @@ export function AuditFilterBar({
         <div className="space-y-1">
           <CardTitle className="flex items-center gap-2">
             <ScrollText className="size-4 text-primary" />
-            <span>{title ?? (scope === "org" ? "Organization Audit Log" : "Database Audit Log")}</span>
+            <span>{title ?? (scope === "org" ? "Organization Audit Log" : "Site Audit Log")}</span>
           </CardTitle>
           <CardDescription>
             {description ??
               (scope === "org"
-                ? "Immutable record of database, folder, template, theme, API key, and agent lifecycle actions across this organization."
-                : "Immutable control-plane log for this database: lifecycle changes, hosted page publishes, API installs, Security Rules, add-ons, roles, and checkpoints.")}
+                ? "Immutable record of site, folder, template, theme, API key, and agent lifecycle actions across this organization."
+                : "Immutable control-plane log for this site: lifecycle changes, Git deploys, API installs, Security Rules, bindings, roles, and checkpoints.")}
           </CardDescription>
         </div>
 

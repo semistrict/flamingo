@@ -71,7 +71,7 @@ For shared OAuth clients, service keys, and keyless AWS OIDC roles across databa
 {
   "tool": "apis_manage",
   "arguments": {
-    "databaseId": "db_your_database",
+    "siteId": "db_your_database",
     "action": "install",
     "id": "github",
     "api": {
@@ -164,7 +164,7 @@ Regular CLI logins, database owner roles, and headless agent credentials do not 
 | `connections_inspect({})` | `flamingo connections inspect` | List registrations, pending database requests, active grants, linked account labels, and the OAuth redirect URI. |
 | `connections_inspect({ section: "members" })` | `flamingo connections inspect members` | Find organization members for maintainer lists. |
 | `connections_manage` | `flamingo connections <action>` | Create, discover, test, rotate, delete, grant, revoke, suspend, resume, update maintainers, or disconnect accounts. |
-| `connections_connect({ databaseId, api })` | `flamingo connections connect --db "$DB" --api github` | Open the browser for personal OAuth consent (`--print` prints the URL without opening; requires `data:write`). |
+| `connections_connect({ siteId, api })` | `flamingo connections connect --site "$DB" --api github` | Open the browser for personal OAuth consent (`--print` prints the URL without opening; requires `data:write`). |
 
 #### Quickstart: Register, Test, Install, Grant & Connect
 
@@ -196,7 +196,7 @@ npx @semistrict/flamingo connections test --name github
 
 ```sh
 npx @semistrict/flamingo apis install \
-  --db "$DB" \
+  --site "$DB" \
   --id github \
   --api '{"name":"GitHub","hosts":["api.github.com"],"auth":{"type":"connection","name":"github","scopes":["repo","read:user"]}}'
 ```
@@ -216,7 +216,7 @@ npx @semistrict/flamingo connections grant \
 5. **Connect personal OAuth accounts** (for OAuth connections):
 
 ```sh
-npx @semistrict/flamingo connections connect --db "$DB" --api github
+npx @semistrict/flamingo connections connect --site "$DB" --api github
 ```
 
 6. **Full lifecycle actions** (all mutating operations take `--name` and the latest `--revision` from `connections inspect`):
@@ -315,8 +315,8 @@ Writing the marker back unchanged keeps the stored value, so updating other fiel
 An agent should not handle secrets it does not already hold. Instead it calls `apis_manage({ action: "request_secret", ... })` and gives the returned one-time link to a database owner, who types the value into a Flamingo page:
 
 1. `apis_manage({ action: "install", ... })` with the secret field set to `null`.
-2. `apis_manage({ action: "request_secret", databaseId, path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
-3. The owner opens the link (signed in) and saves the value; `apis_manage({ action: "list", databaseId })` then shows `{ "$secret": true }`. Each link works once.
+2. `apis_manage({ action: "request_secret", siteId, path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
+3. The owner opens the link (signed in) and saves the value; `apis_manage({ action: "list", siteId })` then shows `{ "$secret": true }`. Each link works once.
 
 ## Who Can Call an API
 
@@ -335,8 +335,8 @@ match /flamingo:apis/{api} {
 Agents, stored bindings, and HTTP clients can call installed APIs too:
 
 - **Stored bindings (`flamingo:bindings`):** call native `fetch(url, { headers: { "X-Flamingo-Api": "<apiId>" } })` directly (requires `automated: true` on the org connection grant for service-key and `aws_oidc` connections).
-- **MCP:** `apis_fetch({ databaseId, url, api, method, headers, body })`.
-- **HTTP:** `ANY /v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope; pass `X-Flamingo-Api` when multiple APIs share a host).
+- **MCP:** `apis_fetch({ siteId, url, api, method, headers, body })`.
+- **HTTP:** `ANY /v1/orgs/:orgId/sites/:siteId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope; pass `X-Flamingo-Api` when multiple APIs share a host).
 
 ## MCP Tools
 

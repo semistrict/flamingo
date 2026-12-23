@@ -21,7 +21,7 @@ export const INBOX_CATEGORY_OPTIONS: readonly InboxCategoryOption[] = [
   { value: "access", label: "Access & Approvals" },
   { value: "notifications", label: "Notifications" },
   { value: "data", label: "Database & Rollbacks" },
-  { value: "sites", label: "Sites & Pages" },
+  { value: "sites", label: "Sites & Deploys" },
 ];
 
 export type SpecificInboxCategory = Exclude<InboxCategory, "all">;
@@ -40,14 +40,13 @@ export function inboxEventCategory(kind: InboxEventKind): SpecificInboxCategory 
     case "comment.create":
     case "comment.resolve":
       return "comments";
-    case "pages.publish":
-    case "pages.delete":
+    case "git.deploy":
+    case "site.create":
+    case "site.clone":
+    case "site.rename":
+    case "site.move":
+    case "site.delete":
       return "sites";
-    case "database.create":
-    case "database.clone":
-    case "database.rename":
-    case "database.move":
-    case "database.delete":
     case "records.write":
     case "rules.apply":
     case "checkpoint.create":

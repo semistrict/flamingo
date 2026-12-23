@@ -1,10 +1,10 @@
 import {
-  DatabaseFolderNameSchema,
+  SiteFolderNameSchema,
   FlamingoError,
   type AuditActor,
-  type DatabaseMeta,
+  type SiteMeta,
   type InheritedRoleGrant,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
 } from "@flamingo/protocol";
 import type { AuditEntryInput } from "../audit-log.ts";
 
@@ -51,13 +51,13 @@ export interface OrgFoldersDependencies {
   sql: SqlStorage;
   transaction<T>(fn: () => T): T;
   getOrgId(): string;
-  getDefaultDbAccessSync(): OrgDefaultDbAccess;
+  getDefaultDbAccessSync(): OrgDefaultSiteAccess;
   getInheritedAccessGenSync(): number;
   bumpInheritedAccessGenSync(): number;
   scheduleAlarm(at: number): Promise<void>;
   resolveTeamSlugSync(slug: string): string;
   fallbackActor(ownerId: string | null): AuditActor;
-  getDatabaseMetaSync(databaseId: string): DatabaseMeta | null;
+  getDatabaseMetaSync(databaseId: string): SiteMeta | null;
   recordAuditSync(entry: AuditEntryInput): void;
   syncDatabaseInheritedRoles(
     orgId: string,
@@ -78,7 +78,7 @@ export interface OrgFoldersDependencies {
 }
 
 export function parseFolderName(raw: string): string {
-  const parsed = DatabaseFolderNameSchema.safeParse(raw);
+  const parsed = SiteFolderNameSchema.safeParse(raw);
   if (!parsed.success) {
     throw new FlamingoError(
       "INVALID_QUERY",
@@ -100,7 +100,7 @@ export function assertFolderExistsSync(sql: SqlStorage, folderId: string): OrgFo
   const row = findFolderByIdSync(sql, folderId);
   if (!row) {
     throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
-      hint: "List existing folders with org_inspect or create one with database_manage({ action: 'folder_create' }).",
+      hint: "List existing folders with org_inspect or create one with site_manage({ action: 'folder_create' }).",
     });
   }
   return row;

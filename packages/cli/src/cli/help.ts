@@ -16,7 +16,7 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Security Rules & Indexes",
   "Outside APIs & Secrets",
   "Code & Bindings",
-  "Orgs, Databases & Sessions",
+  "Orgs, Sites & Sessions",
 ];
 
 function commandUsage(command: CliCommand): string {
@@ -63,7 +63,7 @@ export function overviewHelp(commands: readonly CliCommand[]): string {
 
   const grouped = new Map<CliCommandCategory, CliCommand[]>();
   for (const cmd of commands) {
-    const cat = cmd.category ?? "Orgs, Databases & Sessions";
+    const cat = cmd.category ?? "Orgs, Sites & Sessions";
     const list = grouped.get(cat) ?? [];
     list.push(cmd);
     grouped.set(cat, list);
@@ -87,7 +87,7 @@ export function overviewHelp(commands: readonly CliCommand[]): string {
     "  npx @semistrict/flamingo docs                                         List all embedded guides (offline)",
     "  npx @semistrict/flamingo docs search <query>                          Search every guide (offline)",
     "  npx @semistrict/flamingo watch <col> --timeout 30s --once --collect   Long-poll for data or live changes",
-    "  npx @semistrict/flamingo pages push <dir> --spa --prune               Publish a local site to flamingo:pages",
+    "  npx @semistrict/flamingo deploy                                       Deploy your Git site repo and database config",
     "",
     "Run 'npx @semistrict/flamingo <command> --help' for a command's options.",
   );
@@ -97,7 +97,7 @@ export function overviewHelp(commands: readonly CliCommand[]): string {
 export function groupHelp(group: string, commands: readonly CliCommand[]): string {
   return [
     `Commands in 'npx @semistrict/flamingo ${group}':`,
-    ...(group === "pages" ? [SITE_AUTHORING_HINT, ""] : []),
+    ...(group === "site" ? [SITE_AUTHORING_HINT, ""] : []),
     ...commandRows(commands),
     "",
     "Run 'npx @semistrict/flamingo <command> --help' for a command's options.",

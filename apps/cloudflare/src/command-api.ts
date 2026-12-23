@@ -21,7 +21,7 @@ import { bearerTokenFrom, jsonError } from "./http.ts";
 const COMMAND_LIST_PATH = "/v1/commands";
 const COMMAND_ITEM_RE = /^\/v1\/commands\/([^/]+)$/;
 
-/** Cap JSON command request bodies (covers <1 MiB base64 assets_write, 512 KiB pages_preview, and batch writes). */
+/** Cap JSON command request bodies (covers <1 MiB base64 assets_write, 512 KiB site_preview, and batch writes). */
 const MAX_COMMAND_BODY_BYTES = 4 * 1024 * 1024;
 
 const schemaCache = new WeakMap<FlamingoCommand, Record<string, unknown>>();
@@ -74,13 +74,13 @@ function inferAgentNameFromUserAgent(ua: string | null): string | null {
   return product.slice(0, 64);
 }
 
-async function recordApiCommandCall(env: Env, auth: AuthContext, databaseId?: string): Promise<void> {
+async function recordApiCommandCall(env: Env, auth: AuthContext, siteId?: string): Promise<void> {
   const tasks: Promise<unknown>[] = [
     env.ORG_DO.getByName(doNames.org(auth.orgId)).ingestUsageBatch([
       {
         eventId: createId("event"),
         orgId: auth.orgId,
-        databaseId: databaseId ?? null,
+        siteId: siteId ?? null,
         principalId: auth.uid,
         sessionId: auth.session?.id ?? null,
         metric: "api.call",
@@ -90,9 +90,9 @@ async function recordApiCommandCall(env: Env, auth: AuthContext, databaseId?: st
     ]),
   ];
   const effectiveAgentName = auth.actorAgent?.name ?? auth.agent?.name ?? null;
-  if (databaseId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
+  if (siteId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
     tasks.push(
-      env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
+      env.DATABASE_DO.getByName(doNames.site(auth.orgId, siteId))
         .touchAgent(auth)
         .catch(() => {}),
     );
@@ -282,16 +282,16 @@ export async function handleCommandApiRequest(
   const backend = buildFlamingoBackend(env, url.origin, "api", thread);
 
   let metered = false;
-  const meter = async (databaseId?: string, caller = auth) => {
+  const meter = async (siteId?: string, caller = auth) => {
     metered = true;
-    await recordApiCommandCall(env, caller, databaseId);
+    await recordApiCommandCall(env, caller, siteId);
   };
 
   let output: unknown;
   try {
     output = await runCommand(command, backend, auth, rawInput, {
-      databaseAuth: threadAuth(env, auth, thread),
-      onValidated: (input, caller) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined, caller),
+      siteAuth: threadAuth(env, auth, thread),
+      onValidated: (input, caller) => meter(typeof input.siteId === "string" ? input.siteId : undefined, caller),
     });
   } catch (err) {
     if (!metered) await meter().catch(() => {});

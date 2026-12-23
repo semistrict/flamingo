@@ -74,7 +74,7 @@ match /notes/{note} {
 
 /** What binding instances logged once they stopped (a connection's stop when it ends). */
 async function bindingLogs(t: Awaited<ReturnType<typeof setup>>, binding: string): Promise<string[]> {
-  const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
+  const logs = (await t.backend.logsQuery(t.owner, { siteId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
   return logs.entries.filter((e) => e.route === binding).map((e) => e.message);
 }
 
@@ -197,7 +197,7 @@ match /flamingo:apis/proxy {
       upstreamCalls = 0;
       const viaBinding = await failure(
         t.backend.codeExecute(t.member, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           code: `export default async function (env) {
             const b = await env.DB.binding("PROXY");
             await Promise.all(Array.from({ length: 50 }, () => b.ping()));
@@ -215,7 +215,7 @@ match /flamingo:apis/proxy {
       upstreamCalls = 0;
       const viaEnv = await failure(
         t.backend.codeExecute(t.member, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           code: `export default async function (env) {
             const info = await env.DB.env();
             const b = await env.DB.binding(info.bindings[0]);
@@ -234,7 +234,7 @@ match /flamingo:apis/proxy {
       upstreamCalls = 0;
       const mixed = await failure(
         t.backend.codeExecute(t.member, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           code: `export default async function (env) {
             const b = await env.DB.binding("PROXY");
             await Promise.all([
@@ -255,7 +255,7 @@ match /flamingo:apis/proxy {
       // 4. Within budget, env.PROXY and env.DB.binding("PROXY") share one instance and log into the run's logs.
       upstreamCalls = 0;
       const shared = await t.backend.codeExecute(t.member, {
-        databaseId: t.databaseId,
+        siteId: t.databaseId,
         code: `export default async function (env) {
           const info = await env.DB.env();
           const first = await env.PROXY.ping();

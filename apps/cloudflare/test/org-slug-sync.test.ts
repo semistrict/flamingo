@@ -121,12 +121,12 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
           org_name: "Acme Corp",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
 
       // Creating a database runs readBouncerSession -> provisionBouncerIdentity -> getOrg once
-      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(cookie, true),
         body: JSON.stringify({ name: "Issue Tracker" }),
@@ -141,7 +141,7 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
 
       // Slug endpoint returns nice /s/acme-corp/<dbSlug>/ URL
       const slugRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(created.id)}/slug`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(created.id)}/slug`,
         { headers: sameOriginHeaders(cookie) },
       );
       expect(slugRes.status).toBe(200);
@@ -329,14 +329,14 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
           org_name: "Rename Team",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
 
       const flamingoOrgId = await deriveOrgId(BOUNCER_ISSUER, `org|${bouncerOrgId}`);
 
       // Trigger initial provisioning -> mirrors `old-team`
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(cookie, true),
         body: JSON.stringify({ name: "Ops Board" }),
@@ -348,14 +348,14 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
       // Deploy a root page via Git so `/s/<orgSlug>/<dbSlug>/` serves 200 end-to-end
       const ownerUid = await deriveUserId(BOUNCER_ISSUER, "usr_rename_admin");
       await deployTestSiteDo(
-        env.DATABASE_DO.getByName(doNames.database(flamingoOrgId, dbMeta.id)),
+        env.DATABASE_DO.getByName(doNames.site(flamingoOrgId, dbMeta.id)),
         {
           orgId: flamingoOrgId,
           principalType: "user",
           uid: ownerUid,
           issuer: BOUNCER_ISSUER,
-          member: { id: `mem_${flamingoOrgId}:${ownerUid}`, roles: ["admin"], dbGrants: ["*"] },
-          dbRoles: ["owner"],
+          member: { id: `mem_${flamingoOrgId}:${ownerUid}`, roles: ["admin"], siteGrants: ["*"] },
+          siteRoles: ["owner"],
           agent: null,
           session: null,
           claims: { name: "Admin" },
@@ -392,7 +392,7 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
 
       // Database slug API immediately reflects the new org slug
       const slugRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/slug`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/slug`,
         { headers: sameOriginHeaders(cookie) },
       );
       expect(slugRes.status).toBe(200);
@@ -409,7 +409,7 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
         name: "Admin",
         username: null,
         roles: ["admin", "member"],
-        permissions: ["db:manage"],
+        permissions: ["site:manage"],
         bouncerOrgId,
         orgName: "Rename Team",
         orgSlug: "new-team",

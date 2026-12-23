@@ -332,8 +332,8 @@ test.describe("preview-runtime in real headless Chromium", () => {
 
       const pageOwner = await ctxOwner.newPage();
       const pageViewer = await ctxViewer.newPage();
-      await pageOwner.goto(`${origin}/sites/org_1/db_1/`);
-      await pageViewer.goto(`${origin}/sites/org_1/db_1/`);
+      await pageOwner.goto(`${origin}/sites/org_1/site_1/`);
+      await pageViewer.goto(`${origin}/sites/org_1/site_1/`);
 
       await pageOwner.evaluate(() => localStorage.setItem("persona", "owner"));
       await pageViewer.evaluate(() => localStorage.setItem("persona", "viewer"));

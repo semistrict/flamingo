@@ -1,7 +1,7 @@
 import {
   FlamingoError,
   type AtomicOp,
-  type DbRefMarker,
+  type SiteRefMarker,
   type FullTextSearch,
   type LiveQueryOverflowReason,
   type OrderByClause,
@@ -31,8 +31,9 @@ export function ref(path: string, options?: { onDelete?: RefOnDelete }) {
   return options?.onDelete ? { $ref: path, $onDelete: options.onDelete } : { $ref: path };
 }
 
-export function dbRef(databaseId: string, options?: { path?: string }): DbRefMarker {
-  return options?.path ? { $dbRef: databaseId, path: options.path } : { $dbRef: databaseId };
+export function siteRef(siteId: string, pathOrOptions?: string | { path?: string }): SiteRefMarker {
+  const path = typeof pathOrOptions === "string" ? pathOrOptions : pathOrOptions?.path;
+  return path ? { $siteRef: siteId, path } : { $siteRef: siteId };
 }
 
 export function ts(date: Date | string) {

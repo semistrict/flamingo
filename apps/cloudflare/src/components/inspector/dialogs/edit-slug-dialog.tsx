@@ -119,7 +119,7 @@ export function EditSlugDialog({
       ? { "X-Flamingo-Session-Id": sessionId }
       : {};
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ slug: normalized }),

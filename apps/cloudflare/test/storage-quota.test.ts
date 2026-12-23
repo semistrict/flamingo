@@ -43,15 +43,15 @@ async function setupCustomOrg(
     principalId: ownerId,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
   const owner: AuthContext = {
     orgId,
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: {},
@@ -60,7 +60,7 @@ async function setupCustomOrg(
 
   const createDatabase = async (name: string) => {
     const meta = await orgStub.createDatabase({ name, ownerId });
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, meta.id));
     await holdAlarms(dbStub);
     return { databaseId: meta.id, dbStub };
   };
@@ -570,7 +570,7 @@ describe("end-to-end storage quota enforcement", () => {
       {
         eventId: ev.event_id,
         orgId: org.orgId,
-        databaseId: ev.database_id,
+        siteId: ev.database_id,
         principalId: null,
         sessionId: null,
         metric: ev.metric as never,
@@ -638,7 +638,7 @@ describe("end-to-end storage quota enforcement", () => {
       {
         eventId: createId("event"),
         orgId: org.orgId,
-        databaseId: db1.databaseId,
+        siteId: db1.databaseId,
         principalId: null,
         sessionId: null,
         metric: "asset.ingress_bytes",
@@ -995,7 +995,7 @@ describe("end-to-end storage quota enforcement", () => {
         await new Promise((r) => setTimeout(r, 25));
 
         resolveLease({
-          databaseId,
+          siteId: databaseId,
           grantedOps: 5_000,
           grantedStorageBytes: 0,
           hardLimit: true,
@@ -1017,7 +1017,7 @@ describe("end-to-end storage quota enforcement", () => {
         lifecycleDeps.requestOrgQuotaLease = origRequestLease;
         if (!leaseResolved) {
           resolveLease({
-            databaseId,
+            siteId: databaseId,
             grantedOps: 0,
             grantedStorageBytes: 0,
             hardLimit: true,

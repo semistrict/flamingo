@@ -59,9 +59,9 @@ export async function buildAuthFromVerified(
       principalId: input.principalId,
       principalType: input.principalType,
       roles: input.extraRoles && input.extraRoles.length > 0 ? input.extraRoles : ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
-    member = { id: created.memberId, roles: [...created.roles], dbGrants: [...created.dbGrants] };
+    member = { id: created.memberId, roles: [...created.roles], siteGrants: [...created.siteGrants] };
   } else {
     member = {
       ...existingMember,
@@ -69,27 +69,27 @@ export async function buildAuthFromVerified(
         input.extraRoles && input.extraRoles.length > 0
           ? [...new Set([...existingMember.roles, ...input.extraRoles])]
           : [...existingMember.roles],
-      dbGrants: [...existingMember.dbGrants],
+      siteGrants: [...existingMember.siteGrants],
     };
   }
 
   const teams = member.teams ?? [];
   const isGuest = member.isGuest || member.roles.includes("guest");
-  let dbRoles: string[] = [];
+  let siteRoles: string[] = [];
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
     if (input.skipDatabaseRoles && !input.sessionId) {
       assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
     } else {
-      dbRoles = await databaseRoles(
+      siteRoles = await databaseRoles(
         env,
         { orgId: input.orgId, uid: input.principalId, member, teams, isGuest },
         input.databaseId,
       );
     }
     if (input.sessionId) {
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
-      const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...dbRoles]);
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(input.orgId, input.databaseId));
+      const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...siteRoles]);
       session = await dbStub.resolveSessionForCaller(input.sessionId, input.principalId, isAdmin);
     }
   }
@@ -153,7 +153,7 @@ export async function buildAuthFromVerified(
     teams,
     isGuest,
     credentialGuest: input.extraRoles?.includes("guest") ?? false,
-    dbRoles,
+    siteRoles,
     agent:
       input.principalType === "agent"
         ? {

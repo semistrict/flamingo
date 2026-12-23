@@ -60,7 +60,7 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
     connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
     apisList: async (auth, input) => {
-      const db = dbStub(auth, input.databaseId);
+      const db = dbStub(auth, input.siteId);
       const [installed, statuses] = await Promise.all([
         db.listInstalledApis(auth) as Promise<
           Array<{ id: string; path: string; data: Record<string, unknown>; updatedAt: string }>
@@ -77,11 +77,11 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       };
     },
     apisFetch: async (auth, input) => {
-      dbStub(auth, input.databaseId); // checks the database grant
+      dbStub(auth, input.siteId); // checks the site grant
       const res = await callInstalledApi(
         env,
         auth,
-        { orgId: auth.orgId, databaseId: input.databaseId },
+        { orgId: auth.orgId, databaseId: input.siteId },
         new Request(input.url, {
           method: input.method,
           headers: input.headers,
@@ -93,15 +93,15 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       return { status: res.status, headers: Object.fromEntries(res.headers), body: text, truncated };
     },
     codeExecute: (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
-      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).execute(auth, input.code);
+      assertDatabaseGrant(auth, input.siteId);
+      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.siteId }).execute(auth, input.code);
     },
     codeDescribe: (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
-      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).describe(auth, input.name);
+      assertDatabaseGrant(auth, input.siteId);
+      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.siteId }).describe(auth, input.name);
     },
     bindingsList: async (auth, input) => {
-      const bindings = await dbStub(auth, input.databaseId).listBindings(auth);
+      const bindings = await dbStub(auth, input.siteId).listBindings(auth);
       return {
         bindings: bindings
           .map((b) => ({
@@ -115,7 +115,7 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       };
     },
     bindingsGet: async (auth, input) => {
-      const binding = await dbStub(auth, input.databaseId).getBinding(auth, input.name);
+      const binding = await dbStub(auth, input.siteId).getBinding(auth, input.name);
       return {
         name: binding.name,
         path: binding.path,
@@ -129,14 +129,14 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
     },
     secretsRequest: async (auth, input) => {
       requireFlamingoSignIn(env, auth, "Entering a secret");
-      const request = await dbStub(auth, input.databaseId).createSecretRequest(auth, {
+      const request = await dbStub(auth, input.siteId).createSecretRequest(auth, {
         path: input.path,
         field: input.field,
         label: input.label,
       });
       return {
         ...request,
-        url: secretRequestUrl(origin, auth.orgId, input.databaseId, request.id),
+        url: secretRequestUrl(origin, auth.orgId, input.siteId, request.id),
         expiresAt: new Date(request.expiresAt).toISOString(),
       };
     },

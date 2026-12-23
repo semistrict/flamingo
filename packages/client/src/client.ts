@@ -2,7 +2,7 @@ import {
   FlamingoError,
   type AssetTextEdit,
   type BatchOperation,
-  type DatabaseRpcApi,
+  type SiteRpcApi,
   type EditRecordAssetResult,
   type IdentityValue,
   type QueryResponse,
@@ -34,7 +34,7 @@ import {
   type SharedLiveEntry,
 } from "./client/subscriptions.ts";
 import {
-  dbRef,
+  siteRef,
   op,
   ref,
   ts,
@@ -226,6 +226,6 @@ export function createClient(config: FlamingoClientConfig): FlamingoClient {
   return new FlamingoClient(config);
 }
 
-export { Asset, AssetUpload, dbRef, op, ref, ts };
-export type { DatabaseRpcApi, QueryOptions, StandardSchemaLike, SubscribeCallbacks, SubscribeOptions, SubscribeOverflowInfo };
+export { Asset, AssetUpload, siteRef, op, ref, ts };
+export type { SiteRpcApi, QueryOptions, StandardSchemaLike, SubscribeCallbacks, SubscribeOptions, SubscribeOverflowInfo };
 export { createId, FlamingoError, isFlamingoError, toFlamingoError } from "@flamingo/protocol";

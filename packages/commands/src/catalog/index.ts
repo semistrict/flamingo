@@ -1,9 +1,9 @@
 import type { z } from "zod";
 import { ORG_INBOX_COMMANDS } from "./org-inbox.ts";
-import { DATABASE_COMMANDS } from "./database.ts";
+import { SITE_COMMANDS } from "./site.ts";
 import { DATA_RULES_ASSETS_COMMANDS } from "./data-rules-assets.ts";
 import { COMMENTS_COMMANDS } from "./comments.ts";
-import { PAGES_PREVIEW_COMMANDS } from "./pages-preview.ts";
+import { SITE_PREVIEW_COMMANDS } from "./site-preview.ts";
 import { INTEGRATIONS_CODE_COMMANDS } from "./integrations-code.ts";
 import { SESSIONS_VIEWS_COMMANDS } from "./sessions-views.ts";
 import { PROJECT_DOCS_COMMANDS } from "./project-docs.ts";
@@ -11,10 +11,10 @@ import { PROJECT_DOCS_COMMANDS } from "./project-docs.ts";
 /** Every Flamingo command, in the order entrypoints list them. */
 export const FLAMINGO_COMMANDS = [
   ...ORG_INBOX_COMMANDS,
-  ...DATABASE_COMMANDS,
+  ...SITE_COMMANDS,
   ...DATA_RULES_ASSETS_COMMANDS,
   ...COMMENTS_COMMANDS,
-  ...PAGES_PREVIEW_COMMANDS,
+  ...SITE_PREVIEW_COMMANDS,
   ...INTEGRATIONS_CODE_COMMANDS,
   ...SESSIONS_VIEWS_COMMANDS,
   ...PROJECT_DOCS_COMMANDS,

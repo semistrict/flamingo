@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import {
-  DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
+  DEFAULT_SITE_DIR,
   FlamingoError,
   PROJECT_MANIFEST_FILENAME,
 } from "@flamingo/protocol";
@@ -143,7 +143,7 @@ function runGitSilent(args: string[], cwd: string): Promise<boolean> {
   });
 }
 
-/** Scaffold a new Git-backed Flamingo database project directory on disk. */
+/** Scaffold a new Git-backed Flamingo site project directory on disk. */
 export async function initProject(dir: string, options: InitProjectOptions = {}): Promise<InitProjectResult> {
   const root = resolve(dir);
   const manifestPath = join(root, PROJECT_MANIFEST_FILENAME);
@@ -155,10 +155,10 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
   }
 
   const name = options.name ?? (basename(root) || "my-flamingo-app");
-  const withPages = options.withPages !== false;
+  const withSite = options.withSite !== false;
 
   const manifestLines = [
-    "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
+    "// Flamingo site project manifest (JSONC — comments and trailing commas are supported).",
     "// Run locally: npx @semistrict/flamingo dev  |  Deploy via Git: npx @semistrict/flamingo deploy --create",
     "{",
     '  "schemaVersion": 1,',
@@ -168,10 +168,10 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     '  // "indexedFields": [{ "match": "tasks/{taskId}", "fields": ["status"] }],',
     "  // Composite, full-text, or vector index specs:",
     '  // "indexes": [],',
-    ...(withPages
+    ...(withSite
       ? [
-          '  "pages": {',
-          '    "dir": "pages",',
+          '  "site": {',
+          `    "dir": "${DEFAULT_SITE_DIR}",`,
           '    "spa": true,',
           '    "theme": "inherit", // "inherit" | "flamingo" | "none"',
           "  },",
@@ -179,7 +179,7 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
       : []),
     '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
     '  // "apis": "apis",',
-    "  // Stored bindings: live objects pages and agents' code use as env.<NAME>",
+    "  // Stored bindings: live objects sites and agents' code use as env.<NAME>",
     '  // "bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } },',
     "}",
     "",
@@ -196,18 +196,18 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     written.push(DEFAULT_RULES_FILENAME);
   }
 
-  if (withPages) {
-    const pagesDir = join(root, DEFAULT_PAGES_DIR);
-    await mkdir(pagesDir, { recursive: true });
-    const htmlPath = join(pagesDir, "index.html");
-    const jsPath = join(pagesDir, "app.js");
+  if (withSite) {
+    const siteDir = join(root, DEFAULT_SITE_DIR);
+    await mkdir(siteDir, { recursive: true });
+    const htmlPath = join(siteDir, "index.html");
+    const jsPath = join(siteDir, "app.js");
     if (options.force || !(await fileExists(htmlPath))) {
       await writeFile(htmlPath, STARTER_INDEX_HTML, "utf8");
-      written.push(`${DEFAULT_PAGES_DIR}/index.html`);
+      written.push(`${DEFAULT_SITE_DIR}/index.html`);
     }
     if (options.force || !(await fileExists(jsPath))) {
       await writeFile(jsPath, STARTER_APP_JS, "utf8");
-      written.push(`${DEFAULT_PAGES_DIR}/app.js`);
+      written.push(`${DEFAULT_SITE_DIR}/app.js`);
     }
   }
 

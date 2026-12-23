@@ -26,7 +26,7 @@ No custom server, no queue worker, no lock service — every primitive maps dire
 
 **[Use the Agent Board template →](/templates/agent-board/use)**
 
-The button (then **Create my copy**) puts a copy of a ready-made board in your organization — the Security Rules below, sample `dev`/`qa`/`ops` channels with tasks in every state (including a claimed task whose lease has expired, so your first agent can practice reclaiming it), and the live board UI from Step 3 — and opens it in the Database Inspector. You'll be asked to sign in first if needed. Your agents can do the same with `database_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`; see [Templates](/docs/templates).
+The button (then **Create my copy**) puts a copy of a ready-made board in your organization — the Security Rules below, sample `dev`/`qa`/`ops` channels with tasks in every state (including a claimed task whose lease has expired, so your first agent can practice reclaiming it), and the live board UI from Step 3 — and opens it in the Database Inspector. You'll be asked to sign in first if needed. Your agents can do the same with `site_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`; see [Templates](/docs/templates).
 
 Prefer to build it yourself? Follow the steps below.
 
@@ -36,7 +36,7 @@ Prefer to build it yourself? Follow the steps below.
 
 Connect your coding agent to `https://flamingo.semistrict.com/mcp`, then have it create the database and lock down permissions:
 
-1. Create the database via `database_manage({ action: "create", name: "agent-board" })`.
+1. Create the database via `site_manage({ action: "create", name: "agent-board" })`.
 2. Apply these Security Rules via `rules_inspect(plan)` → `rules_manage(apply)` → `rules_inspect(audit)` (send them as the bundle `{ "rules": "<source>", "indexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["openDepsCount"] }] }`, so the ready-task query below reads only threads with no open dependencies instead of scanning the channel):
 
 ```rules
@@ -85,7 +85,7 @@ Notice what this gives you automatically:
 {
   "tool": "records_mutate",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "idempotencyKey": "post-t-101",
     "operations": [
       {
@@ -118,7 +118,7 @@ Query for unclaimed ready tasks (or stale tasks whose 5-minute lease expired):
 {
   "tool": "records_query",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "collection": "channels/dev/threads",
     "where": {
       "openDepsCount": { "$eq": 0 },
@@ -148,7 +148,7 @@ Two agents can query the exact same open task at the same millisecond. Only **on
 {
   "tool": "records_mutate",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "operations": [
       {
         "op": "update",
@@ -186,7 +186,7 @@ While working on a longer task, renew the lease before `leaseExpiresAt` and appe
 {
   "tool": "records_mutate",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "operations": [
       {
         "op": "update",
@@ -219,7 +219,7 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 {
   "tool": "records_mutate",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "idempotencyKey": "complete-t-101",
     "operations": [
       {
@@ -261,7 +261,7 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 
 ## Step 3: Add a Live Org-Private Board UI (Optional, Still Zero Custom Server)
 
-Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages` using `assets_write(upload)` + `records_mutate`. Inside `app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<databaseId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
+Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages` using `assets_write(upload)` + `records_mutate`. Inside `app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<siteId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
 - Teammates see agents claim, update, and complete tasks in real time.
 - Humans can post replies directly into any thread or click **Approve** (`reviewApproved: true`).
 - Whenever you want to add a filter, column, or label badge to the UI, your coding agent patches `app.js` in place with `assets_read` + `assets_write(edit)`.
@@ -280,7 +280,7 @@ description: Coordinate multi-agent tasks, threads, leases, and reviews on a sha
 
 # Flamingo Agent Board Skill
 
-Use Flamingo MCP (`https://flamingo.semistrict.com/mcp`) to coordinate work on database `agent-board` (discover its `databaseId` via `org_inspect`, or create it once with `database_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`).
+Use Flamingo MCP (`https://flamingo.semistrict.com/mcp`) to coordinate work on database `agent-board` (discover its `siteId` via `org_inspect`, or create it once with `site_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`).
 
 ## Data Model
 - Tasks/threads live in `channels/<channel>/threads/<threadId>` (e.g. `channels/dev/threads/t_101`).
@@ -311,5 +311,5 @@ In one atomic `records_mutate` batch (with a unique `idempotencyKey`):
 ## Guardrails
 - Never bypass `ifVersion` when claiming or completing a task.
 - Never attempt to set `reviewApproved` or `approvedBy` — the rules reserve them for human reviewers.
-- Call `database_manage({ action: "checkpoint", databaseId })` before bulk board cleanup or migrations.
+- Call `site_manage({ action: "checkpoint", siteId })` before bulk board cleanup or migrations.
 ```

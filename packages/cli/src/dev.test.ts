@@ -42,7 +42,7 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
           schemaVersion: 1,
           name: "compiled-demo",
           rules: "flamingo.rules",
-          pages: {
+          site: {
             dir: "dist",
             build: "node build.mjs",
             spa: true,
@@ -50,7 +50,7 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
           seed: "seed.jsonc",
           dev: {
             users: [
-              { handle: "editor", name: "Local Editor", orgRoles: ["member"], dbRoles: ["editor"] },
+              { handle: "editor", name: "Local Editor", orgRoles: ["member"], siteRoles: ["editor"] },
             ],
           },
         },
@@ -114,9 +114,9 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
       expect(typeof info.siteUrl).toBe("string");
       expect(info.dataDir).toBe(dataDir);
 
-      const users = info.users as Array<{ handle: string; dbRoles: string[]; subdomainSiteUrl: string }>;
+      const users = info.users as Array<{ handle: string; siteRoles: string[]; subdomainSiteUrl: string }>;
       expect(users.map((u) => u.handle)).toEqual(expect.arrayContaining(["owner", "member", "viewer", "editor"]));
-      expect(users.find((u) => u.handle === "editor")?.dbRoles).toEqual(["editor"]);
+      expect(users.find((u) => u.handle === "editor")?.siteRoles).toEqual(["editor"]);
 
       // Verify the compiled `dist/index.html` is live inside the sandbox iframe!
       const shellRes = await fetch(info.siteUrl as string);

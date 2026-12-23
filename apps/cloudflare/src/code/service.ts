@@ -16,7 +16,7 @@ import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
  * `flamingo:apis`.
  */
 export function databaseCodeRunner(env: Env, origin: string | undefined, scope: { orgId: string; databaseId: string }): CodeRunner {
-  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(scope.orgId, scope.databaseId));
   return new CodeRunner({
     runtime: databaseCodeRuntime(env, scope),
     listBindings: (auth) => plainResult<StoredBinding[]>(db.listCodeBindings(auth)),

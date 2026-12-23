@@ -42,7 +42,7 @@ async function bootstrapDatabase(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -65,7 +65,7 @@ async function bootstrapDatabase(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
   const ownerAuth: AuthContext = {
@@ -73,8 +73,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -137,7 +137,7 @@ function createWsReader(ws: WebSocket) {
 
 async function openRealtimeSocket(orgId: string, databaseId: string, token: string, query = "") {
   const res = await SELF.fetch(
-    `https://flamingo.test/v1/orgs/${orgId}/dbs/${databaseId}/realtime${query}`,
+    `https://flamingo.test/v1/orgs/${orgId}/sites/${databaseId}/realtime${query}`,
     { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } },
   );
   expect(res.status).toBe(101);
@@ -152,8 +152,8 @@ function makeAuth(orgId: string, uid: string): AuthContext {
     principalType: "user",
     uid,
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     teams: [],
     agent: null,
     session: null,
@@ -380,7 +380,7 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
         memberGetContext: async (uid) => ({
           id: `mem_${orgId}:${uid}`,
           roles: ["member"],
-          dbGrants: ["*"],
+          siteGrants: ["*"],
         }),
         orgMemberTeamsBatch: async (uids) =>
           Object.fromEntries(uids.map((uid) => [uid, [{ id: "tm_eng", slug: "eng", role: "member" as const }]])),
@@ -437,7 +437,7 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
         ],
         memberGetContext: async (uid) => {
           if (uid === "usr_broken") throw new Error("MemberDO unavailable");
-          return { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] };
+          return { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] };
         },
         orgMemberTeamsBatch: async (uids) => Object.fromEntries(uids.map((uid) => [uid, []])),
       });
@@ -506,7 +506,7 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
         memberGetContext: async (uid) => {
           mutateSubsMidRpc?.();
           mutateSubsMidRpc = null;
-          return { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] };
+          return { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] };
         },
         orgMemberTeamsBatch: async (uids) => Object.fromEntries(uids.map((uid) => [uid, []])),
       });

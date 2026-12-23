@@ -1,7 +1,7 @@
 import {
   MAX_INBOX_TITLE_LENGTH,
-  type DatabaseSurface,
-  type MemberDatabaseState,
+  type SiteSurface,
+  type MemberSiteState,
   type MemberWorkspaceState,
 } from "@flamingo/protocol";
 import {
@@ -18,13 +18,13 @@ export function getWorkspaceState(sql: SqlStorage): MemberWorkspaceState {
     .exec<MemberDatabaseRow>("SELECT * FROM _member_databases ORDER BY updated_at DESC")
     .toArray();
   return {
-    databases: rows.map(toDatabaseState),
+    sites: rows.map(toDatabaseState),
     unreadCount: unreadCount(sql),
     inboxLastSeq: lastInboxSeq(sql),
   };
 }
 
-export function getDatabaseState(sql: SqlStorage, databaseId: string): MemberDatabaseState | null {
+export function getDatabaseState(sql: SqlStorage, databaseId: string): MemberSiteState | null {
   const row = getDatabaseRowSync(sql, databaseId);
   return row ? toDatabaseState(row) : null;
 }
@@ -33,7 +33,7 @@ export function setDatabaseStarred(
   storage: DurableObjectStorage,
   databaseId: string,
   starred: boolean,
-): MemberDatabaseState {
+): MemberSiteState {
   const now = new Date().toISOString();
   const sql = storage.sql;
   return storage.transactionSync(() => {
@@ -71,7 +71,7 @@ export function setDatabaseMuted(
   storage: DurableObjectStorage,
   databaseId: string,
   muted: boolean,
-): MemberDatabaseState {
+): MemberSiteState {
   const now = new Date().toISOString();
   const sql = storage.sql;
   return storage.transactionSync(() => {
@@ -102,10 +102,10 @@ export function recordDatabaseOpen(
   storage: DurableObjectStorage,
   input: {
     databaseId: string;
-    surface: DatabaseSurface;
+    surface: SiteSurface;
     openedAt?: string;
   },
-): MemberDatabaseState {
+): MemberSiteState {
   const now = input.openedAt ?? new Date().toISOString();
   const sql = storage.sql;
   return storage.transactionSync(() => {
@@ -142,7 +142,7 @@ export function recordDatabaseEdit(
     summary?: string | null;
     editedAt?: string;
   },
-): MemberDatabaseState {
+): MemberSiteState {
   const now = input.editedAt ?? new Date().toISOString();
   const summary = input.summary ? truncate(input.summary, MAX_INBOX_TITLE_LENGTH) : null;
   const sql = storage.sql;

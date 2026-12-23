@@ -38,5 +38,5 @@ export type MemberTeamSummary = z.infer<typeof MemberTeamSummarySchema>;
 
 export interface TeamDetails extends Team {
   members: TeamMember[];
-  databases: Array<{ databaseId: string; roles: string[] }>;
+  sites: Array<{ siteId: string; roles: string[] }>;
 }

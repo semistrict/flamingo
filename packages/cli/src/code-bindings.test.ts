@@ -84,12 +84,12 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       ],
     }));
 
-    const res = await runTestCli(["bindings", "list", "--db", "db_1"], {
+    const res = await runTestCli(["bindings", "list", "--site", "site_1"], {
       backend: { bindingsList },
     });
     expect(res.code, res.stderr).toBe(0);
     expect(bindingsList).toHaveBeenCalledTimes(1);
-    expect(bindingsList.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(bindingsList.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(res.stdout)).toEqual({
       bindings: [
         {
@@ -112,7 +112,7 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       logs: [{ level: "info", message: "done" }],
     }));
 
-    // Offline --dry-run with inline code and no --db
+    // Offline --dry-run with inline code and no --site
     const dryInline = await runTestCli(["code", "run", "export default async () => 42", "--dry-run"], {
       failOnConnect: true,
     });
@@ -128,8 +128,8 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       },
     });
 
-    // Offline --dry-run with @file and --db
-    const dryFile = await runTestCli(["code", "run", "@script.ts", "--db", "db_1", "--dry-run"], {
+    // Offline --dry-run with @file and --site
+    const dryFile = await runTestCli(["code", "run", "@script.ts", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dryFile.code, dryFile.stderr).toBe(0);
@@ -140,19 +140,19 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         code: fileCode,
       },
     });
 
     // Execute inline code
-    const ranInline = await runTestCli(["code", "run", "export default async () => 42", "--db", "db_1"], {
+    const ranInline = await runTestCli(["code", "run", "export default async () => 42", "--site", "site_1"], {
       backend: { codeExecute },
     });
     expect(ranInline.code, ranInline.stderr).toBe(0);
     expect(codeExecute).toHaveBeenCalledTimes(1);
     expect(codeExecute.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       code: "export default async () => 42",
     });
     expect(JSON.parse(ranInline.stdout)).toEqual({
@@ -161,13 +161,13 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     });
 
     // Execute @file
-    const ranFile = await runTestCli(["code", "run", "@script.ts", "--db", "db_1"], {
+    const ranFile = await runTestCli(["code", "run", "@script.ts", "--site", "site_1"], {
       backend: { codeExecute },
     });
     expect(ranFile.code, ranFile.stderr).toBe(0);
     expect(codeExecute).toHaveBeenCalledTimes(2);
     expect(codeExecute.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       code: fileCode,
     });
 
@@ -189,13 +189,13 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       },
     });
 
-    const ranEscaped = await runTestCli(["code", "run", escapedInline, "--db", "db_1"], {
+    const ranEscaped = await runTestCli(["code", "run", escapedInline, "--site", "site_1"], {
       backend: { codeExecute },
     });
     expect(ranEscaped.code, ranEscaped.stderr).toBe(0);
     expect(codeExecute).toHaveBeenCalledTimes(3);
     expect(codeExecute.mock.calls[2]![1]).toEqual({
-      databaseId: "db_1",
+      siteId: "site_1",
       code: expectedInline,
     });
   });
@@ -269,30 +269,30 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     });
 
     // Default JSON overview
-    const jsonOverview = await runTestCli(["code", "types", "--db", "db_1"], {
+    const jsonOverview = await runTestCli(["code", "types", "--site", "site_1"], {
       backend: { codeDescribe },
     });
     expect(jsonOverview.code, jsonOverview.stderr).toBe(0);
     expect(codeDescribe).toHaveBeenCalledTimes(1);
-    expect(codeDescribe.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(codeDescribe.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
     expect(JSON.parse(jsonOverview.stdout)).toEqual(overviewEntries);
 
     // Default JSON for a single entry
-    const jsonOne = await runTestCli(["code", "types", "TRACKER", "--db", "db_1"], {
+    const jsonOne = await runTestCli(["code", "types", "TRACKER", "--site", "site_1"], {
       backend: { codeDescribe },
     });
     expect(jsonOne.code, jsonOne.stderr).toBe(0);
     expect(JSON.parse(jsonOne.stdout)).toMatchObject({ name: "TRACKER", types: trackerTypes });
 
     // --raw for a single entry prints raw .d.ts directly to stdout
-    const rawOne = await runTestCli(["code", "types", "TRACKER", "--raw", "--db", "db_1"], {
+    const rawOne = await runTestCli(["code", "types", "TRACKER", "--raw", "--site", "site_1"], {
       backend: { codeDescribe },
     });
     expect(rawOne.code, rawOne.stderr).toBe(0);
     expect(rawOne.stdout).toBe(trackerTypes);
 
     // --raw without name wraps bindings in ambient modules, sanitizes comments, augments CodeEnv/BindingEnv, and compiles cleanly
-    const rawAll = await runTestCli(["code", "types", "--raw", "--db", "db_1"], {
+    const rawAll = await runTestCli(["code", "types", "--raw", "--site", "site_1"], {
       backend: { codeDescribe },
     });
     expect(rawAll.code, rawAll.stderr).toBe(0);
@@ -394,7 +394,7 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
 
     const runSource = "export default async () => 'from-stdin';";
     const runDry = await withStdin(runSource, () =>
-      runTestCli(["code", "run", "-", "--db", "db_1", "--dry-run"], { failOnConnect: true }),
+      runTestCli(["code", "run", "-", "--site", "site_1", "--dry-run"], { failOnConnect: true }),
     );
     expect(runDry.code, runDry.stderr).toBe(0);
     expect(JSON.parse(runDry.stdout)).toEqual({
@@ -403,7 +403,7 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         code: runSource,
       },
     });

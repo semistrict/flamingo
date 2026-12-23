@@ -8,8 +8,8 @@ import { createClient, type FlamingoClient } from "@flamingo/client";
 import type {
   ActiveRulesBundle,
   AssetIntentResponse,
-  DatabaseRulesBundle,
   QueryResponse,
+  SiteRulesBundle,
 } from "@flamingo/protocol";
 
 const execFileAsync = promisify(execFile);
@@ -109,7 +109,7 @@ export async function bootstrapOrg(baseUrl: string, name = "E2E Org"): Promise<O
     token,
     mcp: new McpClient(baseUrl, token),
     mcpWithScopes: async (scopes) => new McpClient(baseUrl, await tokenFor(scopes)),
-    client: (databaseId) => createClient({ url: baseUrl, orgId: boot.orgId, databaseId, getToken: () => token, cache: false }),
+    client: (siteId) => createClient({ url: baseUrl, orgId: boot.orgId, siteId, getToken: () => token, cache: false }),
   };
 }
 
@@ -211,16 +211,16 @@ export async function retryWhile<T>(retryableCode: string, call: () => Promise<T
   }
 }
 
-/** A new database (the creating agent is its owner); returns its id. */
+/** A new site (the creating agent is its owner); returns its id. */
 export async function createDatabase(org: Org, name: string): Promise<string> {
-  const created = await org.mcp.call<{ id: string }>("database_manage", { action: "create", name });
+  const created = await org.mcp.call<{ id: string }>("site_manage", { action: "create", name });
   return created.id;
 }
 
 /** Records in `collection`, as `{ id, data }`, in batches of 100 (`records_mutate`'s maximum), `concurrency` batches at once. */
 export async function writeRecords(
   org: Org,
-  databaseId: string,
+  siteId: string,
   collection: string,
   records: Array<{ id: string; data: Record<string, unknown> }>,
   concurrency = 4,
@@ -232,7 +232,7 @@ export async function writeRecords(
     while (next < batches.length) {
       const batch = batches[next++]!;
       await org.mcp.call("records_mutate", {
-        databaseId,
+        siteId,
         operations: batch.map((r) => ({ op: "create", collection, id: r.id, data: r.data })),
       });
     }
@@ -241,33 +241,33 @@ export async function writeRecords(
 }
 
 /** `records_query`. */
-export function query(org: Org, databaseId: string, input: Record<string, unknown>): Promise<QueryResponse> {
-  return org.mcp.call<QueryResponse>("records_query", { databaseId, ...input });
+export function query(org: Org, siteId: string, input: Record<string, unknown>): Promise<QueryResponse> {
+  return org.mcp.call<QueryResponse>("records_query", { siteId, ...input });
 }
 
 /** Every record of a collection (matching `where`, if given), read page by page (100 at a time), keyed by id. */
 export async function readAll(
   org: Org,
-  databaseId: string,
+  siteId: string,
   collection: string,
   where?: Record<string, unknown>,
 ): Promise<Map<string, Record<string, unknown>>> {
   const out = new Map<string, Record<string, unknown>>();
   let cursor: string | null = null;
   do {
-    const page: QueryResponse = await query(org, databaseId, { collection, limit: 100, cursor, ...(where ? { where } : {}) });
+    const page: QueryResponse = await query(org, siteId, { collection, limit: 100, cursor, ...(where ? { where } : {}) });
     for (const r of page.records) out.set(r.id, r.data);
     cursor = page.nextCursor;
   } while (cursor);
   return out;
 }
 
-export function rulesGet(org: Org, databaseId: string): Promise<ActiveRulesBundle> {
-  return org.mcp.call<ActiveRulesBundle>("rules_inspect", { databaseId, action: "get" });
+export function rulesGet(org: Org, siteId: string): Promise<ActiveRulesBundle> {
+  return org.mcp.call<ActiveRulesBundle>("rules_inspect", { siteId, action: "get" });
 }
 
 /** The bundle a client sends back to `rules_inspect(plan)` / `rules_manage(apply)` for the rules in force. */
-export function bundleOf(active: ActiveRulesBundle): DatabaseRulesBundle {
+export function bundleOf(active: ActiveRulesBundle): SiteRulesBundle {
   return {
     rules: active.rules,
     indexes: active.indexes,
@@ -278,9 +278,9 @@ export function bundleOf(active: ActiveRulesBundle): DatabaseRulesBundle {
 }
 
 /** Deploy `bundle` (`flamingo.rules` + `flamingo.jsonc`) via Git push to `refs/heads/main`. */
-export async function planAndApply(org: Org, databaseId: string, bundle: DatabaseRulesBundle): Promise<ActiveRulesBundle> {
+export async function planAndApply(org: Org, siteId: string, bundle: SiteRulesBundle): Promise<ActiveRulesBundle> {
   const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-git-"));
-  const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/dbs/${encodeURIComponent(databaseId)}/git`;
+  const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/sites/${encodeURIComponent(siteId)}/git`;
   const authHeader = `http.extraHeader=Authorization: Bearer ${org.token}`;
   const git = (args: string[]) => execFileAsync("git", ["-c", authHeader, ...args], { cwd: dir });
   try {
@@ -304,16 +304,16 @@ export async function planAndApply(org: Org, databaseId: string, bundle: Databas
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  return rulesGet(org, databaseId);
+  return rulesGet(org, siteId);
 }
 
 /** Apply the rules in force with `change` made to their field settings. */
 export async function changeFieldSettings(
   org: Org,
-  databaseId: string,
-  change: (bundle: DatabaseRulesBundle) => DatabaseRulesBundle,
+  siteId: string,
+  change: (bundle: SiteRulesBundle) => SiteRulesBundle,
 ): Promise<ActiveRulesBundle> {
-  return planAndApply(org, databaseId, change(bundleOf(await rulesGet(org, databaseId))));
+  return planAndApply(org, siteId, change(bundleOf(await rulesGet(org, siteId))));
 }
 
 export function sha256(bytes: Uint8Array): string {
@@ -353,10 +353,10 @@ export async function download(url: string, init?: RequestInit): Promise<{ res: 
 }
 
 /** Upload a small file in one step (`assets_write` with `action: "upload"` and `contentBase64`). */
-export async function uploadInline(org: Org, databaseId: string, filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+export async function uploadInline(org: Org, siteId: string, filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const res = await org.mcp.call<{ assetId: string }>("assets_write", {
     action: "upload",
-    databaseId,
+    siteId,
     filename,
     mimeType,
     contentBase64: Buffer.from(bytes).toString("base64"),
@@ -365,8 +365,8 @@ export async function uploadInline(org: Org, databaseId: string, filename: strin
 }
 
 /** An upload intent (`assets_write` with `action: "upload"` and `sizeBytes`). */
-export function uploadIntent(org: Org, databaseId: string, filename: string, mimeType: string, sizeBytes: number): Promise<AssetIntentResponse> {
-  return org.mcp.call<AssetIntentResponse>("assets_write", { action: "upload", databaseId, filename, mimeType, sizeBytes });
+export function uploadIntent(org: Org, siteId: string, filename: string, mimeType: string, sizeBytes: number): Promise<AssetIntentResponse> {
+  return org.mcp.call<AssetIntentResponse>("assets_write", { action: "upload", siteId, filename, mimeType, sizeBytes });
 }
 
 /** Upload a file of at most one part through its intent's single Worker-signed `PUT`. */

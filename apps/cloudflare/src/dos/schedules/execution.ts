@@ -41,13 +41,13 @@ async function resolveCreatorMembership(
   }
   const member = await currentMember(deps.env, orgId, uid);
   if (!member || member.isGuest || member.roles.includes("guest")) {
-    return { active: false, isOrgAdmin: false, teams: [], dbGrants: [] };
+    return { active: false, isOrgAdmin: false, teams: [], siteGrants: [] };
   }
   return {
     active: true,
     isOrgAdmin: member.roles.includes("admin"),
     teams: (member.teams ?? []).map((team) => team.id),
-    dbGrants: [...(member.dbGrants ?? [])],
+    siteGrants: [...(member.siteGrants ?? [])],
   };
 }
 
@@ -67,7 +67,7 @@ async function notifyScheduleIssue(
       kind: "notification",
       title,
       body: bodyText.slice(0, MAX_INBOX_BODY_LENGTH),
-      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/bindings`,
+      href: `/console/sites/${encodeURIComponent(meta.databaseId)}/bindings`,
       details: {
         scheduleId: row.id,
         bindingName: row.binding_name,
@@ -106,7 +106,7 @@ async function executeSchedule(
       membership &&
       !(
         membership.active &&
-        (membership.dbGrants.includes("*") || membership.dbGrants.includes(meta.databaseId)) &&
+        (membership.siteGrants.includes("*") || membership.siteGrants.includes(meta.databaseId)) &&
         (membership.isOrgAdmin ||
           isStillDirectOrInheritedOwnerSync(ctx.deps, row.created_by, membership.teams))
       )

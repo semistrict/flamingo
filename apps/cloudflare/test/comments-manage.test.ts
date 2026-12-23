@@ -45,7 +45,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 1. Create a general page comment on default route '/' and a quoted text comment on '/pricing'
     const homeCreated = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "create",
       body: "Welcome feedback here @qa-bot",
     });
@@ -70,7 +70,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     });
 
     const pricingCreated = await t.backend.commentsManage(peerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "create",
       route: "/pricing/",
       body: "Hey @Claude-Reviewer, should Starter tier mention limits?",
@@ -95,7 +95,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 2. Reply to the pricing thread as ownerAgent and add reactions on thread + reply
     const reply1 = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reply",
       threadId: pricingCreated.thread.id,
       body: "Good catch @qa-bot — updating the table now.",
@@ -115,7 +115,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     });
 
     const reply2 = await t.backend.commentsManage(peerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reply",
       threadId: pricingCreated.thread.id,
       body: "Looks good to me @alice!",
@@ -145,7 +145,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 3. `get` returns the full thread with replies in chronological order & aggregated reactions
     const fetched = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "get",
       threadId: pricingCreated.thread.id,
     });
@@ -160,7 +160,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 4. `list` supports status, route, mention (thread + reply case-insensitive), and limit filters
     const openList = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
     });
     expect(openList.action).toBe("list");
@@ -176,7 +176,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     });
 
     const routeFiltered = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       route: "/pricing",
     });
@@ -186,7 +186,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(routeFiltered.threads[0]?.replyCount).toBe(2);
 
     const mentionInThread = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       mention: "@claude-reviewer",
     });
@@ -196,7 +196,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // Mention appearing in a reply also matches the parent thread
     const mentionInReply = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       mention: "ALICE",
     });
@@ -205,7 +205,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(mentionInReply.threads.map((th) => th.id)).toEqual([pricingCreated.thread.id]);
 
     const limited = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       limit: 1,
     });
@@ -216,7 +216,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 5. `resolve` stamps resolvedBy & resolvedAt, hides from default `open` list, shows in `resolved` & `all`
     const resolved = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "resolve",
       threadId: pricingCreated.thread.id,
     });
@@ -234,7 +234,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(resolved.thread.replyCount).toBe(2);
 
     const openAfterResolve = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       status: "open",
     });
@@ -242,7 +242,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(openAfterResolve.threads.map((th) => th.id)).toEqual([homeCreated.thread.id]);
 
     const resolvedList = await t.backend.commentsManage(t.reader, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       status: "resolved",
     });
@@ -251,7 +251,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 6. `reopen` clears resolvedBy & resolvedAt
     const reopened = await t.backend.commentsManage(peerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reopen",
       threadId: pricingCreated.thread.id,
     });
@@ -263,14 +263,14 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 7. `delete` single reply removes the reply + its reactions while preserving the thread
     const deletedReply = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "delete",
       threadId: pricingCreated.thread.id,
       replyId: reply1.reply.id,
     });
     expect(deletedReply).toMatchObject({
       action: "delete",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       deleted: true,
       threadId: pricingCreated.thread.id,
       replyId: reply1.reply.id,
@@ -287,13 +287,13 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // 8. `delete` whole thread removes the thread + remaining child replies & reactions
     const deletedThread = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "delete",
       threadId: pricingCreated.thread.id,
     });
     expect(deletedThread).toMatchObject({
       action: "delete",
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       deleted: true,
       threadId: pricingCreated.thread.id,
     });
@@ -310,7 +310,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(t.reader, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "get",
           threadId: "nonexistent",
         }),
@@ -319,7 +319,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(ownerAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "reply",
           threadId: "nonexistent",
           body: "Should not create orphan",
@@ -342,7 +342,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(t.member, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "create",
           route: "/",
           body: "Blocked plain member",
@@ -352,7 +352,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(peerGenericAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "create",
           route: "/",
           body: "Blocked generic agent",
@@ -362,7 +362,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // Owner creates a thread on '/'; peer named agent replies on it
     const ownerThread = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "create",
       route: "/",
       body: "Owner discussion",
@@ -370,7 +370,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     if (ownerThread.action !== "create") throw new Error("expected create result");
 
     const peerReply = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reply",
       threadId: ownerThread.thread.id,
       body: "Peer named agent reply",
@@ -381,7 +381,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(peerGenericAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "reply",
           threadId: ownerThread.thread.id,
           body: "Blocked generic reply",
@@ -391,7 +391,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(peerGenericAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "resolve",
           threadId: ownerThread.thread.id,
         }),
@@ -402,7 +402,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "delete",
           threadId: ownerThread.thread.id,
         }),
@@ -414,14 +414,14 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // Non-owner thread author CANNOT delete their thread when another member has replied (refused BEFORE deleting parent — zero orphans!)
     const peerThread = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "create",
       route: "/",
       body: "Peer thread",
     });
     if (peerThread.action !== "create") throw new Error("expected create result");
     const ownerReplyOnPeer = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reply",
       threadId: peerThread.thread.id,
       body: "Owner reply on peer thread",
@@ -430,7 +430,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     expect(
       await failure(
         t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
+          siteId: t.databaseId,
           action: "delete",
           threadId: peerThread.thread.id,
         }),
@@ -447,14 +447,14 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // Non-owner thread author CAN delete their own thread when all descendants belong to them (zero orphans)
     const soloPeerThread = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "create",
       route: "/",
       body: "Solo peer thread",
     });
     if (soloPeerThread.action !== "create") throw new Error("expected create result");
     const soloPeerReply = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "reply",
       threadId: soloPeerThread.thread.id,
       body: "Self follow-up",
@@ -467,7 +467,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       { id: t.member.uid! },
     );
     const peerDeletedOwn = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "delete",
       threadId: soloPeerThread.thread.id,
     });
@@ -487,7 +487,7 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
 
     // Owner CAN delete peerThread + owner's reply cleanly with zero orphans
     const ownerDeletedPeerThread = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "delete",
       threadId: peerThread.thread.id,
     });
@@ -512,14 +512,14 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     })) as unknown as RecordEnvelope;
     expect(directTrailingSlash.data.route).toBe("/");
     const rootRouteList = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "list",
       route: "/",
     });
     if (rootRouteList.action !== "list") throw new Error("expected list result");
     expect(rootRouteList.threads.map((th) => th.id)).toContain(directTrailingSlash.id);
     await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       action: "delete",
       threadId: directTrailingSlash.id,
     });
@@ -541,8 +541,8 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       principalType: "user",
       uid: "usr_owner",
       issuer: null,
-      member: { id: "mem_1", roles: ["member"], dbGrants: ["*"] },
-      dbRoles: ["owner"],
+      member: { id: "mem_1", roles: ["member"], siteGrants: ["*"] },
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: { name: "Owner" },

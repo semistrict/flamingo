@@ -29,12 +29,12 @@ export function valueKind(schema: JsonSchema): ValueKind {
   return "json";
 }
 
-/** `databaseId` → `database-id`. */
+/** `siteId` → `site-id`. */
 export function optionName(field: string): string {
   return field.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** `database_manage` → `["database", "manage"]`. */
+/** `site_manage` → `["site", "manage"]`. */
 export function commandPath(name: string): [string] | [string, string] {
   if (name === "records_watch") return ["poll"];
   const split = name.indexOf("_");
@@ -76,7 +76,7 @@ export function inputFields(schema: JsonSchema, bundled?: readonly InputField[])
 }
 
 /**
- * Leading dispatch field (`section` before `action`, since `org_inspect`/`database_inspect` also
+ * Leading dispatch field (`section` before `action`, since `org_inspect`/`site_inspect` also
  * carry an audit-log `action` filter) accepted as an optional positional argument on the CLI.
  */
 export function findDispatchField(fields: readonly InputField[]): InputField | undefined {
@@ -99,7 +99,7 @@ export function describeField({ kind, required, schema, field, fileInput }: Inpu
     kind === "json" ? (fileInput ? "JSON, @<file>, or - for stdin" : "inline JSON") : undefined,
     required ? "required" : undefined,
     schema.default !== undefined ? `default ${JSON.stringify(schema.default)}` : undefined,
-    field === "databaseId" ? "default --db" : undefined,
+    field === "siteId" ? "default --site" : undefined,
   ];
   return notes.filter(Boolean).join("; ");
 }
@@ -125,7 +125,7 @@ export async function coerceFieldValue(value: string | boolean, { kind, option, 
 }
 
 export function hasScreenshotOutputCommand(commandName: string): boolean {
-  return commandName === "pages_preview";
+  return commandName === "site_preview";
 }
 
 export function opensBrowserCommand(commandName: string): boolean {

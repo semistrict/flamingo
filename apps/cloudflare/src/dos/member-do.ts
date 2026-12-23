@@ -21,7 +21,7 @@ import type { ApiOAuthClient, ApiTokens } from "./page-apis.ts";
 import {
   FlamingoError,
   type AppendInboxEventInput,
-  type DatabaseSurface,
+  type SiteSurface,
   type InboxEvent,
   type InboxEventKind,
   type InboxQueryInput,
@@ -29,7 +29,7 @@ import {
   type InboxWatchInput,
   type InboxWatchResponse,
   type MemberContext,
-  type MemberDatabaseState,
+  type MemberSiteState,
   type MemberTeamSummary,
   type MemberWorkspaceState,
   type PrincipalType,
@@ -45,7 +45,7 @@ export interface MemberRecord {
   principalId: string;
   principalType: PrincipalType;
   roles: string[];
-  dbGrants: string[];
+  siteGrants: string[];
   opsQuotaLimit: number | null;
   opsUsed: number;
   createdAt: string;
@@ -118,19 +118,19 @@ export class MemberDO extends FlamingoDurableObject {
   /* ----------------------------- Workspace & Inbox ----------------------------- */
 
   async getWorkspaceState(): Promise<MemberWorkspaceState> { return this.workspace.getWorkspaceState(); }
-  async getDatabaseWorkspaceState(databaseId: string): Promise<MemberDatabaseState | null> {
+  async getDatabaseWorkspaceState(databaseId: string): Promise<MemberSiteState | null> {
     return this.workspace.getDatabaseState(databaseId);
   }
-  async setDatabaseStarred(databaseId: string, starred: boolean): Promise<MemberDatabaseState> {
+  async setDatabaseStarred(databaseId: string, starred: boolean): Promise<MemberSiteState> {
     return this.workspace.setDatabaseStarred(databaseId, starred);
   }
-  async setDatabaseMuted(databaseId: string, muted: boolean): Promise<MemberDatabaseState> {
+  async setDatabaseMuted(databaseId: string, muted: boolean): Promise<MemberSiteState> {
     return this.workspace.setDatabaseMuted(databaseId, muted);
   }
-  async recordDatabaseOpen(input: { databaseId: string; surface: DatabaseSurface; openedAt?: string }): Promise<MemberDatabaseState> {
+  async recordDatabaseOpen(input: { databaseId: string; surface: SiteSurface; openedAt?: string }): Promise<MemberSiteState> {
     return this.workspace.recordDatabaseOpen(input);
   }
-  async recordDatabaseEdit(input: { databaseId: string; summary?: string | null; editedAt?: string }): Promise<MemberDatabaseState> {
+  async recordDatabaseEdit(input: { databaseId: string; summary?: string | null; editedAt?: string }): Promise<MemberSiteState> {
     return this.workspace.recordDatabaseEdit(input);
   }
   async removeDatabaseState(databaseId: string): Promise<void> { this.workspace.removeDatabaseState(databaseId); }
@@ -144,7 +144,7 @@ export class MemberDO extends FlamingoDurableObject {
     upToSeq?: number;
     all?: boolean;
     unread?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   }): Promise<{
     updated: number;
@@ -158,7 +158,7 @@ export class MemberDO extends FlamingoDurableObject {
     eventId?: string;
     archived?: boolean;
     allRead?: boolean;
-    databaseId?: string;
+    siteId?: string;
     kinds?: InboxEventKind[];
   }): Promise<{
     updated: number;
@@ -292,7 +292,7 @@ export class MemberDO extends FlamingoDurableObject {
     principalId: string;
     principalType: PrincipalType;
     roles?: string[];
-    dbGrants?: string[];
+    siteGrants?: string[];
     opsQuotaLimit?: number | null;
   }): Promise<MemberRecord> {
     const memberId = `mem_${input.orgId}:${input.principalId}`;
@@ -305,7 +305,7 @@ export class MemberDO extends FlamingoDurableObject {
 
       if (!existing) {
         const roles = input.roles ?? ["member"];
-        const dbGrants = input.dbGrants ?? ["*"];
+        const siteGrants = input.siteGrants ?? ["*"];
         this.ctx.storage.sql.exec(
           `INSERT INTO _member_meta
            (member_id, org_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, created_at, updated_at)
@@ -315,7 +315,7 @@ export class MemberDO extends FlamingoDurableObject {
           input.principalId,
           input.principalType,
           JSON.stringify(roles),
-          JSON.stringify(dbGrants),
+          JSON.stringify(siteGrants),
           input.opsQuotaLimit ?? null,
           now,
           now,
@@ -326,7 +326,7 @@ export class MemberDO extends FlamingoDurableObject {
           principalId: input.principalId,
           principalType: input.principalType,
           roles,
-          dbGrants,
+          siteGrants,
           opsQuotaLimit: input.opsQuotaLimit ?? null,
           opsUsed: 0,
           createdAt: now,
@@ -335,7 +335,7 @@ export class MemberDO extends FlamingoDurableObject {
       }
 
       const roles = input.roles ?? (JSON.parse(existing.roles_json) as string[]);
-      const dbGrants = input.dbGrants ?? (JSON.parse(existing.db_grants_json) as string[]);
+      const siteGrants = input.siteGrants ?? (JSON.parse(existing.db_grants_json) as string[]);
       const opsQuotaLimit =
         input.opsQuotaLimit !== undefined ? input.opsQuotaLimit : existing.ops_quota_limit;
 
@@ -343,7 +343,7 @@ export class MemberDO extends FlamingoDurableObject {
         `UPDATE _member_meta SET roles_json = ?, db_grants_json = ?, ops_quota_limit = ?, updated_at = ?
          WHERE member_id = ?`,
         JSON.stringify(roles),
-        JSON.stringify(dbGrants),
+        JSON.stringify(siteGrants),
         opsQuotaLimit,
         now,
         existing.member_id,
@@ -354,7 +354,7 @@ export class MemberDO extends FlamingoDurableObject {
         principalId: existing.principal_id,
         principalType: existing.principal_type as PrincipalType,
         roles,
-        dbGrants,
+        siteGrants,
         opsQuotaLimit,
         opsUsed: existing.ops_used,
         createdAt: existing.created_at,
@@ -415,7 +415,7 @@ export class MemberDO extends FlamingoDurableObject {
       principalId: row.principal_id,
       principalType: row.principal_type as PrincipalType,
       roles: JSON.parse(row.roles_json) as string[],
-      dbGrants: JSON.parse(row.db_grants_json) as string[],
+      siteGrants: JSON.parse(row.db_grants_json) as string[],
       opsQuotaLimit: row.ops_quota_limit,
       opsUsed: row.ops_used,
       createdAt: row.created_at,
@@ -438,7 +438,7 @@ export class MemberDO extends FlamingoDurableObject {
     if (!row) return null;
     const roles = JSON.parse(row.roles_json) as string[];
     return {
-      id: row.member_id, roles, dbGrants: JSON.parse(row.db_grants_json) as string[],
+      id: row.member_id, roles, siteGrants: JSON.parse(row.db_grants_json) as string[],
       teams: JSON.parse(row.teams_json) as MemberTeamSummary[],
       isGuest: roles.includes("guest"),
     };

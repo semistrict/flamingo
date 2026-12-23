@@ -185,15 +185,15 @@ export function FieldValueRenderer({
         </div>
       );
     }
-    if (typeof obj.$dbRef === "string") {
+    if (typeof obj.$siteRef === "string") {
       return (
         <Link
-          to="/console/databases/$databaseId"
-          params={{ databaseId: obj.$dbRef }}
+          to="/console/sites/$siteId"
+          params={{ siteId: obj.$siteRef }}
           className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2.5 py-0.5 font-mono text-[11px] text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-200"
         >
           <Link2 className="size-3 shrink-0" />
-          <span>$dbRef · {typeof obj.name === "string" ? obj.name : obj.$dbRef}</span>
+          <span>$siteRef · {typeof obj.name === "string" ? obj.name : obj.$siteRef}</span>
         </Link>
       );
     }

@@ -73,7 +73,7 @@ export function useComments({
     else setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/comments`, {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/comments`, {
         signal: controller.signal,
         headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
       });
@@ -105,7 +105,7 @@ export function useComments({
     setMentionCandidates([]);
     void (async () => {
       try {
-        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/roles`, {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/roles`, {
           signal: controller.signal,
           headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
         });
@@ -193,7 +193,7 @@ export function useComments({
     setSubmittingIds((prev) => new Set(prev).add(thread.id));
     try {
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`,
+        `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`,
         {
           method: "POST",
           headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
@@ -222,7 +222,7 @@ export function useComments({
     setTogglingId(thread.id);
     try {
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}`,
+        `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}`,
         {
           method: "PATCH",
           headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
@@ -244,7 +244,7 @@ export function useComments({
     if (!deleteTarget || deleting) return;
     setDeleting(true);
     try {
-      const base = `/api/console/databases/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(deleteTarget.thread.id)}`;
+      const base = `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(deleteTarget.thread.id)}`;
       const url = deleteTarget.kind === "thread" ? base : `${base}/replies/${encodeURIComponent(deleteTarget.reply.id)}`;
       const res = await fetch(url, { method: "DELETE", headers: buildSessionHeaders(sessionId) });
       const body = await res.json().catch(() => ({}));

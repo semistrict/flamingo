@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
-import { FLAMINGO_MCP_SCOPES, type DatabaseSummary } from "@flamingo/protocol";
+import { FLAMINGO_MCP_SCOPES, type SiteSummary } from "@flamingo/protocol";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { CredentialStore } from "./auth/credential-store.ts";
 import { runCli } from "./cli.ts";
@@ -39,11 +39,11 @@ function makeSummary(overrides: {
   name?: string;
   slug?: string;
   siteUrl?: string | null;
-} = {}): DatabaseSummary & { siteUrl?: string | null } {
-  const id = overrides.id ?? "db_1";
+} = {}): SiteSummary & { siteUrl?: string | null } {
+  const id = overrides.id ?? "site_1";
   const name = overrides.name ?? "My App";
   return {
-    database: {
+    site: {
       id,
       orgId: "org_team",
       name,
@@ -147,7 +147,7 @@ describe("flamingo doctor", () => {
     expect(byId.get("project")?.status).toBe("pass");
     expect(byId.get("project")?.details?.skipped).toBe(true);
     expect(byId.get("server")?.details?.skipped).toBe(true);
-    expect(byId.get("database")?.details?.skipped).toBe(true);
+    expect(byId.get("site")?.details?.skipped).toBe(true);
   });
 
   it("reports missing server URL cleanly in offline doctor without crashing", async () => {
@@ -245,7 +245,7 @@ describe("flamingo doctor", () => {
     const envAuth = envReport.checks.find((c) => c.id === "auth");
     expect(envAuth?.status).toBe("warn");
     expect(envAuth?.details?.source).toBe("env");
-    expect(envAuth?.details?.missingScopes).toContain("db:manage");
+    expect(envAuth?.details?.missingScopes).toContain("site:manage");
     expect(envAuth?.hint).toContain("npx @semistrict/flamingo login");
 
     // Opaque env token passes without leaking
@@ -274,19 +274,19 @@ describe("flamingo doctor", () => {
       return new Response("# Flamingo\n", { status: 200 });
     });
 
-    const summaryMock = vi.fn(async (_auth, input: { databaseId: string }) => {
-      expect(input.databaseId).toBe("db_app");
+    const summaryMock = vi.fn(async (_auth, input: { siteId: string }) => {
+      expect(input.siteId).toBe("site_app");
       return makeSummary({
-        id: "db_app",
+        id: "site_app",
         name: "Ops Hub",
         slug: "ops-hub",
         siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
       });
     });
 
-    const res = await runTestCli(["doctor", "--db", "db_app"], {
+    const res = await runTestCli(["doctor", "--site", "site_app"], {
       fetch: fetchMock as unknown as typeof globalThis.fetch,
-      backend: { databaseSummary: summaryMock },
+      backend: { siteSummary: summaryMock },
     });
 
     expect(res.code).toBe(0);
@@ -300,9 +300,9 @@ describe("flamingo doctor", () => {
     const byId = new Map(report.checks.map((c) => [c.id, c]));
     expect(byId.get("server")?.status).toBe("pass");
     expect(typeof byId.get("server")?.details?.latencyMs).toBe("number");
-    expect(byId.get("database")?.status).toBe("pass");
-    expect(byId.get("database")?.details).toEqual({
-      databaseId: "db_app",
+    expect(byId.get("site")?.status).toBe("pass");
+    expect(byId.get("site")?.details).toEqual({
+      siteId: "site_app",
       name: "Ops Hub",
       slug: "ops-hub",
       siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
@@ -319,7 +319,7 @@ describe("flamingo doctor", () => {
     });
     const fetchMock = vi.fn(async () => new Response("Service Unavailable", { status: 503 }));
 
-    const res = await runTestCli(["doctor", "--db", "db_app"], {
+    const res = await runTestCli(["doctor", "--site", "site_app"], {
       fetch: fetchMock as unknown as typeof globalThis.fetch,
       failOnConnect: true,
     });
@@ -329,7 +329,7 @@ describe("flamingo doctor", () => {
     const report = JSON.parse(res.stdout) as DoctorReport;
     expect(report.ok).toBe(false);
     expect(report.checks.find((c) => c.id === "server")?.status).toBe("fail");
-    expect(report.checks.find((c) => c.id === "database")?.details?.skipped).toBe(true);
+    expect(report.checks.find((c) => c.id === "site")?.details?.skipped).toBe(true);
   });
 
   it("reports pass when an expired OAuth access token has a non-empty refresh token (L1)", async () => {
@@ -451,7 +451,7 @@ describe("flamingo doctor", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const cliPromise = runCli(["doctor", "--db", "db_app"], {
+      const cliPromise = runCli(["doctor", "--site", "site_app"], {
         io: {
           stdout: (m) => stdout.push(m),
           stderr: (m) => stderr.push(m),
@@ -473,7 +473,7 @@ describe("flamingo doctor", () => {
       expect(hangingTransport).toHaveBeenCalledTimes(1);
       const report = JSON.parse(stdout.join("\n")) as DoctorReport;
       expect(report.ok).toBe(false);
-      const dbCheck = report.checks.find((c) => c.id === "database");
+      const dbCheck = report.checks.find((c) => c.id === "site");
       expect(dbCheck?.status).toBe("fail");
       expect(dbCheck?.details?.timedOut).toBe(true);
       expect(dbCheck?.details?.timeoutMs).toBe(SERVER_PROBE_TIMEOUT_MS);
@@ -488,12 +488,12 @@ describe("flamingo doctor", () => {
 describe("flamingo open", () => {
   it("prints canonical siteUrl with appended route, query, and hash without opening browser", async () => {
     const openUrl = vi.fn();
-    const res = await runTestCli(["open", "/issues/42?tab=comments#c3", "--db", "db_app", "--print"], {
+    const res = await runTestCli(["open", "/issues/42?tab=comments#c3", "--site", "site_app", "--print"], {
       openUrl,
       backend: {
-        databaseSummary: async () =>
+        siteSummary: async () =>
           makeSummary({
-            id: "db_app",
+            id: "site_app",
             name: "Ops Hub",
             slug: "ops-hub",
             siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
@@ -505,23 +505,23 @@ describe("flamingo open", () => {
     expect(openUrl).not.toHaveBeenCalled();
     expect(JSON.parse(res.stdout)).toEqual({
       url: `${SERVER_URL}/s/team/ops-hub/issues/42?tab=comments#c3`,
-      databaseId: "db_app",
+      siteId: "site_app",
       target: "site",
       opened: false,
     });
   });
 
-  it("falls back to /sites/<orgId>/<databaseId>/ when database_inspect omits siteUrl", async () => {
-    const res = await runTestCli(["open", "--db", "db_app", "--org", "org_team", "--print"], {
+  it("falls back to /sites/<orgId>/<siteId>/ when site_inspect omits siteUrl", async () => {
+    const res = await runTestCli(["open", "--site", "site_app", "--org", "org_team", "--print"], {
       backend: {
-        databaseSummary: async () => makeSummary({ id: "db_app", name: "Ops Hub" }),
+        siteSummary: async () => makeSummary({ id: "site_app", name: "Ops Hub" }),
       },
     });
 
     expect(res.code).toBe(0);
     expect(JSON.parse(res.stdout)).toEqual({
-      url: `${SERVER_URL}/sites/org_team/db_app/`,
-      databaseId: "db_app",
+      url: `${SERVER_URL}/sites/org_team/site_app/`,
+      siteId: "site_app",
       target: "site",
       opened: false,
     });
@@ -529,12 +529,12 @@ describe("flamingo open", () => {
 
   it("opens the live hosted site via ctx.io.openUrl when --print is omitted", async () => {
     const openUrl = vi.fn();
-    const res = await runTestCli(["open", "/about", "--db", "db_app"], {
+    const res = await runTestCli(["open", "/about", "--site", "site_app"], {
       openUrl,
       backend: {
-        databaseSummary: async () =>
+        siteSummary: async () =>
           makeSummary({
-            id: "db_app",
+            id: "site_app",
             siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
           }),
       },
@@ -544,7 +544,7 @@ describe("flamingo open", () => {
     expect(openUrl).toHaveBeenCalledExactlyOnceWith(`${SERVER_URL}/s/team/ops-hub/about`);
     expect(JSON.parse(res.stdout)).toEqual({
       url: `${SERVER_URL}/s/team/ops-hub/about`,
-      databaseId: "db_app",
+      siteId: "site_app",
       target: "site",
       opened: true,
     });
@@ -553,9 +553,9 @@ describe("flamingo open", () => {
   it("rejects external origins, protocol-relative URLs, backslashes, traversal, and cross-origin siteUrl", async () => {
     const openUrl = vi.fn();
     const backend: Partial<FlamingoBackend> = {
-      databaseSummary: async () =>
+      siteSummary: async () =>
         makeSummary({
-          id: "db_app",
+          id: "site_app",
           siteUrl: `${SERVER_URL}/s/team/ops-hub/`,
         }),
     };
@@ -570,16 +570,16 @@ describe("flamingo open", () => {
       "/%2e%2e/admin",
       "\\evil",
     ]) {
-      const res = await runTestCli(["open", badRoute, "--db", "db_app"], { openUrl, backend });
+      const res = await runTestCli(["open", badRoute, "--site", "site_app"], { openUrl, backend });
       expect(res.code, `expected failure for route ${badRoute}`).toBe(1);
     }
 
-    const crossOriginRes = await runTestCli(["open", "--db", "db_app"], {
+    const crossOriginRes = await runTestCli(["open", "--site", "site_app"], {
       openUrl,
       backend: {
-        databaseSummary: async () =>
+        siteSummary: async () =>
           makeSummary({
-            id: "db_app",
+            id: "site_app",
             siteUrl: "https://evil.example.com/s/team/ops-hub/",
           }),
       },
@@ -592,13 +592,13 @@ describe("flamingo open", () => {
     const prodServerUrl = "https://flamingo.semistrict.com";
     const openUrl = vi.fn();
 
-    const okRes = await runTestCli(["open", "/issues/42?tab=open", "--db", "db_repo"], {
+    const okRes = await runTestCli(["open", "/issues/42?tab=open", "--site", "site_repo"], {
       env: { FLAMINGO_URL: prodServerUrl },
       openUrl,
       backend: {
-        databaseSummary: async () =>
+        siteSummary: async () =>
           makeSummary({
-            id: "db_repo",
+            id: "site_repo",
             name: "Repo Pulse",
             slug: "repo-pulse",
             siteUrl: "https://acme.flamingo.semistrict.com/repo-pulse/",
@@ -611,7 +611,7 @@ describe("flamingo open", () => {
     );
     expect(JSON.parse(okRes.stdout)).toEqual({
       url: "https://acme.flamingo.semistrict.com/repo-pulse/issues/42?tab=open",
-      databaseId: "db_repo",
+      siteId: "site_repo",
       target: "site",
       opened: true,
     });
@@ -628,13 +628,13 @@ describe("flamingo open", () => {
       "file:///etc/passwd",
       "javascript:alert(1)",
     ]) {
-      const badRes = await runTestCli(["open", "--db", "db_repo"], {
+      const badRes = await runTestCli(["open", "--site", "site_repo"], {
         env: { FLAMINGO_URL: prodServerUrl },
         openUrl,
         backend: {
-          databaseSummary: async () =>
+          siteSummary: async () =>
             makeSummary({
-              id: "db_repo",
+              id: "site_repo",
               siteUrl: badSiteUrl,
             }),
         },
@@ -644,13 +644,13 @@ describe("flamingo open", () => {
 
     // Route traversal and external origins stay blocked on valid org subdomains
     for (const badRoute of ["https://evil.example/x", "/%2e%2e/admin", "/../admin", "\\evil"]) {
-      const badRes = await runTestCli(["open", badRoute, "--db", "db_repo"], {
+      const badRes = await runTestCli(["open", badRoute, "--site", "site_repo"], {
         env: { FLAMINGO_URL: prodServerUrl },
         openUrl,
         backend: {
-          databaseSummary: async () =>
+          siteSummary: async () =>
             makeSummary({
-              id: "db_repo",
+              id: "site_repo",
               siteUrl: "https://acme.flamingo.semistrict.com/repo-pulse/",
             }),
         },
@@ -663,51 +663,51 @@ describe("flamingo open", () => {
 
   it("builds Console Inspector URLs with --console and validated --tab", async () => {
     const withTab = await runTestCli(
-      ["open", "--console", "--tab", "comments", "--db", "db_app", "--print"],
+      ["open", "--console", "--tab", "comments", "--site", "site_app", "--print"],
       { failOnConnect: true },
     );
     expect(withTab.code).toBe(0);
     expect(JSON.parse(withTab.stdout)).toEqual({
-      url: `${SERVER_URL}/console/databases/db_app/comments`,
-      databaseId: "db_app",
+      url: `${SERVER_URL}/console/sites/site_app/comments`,
+      siteId: "site_app",
       target: "console",
       opened: false,
     });
 
     // --tab implies --console
-    const implied = await runTestCli(["open", "--tab", "logs", "--db", "db_app", "--print"], {
+    const implied = await runTestCli(["open", "--tab", "logs", "--site", "site_app", "--print"], {
       failOnConnect: true,
     });
     expect(implied.code).toBe(0);
     expect(JSON.parse(implied.stdout)).toEqual({
-      url: `${SERVER_URL}/console/databases/db_app/logs`,
-      databaseId: "db_app",
+      url: `${SERVER_URL}/console/sites/site_app/logs`,
+      siteId: "site_app",
       target: "console",
       opened: false,
     });
 
     // Base Inspector without --tab
-    const base = await runTestCli(["open", "--console", "--db", "db_app", "--print"], {
+    const base = await runTestCli(["open", "--console", "--site", "site_app", "--print"], {
       failOnConnect: true,
     });
     expect(base.code).toBe(0);
     expect(JSON.parse(base.stdout)).toEqual({
-      url: `${SERVER_URL}/console/databases/db_app`,
-      databaseId: "db_app",
+      url: `${SERVER_URL}/console/sites/site_app`,
+      siteId: "site_app",
       target: "console",
       opened: false,
     });
 
     // Invalid tab fails cleanly with valid tab list
     const invalid = await runTestCli(
-      ["open", "--console", "--tab", "nonexistent", "--db", "db_app", "--print"],
+      ["open", "--console", "--tab", "nonexistent", "--site", "site_app", "--print"],
       { failOnConnect: true },
     );
     expect(invalid.code).toBe(1);
     expect(invalid.stderr).toContain(INSPECTOR_TABS.join(", "));
 
     // Combining --console with positional route fails
-    const combined = await runTestCli(["open", "/about", "--console", "--db", "db_app", "--print"], {
+    const combined = await runTestCli(["open", "/about", "--console", "--site", "site_app", "--print"], {
       failOnConnect: true,
     });
     expect(combined.code).toBe(1);

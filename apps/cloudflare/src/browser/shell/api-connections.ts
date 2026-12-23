@@ -1,5 +1,5 @@
 import { throwHttpError } from "@flamingo/client";
-import { API_CONNECTED_MESSAGE, FlamingoError, isValidApiId, type PageApiStatus } from "@flamingo/protocol";
+import { API_CONNECTED_MESSAGE, FlamingoError, isValidApiId, type SiteApiStatus } from "@flamingo/protocol";
 import type { ShellConfig } from "../../sites/shell-config.ts";
 import type { ShellAccess } from "./access.ts";
 
@@ -17,11 +17,11 @@ export class ApiConnections {
     this.#deps = deps;
   }
 
-  async list(): Promise<PageApiStatus[]> {
+  async list(): Promise<SiteApiStatus[]> {
     const { config, access } = this.#deps;
     const res = await access.fetch(`${config.apiBase}/apis`);
     if (!res.ok) await throwHttpError(res);
-    return ((await res.json()) as { apis: PageApiStatus[] }).apis;
+    return ((await res.json()) as { apis: SiteApiStatus[] }).apis;
   }
 
   /** The provider's sign-in in a window of its own. Resolves when it is over, done or not. */
@@ -49,7 +49,7 @@ export class ApiConnections {
   }
 
   /** The API as it is, if the viewer needn't do anything to use it. */
-  async requireReady(apiId: string): Promise<PageApiStatus> {
+  async requireReady(apiId: string): Promise<SiteApiStatus> {
     const api = (await this.list()).find(({ id }) => id === apiId);
     if (!api) throw new FlamingoError("NOT_FOUND", `This page has no outside API '${apiId}'.`);
     if (api.needsGrant || api.connected === false) this.assertMayChange(apiId, "connecting");
@@ -90,9 +90,9 @@ export class ApiConnections {
         resolve();
       };
       channel.onmessage = (event: MessageEvent) => {
-        const reply = event.data as { apiId?: unknown; databaseId?: unknown } | null;
-        const databaseId = this.#deps.config.databaseId;
-        if (reply?.apiId === apiId && (!reply.databaseId || reply.databaseId === databaseId)) done();
+        const reply = event.data as { apiId?: unknown; siteId?: unknown } | null;
+        const siteId = this.#deps.config.databaseId;
+        if (reply?.apiId === apiId && (!reply.siteId || reply.siteId === siteId)) done();
       };
       const poll = setInterval(() => {
         if (popup.closed) done();

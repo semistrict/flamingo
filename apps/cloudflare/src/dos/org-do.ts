@@ -53,12 +53,12 @@ import {
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
   type DeviceLoginTokenResponse,
-  type DatabaseFolder,
-  type DatabaseMeta,
+  type SiteFolder,
+  type SiteMeta,
   type FolderRoleGrant,
   type InheritedRoleGrant,
   type OidcProviderConfig,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
   type OrgThemeInput,
   type OrgThemeRecord,
   type PrincipalType,
@@ -142,7 +142,7 @@ export class OrgDO extends FlamingoDurableObject {
       syncMember: (uid, teams, revision) => this.env.MEMBER_DO
         .getByName(doNames.member(this.lifecycle.getMetaOrThrow().org_id, uid)).syncTeams(teams, revision),
       revoke: (db, team) => this.env.DATABASE_DO
-        .getByName(doNames.database(this.lifecycle.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
+        .getByName(doNames.site(this.lifecycle.getMetaOrThrow().org_id, db)).revokeDeletedTeam(team),
       onTeamDeletedSync: (teamId) => {
         this.folders.revokeDeletedTeamSync(teamId);
       },
@@ -162,17 +162,17 @@ export class OrgDO extends FlamingoDurableObject {
       getDatabaseMetaSync: (databaseId) => this.databases.getDatabaseMetaSync(databaseId),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       syncDatabaseInheritedRoles: (orgId, databaseId, grants, generation) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).syncInheritedRoles(grants, generation),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).syncInheritedRoles(grants, generation),
       recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).recordExternalAudit(entry),
       reportDatabaseMoveActivity: (input) =>
         reportDatabaseActivity(this.env, {
           orgId: input.orgId,
           databaseId: input.databaseId,
           databaseName: input.databaseName,
-          kind: "database.move",
+          kind: "site.move",
           title: input.summary,
-          href: `/console/databases/${encodeURIComponent(input.databaseId)}`,
+          href: `/console/sites/${encodeURIComponent(input.databaseId)}`,
           actor: input.actor,
           recipientUserIds: [input.ownerId],
           touchOrg: false,
@@ -226,7 +226,7 @@ export class OrgDO extends FlamingoDurableObject {
       getOrgThemeState: () => this.theme.getOrgThemeState(),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
       getDatabaseSiteSummary: (orgId, databaseId) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).getSiteSummary(),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).getSiteSummary(),
     });
     this.databases = new OrgDatabasesStore({
       sql: ctx.storage.sql,
@@ -249,15 +249,15 @@ export class OrgDO extends FlamingoDurableObject {
       clearConnectionGrantsSync: (databaseId) => this.connections.clearConnectionGrantsSync(databaseId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
       initializeDatabase: (orgId, databaseId, input) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).initialize(input),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).initialize(input),
       syncDatabaseInheritedRoles: (_orgId, databaseId) =>
         this.folders.syncDatabaseNowOrRetry(databaseId),
       purgeDatabaseData: (orgId, databaseId) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).purgeAllData(),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).purgeAllData(),
       setDatabaseName: (orgId, databaseId, name, actor) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).setName(name, actor),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).setName(name, actor),
       recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
+        this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).recordExternalAudit(entry),
       reportDatabaseActivity: (input) => reportDatabaseActivity(this.env, input),
     });
     setUpDurableObject(ctx, async () => {
@@ -529,7 +529,7 @@ export class OrgDO extends FlamingoDurableObject {
     opts?: {
       actor?: AuditActor | null;
     },
-  ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
+  ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: SiteMeta }> {
     const res = await this.databases.setDatabaseSlug(databaseId, rawSlug, opts);
     this.events.emit(["databases", "audit"]);
     return res;
@@ -544,7 +544,7 @@ export class OrgDO extends FlamingoDurableObject {
     return this.databases.getInternalOverview();
   }
 
-  /** Create a database, or return the existing one when `id` is already taken. */
+  /** Create a site, or return the existing one when `id` is already taken. */
   async createDatabase(input: {
     name: string;
     ownerId: string | null;
@@ -553,7 +553,7 @@ export class OrgDO extends FlamingoDurableObject {
     folderId?: string | null;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  }): Promise<SiteMeta> {
     return (await this.provisionDatabase(input)).database;
   }
 
@@ -565,13 +565,13 @@ export class OrgDO extends FlamingoDurableObject {
     folderId?: string | null;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-  }): Promise<{ database: DatabaseMeta; created: boolean }> {
+  }): Promise<{ database: SiteMeta; created: boolean }> {
     const res = await this.databases.provisionDatabase(input);
     if (res.created) this.events.emit(["databases", "audit"]);
     return res;
   }
 
-  /** Record a database edit timestamp and summary for org-wide "Recently edited" views. */
+  /** Record a site edit timestamp and summary for org-wide "Recently edited" views. */
   async touchDatabaseActivity(input: {
     databaseId: string;
     updatedAt?: string;
@@ -582,7 +582,7 @@ export class OrgDO extends FlamingoDurableObject {
     if (this.lifecycle.getMetaOrNull()) this.events.emit(["databases"]);
   }
 
-  async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
+  async getDatabaseMeta(databaseId: string): Promise<SiteMeta | null> {
     return this.databases.getDatabaseMeta(databaseId);
   }
 
@@ -639,7 +639,7 @@ export class OrgDO extends FlamingoDurableObject {
     name?: string;
     slug?: string;
     actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  }): Promise<SiteMeta> {
     const res = await this.databases.updateDatabase(input);
     this.events.emit(["databases", "audit"]);
     return res;
@@ -649,21 +649,21 @@ export class OrgDO extends FlamingoDurableObject {
     databaseId: string;
     name: string;
     actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  }): Promise<SiteMeta> {
     return this.updateDatabase(input);
   }
 
   /* ----------------------------- Folders ----------------------------- */
 
-  async getFolder(folderId: string): Promise<DatabaseFolder | null> {
+  async getFolder(folderId: string): Promise<SiteFolder | null> {
     return this.folders.getFolder(folderId);
   }
 
-  async listFolders(): Promise<DatabaseFolder[]> {
+  async listFolders(): Promise<SiteFolder[]> {
     return this.folders.listFolders();
   }
 
-  async createFolder(input: { name: string; actor?: AuditActor | null }): Promise<DatabaseFolder> {
+  async createFolder(input: { name: string; actor?: AuditActor | null }): Promise<SiteFolder> {
     const folder = this.folders.createFolder(input);
     this.events.emit(["folders", "audit"]);
     return folder;
@@ -673,7 +673,7 @@ export class OrgDO extends FlamingoDurableObject {
     folderId: string;
     name: string;
     actor?: AuditActor | null;
-  }): Promise<DatabaseFolder> {
+  }): Promise<SiteFolder> {
     const folder = await this.folders.renameFolder(input);
     this.events.emit(["folders", "audit"]);
     return folder;
@@ -692,7 +692,7 @@ export class OrgDO extends FlamingoDurableObject {
     databaseId: string;
     folderId: string | null;
     actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  }): Promise<SiteMeta> {
     const res = await this.moveDatabases({
       databaseIds: [input.databaseId],
       folderId: input.folderId,
@@ -705,7 +705,7 @@ export class OrgDO extends FlamingoDurableObject {
     databaseIds: string[];
     folderId: string | null;
     actor?: AuditActor | null;
-  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+  }): Promise<{ moved: SiteMeta[]; folderId: string | null }> {
     const res = await this.folders.moveDatabases(input);
     this.events.emit(["databases", "folders", "audit"]);
     return res;
@@ -732,14 +732,14 @@ export class OrgDO extends FlamingoDurableObject {
     return this.folders.getInheritedRolesForDatabaseSync(databaseId);
   }
 
-  async getDefaultDbAccess(): Promise<OrgDefaultDbAccess> {
+  async getDefaultDbAccess(): Promise<OrgDefaultSiteAccess> {
     return this.lifecycle.getDefaultDbAccessSync();
   }
 
   async setDefaultDbAccess(
-    level: OrgDefaultDbAccess,
+    level: OrgDefaultSiteAccess,
     actor?: AuditActor | null,
-  ): Promise<{ defaultDbAccess: OrgDefaultDbAccess }> {
+  ): Promise<{ defaultSiteAccess: OrgDefaultSiteAccess }> {
     const res = await this.lifecycle.setDefaultDbAccess(level, actor);
     this.events.emit(["access", "audit"]);
     return res;
@@ -927,7 +927,7 @@ export class OrgDO extends FlamingoDurableObject {
     return this.quotas.reportUsage(events);
   }
 
-  async getUsageReport(input?: { databaseId?: string }): Promise<UsageReport> {
+  async getUsageReport(input?: { siteId?: string }): Promise<UsageReport> {
     return this.quotas.getUsageSummary(input);
   }
 

@@ -72,10 +72,10 @@ export class OrgTeamStore {
     const members = this.sql.exec<TeamMember>(
       "SELECT user_id AS userId, role, added_at AS addedAt FROM _team_members WHERE team_id = ? ORDER BY user_id", id,
     ).toArray();
-    const databases = this.sql.exec<{ database_id: string; roles_json: string }>(
+    const sites = this.sql.exec<{ database_id: string; roles_json: string }>(
       "SELECT database_id, roles_json FROM _database_teams WHERE team_id = ? ORDER BY database_id", id,
-    ).toArray().map((row) => ({ databaseId: row.database_id, roles: JSON.parse(row.roles_json) as string[] }));
-    return { ...team, members, databases };
+    ).toArray().map((row) => ({ siteId: row.database_id, roles: JSON.parse(row.roles_json) as string[] }));
+    return { ...team, members, sites };
   }
 
   resolve(slug: string): string {

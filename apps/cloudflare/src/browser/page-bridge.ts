@@ -14,8 +14,8 @@
 import { newMessagePortRpcSession } from "capnweb";
 import {
   sandboxBaseOf,
-  SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
-  type PageBridgeListenerApi,
+  SITE_BRIDGE_CONNECT_MESSAGE,
+  type SiteBridgeListenerApi,
 } from "@flamingo/protocol";
 import { attachPageBridgeListeners } from "./page-bridge/interactions.ts";
 import { PageBridgeTarget } from "./page-bridge/rpc-target.ts";
@@ -60,7 +60,7 @@ import type { PageBridgeState, ShellBridgeCallbackApi } from "./page-bridge/type
       channel.port1,
       new PageBridgeTarget(state, sandboxBase),
     );
-    parent.postMessage({ type: SITE_PAGE_BRIDGE_CONNECT_MESSAGE, sandboxBase }, shellOrigin, [channel.port2]);
+    parent.postMessage({ type: SITE_BRIDGE_CONNECT_MESSAGE, sandboxBase }, shellOrigin, [channel.port2]);
   };
 
   if (document.readyState === "loading") {
@@ -70,4 +70,4 @@ import type { PageBridgeState, ShellBridgeCallbackApi } from "./page-bridge/type
   }
 })();
 
-export type { PageBridgeListenerApi, ShellBridgeCallbackApi };
+export type { SiteBridgeListenerApi, ShellBridgeCallbackApi };

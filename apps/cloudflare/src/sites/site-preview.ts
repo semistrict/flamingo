@@ -71,7 +71,7 @@ export async function renderOrServeSitePreview(input: {
   if (!state || !state.hasSite) {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
   }
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(auth.orgId, databaseId));
   // A database does not tell the organization a route derived from its pages (other than `/`):
   // ask the database itself (the route is used here, never stored).
   const siteRoute = state.siteRoute ?? (await dbStub.siteEntryRoute());
@@ -145,8 +145,8 @@ export async function renderOrServeSitePreview(input: {
               uid: "flamingo:site-preview",
               principalType: "user",
               issuer: null,
-              member: { id: "flamingo:site-preview", roles: [], dbGrants: [databaseId] },
-              dbRoles: ["member"],
+              member: { id: "flamingo:site-preview", roles: [], siteGrants: [databaseId] },
+              siteRoles: ["member"],
               roleSimulation: {
                 roles: ["member"],
                 authorizedByUid: "flamingo:site-preview",
@@ -159,7 +159,7 @@ export async function renderOrServeSitePreview(input: {
               scopes: ["data:read"],
             },
             {
-              databaseId,
+              siteId: databaseId,
               route: siteRoute,
               device: "desktop",
               width: SITE_PREVIEW_WIDTH,

@@ -10,7 +10,7 @@ import {
   MAX_SLUG_LENGTH,
   type AuditLogQueryResponse,
   type CheckpointRecord,
-  type DatabaseMeta,
+  type SiteMeta,
 } from "@flamingo/protocol";
 import { CLI_COMMANDS, runCli } from "./cli.ts";
 import { SERVER_COMMANDS } from "./commands/server-commands.ts";
@@ -74,9 +74,9 @@ async function runTestCli(
   };
 }
 
-function makeDatabaseMeta(overrides: Partial<DatabaseMeta> = {}): DatabaseMeta {
+function makeSiteMeta(overrides: Partial<SiteMeta> = {}): SiteMeta {
   return {
-    id: "db_1",
+    id: "site_1",
     orgId: "org_1",
     name: "Acme Tracker",
     slug: "acme-tracker",
@@ -87,46 +87,46 @@ function makeDatabaseMeta(overrides: Partial<DatabaseMeta> = {}): DatabaseMeta {
   };
 }
 
-describe("flamingo database lifecycle CLI workflows", () => {
-  it("has zero path collisions with flattened `database *` and `database inspect` commands", async () => {
+describe("flamingo site lifecycle CLI workflows", () => {
+  it("has zero path collisions with flattened `site *` and `site inspect` commands", async () => {
     const paths = CLI_COMMANDS.map((cmd) => cmd.path.join(" "));
     expect(new Set(paths).size).toBe(paths.length);
-    expect(paths).not.toContain("database manage");
+    expect(paths).not.toContain("site manage");
 
     const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
-    expect(serverPaths).toContain("database update");
-    expect(serverPaths).toContain("database folder-create");
-    expect(serverPaths).toContain("database folder-rename");
-    expect(serverPaths).toContain("database folder-delete");
-    expect(serverPaths).toContain("database inspect");
+    expect(serverPaths).toContain("site update");
+    expect(serverPaths).toContain("site folder-create");
+    expect(serverPaths).toContain("site folder-rename");
+    expect(serverPaths).toContain("site folder-delete");
+    expect(serverPaths).toContain("site inspect");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
-      "database create",
-      "database rename",
-      "database set-slug",
-      "database checkpoint",
-      "database rollback",
-      "database audit",
-      "database delete",
+      "site create",
+      "site rename",
+      "site set-slug",
+      "site checkpoint",
+      "site rollback",
+      "site audit",
+      "site delete",
     ]) {
       expect(workflowPaths).toContain(expected);
     }
 
-    const folderHelp = await runTestCli(["database", "folder-create", "--help"], { failOnConnect: true });
+    const folderHelp = await runTestCli(["site", "folder-create", "--help"], { failOnConnect: true });
     expect(folderHelp.code, folderHelp.stderr).toBe(0);
-    expect(folderHelp.stdout).toContain("MCP tool: database_manage (action: folder_create)");
+    expect(folderHelp.stdout).toContain("MCP tool: site_manage (action: folder_create)");
     expect(folderHelp.stdout).not.toContain("--action");
 
-    const inspectHelp = await runTestCli(["database", "inspect", "--help"], { failOnConnect: true });
+    const inspectHelp = await runTestCli(["site", "inspect", "--help"], { failOnConnect: true });
     expect(inspectHelp.code, inspectHelp.stderr).toBe(0);
-    expect(inspectHelp.stdout).toContain("MCP tool: database_inspect");
+    expect(inspectHelp.stdout).toContain("MCP tool: site_inspect");
   });
 
-  it("handles `database create` forwarding and offline schema-validated --dry-run", async () => {
-    const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async (_auth, input) =>
-      makeDatabaseMeta({
-        id: input.id ?? "db_created",
+  it("handles `site create` forwarding and offline schema-validated --dry-run", async () => {
+    const siteCreate = vi.fn<FlamingoBackend["siteCreate"]>(async (_auth, input) =>
+      makeSiteMeta({
+        id: input.id ?? "site_created",
         name: input.name ?? "Untitled",
         folderId: input.folderId ?? null,
       }),
@@ -134,15 +134,15 @@ describe("flamingo database lifecycle CLI workflows", () => {
 
     const dry = await runTestCli(
       [
-        "database",
+        "site",
         "create",
         "Sprint Board",
         "--folder",
         "fld_eng",
         "--id",
-        "db_sprint",
-        "--db",
-        "db_ignored",
+        "site_sprint",
+        "--site",
+        "site_ignored",
         "--dry-run",
       ],
       { failOnConnect: true },
@@ -150,132 +150,132 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(dry.code, dry.stderr).toBe(0);
     expect(dry.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dry.stdout)).toEqual({
-      command: "database create",
-      toolName: "database_manage",
+      command: "site create",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
         action: "create",
         name: "Sprint Board",
         folderId: "fld_eng",
-        id: "db_sprint",
+        id: "site_sprint",
       },
     });
 
-    const dryNoArgs = await runTestCli(["database", "create", "--dry-run"], { failOnConnect: true });
+    const dryNoArgs = await runTestCli(["site", "create", "--dry-run"], { failOnConnect: true });
     expect(dryNoArgs.code).toBe(1);
     expect(dryNoArgs.stderr).toContain("Usage:");
 
     const created = await runTestCli(
-      ["database", "create", "  Sprint Board  ", "--folder", "fld_eng", "--id", "db_sprint"],
-      { backend: { databaseCreate } },
+      ["site", "create", "  Sprint Board  ", "--folder", "fld_eng", "--id", "site_sprint"],
+      { backend: { siteCreate } },
     );
     expect(created.code, created.stderr).toBe(0);
-    expect(databaseCreate).toHaveBeenCalledTimes(1);
-    expect(databaseCreate.mock.calls[0]![1]).toEqual({
+    expect(siteCreate).toHaveBeenCalledTimes(1);
+    expect(siteCreate.mock.calls[0]![1]).toEqual({
       name: "Sprint Board",
       folderId: "fld_eng",
-      id: "db_sprint",
+      id: "site_sprint",
     });
-    expect(JSON.parse(created.stdout)).toMatchObject({ id: "db_sprint", name: "Sprint Board" });
+    expect(JSON.parse(created.stdout)).toMatchObject({ id: "site_sprint", name: "Sprint Board" });
   });
 
-  it("preserves canonical siteUrl in `database create` output", async () => {
+  it("preserves canonical siteUrl in `site create` output", async () => {
     const pathUrl = "https://flamingo.semistrict.com/s/team/sprint-board/";
 
-    const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async () =>
-      makeDatabaseMeta({
-        id: "db_sprint",
+    const siteCreate = vi.fn<FlamingoBackend["siteCreate"]>(async () =>
+      makeSiteMeta({
+        id: "site_sprint",
         name: "Sprint Board",
         slug: "sprint-board",
         siteUrl: pathUrl,
       }),
     );
-    const created = await runTestCli(["database", "create", "Sprint Board"], {
-      backend: { databaseCreate },
+    const created = await runTestCli(["site", "create", "Sprint Board"], {
+      backend: { siteCreate },
     });
     expect(created.code, created.stderr).toBe(0);
     expect(JSON.parse(created.stdout)).toMatchObject({
-      id: "db_sprint",
+      id: "site_sprint",
       slug: "sprint-board",
       siteUrl: pathUrl,
     });
   });
 
-  it("handles `database rename` forwarding and offline --dry-run", async () => {
-    const databaseUpdate = vi.fn<FlamingoBackend["databaseUpdate"]>(async (_auth, input) =>
-      makeDatabaseMeta({ id: input.databaseId, name: input.name }),
+  it("handles `site rename` forwarding and offline --dry-run", async () => {
+    const siteUpdate = vi.fn<FlamingoBackend["siteUpdate"]>(async (_auth, input) =>
+      makeSiteMeta({ id: input.siteId, name: input.name }),
     );
 
-    const dry = await runTestCli(["database", "rename", "  Q3 Roadmap  ", "--db", "db_1", "--dry-run"], {
+    const dry = await runTestCli(["site", "rename", "  Q3 Roadmap  ", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dry.code, dry.stderr).toBe(0);
     expect(dry.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dry.stdout)).toEqual({
-      command: "database rename",
-      toolName: "database_manage",
+      command: "site rename",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "update",
         name: "Q3 Roadmap",
       },
     });
 
-    const renamed = await runTestCli(["database", "rename", "Q3 Roadmap", "--db", "db_1"], {
-      backend: { databaseUpdate },
+    const renamed = await runTestCli(["site", "rename", "Q3 Roadmap", "--site", "site_1"], {
+      backend: { siteUpdate },
     });
     expect(renamed.code, renamed.stderr).toBe(0);
-    expect(databaseUpdate).toHaveBeenCalledTimes(1);
-    expect(databaseUpdate.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteUpdate).toHaveBeenCalledTimes(1);
+    expect(siteUpdate.mock.calls[0]![1]).toEqual({
+      siteId: "site_1",
       name: "Q3 Roadmap",
     });
-    expect(JSON.parse(renamed.stdout)).toMatchObject({ id: "db_1", name: "Q3 Roadmap" });
+    expect(JSON.parse(renamed.stdout)).toMatchObject({ id: "site_1", name: "Q3 Roadmap" });
   });
 
-  it("handles `database set-slug` normalization, forwarding, and offline --dry-run", async () => {
-    const databaseUpdate = vi.fn<FlamingoBackend["databaseUpdate"]>(async (_auth, input) =>
-      makeDatabaseMeta({ id: input.databaseId, slug: input.slug }),
+  it("handles `site set-slug` normalization, forwarding, and offline --dry-run", async () => {
+    const siteUpdate = vi.fn<FlamingoBackend["siteUpdate"]>(async (_auth, input) =>
+      makeSiteMeta({ id: input.siteId, slug: input.slug }),
     );
 
-    const dry = await runTestCli(["database", "set-slug", "  Product-Hub-2  ", "--db", "db_1", "--dry-run"], {
+    const dry = await runTestCli(["site", "set-slug", "  Product-Hub-2  ", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dry.code, dry.stderr).toBe(0);
     expect(dry.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dry.stdout)).toEqual({
-      command: "database set-slug",
-      toolName: "database_manage",
+      command: "site set-slug",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "update",
         slug: "product-hub-2",
       },
     });
 
-    const updated = await runTestCli(["database", "set-slug", "  Product-Hub-2  ", "--db", "db_1"], {
-      backend: { databaseUpdate },
+    const updated = await runTestCli(["site", "set-slug", "  Product-Hub-2  ", "--site", "site_1"], {
+      backend: { siteUpdate },
     });
     expect(updated.code, updated.stderr).toBe(0);
-    expect(databaseUpdate).toHaveBeenCalledTimes(1);
-    expect(databaseUpdate.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteUpdate).toHaveBeenCalledTimes(1);
+    expect(siteUpdate.mock.calls[0]![1]).toEqual({
+      siteId: "site_1",
       slug: "product-hub-2",
     });
-    expect(JSON.parse(updated.stdout)).toMatchObject({ id: "db_1", slug: "product-hub-2" });
+    expect(JSON.parse(updated.stdout)).toMatchObject({ id: "site_1", slug: "product-hub-2" });
 
-    const help = await runTestCli(["database", "set-slug", "--help"], { failOnConnect: true });
+    const help = await runTestCli(["site", "set-slug", "--help"], { failOnConnect: true });
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("308");
   });
 
-  it("handles `database checkpoint` with omitted label, positional [label], --label, and offline --dry-run", async () => {
-    const databaseCheckpoint = vi.fn<FlamingoBackend["databaseCheckpoint"]>(
+  it("handles `site checkpoint` with omitted label, positional [label], --label, and offline --dry-run", async () => {
+    const siteCheckpoint = vi.fn<FlamingoBackend["siteCheckpoint"]>(
       async (_auth, input): Promise<CheckpointRecord> => ({
         checkpointId: "chk_1",
         bookmark: "bm_1",
@@ -284,30 +284,30 @@ describe("flamingo database lifecycle CLI workflows", () => {
       }),
     );
 
-    const dryPos = await runTestCli(["database", "checkpoint", "before-migration", "--db", "db_1", "--dry-run"], {
+    const dryPos = await runTestCli(["site", "checkpoint", "before-migration", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dryPos.code, dryPos.stderr).toBe(0);
     expect(dryPos.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dryPos.stdout)).toEqual({
-      command: "database checkpoint",
-      toolName: "database_manage",
+      command: "site checkpoint",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "checkpoint",
         label: "before-migration",
       },
     });
 
-    const dryFlag = await runTestCli(["database", "checkpoint", "--label", "pre-release", "--dry-run"], {
+    const dryFlag = await runTestCli(["site", "checkpoint", "--label", "pre-release", "--dry-run"], {
       failOnConnect: true,
     });
     expect(dryFlag.code, dryFlag.stderr).toBe(0);
     expect(JSON.parse(dryFlag.stdout)).toEqual({
-      command: "database checkpoint",
-      toolName: "database_manage",
+      command: "site checkpoint",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
@@ -316,41 +316,41 @@ describe("flamingo database lifecycle CLI workflows", () => {
       },
     });
 
-    const noLabel = await runTestCli(["database", "checkpoint", "--db", "db_1"], {
-      backend: { databaseCheckpoint },
+    const noLabel = await runTestCli(["site", "checkpoint", "--site", "site_1"], {
+      backend: { siteCheckpoint },
     });
     expect(noLabel.code, noLabel.stderr).toBe(0);
-    expect(databaseCheckpoint.mock.calls[0]![1]).toEqual({ databaseId: "db_1" });
+    expect(siteCheckpoint.mock.calls[0]![1]).toEqual({ siteId: "site_1" });
 
-    const withPos = await runTestCli(["database", "checkpoint", "before rules update", "--db", "db_1"], {
-      backend: { databaseCheckpoint },
+    const withPos = await runTestCli(["site", "checkpoint", "before rules update", "--site", "site_1"], {
+      backend: { siteCheckpoint },
     });
     expect(withPos.code, withPos.stderr).toBe(0);
-    expect(databaseCheckpoint.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteCheckpoint.mock.calls[1]![1]).toEqual({
+      siteId: "site_1",
       label: "before rules update",
     });
 
-    const withFlag = await runTestCli(["database", "checkpoint", "--label", "nightly", "--db", "db_1"], {
-      backend: { databaseCheckpoint },
+    const withFlag = await runTestCli(["site", "checkpoint", "--label", "nightly", "--site", "site_1"], {
+      backend: { siteCheckpoint },
     });
     expect(withFlag.code, withFlag.stderr).toBe(0);
-    expect(databaseCheckpoint.mock.calls[2]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteCheckpoint.mock.calls[2]![1]).toEqual({
+      siteId: "site_1",
       label: "nightly",
     });
   });
 
-  it("handles `database rollback` DB-before-prompt ordering, confirmation, --force, and offline --dry-run", async () => {
-    const databaseRollback = vi.fn<FlamingoBackend["databaseRollback"]>(async (_auth, input) => ({
+  it("handles `site rollback` DB-before-prompt ordering, confirmation, --force, and offline --dry-run", async () => {
+    const siteRollback = vi.fn<FlamingoBackend["siteRollback"]>(async (_auth, input) => ({
       restored: true as const,
       checkpointId: input.checkpointId,
       bookmark: "bm_restored",
     }));
 
-    // Missing --db MUST fail before prompting the user.
+    // Missing --site MUST fail before prompting the user.
     const confirmSpy = vi.fn(async () => true);
-    const missingDb = await runTestCli(["database", "rollback", "chk_1", "--json-errors"], {
+    const missingDb = await runTestCli(["site", "rollback", "chk_1", "--json-errors"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -359,7 +359,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
 
     // Non-interactive without --force fails fast with canonical hint.
-    const blocked = await runTestCli(["database", "rollback", "chk_1", "--db", "db_1", "--json-errors"], {
+    const blocked = await runTestCli(["site", "rollback", "chk_1", "--site", "site_1", "--json-errors"], {
       failOnConnect: true,
     });
     expect(blocked.code).toBe(1);
@@ -367,14 +367,14 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(blocked.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        details: { command: "database rollback db_1 chk_1", destructive: true },
+        details: { command: "site rollback site_1 chk_1", destructive: true },
         hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
       },
     });
 
     // Interactive decline aborts cleanly with zero network calls.
     const prompts: string[] = [];
-    const declined = await runTestCli(["database", "rollback", "chk_1", "--db", "db_1"], {
+    const declined = await runTestCli(["site", "rollback", "chk_1", "--site", "site_1"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: async (prompt) => {
@@ -383,12 +383,12 @@ describe("flamingo database lifecycle CLI workflows", () => {
       },
     });
     expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm database rollback db_1 chk_1? [y/N]"]);
+    expect(prompts).toEqual(["Confirm site rollback site_1 chk_1? [y/N]"]);
     expect(declined.stderr).toContain("Aborted.");
 
     // Interactive accept executes rollback.
-    const accepted = await runTestCli(["database", "rollback", "chk_1", "--db", "db_1"], {
-      backend: { databaseRollback },
+    const accepted = await runTestCli(["site", "rollback", "chk_1", "--site", "site_1"], {
+      backend: { siteRollback },
       isInteractive: true,
       confirm: async (prompt) => {
         prompts.push(prompt);
@@ -396,27 +396,27 @@ describe("flamingo database lifecycle CLI workflows", () => {
       },
     });
     expect(accepted.code, accepted.stderr).toBe(0);
-    expect(databaseRollback).toHaveBeenCalledTimes(1);
-    expect(databaseRollback.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteRollback).toHaveBeenCalledTimes(1);
+    expect(siteRollback.mock.calls[0]![1]).toEqual({
+      siteId: "site_1",
       checkpointId: "chk_1",
     });
 
     // --force bypasses prompt.
-    const forced = await runTestCli(["database", "rollback", "chk_2", "--db", "db_1", "--force"], {
-      backend: { databaseRollback },
+    const forced = await runTestCli(["site", "rollback", "chk_2", "--site", "site_1", "--force"], {
+      backend: { siteRollback },
       isInteractive: true,
       confirm: confirmSpy,
     });
     expect(forced.code, forced.stderr).toBe(0);
     expect(confirmSpy).not.toHaveBeenCalled();
-    expect(databaseRollback.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteRollback.mock.calls[1]![1]).toEqual({
+      siteId: "site_1",
       checkpointId: "chk_2",
     });
 
     // --dry-run validates offline without prompting or connecting.
-    const dry = await runTestCli(["database", "rollback", "chk_1", "--db", "db_1", "--dry-run"], {
+    const dry = await runTestCli(["site", "rollback", "chk_1", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -425,20 +425,20 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(dry.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dry.stdout)).toEqual({
-      command: "database rollback",
-      toolName: "database_manage",
+      command: "site rollback",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "rollback",
         checkpointId: "chk_1",
       },
     });
   });
 
-  it("handles `database audit` forwarding all filter flags to database_inspect(section='audit_log')", async () => {
-    const databaseAuditLog = vi.fn<FlamingoBackend["databaseAuditLog"]>(
+  it("handles `site audit` forwarding all filter flags to site_inspect(section='audit_log')", async () => {
+    const siteAuditLog = vi.fn<FlamingoBackend["siteAuditLog"]>(
       async (): Promise<AuditLogQueryResponse> => ({
         entries: [],
         nextCursor: "cur_next",
@@ -447,10 +447,10 @@ describe("flamingo database lifecycle CLI workflows", () => {
 
     const res = await runTestCli(
       [
-        "database",
+        "site",
         "audit",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--action",
         "rules.apply",
         "--resource-type",
@@ -468,12 +468,12 @@ describe("flamingo database lifecycle CLI workflows", () => {
         "--cursor",
         "cur_1",
       ],
-      { backend: { databaseAuditLog } },
+      { backend: { siteAuditLog } },
     );
     expect(res.code, res.stderr).toBe(0);
-    expect(databaseAuditLog).toHaveBeenCalledTimes(1);
-    expect(databaseAuditLog.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
+    expect(siteAuditLog).toHaveBeenCalledTimes(1);
+    expect(siteAuditLog.mock.calls[0]![1]).toEqual({
+      siteId: "site_1",
       action: "rules.apply",
       resourceType: "rules",
       resourceId: "rules_v2",
@@ -485,8 +485,8 @@ describe("flamingo database lifecycle CLI workflows", () => {
     });
     expect(JSON.parse(res.stdout)).toEqual({ entries: [], nextCursor: "cur_next" });
 
-    // Read-only `database audit` rejects --dry-run offline.
-    const dryRejected = await runTestCli(["database", "audit", "--db", "db_1", "--dry-run", "--json-errors"], {
+    // Read-only `site audit` rejects --dry-run offline.
+    const dryRejected = await runTestCli(["site", "audit", "--site", "site_1", "--dry-run", "--json-errors"], {
       failOnConnect: true,
     });
     expect(dryRejected.code).toBe(1);
@@ -494,20 +494,20 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(dryRejected.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        message: "'database audit' does not support --dry-run.",
+        message: "'site audit' does not support --dry-run.",
       },
     });
   });
 
-  it("handles `database delete` DB-before-prompt ordering, confirmation, --force, confirmDatabaseId, and offline --dry-run", async () => {
-    const databaseDelete = vi.fn<FlamingoBackend["databaseDelete"]>(async (_auth, input) => ({
+  it("handles `site delete` DB-before-prompt ordering, confirmation, --force, confirmSiteId, and offline --dry-run", async () => {
+    const siteDelete = vi.fn<FlamingoBackend["siteDelete"]>(async (_auth, input) => ({
       deleted: true as const,
-      databaseId: input.databaseId,
+      siteId: input.siteId,
     }));
 
-    // Missing --db MUST fail before prompting the user.
+    // Missing --site MUST fail before prompting the user.
     const confirmSpy = vi.fn(async () => true);
-    const missingDb = await runTestCli(["database", "delete", "--json-errors"], {
+    const missingDb = await runTestCli(["site", "delete", "--json-errors"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -516,7 +516,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
 
     // Non-interactive without --force fails fast with canonical hint.
-    const blocked = await runTestCli(["database", "delete", "--db", "db_1", "--json-errors"], {
+    const blocked = await runTestCli(["site", "delete", "--site", "site_1", "--json-errors"], {
       failOnConnect: true,
     });
     expect(blocked.code).toBe(1);
@@ -524,14 +524,14 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(blocked.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        details: { command: "database delete db_1", destructive: true },
+        details: { command: "site delete site_1", destructive: true },
         hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
       },
     });
 
     // Interactive decline aborts cleanly with zero network calls.
     const prompts: string[] = [];
-    const declined = await runTestCli(["database", "delete", "--db", "db_1"], {
+    const declined = await runTestCli(["site", "delete", "--site", "site_1"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: async (prompt) => {
@@ -540,12 +540,12 @@ describe("flamingo database lifecycle CLI workflows", () => {
       },
     });
     expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm database delete db_1? [y/N]"]);
+    expect(prompts).toEqual(["Confirm site delete site_1? [y/N]"]);
     expect(declined.stderr).toContain("Aborted.");
 
-    // Interactive accept calls database_manage delete with matching confirmDatabaseId.
-    const accepted = await runTestCli(["database", "delete", "--db", "db_1"], {
-      backend: { databaseDelete },
+    // Interactive accept calls site_manage delete with matching confirmSiteId.
+    const accepted = await runTestCli(["site", "delete", "--site", "site_1"], {
+      backend: { siteDelete },
       isInteractive: true,
       confirm: async (prompt) => {
         prompts.push(prompt);
@@ -553,14 +553,14 @@ describe("flamingo database lifecycle CLI workflows", () => {
       },
     });
     expect(accepted.code, accepted.stderr).toBe(0);
-    expect(databaseDelete).toHaveBeenCalledTimes(1);
-    expect(databaseDelete.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
-      confirmDatabaseId: "db_1",
+    expect(siteDelete).toHaveBeenCalledTimes(1);
+    expect(siteDelete.mock.calls[0]![1]).toEqual({
+      siteId: "site_1",
+      confirmSiteId: "site_1",
     });
 
     // --force without --confirm fails with INVALID_QUERY and never prompts or connects.
-    const forceNoConfirm = await runTestCli(["database", "delete", "--db", "db_target", "--force", "--json-errors"], {
+    const forceNoConfirm = await runTestCli(["site", "delete", "--site", "site_target", "--force", "--json-errors"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -571,15 +571,15 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(forceNoConfirm.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        message: "Deleting a database with --force also requires --confirm <databaseId>.",
-        details: { databaseId: "db_target" },
-        hint: "Re-run with --force --confirm db_target to permanently delete this database.",
+        message: "Deleting a site with --force also requires --confirm <siteId>.",
+        details: { siteId: "site_target" },
+        hint: "Re-run with --force --confirm site_target to permanently delete this site.",
       },
     });
 
     // --force with mismatched --confirm fails with INVALID_QUERY and never prompts or connects.
     const forceWrongConfirm = await runTestCli(
-      ["database", "delete", "--db", "db_target", "--force", "--confirm", "wrong_id", "--json-errors"],
+      ["site", "delete", "--site", "site_target", "--force", "--confirm", "wrong_id", "--json-errors"],
       {
         failOnConnect: true,
         isInteractive: true,
@@ -592,15 +592,15 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(forceWrongConfirm.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        message: "--confirm 'wrong_id' does not match target database 'db_target'.",
-        details: { databaseId: "db_target", confirm: "wrong_id" },
-        hint: "Re-run with --confirm db_target to confirm permanent deletion.",
+        message: "--confirm 'wrong_id' does not match target site 'site_target'.",
+        details: { siteId: "site_target", confirm: "wrong_id" },
+        hint: "Re-run with --confirm site_target to confirm permanent deletion.",
       },
     });
 
     // --confirm without --force in non-interactive mode still requires --force.
     const confirmNonInteractiveNoForce = await runTestCli(
-      ["database", "delete", "--db", "db_target", "--confirm", "db_target", "--json-errors"],
+      ["site", "delete", "--site", "site_target", "--confirm", "site_target", "--json-errors"],
       {
         failOnConnect: true,
       },
@@ -610,28 +610,28 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(confirmNonInteractiveNoForce.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        details: { command: "database delete db_target", destructive: true },
+        details: { command: "site delete site_target", destructive: true },
       },
     });
 
-    // --force with exact matching --confirm bypasses prompt and calls database_manage delete.
+    // --force with exact matching --confirm bypasses prompt and calls site_manage delete.
     const forced = await runTestCli(
-      ["database", "delete", "--db", "db_target", "--force", "--confirm", "db_target"],
+      ["site", "delete", "--site", "site_target", "--force", "--confirm", "site_target"],
       {
-        backend: { databaseDelete },
+        backend: { siteDelete },
         isInteractive: true,
         confirm: confirmSpy,
       },
     );
     expect(forced.code, forced.stderr).toBe(0);
     expect(confirmSpy).not.toHaveBeenCalled();
-    expect(databaseDelete.mock.calls[1]![1]).toEqual({
-      databaseId: "db_target",
-      confirmDatabaseId: "db_target",
+    expect(siteDelete.mock.calls[1]![1]).toEqual({
+      siteId: "site_target",
+      confirmSiteId: "site_target",
     });
 
-    // --dry-run validates offline without prompting or connecting (with matching/omitted --confirm and with/without --db).
-    const dryWithDb = await runTestCli(["database", "delete", "--db", "db_1", "--dry-run"], {
+    // --dry-run validates offline without prompting or connecting (with matching/omitted --confirm and with/without --site).
+    const dryWithDb = await runTestCli(["site", "delete", "--site", "site_1", "--dry-run"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -640,19 +640,19 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(dryWithDb.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dryWithDb.stdout)).toEqual({
-      command: "database delete",
-      toolName: "database_manage",
+      command: "site delete",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
-        databaseId: "db_1",
+        siteId: "site_1",
         action: "delete",
-        confirmDatabaseId: "db_1",
+        confirmSiteId: "site_1",
       },
     });
 
     const dryWithConfirmMismatch = await runTestCli(
-      ["database", "delete", "--db", "db_1", "--confirm", "wrong_id", "--dry-run", "--json-errors"],
+      ["site", "delete", "--site", "site_1", "--confirm", "wrong_id", "--dry-run", "--json-errors"],
       {
         failOnConnect: true,
         isInteractive: true,
@@ -664,11 +664,11 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(JSON.parse(dryWithConfirmMismatch.stderr)).toMatchObject({
       error: {
         code: "INVALID_QUERY",
-        details: { databaseId: "db_1", confirm: "wrong_id" },
+        details: { siteId: "site_1", confirm: "wrong_id" },
       },
     });
 
-    const dryNoDb = await runTestCli(["database", "delete", "--dry-run"], {
+    const dryNoDb = await runTestCli(["site", "delete", "--dry-run"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: confirmSpy,
@@ -676,8 +676,8 @@ describe("flamingo database lifecycle CLI workflows", () => {
     expect(dryNoDb.code, dryNoDb.stderr).toBe(0);
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(JSON.parse(dryNoDb.stdout)).toEqual({
-      command: "database delete",
-      toolName: "database_manage",
+      command: "site delete",
+      toolName: "site_manage",
       dryRun: true,
       validated: true,
       input: {
@@ -688,36 +688,36 @@ describe("flamingo database lifecycle CLI workflows", () => {
 
   it("rejects invalid names, slugs, limits, labels, and flags with INVALID_QUERY offline", async () => {
     const cases: string[][] = [
-      ["database", "create", "   ", "--json-errors"],
-      ["database", "create", "a".repeat(65), "--json-errors"],
-      ["database", "create", "--folder", "", "--json-errors"],
-      ["database", "create", "--id", "   ", "--json-errors"],
-      ["database", "create", "--id", "i".repeat(65), "--json-errors"],
-      ["database", "rename", "   ", "--json-errors"],
-      ["database", "rename", "n".repeat(65), "--json-errors"],
-      ["database", "set-slug", "   ", "--json-errors"],
-      ["database", "set-slug", "-bad-slug", "--json-errors"],
-      ["database", "set-slug", "bad_slug", "--json-errors"],
-      ["database", "set-slug", "api", "--json-errors"],
-      ["database", "set-slug", "xn--punycode", "--json-errors"],
-      ["database", "set-slug", "s".repeat(64), "--json-errors"],
-      ["database", "checkpoint", "pos-label", "--label", "flag-label", "--json-errors"],
-      ["database", "checkpoint", "   ", "--json-errors"],
-      ["database", "checkpoint", "--label", "   ", "--json-errors"],
-      ["database", "checkpoint", "l".repeat(129), "--json-errors"],
-      ["database", "rollback", "   ", "--json-errors"],
-      ["database", "audit", "--limit", "0", "--json-errors"],
-      ["database", "audit", "--limit", "101", "--json-errors"],
-      ["database", "audit", "--limit", "-5", "--json-errors"],
-      ["database", "audit", "--limit", "abc", "--json-errors"],
-      ["database", "audit", "--limit", "10.5", "--json-errors"],
-      ["database", "audit", "--action", "not.a.real.action", "--json-errors"],
-      ["database", "audit", "--resource-type", "invalid-resource", "--json-errors"],
-      ["database", "audit", "--resource-id", "   ", "--json-errors"],
-      ["database", "audit", "--actor-id", "   ", "--json-errors"],
-      ["database", "audit", "--since", "   ", "--json-errors"],
-      ["database", "audit", "--until", "   ", "--json-errors"],
-      ["database", "audit", "--cursor", "   ", "--json-errors"],
+      ["site", "create", "   ", "--json-errors"],
+      ["site", "create", "a".repeat(65), "--json-errors"],
+      ["site", "create", "--folder", "", "--json-errors"],
+      ["site", "create", "--id", "   ", "--json-errors"],
+      ["site", "create", "--id", "i".repeat(65), "--json-errors"],
+      ["site", "rename", "   ", "--json-errors"],
+      ["site", "rename", "n".repeat(65), "--json-errors"],
+      ["site", "set-slug", "   ", "--json-errors"],
+      ["site", "set-slug", "-bad-slug", "--json-errors"],
+      ["site", "set-slug", "bad_slug", "--json-errors"],
+      ["site", "set-slug", "api", "--json-errors"],
+      ["site", "set-slug", "xn--punycode", "--json-errors"],
+      ["site", "set-slug", "s".repeat(64), "--json-errors"],
+      ["site", "checkpoint", "pos-label", "--label", "flag-label", "--json-errors"],
+      ["site", "checkpoint", "   ", "--json-errors"],
+      ["site", "checkpoint", "--label", "   ", "--json-errors"],
+      ["site", "checkpoint", "l".repeat(129), "--json-errors"],
+      ["site", "rollback", "   ", "--json-errors"],
+      ["site", "audit", "--limit", "0", "--json-errors"],
+      ["site", "audit", "--limit", "101", "--json-errors"],
+      ["site", "audit", "--limit", "-5", "--json-errors"],
+      ["site", "audit", "--limit", "abc", "--json-errors"],
+      ["site", "audit", "--limit", "10.5", "--json-errors"],
+      ["site", "audit", "--action", "not.a.real.action", "--json-errors"],
+      ["site", "audit", "--resource-type", "invalid-resource", "--json-errors"],
+      ["site", "audit", "--resource-id", "   ", "--json-errors"],
+      ["site", "audit", "--actor-id", "   ", "--json-errors"],
+      ["site", "audit", "--since", "   ", "--json-errors"],
+      ["site", "audit", "--until", "   ", "--json-errors"],
+      ["site", "audit", "--cursor", "   ", "--json-errors"],
     ];
 
     for (const argv of cases) {
@@ -727,7 +727,7 @@ describe("flamingo database lifecycle CLI workflows", () => {
       expect(JSON.parse(res.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
     }
 
-    const tooLongSlug = await runTestCli(["database", "set-slug", "s".repeat(MAX_SLUG_LENGTH + 1), "--json-errors"], {
+    const tooLongSlug = await runTestCli(["site", "set-slug", "s".repeat(MAX_SLUG_LENGTH + 1), "--json-errors"], {
       failOnConnect: true,
     });
     expect(tooLongSlug.code).toBe(1);

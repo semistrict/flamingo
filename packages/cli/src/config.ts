@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { FlamingoError, parseJsonc } from "@flamingo/protocol";
@@ -8,20 +9,76 @@ export const PROJECT_CONFIG_FILENAMES = [".flamingo.jsonc", ".flamingo.json"] as
 
 export interface CliConfigValues {
   server?: string;
-  db?: string;
+  site?: string;
   org?: string;
   profile?: string;
 }
 
-export type ConfigSource = "flag" | "env" | "project" | "user" | "default";
+export type ConfigSource = "flag" | "env" | "project" | "git" | "user" | "default";
 
 export interface ResolvedCliConfig {
   server: { value: string | undefined; source: ConfigSource | undefined };
-  db: { value: string | undefined; source: ConfigSource | undefined };
+  site: { value: string | undefined; source: ConfigSource | undefined };
   org: { value: string | undefined; source: ConfigSource | undefined };
   profile: { value: string; source: ConfigSource };
   projectConfigPath: string | undefined;
   userConfigPath: string;
+}
+
+const FLAMINGO_GIT_REMOTE_PATH_RE =
+  /^\/v1\/orgs\/([^/]+)\/sites\/(site_[A-Za-z0-9_-]{1,80})\/git(?:\.git)?\/?$/;
+
+/** Parse a Flamingo site Git remote URL (`https://<host>/v1/orgs/<orgId>/sites/<siteId>/git[.git]`). */
+export function parseFlamingoGitRemoteUrl(
+  rawUrl: string,
+): { server: string; org: string; site: string } | undefined {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  const match = FLAMINGO_GIT_REMOTE_PATH_RE.exec(parsed.pathname);
+  if (!match) return undefined;
+  let org: string;
+  try {
+    org = decodeURIComponent(match[1]!);
+  } catch {
+    return undefined;
+  }
+  const site = match[2]!;
+  return {
+    server: `${parsed.protocol}//${parsed.host}`,
+    org,
+    site,
+  };
+}
+
+/** Inspect `git remote get-url origin` in `dir` to auto-infer `{ server, org, site }`. */
+export function inferConfigFromGitRemote(
+  dir: string,
+): Promise<{ server: string; org: string; site: string } | undefined> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      "git",
+      ["remote", "get-url", "origin"],
+      {
+        cwd: dir,
+        timeout: 1_500,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolvePromise(undefined);
+          return;
+        }
+        resolvePromise(parseFlamingoGitRemoteUrl(stdout));
+      },
+    );
+  });
 }
 
 /** Validate and normalize a Flamingo server base URL (must be http:// or https://). */
@@ -57,7 +114,7 @@ function normalizeConfig(raw: unknown): CliConfigValues {
   const obj = raw as Record<string, unknown>;
   const out: CliConfigValues = {};
   if (typeof obj.server === "string" && obj.server.trim()) out.server = obj.server.trim();
-  if (typeof obj.db === "string" && obj.db.trim()) out.db = obj.db.trim();
+  if (typeof obj.site === "string" && obj.site.trim()) out.site = obj.site.trim();
   if (typeof obj.org === "string" && obj.org.trim()) out.org = obj.org.trim();
   if (typeof obj.profile === "string" && obj.profile.trim()) out.profile = obj.profile.trim();
   return out;
@@ -95,7 +152,7 @@ export async function readUserConfig(userConfigDir: string): Promise<CliConfigVa
 export async function writeConfigFile(filePath: string, values: CliConfigValues): Promise<void> {
   const clean: CliConfigValues = {};
   if (values.server) clean.server = values.server;
-  if (values.db) clean.db = values.db;
+  if (values.site) clean.site = values.site;
   if (values.org) clean.org = values.org;
   if (values.profile) clean.profile = validateProfileName(values.profile);
   await mkdir(dirname(filePath), { recursive: true });
@@ -110,7 +167,7 @@ export async function updateConfigFile(
 ): Promise<CliConfigValues> {
   const current = (await readConfigFile(filePath)) ?? {};
   const next: CliConfigValues = { ...current };
-  for (const key of ["server", "db", "org", "profile"] as const) {
+  for (const key of ["server", "site", "org", "profile"] as const) {
     const value = patch[key];
     if (value === null) delete next[key];
     else if (typeof value === "string") next[key] = key === "profile" ? validateProfileName(value) : value;
@@ -123,7 +180,7 @@ export async function resolveCliConfig(options: {
   flags: CliConfigValues;
   env: Record<string, string | undefined>;
   cwd: string;
-  /** Optional target directory (e.g. `sync examples/foo`) checked for `.flamingo.json` before `cwd`. */
+  /** Optional target directory (e.g. `deploy examples/foo`) checked for `.flamingo.json` before `cwd`. */
   projectDir?: string;
   userConfigDir: string;
 }): Promise<ResolvedCliConfig> {
@@ -140,15 +197,32 @@ export async function resolveCliConfig(options: {
     readUserConfig(options.userConfigDir),
   ]);
 
+  const hasExplicitSite = Boolean(
+    options.flags.site?.trim() ||
+    options.env.FLAMINGO_SITE_ID?.trim() ||
+    project?.values.site,
+  );
+  let gitInferred: { server: string; org: string; site: string } | undefined;
+  if (!hasExplicitSite) {
+    if (options.projectDir && resolve(options.projectDir) !== resolve(options.cwd)) {
+      gitInferred = await inferConfigFromGitRemote(options.projectDir);
+    }
+    if (!gitInferred) {
+      gitInferred = await inferConfigFromGitRemote(options.cwd);
+    }
+  }
+
   const pick = (
     flagVal: string | undefined,
     envVal: string | undefined,
     projVal: string | undefined,
+    gitVal: string | undefined,
     userVal: string | undefined,
   ): { value: string | undefined; source: ConfigSource | undefined } => {
     if (flagVal) return { value: flagVal, source: "flag" };
     if (envVal) return { value: envVal, source: "env" };
     if (projVal) return { value: projVal, source: "project" };
+    if (gitVal) return { value: gitVal, source: "git" };
     if (userVal) return { value: userVal, source: "user" };
     return { value: undefined, source: undefined };
   };
@@ -157,26 +231,35 @@ export async function resolveCliConfig(options: {
     options.flags.server?.trim() || undefined,
     options.env.FLAMINGO_URL?.trim() || undefined,
     project?.values.server,
+    gitInferred?.server,
     user.server,
   );
-  const dbPicked = pick(options.flags.db, options.env.FLAMINGO_DATABASE_ID, project?.values.db, user.db);
+  const sitePicked = pick(
+    options.flags.site?.trim() || undefined,
+    options.env.FLAMINGO_SITE_ID?.trim() || undefined,
+    project?.values.site,
+    gitInferred?.site,
+    user.site,
+  );
   const orgPicked = pick(
-    options.flags.org,
-    options.env.FLAMINGO_ORG_ID,
+    options.flags.org?.trim() || undefined,
+    options.env.FLAMINGO_ORG_ID?.trim() || undefined,
     project?.values.org,
+    gitInferred?.org,
     user.org,
   );
   const profilePicked = pick(
     options.flags.profile?.trim() || undefined,
     options.env.FLAMINGO_PROFILE?.trim() || undefined,
     project?.values.profile,
+    undefined,
     user.profile,
   );
   const profileValue = profilePicked.value ? validateProfileName(profilePicked.value) : DEFAULT_PROFILE;
 
   return {
     server: serverPicked,
-    db: dbPicked,
+    site: sitePicked,
     org: orgPicked,
     profile: profilePicked.value
       ? { value: profileValue, source: profilePicked.source! }

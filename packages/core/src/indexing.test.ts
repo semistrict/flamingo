@@ -21,7 +21,7 @@ describe("index keys", () => {
     const key = (value: unknown) => indexKeyFor(value);
     expect(key({ $ts: "2026-01-01T00:00:00.000Z" })).toEqual(key(Date.parse("2026-01-01T00:00:00.000Z")));
     expect(key({ $ref: "users/u1" })).toEqual(key("users/u1"));
-    expect(key({ $dbRef: "db_1" })).toEqual(key("db_1"));
+    expect(key({ $siteRef: "site_1" })).toEqual(key("site_1"));
     // An unparseable timestamp compares as its text, so it must index as that text.
     expect(key({ $ts: "not a date" })).toEqual(key("not a date"));
     expect(key(true)).toEqual({ valType: 3, valNum: 1, valText: null });

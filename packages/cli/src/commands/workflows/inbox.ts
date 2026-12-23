@@ -15,7 +15,7 @@ import {
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
-const CATEGORY = "Orgs, Databases & Sessions" as const;
+const CATEGORY = "Orgs, Sites & Sessions" as const;
 const MAX_EVENT_ID_CHARS = 256;
 const MAX_DEDUPE_KEY_CHARS = 120;
 const MAX_INBOX_WATCH_EVENTS = 100;
@@ -101,12 +101,12 @@ function parseEventId(raw: string | undefined): string | undefined {
   return trimmed;
 }
 
-function parseExplicitDatabaseFlag(raw: string | boolean | undefined): string | undefined {
+function parseExplicitSiteFlag(raw: string | boolean | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "--db must be a non-empty database name or ID.", {
-      details: { field: "db", value: raw },
+    throw new FlamingoError("INVALID_QUERY", "--site must be a non-empty site name or ID.", {
+      details: { field: "site", value: raw },
     });
   }
   return trimmed;
@@ -114,7 +114,7 @@ function parseExplicitDatabaseFlag(raw: string | boolean | undefined): string | 
 
 function rejectBulkScopeFlagForSingleEvent(
   raw: string | boolean | undefined,
-  flag: "db" | "kind",
+  flag: "site" | "kind",
   bulkFlag: "--all" | "--read",
   command: string,
 ): void {
@@ -182,7 +182,7 @@ function parseOptionalHref(raw: string | boolean | undefined): string | undefine
   if (!trimmed || trimmed.length > MAX_INBOX_HREF_LENGTH || sanitizeInboxHref(trimmed) === null) {
     throw new FlamingoError("INVALID_QUERY", "--href must be a relative path starting with '/' (not '//' or '/\\').", {
       details: { field: "href", value: raw, max: MAX_INBOX_HREF_LENGTH },
-      hint: "Pass an in-app path such as '/console/databases/db_1' or '/console/inbox'.",
+      hint: "Pass an in-app path such as '/console/sites/site_1' or '/console/inbox'.",
     });
   }
   return trimmed;
@@ -193,7 +193,7 @@ const inboxListCommand: CliCommand = {
   category: CATEGORY,
   summary: "List personal inbox events in this organization",
   description:
-    "Shortcut for inbox_read({ mode: 'list' }). Defaults to unread events; pass --db <id> to filter to one database.",
+    "Shortcut for inbox_read({ mode: 'list' }). Defaults to unread events; pass --site <id> to filter to one site.",
   options: {
     filter: {
       type: "string",
@@ -203,7 +203,7 @@ const inboxListCommand: CliCommand = {
     kind: {
       type: "string",
       valueName: "kind",
-      description: "Filter by event kind (e.g. 'pages.publish', 'comment.mention', 'notification')",
+      description: "Filter by event kind (e.g. 'git.deploy', 'comment.mention', 'notification')",
     },
     limit: {
       type: "string",
@@ -221,12 +221,12 @@ const inboxListCommand: CliCommand = {
     const kind = parseInboxKind(options.kind);
     const limit = parseBoundedInt(options.limit, "limit", 1, MAX_INBOX_QUERY_LIMIT);
     const beforeSeq = parseBoundedInt(options["before-seq"], "before-seq", 1);
-    const dbFlag = parseExplicitDatabaseFlag(options.db);
-    const databaseId = dbFlag !== undefined ? await ctx.resolveDatabaseId(dbFlag) : undefined;
+    const siteFlag = parseExplicitSiteFlag(options.site);
+    const siteId = siteFlag !== undefined ? await ctx.resolveSiteId(siteFlag) : undefined;
     const result = await (await ctx.connect()).call("inbox_read", {
       mode: "list",
       filter,
-      ...(databaseId !== undefined ? { databaseId } : {}),
+      ...(siteId !== undefined ? { siteId } : {}),
       ...(kind !== undefined ? { kind } : {}),
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
       ...(limit !== undefined ? { limit } : {}),
@@ -241,12 +241,12 @@ const inboxMarkReadCommand: CliCommand = {
   summary: "Mark one inbox event or all unread events as read",
   supportsDryRun: true,
   description:
-    "Shortcut for inbox_manage({ action: 'mark_read' }). Pass <eventId> or --all (optionally scoped with --db <id> and/or --kind <kind>); pass --dry-run to preview offline.",
+    "Shortcut for inbox_manage({ action: 'mark_read' }). Pass <eventId> or --all (optionally scoped with --site <id> and/or --kind <kind>); pass --dry-run to preview offline.",
   positionals: [{ name: "eventId", optional: true }],
   options: {
     all: {
       type: "boolean",
-      description: "Mark all unread inbox events as read (optionally scoped with --db and/or --kind)",
+      description: "Mark all unread inbox events as read (optionally scoped with --site and/or --kind)",
     },
     kind: {
       type: "string",
@@ -270,25 +270,25 @@ const inboxMarkReadCommand: CliCommand = {
     }
     const isDryRun = options["dry-run"] === true;
     const payload:
-      | { action: "mark_read"; all: true; databaseId?: string; kinds?: InboxEventKind[] }
+      | { action: "mark_read"; all: true; siteId?: string; kinds?: InboxEventKind[] }
       | { action: "mark_read"; eventId: string } = markAll
       ? (() => {
-          const dbFlag = parseExplicitDatabaseFlag(options.db);
+          const siteFlag = parseExplicitSiteFlag(options.site);
           const kinds = parseInboxKindsFlag(options.kind);
           return {
             action: "mark_read" as const,
             all: true as const,
-            ...(dbFlag !== undefined ? { databaseId: dbFlag } : {}),
+            ...(siteFlag !== undefined ? { siteId: siteFlag } : {}),
             ...(kinds !== undefined ? { kinds } : {}),
           };
         })()
       : (() => {
-          rejectBulkScopeFlagForSingleEvent(options.db, "db", "--all", "inbox mark-read");
+          rejectBulkScopeFlagForSingleEvent(options.site, "site", "--all", "inbox mark-read");
           rejectBulkScopeFlagForSingleEvent(options.kind, "kind", "--all", "inbox mark-read");
           return { action: "mark_read" as const, eventId: parseEventId(rawEventId)! };
         })();
-    if ("all" in payload && payload.databaseId !== undefined && !isDryRun) {
-      payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
+    if ("all" in payload && payload.siteId !== undefined && !isDryRun) {
+      payload.siteId = await ctx.resolveSiteId(payload.siteId);
     }
     if (isDryRun) {
       printCommandDryRun(ctx, "inbox mark-read", "inbox_manage", payload);
@@ -305,12 +305,12 @@ const inboxArchiveCommand: CliCommand = {
   summary: "Archive one inbox event or all read events",
   supportsDryRun: true,
   description:
-    "Shortcut for inbox_manage({ action: 'archive' }). Pass <eventId> or --read (optionally scoped with --db <id> and/or --kind <kind>); pass --dry-run to preview offline.",
+    "Shortcut for inbox_manage({ action: 'archive' }). Pass <eventId> or --read (optionally scoped with --site <id> and/or --kind <kind>); pass --dry-run to preview offline.",
   positionals: [{ name: "eventId", optional: true }],
   options: {
     read: {
       type: "boolean",
-      description: "Archive all read inbox events (optionally scoped with --db and/or --kind)",
+      description: "Archive all read inbox events (optionally scoped with --site and/or --kind)",
     },
     kind: {
       type: "string",
@@ -334,25 +334,25 @@ const inboxArchiveCommand: CliCommand = {
     }
     const isDryRun = options["dry-run"] === true;
     const payload:
-      | { action: "archive"; allRead: true; databaseId?: string; kinds?: InboxEventKind[] }
+      | { action: "archive"; allRead: true; siteId?: string; kinds?: InboxEventKind[] }
       | { action: "archive"; eventId: string } = archiveRead
       ? (() => {
-          const dbFlag = parseExplicitDatabaseFlag(options.db);
+          const siteFlag = parseExplicitSiteFlag(options.site);
           const kinds = parseInboxKindsFlag(options.kind);
           return {
             action: "archive" as const,
             allRead: true as const,
-            ...(dbFlag !== undefined ? { databaseId: dbFlag } : {}),
+            ...(siteFlag !== undefined ? { siteId: siteFlag } : {}),
             ...(kinds !== undefined ? { kinds } : {}),
           };
         })()
       : (() => {
-          rejectBulkScopeFlagForSingleEvent(options.db, "db", "--read", "inbox archive");
+          rejectBulkScopeFlagForSingleEvent(options.site, "site", "--read", "inbox archive");
           rejectBulkScopeFlagForSingleEvent(options.kind, "kind", "--read", "inbox archive");
           return { action: "archive" as const, eventId: parseEventId(rawEventId)! };
         })();
-    if ("allRead" in payload && payload.databaseId !== undefined && !isDryRun) {
-      payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
+    if ("allRead" in payload && payload.siteId !== undefined && !isDryRun) {
+      payload.siteId = await ctx.resolveSiteId(payload.siteId);
     }
     if (isDryRun) {
       printCommandDryRun(ctx, "inbox archive", "inbox_manage", payload);
@@ -369,7 +369,7 @@ const inboxNotifyCommand: CliCommand = {
   summary: "Post an unread notification to your inbox (or another member as admin)",
   supportsDryRun: true,
   description:
-    "Shortcut for inbox_manage({ action: 'notify', title, ... }). Pass --db <id> to associate the notification with a database, or --dry-run to preview offline.",
+    "Shortcut for inbox_manage({ action: 'notify', title, ... }). Pass --site <id> to associate the notification with a site, or --dry-run to preview offline.",
   positionals: [{ name: "title" }],
   options: {
     body: {
@@ -399,16 +399,16 @@ const inboxNotifyCommand: CliCommand = {
     const href = parseOptionalHref(options.href);
     const recipientUserId = parseOptionalRecipientUserId(options.to);
     const dedupeKey = parseOptionalText(options["dedupe-key"], "dedupe-key", MAX_DEDUPE_KEY_CHARS);
-    const dbFlag = parseExplicitDatabaseFlag(options.db);
+    const siteFlag = parseExplicitSiteFlag(options.site);
     const isDryRun = options["dry-run"] === true;
-    const databaseId = dbFlag !== undefined
-      ? (isDryRun ? dbFlag : await ctx.resolveDatabaseId(dbFlag))
+    const siteId = siteFlag !== undefined
+      ? (isDryRun ? siteFlag : await ctx.resolveSiteId(siteFlag))
       : undefined;
     const payload = {
       action: "notify" as const,
       title,
       ...(body !== undefined ? { body } : {}),
-      ...(databaseId !== undefined ? { databaseId } : {}),
+      ...(siteId !== undefined ? { siteId } : {}),
       ...(href !== undefined ? { href } : {}),
       ...(recipientUserId !== undefined ? { recipientUserId } : {}),
       ...(dedupeKey !== undefined ? { dedupeKey } : {}),
@@ -427,7 +427,7 @@ const inboxWatchCommand: CliCommand = {
   category: CATEGORY,
   summary: "Long-poll for new inbox events arriving after a sequence number",
   description:
-    "Shortcut for inbox_read({ mode: 'watch' }). Pass --db <id> to watch events for one database.",
+    "Shortcut for inbox_read({ mode: 'watch' }). Pass --site <id> to watch events for one site.",
   options: {
     "after-seq": {
       type: "string",
@@ -454,12 +454,12 @@ const inboxWatchCommand: CliCommand = {
     const timeoutMs = parseBoundedInt(options.timeout, "timeout", 0, MAX_INBOX_WATCH_TIMEOUT_MS);
     const maxEvents = parseBoundedInt(options["max-events"], "max-events", 1, MAX_INBOX_WATCH_EVENTS);
     const unreadOnly = options.unread === true;
-    const dbFlag = parseExplicitDatabaseFlag(options.db);
-    const databaseId = dbFlag !== undefined ? await ctx.resolveDatabaseId(dbFlag) : undefined;
+    const siteFlag = parseExplicitSiteFlag(options.site);
+    const siteId = siteFlag !== undefined ? await ctx.resolveSiteId(siteFlag) : undefined;
     const result = await (await ctx.connect()).call("inbox_read", {
       mode: "watch",
       ...(afterSeq !== undefined ? { afterSeq } : {}),
-      ...(databaseId !== undefined ? { databaseId } : {}),
+      ...(siteId !== undefined ? { siteId } : {}),
       ...(unreadOnly ? { unreadOnly: true } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(maxEvents !== undefined ? { maxEvents } : {}),

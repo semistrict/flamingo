@@ -1,9 +1,9 @@
 import type {
   ActorAgentContext,
   AuditActor,
-  DatabaseMeta,
+  SiteMeta,
   InheritedRoleGrant,
-  OrgDefaultDbAccess,
+  OrgDefaultSiteAccess,
 } from "@flamingo/protocol";
 import type { AuditEntryInput, AuditLogStore } from "../audit-log.ts";
 import type { OrgFoldersStore } from "../org-folders.ts";
@@ -76,7 +76,7 @@ export interface OrgDatabaseActivityInput {
   orgId: string;
   databaseId: string;
   databaseName: string;
-  kind: "database.create" | "database.delete" | "database.rename";
+  kind: "site.create" | "site.delete" | "site.rename";
   title: string;
   body?: string | null;
   href: string;
@@ -124,7 +124,7 @@ export interface OrgDatabasesDependencies {
   getMetaOrThrow(): OrgDatabasesMetaRow;
   billingMetaSync(): OrgDatabasesMetaRow;
   getOrgThemeVersionSync(): number;
-  getDefaultDbAccessSync(): OrgDefaultDbAccess;
+  getDefaultDbAccessSync(): OrgDefaultSiteAccess;
   getEventCursor(): { seq: number; epoch: string };
   siteSubdomainBase(): string | null;
   fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor;
@@ -160,7 +160,7 @@ export function rowToDatabaseMeta(
   orgId: string,
   row: DatabaseCatalogRow,
   orgThemeVersion: number,
-): DatabaseMeta {
+): SiteMeta {
   const hasSite = row.has_site === 1;
   const expectedPreviewVersion = hasSite
     ? computeExpectedPreviewVersion(row.site_revision, orgThemeVersion)

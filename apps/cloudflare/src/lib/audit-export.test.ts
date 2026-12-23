@@ -12,10 +12,10 @@ function makeAuditEntry(overrides: Partial<AuditLogEntry> = {}): AuditLogEntry {
   return {
     id: "aud_1",
     orgId: "org_1",
-    action: "database.create",
-    resourceType: "database",
-    resourceId: "db_1",
-    resourceName: "Main DB",
+    action: "site.create",
+    resourceType: "site",
+    resourceId: "site_1",
+    resourceName: "Main Site",
     actor: {
       id: "usr_1",
       type: "user",
@@ -87,7 +87,7 @@ describe("resolveAuditDateRange", () => {
 describe("sanitizeAuditEntryForExport", () => {
   it("recursively redacts $secret markers without mutating the source entry", () => {
     const entry = makeAuditEntry({
-      databaseId: "db_1",
+      siteId: "site_1",
       actor: {
         id: "usr_1",
         type: "agent",
@@ -115,7 +115,7 @@ describe("sanitizeAuditEntryForExport", () => {
         items: ["[REDACTED]", "safe", -42],
       },
     });
-    expect(sanitized.databaseId).toBe("db_1");
+    expect(sanitized.siteId).toBe("site_1");
 
     // Source object and arrays are not mutated.
     expect(entry.details.apiKey).toEqual({ $secret: true });
@@ -171,7 +171,7 @@ describe("serializeAuditEntriesToCsv", () => {
 
     expect(lines).toEqual([
       "id,createdAt,action,resourceType,resourceId,resourceName,actorType,actorId,actorLabel,detailsJson",
-      'aud_1,2026-06-15T12:30:00.000Z,database.create,database,db_1,"\'=CMD|""calc""!A0",user,usr_1,"\'+Alice, Admin","{""delta"":-42,""note"":""hello"",""secret"":""[REDACTED]""}"',
+      'aud_1,2026-06-15T12:30:00.000Z,site.create,site,site_1,"\'=CMD|""calc""!A0",user,usr_1,"\'+Alice, Admin","{""delta"":-42,""note"":""hello"",""secret"":""[REDACTED]""}"',
       'aud_2,2026-06-15T12:30:00.000Z,agent.register,agent,\'@agent-2,,system,,system,"{""count"":-3.14}"',
     ]);
   });
@@ -216,21 +216,21 @@ describe("serializeAuditEntriesToJson", () => {
 describe("buildAuditExportFilename", () => {
   const fixedDate = new Date("2026-06-15T18:45:00.000Z");
 
-  it("builds safe filenames for org and database scopes", () => {
+  it("builds safe filenames for org and site scopes", () => {
     expect(buildAuditExportFilename("org", "csv", undefined, fixedDate)).toBe(
       "audit-org-2026-06-15.csv",
     );
-    expect(buildAuditExportFilename("org", "json", "ignored-db", fixedDate)).toBe(
+    expect(buildAuditExportFilename("org", "json", "ignored-site", fixedDate)).toBe(
       "audit-org-2026-06-15.json",
     );
-    expect(buildAuditExportFilename("database", "csv", "db_01JXYZ", fixedDate)).toBe(
-      "audit-db-db_01JXYZ-2026-06-15.csv",
+    expect(buildAuditExportFilename("site", "csv", "site_01JXYZ", fixedDate)).toBe(
+      "audit-site-site_01JXYZ-2026-06-15.csv",
     );
-    expect(buildAuditExportFilename("database", "json", "../prod db!!", fixedDate)).toBe(
-      "audit-db-prod-db-2026-06-15.json",
+    expect(buildAuditExportFilename("site", "json", "../prod site!!", fixedDate)).toBe(
+      "audit-site-prod-site-2026-06-15.json",
     );
-    expect(buildAuditExportFilename("database", "csv", "///", fixedDate)).toBe(
-      "audit-db-2026-06-15.csv",
+    expect(buildAuditExportFilename("site", "csv", "///", fixedDate)).toBe(
+      "audit-site-2026-06-15.csv",
     );
   });
 });

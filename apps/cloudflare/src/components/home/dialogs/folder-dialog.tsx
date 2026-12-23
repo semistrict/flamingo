@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { FolderPlus, Loader2 } from "lucide-react";
-import type { DatabaseFolder } from "@flamingo/protocol";
+import type { SiteFolder } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,7 +27,7 @@ export function FolderDialog({
 }: {
   mode: "create" | "rename" | null;
   orgName: string;
-  editingFolder: DatabaseFolder | null;
+  editingFolder: SiteFolder | null;
   folderNameInput: string;
   saving: boolean;
   error: string | null;

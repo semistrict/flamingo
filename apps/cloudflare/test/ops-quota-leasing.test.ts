@@ -38,15 +38,15 @@ async function setupOpsOrg(
     principalId: ownerId,
     principalType: "user",
     roles: ["member"],
-    dbGrants: ["*"],
+    siteGrants: ["*"],
   });
   const owner: AuthContext = {
     orgId,
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: [],
     agent: null,
     session: null,
     claims: {},
@@ -55,7 +55,7 @@ async function setupOpsOrg(
 
   const createDatabase = async (name: string) => {
     const meta = await orgStub.createDatabase({ name, ownerId });
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, meta.id));
     await holdAlarms(dbStub);
     return { databaseId: meta.id, dbStub };
   };
@@ -333,7 +333,7 @@ describe("ops quota lazy leasing, fair chunking, and idle return", () => {
       {
         eventId: createId("event"),
         orgId: org.orgId,
-        databaseId: db1.databaseId,
+        siteId: db1.databaseId,
         principalId: null,
         sessionId: null,
         metric: OPS_LEASE_RETURN_METRIC,
@@ -377,7 +377,7 @@ describe("ops quota lazy leasing, fair chunking, and idle return", () => {
       {
         eventId: lateEventId,
         orgId: org.orgId,
-        databaseId: db2.databaseId,
+        siteId: db2.databaseId,
         principalId: null,
         sessionId: null,
         metric: OPS_LEASE_RETURN_METRIC,

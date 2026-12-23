@@ -143,8 +143,8 @@ export function matchApiPath(allowedPattern: string, requestPath: string): boole
   return pattern.every((part, i) => (part === "*" ? !!path[i] : !part.includes("*") && part === path[i]));
 }
 
-export const PAGE_API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type PageApiMethod = (typeof PAGE_API_METHODS)[number];
+export const SITE_API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type SiteApiMethod = (typeof SITE_API_METHODS)[number];
 
 const httpsUrl = z
   .string()
@@ -393,7 +393,7 @@ export const ConnectionChangeSchema = z.object({
   secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin. Not accepted for keyless aws_oidc."),
   revision: z.string().min(1).optional().describe("Current revision from connections_inspect for an existing registration."),
   members: z.array(z.string().min(1)).min(1).max(32).optional().describe("Complete maintainer list, using member IDs from connections_inspect members."),
-  databaseId: z.string().min(1).optional().describe("Database for grant or disconnect_here."),
+  siteId: z.string().min(1).optional().describe("Site for grant or disconnect_here."),
   api: ConnectionNameSchema.optional().describe("Local API alias for grant or disconnect_here."),
   generation: z.string().min(1).optional().describe("Request generation from connections_inspect for grant."),
   automated: z.boolean().optional().describe("Grant service-key, client_credentials, or aws_oidc access to automation. Defaults to false."),
@@ -402,9 +402,9 @@ export const ConnectionChangeSchema = z.object({
   const { action } = input;
   const required: Record<typeof action, string[]> = {
     create: ["name", "registration"], rotate: ["name", "revision"], maintainers: ["name", "revision", "members"],
-    grant: ["name", "revision", "databaseId", "api", "generation"], revoke: ["name", "revision", "grant"],
+    grant: ["name", "revision", "siteId", "api", "generation"], revoke: ["name", "revision", "grant"],
     suspend: ["name", "revision"], resume: ["name", "revision"], delete: ["name", "revision"],
-    test: ["name"], disconnect: ["name"], disconnect_here: ["name", "databaseId", "api"],
+    test: ["name"], disconnect: ["name"], disconnect_here: ["name", "siteId", "api"],
     discover: ["issuer"],
   };
   const fields = required[action];
@@ -434,7 +434,7 @@ export const ConnectionAuthSchema = z.object({
   tools: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)).max(32).default([]),
 }).strict();
 
-export const PageApiAuthSchema = z.discriminatedUnion("type", [
+export const SiteApiAuthSchema = z.discriminatedUnion("type", [
   ConnectionAuthSchema,
   z.object({ type: z.literal("none") }).strict(),
   z
@@ -474,10 +474,10 @@ export const PageApiAuthSchema = z.discriminatedUnion("type", [
       message: "Set `preset`, or both `authorizeUrl` and `tokenUrl`.",
     }),
 ]);
-export type PageApiAuth = z.infer<typeof PageApiAuthSchema>;
-export type PageApiOAuth = Extract<PageApiAuth, { type: "oauth2" }>;
+export type SiteApiAuth = z.infer<typeof SiteApiAuthSchema>;
+export type SiteApiOAuth = Extract<SiteApiAuth, { type: "oauth2" }>;
 
-export const PageApiSchema = z
+export const SiteApiSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(2000).optional(),
@@ -488,11 +488,11 @@ export const PageApiSchema = z
       .max(16),
     /** Allowed path prefixes (default: everything). */
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
-    methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
-    auth: PageApiAuthSchema,
+    methods: z.array(z.enum(SITE_API_METHODS)).min(1).default([...SITE_API_METHODS]),
+    auth: SiteApiAuthSchema,
   })
   .strict();
-export type PageApi = z.infer<typeof PageApiSchema>;
+export type SiteApi = z.infer<typeof SiteApiSchema>;
 
 export interface ResolvedOAuthConfig {
   authorizeUrl: string;
@@ -515,7 +515,7 @@ export interface ResolvedOAuthConfig {
 
 /** The provider endpoints and parameters an OAuth API uses, after applying its preset. */
 export function resolveOAuthConfig(
-  auth: Omit<PageApiOAuth, "clientId" | "clientSecret" | "tokens" | "type" | "scopes" | "preset"> & {
+  auth: Omit<SiteApiOAuth, "clientId" | "clientSecret" | "tokens" | "type" | "scopes" | "preset"> & {
     preset?: OAuthPreset | "custom";
     pkce?: boolean;
     tokenAuthMethod?: "body" | "basic" | "client_secret_post" | "client_secret_basic";
@@ -555,14 +555,14 @@ export const ApiAccessRequestOptionsSchema = z.object({
 });
 export type ApiAccessRequestOptions = z.infer<typeof ApiAccessRequestOptionsSchema>;
 
-export const PAGE_API_GRANT_STATES = [
+export const SITE_API_GRANT_STATES = [
   "ready",
   "needs_setup",
   "needs_grant",
   "needs_connect",
 ] as const;
-export type PageApiGrantState = (typeof PAGE_API_GRANT_STATES)[number];
-export const PageApiGrantStateSchema = z.enum(PAGE_API_GRANT_STATES);
+export type SiteApiGrantState = (typeof SITE_API_GRANT_STATES)[number];
+export const SiteApiGrantStateSchema = z.enum(SITE_API_GRANT_STATES);
 
 export const ApiApproveBodySchema = z
   .object({
@@ -641,8 +641,8 @@ export const PersonalConnectionCreateBodySchema = z
 export type PersonalConnectionCreateBody = z.infer<typeof PersonalConnectionCreateBodySchema>;
 
 export interface PersonalConnectionGrantSummary {
-  databaseId: string;
-  databaseName: string | null;
+  siteId: string;
+  siteName: string | null;
   apiAlias: string;
   generation: string;
   hosts: string[];
@@ -699,31 +699,31 @@ export interface ApiAccessContext {
   hosts: string[];
   paths?: string[];
   methods?: string[];
-  auth: PageApi["auth"]["type"];
+  auth: SiteApi["auth"]["type"];
   tokens: "viewer" | "installer" | null;
   connectionName: string | null;
-  grantState: PageApiGrantState;
+  grantState: SiteApiGrantState;
   connected: boolean | null;
   connectUrl: string | null;
   canSetup: boolean;
   canApprove: boolean;
   setupUrl: string;
-  databaseTitle: string;
+  siteTitle: string;
   requestedScopes: string[];
   requestedAutomation: boolean;
   personalConnection?: PersonalConnectionAccessState | null;
 }
 
-export type PageApiCredentialSource = "personal" | "org_oauth" | "org_shared" | "database" | "none";
+export type SiteApiCredentialSource = "personal" | "org_oauth" | "org_shared" | "site" | "none";
 
-/** What a page sees about an installed API. */
-export interface PageApiStatus {
+/** What a hosted site sees about an installed API. */
+export interface SiteApiStatus {
   id: string;
   /** Provider preset matching the installed hosts, when known. */
   provider?: ProviderId;
   name: string | null;
   hosts: string[];
-  auth: PageApi["auth"]["type"];
+  auth: SiteApi["auth"]["type"];
   /** OAuth APIs: whose connection is used. */
   tokens: "viewer" | "installer" | null;
   /** OAuth APIs: whether a usable connection exists for this viewer; `null` for other APIs. */
@@ -735,9 +735,9 @@ export interface PageApiStatus {
   /** Org connection name when backed by a connection. */
   connectionName?: string | null;
   /** High-level readiness/action state for this API. */
-  grantState?: PageApiGrantState;
+  grantState?: SiteApiGrantState;
   /** Which credential source currently backs this API for the caller. */
-  credentialSource?: PageApiCredentialSource;
+  credentialSource?: SiteApiCredentialSource;
   /** Whether the caller can supply a personal token (PAT / API key) for this API. */
   personalSupported?: boolean;
 }

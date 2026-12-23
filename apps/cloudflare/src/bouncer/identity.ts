@@ -390,7 +390,7 @@ export async function syncBouncerAccessTokenToDos(
         principalId,
         principalType: "agent",
         roles,
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       }),
     ]);
   } else {
@@ -399,7 +399,7 @@ export async function syncBouncerAccessTokenToDos(
       principalId,
       principalType: "agent",
       roles,
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 

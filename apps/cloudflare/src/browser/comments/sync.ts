@@ -3,11 +3,11 @@ import type { HttpTransport } from "@flamingo/client";
 import type {
   CommentsDatabaseRpcApi,
   LiveQueryServerFrame,
-  PageAnchor,
-  PageAnchorTriggerEvent,
-  PageBridgeRpcApi,
-  PageHighlightRangeSpec,
-  PageMarkerSpec,
+  SiteAnchor,
+  SiteAnchorTriggerEvent,
+  SiteBridgeRpcApi,
+  SiteHighlightRangeSpec,
+  SiteMarkerSpec,
   RecordEnvelope,
 } from "@flamingo/protocol";
 import { createScopedShellCache } from "../cache.ts";
@@ -36,7 +36,7 @@ export function buildOverlaySpecs(
   activeRoute: string,
   activeThreadId: string | null,
   hoveredThreadId: string | null,
-): { highlights: PageHighlightRangeSpec[]; markers: PageMarkerSpec[] } {
+): { highlights: SiteHighlightRangeSpec[]; markers: SiteMarkerSpec[] } {
   const openOnRoute = [...store.threadsById.values()]
     .filter(
       (t) =>
@@ -45,11 +45,11 @@ export function buildOverlaySpecs(
     )
     .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
-  const highlights: PageHighlightRangeSpec[] = [];
-  const markers: PageMarkerSpec[] = [];
+  const highlights: SiteHighlightRangeSpec[] = [];
+  const markers: SiteMarkerSpec[] = [];
 
   for (const t of openOnRoute) {
-    const anchor = t.data.anchor as PageAnchor | undefined;
+    const anchor = t.data.anchor as SiteAnchor | undefined;
     if (!anchor) continue;
     const isActive = t.id === activeThreadId || t.id === hoveredThreadId;
     if (anchor.type === "text") {
@@ -74,14 +74,14 @@ export function buildOverlaySpecs(
 
 export class CommentsBridgeCallbacks extends RpcTarget implements ShellBridgeCallbackApi {
   private readonly ownerId: string;
-  private readonly onOpenComposer: (anchor: PageAnchor, x: number, y: number) => void;
+  private readonly onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
   private readonly onOpenThread: (threadId: string) => void;
   private readonly onHoverThread: (threadId: string | null) => void;
   private readonly onDetachedIds: (ids: string[]) => void;
 
   constructor(opts: {
     ownerId: string;
-    onOpenComposer: (anchor: PageAnchor, x: number, y: number) => void;
+    onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
     onOpenThread: (threadId: string) => void;
     onHoverThread: (threadId: string | null) => void;
     onDetachedIds: (ids: string[]) => void;
@@ -94,12 +94,12 @@ export class CommentsBridgeCallbacks extends RpcTarget implements ShellBridgeCal
     this.onDetachedIds = opts.onDetachedIds;
   }
 
-  onSelectionAction(ownerId: string, event: PageAnchorTriggerEvent): void {
+  onSelectionAction(ownerId: string, event: SiteAnchorTriggerEvent): void {
     if (ownerId !== this.ownerId) return;
     this.onOpenComposer(event.anchor, event.x, event.y);
   }
 
-  onVisualAction(ownerId: string, event: PageAnchorTriggerEvent): void {
+  onVisualAction(ownerId: string, event: SiteAnchorTriggerEvent): void {
     if (ownerId !== this.ownerId) return;
     this.onOpenComposer(event.anchor, event.x, event.y);
   }
@@ -130,12 +130,12 @@ export function connectCommentsPageBridge(opts: {
   ownerId: string;
   selectionActions: Array<{ id: string; label: string; icon: "comment" }>;
   visualActions: Array<{ id: string; label: string; icon: "pin"; placingHint: string }>;
-  onOpenComposer: (anchor: PageAnchor, x: number, y: number) => void;
+  onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
   onOpenThread: (threadId: string) => void;
   onHoverThread: (markerId: string | null) => void;
   onDetachedIds: (ids: string[]) => void;
-}): RpcStub<PageBridgeRpcApi> {
-  const bridge = newMessagePortRpcSession<PageBridgeRpcApi>(
+}): RpcStub<SiteBridgeRpcApi> {
+  const bridge = newMessagePortRpcSession<SiteBridgeRpcApi>(
     opts.port,
     new CommentsBridgeCallbacks({
       ownerId: opts.ownerId,

@@ -1,12 +1,12 @@
 import type { RpcStub } from "capnweb";
-import type { CodeCaller, DatabaseRpcApi, EnvInfo } from "@flamingo/protocol";
+import type { CodeCaller, SiteRpcApi, EnvInfo } from "@flamingo/protocol";
 
-/** `env.DB` of a page or client: the database as the caller, Security Rules enforced. */
-export type EnvDatabase = Pick<DatabaseRpcApi, "get" | "create" | "update" | "delete" | "query" | "batch">;
+/** `env.DB` of a hosted site or client: the site's database as the caller, Security Rules enforced. */
+export type EnvDatabase = Pick<SiteRpcApi, "get" | "create" | "update" | "delete" | "query" | "batch">;
 
 /** A database capability a transport holds open (one connection) for `env`, until `close()`. */
 export interface EnvConnection {
-  readonly db: RpcStub<EnvDatabase & Pick<DatabaseRpcApi, "env" | "binding">>;
+  readonly db: RpcStub<EnvDatabase & Pick<SiteRpcApi, "env" | "binding">>;
   close(): void;
 }
 

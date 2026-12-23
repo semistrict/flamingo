@@ -5,7 +5,7 @@ import {
   toFlamingoError,
   validateQueryLimit,
   type AuthContext,
-  type DatabaseSummary,
+  type SiteSummary,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { buildCollectionIndex } from "../../lib/collection-tree.ts";
@@ -150,7 +150,7 @@ export async function summarizeDatabase(
   deps: DatabaseLifecycleDependencies,
   auth: AuthContext,
   catalog: DatabaseSummarizeCatalog,
-): Promise<DatabaseSummary> {
+): Promise<SiteSummary> {
   const meta = deps.assertOrg(auth);
   deps.hydrateAuth(auth);
 
@@ -173,7 +173,7 @@ export async function summarizeDatabase(
   const apis = deps.pageApis.listIdsSync();
 
   return {
-    database: {
+    site: {
       id: meta.databaseId,
       orgId: meta.orgId,
       name: meta.name,

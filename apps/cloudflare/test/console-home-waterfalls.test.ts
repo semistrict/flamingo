@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   doNames,
   type AuthContext,
-  type DatabaseMeta,
+  type SiteMeta,
   type MemberWorkspaceState,
-  type OrgDefaultDbAccess,
+  type OrgDefaultSiteAccess,
   type OrgOverview,
 } from "@flamingo/protocol";
 import { readBouncerSession, type FlamingoSession } from "../src/bouncer.ts";
@@ -26,7 +26,7 @@ function makeSession(overrides: Partial<FlamingoSession> = {}): FlamingoSession 
     name: "Alice",
     username: "alice",
     roles: ["member"],
-    permissions: ["db:manage"],
+    permissions: ["site:manage"],
     bouncerOrgId: "borg_w39_main",
     orgName: "Wave 39 Org",
     orgSlug: "wave-39-org",
@@ -48,9 +48,9 @@ function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
     member: {
       id: "mem_org_w39_main:usr_w39_alice",
       roles: ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     },
-    dbRoles: [],
+    siteRoles: [],
     claims: {},
     scopes: ["*"],
     agent: null,
@@ -60,7 +60,7 @@ function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
   };
 }
 
-function makeDatabaseMeta(id: string, name: string): DatabaseMeta {
+function makeDatabaseMeta(id: string, name: string): SiteMeta {
   return {
     id,
     orgId: "org_w39_main",
@@ -86,8 +86,8 @@ function makeOverview(overrides: Partial<OrgOverview> = {}): OrgOverview {
     orgSlug: "wave-39-org",
     siteSubdomainBase: null,
     plan: "team",
-    defaultDbAccess: "viewer",
-    databases: [
+    defaultSiteAccess: "viewer",
+    sites: [
       makeDatabaseMeta("db_allowed", "Allowed DB"),
       makeDatabaseMeta("db_secret", "Secret DB"),
     ],
@@ -144,7 +144,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     );
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
-        databases: [],
+        sites: [],
         unreadCount: 3,
         inboxLastSeq: 12,
       }),
@@ -185,7 +185,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
         member: {
           id: `mem_${session.orgId}:${session.userId}`,
           roles: ["admin"],
-          dbGrants: ["*"],
+          siteGrants: ["*"],
         },
         isGuest: false,
       }),
@@ -195,7 +195,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     expect(getOverview).toHaveBeenCalledTimes(1);
     expect(bundle.isGuest).toBe(false);
     expect(bundle.isOrgAdmin).toBe(true);
-    expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed", "db_secret"]);
+    expect(bundle.rawOverview?.sites.map((d) => d.id)).toEqual(["db_allowed", "db_secret"]);
     expect(bundle.workspace?.unreadCount).toBe(3);
   });
 
@@ -211,7 +211,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       member: {
         id: `mem_${staleSession.orgId}:${staleSession.userId}`,
         isGuest: true,
-        dbGrants: ["db_allowed"],
+        siteGrants: ["db_allowed"],
         roles: ["guest"],
       },
     });
@@ -222,9 +222,9 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
           caller.isGuest || caller.member?.isGuest || caller.member?.roles.includes("guest"),
         );
         if (isGuest) {
-          const grants = new Set(caller.member?.dbGrants ?? []);
+          const grants = new Set(caller.member?.siteGrants ?? []);
           return makeOverview({
-            databases: [
+            sites: [
               makeDatabaseMeta("db_allowed", "Allowed DB"),
               makeDatabaseMeta("db_secret", "Secret DB"),
             ].filter((db) => grants.has(db.id)),
@@ -235,7 +235,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     );
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
-        databases: [],
+        sites: [],
         unreadCount: 1,
         inboxLastSeq: 2,
       }),
@@ -271,7 +271,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     // Must leak ZERO ungranted databases
     expect(bundle.isGuest).toBe(true);
     expect(bundle.isOrgAdmin).toBe(false);
-    expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed"]);
+    expect(bundle.rawOverview?.sites.map((d) => d.id)).toEqual(["db_allowed"]);
   });
 
   it("never calls OrgDO.getOverview speculatively for known guest sessions (session.roles includes 'guest')", async () => {
@@ -288,16 +288,16 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       member: {
         id: `mem_${guestSession.orgId}:${guestSession.userId}`,
         isGuest: true,
-        dbGrants: ["db_allowed"],
+        siteGrants: ["db_allowed"],
         roles: ["guest"],
       },
     });
 
     const getOverview = vi.fn(
       async (caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> => {
-        const grants = new Set(caller.member?.dbGrants ?? []);
+        const grants = new Set(caller.member?.siteGrants ?? []);
         return makeOverview({
-          databases: [
+          sites: [
             makeDatabaseMeta("db_allowed", "Allowed DB"),
             makeDatabaseMeta("db_secret", "Secret DB"),
           ].filter((db) => grants.has(db.id)),
@@ -306,7 +306,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     );
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
-        databases: [],
+        sites: [],
         unreadCount: 0,
         inboxLastSeq: 0,
       }),
@@ -343,32 +343,32 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     expect(getOverview).toHaveBeenCalledWith(guestCaller);
     expect(bundle.isGuest).toBe(true);
     expect(bundle.isOrgAdmin).toBe(false);
-    expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed"]);
+    expect(bundle.rawOverview?.sites.map((d) => d.id)).toEqual(["db_allowed"]);
   });
 
-  it("propagates defaultDbAccess ('none' | 'viewer' | 'editor') through buildConsoleOverview", () => {
-    const levels: ReadonlyArray<OrgDefaultDbAccess> = ["none", "viewer", "editor"];
+  it("propagates defaultSiteAccess ('none' | 'viewer' | 'editor') through buildConsoleOverview", () => {
+    const levels: ReadonlyArray<OrgDefaultSiteAccess> = ["none", "viewer", "editor"];
     for (const level of levels) {
       const overview = buildConsoleOverview(
-        makeOverview({ defaultDbAccess: level }),
+        makeOverview({ defaultSiteAccess: level }),
         null,
         { env: { SITE_SUBDOMAIN_BASE: undefined, PUBLIC_ORIGIN: undefined }, origin: "https://app.test" },
         { isOrgAdmin: true, isGuest: false },
       );
       expect(overview).not.toBeNull();
-      expect(overview?.defaultDbAccess).toBe(level);
+      expect(overview?.defaultSiteAccess).toBe(level);
     }
 
     const withoutDefault = buildConsoleOverview(
-      makeOverview({ defaultDbAccess: undefined }),
+      makeOverview({ defaultSiteAccess: undefined }),
       null,
       { env: { SITE_SUBDOMAIN_BASE: undefined, PUBLIC_ORIGIN: undefined }, origin: "https://app.test" },
       { isOrgAdmin: false, isGuest: false },
     );
-    expect(withoutDefault?.defaultDbAccess).toBeUndefined();
+    expect(withoutDefault?.defaultSiteAccess).toBeUndefined();
   });
 
-  it("renders SSR /settings/general with org defaultDbAccess pre-populated (no Loading… fallback)", async () => {
+  it("renders SSR /settings/general with org defaultSiteAccess pre-populated (no Loading… fallback)", async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -397,7 +397,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       const { session } = await readBouncerSession(sessionReq, realEnv, { refresh: false });
       expect(session).not.toBeNull();
 
-      // Set org defaultDbAccess to "editor" in OrgDO
+      // Set org defaultSiteAccess to "editor" in OrgDO
       await realEnv.ORG_DO.getByName(doNames.org(session!.orgId)).setDefaultDbAccess("editor");
 
       const res = await SELF.fetch(`${APP_ORIGIN}/console/settings/general`, {
@@ -412,7 +412,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     }
   });
 
-  it("L2: omits defaultDbAccess from OrgDO.getOverview for guest callers while keeping it for full members", async () => {
+  it("L2: omits defaultSiteAccess from OrgDO.getOverview for guest callers while keeping it for full members", async () => {
     const orgId = "org_w39_guest_default_access";
     const orgStub = realEnv.ORG_DO.getByName(doNames.org(orgId));
     await orgStub.initOrg({ orgId, name: "Guest Access Org", opsLimit: 100_000 });
@@ -421,16 +421,16 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     const memberOverview = (await orgStub.getOverview({
       uid: "usr_member_l2",
       isGuest: false,
-      member: { id: `mem_${orgId}:usr_member_l2`, roles: ["member"], dbGrants: ["*"] },
+      member: { id: `mem_${orgId}:usr_member_l2`, roles: ["member"], siteGrants: ["*"] },
     })) as unknown as OrgOverview;
-    expect(memberOverview.defaultDbAccess).toBe("editor");
+    expect(memberOverview.defaultSiteAccess).toBe("editor");
 
     const guestOverview = (await orgStub.getOverview({
       uid: "usr_guest_l2",
       isGuest: true,
-      member: { id: `mem_${orgId}:usr_guest_l2`, roles: ["guest"], isGuest: true, dbGrants: [] },
+      member: { id: `mem_${orgId}:usr_guest_l2`, roles: ["guest"], isGuest: true, siteGrants: [] },
     })) as unknown as OrgOverview;
-    expect(guestOverview.defaultDbAccess).toBeUndefined();
-    expect("defaultDbAccess" in guestOverview).toBe(false);
+    expect(guestOverview.defaultSiteAccess).toBeUndefined();
+    expect("defaultSiteAccess" in guestOverview).toBe(false);
   });
 });

@@ -1,10 +1,10 @@
 import type {
   AuditActor,
-  DatabaseFolder,
-  DatabaseMeta,
+  SiteFolder,
+  SiteMeta,
   FolderRoleGrant,
   InheritedRoleGrant,
-  OrgDefaultDbAccess,
+  OrgDefaultSiteAccess,
 } from "@flamingo/protocol";
 import {
   createFolder,
@@ -62,15 +62,15 @@ export class OrgFoldersStore {
   listSync(
     orgId: string,
     visibleDatabaseFolderIds?: ReadonlySet<string | null | undefined> | null,
-  ): DatabaseFolder[] {
+  ): SiteFolder[] {
     return listFoldersSync(this.deps.sql, orgId, visibleDatabaseFolderIds);
   }
 
-  getFolder(folderId: string): DatabaseFolder | null {
+  getFolder(folderId: string): SiteFolder | null {
     return getFolder(this.deps, folderId);
   }
 
-  listFolders(): DatabaseFolder[] {
+  listFolders(): SiteFolder[] {
     return this.listSync(this.deps.getOrgId());
   }
 
@@ -80,7 +80,7 @@ export class OrgFoldersStore {
 
   getEffectiveInheritedRolesForDatabaseSync(
     folderId: string | null,
-    defaultDbAccess: OrgDefaultDbAccess,
+    defaultDbAccess: OrgDefaultSiteAccess,
   ): InheritedRoleGrant[] {
     return getEffectiveInheritedRolesForDatabaseSync(this.deps.sql, folderId, defaultDbAccess);
   }
@@ -134,7 +134,7 @@ export class OrgFoldersStore {
     return revokeDeletedTeam(this.deps, this.state, teamId);
   }
 
-  createFolder(input: { name: string; actor?: AuditActor | null }): DatabaseFolder {
+  createFolder(input: { name: string; actor?: AuditActor | null }): SiteFolder {
     return createFolder(this.deps, input);
   }
 
@@ -142,7 +142,7 @@ export class OrgFoldersStore {
     folderId: string;
     name: string;
     actor?: AuditActor | null;
-  }): Promise<DatabaseFolder> {
+  }): Promise<SiteFolder> {
     return renameFolder(this.deps, this.state, input);
   }
 
@@ -157,7 +157,7 @@ export class OrgFoldersStore {
     databaseId: string;
     folderId: string | null;
     actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  }): Promise<SiteMeta> {
     return moveDatabase(this.deps, this.state, input);
   }
 
@@ -165,7 +165,7 @@ export class OrgFoldersStore {
     databaseIds: string[];
     folderId: string | null;
     actor?: AuditActor | null;
-  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+  }): Promise<{ moved: SiteMeta[]; folderId: string | null }> {
     return moveDatabases(this.deps, this.state, input);
   }
 }

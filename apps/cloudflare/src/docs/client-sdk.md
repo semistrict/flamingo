@@ -18,7 +18,7 @@ import { createClient } from "@flamingo/client";
 const db = createClient({
   url: "https://flamingo.semistrict.com",
   orgId: "org_your_org",
-  databaseId: "db_your_database",
+  siteId: "db_your_database",
   getToken: () => process.env.FLAMINGO_TOKEN!,
   sessionId: "ses_optional", // optional AgentSession binding
   cacheScope: "usr_alice", // optional viewer key to enable browser IndexedDB cache hydration
@@ -34,7 +34,7 @@ import { createSiteClient } from "/__flamingo/client.js";
 
 const { db, site } = await createSiteClient();
 
-site.info; // { orgId, databaseId, databaseName, viewer }
+site.info; // { orgId, siteId, databaseName, viewer }
 site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
 await db.collection("tasks").create({ title: "Review PR", status: "open" });

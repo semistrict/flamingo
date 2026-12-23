@@ -10,8 +10,8 @@ import {
   type AuthContext,
   type CheckpointRecord,
   type CreateSessionInput,
-  type DatabaseAdminRpcApi,
-  type DatabaseRpcApi,
+  type SiteAdminRpcApi,
+  type SiteRpcApi,
   type LogsQueryInput,
   type LogsQueryResponse,
   type LogsWatchInput,
@@ -26,7 +26,7 @@ import { currentMembership, orgMemberOnly, requireScope } from "../auth.ts";
 import { rpcGuard } from "../rpc-errors.ts";
 import { ConnectedDatabaseCapability, DB_INTERNAL, pageViewer, type CurrentAuth } from "./guards.ts";
 
-export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminRpcApi {
+export class DatabaseAdminCapability extends RpcTarget implements SiteAdminRpcApi {
   constructor(
     private readonly env: Env,
     private readonly auth: AuthContext,
@@ -45,7 +45,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   #stub() {
-    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
+    return this.env.DATABASE_DO.getByName(doNames.site(this.auth.orgId, this.databaseId));
   }
 
   rulesGet(): Promise<ActiveRulesBundle> {
@@ -69,11 +69,11 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   checkpoint(label?: string): Promise<CheckpointRecord> {
-    return this.#run("db:manage", (auth) => this.#stub().createCheckpoint(auth, label));
+    return this.#run("site:manage", (auth) => this.#stub().createCheckpoint(auth, label));
   }
 
   rollback(checkpointId: string) {
-    return this.#run("db:manage", (auth) => rollbackDatabase(this.env, auth, this.databaseId, checkpointId));
+    return this.#run("site:manage", (auth) => rollbackDatabase(this.env, auth, this.databaseId, checkpointId));
   }
 
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
@@ -89,7 +89,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 }
 
-export class DatabaseCapability extends ConnectedDatabaseCapability implements DatabaseRpcApi {
+export class DatabaseCapability extends ConnectedDatabaseCapability implements SiteRpcApi {
   constructor(
     worker: Env,
     auth: AuthContext,
@@ -127,11 +127,11 @@ export class DatabaseCapability extends ConnectedDatabaseCapability implements D
     return ctx.run("sessions:write", (auth) => ctx.stub(auth.orgId).closeSession(auth, sessionId));
   }
 
-  async admin(): Promise<DatabaseAdminRpcApi> {
+  async admin(): Promise<SiteAdminRpcApi> {
     return rpcGuard(async () => {
       const ctx = this[DB_INTERNAL];
-      if (!["rules:read", "rules:write", "db:manage", "org:read"].some((scope) => hasScope(ctx.auth, scope))) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks database administration scopes.");
+      if (!["rules:read", "rules:write", "site:manage", "org:read"].some((scope) => hasScope(ctx.auth, scope))) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks site administration scopes.");
       }
       const auth = orgMemberOnly(await ctx.current());
       await assertDatabaseOwner(ctx.worker, auth, ctx.databaseId);

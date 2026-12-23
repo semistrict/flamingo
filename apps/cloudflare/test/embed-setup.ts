@@ -28,8 +28,8 @@ export function databaseOwner(orgId: string, uid: string): AuthContext {
     uid,
     principalType: "user",
     issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -40,8 +40,8 @@ export function databaseOwner(orgId: string, uid: string): AuthContext {
 /** A database `owner`'s agent made, with a page. */
 export async function createPanel(owner: Person, name = "Panel") {
   const token = await agentToken(owner.who);
-  const { id } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name });
-  const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, id));
+  const { id } = await callTool<{ id: string }>(token, "site_manage", { action: "create", name });
+  const db = env.DATABASE_DO.getByName(doNames.site(owner.orgId, id));
   const auth = databaseOwner(owner.orgId, owner.uid);
   await deployTestSiteDo(
     db,

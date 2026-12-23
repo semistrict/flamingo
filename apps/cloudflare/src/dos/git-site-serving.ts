@@ -10,7 +10,7 @@ import {
   FlamingoError,
   hasScope,
   type AuthContext,
-  type PageThemeMode,
+  type SiteThemeMode,
   type StoredObjectRef,
   type UsageMetric,
 } from "@flamingo/protocol";
@@ -37,7 +37,7 @@ export interface ResolvedSitePage {
   viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
-  themeMode?: PageThemeMode;
+  themeMode?: SiteThemeMode;
   /** UTF-8 text body for inline Git blobs <= 64 KiB. */
   body?: string;
   /** Raw binary body for inline non-UTF-8 Git blobs <= 64 KiB (e.g. small PNG/ICO/WOFF2). */
@@ -59,7 +59,7 @@ export interface GitDeployManifest {
   spa?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
-  theme?: PageThemeMode;
+  theme?: SiteThemeMode;
   cacheControl?: string;
   redirects?: Record<string, string>;
 }
@@ -351,20 +351,11 @@ function parseFlamingoConfig(raw: unknown): { siteDir: string | null; manifest: 
   const siteCfg = (obj.site && typeof obj.site === "object" && !Array.isArray(obj.site)
     ? obj.site
     : null) as Record<string, unknown> | null;
-  const pagesCfg = (obj.pages && typeof obj.pages === "object" && !Array.isArray(obj.pages)
-    ? obj.pages
-    : null) as Record<string, unknown> | null;
 
-  const rawDir =
-    (typeof siteCfg?.dir === "string" ? siteCfg.dir : null) ??
-    (typeof pagesCfg?.dir === "string" ? pagesCfg.dir : null) ??
-    (typeof obj.pagesDir === "string" ? obj.pagesDir : null);
+  const rawDir = typeof siteCfg?.dir === "string" ? siteCfg.dir : null;
   const siteDir = rawDir !== null ? rawDir.trim().replace(/^\/+|\/+$/g, "") : null;
 
-  const manifest = parseDeployManifest({
-    ...(pagesCfg ?? {}),
-    ...(siteCfg ?? {}),
-  });
+  const manifest = parseDeployManifest(siteCfg ?? {});
   return { siteDir, manifest };
 }
 
@@ -538,9 +529,9 @@ export async function loadGitSiteIndex(
     } else if (configuredDir === "" || configuredDir === ".") {
       await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
     } else {
-      const pagesDirEntry = rootEntries.find((e) => e.name === "pages" && isTreeMode(e.mode));
-      if (pagesDirEntry) {
-        await walkTreeFiles(deps.sql, deps.readObject, pagesDirEntry.oid, "", files);
+      const siteDirEntry = rootEntries.find((e) => e.name === "site" && isTreeMode(e.mode));
+      if (siteDirEntry) {
+        await walkTreeFiles(deps.sql, deps.readObject, siteDirEntry.oid, "", files);
       } else if (rootEntries.some((e) => e.name === "index.html" && isBlobMode(e.mode))) {
         await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
       }
@@ -667,7 +658,7 @@ export async function resolveGitSitePage(
   const viewerIsOwner = isDatabaseOwner(hydrated);
   const hideChrome = index.manifest.hideChrome === true;
   const commentsDisabled = index.manifest.comments === false;
-  const themeMode: PageThemeMode | undefined =
+  const themeMode: SiteThemeMode | undefined =
     index.manifest.theme === "none" || index.manifest.theme === "flamingo"
       ? index.manifest.theme
       : undefined;

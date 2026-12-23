@@ -17,7 +17,7 @@ export function shellConfigFor(input: {
   chrome: boolean;
 }): ShellConfig {
   const { origin, site, page, auth } = input;
-  const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
+  const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/sites/${encodeURIComponent(site.databaseId)}`;
   const cachePartition = shellCachePartition(auth);
   return {
     orgId: site.orgId,

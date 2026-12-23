@@ -51,7 +51,7 @@ function resultText(content: unknown): string {
   return block?.text ?? "";
 }
 
-/** First binary image content block in a tool result, if any (e.g. `pages_preview`). */
+/** First binary image content block in a tool result, if any (e.g. `site_preview`). */
 function resultImage(content: unknown): { data: string; mimeType: string } | null {
   if (!Array.isArray(content)) return null;
   const block = content.find(

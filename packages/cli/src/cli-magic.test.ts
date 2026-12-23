@@ -165,17 +165,17 @@ describe("flamingo search & schema (offline)", () => {
     expect(parsed.requiredScopes).toEqual(["data:read"]);
     expect(parsed.annotations.readOnlyHint).toBe(true);
     expect(parsed.inputSchema.type).toBe("object");
-    expect(parsed.inputSchema.properties).toHaveProperty("databaseId");
+    expect(parsed.inputSchema.properties).toHaveProperty("siteId");
     expect(parsed.inputSchema.properties).toHaveProperty("collection");
 
     // Accepts MCP tool name directly too (returns full MCP schema)
-    const byTool = await runTestCli(["schema", "database_manage"], { failOnConnect: true });
+    const byTool = await runTestCli(["schema", "site_manage"], { failOnConnect: true });
     expect(byTool.code).toBe(0);
     const dbSchema = JSON.parse(byTool.stdout) as {
       mcpTool: string;
       inputSchema: { properties: { action: { enum: string[] } } };
     };
-    expect(dbSchema.mcpTool).toBe("database_manage");
+    expect(dbSchema.mcpTool).toBe("site_manage");
     expect(dbSchema.inputSchema.properties.action.enum).toContain("create");
     expect(dbSchema.inputSchema.properties.action.enum).toContain("delete");
 
@@ -245,7 +245,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
 
     const dry = await runTestCli(
-      ["records", "query", "--db", "db_1", "--collection", "tasks", "--limit", "10", "--dry-run"],
+      ["records", "query", "--site", "site_1", "--collection", "tasks", "--limit", "10", "--dry-run"],
       { failOnConnect: true, fetchCatalog },
     );
     expect(dry.code).toBe(0);
@@ -256,11 +256,11 @@ describe("universal --dry-run & destructive guard", () => {
       toolName: "records_query",
       dryRun: true,
       validated: true,
-      input: { databaseId: "db_1", collection: "tasks", limit: 10 },
+      input: { siteId: "site_1", collection: "tasks", limit: 10 },
     });
 
     // Local Zod validation failure on invalid input (still zero network)
-    const bad = await runTestCli(["database", "folder-create", "--dry-run"], {
+    const bad = await runTestCli(["site", "folder-create", "--dry-run"], {
       failOnConnect: true,
     });
     expect(bad.code).toBe(1);
@@ -282,18 +282,18 @@ describe("universal --dry-run & destructive guard", () => {
       },
     ]);
     const redactedRes = await runTestCli(
-      ["records", "mutate", "--db", "My Friendly App", "--operations", ops, "--dry-run"],
+      ["records", "mutate", "--site", "My Friendly App", "--operations", ops, "--dry-run"],
       { failOnConnect: true },
     );
     expect(redactedRes.code).toBe(0);
     const parsed = JSON.parse(redactedRes.stdout) as {
       dryRun: boolean;
       validated: boolean;
-      input: { databaseId: string; operations: Array<{ data: Record<string, unknown> }> };
+      input: { siteId: string; operations: Array<{ data: Record<string, unknown> }> };
     };
     expect(parsed.dryRun).toBe(true);
     expect(parsed.validated).toBe(true);
-    expect(parsed.input.databaseId).toBe("My Friendly App");
+    expect(parsed.input.siteId).toBe("My Friendly App");
     expect(parsed.input.operations[0]!.data).toEqual({
       name: "stripe",
       secret: "<redacted>",
@@ -325,7 +325,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Non-interactive without --force -> fails fast with exit 1 & canonical hint
     const blocked = await runTestCli(
-      ["database", "folder-delete", "--folder-id", "fld_1", "--json-errors"],
+      ["site", "folder-delete", "--folder-id", "fld_1", "--json-errors"],
       { failOnConnect: true },
     );
     expect(blocked.code).toBe(1);
@@ -335,10 +335,10 @@ describe("universal --dry-run & destructive guard", () => {
     expect(envelope.error.hint).toBe(
       "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
     );
-    expect(envelope.error.details).toMatchObject({ command: "database folder-delete", destructive: true });
+    expect(envelope.error.details).toMatchObject({ command: "site folder-delete", destructive: true });
 
     // Agent environment forces non-interactive refusal even when isInteractive is true
-    const agentBlocked = await runTestCli(["database", "folder-delete", "--folder-id", "fld_1"], {
+    const agentBlocked = await runTestCli(["site", "folder-delete", "--folder-id", "fld_1"], {
       failOnConnect: true,
       isInteractive: true,
       env: { CLAUDECODE: "1" },
@@ -354,7 +354,7 @@ describe("universal --dry-run & destructive guard", () => {
       logs: [],
       ops: { read: 0, write: 0, delete: 0, quotaRemaining: 10 },
     }));
-    const codeAllowed = await runTestCli(["code", "execute", "--db", "db_1", "--code", "export default () => 1"], {
+    const codeAllowed = await runTestCli(["code", "execute", "--site", "site_1", "--code", "export default () => 1"], {
       backend: { codeExecute },
     });
     expect(codeAllowed.code, codeAllowed.stderr).toBe(0);
@@ -362,11 +362,11 @@ describe("universal --dry-run & destructive guard", () => {
 
     const evaluate = vi.fn(async () => ({
       name: "default",
-      url: "https://example.test/sites/org_1/db_1/",
+      url: "https://example.test/sites/org_1/site_1/",
       title: "Flamingo",
       valueJson: JSON.stringify("Flamingo"),
     }));
-    const viewEvalAllowed = await runTestCli(["view", "eval", "document.title", "--db", "db_1"], {
+    const viewEvalAllowed = await runTestCli(["view", "eval", "document.title", "--site", "site_1"], {
       backend: {
         views: (() => ({
           current: () => ({ evaluate }),
@@ -378,14 +378,14 @@ describe("universal --dry-run & destructive guard", () => {
 
     // `records mutate` blocks delete ops without --force, but allows create ops without --force
     const delBlocked = await runTestCli(
-      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+      ["records", "mutate", "--site", "site_1", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
       { failOnConnect: true },
     );
     expect(delBlocked.code).toBe(1);
     expect(delBlocked.stderr).toContain("Destructive action requires --force");
 
     const createAllowed = await runTestCli(
-      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify([{ op: "create", collection: "tasks", data: { title: "Hi" } }])],
+      ["records", "mutate", "--site", "site_1", "--operations", JSON.stringify([{ op: "create", collection: "tasks", data: { title: "Hi" } }])],
       {
         backend: {
           recordsMutate: async () => ({
@@ -398,7 +398,7 @@ describe("universal --dry-run & destructive guard", () => {
     expect(createAllowed.code, createAllowed.stderr).toBe(0);
 
     // Non-destructive expanded action (`database folder-create`) does NOT require --force
-    const created = await runTestCli(["database", "folder-create", "--name", "Notes"], {
+    const created = await runTestCli(["site", "folder-create", "--name", "Notes"], {
       backend: {
         folderCreate: async () => ({
           id: "fld_new",
@@ -412,7 +412,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Destructive action WITH --force succeeds
     const forced = await runTestCli(
-      ["database", "folder-delete", "--folder-id", "fld_1", "--force"],
+      ["site", "folder-delete", "--folder-id", "fld_1", "--force"],
       { backend: { folderDelete } },
     );
     expect(forced.code, forced.stderr).toBe(0);
@@ -420,7 +420,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Destructive action WITH --dry-run succeeds offline without --force
     const preview = await runTestCli(
-      ["database", "folder-delete", "--folder-id", "fld_1", "--dry-run"],
+      ["site", "folder-delete", "--folder-id", "fld_1", "--dry-run"],
       { failOnConnect: true },
     );
     expect(preview.code).toBe(0);
@@ -436,7 +436,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Declined -> exit 1, zero network
     const declined = await runTestCli(
-      ["database", "folder-delete", "--folder-id", "fld_1"],
+      ["site", "folder-delete", "--folder-id", "fld_1"],
       {
         failOnConnect: true,
         isInteractive: true,
@@ -447,12 +447,12 @@ describe("universal --dry-run & destructive guard", () => {
       },
     );
     expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm database folder-delete? [y/N]"]);
+    expect(prompts).toEqual(["Confirm site folder-delete? [y/N]"]);
     expect(declined.stderr).toContain("Aborted.");
 
     // Confirmed -> proceeds
     const confirmed = await runTestCli(
-      ["database", "folder-delete", "--folder-id", "fld_1"],
+      ["site", "folder-delete", "--folder-id", "fld_1"],
       {
         backend: { folderDelete },
         isInteractive: true,
@@ -464,16 +464,13 @@ describe("universal --dry-run & destructive guard", () => {
     );
     expect(confirmed.code, confirmed.stderr).toBe(0);
     expect(folderDelete).toHaveBeenCalledTimes(1);
-    expect(prompts).toEqual(["Confirm database folder-delete? [y/N]", "Confirm database folder-delete? [y/N]"]);
+    expect(prompts).toEqual(["Confirm site folder-delete? [y/N]", "Confirm site folder-delete? [y/N]"]);
   });
 
   it("refuses --dry-run on every workflow without supportsDryRun (including records delete) before executing", async () => {
     const expectedDryRunWorkflows = new Set([
       "seed",
       "deploy",
-      "pages set-slug",
-      "pages rename",
-      "pages delete",
       "comments post",
       "comments reply",
       "comments resolve",
@@ -487,12 +484,12 @@ describe("universal --dry-run & destructive guard", () => {
       "records import",
       "org theme push",
       "code run",
-      "database create",
-      "database rename",
-      "database set-slug",
-      "database checkpoint",
-      "database rollback",
-      "database delete",
+      "site create",
+      "site rename",
+      "site set-slug",
+      "site checkpoint",
+      "site rollback",
+      "site delete",
       "teams create",
       "teams rename",
       "teams add-member",
@@ -520,7 +517,7 @@ describe("universal --dry-run & destructive guard", () => {
     // Regression check: `flamingo records delete tasks/1 --dry-run` NEVER deletes real data.
     const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>();
     const delDry = await runTestCli(
-      ["records", "delete", "tasks/1", "--db", "db_1", "--dry-run", "--json-errors"],
+      ["records", "delete", "tasks/1", "--site", "site_1", "--dry-run", "--json-errors"],
       { backend: { recordsMutate } },
     );
     expect(delDry.code).toBe(1);
@@ -534,7 +531,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
   });
 
-  it("guards destructive connections_manage, rules_manage, database_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
+  it("guards destructive connections_manage, rules_manage, site_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
     const blockedServerCalls: Array<{ argv: string[]; expectedCommand: string }> = [
       {
         argv: ["connections", "rotate", "--name", "github", "--revision", "rev_1"],
@@ -549,7 +546,7 @@ describe("universal --dry-run & destructive guard", () => {
         expectedCommand: "connections disconnect",
       },
       {
-        argv: ["connections", "disconnect-here", "--name", "github", "--db", "db_1", "--api", "gh"],
+        argv: ["connections", "disconnect-here", "--name", "github", "--site", "site_1", "--api", "gh"],
         expectedCommand: "connections disconnect-here",
       },
     ];
@@ -566,7 +563,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Database delete, records_mutate delete, and destructive non-dispatch names are guarded;
     // view_eval and code_execute are NOT blocked just because MCP sets destructiveHint: true.
-    const dbSpec = findCommand("database_manage")!;
+    const dbSpec = findCommand("site_manage")!;
     expect(isDestructiveInvocation(dbSpec, { action: "delete" }, true)).toBe(true);
     expect(isDestructiveInvocation(dbSpec, { action: "create" }, true)).toBe(false);
 
@@ -574,8 +571,8 @@ describe("universal --dry-run & destructive guard", () => {
     expect(isDestructiveInvocation(mutateSpec, { operations: [{ op: "delete", path: "tasks/t1" }] }, false)).toBe(true);
     expect(isDestructiveInvocation(mutateSpec, { operations: [{ op: "create", collection: "tasks", data: {} }] }, false)).toBe(false);
 
-    expect(isDestructiveInvocation(findCommand("view_eval")!, { databaseId: "db_1", expression: "document.title" }, false)).toBe(false);
-    expect(isDestructiveInvocation(findCommand("code_execute")!, { databaseId: "db_1", code: "export default () => 1" }, false)).toBe(false);
+    expect(isDestructiveInvocation(findCommand("view_eval")!, { siteId: "site_1", expression: "document.title" }, false)).toBe(false);
+    expect(isDestructiveInvocation(findCommand("code_execute")!, { siteId: "site_1", code: "export default () => 1" }, false)).toBe(false);
     expect(
       isDestructiveInvocation(
         {
@@ -585,7 +582,7 @@ describe("universal --dry-run & destructive guard", () => {
           requiredScopes: ["data:read"],
           inputSchema: { type: "object", properties: {} },
         },
-        { databaseId: "db_1", code: "export default () => 1" },
+        { siteId: "site_1", code: "export default () => 1" },
         false,
       ),
     ).toBe(false);
@@ -624,7 +621,7 @@ describe("universal --dry-run & destructive guard", () => {
 
   it("guards destructive native workflows (records delete) while respecting --force and interactive confirmation", async () => {
     // records delete: blocked without --force, prompts interactively, succeeds with --force
-    const delBlocked = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1", "--json-errors"], {
+    const delBlocked = await runTestCli(["records", "delete", "tasks/t1", "--site", "site_1", "--json-errors"], {
       failOnConnect: true,
     });
     expect(delBlocked.code).toBe(1);
@@ -638,7 +635,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
 
     const delDeclinedPrompts: string[] = [];
-    const delDeclined = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1"], {
+    const delDeclined = await runTestCli(["records", "delete", "tasks/t1", "--site", "site_1"], {
       failOnConnect: true,
       isInteractive: true,
       confirm: async (prompt) => {
@@ -654,7 +651,7 @@ describe("universal --dry-run & destructive guard", () => {
       results: [{ deleted: true, path: "tasks/t1" }],
       ops: { read: 0, write: 0, delete: 1, quotaRemaining: 10 },
     }));
-    const delForced = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1", "--force"], {
+    const delForced = await runTestCli(["records", "delete", "tasks/t1", "--site", "site_1", "--force"], {
       backend: { recordsMutate },
     });
     expect(delForced.code, delForced.stderr).toBe(0);
@@ -723,8 +720,8 @@ describe("universal --dry-run & destructive guard", () => {
       [
         "apis",
         "fetch",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--url",
         "https://api.example.com/v1/items",
         "--headers",
@@ -776,7 +773,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Non-object string `query` (e.g. `assets read --query needle`) is preserved.
     const assetsDry = await runTestCli(
-      ["assets", "read", "--db", "db_1", "--path", "flamingo:pages/home", "--query", "needle", "--dry-run"],
+      ["assets", "read", "--site", "site_1", "--path", "flamingo:pages/home", "--query", "needle", "--dry-run"],
       { failOnConnect: true },
     );
     expect(assetsDry.code, assetsDry.stderr).toBe(0);
@@ -788,18 +785,18 @@ describe("universal --dry-run & destructive guard", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 3. --db Name Resolution, Agent Detection, Adaptive JSON & --quiet   */
+/* 3. --site Name Resolution, Agent Detection, Adaptive JSON & --quiet   */
 /* ------------------------------------------------------------------ */
 
-describe("--db resolution, agent detection, adaptive JSON, and --quiet", () => {
+describe("--site resolution, agent detection, adaptive JSON, and --quiet", () => {
   const overview: OrgOverview = {
     orgId: "org_1",
     name: "Acme",
     plan: "pro",
-    databases: [
-      { id: "db_tasks_1", orgId: "org_1", ownerId: null, name: "Tasks App", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
-      { id: "db_dup_1", orgId: "org_1", ownerId: null, name: "Sandbox", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
-      { id: "db_dup_2", orgId: "org_1", ownerId: null, name: "sandbox", folderId: null, createdAt: "2026-01-02T00:00:00Z" },
+    sites: [
+      { id: "site_tasks_1", orgId: "org_1", ownerId: null, name: "Tasks App", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
+      { id: "site_dup_1", orgId: "org_1", ownerId: null, name: "Sandbox", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
+      { id: "site_dup_2", orgId: "org_1", ownerId: null, name: "sandbox", folderId: null, createdAt: "2026-01-02T00:00:00Z" },
     ],
     folders: [],
     agents: [],
@@ -814,51 +811,51 @@ describe("--db resolution, agent detection, adaptive JSON, and --quiet", () => {
     },
   };
 
-  it("resolves friendly --db names case-insensitively, caches per invocation, prints to stderr, and respects -q/--quiet", async () => {
+  it("resolves friendly --site names case-insensitively, caches per invocation, prints to stderr, and respects -q/--quiet", async () => {
     const orgOverview = vi.fn(async () => overview);
     const recordsQuery = vi.fn(async () => emptyPage);
 
-    const res = await runTestCli(["records", "query", "--db", "tasks app", "--collection", "items"], {
+    const res = await runTestCli(["records", "query", "--site", "tasks app", "--collection", "items"], {
       backend: { orgOverview, recordsQuery },
     });
     expect(res.code).toBe(0);
-    expect(res.stderr).toContain("Using database: Tasks App (db_tasks_1)");
+    expect(res.stderr).toContain("Using site: Tasks App (site_tasks_1)");
     expect(orgOverview).toHaveBeenCalledTimes(1);
-    expect(recordsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_tasks_1" }));
+    expect(recordsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_tasks_1" }));
 
     // Quiet mode suppresses stderr status chatter while still emitting JSON stdout
-    const quietRes = await runTestCli(["records", "query", "--db", "Tasks App", "--collection", "items", "-q"], {
+    const quietRes = await runTestCli(["records", "query", "--site", "Tasks App", "--collection", "items", "-q"], {
       backend: { orgOverview, recordsQuery },
     });
     expect(quietRes.code).toBe(0);
     expect(quietRes.stderr).toBe("");
     expect(JSON.parse(quietRes.stdout)).toEqual(emptyPage);
 
-    // Works in workflows too (and shares overview cache across resolveDatabaseId + resolveOrgId)
+    // Works in workflows too (and shares overview cache across resolveSiteId + resolveOrgId)
     const overviewForWf = vi.fn(async () => overview);
-    const wfRes = await runTestCli(["records", "export", "--collection", "items", "--db", "Tasks App"], {
+    const wfRes = await runTestCli(["records", "export", "--collection", "items", "--site", "Tasks App"], {
       backend: { orgOverview: overviewForWf, recordsQuery },
     });
     expect(wfRes.code).toBe(0);
-    expect(wfRes.stderr).toContain("Using database: Tasks App (db_tasks_1)");
-    expect(recordsQuery).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_tasks_1" }));
+    expect(wfRes.stderr).toContain("Using site: Tasks App (site_tasks_1)");
+    expect(recordsQuery).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_tasks_1" }));
 
     // Ambiguous name lists all matches
-    const ambiguous = await runTestCli(["records", "query", "--db", "Sandbox", "--collection", "items"], {
+    const ambiguous = await runTestCli(["records", "query", "--site", "Sandbox", "--collection", "items"], {
       backend: { orgOverview },
     });
     expect(ambiguous.code).toBe(1);
     expect(ambiguous.stderr).toContain("ambiguous");
-    expect(ambiguous.stderr).toContain("db_dup_1");
-    expect(ambiguous.stderr).toContain("db_dup_2");
+    expect(ambiguous.stderr).toContain("site_dup_1");
+    expect(ambiguous.stderr).toContain("site_dup_2");
 
     // Missing name prints helpful hint listing available databases (even when -q is set, errors still print)
-    const missing = await runTestCli(["records", "query", "--db", "Ghost DB", "--collection", "items", "-q"], {
+    const missing = await runTestCli(["records", "query", "--site", "Ghost DB", "--collection", "items", "-q"], {
       backend: { orgOverview },
     });
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain("NOT_FOUND:");
-    expect(missing.stderr).toContain("Tasks App (db_tasks_1)");
+    expect(missing.stderr).toContain("Tasks App (site_tasks_1)");
   });
 
   it("detects all 13 coding-agent and CI environments and sets X-Flamingo-Agent-Name cleanly", async () => {
@@ -880,7 +877,7 @@ describe("--db resolution, agent detection, adaptive JSON, and --quiet", () => {
 
     // Passed through to transport as agentName (which sets X-Flamingo-Agent-Name)
     let seenAgent: string | undefined;
-    const res = await runTestCli(["records", "query", "--db", "db_1", "--collection", "tasks"], {
+    const res = await runTestCli(["records", "query", "--site", "site_1", "--collection", "tasks"], {
       backend: { recordsQuery: async () => emptyPage },
       env: { GEMINI_CLI: "1" },
       onTransport: ({ agentName }) => {
@@ -1206,14 +1203,16 @@ describe("flamingo complete (bash, zsh, fish & offline -- handler)", () => {
     // Nested 3-level subcommands (`org theme pull|push`)
     expect(await complete("org", "theme", "")).toEqual(["pull", "push"]);
 
-    // Flattened database subcommands (no `manage`!)
-    const dbSub = await complete("database", "");
-    expect(dbSub).toContain("create");
-    expect(dbSub).toContain("delete");
-    expect(dbSub).toContain("rollback");
-    expect(dbSub).toContain("folder-create");
-    expect(dbSub).not.toContain("manage");
-    expect(await complete("database", "del")).toEqual(["delete"]);
+    // Flattened site subcommands (no `manage`!)
+    const siteSub = await complete("site", "");
+    expect(siteSub).toContain("create");
+    expect(siteSub).toContain("delete");
+    expect(siteSub).toContain("rollback");
+    expect(siteSub).toContain("folder-create");
+    expect(siteSub).toContain("check");
+    expect(siteSub).toContain("preview");
+    expect(siteSub).not.toContain("manage");
+    expect(await complete("site", "del")).toEqual(["delete"]);
 
     // Flattened multi-word subcommands (`view edit`)
     expect(await complete("view", "edit", "")).toEqual(["append", "cancel", "finish", "set", "start"]);
@@ -1227,9 +1226,10 @@ describe("flamingo complete (bash, zsh, fish & offline -- handler)", () => {
     // Flags (including `--help` after `--` without triggering help output!)
     const queryFlags = await complete("records", "query", "--l");
     expect(queryFlags).toContain("--limit");
-    const globalFlags = await complete("--d");
-    expect(globalFlags).toContain("--db");
-    expect(globalFlags).toContain("--dry-run");
+    const globalFlags = await complete("--s");
+    expect(globalFlags).toContain("--site");
+    expect(globalFlags).toContain("--server");
+    expect(await complete("--d")).toContain("--dry-run");
     expect(await complete("--h")).toContain("--help");
 
     // Expanded connections flags do NOT include `--action`
@@ -1238,6 +1238,6 @@ describe("flamingo complete (bash, zsh, fish & offline -- handler)", () => {
     expect(rotateFlags).not.toContain("--action");
 
     // Completing a string flag value does not emit unrelated flags
-    expect(await complete("records", "query", "--db", "")).toEqual([]);
+    expect(await complete("records", "query", "--site", "")).toEqual([]);
   });
 });

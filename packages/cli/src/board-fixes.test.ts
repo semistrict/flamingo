@@ -15,8 +15,8 @@ const TEST_AUTH: AuthContext = {
   principalType: "user",
   uid: "usr_cli",
   issuer: null,
-  member: { id: "mem_org_cli:usr_cli", roles: ["admin"], dbGrants: ["*"] },
-  dbRoles: ["owner"],
+  member: { id: "mem_org_cli:usr_cli", roles: ["admin"], siteGrants: ["*"] },
+  siteRoles: ["owner"],
   agent: null,
   session: null,
   claims: {},
@@ -28,16 +28,16 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
     get(_target, prop: string) {
       return async (_auth: AuthContext, input: unknown) => {
         calls.push({ tool: prop, input });
-        if (prop === "databaseCreate") {
+        if (prop === "siteCreate") {
           return {
-            id: "db_created",
+            id: "site_created",
             orgId: "org_cli",
             name: (input as { name?: string }).name ?? "app",
             ownerId: "usr_cli",
             createdAt: "2026-12-06T00:00:00.000Z",
           };
         }
-        if (prop === "pagesPreview") {
+        if (prop === "sitePreview") {
           return {
             mimeType: "image/png",
             device: "desktop",
@@ -167,7 +167,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "Demo" }));
     await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if true;\n}\n");
     await writeFile(join(projDir, "seed.json"), JSON.stringify([{ collection: "items", id: "i1", data: { ok: true } }]));
-    await writeFile(join(projDir, ".flamingo.json"), JSON.stringify({ db: "db_from_proj", server: "https://example.test" }));
+    await writeFile(join(projDir, ".flamingo.json"), JSON.stringify({ site: "site_from_proj", server: "https://example.test" }));
 
     const calls: Array<{ tool: string; input: unknown }> = [];
     const { io, out, err } = captureIo(tmp);
@@ -177,8 +177,8 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
     expect(err).toEqual([]);
     expect(code).toBe(0);
-    const res = JSON.parse(out.join("\n")) as { databaseId: string };
-    expect(res.databaseId).toBe("db_from_proj");
+    const res = JSON.parse(out.join("\n")) as { siteId: string };
+    expect(res.siteId).toBe("site_from_proj");
   });
 
   it("#16583: seed --dry-run validates offline without a database and rejects invalid seed IDs before connecting", async () => {
@@ -225,40 +225,40 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
-    // `database create` workflow returns pageAuthoring guidance
+    // `database create` workflow returns siteAuthoring guidance
     const c0 = captureIo(tmp);
-    const code0 = await runCli(["database", "create", "Board", "--folder", "fld_123"], {
+    const code0 = await runCli(["site", "create", "Board", "--folder", "fld_123"], {
       io: c0.io,
       transport,
     });
     expect(c0.err).toEqual([]);
     expect(code0).toBe(0);
     expect(calls[0]).toEqual({
-      tool: "databaseCreate",
+      tool: "siteCreate",
       input: { name: "Board", folderId: "fld_123" },
     });
-    expect(JSON.parse(c0.out.join("\n")).pageAuthoring).toMatchObject({
+    expect(JSON.parse(c0.out.join("\n")).siteAuthoring).toMatchObject({
       appearance: "system", guidelines: "Use Macaw semantic tokens.", guide: expect.stringContaining("org inspect theme"),
     });
     calls.length = 0;
 
     // Canonical kebab-case option `--folder-id` works directly on flattened server commands
     const c1 = captureIo(tmp);
-    const code1 = await runCli(["database", "update", "--db", "db_1", "--folder-id", "fld_123"], {
+    const code1 = await runCli(["site", "update", "--site", "site_1", "--folder-id", "fld_123"], {
       io: c1.io,
       transport,
     });
     expect(c1.err).toEqual([]);
     expect(code1).toBe(0);
     expect(calls[0]).toEqual({
-      tool: "databaseMove",
-      input: { databaseId: "db_1", folderId: "fld_123" },
+      tool: "siteMove",
+      input: { siteId: "site_1", folderId: "fld_123" },
     });
     calls.length = 0;
 
     // camelCase `--folderId` is rejected with a did-you-mean hint for `--folder-id`
     const cCamel = captureIo(tmp);
-    const codeCamel = await runCli(["database", "update", "--db", "db_1", "--folderId", "fld_123"], {
+    const codeCamel = await runCli(["site", "update", "--site", "site_1", "--folderId", "fld_123"], {
       io: cCamel.io,
       transport,
     });
@@ -270,19 +270,19 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await writeFile(htmlFile, "<h1>From File</h1>");
     const c2 = captureIo(tmp);
     const code2 = await runCli(
-      ["pages", "preview", "--db", "db_1", "--html", `@${htmlFile}`, "--full-page", "false"],
+      ["site", "preview", "--site", "site_1", "--html", `@${htmlFile}`, "--full-page", "false"],
       { io: c2.io, transport },
     );
     expect(c2.err).toEqual([]);
     expect(code2).toBe(0);
     expect(calls[0]).toMatchObject({
-      tool: "pagesPreview",
-      input: { databaseId: "db_1", html: "<h1>From File</h1>", fullPage: false },
+      tool: "sitePreview",
+      input: { siteId: "site_1", html: "<h1>From File</h1>", fullPage: false },
     });
 
     // Unknown close option suggests canonical kebab-case option
     const c3 = captureIo(tmp);
-    const code3 = await runCli(["database", "update", "--db", "db_1", "--folder-i"], {
+    const code3 = await runCli(["site", "update", "--site", "site_1", "--folder-i"], {
       io: c3.io,
       transport,
     });
@@ -308,18 +308,18 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     const c1 = captureIo(tmp);
     expect(
       await runCli(
-        ["roles", "set", "usr_alice", "approver,reviewer", "--db", "db_1"],
+        ["roles", "set", "usr_alice", "approver,reviewer", "--site", "site_1"],
         { io: c1.io, transport },
       ),
     ).toBe(0);
     expect(c1.err).toEqual([]);
     expect(calls[0]).toEqual({
       tool: "rolesSet",
-      input: { databaseId: "db_1", principalId: "usr_alice", roles: ["approver", "reviewer"] },
+      input: { siteId: "site_1", principalId: "usr_alice", roles: ["approver", "reviewer"] },
     });
 
     const c2 = captureIo(tmp);
-    expect(await runCli(["roles", "list", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
+    expect(await runCli(["roles", "list", "--site", "site_1"], { io: c2.io, transport })).toBe(0);
     expect(c2.err).toEqual([]);
     expect(JSON.parse(c2.out.join("\n"))).toEqual({
       roles: [{ principalId: "usr_a", roles: ["approver"] }],

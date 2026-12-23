@@ -1,7 +1,7 @@
 import type {
   AuditActor,
   AuthContext,
-  DatabaseSummary,
+  SiteSummary,
   UsageMetric,
 } from "@flamingo/protocol";
 import { inspectOverview, summarizeDatabase } from "./lifecycle/inspection.ts";
@@ -210,7 +210,7 @@ export class DatabaseLifecycleStore {
   async summarize(
     auth: AuthContext,
     catalog: DatabaseSummarizeCatalog,
-  ): Promise<DatabaseSummary> {
+  ): Promise<SiteSummary> {
     return summarizeDatabase(this.deps, auth, catalog);
   }
 

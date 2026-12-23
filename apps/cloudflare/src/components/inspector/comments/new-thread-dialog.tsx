@@ -53,7 +53,7 @@ export function NewThreadDialog({
       const routeText = route.trim() || "/";
       const quoteText = quote.trim();
       const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(databaseId)}/comments`,
+        `/api/console/sites/${encodeURIComponent(databaseId)}/comments`,
         {
           method: "POST",
           headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),

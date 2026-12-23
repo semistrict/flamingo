@@ -45,7 +45,7 @@ function ConsoleWorkspaceLayout() {
               <span>Sign in required</span>
             </CardTitle>
             <CardDescription>
-              Sign in with Bouncer to view your workspace, inbox, and databases.
+              Sign in with Bouncer to view your workspace, inbox, and sites.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">

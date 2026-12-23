@@ -25,8 +25,8 @@ describe("@flamingo/mcp", () => {
       "teams_manage",
       "inbox_read",
       "inbox_manage",
-      "database_inspect",
-      "database_manage",
+      "site_inspect",
+      "site_manage",
       "rules_inspect",
       "roles_manage",
       "records_get",
@@ -37,7 +37,7 @@ describe("@flamingo/mcp", () => {
       "assets_read",
       "assets_write",
       "comments_manage",
-      "pages_preview",
+      "site_preview",
       "connections_catalog",
       "apis_manage",
       "connections_connect",
@@ -62,9 +62,9 @@ describe("@flamingo/mcp", () => {
 
     const manager = await toolNames(testAuth(["connections:manage"]));
     expect(manager).toEqual(["connections_inspect", "connections_manage", "docs_get"]);
-    const dbManager = await toolNames(testAuth(["db:manage"]));
-    expect(dbManager).toEqual([
-      "database_manage",
+    const siteManager = await toolNames(testAuth(["site:manage"]));
+    expect(siteManager).toEqual([
+      "site_manage",
       "apis_manage",
       "docs_get",
     ]);
@@ -73,11 +73,11 @@ describe("@flamingo/mcp", () => {
     expect(memberOrg).toContain("org_inspect");
     expect(memberOrg).toContain("inbox_read");
     expect(memberOrg).toContain("inbox_manage");
-    expect(memberOrg).toContain("database_inspect");
+    expect(memberOrg).toContain("site_inspect");
     expect(memberOrg).not.toContain("org_manage");
     expect(memberOrg).not.toContain("teams_manage");
     expect(await toolNames(testAuth(["org:manage"]))).toContain("teams_manage");
-    expect(memberOrg).not.toContain("database_manage");
+    expect(memberOrg).not.toContain("site_manage");
 
     const readOnly = await toolNames(testAuth(["data:read"]));
     expect(readOnly).toEqual([
@@ -87,7 +87,7 @@ describe("@flamingo/mcp", () => {
       "logs_read",
       "assets_read",
       "comments_manage",
-      "pages_preview",
+      "site_preview",
       "apis_manage",
       "code_execute",
       "code_describe",
@@ -100,18 +100,17 @@ describe("@flamingo/mcp", () => {
     expect(await toolNames(testAuth(["data:write"]))).toContain("comments_manage");
   });
 
-  it("advertises CLI pull/sync workflow, hosted-page theme CSS variables, and pages_preview in server instructions", async () => {
+  it("advertises CLI clone/deploy workflow, hosted-site theme CSS variables, and site_preview in server instructions", async () => {
     const client = await connect({ backend: stubBackend({}), auth: testAuth(["org:read"]) });
     const instructions = client.getInstructions() ?? "";
-    expect(instructions).toContain("flamingo pull");
-    expect(instructions).toContain("flamingo sync");
-    expect(instructions).toContain("pages push");
+    expect(instructions).toContain("flamingo clone");
+    expect(instructions).toContain("flamingo deploy");
     expect(instructions).toContain("--background");
     expect(instructions).toContain("transparent");
     expect(instructions).toContain("16px");
     expect(instructions).toContain("height: 100%");
     expect(instructions).toContain("org_inspect");
-    expect(instructions).toContain("pages_preview");
+    expect(instructions).toContain("site_preview");
   });
 
   it("runs a tool's command with defaults applied and meters the call", async () => {
@@ -126,13 +125,13 @@ describe("@flamingo/mcp", () => {
 
     const result = await client.callTool({
       name: "records_query",
-      arguments: { databaseId: "db_1", collection: "tasks" },
+      arguments: { siteId: "db_1", collection: "tasks" },
     });
 
     expect(result.isError).toBeFalsy();
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ nextCursor: null });
     expect(recordsQuery).toHaveBeenCalledWith(auth, {
-      databaseId: "db_1",
+      siteId: "db_1",
       query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 25, explain: false },
     });
     expect(recordToolCall).toHaveBeenCalledWith(auth, "records_query", "db_1");
@@ -164,7 +163,7 @@ describe("@flamingo/mcp", () => {
       auth: testAuth(),
     });
 
-    const result = await client.callTool({ name: "rules_inspect", arguments: { databaseId: "db_x" } });
+    const result = await client.callTool({ name: "rules_inspect", arguments: { siteId: "db_x" } });
 
     expect(result.isError).toBe(true);
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
@@ -208,9 +207,9 @@ describe("@flamingo/mcp", () => {
     ]);
   });
 
-  it("returns pages_preview as a JSON metadata text block plus an MCP image content block", async () => {
+  it("returns site_preview as a JSON metadata text block plus an MCP image content block", async () => {
     const pngBase64 = btoa("\x89PNG\r\n\x1a\n");
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async () => ({
       screenshotBase64: pngBase64,
       mimeType: "image/png",
       device: "desktop",
@@ -230,11 +229,11 @@ describe("@flamingo/mcp", () => {
       pageErrors: [],
       failedRequests: [],
     }));
-    const client = await connect({ backend: stubBackend({ pagesPreview }), auth: testAuth(["data:read"]) });
+    const client = await connect({ backend: stubBackend({ sitePreview }), auth: testAuth(["data:read"]) });
 
     const result = await client.callTool({
-      name: "pages_preview",
-      arguments: { databaseId: "db_1", width: 728, colorScheme: "dark" },
+      name: "site_preview",
+      arguments: { siteId: "db_1", width: 728, colorScheme: "dark" },
     });
 
     expect(result.isError).toBeFalsy();
@@ -253,15 +252,15 @@ describe("@flamingo/mcp", () => {
     expect(meta).not.toHaveProperty("screenshotBase64");
     expect(content[1]).toEqual({ type: "image", data: pngBase64, mimeType: "image/png" });
 
-    // Neither databaseId nor html -> canonical INVALID_QUERY error
-    const missing = await client.callTool({ name: "pages_preview", arguments: {} });
+    // Neither siteId nor html -> canonical INVALID_QUERY error
+    const missing = await client.callTool({ name: "site_preview", arguments: {} });
     expect(missing.isError).toBe(true);
     expect(JSON.parse((missing.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
       error: { code: "INVALID_QUERY" },
     });
 
-    // route without databaseId -> canonical INVALID_QUERY error
-    const routeOnly = await client.callTool({ name: "pages_preview", arguments: { route: "/tasks" } });
+    // route without siteId -> canonical INVALID_QUERY error
+    const routeOnly = await client.callTool({ name: "site_preview", arguments: { route: "/tasks" } });
     expect(routeOnly.isError).toBe(true);
     expect(JSON.parse((routeOnly.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
       error: { code: "INVALID_QUERY" },

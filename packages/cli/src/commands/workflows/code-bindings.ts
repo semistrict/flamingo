@@ -9,7 +9,7 @@ import {
   type EnvEntryDescription,
   type EnvEntryInfo,
 } from "@flamingo/protocol";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Code & Bindings" as const;
@@ -123,9 +123,9 @@ const bindingsListCommand: CliCommand = {
   description:
     "Shortcut for bindings_manage({ action: 'list' }). Lists every deployed stored binding's name, description, version, and source.",
   async run(ctx) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("bindings_manage", {
-      databaseId,
+      siteId,
       action: "list",
     });
     printJson(ctx.io, result);
@@ -135,7 +135,7 @@ const bindingsListCommand: CliCommand = {
 const codeRunCommand: CliCommand = {
   path: ["code", "run"],
   category: CATEGORY,
-  summary: "Execute a TypeScript/JS module against a database (inline, @file, or - for stdin)",
+  summary: "Execute a TypeScript/JS module against a site (inline, @file, or - for stdin)",
   supportsDryRun: true,
   description:
     "Shortcut for code_execute({ code }). Pass inline TypeScript/JavaScript code (prefix '@@' to pass literal code starting with '@'), @<file> to read from disk, or '-' for stdin. Pass --dry-run to validate and preview offline.",
@@ -161,12 +161,12 @@ const codeRunCommand: CliCommand = {
     const code = validateCodeSource(rawCode, "code", "Code");
     const payload = { code };
     if (options["dry-run"] === true) {
-      printCommandDryRun(ctx, "code run", "code_execute", payload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "code run", "code_execute", payload, { requiresSiteId: true });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("code_execute", {
-      databaseId,
+      siteId,
       code,
     });
     printJson(ctx.io, result);
@@ -178,7 +178,7 @@ const codeTypesCommand: CliCommand = {
   category: CATEGORY,
   summary: "Inspect env entries and TypeScript declarations for code_execute & bindings",
   description:
-    "Shortcut for code_describe({ databaseId, name? }). Pass --raw to print raw .d.ts declarations directly to stdout (e.g. 'flamingo code types --raw > flamingo-env.d.ts').",
+    "Shortcut for code_describe({ siteId, name? }). Pass --raw to print raw .d.ts declarations directly to stdout (e.g. 'flamingo code types --raw > flamingo-env.d.ts').",
   positionals: [{ name: "name", optional: true }],
   options: {
     raw: {
@@ -198,11 +198,11 @@ const codeTypesCommand: CliCommand = {
       }
       name = trimmed;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const connection = await ctx.connect();
 
     if (name !== undefined) {
-      const detail = await connection.call("code_describe", { databaseId, name });
+      const detail = await connection.call("code_describe", { siteId, name });
       if (!rawMode) {
         printJson(ctx.io, detail);
         return;
@@ -218,7 +218,7 @@ const codeTypesCommand: CliCommand = {
       return;
     }
 
-    const overview = await connection.call("code_describe", { databaseId });
+    const overview = await connection.call("code_describe", { siteId });
     if (!rawMode) {
       printJson(ctx.io, overview);
       return;
@@ -238,12 +238,12 @@ const codeTypesCommand: CliCommand = {
 
     const [coreDetail, ...bindingDetails] = await Promise.all([
       coreEntry && !inlineCore
-        ? connection.call("code_describe", { databaseId, name: coreEntry.name })
+        ? connection.call("code_describe", { siteId, name: coreEntry.name })
         : Promise.resolve(inlineCore),
       ...bindingEntries.map((entry) =>
         hasInlineTypes(entry)
           ? Promise.resolve(entry)
-          : connection.call("code_describe", { databaseId, name: entry.name }),
+          : connection.call("code_describe", { siteId, name: entry.name }),
       ),
     ]);
 

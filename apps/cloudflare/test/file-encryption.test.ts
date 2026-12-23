@@ -83,7 +83,7 @@ async function expectUnreadableWithoutItsKey(objectKey: string) {
 
 /** Small upload through the Worker's proxy endpoint. */
 async function proxyUpload(org: Org, databaseId: string, filename: string, mimeType: string, body: string) {
-  const res = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=${filename}`, {
+  const res = await SELF.fetch(`${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=${filename}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${org.accessToken}`, "Content-Type": mimeType },
     body,
@@ -144,7 +144,7 @@ describe("file encryption", () => {
     // Inline upload (assets_write with action='upload' and contentBase64).
     const inline = await org.mcp<{ assetId: string }>("assets_write", {
       action: "upload",
-      databaseId,
+      siteId: databaseId,
       filename: "inline.txt",
       mimeType: "text/plain",
       contentBase64: btoa(`inline ${CANARY}`),
@@ -461,7 +461,7 @@ describe("file encryption", () => {
     const put = proto.put;
     proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
       if (key === before!.object_key) {
-        const stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+        const stub = env.DATABASE_DO.getByName(doNames.site(org.orgId, databaseId));
         const expiry = await runInDurableObject(stub, (_i, state) =>
           state.storage.sql.exec<{ expires_at: number }>("SELECT expires_at FROM _assets WHERE id = ?", intent.assetId).one().expires_at,
         );
@@ -525,7 +525,7 @@ describe("file encryption", () => {
     proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
       if (key.includes(intent.assetId)) {
         proto.put = put;
-        const stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+        const stub = env.DATABASE_DO.getByName(doNames.site(org.orgId, databaseId));
         await stub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
       }
       return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);

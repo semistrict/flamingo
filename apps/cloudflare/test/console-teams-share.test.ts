@@ -39,7 +39,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
           org_name: "Wave4D Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const memberCookie = await fakeBouncer.signIn({
@@ -50,7 +50,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
           org_name: "Wave4D Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const guestCookie = await fakeBouncer.signIn({
@@ -265,7 +265,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
           org_name: "Share Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const ownerCookie = await fakeBouncer.signIn({
@@ -276,7 +276,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
           org_name: "Share Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const peerCookie = await fakeBouncer.signIn({
@@ -287,7 +287,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
           org_name: "Share Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const guestCookie = await fakeBouncer.signIn({
@@ -342,7 +342,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       const designTeam = (await teamRes.json()) as Team;
 
       // Owner creates a database (automatically becomes database owner)
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(ownerCookie, true),
         body: JSON.stringify({ name: "Project Atlas" }),
@@ -353,14 +353,14 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       // Non-owner peer & guest are denied reading/writing roles and deleting the DB
       expect(
         (
-          await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`, {
+          await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`, {
             headers: sameOriginHeaders(peerCookie),
           })
         ).status,
       ).toBe(403);
       expect(
         (
-          await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`, {
+          await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`, {
             method: "PUT",
             headers: sameOriginHeaders(guestCookie, true),
             body: JSON.stringify({ principalId: guestUserId, roles: ["editor"] }),
@@ -369,7 +369,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       ).toBe(403);
       expect(
         (
-          await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`, {
+          await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}`, {
             method: "DELETE",
             headers: sameOriginHeaders(peerCookie),
           })
@@ -377,7 +377,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       ).toBe(403);
       expect(
         (
-          await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`, {
+          await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}`, {
             method: "DELETE",
             headers: sameOriginHeaders(guestCookie),
           })
@@ -386,7 +386,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
 
       // Owner grants role to peer user and to design team using `team:<teamId>`
       const grantUserRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`,
         {
           method: "PUT",
           headers: sameOriginHeaders(ownerCookie, true),
@@ -396,7 +396,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       expect(grantUserRes.status).toBe(200);
 
       const grantTeamRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`,
         {
           method: "PUT",
           headers: sameOriginHeaders(ownerCookie, true),
@@ -407,7 +407,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
 
       // Owner inspects share state: grants have resolved member names/emails and team name/slug
       const shareStateRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`,
         { headers: sameOriginHeaders(ownerCookie) },
       );
       expect(shareStateRes.status).toBe(200);
@@ -441,31 +441,31 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
 
       // Last-owner safeguard: non-admin sole owner cannot revoke themselves
       const revokeSelfRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles/${encodeURIComponent(ownerUserId)}`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles/${encodeURIComponent(ownerUserId)}`,
         { method: "DELETE", headers: sameOriginHeaders(ownerCookie) },
       );
       expect(revokeSelfRes.status).toBe(403);
 
       // Owner revokes team grant
       const revokeTeamRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles/${encodeURIComponent(`team:${designTeam.id}`)}`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles/${encodeURIComponent(`team:${designTeam.id}`)}`,
         { method: "DELETE", headers: sameOriginHeaders(ownerCookie) },
       );
       expect(revokeTeamRes.status).toBe(200);
       const afterRevokeRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/roles`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/roles`,
         { headers: sameOriginHeaders(ownerCookie) },
       );
       const afterRevoke = (await afterRevokeRes.json()) as DatabaseShareState;
       expect(afterRevoke.grants.some((g) => g.principalId === designTeam.id)).toBe(false);
 
-      // Owner deletes database cleanly via DELETE /api/console/databases/:id
+      // Owner deletes database cleanly via DELETE /api/console/sites/:id
       const deleteDbRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}`,
+        `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}`,
         { method: "DELETE", headers: sameOriginHeaders(ownerCookie) },
       );
       expect(deleteDbRes.status).toBe(200);
-      expect(await deleteDbRes.json()).toEqual({ deleted: true, databaseId: dbMeta.id });
+      expect(await deleteDbRes.json()).toEqual({ deleted: true, siteId: dbMeta.id });
 
       const metaAfterDelete = await env.ORG_DO.getByName(doNames.org(dbMeta.orgId)).getDatabaseMeta(dbMeta.id);
       expect(metaAfterDelete).toBeNull();

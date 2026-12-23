@@ -36,7 +36,7 @@ describe("Console path routing — pure helpers", () => {
       "/console/inbox",
       "/console/starred",
       "/console/folders/fld_1",
-      "/console/databases/db_1/rules",
+      "/console/sites/db_1/rules",
       "/console/settings/connections",
       "/docs",
       "/docs/getting-started",
@@ -149,7 +149,7 @@ describe("Console path routing — SSR routes and route-scoped Settings loaders"
         org_id: "org_router_test",
         org_name: "Router Org",
         roles: ["admin"],
-        permissions: ["db:manage"],
+        permissions: ["site:manage"],
       });
       const cookie = await fakeBouncer.signIn({ id_token });
       const headers = { Cookie: cookie };

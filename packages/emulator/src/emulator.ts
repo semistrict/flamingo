@@ -51,15 +51,15 @@ export interface StartEmulatorOptions {
   /** Optional project directory used to derive a stable per-project default `dataDir` and load local config. */
   projectDir?: string;
   /** Optional local directory of static site files served straight from disk (zero DB/Git upload on save). */
-  pagesDir?: string;
+  siteDir?: string;
   /** Load `flamingo.rules`, `flamingo.jsonc`, and `apis/*.jsonc` from `projectDir` into `DatabaseDO` on startup. */
   loadProjectConfig?: boolean;
   /** Watch declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `apis/`, `bindings/`) and reload on change. */
   watchConfig?: boolean;
   /** Optional callback invoked when watched project config reloads or fails validation. */
   onConfigReload?: (event: { ok: true; files: string[] } | { ok: false; error: Error }) => void;
-  /** Display name for the default local database (default: `"local-app"`). */
-  databaseName?: string;
+  /** Display name for the default local site (default: `"local-app"`). */
+  siteName?: string;
   /** Bind hostname (default: `"127.0.0.1"`). */
   host?: string;
   /** Bind port (`0` selects an ephemeral free port; default: `8787`). */
@@ -94,7 +94,7 @@ export interface EmulatedUserHandle {
   /** Raw `Cookie` request header authenticating browser/HTTP calls as this user. */
   readonly cookieHeader: string;
   /** Create a `@flamingo/client` SDK instance acting as this user. */
-  client(databaseId?: string): FlamingoClient;
+  client(siteId?: string): FlamingoClient;
   /** Call any Flamingo `/mcp` tool directly as this user (using their real OAuth 2.1 token). */
   mcpCall<T = Record<string, unknown>>(tool: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -105,20 +105,20 @@ export interface EmulatorHandle {
   readonly port: number;
   readonly dataDir: string;
   readonly orgId: string;
-  readonly databaseId: string;
+  readonly siteId: string;
   readonly siteUrl: string;
   readonly gitUrl: string;
   readonly dashboardUrl: string;
   readonly upstream: string | undefined;
   /** List all emulated users currently provisioned in this emulator. */
   listUsers(): EmulatedUserSummary[];
-  /** Provision or update an emulated user (supports custom orgRoles, dbRoles, and separate orgs). */
+  /** Provision or update an emulated user (supports custom orgRoles, siteRoles, and separate orgs). */
   createUser(spec: ProjectDevUserSpec): Promise<EmulatedUserHandle>;
-  /** Update an emulated user's orgRoles and/or dbRoles live in MemberDO + DatabaseDO. */
+  /** Update an emulated user's orgRoles and/or siteRoles live in MemberDO + DatabaseDO. */
   updateUserRoles(
     handle: string,
-    patch: { orgRoles?: string[]; dbRoles?: string[]; name?: string; email?: string },
-    databaseId?: string,
+    patch: { orgRoles?: string[]; siteRoles?: string[]; name?: string; email?: string },
+    siteId?: string,
   ): Promise<EmulatedUserHandle>;
   /** Delete a non-builtin emulated user. */
   deleteUser(handle: string): Promise<{ deleted: true; handle: string }>;
@@ -264,7 +264,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     options.dataDir ??
     resolveDefaultDataDir({
       projectDir: options.projectDir,
-      name: options.databaseName,
+      name: options.siteName,
       env: options.env,
     });
 
@@ -274,7 +274,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
 
   let state = loadPersistedState(dataDir);
   if (!state) {
-    state = createInitialPersistedState(options.databaseName ?? "local-app");
+    state = createInitialPersistedState(options.siteName ?? "local-app");
     savePersistedState(dataDir, state);
   }
 
@@ -311,7 +311,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   let actualPort = requestedPort;
   const getOrigin = () => `http://${host}:${actualPort}`;
 
-  const localPagesDir = !upstream && options.pagesDir?.trim() ? options.pagesDir.trim() : undefined;
+  const localSiteDir = !upstream && options.siteDir?.trim() ? options.siteDir.trim() : undefined;
 
   let userStore!: EmulatedUserStore;
   const emulatorHooks: EmulatorHooks = {
@@ -326,16 +326,16 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       }),
     handleRpc: (request, mainTarget, rpcOptions) => handleNodeCapnwebRpc(request, mainTarget, rpcOptions),
     shellBarScriptUrl: EMULATOR_BAR_SCRIPT_URL,
-    ...(localPagesDir
+    ...(localSiteDir
       ? {
-          resolveLocalSitePage: ({ orgId: targetOrgId, databaseId: targetDbId, route, viewerIsOwner }) => {
-            if (targetOrgId !== userStore.defaultOrg.orgId || targetDbId !== userStore.defaultDatabaseId) {
+          resolveLocalSitePage: ({ orgId: targetOrgId, siteId: targetSiteId, route, viewerIsOwner }) => {
+            if (targetOrgId !== userStore.defaultOrg.orgId || targetSiteId !== userStore.defaultSiteId) {
               return Promise.resolve(null);
             }
             return resolveLocalSitePageFromDir({
-              pagesDir: localPagesDir,
+              siteDir: localSiteDir,
               projectDir: options.projectDir,
-              databaseName: options.databaseName ?? state.defaultDatabaseName ?? "local-app",
+              siteName: options.siteName ?? state.defaultSiteName ?? "local-app",
               route,
               viewerIsOwner,
             });
@@ -361,7 +361,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   const workerEnv: EmulatorWorkerEnv = WORKER_RUNTIME.withDurableObjects(baseBindings, exportsMap);
   userStore = new EmulatedUserStore(dataDir, state, workerEnv, options.defaultSignedOut === true);
 
-  // Bootstrap primary org, built-in owner, default database, and remaining built-in + custom users.
+  // Bootstrap primary org, built-in owner, default site, and remaining built-in + custom users.
   await userStore.ensureOrg(state.defaultOrgKey);
   const ownerSpec = options.users?.find((u) => u.handle.trim().toLowerCase() === "owner") ?? BUILTIN_DEV_USERS[0]!;
   await userStore.upsertUser(
@@ -369,15 +369,15 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       ...ownerSpec,
       handle: "owner",
       orgRoles: ownerSpec.orgRoles?.includes("admin") ? ownerSpec.orgRoles : ["admin", ...(ownerSpec.orgRoles ?? ["member"])],
-      dbRoles: ownerSpec.dbRoles?.includes("owner") ? ownerSpec.dbRoles : ["owner", ...(ownerSpec.dbRoles ?? [])],
+      siteRoles: ownerSpec.siteRoles?.includes("owner") ? ownerSpec.siteRoles : ["owner", ...(ownerSpec.siteRoles ?? [])],
       builtin: true,
     },
-    { applyDbRoles: false },
+    { applySiteRoles: false },
   );
 
-  const databaseId = await userStore.ensureDefaultDatabase(options.databaseName);
+  const siteId = await userStore.ensureDefaultSite(options.siteName);
   const ownerRecord = userStore.getUser("owner")!;
-  await userStore.syncUserDatabaseRoles(ownerRecord, databaseId);
+  await userStore.syncUserSiteRoles(ownerRecord, siteId);
 
   const customByHandle = new Map<string, ProjectDevUserSpec>();
   for (const spec of options.users ?? []) {
@@ -398,7 +398,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     if (!options.projectDir) return { files: [] };
     const collected = await collectLocalConfigFiles(options.projectDir);
     if (collected.files.size === 0) return { files: [] };
-    const dbStub = workerEnv.DATABASE_DO.getByName(doNames.database(userStore.defaultOrg.orgId, databaseId));
+    const dbStub = workerEnv.DATABASE_DO.getByName(doNames.site(userStore.defaultOrg.orgId, siteId));
     await (
       dbStub.commitSiteFiles as (input: {
         ref?: string;
@@ -421,7 +421,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   if (options.projectDir && options.loadProjectConfig) {
     const initialCollected = await collectLocalConfigFiles(options.projectDir);
     if (initialCollected.files.size > 0) {
-      const dbStub = workerEnv.DATABASE_DO.getByName(doNames.database(userStore.defaultOrg.orgId, databaseId));
+      const dbStub = workerEnv.DATABASE_DO.getByName(doNames.site(userStore.defaultOrg.orgId, siteId));
       await (
         dbStub.commitSiteFiles as (input: {
           ref?: string;
@@ -509,7 +509,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       // Upstream HMR WebSockets (non-Flamingo paths when `--upstream` is configured).
       const isFlamingoWs =
         url.pathname === "/rpc" ||
-        /^\/v1\/orgs\/[^/]+\/dbs\/[^/]+\/realtime$/.test(url.pathname);
+        /^\/v1\/orgs\/[^/]+\/sites\/[^/]+\/realtime$/.test(url.pathname);
 
       if (!isFlamingoWs && upstream) {
         wss.handleUpgrade(req, socket, head, (nodeWs) => {
@@ -556,8 +556,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   actualPort = address.port;
   const origin = getOrigin();
   const orgId = userStore.defaultOrg.orgId;
-  const siteUrl = `${origin}${sitePathFor(orgId, databaseId)}`;
-  const gitUrl = `${origin}/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/git`;
+  const siteUrl = `${origin}${sitePathFor(orgId, siteId)}`;
+  const gitUrl = `${origin}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(siteId)}/git`;
 
   const makeUserHandle = (handle: string): EmulatedUserHandle => {
     const record = userStore.getUser(handle);
@@ -567,20 +567,20 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       });
     }
     const summary = userStore.summarize(record);
-    const sitePath = sitePathFor(orgId, databaseId);
+    const sitePath = sitePathFor(orgId, siteId);
     return {
       user: summary,
       apiKey: record.apiKey,
       oauthToken: record.oauthToken,
       siteUrl,
-      subdomainSiteUrl: subdomainSiteUrlFor(record.handle, actualPort, orgId, databaseId),
+      subdomainSiteUrl: subdomainSiteUrlFor(record.handle, actualPort, orgId, siteId),
       switchUrl: `${origin}/_emulator/switch?user=${encodeURIComponent(record.handle)}&return_to=${encodeURIComponent(sitePath)}`,
       cookieHeader: userStore.makeSessionCookieHeader(record.handle),
-      client: (dbId = databaseId) =>
+      client: (targetSiteId = siteId) =>
         createClient({
           url: origin,
           orgId,
-          databaseId: dbId,
+          siteId: targetSiteId,
           getToken: () => record.apiKey,
           cache: false,
         }),
@@ -596,7 +596,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     port: actualPort,
     dataDir,
     orgId,
-    databaseId,
+    siteId,
     siteUrl,
     gitUrl,
     dashboardUrl: `${origin}/_emulator/`,
@@ -606,8 +606,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       const created = await userStore.upsertUser(spec);
       return makeUserHandle(created.handle);
     },
-    updateUserRoles: async (handle, patch, dbId) => {
-      const updated = await userStore.updateUserRoles(handle, patch, dbId);
+    updateUserRoles: async (handle, patch, targetSiteId) => {
+      const updated = await userStore.updateUserRoles(handle, patch, targetSiteId);
       return makeUserHandle(updated.handle);
     },
     deleteUser: (handle) => userStore.deleteUser(handle),

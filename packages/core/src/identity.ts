@@ -14,7 +14,7 @@ export interface Ed25519KeypairJwk {
 export interface SealedIdentityPayload {
   id: string;
   orgId: string;
-  databaseId: string;
+  siteId: string;
   recordPath: string;
   fieldPath: string;
   sessionId: string | null;
@@ -33,11 +33,11 @@ function readSealedPayload(json: string): SealedIdentityPayload {
 
 function buildAadString(
   orgId: string,
-  databaseId: string,
+  siteId: string,
   recordPath: string,
   fieldPath: string,
 ): string {
-  return `${orgId}|${databaseId}|${recordPath}|${fieldPath}`;
+  return `${orgId}|${siteId}|${recordPath}|${fieldPath}`;
 }
 
 /** Generate an Ed25519 signing keypair exported as JWK (Web Crypto — Workers & Node compatible). */
@@ -67,7 +67,7 @@ export async function generateAes256SealKey(): Promise<JsonWebKey> {
  */
 export async function mintSealedIdentity(input: {
   orgId: string;
-  databaseId: string;
+  siteId: string;
   recordPath: string;
   fieldPath: string;
   sessionId: string | null;
@@ -89,7 +89,7 @@ export async function mintSealedIdentity(input: {
   const payload: SealedIdentityPayload = {
     id,
     orgId: input.orgId,
-    databaseId: input.databaseId,
+    siteId: input.siteId,
     recordPath: input.recordPath,
     fieldPath: input.fieldPath,
     sessionId: input.sessionId,
@@ -102,7 +102,7 @@ export async function mintSealedIdentity(input: {
     nonce: toBase64Url(nonceBytes),
   };
 
-  const aadStr = buildAadString(input.orgId, input.databaseId, input.recordPath, input.fieldPath);
+  const aadStr = buildAadString(input.orgId, input.siteId, input.recordPath, input.fieldPath);
   const aad = utf8Bytes(aadStr);
   const ivBuf = new ArrayBuffer(12);
   const iv = new Uint8Array(ivBuf);
@@ -148,12 +148,12 @@ export async function mintSealedIdentity(input: {
 
 /**
  * Cryptographically verify BOTH the Ed25519 signature AND the AES-256-GCM authenticated ciphertext
- * bound to `(orgId, databaseId, recordPath, fieldPath)`.
+ * bound to `(orgId, siteId, recordPath, fieldPath)`.
  */
 export async function verifySealedIdentity(input: {
   identity: IdentityValue;
   orgId: string;
-  databaseId: string;
+  siteId: string;
   recordPath: string;
   fieldPath: string;
   sealKeyJwk: JsonWebKey;
@@ -180,7 +180,7 @@ export async function verifySealedIdentity(input: {
     return { valid: false, reason: `Unknown signing keyId '${identity.keyId}'.` };
   }
 
-  const aadStr = buildAadString(input.orgId, input.databaseId, input.recordPath, input.fieldPath);
+  const aadStr = buildAadString(input.orgId, input.siteId, input.recordPath, input.fieldPath);
   const aad = utf8Bytes(aadStr);
 
   try {
@@ -212,7 +212,7 @@ export async function verifySealedIdentity(input: {
     if (
       payload.id !== identity.$identity ||
       payload.orgId !== input.orgId ||
-      payload.databaseId !== input.databaseId ||
+      payload.siteId !== input.siteId ||
       payload.recordPath !== input.recordPath ||
       payload.fieldPath !== input.fieldPath ||
       payload.sessionId !== identity.sessionId ||

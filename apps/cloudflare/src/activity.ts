@@ -1,7 +1,7 @@
 import {
   doNames,
   type AuditActor,
-  type DatabaseSurface,
+  type SiteSurface,
   type InboxDetailValue,
   type InboxEventKind,
 } from "@flamingo/protocol";
@@ -11,7 +11,7 @@ const MAX_INBOX_RECIPIENTS = 25;
 
 /**
  * Only human-worthy events fan out into personal `MemberDO` Inbox streams.
- * Low-level writes (`records.write`, `pages.publish`, `rules.apply`, etc.) still
+ * Low-level writes (`records.write`, `git.deploy`, `rules.apply`, etc.) still
  * update `OrgDO` freshness ("Recently edited") and `MemberDO` ("Edited by me"),
  * and control-plane mutations continue logging to the Audit Log.
  */
@@ -23,7 +23,7 @@ export const INBOX_NOTIFICATION_KINDS: ReadonlySet<InboxEventKind> = new Set([
   "connection.manage",
   "role.set",
   "notification",
-  "database.delete",
+  "site.delete",
   "checkpoint.rollback",
 ]);
 
@@ -32,7 +32,7 @@ export const INBOX_NOTIFICATION_KINDS: ReadonlySet<InboxEventKind> = new Set([
  * acting human user's own delete/rollback unless `forceUnreadForUserIds` explicitly includes them.
  */
 const OTHER_STAKEHOLDERS_ONLY_KINDS: ReadonlySet<InboxEventKind> = new Set([
-  "database.delete",
+  "site.delete",
   "checkpoint.rollback",
 ]);
 
@@ -42,14 +42,14 @@ export function isHumanPrincipalId(id: string | null | undefined): id is string 
   return !id.startsWith("agt_") && !id.startsWith("svc_") && id !== "system";
 }
 
-/** Record that a user opened a database (Inspector or Hosted Site) in their `MemberDO`. */
+/** Record that a user opened a site (Inspector or Hosted Site) in their `MemberDO`. */
 export async function recordUserDatabaseOpen(
   env: Pick<Env, "MEMBER_DO">,
   input: {
     orgId: string;
     userId: string;
     databaseId: string;
-    surface: DatabaseSurface;
+    surface: SiteSurface;
   },
 ): Promise<void> {
   if (!isHumanPrincipalId(input.userId)) return;
@@ -59,7 +59,7 @@ export async function recordUserDatabaseOpen(
       surface: input.surface,
     });
   } catch {
-    // Non-critical workspace telemetry must never block opening a database or site.
+    // Non-critical workspace telemetry must never block opening a site.
   }
 }
 
@@ -164,11 +164,11 @@ export async function reportDatabaseActivity(
       tasks.push(
         env.MEMBER_DO.getByName(doNames.member(input.orgId, uid)).appendInboxEvent({
           kind: input.kind,
-          databaseId: input.databaseId,
-          databaseName: input.databaseName,
+          siteId: input.databaseId,
+          siteName: input.databaseName,
           title: input.title,
           body: input.body ?? null,
-          href: input.href ?? `/console/databases/${encodeURIComponent(input.databaseId)}`,
+          href: input.href ?? `/console/sites/${encodeURIComponent(input.databaseId)}`,
           actor: input.actor,
           details: input.details ?? {},
           dedupeKey: input.dedupeKey ?? null,

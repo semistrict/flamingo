@@ -5,14 +5,14 @@ import type { PrincipalType } from "./auth.ts";
 /* ----------------------------- Audit Log ----------------------------- */
 
 const AUDIT_ACTIONS = [
-  "database.create",
-  "database.rename",
-  "database.slug",
-  "database.move",
-  "database.delete",
-  "database.clone",
-  "database.template.set",
-  "database.template.unset",
+  "site.create",
+  "site.rename",
+  "site.slug",
+  "site.move",
+  "site.delete",
+  "site.clone",
+  "site.template.set",
+  "site.template.unset",
   "folder.create",
   "folder.rename",
   "folder.delete",
@@ -29,8 +29,6 @@ const AUDIT_ACTIONS = [
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
-  "pages.publish",
-  "pages.delete",
   "connection.manage",
   "apis.install",
   "apis.remove",
@@ -44,7 +42,7 @@ const AuditActionSchema = z.enum(AUDIT_ACTIONS);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 
 const AUDIT_RESOURCE_TYPES = [
-  "database",
+  "site",
   "folder",
   "org",
   "api_key",
@@ -53,7 +51,6 @@ const AUDIT_RESOURCE_TYPES = [
   "rules",
   "role",
   "checkpoint",
-  "page",
   "api",
   "binding",
   "git",
@@ -82,8 +79,8 @@ export interface AuditActor {
 export interface AuditLogEntry {
   id: string;
   orgId: string;
-  /** Set on entries from a sharded per-database audit log (or when scoped to one database). */
-  databaseId?: string | null;
+  /** Set on entries from a sharded per-site audit log (or when scoped to one site). */
+  siteId?: string | null;
   action: AuditAction;
   resourceType: AuditResourceType;
   resourceId: string;

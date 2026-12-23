@@ -5,7 +5,7 @@ import { loadOrgThemeDir, writeOrgThemeDir } from "../../theme.ts";
 
 const orgThemePushCommand: CliCommand = {
   path: ["org", "theme", "push"],
-  category: "Orgs, Databases & Sessions",
+  category: "Orgs, Sites & Sessions",
   summary: "Validate and push an organization theme directory (theme.jsonc, theme.css, guidelines.md)",
   supportsDryRun: true,
   description: [
@@ -43,7 +43,7 @@ const orgThemePushCommand: CliCommand = {
 
 const orgThemePullCommand: CliCommand = {
   path: ["org", "theme", "pull"],
-  category: "Orgs, Databases & Sessions",
+  category: "Orgs, Sites & Sessions",
   summary: "Write the organization's active theme to a local directory (theme.json, theme.css, guidelines.md)",
   positionals: [{ name: "dir", optional: true }],
   async run(ctx, { positionals: [dir] }) {

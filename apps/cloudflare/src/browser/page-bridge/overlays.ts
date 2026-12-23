@@ -1,4 +1,4 @@
-import type { PageSelectionActionSpec, PageVisualActionSpec } from "@flamingo/protocol";
+import type { SiteSelectionActionSpec, SiteVisualActionSpec } from "@flamingo/protocol";
 import {
   buildTextQuote,
   collectTextNodes,
@@ -14,8 +14,8 @@ import type { ActiveVisualTarget, PageBridgeState } from "./types.ts";
 
 export function allVisualActions(
   state: PageBridgeState,
-): Array<{ ownerId: string; action: PageVisualActionSpec }> {
-  const out: Array<{ ownerId: string; action: PageVisualActionSpec }> = [];
+): Array<{ ownerId: string; action: SiteVisualActionSpec }> {
+  const out: Array<{ ownerId: string; action: SiteVisualActionSpec }> = [];
   for (const [ownerId, list] of state.visualActionsByOwner.entries()) {
     for (const action of list) out.push({ ownerId, action });
   }
@@ -24,8 +24,8 @@ export function allVisualActions(
 
 export function allSelectionActions(
   state: PageBridgeState,
-): Array<{ ownerId: string; action: PageSelectionActionSpec }> {
-  const out: Array<{ ownerId: string; action: PageSelectionActionSpec }> = [];
+): Array<{ ownerId: string; action: SiteSelectionActionSpec }> {
+  const out: Array<{ ownerId: string; action: SiteSelectionActionSpec }> = [];
   for (const [ownerId, list] of state.selectionActionsByOwner.entries()) {
     for (const action of list) out.push({ ownerId, action });
   }

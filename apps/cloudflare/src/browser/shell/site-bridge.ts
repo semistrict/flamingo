@@ -6,7 +6,7 @@ import {
   type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
-  type PageApiStatus,
+  type SiteApiStatus,
   type SiteDatabaseRpcApi,
   type SiteInfo,
   type SiteSubscription,
@@ -48,7 +48,7 @@ export interface SiteBridgeDeps {
   isSharedViewActive: () => boolean;
   apis: ApiConnections;
   /** Ask the viewer, in Flamingo's own dialog, to let the page use an outside API. */
-  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<PageApiStatus>;
+  requestApiAccess: (apiId: string, options?: ApiAccessRequestOptions) => Promise<SiteApiStatus>;
 }
 
 export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
@@ -64,8 +64,8 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     const { config } = this.#deps;
     return {
       orgId: config.orgId,
-      databaseId: config.databaseId,
-      databaseName: config.databaseName,
+      siteId: config.databaseId,
+      siteName: config.databaseName,
       viewer: config.viewer,
     };
   }
@@ -100,7 +100,7 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     return new Subscription(close);
   }
 
-  apis(): Promise<PageApiStatus[]> {
+  apis(): Promise<SiteApiStatus[]> {
     return guard(() => this.#deps.apis.list());
   }
 
@@ -126,7 +126,7 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     });
   }
 
-  connectApi(apiId: string): Promise<PageApiStatus> {
+  connectApi(apiId: string): Promise<SiteApiStatus> {
     const { apis } = this.#deps;
     return guard(async () => {
       await apis.connect(apiId);
@@ -136,7 +136,7 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     });
   }
 
-  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<SiteApiStatus> {
     return guard(() => this.#deps.requestApiAccess(apiId, options));
   }
 

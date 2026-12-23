@@ -40,7 +40,7 @@ async function buildExecutionInput(
   args: CliArgs,
 ): Promise<Record<string, unknown>> {
   const { command, fields, path, fixedAction, positional, dispatchField } = spec;
-  const hasHtmlFileArg = command.name === "pages_preview";
+  const hasHtmlFileArg = command.name === "site_preview";
   const raw = args.options[INPUT_OPTION];
   const input: Record<string, unknown> = Object.create(null);
 
@@ -123,15 +123,15 @@ async function buildExecutionInput(
     }
     input.secret = (await text(process.stdin)).trim();
   }
-  const skipDefaultDatabaseId =
+  const skipDefaultSiteId =
     command.name === "connections_manage" && !["grant", "disconnect_here"].includes(String(input.action));
   if (
-    !skipDefaultDatabaseId &&
-    fields.some((f) => f.field === "databaseId") &&
-    input.databaseId === undefined &&
-    ctx.defaultDatabaseId
+    !skipDefaultSiteId &&
+    fields.some((f) => f.field === "siteId") &&
+    input.siteId === undefined &&
+    ctx.defaultSiteId
   ) {
-    input.databaseId = ctx.defaultDatabaseId;
+    input.siteId = ctx.defaultSiteId;
   }
   return input;
 }
@@ -221,11 +221,11 @@ export async function executeServerCommand(
   }
 
   if (
-    fields.some((f) => f.field === "databaseId") &&
-    typeof input.databaseId === "string" &&
-    !input.databaseId.startsWith("db_")
+    fields.some((f) => f.field === "siteId") &&
+    typeof input.siteId === "string" &&
+    !input.siteId.startsWith("site_")
   ) {
-    input.databaseId = await ctx.resolveDatabaseId(input.databaseId);
+    input.siteId = await ctx.resolveSiteId(input.siteId);
   }
 
   const connection = await ctx.connect();

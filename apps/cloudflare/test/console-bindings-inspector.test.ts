@@ -56,7 +56,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           org_name: "Wave11B Org",
           role: "admin",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const ownerCookie = await fakeBouncer.signIn({
@@ -67,7 +67,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           org_name: "Wave11B Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const memberCookie = await fakeBouncer.signIn({
@@ -78,7 +78,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           org_name: "Wave11B Org",
           role: "member",
           roles: ["member"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const guestCookie = await fakeBouncer.signIn({
@@ -94,14 +94,14 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       });
 
       // Owner creates a database (automatically becomes database owner)
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: sameOriginHeaders(ownerCookie, true),
         body: JSON.stringify({ name: "Bindings Explorer DB" }),
       });
       expect(createDbRes.status).toBe(201);
       const dbMeta = (await createDbRes.json()) as { id: string; orgId: string; name: string };
-      const bindingsUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/bindings`;
+      const bindingsUrl = `${APP_ORIGIN}/api/console/sites/${encodeURIComponent(dbMeta.id)}/bindings`;
 
       // 1. Unauthenticated caller receives 401 UNAUTHENTICATED
       const unauthRes = await SELF.fetch(bindingsUrl, {
@@ -138,8 +138,8 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       const ownerAuth: AuthContext = {
         uid: ownerUid,
         orgId: dbMeta.orgId,
-        member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: ["owner"],
+        member: { id: `mem_${dbMeta.orgId}:${ownerUid}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: ["owner"],
         principalType: "user",
         claims: { name: "Owen Owner" },
         session: null,
@@ -148,7 +148,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
         issuer: BOUNCER_ISSUER,
         personalSession: true,
       };
-      const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
+      const db = env.DATABASE_DO.getByName(doNames.site(dbMeta.orgId, dbMeta.id));
 
       await deployTestConfigDo(db, ownerAuth, {
         bindings: {

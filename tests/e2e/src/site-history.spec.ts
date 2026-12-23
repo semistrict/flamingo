@@ -132,7 +132,7 @@ test("hosted pages support real browser Back/Forward history, URL state, multi-p
 </html>`;
 
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: [
       {
         op: "create",
@@ -323,7 +323,7 @@ test("mixed SPA + multi-page Back/Forward preserves docId and reloads iframe onl
 </html>`;
 
   await org.mcp.call("records_mutate", {
-    databaseId,
+    siteId: databaseId,
     operations: [
       {
         op: "create",

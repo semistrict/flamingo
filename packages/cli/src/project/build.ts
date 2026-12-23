@@ -2,23 +2,23 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  DatabaseProjectManifestSchema,
   FlamingoError,
   parseJsonc,
-  type DatabaseProjectManifest,
+  SiteProjectManifestSchema,
+  type SiteProjectManifest,
 } from "@flamingo/protocol";
 import { findManifestPath } from "./load.ts";
 
-/** Read and parse `flamingo.jsonc` without requiring `pages.dir` to exist on disk yet. */
+/** Read and parse `flamingo.jsonc` without requiring `site.dir` to exist on disk yet. */
 export async function readProjectManifestOnly(dir: string): Promise<{
   manifestPath: string;
-  manifest: DatabaseProjectManifest;
+  manifest: SiteProjectManifest;
 } | null> {
   const root = resolve(dir);
   const manifestPath = await findManifestPath(root);
   if (!manifestPath) return null;
   const raw = parseJsonc(await readFile(manifestPath, "utf8"), manifestPath);
-  const parsed = DatabaseProjectManifestSchema.safeParse(raw);
+  const parsed = SiteProjectManifestSchema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new FlamingoError("INVALID_QUERY", `Invalid project manifest: ${issues}`);
@@ -27,10 +27,10 @@ export async function readProjectManifestOnly(dir: string): Promise<{
 }
 
 /**
- * Run `manifest.pages.build` (when configured) inside `projectDir` to compile frontend source
- * files into `pages.dir` (e.g. `dist/`) before syncing to a local emulator or production.
+ * Run `manifest.site.build` (when configured) inside `projectDir` to compile frontend source
+ * files into `site.dir` (e.g. `dist/`) before serving in a local emulator or deploying.
  */
-export async function runProjectPagesBuild(
+export async function runProjectSiteBuild(
   projectDir: string,
   command: string,
   options: {
@@ -60,7 +60,7 @@ export async function runProjectPagesBuild(
     child.stderr?.on("data", handleChunk);
     child.once("error", (err) => {
       rejectPromise(
-        new FlamingoError("INTERNAL_ERROR", `Failed to run pages.build command '${command}': ${err.message}`),
+        new FlamingoError("INTERNAL_ERROR", `Failed to run site.build command '${command}': ${err.message}`),
       );
     });
     child.once("close", (code) => {
@@ -71,10 +71,10 @@ export async function runProjectPagesBuild(
         rejectPromise(
           new FlamingoError(
             "INTERNAL_ERROR",
-            `pages.build command '${command}' exited with code ${code ?? "unknown"}.${tail ? `\n${tail}` : ""}`,
+            `site.build command '${command}' exited with code ${code ?? "unknown"}.${tail ? `\n${tail}` : ""}`,
             {
               details: { command, exitCode: code },
-              hint: "Fix the frontend build error or pass --no-build to skip running pages.build.",
+              hint: "Fix the frontend build error or pass --no-build to skip running site.build.",
             },
           ),
         );

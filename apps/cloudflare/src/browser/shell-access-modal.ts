@@ -2,7 +2,7 @@ import { throwHttpError } from "@flamingo/client";
 import {
   FlamingoError, isValidApiId, toFlamingoError,
   type ApiAccessContext, type ApiAccessRequestOptions, type ApiApproveBody,
-  type ApiPersonalConnectBody, type ApiRequestAdminBody, type PageApiStatus,
+  type ApiPersonalConnectBody, type ApiRequestAdminBody, type SiteApiStatus,
   type ThemeAppearance,
 } from "@flamingo/protocol";
 import type { ShellAccess } from "./shell/access.ts";
@@ -26,7 +26,7 @@ export interface OpenAccessModalParams {
 }
 
 interface ActiveModal {
-  promise: Promise<PageApiStatus>;
+  promise: Promise<SiteApiStatus>;
   setAppearance(pref: ThemeAppearance): void;
   dismiss(): void;
 }
@@ -70,7 +70,7 @@ const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#1
 ${PERSONAL_SECTION_STYLES}`;
 
 let activeModal: ActiveModal | null = null;
-const pendingByApi = new Map<string, Promise<PageApiStatus>>();
+const pendingByApi = new Map<string, Promise<SiteApiStatus>>();
 let modalQueue: Promise<unknown> = Promise.resolve();
 let currentAppearance: ThemeAppearance = "system";
 
@@ -86,7 +86,7 @@ export function dismissAccessModal(): void {
 }
 
 /** Open the trusted Flamingo Shell Connection Access modal (coalesced per `apiId`, serialized overall). */
-export function openAccessModal(params: OpenAccessModalParams): Promise<PageApiStatus> {
+export function openAccessModal(params: OpenAccessModalParams): Promise<SiteApiStatus> {
   if (typeof params.apiId !== "string" || !isValidApiId(params.apiId)) {
     return Promise.reject(new FlamingoError("INVALID_QUERY", "Invalid API identifier.", {
       hint: "Use a valid installed API ID from site.apis.list().",
@@ -162,7 +162,7 @@ function safeUrl(raw: string | null, allowHttps: boolean): string | null {
   return null;
 }
 
-function mountModal(params: OpenAccessModalParams, reason?: string): Promise<PageApiStatus> {
+function mountModal(params: OpenAccessModalParams, reason?: string): Promise<SiteApiStatus> {
   const { access, apiBase, apiId, databaseName, connect } = params;
   const apiUrl = `${apiBase}/apis/${encodeURIComponent(apiId)}`;
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -194,8 +194,8 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
   let closing = false;
   let lastAccess: ApiAccessContext | null = null;
   const closed = new AbortController();
-  let resolvePromise!: (status: PageApiStatus) => void;
-  const promise = new Promise<PageApiStatus>((r) => { resolvePromise = r; });
+  let resolvePromise!: (status: SiteApiStatus) => void;
+  const promise = new Promise<SiteApiStatus>((r) => { resolvePromise = r; });
 
   async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     const headers: HeadersInit = init?.body ? { "Content-Type": "application/json" } : {};
@@ -208,13 +208,13 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
     const ctx = await fetchJson<ApiAccessContext>(`${apiUrl}/access`);
     lastAccess = ctx;
     titleEl.textContent = connectionLabel(ctx);
-    subEl.textContent = `For ${ctx.databaseTitle.trim() || databaseName}`;
+    subEl.textContent = `For ${ctx.siteTitle.trim() || databaseName}`;
     return ctx;
   }
 
-  async function latestStatus(): Promise<PageApiStatus> {
+  async function latestStatus(): Promise<SiteApiStatus> {
     try {
-      const found = (await fetchJson<{ apis: PageApiStatus[] }>(`${apiBase}/apis`)).apis.find((a) => a.id === apiId);
+      const found = (await fetchJson<{ apis: SiteApiStatus[] }>(`${apiBase}/apis`)).apis.find((a) => a.id === apiId);
       if (found) return found;
     } catch { /* fall back to last snapshot */ }
     return {
@@ -339,7 +339,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
 
   function renderNeedsSetup(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
-    const db = ctx.databaseTitle.trim() || databaseName;
+    const db = ctx.siteTitle.trim() || databaseName;
     const label = connectionLabel(ctx);
     const hasPersonal = Boolean(ctx.personalConnection?.supported);
     if (hasPersonal) {
@@ -372,7 +372,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
 
   function renderNeedsGrant(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
-    const db = ctx.databaseTitle.trim() || databaseName;
+    const db = ctx.siteTitle.trim() || databaseName;
     const hasPersonal = Boolean(ctx.personalConnection?.supported);
     bodyEl.append(el("p", "copy", `${db} is asking to use your organization's ${connectionLabel(ctx)} connection.`));
     appendMetaCard([["Connection", ctx.connectionName ? [ctx.connectionName] : []], ["Target hosts", ctx.hosts], ["Requested scopes", ctx.requestedScopes]]);
@@ -381,7 +381,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
       const row = el("label", "check");
       autoBox = el("input", undefined, undefined, { type: "checkbox" }); autoBox.checked = true;
       const text = el("div", "check-text");
-      text.append(el("span", "check-title", "Allow automated access"), el("span", "check-desc", "Permits stored server bindings in this database to use this connection."));
+      text.append(el("span", "check-title", "Allow automated access"), el("span", "check-desc", "Permits stored server bindings in this site to use this connection."));
       row.append(autoBox, text);
       bodyEl.append(row);
     }
@@ -430,7 +430,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
 
   function renderNeedsConnect(ctx: ApiAccessContext, notice?: string): void {
     const statusEl = resetBody();
-    const db = ctx.databaseTitle.trim() || databaseName;
+    const db = ctx.siteTitle.trim() || databaseName;
     const label = connectionLabel(ctx);
     bodyEl.append(el("p", "copy", `Sign in with ${label} so ${db} can make requests on your behalf.`));
     appendCollapsiblePersonalSection(ctx, db, statusEl, Boolean(ctx.personalConnection?.hasSaved));
@@ -449,7 +449,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
 
   function renderReady(ctx: ApiAccessContext): void {
     const statusEl = resetBody();
-    const db = ctx.databaseTitle.trim() || databaseName;
+    const db = ctx.siteTitle.trim() || databaseName;
     const label = connectionLabel(ctx);
     const readyText = ctx.personalConnection?.active
       ? `${label} is connected with your personal token${ctx.personalConnection.savedLabel ? ` (${ctx.personalConnection.savedLabel})` : ""} for ${db}.`

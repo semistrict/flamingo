@@ -11,7 +11,7 @@ import {
   type AuthContext,
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
-  type DatabaseCopyPage,
+  type SiteCopyPage,
   type LogsWatchResponse,
   type QueryResponse,
   type RecordEnvelope,
@@ -64,7 +64,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       principalId: ownerUserId,
       principalType: "user",
       roles: opts?.admin ? ["admin"] : ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     const endUserMemberStub = env.MEMBER_DO.getByName(doNames.member(orgId, endUserId));
@@ -73,7 +73,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       principalId: endUserId,
       principalType: "user",
       roles: ["member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     const ownerKey = await orgStub.issueApiKey({
@@ -105,8 +105,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       principalType: "user",
       uid: ownerUserId,
       issuer: null,
-      member: { id: `mem_${orgId}:${ownerUserId}`, roles: opts?.admin ? ["admin"] : ["member"], dbGrants: ["*"] },
-      dbRoles: ["owner"],
+      member: { id: `mem_${orgId}:${ownerUserId}`, roles: opts?.admin ? ["admin"] : ["member"], siteGrants: ["*"] },
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: {},
@@ -129,12 +129,12 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     ctx: { orgId: string; databaseId: string; ownerAuth: AuthContext },
     config: DeployTestConfigInput,
   ) {
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
     return deployTestConfigDo(dbStub, ctx.ownerAuth, config);
   }
 
   it("requires database ownership and operation-specific scopes across /rpc", async () => {
-    const ctx = await bootstrapOrgAndDb("rpc-authority", { userScopes: ["db:manage", "org:read", "billing:read"] });
+    const ctx = await bootstrapOrgAndDb("rpc-authority", { userScopes: ["site:manage", "org:read", "billing:read"] });
     const { orgId, databaseId } = ctx;
     const org = env.ORG_DO.getByName(doNames.org(orgId));
     const ownerKey = async (scopes: string[]) =>
@@ -148,21 +148,21 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const rpc = (token: string) =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>(APP_ORIGIN + "/rpc").authenticate({ orgId, token });
       const member = () => rpc(ctx.endUserKey);
-      const reader = () => rpc(readOnly).database(databaseId);
+      const reader = () => rpc(readOnly).site(databaseId);
       const denied = (request: PromiseLike<unknown>) => expect(Promise.resolve(request)).rejects.toThrow("FORBIDDEN_SCOPE");
-      await denied(member().renameDatabase({ databaseId, name: "unauthorized" }));
-      await denied(member().moveDatabases({ databaseIds: [databaseId], folderId: null }));
-      await denied(member().deleteDatabase({ databaseId, confirmDatabaseId: databaseId }));
+      await denied(member().renameSite({ siteId: databaseId, name: "unauthorized" }));
+      await denied(member().moveSites({ siteIds: [databaseId], folderId: null }));
+      await denied(member().deleteSite({ siteId: databaseId, confirmSiteId: databaseId }));
       await denied(member().createFolder({ name: "unauthorized" }));
       await denied(member().auditLog());
       await denied(member().usageReport());
-      await denied(rpc(readOnly).renameDatabase({ databaseId, name: "unauthorized" }));
+      await denied(rpc(readOnly).renameSite({ siteId: databaseId, name: "unauthorized" }));
       await denied(reader().create("notes", {}, { id: "blocked" }));
       await denied(reader().batch([{ op: "create", collection: "notes", data: {} }]));
       await denied(reader().admin().setRole(ctx.endUserId, ["owner"]));
       await denied(reader().admin().rollback("blocked"));
       expect(await reader().get("notes/blocked")).toBeNull();
-      const rules = () => rpc(rulesReader).database(databaseId).admin();
+      const rules = () => rpc(rulesReader).site(databaseId).admin();
       expect((await rules().rulesGet()).version).toBe(1);
       await denied(rules().setRole(ctx.endUserId, ["owner"]));
       await denied(rules().checkpoint());
@@ -178,7 +178,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const res = await SELF.fetch("https://flamingo.test/v1/commands/" + name, {
         method: "POST",
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Flamingo-Thread": thread },
-        body: JSON.stringify({ databaseId: ctx.databaseId, ...input }),
+        body: JSON.stringify({ siteId: ctx.databaseId, ...input }),
       });
       const answer = await res.json();
       expect(res.status, JSON.stringify(answer)).toBe(200);
@@ -187,14 +187,14 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const started = await Promise.all([call("session_start", { name: "Invoices" }), call("session_start", { name: "Invoices" })]);
     expect(started[0]).toMatchObject({ name: "Invoices", status: "active" });
     expect(started[1]).toEqual(started[0]);
-    const { pageAuthoring, ...session } = started[0] as { pageAuthoring: unknown; id: string };
-    expect(pageAuthoring).toMatchObject({ appearance: "system", guide: expect.stringContaining("org inspect theme") });
+    const { siteAuthoring, ...session } = started[0] as { siteAuthoring: unknown; id: string };
+    expect(siteAuthoring).toMatchObject({ appearance: "system", guide: expect.stringContaining("org inspect theme") });
     expect(await call("session_status")).toEqual(session);
     expect(await call("session_status", {}, ctx.ownerKey, "thread-b")).toBeNull();
     expect(await call("session_status", {}, ctx.endUserKey)).toBeNull();
     expect(await call("session_ls", {}, ctx.endUserKey)).toEqual([]);
     const other = await env.ORG_DO.getByName(doNames.org(ctx.orgId)).createDatabase({ name: "Other", ownerId: ctx.ownerUserId });
-    expect(await call("session_status", { databaseId: other.id })).toBeNull();
+    expect(await call("session_status", { siteId: other.id })).toBeNull();
     await call("records_mutate", { operations: [{ op: "create", collection: "tasks", data: { by: { $identity: true } } }] });
     expect(await call("records_query", { collection: "tasks" })).toMatchObject({
       records: [{ sessionId: session.id }],
@@ -209,7 +209,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         "Content-Type": "application/json",
         "X-Flamingo-Thread": "thread-a",
       },
-      body: JSON.stringify({ databaseId: ctx.databaseId }),
+      body: JSON.stringify({ siteId: ctx.databaseId }),
     });
     expect(deniedEnd.status).toBe(404);
     expect(await call("session_status")).toEqual(session);
@@ -237,7 +237,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const ownerRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const admin = ownerRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .admin();
       expect((await admin.rulesGet()).version).toBe(2);
 
@@ -245,14 +245,14 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const userRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const userDb = userRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.endUserKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
       await expect(userDb.admin().rulesGet()).rejects.toThrow("FORBIDDEN_SCOPE");
 
       // 2. Create a first-class AgentSession with 0 humans initially, then add endUserId
       const sesRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const sesDb = sesRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
       const session = await sesDb.createSession({
         agentId: ctx.agentCreds.agentId,
         participants: [],
@@ -263,18 +263,18 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const addRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const updatedSes = await addRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .addSessionParticipant(session.id, ctx.endUserId);
       expect(updatedSes.participants).toEqual([ctx.endUserId]);
 
       const inSession = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.endUserKey, sessionId: session.id })
-          .database(ctx.databaseId, { sessionId: session.id });
+          .site(ctx.databaseId, { sessionId: session.id });
       const outsideSession = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.endUserKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       const tasks = `sessions/${session.id}/tasks`;
 
       // 3. Session participant creates a task; a non-participant request is denied
@@ -307,7 +307,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       // 6. rules_get returns canonical source plus the JSON AST
       const active = await newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .admin()
         .rulesGet();
       expect(active.version).toBe(2);
@@ -324,7 +324,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const adminRpc = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId)
+          .site(ctx.databaseId)
           .admin();
       const nonParticipantTest = await adminRpc().rulesTest({
         method: "get",
@@ -352,11 +352,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect((await adminRpc().rulesGet()).version).toBe(2);
 
       // 9. Flush any remaining usage outbox from DatabaseDO -> OrgDO and verify billing ledger
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       await dbStub.flushUsageOutbox();
 
       const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
-      const report = await orgStub.getUsageReport({ databaseId: ctx.databaseId });
+      const report = await orgStub.getUsageReport({ siteId: ctx.databaseId });
       expect(report.totals["op.write"]).toBeGreaterThanOrEqual(1);
       expect(report.totals["op.read"]).toBeGreaterThanOrEqual(1);
     } finally {
@@ -373,7 +373,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const owner = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       await pushConfig(ctx, {
         rules: `match /notes/{noteId} {
   allow read: if resource.data.owner == request.auth.uid;
@@ -383,7 +383,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       await owner().create("notes", { owner: ctx.ownerUserId, text: "not mine" });
 
       const wsRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         { headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.endUserKey}` } },
       );
       expect(wsRes.status).toBe(101);
@@ -409,7 +409,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect(denied.op === "error" && [denied.subId, denied.code]).toEqual(["all", "RULE_DENIED"]);
 
       // Claiming to be a binding's watch socket (trusted: no rules) changes nothing from outside.
-      const claimedRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+      const claimedRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
         headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.endUserKey}`, [BINDING_SOCKET_HEADER]: "1" },
       });
       const claimed = claimedRes.webSocket!;
@@ -460,8 +460,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const owner = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+          .site(ctx.databaseId);
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       const search = () =>
         owner().query({ collection: "orders", collectionGroup: false, search: { query: "common" }, limit: 10, explain: true });
       const ranksMatches = (statement: string) => statement.includes("bm25(");
@@ -530,7 +530,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const owner = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       const query = (where?: Record<string, unknown>, extra?: { collectionGroup?: boolean; collection?: string }) =>
         owner().query({
           collection: extra?.collection ?? "orders",
@@ -549,7 +549,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       };
 
       // Exactly MAX_QUERY_SCAN_DOCUMENTS orders (written in bulk; queries never look at how).
-      await runInDurableObject(env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId)), (_instance, state) => {
+      await runInDurableObject(env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId)), (_instance, state) => {
         const now = new Date().toISOString();
         for (let i = 0; i < MAX_QUERY_SCAN_DOCUMENTS; i++) {
           const id = `o${String(i).padStart(5, "0")}`;
@@ -603,13 +603,13 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
       expect(tooMany.hint).toContain("indexedFields");
       // It is refused from a count: no document is read for a scan over the limit (a query within it reads them).
-      const ordersDb = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const ordersDb = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       const readsDocuments = (statement: string) => /SELECT \* FROM _records/.test(statement);
       expect((await statementsDuring(ordersDb, () => rejection(query({ status: "rare" })))).some(readsDocuments)).toBe(false);
       expect((await statementsDuring(ordersDb, () => query({ id: "o00000" }))).some(readsDocuments)).toBe(true);
 
       // A LiveQuery subscription is a query too.
-      const wsRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+      const wsRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
         headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.ownerKey}` },
       });
       const ws = wsRes.webSocket!;
@@ -626,7 +626,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       ws.close();
 
       /** Run the database's alarm until the index serves `status` lookups (it is rebuilt in batches). */
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       // The test runs the alarm (the runtime would run batches set for "now" on its own, at any moment).
       await holdAlarms(dbStub);
       const untilIndexServes = async () => {
@@ -692,7 +692,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const owner = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       await pushConfig(ctx, {
         rules: `match /rooms/{sessionId}/messages/{messageId} {
   allow read: if request.auth.token.flamingo.session != null
@@ -707,7 +707,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const room = `rooms/${session.id}/messages`;
 
       const wsRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         {
           headers: {
             Upgrade: "websocket",
@@ -763,7 +763,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const owner = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       await pushConfig(ctx, {
         rules: `match /posts/{postId} {
   allow list: if resource.data.public == true || request.query.limit <= 10;
@@ -771,7 +771,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
 
       const connect = async () => {
-        const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+        const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`, {
           headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.endUserKey}` },
         });
         const ws = res.webSocket!;
@@ -834,7 +834,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const db = (key: string) =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: key })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
       const owner = () => db(ctx.ownerKey);
       await owner().create("items", { done: true, label: "a" }, { id: "i1" });
       await owner().create("items", { done: false, label: "b" }, { id: "i2" });
@@ -870,15 +870,15 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
     const db = (token: string) =>
-      newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").authenticate({ orgId: ctx.orgId, token }).database(ctx.databaseId);
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").authenticate({ orgId: ctx.orgId, token }).site(ctx.databaseId);
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
     const viewer: AuthContext = {
       orgId: ctx.orgId,
       principalType: "user",
       uid: ctx.endUserId,
       issuer: null,
-      member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: {},
@@ -905,11 +905,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         { level: "info", message: "booted", route: "/" },
         { level: "error", message: "TypeError: x is undefined", route: "/tasks", stack: "at render (app.js:1:2)", repeat: 3 },
       ]);
-      const pageErrors = await db(ctx.ownerKey).admin().logs({ sources: ["page"], minLevel: "error" });
+      const pageErrors = await db(ctx.ownerKey).admin().logs({ sources: ["site"], minLevel: "error" });
       expect(pageErrors.entries).toMatchObject([
         {
           level: "error",
-          source: "page",
+          source: "site",
           message: "TypeError: x is undefined (×3)",
           route: "/tasks",
           actor: { id: ctx.endUserId },
@@ -942,7 +942,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
       // 4. Followers get new entries as they arrive, and page back through older ones. (Followed at the
       //    database: this harness cannot hold one HTTP batch request open while sending another.)
-      const owner: AuthContext = { ...viewer, uid: ctx.ownerUserId, member: { id: `mem_${ctx.orgId}:${ctx.ownerUserId}`, roles: ["member"], dbGrants: ["*"] } };
+      const owner: AuthContext = { ...viewer, uid: ctx.ownerUserId, member: { id: `mem_${ctx.orgId}:${ctx.ownerUserId}`, roles: ["member"], siteGrants: ["*"] } };
       const { lastSeq } = await db(ctx.ownerKey).admin().logs({ limit: 1 });
       const following = dbStub.watchLogs(owner, { afterSeq: lastSeq, minLevel: "warn", timeoutMs: 10_000 });
       await dbStub.recordPageLogs(viewer, [{ level: "info", message: "below the filter" }]).catch(() => undefined);
@@ -1010,8 +1010,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       viewer: { uid: ctx.endUserId, principalType: "user" },
       chrome: true,
       siteBase: `/sites/${ctx.orgId}/${ctx.databaseId}`,
-      apiBase: `/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}`,
-      realtimeUrl: `wss://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      apiBase: `/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}`,
+      realtimeUrl: `wss://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
     });
     expect(config.sandboxBase).toMatch(/^\/sandbox\/[\w-]+\.[\w-]+$/);
     // The shell script loads the frame (adding the URL fragment, which the server never sees).
@@ -1042,9 +1042,9 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
     // The sandbox URL re-checks the viewer on every request: losing access to the database ends it.
     const endUserMember = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.endUserId));
-    await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
+    await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["db_other"] });
     expect((await SELF.fetch(`https://flamingo.test${config.sandboxBase}/`)).status).toBe(403);
-    await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["*"] });
+    await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["*"] });
 
     const jsRes = await SELF.fetch(`https://flamingo.test${config.sandboxBase}/app.js`);
     expect(jsRes.status).toBe(200);
@@ -1180,7 +1180,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
   it("installs outside APIs with write-only $secret credentials and proxies calls (static keys, OAuth connect + refresh)", async () => {
     const ctx = await bootstrapOrgAndDb("apis");
-    const base = `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}`;
+    const base = `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}`;
     const upstream: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
     const tokenRequests: URLSearchParams[] = [];
     let nextToken = { access_token: "gho_token1", refresh_token: "ghr_1", expires_in: 30, scope: "repo" };
@@ -1219,7 +1219,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const db = (token: string) =>
       newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
     const proxy = (token: string | null, path: string, init: RequestInit = {}) =>
       SELF.fetch(`${base}/apis/proxy/${path}`, {
         ...init,
@@ -1231,7 +1231,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const settings = await db(ctx.ownerKey).create("settings", { plan: "pro" });
 
       // 2. Only database owners deploy APIs via Git; manifests are validated and secrets are masked.
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       const exampleApi = {
         name: "Example",
         hosts: ["api.example.com"],
@@ -1246,8 +1246,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const endUserAuth: AuthContext = {
         ...ctx.ownerAuth,
         uid: ctx.endUserId,
-        member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: [],
+        member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: [],
       };
       await expect(deployTestConfigDo(dbStub, endUserAuth, { apis: { example: exampleApi } })).rejects.toThrow(
         "FORBIDDEN_SCOPE",
@@ -1315,7 +1315,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         principalId: ctx.ownerUserId,
         principalType: "user",
         roles: ["member", "admin"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       });
       expect((await proxy(readOnlyKey, "api.example.com/v1/items")).status).toBe(403);
       const readOnlyUpload = await SELF.fetch(`${base}/assets/upload?filename=a.txt`, {
@@ -1415,7 +1415,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
             connectUrl: null,
             connectionName: null,
             grantState: "ready",
-            credentialSource: "database",
+            credentialSource: "site",
             personalSupported: false,
           },
           {
@@ -1429,7 +1429,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
             connectUrl: `${base}/apis/github/connect`,
             connectionName: null,
             grantState: "needs_connect",
-            credentialSource: "database",
+            credentialSource: "site",
             personalSupported: false,
           },
         ],
@@ -1543,7 +1543,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const anonSite = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
           orgId: ctx.orgId,
-          databaseId: ctx.databaseId,
+          siteId: ctx.databaseId,
         });
       // Unauthenticated callers are always rejected before rules run.
       await expect(anonSite().get(settings.path)).rejects.toThrow("UNAUTHENTICATED");
@@ -1583,8 +1583,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
           principalType: "user",
           uid: ctx.endUserId,
           issuer: null,
-          member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
-          dbRoles: [],
+          member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], siteGrants: ["*"] },
+          siteRoles: [],
           agent: null,
           session: null,
           claims: {},
@@ -1597,7 +1597,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
           new Request("https://flamingo.test/rpc", { headers: { Cookie: memberSiteCookie } }),
         ).site({
           orgId: ctx.orgId,
-          databaseId: ctx.databaseId,
+          siteId: ctx.databaseId,
         });
       expect((await site().get(settings.path))!.data.plan).toEqual("pro");
       expect((await site().create("notes", { text: "from a page" })).data).toEqual({ text: "from a page" });
@@ -1628,11 +1628,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const legacyPage = await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`);
       expect(legacyPage.status).toBe(200);
       expect(legacyPage.headers.get("Cache-Control")).toBe("private, no-cache");
-      // Even with `allow read: if true`, revoking a member's dbGrants immediately blocks their sandbox URL.
+      // Even with `allow read: if true`, revoking a member's siteGrants immediately blocks their sandbox URL.
       const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.endUserId));
-      await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
+      await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["db_other"] });
       expect((await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`)).status).toBe(403);
-      await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["*"] });
+      await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["*"] });
       // Built-in comment documents cannot use $onDelete 'cascade'.
       await expect(
         db(ctx.ownerKey).create("flamingo:comments", {
@@ -1670,7 +1670,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
           stripe: { hosts: ["api.stripe.com"], auth: { type: "headers", headers: { Authorization: null } } },
         },
       });
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       const request = await runInDurableObject(dbStub, async (instance) =>
         instance.createSecretRequest(
           {
@@ -1678,8 +1678,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
             principalType: "user",
             uid: ctx.ownerUserId,
             issuer: null,
-            member: { id: "m", roles: ["member"], dbGrants: ["*"] },
-            dbRoles: [],
+            member: { id: "m", roles: ["member"], siteGrants: ["*"] },
+            siteRoles: [],
             agent: null,
             session: null,
             claims: {},
@@ -1748,8 +1748,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
             principalType: "user",
             uid: ctx.ownerUserId,
             issuer: null,
-            member: { id: "m", roles: ["member"], dbGrants: ["*"] },
-            dbRoles: [],
+            member: { id: "m", roles: ["member"], siteGrants: ["*"] },
+            siteRoles: [],
             agent: null,
             session: null,
             claims: {},
@@ -1823,7 +1823,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const listText = await listRes.text();
     expect(listText).toContain('"name":"org_inspect"');
     expect(listText).toContain('"name":"records_query"');
-    expect(listText).not.toContain('"name":"database_manage"'); // Agent was NOT granted db:manage!
+    expect(listText).not.toContain('"name":"site_manage"'); // Agent was NOT granted site:manage!
 
     // The CLI opens a new transport on each invocation. Thread context survives that boundary.
     const asThread = async (name: string, args: Record<string, unknown> = {}) => {
@@ -1836,7 +1836,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
           "X-Flamingo-Thread": "planning",
         },
         body: JSON.stringify({
-          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { databaseId: ctx.databaseId, ...args } },
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { siteId: ctx.databaseId, ...args } },
         }),
       });
       const text = await res.text();
@@ -1845,8 +1845,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect(result.isError, text).not.toBe(true);
       return JSON.parse(result.content[0].text);
     };
-    const { pageAuthoring, ...registration } = await asThread("session_start", { name: "Plan" });
-    expect(pageAuthoring.guide).toContain("org inspect theme");
+    const { siteAuthoring, ...registration } = await asThread("session_start", { name: "Plan" });
+    expect(siteAuthoring.guide).toContain("org inspect theme");
     expect(registration).toMatchObject({ name: "Plan", status: "active" });
     expect(await asThread("session_status")).toEqual(registration);
     expect(await asThread("records_watch", { collection: "tasks", timeoutMs: 0 })).toMatchObject({ events: [] });
@@ -1917,16 +1917,16 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     }) as typeof fetch;
 
     try {
-      const created = await mcp("database_manage", { action: "create", name: "weather-app" });
+      const created = await mcp("site_manage", { action: "create", name: "weather-app" });
       const databaseId = created.body.id as string;
-      const weatherDbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, databaseId));
+      const weatherDbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, databaseId));
       const agentAuth: AuthContext = {
         orgId: ctx.orgId,
         principalType: "agent",
         uid: agent.agentId,
         issuer: null,
-        member: { id: `mem_${ctx.orgId}:${agent.agentId}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: ["owner"],
+        member: { id: `mem_${ctx.orgId}:${agent.agentId}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: ["owner"],
         agent: { id: agent.agentId, kind: "coding", scopes: ["*"] },
         session: null,
         claims: {},
@@ -1947,7 +1947,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
       const request = await mcp("apis_manage", {
         action: "request_secret",
-        databaseId,
+        siteId: databaseId,
         path: "flamingo:apis/weather",
         field: "auth.query.appid",
         label: "OpenWeather API key",
@@ -1958,20 +1958,20 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       );
 
       // Until the person enters it, calls fail with a clear message.
-      const unset = await mcp("apis_fetch", { databaseId, url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon" });
+      const unset = await mcp("apis_fetch", { siteId: databaseId, url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon" });
       expect(unset.isError).toBe(true);
       expect(JSON.stringify(unset.body)).toContain("has no value for 'auth.query.appid'");
 
       // Sealing the secret enables apis_fetch and masks the value in apis_manage(list).
       await weatherDbStub.setApiSecret(agentAuth, "weather", "auth.query.appid", "owm_key_5150");
-      const fetched = await mcp("apis_fetch", { databaseId, url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon" });
+      const fetched = await mcp("apis_fetch", { siteId: databaseId, url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon" });
       expect(fetched.body).toMatchObject({ status: 200, body: '{"temp":21}', truncated: false });
       expect(upstream.at(-1)).toEqual({
         url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon&appid=owm_key_5150",
         authorization: null,
       });
 
-      const listed = await mcp("apis_manage", { action: "list", databaseId });
+      const listed = await mcp("apis_manage", { action: "list", siteId: databaseId });
       expect(listed.body).toEqual({
         callbackUrl: "https://flamingo.test/oauth/apis/callback",
         apis: [
@@ -1991,7 +1991,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
               connected: null,
               connectionName: null,
               grantState: "ready",
-              credentialSource: "database",
+              credentialSource: "site",
               personalSupported: false,
             },
           },
@@ -1999,7 +1999,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
 
       await deployTestConfigDo(weatherDbStub, agentAuth, { apis: { weather: null } });
-      expect((await mcp("apis_manage", { action: "list", databaseId })).body.apis).toEqual([]);
+      expect((await mcp("apis_manage", { action: "list", siteId: databaseId })).body.apis).toEqual([]);
 
       // MCP checks the caller's database grant on every database tool.
       await env.MEMBER_DO.getByName(doNames.member(ctx.orgId, agent.agentId)).upsertMember({
@@ -2007,9 +2007,9 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         principalId: agent.agentId,
         principalType: "agent",
         roles: ["member"],
-        dbGrants: [ctx.databaseId],
+        siteGrants: [ctx.databaseId],
       });
-      const denied = await mcp("apis_manage", { action: "list", databaseId });
+      const denied = await mcp("apis_manage", { action: "list", siteId: databaseId });
       expect(denied).toMatchObject({ isError: true, body: { error: { code: "FORBIDDEN_SCOPE" } } });
     } finally {
       globalThis.fetch = origFetch;
@@ -2021,7 +2021,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
     // Open WebSocket directly to DatabaseDO via Worker upgrade route
     const wsRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       {
         headers: {
           Upgrade: "websocket",
@@ -2076,7 +2076,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const rpc = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       // 1. create (matches status == "open") -> "create"
       const rec = await rpc().create("tasks", { title: "Alpha", status: "open", score: 1 });
@@ -2113,7 +2113,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
     const uploadAsset = async (name: string, content: string) => {
       const res = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=${name}`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/assets/upload?filename=${name}`,
         {
           method: "POST",
           headers: { Authorization: `Bearer ${ctx.ownerKey}`, "Content-Type": "text/plain" },
@@ -2128,12 +2128,12 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const boundId = await uploadAsset("bound.txt", "bound then deleted");
     // Each object's name carries the id of the data key it is stored under.
     const objectKeyOf = (assetId: string) =>
-      runInDurableObject(env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId)), (_i, state) =>
+      runInDurableObject(env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId)), (_i, state) =>
         state.storage.sql.exec<{ object_key: string }>("SELECT object_key FROM _assets WHERE id = ?", assetId).one().object_key,
       );
     const abandonedKey = await objectKeyOf(abandonedId);
     const boundKey = await objectKeyOf(boundId);
-    expect(abandonedKey).toMatch(new RegExp(`^orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/${abandonedId}\\.dk_`));
+    expect(abandonedKey).toMatch(new RegExp(`^orgs/${ctx.orgId}/sites/${ctx.databaseId}/assets/${abandonedId}\\.dk_`));
 
     // Verify both exist in R2
     expect(await env.ASSETS_BUCKET.head(abandonedKey)).not.toBeNull();
@@ -2147,7 +2147,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const rpc = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       // Bind boundId to a record, then delete the record so boundId becomes 'orphan'
       const rec = await rpc().create("docs", { file: { $asset: boundId } });
@@ -2158,7 +2158,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
     // Backdate expiry & orphan timestamps inside DatabaseDO SQLite and make the collection due
     // (the test runs the alarm itself: the runtime would run one set for "now" on its own).
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
     await holdAlarms(dbStub);
     await runInDurableObject(dbStub, async (_instance, state) => {
       const past = Date.now() - 2 * 60 * 60 * 1000;
@@ -2189,7 +2189,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const rpc = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       const chk = await rpc().admin().checkpoint("before-bulk-edit");
       expect(chk.checkpointId.startsWith("chk_")).toBe(true);
@@ -2353,7 +2353,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const ownerDb = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       // Default rules: org members read everything; add writes for anyone acting inside a session.
       await pushConfig(ctx, {
@@ -2384,7 +2384,7 @@ match /approvals/{approvalId} {
       const agentInSession = (sessionId?: string) =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: agentToken, sessionId })
-          .database(ctx.databaseId, { sessionId });
+          .site(ctx.databaseId, { sessionId });
 
       // 2. Writing { $identity: true } WITHOUT an active session MUST fail
       await expect(
@@ -2526,15 +2526,15 @@ match /approvals/{approvalId} {
 
       // A database in some other organization: superadmins can list it and run SQL against it.
       const ctx = await bootstrapOrgAndDb("superadmin-target");
-      const dbsRes = await SELF.fetch(`${appOrigin}/v1/superadmin/orgs/${ctx.orgId}/databases`, {
+      const dbsRes = await SELF.fetch(`${appOrigin}/v1/superadmin/orgs/${ctx.orgId}/sites`, {
         headers: { Cookie: superadmin },
       });
-      expect(((await dbsRes.json()) as { databases: Array<{ id: string }> }).databases.map((d) => d.id)).toEqual([
+      expect(((await dbsRes.json()) as { sites: Array<{ id: string }> }).sites.map((d) => d.id)).toEqual([
         ctx.databaseId,
       ]);
 
       const publicRules = "match /{document=**} {\n  allow read: if true;\n}\n";
-      const sqlUrl = `${appOrigin}/v1/superadmin/orgs/${ctx.orgId}/databases/${ctx.databaseId}/sql`;
+      const sqlUrl = `${appOrigin}/v1/superadmin/orgs/${ctx.orgId}/sites/${ctx.databaseId}/sql`;
       const sql = (cookie: string, statements: unknown) =>
         SELF.fetch(sqlUrl, {
           method: "POST",
@@ -2554,7 +2554,7 @@ match /approvals/{approvalId} {
       // The DO picks up the rewritten rules immediately (cache cleared).
       const active = await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .admin()
         .rulesGet();
       expect(active.rules).toBe(publicRules);
@@ -2775,8 +2775,8 @@ match /approvals/{approvalId} {
       expect(meBody.user.orgName).toBe("Semistrict");
       expect(meBody.org.name).toBe("Semistrict");
 
-      // 5. Console POST /api/console/databases creates a DB owned by the Bouncer user
-      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/databases`, {
+      // 5. Console POST /api/console/sites creates a DB owned by the Bouncer user
+      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/sites`, {
         method: "POST",
         headers: {
           Cookie: sessionCookie,
@@ -2786,7 +2786,7 @@ match /approvals/{approvalId} {
       });
       expect(createDbRes.status).toBe(201);
       const createdDb = (await createDbRes.json()) as { id: string; name: string };
-      expect(createdDb.id.startsWith("db_")).toBe(true);
+      expect(createdDb.id.startsWith("site_")).toBe(true);
 
       // 6. Direct Bearer Bouncer ML-DSA-65 ID token works on /auth/me and Cap'n Web /rpc!
       const bearerMe = await SELF.fetch(`${appOrigin}/auth/me`, {
@@ -2796,12 +2796,12 @@ match /approvals/{approvalId} {
       const bearerBody = (await bearerMe.json()) as {
         authenticated: boolean;
         authMethod: string;
-        org: { orgId: string; databases: Array<{ id: string }> };
+        org: { orgId: string; sites: Array<{ id: string }> };
       };
       expect(bearerBody.authenticated).toBe(true);
       expect(bearerBody.authMethod).toBe("bearer");
       expect(bearerBody.org.orgId).toBe(meBody.org.orgId);
-      expect(bearerBody.org.databases.some((d) => d.id === createdDb.id)).toBe(true);
+      expect(bearerBody.org.sites.some((d) => d.id === createdDb.id)).toBe(true);
 
       // 6b. Legacy classical ES256 token from Bouncer is strictly rejected
       const legacyMe = await SELF.fetch(`${appOrigin}/auth/me`, {
@@ -2897,7 +2897,7 @@ match /approvals/{approvalId} {
       expect(settingsHtml).toContain("Mint Token");
 
       // 7d-2. Database Inspector SSR route renders database metadata & owner tabs for signed-in owner
-      const inspectorRes = await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}`, {
+      const inspectorRes = await SELF.fetch(`${appOrigin}/console/sites/${createdDb.id}`, {
         headers: { Cookie: sessionCookie },
       });
       expect(inspectorRes.status).toBe(200);
@@ -2911,10 +2911,10 @@ match /approvals/{approvalId} {
       const ownerDb = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
           .authenticate({ orgId: meBody.org.orgId, token: idToken })
-          .database(createdDb.id);
+          .site(createdDb.id);
       await ownerDb().create("channels/dev/threads", { title: "Nested thread" }, { id: "t_1" });
       const channelsHtml = await (
-        await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}?collection=channels`, {
+        await SELF.fetch(`${appOrigin}/console/sites/${createdDb.id}?collection=channels`, {
           headers: { Cookie: sessionCookie },
         })
       ).text();
@@ -2923,7 +2923,7 @@ match /approvals/{approvalId} {
       expect(channelsHtml).toContain("holds subcollections");
       const threadsHtml = await (
         await SELF.fetch(
-          `${appOrigin}/console/databases/${createdDb.id}?collection=${encodeURIComponent("channels/dev/threads")}`,
+          `${appOrigin}/console/sites/${createdDb.id}?collection=${encodeURIComponent("channels/dev/threads")}`,
           { headers: { Cookie: sessionCookie } },
         )
       ).text();
@@ -2950,7 +2950,7 @@ match /approvals/{approvalId} {
       // The shell reaches the database through `site()` with the cookie (same-origin only).
       const siteRpc = (headers: Record<string, string>) =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>(new Request(`${appOrigin}/rpc`, { headers: { Cookie: sessionCookie, ...headers } }))
-          .site({ orgId: meBody.org.orgId, databaseId: createdDb.id })
+          .site({ orgId: meBody.org.orgId, siteId: createdDb.id })
           .query({ collection: "channels/dev/threads", collectionGroup: false, recursive: false, limit: 10, explain: false });
       expect((await siteRpc({ Origin: appOrigin })).records.length).toBeGreaterThanOrEqual(1);
       // A cross-site request cannot use the cookie: rejected as UNAUTHENTICATED.
@@ -2995,15 +2995,15 @@ match /approvals/{approvalId} {
         newHttpBatchRpcSession<FlamingoRpcRootApi>(
           new Request(`${appOrigin}/rpc`, { headers: { Cookie: sessionCookie, Origin: appOrigin } }),
         )
-          .site({ orgId: otherOrgTarget.orgId, databaseId: otherOrgTarget.databaseId })
+          .site({ orgId: otherOrgTarget.orgId, siteId: otherOrgTarget.databaseId })
           .query({ collection: "channels", collectionGroup: false, recursive: false, limit: 10, explain: false }),
       ).rejects.toThrow("ORG_MISMATCH");
 
       // Unauthenticated inspector request prompts for Bouncer login without leaking DB data
-      const unauthInspectorRes = await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}`);
+      const unauthInspectorRes = await SELF.fetch(`${appOrigin}/console/sites/${createdDb.id}`);
       expect(unauthInspectorRes.status).toBe(200);
       const unauthInspectorHtml = await unauthInspectorRes.text();
-      expect(unauthInspectorHtml).toContain("Sign in to inspect database");
+      expect(unauthInspectorHtml).toContain("Sign in to inspect site");
       expect(unauthInspectorHtml).not.toContain("bouncer-db");
 
       // 7e. Invite a coworker via Bouncer Org API from Console
@@ -3088,7 +3088,7 @@ match /approvals/{approvalId} {
       };
       const personalOrgId = meBody.org.orgId;
 
-      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/sites`, {
         method: "POST",
         headers: { Cookie: sessionCookie, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "personal-db" }),
@@ -3166,11 +3166,11 @@ match /approvals/{approvalId} {
       expect(agentMeRes.status).toBe(200);
       const agentMeBody = (await agentMeRes.json()) as {
         user: { id: string; principalType: string };
-        org: { orgId: string; databases: Array<{ id: string; name: string }> };
+        org: { orgId: string; sites: Array<{ id: string; name: string }> };
       };
       expect(agentMeBody.user.principalType).toBe("agent");
       expect(agentMeBody.org.orgId).toBe(personalOrgId);
-      expect(agentMeBody.org.databases.map((d) => d.id)).toContain(createdDb.id);
+      expect(agentMeBody.org.sites.map((d) => d.id)).toContain(createdDb.id);
     } finally {
       restoreFetch();
     }
@@ -3253,7 +3253,7 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("supports $dbRef cross-database references with metadata enrichment, querying, and graceful dangling refs on DB delete", async () => {
+  it("supports $siteRef cross-database references with metadata enrichment, querying, and graceful dangling refs on DB delete", async () => {
     const ctx = await bootstrapOrgAndDb("dbref");
     const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
 
@@ -3274,7 +3274,7 @@ match /approvals/{approvalId} {
           token: ctx.ownerKey,
         });
 
-      // `$dbRef` fields index by target database ID once declared.
+      // `$siteRef` fields index by target database ID once declared.
       await pushConfig(ctx, {
         rules: DEFAULT_RULES_SOURCE,
         indexedFields: [{ match: "workspaces/{workspaceId}", fields: ["analyticsDb"] }],
@@ -3282,40 +3282,40 @@ match /approvals/{approvalId} {
 
       // 1. Write record referencing db2 (whole DB + specific record path) -> auto-enriched with orgId, name, linkedAt
       const created = await ownerOrg()
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .create("workspaces", {
           title: "Main Workspace",
-          analyticsDb: { $dbRef: db2.id },
-          featuredReport: { $dbRef: db2.id, path: "reports/q4" },
+          analyticsDb: { $siteRef: db2.id },
+          featuredReport: { $siteRef: db2.id, path: "reports/q4" },
         });
 
       const refVal = created.data.analyticsDb as {
-        $dbRef: string;
+        $siteRef: string;
         orgId: string;
         name: string;
         linkedAt: string;
       };
-      expect(refVal.$dbRef).toBe(db2.id);
+      expect(refVal.$siteRef).toBe(db2.id);
       expect(refVal.orgId).toBe(ctx.orgId);
       expect(refVal.name).toBe("analytics-db");
       expect(typeof refVal.linkedAt).toBe("string");
 
       const pathRefVal = created.data.featuredReport as {
-        $dbRef: string;
+        $siteRef: string;
         path: string;
         name: string;
       };
-      expect(pathRefVal.$dbRef).toBe(db2.id);
+      expect(pathRefVal.$siteRef).toBe(db2.id);
       expect(pathRefVal.path).toBe("reports/q4");
       expect(pathRefVal.name).toBe("analytics-db");
 
-      // 2. Query by $dbRef using indexed $eq filter
+      // 2. Query by $siteRef using indexed $eq filter
       const queried = await ownerOrg()
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .query({
           collection: "workspaces",
           collectionGroup: false,
-          where: { analyticsDb: { $eq: { $dbRef: db2.id } } },
+          where: { analyticsDb: { $eq: { $siteRef: db2.id } } },
           limit: 10,
           explain: true,
         });
@@ -3326,31 +3326,31 @@ match /approvals/{approvalId} {
       // 3. Unknown target DB -> rejected with NOT_FOUND; cross-org target -> rejected with ORG_MISMATCH
       await expect(
         ownerOrg()
-          .database(ctx.databaseId)
-          .create("workspaces", { title: "Bad", analyticsDb: { $dbRef: "db_does_not_exist" } }),
+          .site(ctx.databaseId)
+          .create("workspaces", { title: "Bad", analyticsDb: { $siteRef: "site_does_not_exist" } }),
       ).rejects.toThrow("NOT_FOUND");
       await expect(
         ownerOrg()
-          .database(ctx.databaseId)
+          .site(ctx.databaseId)
           .create("workspaces", {
             title: "CrossOrg",
-            analyticsDb: { $dbRef: db2.id, orgId: "org_other" },
+            analyticsDb: { $siteRef: db2.id, orgId: "org_other" },
           }),
       ).rejects.toThrow("ORG_MISMATCH");
 
       // 4. Deleting db2 succeeds immediately (no delete blocking); reference stays dangling
-      const delRes = await ownerOrg().deleteDatabase({
-        databaseId: db2.id,
-        confirmDatabaseId: db2.id,
+      const delRes = await ownerOrg().deleteSite({
+        siteId: db2.id,
+        confirmSiteId: db2.id,
       });
       expect(delRes.deleted).toBe(true);
 
-      // 5. Updating an unrelated field on the record with a dangling $dbRef still succeeds gracefully
+      // 5. Updating an unrelated field on the record with a dangling $siteRef still succeeds gracefully
       const updated = await ownerOrg()
-        .database(ctx.databaseId)
+        .site(ctx.databaseId)
         .update(created.path, { title: "Renamed Workspace" });
       expect(updated.data.title).toBe("Renamed Workspace");
-      expect((updated.data.analyticsDb as { $dbRef: string }).$dbRef).toBe(db2.id);
+      expect((updated.data.analyticsDb as { $siteRef: string }).$siteRef).toBe(db2.id);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -3370,7 +3370,7 @@ match /approvals/{approvalId} {
       actor_type: "user",
       role: "admin",
       roles: ["admin"],
-      permissions: ["org:read", "db:manage", "data:read", "data:write"],
+      permissions: ["org:read", "site:manage", "data:read", "data:write"],
       org_id: "org_bouncer_mcp",
       org_name: "Bouncer MCP Org",
       name: "Ada Lovelace",
@@ -3426,7 +3426,7 @@ match /approvals/{approvalId} {
           "openid",
           "offline_access",
           "org:read",
-          "db:manage",
+          "site:manage",
           "rules:read",
           "rules:write",
           "data:read",
@@ -3475,7 +3475,7 @@ match /approvals/{approvalId} {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "database_manage", arguments: { action: "create", name: "bouncer-mcp-db" } },
+          params: { name: "site_manage", arguments: { action: "create", name: "bouncer-mcp-db" } },
         }),
       });
       expect(createRes.status).toBe(200);
@@ -3519,7 +3519,7 @@ match /approvals/{approvalId} {
         scope: "openid offline_access",
         role: "admin",
         roles: ["admin"],
-        permissions: ["org:read", "db:manage", "data:read", "data:write"],
+        permissions: ["org:read", "site:manage", "data:read", "data:write"],
         org_id: "org_bouncer_mcp",
         org_name: "Bouncer MCP Org",
       });
@@ -3547,7 +3547,7 @@ match /approvals/{approvalId} {
 
     const openPresenceWs = async (token: string) => {
       const res = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         {
           headers: {
             Upgrade: "websocket",
@@ -3627,7 +3627,7 @@ match /approvals/{approvalId} {
 
     // 1. Upload a JS asset (<1 MiB) and bind it to flamingo:pages/pg_app
     const uploadRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=app.js`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/assets/upload?filename=app.js`,
       {
         method: "POST",
         headers: {
@@ -3642,7 +3642,7 @@ match /approvals/{approvalId} {
 
     // Also upload a binary PNG asset to verify binary partial-edit rejection
     const pngRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=logo.png`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/assets/upload?filename=logo.png`,
       {
         method: "POST",
         headers: {
@@ -3663,7 +3663,7 @@ match /approvals/{approvalId} {
       const rpc = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       await rpc().create(
         "scripts",
@@ -3733,7 +3733,7 @@ match /approvals/{approvalId} {
     const rpc = () =>
       newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
 
     try {
       // Seed an initial board document
@@ -3741,7 +3741,7 @@ match /approvals/{approvalId} {
 
       // Open WebSocket and subscribe recursively to boards/brd_1
       const wsRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         {
           headers: {
             Upgrade: "websocket",
@@ -3868,11 +3868,11 @@ match /approvals/{approvalId} {
     const ownerRpc = () =>
       newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
     const userRpc = () =>
       newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token: ctx.endUserKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
 
     try {
       // 1. Insert records BEFORE opting into fullTextFields / vectorFields (tests automatic backfill!)
@@ -4022,7 +4022,7 @@ match /approvals/{approvalId} {
     const rpc = () =>
       newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
+        .site(ctx.databaseId);
 
     try {
       // Create 5 sequential records inside a board tree (seqs 1..5)
@@ -4031,7 +4031,7 @@ match /approvals/{approvalId} {
       }
 
       const wsRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         {
           headers: {
             Upgrade: "websocket",
@@ -4093,7 +4093,7 @@ match /approvals/{approvalId} {
       expect(capOverflow.skipped).toBe(2);
 
       // 3. Compact _change_log past seq 3, then reconnect with afterSeq: 1 -> backlog_expired overflow!
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.site(ctx.orgId, ctx.databaseId));
       await runInDurableObject(dbStub, async (_instance, state) => {
         state.storage.sql.exec("DELETE FROM _change_log WHERE seq <= 3");
       });
@@ -4159,7 +4159,7 @@ match /approvals/{approvalId} {
         roles: {
           admin: [
             "org:read",
-            "db:manage",
+            "site:manage",
             "rules:read",
             "rules:write",
             "data:read",
@@ -4172,7 +4172,7 @@ match /approvals/{approvalId} {
           ],
           member: [
             "org:read",
-            "db:manage",
+            "site:manage",
             "rules:read",
             "rules:write",
             "data:read",
@@ -4565,7 +4565,7 @@ match /approvals/{approvalId} {
       ).toBe(403);
 
       // Stale write bound to the pre-impersonation sessionId is rejected (cross-tab protection).
-      const staleRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const staleRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers: {
           Cookie: asAliceCookie,
@@ -4653,13 +4653,13 @@ match /approvals/{approvalId} {
       return { isError: result.isError === true, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
     };
 
-    const created = await mcp("database_manage", { action: "create", name: "watch-db" });
+    const created = await mcp("site_manage", { action: "create", name: "watch-db" });
     expect(created.isError).toBe(false);
     const databaseId = created.body.id as string;
 
     // 1. Bounded timeout when collection is empty and no writes arrive
     const emptyTimeout = await mcp("records_watch", {
-      databaseId,
+      siteId: databaseId,
       collection: "channels/dev",
       recursive: true,
       timeoutMs: 60,
@@ -4678,7 +4678,7 @@ match /approvals/{approvalId} {
 
     // 2. Blocking long-poll woken up immediately by a nested recursive write
     const waitingPromise = mcp("records_watch", {
-      databaseId,
+      siteId: databaseId,
       collection: "channels/dev",
       recursive: true,
       includeInitial: false,
@@ -4689,7 +4689,7 @@ match /approvals/{approvalId} {
     // Give the long-poll a brief tick to register, then write a deeply nested reply
     await new Promise((r) => setTimeout(r, 60));
     const write1 = await mcp("records_mutate", {
-      databaseId,
+      siteId: databaseId,
       operations: [
         {
           op: "create",
@@ -4718,7 +4718,7 @@ match /approvals/{approvalId} {
 
     // 3. Immediate return on non-empty initial snapshot with returnOnFirst: true
     const immediate = await mcp("records_watch", {
-      databaseId,
+      siteId: databaseId,
       collection: "channels/dev",
       recursive: true,
       timeoutMs: 3_000,
@@ -4731,7 +4731,7 @@ match /approvals/{approvalId} {
 
     // 4. Gapless afterSeq replay catches a change written between tool calls
     const write2 = await mcp("records_mutate", {
-      databaseId,
+      siteId: databaseId,
       operations: [
         {
           op: "create",
@@ -4744,7 +4744,7 @@ match /approvals/{approvalId} {
     expect(write2.isError).toBe(false);
 
     const replayed = await mcp("records_watch", {
-      databaseId,
+      siteId: databaseId,
       collection: "channels/dev",
       recursive: true,
       afterSeq: seq1,
@@ -4764,7 +4764,7 @@ match /approvals/{approvalId} {
     );
   });
 
-  it("scopes the site-preview cookie to one database's site data plane and exposes pages_preview on /mcp", async () => {
+  it("scopes the site-preview cookie to one database's site data plane and exposes site_preview on /mcp", async () => {
     const ctx = await bootstrapOrgAndDb("site-preview", { opsLimit: 10_000 });
     const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
     const otherDb = await orgStub.createDatabase({ name: "other-db", ownerId: ctx.ownerUserId });
@@ -4775,8 +4775,8 @@ match /approvals/{approvalId} {
 
     try {
       const root = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
-      const db1 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).database(ctx.databaseId);
-      const db2 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).database(otherDb.id);
+      const db1 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).site(ctx.databaseId);
+      const db2 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).site(otherDb.id);
       await Promise.all([
         deployTestSiteHttp(SELF.fetch.bind(SELF), {
           orgId: ctx.orgId,
@@ -4808,8 +4808,8 @@ match /approvals/{approvalId} {
         principalType: "user",
         uid: ctx.endUserId,
         issuer: null,
-        member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: [],
+        member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], siteGrants: ["*"] },
+        siteRoles: [],
         agent: null,
         session: null,
         claims: {},
@@ -4848,13 +4848,13 @@ match /approvals/{approvalId} {
     try {
       const site1 = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
         orgId: ctx.orgId,
-        databaseId: ctx.databaseId,
+        siteId: ctx.databaseId,
       });
       expect((await site1.get("tasks/t1"))?.data).toMatchObject({ title: "Secret Task 1" });
 
       const site2 = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
         orgId: ctx.orgId,
-        databaseId: otherDb.id,
+        siteId: otherDb.id,
       });
       await expect((async () => await site2.get("tasks/t2"))()).rejects.toThrow("UNAUTHENTICATED");
     } finally {
@@ -4864,14 +4864,14 @@ match /approvals/{approvalId} {
     const authMe = await SELF.fetch("https://flamingo.test/auth/me", { headers: { Cookie: cookieHeader } });
     expect(await authMe.json()).toMatchObject({ authenticated: false });
 
-    const consoleRes = await SELF.fetch("https://flamingo.test/api/console/databases", {
+    const consoleRes = await SELF.fetch("https://flamingo.test/api/console/sites", {
       method: "POST",
       headers: { Cookie: cookieHeader, "Content-Type": "application/json" },
       body: JSON.stringify({ name: "nope" }),
     });
     expect(consoleRes.status).toBe(401);
 
-    // 4. `pages_preview` is listed on `/mcp` for data:read callers and validates routes cleanly
+    // 4. `site_preview` is listed on `/mcp` for data:read callers and validates routes cleanly
     const tokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4893,7 +4893,7 @@ match /approvals/{approvalId} {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     expect(listRes.status).toBe(200);
-    expect(await listRes.text()).toContain("pages_preview");
+    expect(await listRes.text()).toContain("site_preview");
 
     const callMissingRes = await SELF.fetch("https://flamingo.test/mcp", {
       method: "POST",
@@ -4906,7 +4906,7 @@ match /approvals/{approvalId} {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "pages_preview", arguments: { databaseId: ctx.databaseId, route: "/missing" } },
+        params: { name: "site_preview", arguments: { siteId: ctx.databaseId, route: "/missing" } },
       }),
     });
     expect(callMissingRes.status).toBe(200);
@@ -4921,7 +4921,7 @@ match /approvals/{approvalId} {
       principalId: ctx.ownerUserId,
       principalType: "user",
       roles: ["admin", "member"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
 
     const origFetch = globalThis.fetch;
@@ -5147,15 +5147,15 @@ match /approvals/{approvalId} {
     const ctx = await bootstrapOrgAndDb("comments-native");
     const { orgId, databaseId: dbId, ownerUserId, endUserId, ownerKey } = ctx;
     const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbId));
 
     const ownerAuth = {
       orgId,
       principalType: "user" as const,
       uid: ownerUserId,
       issuer: null,
-      member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: ["owner"],
+      member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: { name: "Alice" },
@@ -5282,8 +5282,8 @@ match /approvals/{approvalId} {
       principalType: "user" as const,
       uid: endUserId,
       issuer: "https://idp.test",
-      member: { id: `mem_${orgId}:${endUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${endUserId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: { name: "Bob" },
@@ -5309,20 +5309,20 @@ match /approvals/{approvalId} {
       // 4a. Hosted page (`site()`) CANNOT write to `flamingo:comments` (mutual distrust!)
       await expect(
         rpcWithPreview(ownerPreviewToken)
-          .site({ orgId, databaseId: dbId })
+          .site({ orgId, siteId: dbId })
           .create("flamingo:comments", { route: "/", body: "Spoofed by page", author: { $actor: "caller" } }),
       ).rejects.toThrow(/FORBIDDEN_SCOPE|flamingo:/);
 
       // 4b. Built-in Comments capability (`comments()`) CANNOT write to app collections
       await expect(
         rpcWithPreview(ownerPreviewToken)
-          .comments({ orgId, databaseId: dbId })
+          .comments({ orgId, siteId: dbId })
           .create("tasks", { title: "Escalated write" }),
       ).rejects.toThrow(/FORBIDDEN_SCOPE|can only write inside 'flamingo:comments/);
 
       // 4c. Peer org member posts a diagram pin comment through `comments()`
       const peerThread = await rpcWithPreview(peerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .create("flamingo:comments", {
           route: "/",
           status: "open",
@@ -5345,7 +5345,7 @@ match /approvals/{approvalId} {
 
       // 4d. Owner posts a text comment through `comments()`
       const ownerThread = await rpcWithPreview(ownerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .create("flamingo:comments", {
           route: "/",
           status: "open",
@@ -5360,13 +5360,13 @@ match /approvals/{approvalId} {
       // 4e. Peer CANNOT edit owner's comment body (enforced by built-in `flamingo:comments` rules)
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .comments({ orgId, databaseId: dbId })
+          .comments({ orgId, siteId: dbId })
           .update(ownerThread.path, { body: "Tampered" }),
       ).rejects.toThrow(/RULE_DENIED/);
 
       // 4f. Peer CAN resolve owner's thread (`affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])`)
       const resolvedByPeer = await rpcWithPreview(peerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .update(ownerThread.path, {
           status: "resolved",
           resolvedBy: { $actor: "caller" },
@@ -5376,19 +5376,19 @@ match /approvals/{approvalId} {
 
       // 4g. Per-user reactions: peer can write own `reactions/{endUserId}`, CANNOT write `reactions/{ownerUserId}`
       const peerReaction = await rpcWithPreview(peerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .create(`${ownerThread.path}/reactions`, { emojis: ["🦕"] }, { id: endUserId });
       expect(peerReaction.data.emojis).toEqual(["🦕"]);
 
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .comments({ orgId, databaseId: dbId })
+          .comments({ orgId, siteId: dbId })
           .create(`${ownerThread.path}/reactions`, { emojis: ["😈"] }, { id: ownerUserId }),
       ).rejects.toThrow(/RULE_DENIED/);
 
       // 4h. Enforced 1-level replies via built-in rules (2nd-level nested replies denied!)
       const firstReply = await rpcWithPreview(peerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .create(`${peerThread.path}/replies`, {
           body: "First-level reply",
           mentions: [],
@@ -5396,7 +5396,7 @@ match /approvals/{approvalId} {
         });
       await expect(
         rpcWithPreview(peerPreviewToken)
-          .comments({ orgId, databaseId: dbId })
+          .comments({ orgId, siteId: dbId })
           .create(`${firstReply.path}/replies`, {
             body: "Illegal 2nd-level reply",
             author: { $actor: "caller" },
@@ -5415,7 +5415,7 @@ match /approvals/{approvalId} {
           params: {
             name: "records_mutate",
             arguments: {
-              databaseId: dbId,
+              siteId: dbId,
               operations: [
                 {
                   op: "create",
@@ -5489,7 +5489,7 @@ match /approvals/{approvalId} {
           params: {
             name: "records_mutate",
             arguments: {
-              databaseId: dbId,
+              siteId: dbId,
               operations: [
                 {
                   op: "create",
@@ -5515,7 +5515,7 @@ match /approvals/{approvalId} {
           params: {
             name: "records_mutate",
             arguments: {
-              databaseId: dbId,
+              siteId: dbId,
               operations: [
                 {
                   op: "create",
@@ -5532,7 +5532,7 @@ match /approvals/{approvalId} {
 
       // 7. `actors()` on the Cap'n Web comments capability lists real named agents, never `flamingo-cli`
       const actors = await rpcWithPreview(ownerPreviewToken)
-        .comments({ orgId, databaseId: dbId })
+        .comments({ orgId, siteId: dbId })
         .actors();
       const actorNames = actors.map((a) => a.name);
       expect(actorNames).toContain("Claude Code");
@@ -5546,15 +5546,15 @@ match /approvals/{approvalId} {
   it("enforces Wave 16 security hardening on flamingo:comments, page-access gating, and chrome-less previews", async () => {
     const ctx = await bootstrapOrgAndDb("comments-hardening");
     const { orgId, databaseId: dbId, ownerUserId, endUserId } = ctx;
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbId));
 
     const ownerAuth = {
       orgId,
       principalType: "user" as const,
       uid: ownerUserId,
       issuer: null,
-      member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: ["owner"],
+      member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: ["owner"],
       agent: null,
       session: null,
       claims: { name: "Alice" },
@@ -5565,8 +5565,8 @@ match /approvals/{approvalId} {
       principalType: "user" as const,
       uid: endUserId,
       issuer: "https://idp.test",
-      member: { id: `mem_${orgId}:${endUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: [],
+      member: { id: `mem_${orgId}:${endUserId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
       agent: null,
       session: null,
       claims: { name: "Bob" },
@@ -5719,7 +5719,7 @@ match /approvals/{approvalId} {
       const openDb = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
+          .site(ctx.databaseId);
 
       // 1. Create a 2-phase upload intent (a Worker-signed /v1/assets/put/:token)
       const payloadBytes = new TextEncoder().encode("hello worker-signed r2 asset!\n");
@@ -5800,31 +5800,28 @@ match /approvals/{approvalId} {
       await expect(openOrg().createFolder({ name: "production" })).rejects.toThrow("VERSION_CONFLICT");
 
       // 2. Create a database directly inside a folder & reject nonexistent folderId
-      const dbInProd = await openOrg().createDatabase({
+      const dbInProd = await openOrg().createSite({
         name: "billing-prod",
         folderId: prod.id,
       });
       expect(dbInProd.folderId).toBe(prod.id);
 
       await expect(
-        openOrg().createDatabase({ name: "orphan", folderId: "fld_does_not_exist" }),
+        openOrg().createSite({ name: "orphan", folderId: "fld_does_not_exist" }),
       ).rejects.toThrow("NOT_FOUND");
 
       // 3. Move an existing unfiled database into a folder, then between folders, then back to unfiled
-      const movedToStaging = await openOrg().moveDatabase({
-        databaseId: ctx.databaseId,
+      const movedToStaging = await openOrg().moveSite({ siteId: ctx.databaseId,
         folderId: staging.id,
       });
       expect(movedToStaging.folderId).toBe(staging.id);
 
-      const movedToProd = await openOrg().moveDatabase({
-        databaseId: ctx.databaseId,
+      const movedToProd = await openOrg().moveSite({ siteId: ctx.databaseId,
         folderId: prod.id,
       });
       expect(movedToProd.folderId).toBe(prod.id);
 
-      const unfiled = await openOrg().moveDatabase({
-        databaseId: ctx.databaseId,
+      const unfiled = await openOrg().moveSite({ siteId: ctx.databaseId,
         folderId: null,
       });
       expect(unfiled.folderId).toBeNull();
@@ -5835,8 +5832,8 @@ match /approvals/{approvalId} {
 
       const overview = await openOrg().overview();
       expect(overview.folders.map((f) => f.name)).toEqual(["Core Prod", "Staging"]);
-      expect(overview.databases.find((d) => d.id === dbInProd.id)?.folderId).toBe(prod.id);
-      expect(overview.databases.find((d) => d.id === ctx.databaseId)?.folderId).toBeNull();
+      expect(overview.sites.find((d) => d.id === dbInProd.id)?.folderId).toBe(prod.id);
+      expect(overview.sites.find((d) => d.id === ctx.databaseId)?.folderId).toBeNull();
 
       // 5. Deleting a folder unfiles its databases without deleting the databases themselves
       const deletedFolder = await openOrg().deleteFolder({ folderId: prod.id });
@@ -5844,7 +5841,7 @@ match /approvals/{approvalId} {
 
       const overviewAfterDelete = await openOrg().overview();
       expect(overviewAfterDelete.folders.map((f) => f.id)).toEqual([staging.id]);
-      const surviving = overviewAfterDelete.databases.find((d) => d.id === dbInProd.id);
+      const surviving = overviewAfterDelete.sites.find((d) => d.id === dbInProd.id);
       expect(surviving).toBeDefined();
       expect(surviving?.folderId).toBeNull();
 
@@ -5854,7 +5851,7 @@ match /approvals/{approvalId} {
         name: "organizer-bot",
         roles: ["admin"],
         kind: "coding",
-        scopes: ["org:read", "db:manage"],
+        scopes: ["org:read", "site:manage"],
       });
       const tokRes = await SELF.fetch("https://flamingo.test/oauth/token", {
         method: "POST",
@@ -5893,35 +5890,35 @@ match /approvals/{approvalId} {
         return JSON.parse(payload.result.content[0]!.text);
       };
 
-      const mcpFolder = (await callMcp(1, "database_manage", { action: "folder_create", name: "Experiments" })) as {
+      const mcpFolder = (await callMcp(1, "site_manage", { action: "folder_create", name: "Experiments" })) as {
         id: string;
         name: string;
       };
       expect(mcpFolder.id).toMatch(/^fld_/);
       expect(mcpFolder.name).toBe("Experiments");
 
-      const mcpMoved = (await callMcp(2, "database_manage", {
+      const mcpMoved = (await callMcp(2, "site_manage", {
         action: "update",
-        databaseId: dbInProd.id,
+        siteId: dbInProd.id,
         folderId: mcpFolder.id,
       })) as { folderId: string | null };
       expect(mcpMoved.folderId).toBe(mcpFolder.id);
 
-      const mcpRenamed = (await callMcp(3, "database_manage", {
+      const mcpRenamed = (await callMcp(3, "site_manage", {
         action: "folder_rename",
         folderId: mcpFolder.id,
         name: "Labs",
       })) as { name: string };
       expect(mcpRenamed.name).toBe("Labs");
 
-      const mcpUnfiled = (await callMcp(4, "database_manage", {
+      const mcpUnfiled = (await callMcp(4, "site_manage", {
         action: "update",
-        databaseId: dbInProd.id,
+        siteId: dbInProd.id,
         folderId: null,
       })) as { folderId: string | null };
       expect(mcpUnfiled.folderId).toBeNull();
 
-      const mcpDeleted = (await callMcp(5, "database_manage", {
+      const mcpDeleted = (await callMcp(5, "site_manage", {
         action: "folder_delete",
         folderId: mcpFolder.id,
       })) as { deleted: boolean; folderId: string };
@@ -5943,7 +5940,7 @@ match /approvals/{approvalId} {
         org_id: "org_folders_console",
         org_name: "Folders Org",
         roles: ["admin"],
-        permissions: ["db:manage"],
+        permissions: ["site:manage"],
       });
       const sessionCookie = await fakeBouncer.signIn({ id_token: idToken });
 
@@ -5962,7 +5959,7 @@ match /approvals/{approvalId} {
       const folder = (await createFolderRes.json()) as { id: string; name: string };
       expect(folder.id).toMatch(/^fld_/);
 
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
         method: "POST",
         headers,
         body: JSON.stringify({ name: "portal", folderId: folder.id }),
@@ -5979,7 +5976,7 @@ match /approvals/{approvalId} {
       expect(renameRes.status).toBe(200);
       expect(((await renameRes.json()) as { name: string }).name).toBe("External Apps");
 
-      const renameDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}`, {
+      const renameDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${db.id}`, {
         method: "PATCH",
         headers,
         body: JSON.stringify({ name: "client-portal" }),
@@ -5987,7 +5984,7 @@ match /approvals/{approvalId} {
       expect(renameDbRes.status).toBe(200);
       expect(((await renameDbRes.json()) as { name: string }).name).toBe("client-portal");
 
-      const moveRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}/folder`, {
+      const moveRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${db.id}/folder`, {
         method: "PATCH",
         headers,
         body: JSON.stringify({ folderId: null }),
@@ -6012,27 +6009,27 @@ match /approvals/{approvalId} {
       };
       const orgActions = orgAudit.entries.map((e) => e.action);
       expect(orgActions).toContain("folder.create");
-      expect(orgActions).toContain("database.create");
+      expect(orgActions).toContain("site.create");
       expect(orgActions).toContain("folder.rename");
-      expect(orgActions).toContain("database.rename");
-      expect(orgActions).toContain("database.move");
+      expect(orgActions).toContain("site.rename");
+      expect(orgActions).toContain("site.move");
       expect(orgActions).toContain("folder.delete");
       expect(orgAudit.entries[0]?.actor.source).toBe("console");
 
-      // Console GET /api/console/databases/:id/audit-log returns mirrored DB lifecycle events
-      const dbAuditRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}/audit-log`, {
+      // Console GET /api/console/sites/:id/audit-log returns mirrored DB lifecycle events
+      const dbAuditRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites/${db.id}/audit-log`, {
         headers: { Cookie: sessionCookie },
       });
       expect(dbAuditRes.status).toBe(200);
       const dbAudit = (await dbAuditRes.json()) as {
-        entries: Array<{ action: string; databaseId?: string }>;
+        entries: Array<{ action: string; siteId?: string }>;
       };
       expect(dbAudit.entries.map((e) => e.action)).toEqual([
-        "database.move",
-        "database.rename",
-        "database.create",
+        "site.move",
+        "site.rename",
+        "site.create",
       ]);
-      expect(dbAudit.entries[0]?.databaseId).toBe(db.id);
+      expect(dbAudit.entries[0]?.siteId).toBe(db.id);
     } finally {
       restore();
     }
@@ -6050,22 +6047,20 @@ match /approvals/{approvalId} {
           orgId: ctx.orgId,
           token: ctx.ownerKey,
         });
-      const openDb = (dbId = ctx.databaseId) => openOrg().database(dbId);
+      const openDb = (dbId = ctx.databaseId) => openOrg().site(dbId);
 
       // 1. Create folder + second DB, then batch-move both DBs in one call
       const folder = await openOrg().createFolder({ name: "Apps" });
-      const secondDb = await openOrg().createDatabase({ name: "analytics-raw" });
+      const secondDb = await openOrg().createSite({ name: "analytics-raw" });
 
-      const batchMoved = await openOrg().moveDatabases({
-        databaseIds: [ctx.databaseId, secondDb.id],
+      const batchMoved = await openOrg().moveSites({ siteIds: [ctx.databaseId, secondDb.id],
         folderId: folder.id,
       });
       expect(batchMoved.folderId).toBe(folder.id);
       expect(batchMoved.moved.map((d) => d.folderId)).toEqual([folder.id, folder.id]);
 
       // 2. Rename database and verify both OrgDO and DatabaseDO reflect the new name
-      const renamed = await openOrg().renameDatabase({
-        databaseId: ctx.databaseId,
+      const renamed = await openOrg().renameSite({ siteId: ctx.databaseId,
         name: "customer-portal",
       });
       expect(renamed.name).toBe("customer-portal");
@@ -6081,10 +6076,10 @@ match /approvals/{approvalId} {
       await openDb().admin().checkpoint("pre-launch");
 
       // 4. database_summary inspects collections, pages, and folder in one call
-      const summary = await openOrg().databaseSummary({ databaseId: ctx.databaseId });
-      expect(summary.database.name).toBe("customer-portal");
-      expect(summary.database.folderId).toBe(folder.id);
-      expect(summary.database.folderName).toBe("Apps");
+      const summary = await openOrg().siteSummary({ siteId: ctx.databaseId });
+      expect(summary.site.name).toBe("customer-portal");
+      expect(summary.site.folderId).toBe(folder.id);
+      expect(summary.site.folderName).toBe("Apps");
       expect(summary.totalRecords).toBe(1);
       expect(summary.collections.map((c) => c.path)).toContain("tasks");
       expect(summary.pages).toEqual([{ route: "/index.html", contentType: "text/html; charset=utf-8" }]);
@@ -6093,17 +6088,17 @@ match /approvals/{approvalId} {
       //    and explicitly excludes ordinary data-plane writes (`tasks/...`)
       const dbAudit = await openDb().admin().auditLog({ limit: 50 });
       const dbActions = dbAudit.entries.map((e) => e.action);
-      expect(dbActions).toContain("database.create");
-      expect(dbActions).toContain("database.move");
-      expect(dbActions).toContain("database.rename");
+      expect(dbActions).toContain("site.create");
+      expect(dbActions).toContain("site.move");
+      expect(dbActions).toContain("site.rename");
       expect(dbActions).toContain("git.push");
       expect(dbActions).toContain("checkpoint.create");
       expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
 
       // 6. Top-level org audit log supports action filtering and cursor pagination
-      const moveOnly = await openOrg().auditLog({ action: "database.move" });
+      const moveOnly = await openOrg().auditLog({ action: "site.move" });
       expect(moveOnly.entries).toHaveLength(2);
-      expect(moveOnly.entries.every((e) => e.action === "database.move")).toBe(true);
+      expect(moveOnly.entries.every((e) => e.action === "site.move")).toBe(true);
 
       const page1 = await openOrg().auditLog({ limit: 2 });
       expect(page1.entries).toHaveLength(2);
@@ -6118,7 +6113,7 @@ match /approvals/{approvalId} {
         name: "audit-organizer",
         roles: ["admin"],
         kind: "coding",
-        scopes: ["org:read", "db:manage"],
+        scopes: ["org:read", "site:manage"],
       });
       const tokRes = await SELF.fetch("https://flamingo.test/oauth/token", {
         method: "POST",
@@ -6156,16 +6151,16 @@ match /approvals/{approvalId} {
         return JSON.parse(payload.result.content[0]!.text);
       };
 
-      const mcpSummary = (await callMcp(1, "database_inspect", { databaseId: ctx.databaseId })) as {
-        database: { name: string };
+      const mcpSummary = (await callMcp(1, "site_inspect", { siteId: ctx.databaseId })) as {
+        site: { name: string };
         pages: Array<{ route: string }>;
       };
-      expect(mcpSummary.database.name).toBe("customer-portal");
+      expect(mcpSummary.site.name).toBe("customer-portal");
       expect(mcpSummary.pages).toHaveLength(1);
 
-      const mcpBatch = (await callMcp(2, "database_manage", {
+      const mcpBatch = (await callMcp(2, "site_manage", {
         action: "update",
-        databaseIds: [ctx.databaseId, secondDb.id],
+        siteIds: [ctx.databaseId, secondDb.id],
         folderId: null,
       })) as { moved: Array<{ folderId: string | null }>; folderId: string | null };
       expect(mcpBatch.folderId).toBeNull();
@@ -6173,18 +6168,18 @@ match /approvals/{approvalId} {
 
       const mcpOrgAudit = (await callMcp(3, "org_inspect", {
         section: "audit_log",
-        action: "database.move",
+        action: "site.move",
         limit: 10,
       })) as { entries: Array<{ actor: { source?: string } }> };
       expect(mcpOrgAudit.entries.length).toBeGreaterThanOrEqual(4);
       expect(mcpOrgAudit.entries[0]?.actor.source).toBe("mcp");
 
-      const mcpDbAudit = (await callMcp(4, "database_inspect", {
+      const mcpDbAudit = (await callMcp(4, "site_inspect", {
         section: "audit_log",
-        databaseId: ctx.databaseId,
+        siteId: ctx.databaseId,
         limit: 20,
       })) as { entries: Array<{ action: string }> };
-      expect(mcpDbAudit.entries[0]?.action).toBe("database.move");
+      expect(mcpDbAudit.entries[0]?.action).toBe("site.move");
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -6254,13 +6249,13 @@ match /approvals/{approvalId} {
 
       // 2. Temporary workspaces can create up to 5 databases; the 6th is rejected with QUOTA_EXCEEDED.
       for (let i = 1; i <= 5; i++) {
-        const created = await callMcp(10 + i, tempToken, "database_manage", {
+        const created = await callMcp(10 + i, tempToken, "site_manage", {
           action: "create",
           name: `temp-db-${i}`,
         });
         expect(created.isError).toBe(false);
       }
-      const sixth = await callMcp(16, tempToken, "database_manage", {
+      const sixth = await callMcp(16, tempToken, "site_manage", {
         action: "create",
         name: "temp-db-6",
       });
@@ -6284,11 +6279,11 @@ match /approvals/{approvalId} {
         plan: "pro",
       });
       expect(overviewAfterClaim.data.temporary).toBeUndefined();
-      expect((overviewAfterClaim.data.databases as unknown[]).length).toBe(5);
+      expect((overviewAfterClaim.data.sites as unknown[]).length).toBe(5);
       expect((overviewAfterClaim.data.quota as { opsLimit: number }).opsLimit).toBe(250_000);
 
       // 6th database now succeeds after promotion!
-      const sixthAfterClaim = await callMcp(21, claimedHumanToken, "database_manage", {
+      const sixthAfterClaim = await callMcp(21, claimedHumanToken, "site_manage", {
         action: "create",
         name: "temp-db-6",
       });
@@ -6318,12 +6313,12 @@ match /approvals/{approvalId} {
         plan: string;
         temporary?: boolean;
         name: string;
-        databases: unknown[];
+        sites: unknown[];
       };
       expect(savedOverview.plan).toBe("pro");
       expect(savedOverview.temporary).toBeUndefined();
       expect(savedOverview.name).toBe("Saved On Bouncer");
-      expect(savedOverview.databases).toHaveLength(1);
+      expect(savedOverview.sites).toHaveLength(1);
 
       // 5b. Unclaimed & expired (Bouncer returns 404) -> purged!
       const orgExpiredId = createId("org");
@@ -6364,10 +6359,10 @@ match /approvals/{approvalId} {
       await runInDurableObject(errStub, (instance) => instance.alarm());
       const errOverview = (await errStub.getInternalOverview()) as unknown as {
         temporary?: boolean;
-        databases: unknown[];
+        sites: unknown[];
       };
       expect(errOverview.temporary).toBe(true);
-      expect(errOverview.databases).toHaveLength(1);
+      expect(errOverview.sites).toHaveLength(1);
     } finally {
       restore();
     }
@@ -6398,18 +6393,18 @@ match /approvals/{approvalId} {
         commands: Array<{ name: string; endpoint: string; inputSchema?: unknown }>;
       };
       expect(listBody.authenticated).toBe(false);
-      expect(listBody.commands.some((c) => c.name === "database_manage")).toBe(true);
+      expect(listBody.commands.some((c) => c.name === "site_manage")).toBe(true);
       expect(listBody.commands[0]?.inputSchema).toBeUndefined();
 
-      const detailRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`);
+      const detailRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/site_manage`);
       expect(detailRes.status).toBe(200);
       const detailBody = (await detailRes.json()) as {
         name: string;
         endpoint: string;
         inputSchema: { type: string; properties?: Record<string, unknown> };
       };
-      expect(detailBody.name).toBe("database_manage");
-      expect(detailBody.endpoint).toBe("/v1/commands/database_manage");
+      expect(detailBody.name).toBe("site_manage");
+      expect(detailBody.endpoint).toBe("/v1/commands/site_manage");
       expect(detailBody.inputSchema.type).toBe("object");
 
       const missingRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/no_such_command`);
@@ -6439,7 +6434,7 @@ match /approvals/{approvalId} {
       };
       expect(authList.authenticated).toBe(true);
       expect(authList.temporary).toBe(true);
-      expect(authList.commands.some((c) => c.name === "database_manage")).toBe(true);
+      expect(authList.commands.some((c) => c.name === "site_manage")).toBe(true);
 
       // 4. POST /v1/commands/org_inspect works with an empty body (zero -d needed in curl)
       const inspectRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
@@ -6453,7 +6448,7 @@ match /approvals/{approvalId} {
       expect(overview.temporary).toBe(true);
 
       // 5. Create a real database, write records, query records, upload + edit an asset, and inspect audit/usage
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/site_manage`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -6464,7 +6459,7 @@ match /approvals/{approvalId} {
       });
       expect(createDbRes.status).toBe(200);
       const createdDb = (await createDbRes.json()) as { id: string; name: string };
-      expect(createdDb.id.startsWith("db_")).toBe(true);
+      expect(createdDb.id.startsWith("site_")).toBe(true);
       expect(createdDb.name).toBe("tasks-db");
 
       const mutateRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_mutate`, {
@@ -6475,7 +6470,7 @@ match /approvals/{approvalId} {
           "X-Flamingo-Agent-Name": "curl-builder",
         },
         body: JSON.stringify({
-          databaseId: createdDb.id,
+          siteId: createdDb.id,
           operations: [{ op: "create", collection: "tasks", data: { title: "Ship curl API", status: "open" } }],
         }),
       });
@@ -6484,7 +6479,7 @@ match /approvals/{approvalId} {
       const queryRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_query`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ databaseId: createdDb.id, collection: "tasks" }),
+        body: JSON.stringify({ siteId: createdDb.id, collection: "tasks" }),
       });
       expect(queryRes.status).toBe(200);
       const queried = (await queryRes.json()) as { records: Array<{ data: { title: string } }> };
@@ -6495,7 +6490,7 @@ match /approvals/{approvalId} {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          databaseId: createdDb.id,
+          siteId: createdDb.id,
           action: "upload",
           filename: "index.html",
           mimeType: "text/html",
@@ -6510,7 +6505,7 @@ match /approvals/{approvalId} {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          databaseId: createdDb.id,
+          siteId: createdDb.id,
           operations: [
             {
               op: "create",
@@ -6526,7 +6521,7 @@ match /approvals/{approvalId} {
       const readAssetRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/assets_read`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ databaseId: createdDb.id, path: "docs/home" }),
+        body: JSON.stringify({ siteId: createdDb.id, path: "docs/home" }),
       });
       expect(readAssetRes.status).toBe(200);
       expect((await readAssetRes.json()) as { content?: string }).toMatchObject({
@@ -6537,7 +6532,7 @@ match /approvals/{approvalId} {
       const auditRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ section: "audit_log", action: "database.create" }),
+        body: JSON.stringify({ section: "audit_log", action: "site.create" }),
       });
       expect(auditRes.status).toBe(200);
       const audit = (await auditRes.json()) as {
@@ -6564,7 +6559,7 @@ match /approvals/{approvalId} {
       expect(badJsonRes.status).toBe(400);
       expect(parseErrorEnvelope(await badJsonRes.json())?.code).toBe("INVALID_QUERY");
 
-      const badSchemaRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+      const badSchemaRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/site_manage`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ action: "create" }),
@@ -6639,20 +6634,20 @@ match /approvals/{approvalId} {
       expect(me.org.name).toBe("Pure Curl Demo");
 
       // Create a database, write a record, and read it back using only the 12-char short token
-      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/site_manage`, {
         method: "POST",
         headers: { Authorization: `Bearer ${formattedToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ action: "create", name: "short-token-db" }),
       });
       expect(createDbRes.status).toBe(200);
       const db = (await createDbRes.json()) as { id: string; name: string };
-      expect(db.id.startsWith("db_")).toBe(true);
+      expect(db.id.startsWith("site_")).toBe(true);
 
       const writeRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_mutate`, {
         method: "POST",
         headers: { Authorization: `Bearer ${prov.access_token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          databaseId: db.id,
+          siteId: db.id,
           operations: [{ op: "create", collection: "notes", data: { body: "12-char token works!" } }],
         }),
       });
@@ -6661,7 +6656,7 @@ match /approvals/{approvalId} {
       const queryRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_query`, {
         method: "POST",
         headers: { Authorization: `Bearer ${prov.access_token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ databaseId: db.id, collection: "notes" }),
+        body: JSON.stringify({ siteId: db.id, collection: "notes" }),
       });
       expect(queryRes.status).toBe(200);
       const queried = (await queryRes.json()) as { records: Array<{ data: { body: string } }> };

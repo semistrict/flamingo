@@ -34,7 +34,7 @@
   "fullTextFields": [
     { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"], "unencrypted": true },
   ],
-  "pages": {
+  "site": {
     "dir": "pages",
     "spa": true,
     "theme": "inherit",

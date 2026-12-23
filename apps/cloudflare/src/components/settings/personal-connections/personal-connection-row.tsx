@@ -123,17 +123,17 @@ export function PersonalConnectionRow({
 
       <div className="space-y-1.5 border-t border-border/70 pt-2.5">
         <p className="text-xs font-medium text-muted-foreground">
-          Approved databases ({conn.grants.length})
+          Approved sites ({conn.grants.length})
         </p>
         {conn.grants.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Not approved for any database yet. You will be prompted before any app can use this
+            Not approved for any site yet. You will be prompted before any app can use this
             token.
           </p>
         ) : (
           <div className="divide-y divide-border/60 rounded-lg border border-border/80 bg-card/50">
             {conn.grants.map((grant) => {
-              const key = `${conn.name}:${grant.databaseId}:${grant.apiAlias}`;
+              const key = `${conn.name}:${grant.siteId}:${grant.apiAlias}`;
               const isRevoking = revokingKey === key;
               return (
                 <div
@@ -142,7 +142,7 @@ export function PersonalConnectionRow({
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="font-medium text-foreground">
-                      {grant.databaseName ?? grant.databaseId}
+                      {grant.siteName ?? grant.siteId}
                       {grant.apiAlias && grant.apiAlias !== conn.name && (
                         <>
                           {" "}
@@ -163,7 +163,7 @@ export function PersonalConnectionRow({
                     size="sm"
                     variant="ghost"
                     disabled={busy || isRevoking}
-                    onClick={() => onRevokeGrant(conn.name, grant.databaseId, grant.apiAlias)}
+                    onClick={() => onRevokeGrant(conn.name, grant.siteId, grant.apiAlias)}
                   >
                     {isRevoking ? <Loader2 className="size-3 animate-spin" /> : <span>Revoke</span>}
                   </Button>

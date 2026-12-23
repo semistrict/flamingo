@@ -14,7 +14,7 @@ export interface SeedProjectOptions {
 
 export interface SeedProjectResult {
   projectDir: string;
-  databaseId: string;
+  siteId: string;
   seedPath: string;
   dryRun: boolean;
   created: number;
@@ -22,10 +22,10 @@ export interface SeedProjectResult {
   total: number;
 }
 
-/** Insert missing records from `seed.jsonc` / `seed.json` into a live database. */
+/** Insert missing records from `seed.jsonc` / `seed.json` into a live site's database. */
 export async function seedProject(
   connection: FlamingoConnection,
-  databaseId: string,
+  siteId: string,
   dir: string,
   options: SeedProjectOptions = {},
 ): Promise<SeedProjectResult> {
@@ -46,7 +46,7 @@ export async function seedProject(
     let cursor: string | null = null;
     do {
       const res = (await connection.call("records_query", {
-        databaseId,
+        siteId,
         collection: col,
         limit: 100,
         cursor,
@@ -75,13 +75,13 @@ export async function seedProject(
       data: doc.data,
     }));
     for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
-      await connection.call("records_mutate", { databaseId, operations: ops.slice(i, i + MAX_BATCH_OPS) });
+      await connection.call("records_mutate", { siteId, operations: ops.slice(i, i + MAX_BATCH_OPS) });
     }
   }
 
   return {
     projectDir: project.dir,
-    databaseId,
+    siteId,
     seedPath,
     dryRun,
     created: docsToCreate.length,

@@ -25,7 +25,7 @@ import {
   PROJECT_MANIFEST_FILENAMES,
   RESERVED_ENV_NAMES,
   type BindingScheduleCreate,
-  type PageApi,
+  type SiteApi,
 } from "@flamingo/protocol";
 import type { ValidatedBinding } from "./database-bindings.ts";
 import { DEPLOY_REF, MAIN_REF } from "./git-site-serving.ts";
@@ -37,7 +37,7 @@ const textDecoder = new TextDecoder("utf-8", { fatal: false });
 export interface PreparedGitConfig {
   commitOid: string;
   rules: PreparedRulesBundle;
-  apis: Array<{ id: string; api: PageApi }>;
+  apis: Array<{ id: string; api: SiteApi }>;
   bindings: ValidatedBinding[];
   /** Non-null only when `flamingo.jsonc` explicitly declares a `schedules` array. */
   schedules: BindingScheduleCreate[] | null;
@@ -291,7 +291,7 @@ export async function prepareGitConfigFromCommit(
   const rules = preparedRules.bundle;
 
   // 3. Outside API manifests (`apis/*.jsonc`, `apis/*.json`, or inline `manifest.apis`)
-  const apisById = new Map<string, PageApi>();
+  const apisById = new Map<string, SiteApi>();
   const registerApi = (id: string, raw: unknown, sourceLabel: string) => {
     validateApiId(id, sourceLabel);
     if (apisById.has(id)) {

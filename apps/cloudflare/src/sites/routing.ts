@@ -1,4 +1,4 @@
-import { doNames, isValidSlug } from "@flamingo/protocol";
+import { doNames, isValidSiteId, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { getBouncerIssuerUrl, isBouncerConfigured, listAllBouncerOrgs } from "../bouncer.ts";
 import { parseSubdomainHost } from "../lib/site-url.ts";
@@ -7,7 +7,6 @@ const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
 const SITE_RE = /^\/sites\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
 const SHORT_SITE_RE = /^\/s\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
 const SUBDOMAIN_APP_RE = /^\/([^/]+)(?:\/(.*))?$/;
-const RAW_DATABASE_ID_RE = /^db_[A-Za-z0-9]+$/;
 
 export type ParsedSiteRoute =
   | {
@@ -65,7 +64,7 @@ function decodeSegment(raw: string): string | null {
 function normalizeAppSegment(raw: string): string | null {
   const decoded = decodeSegment(raw);
   if (!decoded) return null;
-  if (RAW_DATABASE_ID_RE.test(decoded)) return decoded;
+  if (isValidSiteId(decoded)) return decoded;
   const lower = decoded.toLowerCase();
   return isValidSlug(lower) ? lower : null;
 }

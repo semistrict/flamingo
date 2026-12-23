@@ -11,7 +11,7 @@ import {
   type LogsWatchResponse,
 } from "@flamingo/protocol";
 import { z } from "zod";
-import { printJson, requireDatabaseId, type CliArgs, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliArgs, type CliCommand } from "../../cli-command.ts";
 import { parseDurationMs } from "../../watch.ts";
 import { parsePositiveInt, parseNonNegInt, withProcessSignals } from "./shared.ts";
 
@@ -54,9 +54,9 @@ function aborted(signal: AbortSignal): Promise<void> {
 const logsCommand: CliCommand = {
   path: ["logs"],
   category: "Logs & Errors",
-  summary: "Query or follow (-f) a database's log (page console, failed requests, outside API failures)",
+  summary: "Query or follow (-f) a site's log (site console, failed requests, outside API failures)",
   description: [
-    "Reads a database's log: hosted pages' console output and uncaught errors ('page'), failed calls ('request'), and outside API failures ('api').",
+    "Reads a site's log: hosted site console output and uncaught errors ('site'), failed calls ('request'), and outside API failures ('api').",
     "By default prints recent entries (filter with --level, --source, --search, --since, --before-seq; pass --json for raw JSON response).",
     "Pass --follow (-f) to stream new entries as they arrive until interrupted (or --timeout); pass --after-seq to resume without gaps.",
   ].join("\n\n"),
@@ -64,7 +64,7 @@ const logsCommand: CliCommand = {
     follow: { type: "boolean", short: "f", description: "Follow new log entries as they arrive (long-poll loop)" },
     lines: { type: "string", short: "n", valueName: "number", description: "Recent entries to fetch (default 50, or 20 with --follow; 0 for none; max 200)" },
     level: { type: "string", valueName: "level", description: "Only this level and above (debug, info, warn, error)" },
-    source: { type: "string", valueName: "list", description: "Comma-separated sources (page, request, api)" },
+    source: { type: "string", valueName: "list", description: "Comma-separated sources (site, request, api)" },
     search: { type: "string", valueName: "text", description: "Filter by message substring (case-insensitive; query mode)" },
     since: { type: "string", valueName: "iso", description: "Only entries at or after this ISO timestamp (query mode)" },
     "before-seq": { type: "string", valueName: "seq", description: "Page backwards before this sequence number (query mode)" },
@@ -73,7 +73,7 @@ const logsCommand: CliCommand = {
     json: { type: "boolean", description: "Print JSON (response object in query mode, NDJSON lines with --follow)" },
   },
   async run(ctx, { options }) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const filter = parseLogFilter(options);
     const follow = options.follow === true;
     const defaultLines = follow ? 20 : 50;
@@ -85,7 +85,7 @@ const logsCommand: CliCommand = {
     if (!follow) {
       const beforeSeq = parsePositiveInt(options["before-seq"], "before-seq");
       const res = (await connection.call("logs_read", {
-        databaseId,
+        siteId,
         mode: "query",
         ...filter,
         ...(typeof options.search === "string" ? { search: options.search } : {}),
@@ -105,7 +105,7 @@ const logsCommand: CliCommand = {
     let afterSeq = parseNonNegInt(options["after-seq"], "after-seq");
     if (afterSeq === undefined) {
       const recent = (await connection.call("logs_read", {
-        databaseId,
+        siteId,
         mode: "query",
         ...filter,
         limit: Math.max(lines, 1),
@@ -121,7 +121,7 @@ const logsCommand: CliCommand = {
       while (!signal.aborted && Date.now() < deadline) {
         const next = (await Promise.race([
           connection.call("logs_read", {
-            databaseId,
+            siteId,
             mode: "watch",
             ...filter,
             afterSeq,

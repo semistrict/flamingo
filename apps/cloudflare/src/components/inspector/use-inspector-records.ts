@@ -273,15 +273,15 @@ export function useInspectorRecords({
     if (urlCollection !== colPath) {
       if (isExplicitTabRoute || activeTab !== "records") {
         void navigate({
-          to: "/console/databases/$databaseId/$tab",
-          params: { databaseId, tab: activeTab },
+          to: "/console/sites/$siteId/$tab",
+          params: { siteId: databaseId, tab: activeTab },
           search: { collection: colPath },
           replace: false,
         });
       } else {
         void navigate({
-          to: "/console/databases/$databaseId",
-          params: { databaseId },
+          to: "/console/sites/$siteId",
+          params: { siteId: databaseId },
           search: { collection: colPath },
           replace: false,
         });

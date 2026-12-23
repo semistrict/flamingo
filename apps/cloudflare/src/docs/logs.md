@@ -18,15 +18,15 @@ Only the database's owners (and their agents) can read its log, since it shows e
 Look at recent errors first:
 
 ```json
-{ "tool": "logs_read", "arguments": { "databaseId": "db_...", "minLevel": "warn", "limit": 20 } }
+{ "tool": "logs_read", "arguments": { "siteId": "site_...", "minLevel": "warn", "limit": 20 } }
 ```
 
 In default `mode: "query"`, `logs_read` returns entries newest first, plus `lastSeq` (the newest entry's sequence number) and `nextBeforeSeq` for paging back. Filter with `minLevel`, `sources` (`["page"]`, `["request", "api"]`, …), `search` (message text) and `since` (ISO time).
 
-Then follow the log while you reproduce a problem — for example after `pages_preview`, or while a person tries the site:
+Then follow the log while you reproduce a problem — for example after `site_preview`, or while a person tries the site:
 
 ```json
-{ "tool": "logs_read", "arguments": { "databaseId": "db_...", "mode": "watch", "afterSeq": 1234, "minLevel": "warn", "timeoutMs": 20000 } }
+{ "tool": "logs_read", "arguments": { "siteId": "site_...", "mode": "watch", "afterSeq": 1234, "minLevel": "warn", "timeoutMs": 20000 } }
 ```
 
 In `mode: "watch"`, `logs_read` returns entries after `afterSeq` (oldest first) as soon as one arrives, or `timedOut: true` after `timeoutMs`. Pass the response's `lastSeq` as the next `afterSeq` to follow without gaps.

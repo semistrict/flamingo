@@ -88,8 +88,8 @@ export interface OrgConnectionsDependencies {
     uid: string,
     event: {
       kind: "connection.manage";
-      databaseId: string;
-      databaseName: string;
+      siteId: string;
+      siteName: string;
       title: string;
       body: string;
       href: string;
@@ -385,8 +385,8 @@ export class OrgConnectionsFacade {
       recipientList.map((uid) =>
         this.deps.appendMemberInboxEvent(orgId, uid, {
           kind: "connection.manage",
-          databaseId: input.databaseId,
-          databaseName: dbTitle,
+          siteId: input.databaseId,
+          siteName: dbTitle,
           title,
           body,
           href: "/console/settings/connections",

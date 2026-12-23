@@ -1,6 +1,6 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Hosted Sites" as const;
@@ -153,9 +153,9 @@ const commentsListCommand: CliCommand = {
     const route = typeof options.route === "string" ? normalizeRoute(options.route) : undefined;
     const mention = parseMention(options.mention);
     const limit = parseCommentLimit(options.limit);
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       action: "list",
       ...(status !== undefined ? { status } : {}),
       ...(route !== undefined ? { route } : {}),
@@ -174,9 +174,9 @@ const commentsGetCommand: CliCommand = {
   positionals: [{ name: "threadId" }],
   async run(ctx, { positionals: [rawThreadId] }) {
     const threadId = requireDocId(rawThreadId, "threadId");
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       action: "get",
       threadId,
     });
@@ -187,7 +187,7 @@ const commentsGetCommand: CliCommand = {
 const commentsPostCommand: CliCommand = {
   path: ["comments", "post"],
   category: CATEGORY,
-  summary: "Post a new comment thread on a hosted page route",
+  summary: "Post a new comment thread on a hosted site route",
   supportsDryRun: true,
   description:
     "Shortcut for comments_manage({ action: 'create', route, body, quote? }). Pass --dry-run to validate and preview the payload offline.",
@@ -211,14 +211,14 @@ const commentsPostCommand: CliCommand = {
     };
     if (options["dry-run"] === true) {
       printCommandDryRun(ctx, "comments post", "comments_manage", actionPayload, {
-        requiresDatabaseId: true,
+        requiresSiteId: true,
         validateSchema: false,
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);
@@ -243,14 +243,14 @@ const commentsReplyCommand: CliCommand = {
     };
     if (options["dry-run"] === true) {
       printCommandDryRun(ctx, "comments reply", "comments_manage", actionPayload, {
-        requiresDatabaseId: true,
+        requiresSiteId: true,
         validateSchema: false,
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);
@@ -273,14 +273,14 @@ const commentsResolveCommand: CliCommand = {
     };
     if (options["dry-run"] === true) {
       printCommandDryRun(ctx, "comments resolve", "comments_manage", actionPayload, {
-        requiresDatabaseId: true,
+        requiresSiteId: true,
         validateSchema: false,
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);
@@ -303,14 +303,14 @@ const commentsReopenCommand: CliCommand = {
     };
     if (options["dry-run"] === true) {
       printCommandDryRun(ctx, "comments reopen", "comments_manage", actionPayload, {
-        requiresDatabaseId: true,
+        requiresSiteId: true,
         validateSchema: false,
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);
@@ -335,12 +335,12 @@ const commentsDeleteCommand: CliCommand = {
     };
     if (options["dry-run"] === true) {
       printCommandDryRun(ctx, "comments delete", "comments_manage", actionPayload, {
-        requiresDatabaseId: true,
+        requiresSiteId: true,
         validateSchema: false,
       });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const label = replyId ? `comments delete ${threadId} ${replyId}` : `comments delete ${threadId}`;
     const confirmed = await confirmDestructiveAction(ctx, label, {
       force: options.force === true,
@@ -348,7 +348,7 @@ const commentsDeleteCommand: CliCommand = {
     });
     if (!confirmed) return 1;
     const result = await (await ctx.connect()).call("comments_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);

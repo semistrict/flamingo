@@ -23,7 +23,7 @@ import {
 import { resolveSiteViewer } from "../sites/viewer.ts";
 
 const ASSET_UPLOAD_PATTERN = new URLPattern({
-  pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
+  pathname: "/v1/orgs/:orgId/sites/:siteId/assets/upload",
 });
 
 /** Files opened directly as documents must never execute script on Flamingo's origin. */
@@ -87,7 +87,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
       throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
     }
     // The owning database hands out the object's key now (and refuses once its key is revoked).
-    const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.assetId, "read");
+    const object = await env.DATABASE_DO.getByName(doNames.site(payload.org, payload.db)).assetObject(payload.assetId, "read");
     const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
     const contentType = normalizeAssetDownloadContentType(object.contentType);
     headers.set("Content-Type", contentType);
@@ -116,7 +116,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     if (declared !== null && declared !== payload.size) throw bodySizeError(assetId, payload.size, declared);
     if (payload.size > 0 && !request.body) throw bodySizeError(assetId, payload.size, 0);
     // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
-    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    const database = env.DATABASE_DO.getByName(doNames.site(payload.org, payload.db));
     const object = await database.assetObject(assetId, "upload");
     // The bytes pass through here in one piece, so their hash is computed (and recorded) as they do.
     const body = payload.size === 0 || !request.body ? null : sha256WhilePassing(request.body);
@@ -154,7 +154,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     if ((declared !== null && declared !== payload.size) || !request.body) {
       throw partSizeError(payload.assetId, payload.partNumber, payload.size, declared ?? 0);
     }
-    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    const database = env.DATABASE_DO.getByName(doNames.site(payload.org, payload.db));
     // The owning database hands out where (and under which key) the part goes, while the file awaits this upload.
     const where = await database.assetUploadPart(target, part);
     let stored: { etag: string } | null;
@@ -181,7 +181,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     const payload = token ? await readAssetMultipartToken(env, token) : null;
     if (!payload) throw new FlamingoError("UNAUTHENTICATED", "Upload link is invalid or expired.");
     const target = { assetId: payload.assetId, uploadId: payload.uploadId };
-    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    const database = env.DATABASE_DO.getByName(doNames.site(payload.org, payload.db));
     const result = request.method === "POST" ? await database.completeAssetUpload(target) : await database.abortAssetUpload(target);
     return Response.json(result, { headers: corsHeaders });
   }
@@ -190,7 +190,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
   const uploadMatch = ASSET_UPLOAD_PATTERN.exec(url);
   if (uploadMatch && request.method === "POST") {
     const orgId = uploadMatch.pathname.groups.orgId!;
-    const databaseId = uploadMatch.pathname.groups.databaseId!;
+    const databaseId = uploadMatch.pathname.groups.siteId!;
     const { auth } = await resolveSiteViewer(env, request, {
       orgId,
       databaseId,
@@ -214,7 +214,7 @@ export async function handleAssetsRequest(request: Request, env: Env, url: URL):
     const bytes = await readBoundedBytes(request.body, MAX_PROXY_ASSET_BYTES);
     if (!bytes) throw tooLarge();
 
-    const staged = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).uploadSmallAsset(auth, {
+    const staged = await env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).uploadSmallAsset(auth, {
       filename: url.searchParams.get("filename") || "upload.bin",
       mimeType: request.headers.get("Content-Type") || "application/octet-stream",
       bytes,

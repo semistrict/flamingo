@@ -23,7 +23,7 @@ export interface PersistedEmulatedUser {
   name: string;
   email: string;
   orgRoles: string[];
-  dbRoles: string[];
+  siteRoles: string[];
   apiKey: string;
   oauthToken: string;
   /** True for the built-in primary owner user (cannot be deleted). */
@@ -39,8 +39,8 @@ export interface EmulatorPersistedState {
   };
   defaultOrgKey: string;
   orgs: Record<string, PersistedOrgRecord>;
-  defaultDatabaseId: string | null;
-  defaultDatabaseName: string;
+  defaultSiteId: string | null;
+  defaultSiteName: string;
   users: Record<string, PersistedEmulatedUser>;
 }
 
@@ -99,7 +99,7 @@ export function loadPersistedState(dataDir: string): EmulatorPersistedState | nu
   return parsed;
 }
 
-export function createInitialPersistedState(defaultDatabaseName: string): EmulatorPersistedState {
+export function createInitialPersistedState(defaultSiteName: string): EmulatorPersistedState {
   return {
     version: 1,
     secrets: {
@@ -109,8 +109,8 @@ export function createInitialPersistedState(defaultDatabaseName: string): Emulat
     },
     defaultOrgKey: "main",
     orgs: {},
-    defaultDatabaseId: null,
-    defaultDatabaseName,
+    defaultSiteId: null,
+    defaultSiteName,
     users: {},
   };
 }

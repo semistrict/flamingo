@@ -1,4 +1,4 @@
-import type { ActiveRulesBundle, DatabaseAgentInfo } from "@flamingo/protocol";
+import type { ActiveRulesBundle, SiteAgentInfo } from "@flamingo/protocol";
 import type { PublicSessionUser } from "../console-fns.ts";
 import type { InspectorRecordsPage } from "../inspector-query.ts";
 
@@ -27,7 +27,7 @@ export interface InspectorOverviewDto {
     starred: boolean;
     muted: boolean;
   };
-  agents: DatabaseAgentInfo[];
+  agents: SiteAgentInfo[];
   totalRecords: number;
   openCommentCount: number;
   collections: Array<{

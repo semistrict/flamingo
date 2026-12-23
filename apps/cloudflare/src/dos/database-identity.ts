@@ -62,7 +62,7 @@ export class DatabaseIdentityStore {
       }
       return mintSealedIdentity({
         orgId: meta.orgId,
-        databaseId: meta.databaseId,
+        siteId: meta.databaseId,
         recordPath,
         fieldPath,
         sessionId: sesRow.id,
@@ -90,7 +90,7 @@ export class DatabaseIdentityStore {
     // Non-session provenance fallback for automatic `createdBy`/`updatedBy`
     return mintSealedIdentity({
       orgId: meta.orgId,
-      databaseId: meta.databaseId,
+      siteId: meta.databaseId,
       recordPath,
       fieldPath,
       sessionId: null,
@@ -115,7 +115,7 @@ export class DatabaseIdentityStore {
     const res = await verifySealedIdentity({
       identity,
       orgId: meta.orgId,
-      databaseId: meta.databaseId,
+      siteId: meta.databaseId,
       recordPath,
       fieldPath,
       sealKeyJwk,

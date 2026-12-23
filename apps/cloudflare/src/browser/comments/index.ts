@@ -15,10 +15,10 @@ import {
   RESERVED_COMMENTS_COLLECTION,
   type CommentsDatabaseRpcApi,
   type FlamingoRpcRootApi,
-  type PageAnchor,
-  type PageBridgeRpcApi,
-  type PagePointAnchor,
-  type PageTextAnchor,
+  type SiteAnchor,
+  type SiteBridgeRpcApi,
+  type SitePointAnchor,
+  type SiteTextAnchor,
   type PresenceViewer,
 } from "@flamingo/protocol";
 import type { ShellConfig } from "../../sites/shell-config.ts";
@@ -47,7 +47,7 @@ const VISUAL_ACTIONS = [
 ];
 
 export interface CommentsHandle {
-  connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi>;
+  connectPageBridge(port: MessagePort): RpcStub<SiteBridgeRpcApi>;
   routeChanged(route: string): void;
   pageUnloaded(): void;
 }
@@ -65,16 +65,16 @@ export function mountComments(opts: {
   let sidebarOpen = false;
   let activeThreadId: string | null = null;
   let hoveredThreadId: string | null = null;
-  let draftAnchor: PageAnchor | null = null;
+  let draftAnchor: SiteAnchor | null = null;
   let activeComposer: ActiveComposerHandle | null = null;
-  let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
+  let pageBridge: RpcStub<SiteBridgeRpcApi> | null = null;
   let pageBridgePort: MessagePort | null = null;
-  let pendingScroll: { anchor: PageAnchor; itemId: string } | null = null;
+  let pendingScroll: { anchor: SiteAnchor; itemId: string } | null = null;
   let pendingDeepLinkThreadId: string | null = readDeepLinkedThreadId();
   let snapshotLoaded = false;
 
   const commentsDb = (): RpcStub<CommentsDatabaseRpcApi> =>
-    serverRoot().comments({ orgId: config.orgId, databaseId: config.databaseId });
+    serverRoot().comments({ orgId: config.orgId, siteId: config.databaseId });
 
   const controls = mountCommentsControls(() => setSidebarOpen(!sidebarOpen));
 
@@ -107,10 +107,10 @@ export function mountComments(opts: {
     if (!pageBridge) return;
     const { highlights, markers } = buildOverlaySpecs(store, activeRoute, activeThreadId, hoveredThreadId);
     void pageBridge
-      .setHighlights(OWNER_ID, highlights, draftAnchor?.type === "text" ? (draftAnchor as PageTextAnchor) : null)
+      .setHighlights(OWNER_ID, highlights, draftAnchor?.type === "text" ? (draftAnchor as SiteTextAnchor) : null)
       .catch(() => {});
     void pageBridge
-      .setMarkers(OWNER_ID, markers, draftAnchor?.type === "point" ? (draftAnchor as PagePointAnchor) : null)
+      .setMarkers(OWNER_ID, markers, draftAnchor?.type === "point" ? (draftAnchor as SitePointAnchor) : null)
       .catch(() => {});
   }
 
@@ -130,7 +130,7 @@ export function mountComments(opts: {
     showToast: (msg) => sidebar.showToast(msg),
   });
 
-  async function openComposer(anchor: PageAnchor, x: number, y: number): Promise<void> {
+  async function openComposer(anchor: SiteAnchor, x: number, y: number): Promise<void> {
     activeComposer?.close();
     draftAnchor = anchor;
     syncPageOverlays();
@@ -187,7 +187,7 @@ export function mountComments(opts: {
     if (outcome.action === "clear") return;
     const { thread } = outcome;
     openThread(thread.id);
-    const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
+    const anchor = (thread.data.anchor as SiteAnchor | undefined) ?? { type: "page" };
     if (pageBridge) {
       void pageBridge.scrollTo(anchor, { pulse: true, itemId: thread.id }).catch(() => {});
     } else {
@@ -212,7 +212,7 @@ export function mountComments(opts: {
     onOpenPageComment: () => void openComposer({ type: "page" }, 40, 24),
     onSelectThread: (thread) => {
       activeThreadId = thread.id;
-      const anchor = (thread.data.anchor as PageAnchor | undefined) ?? { type: "page" };
+      const anchor = (thread.data.anchor as SiteAnchor | undefined) ?? { type: "page" };
       const rawThreadRoute = typeof thread.data.route === "string" && thread.data.route ? thread.data.route : "/";
       if (!isSafeCommentRoute(rawThreadRoute)) {
         sidebar.showToast("Cannot navigate to an invalid comment route.");
@@ -268,7 +268,7 @@ export function mountComments(opts: {
   renderAll();
 
   return {
-    connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi> {
+    connectPageBridge(port: MessagePort): RpcStub<SiteBridgeRpcApi> {
       pageBridgePort?.close();
       pageBridgePort = port;
       pageBridge = connectCommentsPageBridge({

@@ -50,6 +50,6 @@ export async function requireInspectorContext(databaseId: string) {
 
   const orgId = session.orgId;
   const auth = await resolveInspectorAuth(env, session, databaseId);
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, databaseId));
   return { env, url, session, auth, dbStub };
 }

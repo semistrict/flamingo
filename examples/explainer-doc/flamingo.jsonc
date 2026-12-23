@@ -15,7 +15,7 @@
   },
   "rules": "flamingo.rules",
   "indexes": [],
-  "pages": {
+  "site": {
     "dir": "pages",
     "spa": false,
     "theme": "inherit",

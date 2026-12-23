@@ -47,7 +47,7 @@ export function sanitizeServerUrlForDisplay(rawUrl: string): string {
 export type DoctorCheckStatus = "pass" | "warn" | "fail";
 
 export interface DoctorCheckResult {
-  id: "config" | "auth" | "project" | "server" | "database";
+  id: "config" | "auth" | "project" | "server" | "site";
   status: DoctorCheckStatus;
   message: string;
   details?: Record<string, unknown>;
@@ -106,7 +106,7 @@ function resolveTokenExpiry(
 }
 
 function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlValid: boolean } {
-  const { server, profile, db, org, projectConfigPath, userConfigPath } = ctx.resolvedConfig;
+  const { server, profile, site, org, projectConfigPath, userConfigPath } = ctx.resolvedConfig;
   const rawServerUrl = ctx.serverUrl;
   const displayServerValue = server.value ? sanitizeServerUrlForDisplay(server.value) : null;
   const displayServerUrl = rawServerUrl ? sanitizeServerUrlForDisplay(rawServerUrl) : null;
@@ -123,7 +123,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
   const details: Record<string, unknown> = {
     server: displayServerValue ? { ...server, value: displayServerValue } : null,
     profile: profile,
-    db: db.value ? db : null,
+    site: site.value ? site : null,
     org: org.value ? org : null,
     projectConfigPath: projectConfigPath ?? null,
     userConfigPath,
@@ -160,7 +160,7 @@ function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlVali
     check: {
       id: "config",
       status: "pass",
-      message: `Config resolved (server: ${displayServerValue} [${server.source}], profile: ${profile.value} [${profile.source}]${db.value ? `, db: ${db.value} [${db.source}]` : ""}${org.value ? `, org: ${org.value} [${org.source}]` : ""}).`,
+      message: `Config resolved (server: ${displayServerValue} [${server.source}], profile: ${profile.value} [${profile.source}]${site.value ? `, site: ${site.value} [${site.source}]` : ""}${org.value ? `, org: ${org.value} [${org.source}]` : ""}).`,
       details,
     },
   };
@@ -334,7 +334,7 @@ async function checkProject(ctx: CliContext, explicitDir: string | undefined): P
         ...(validation.rules ? { rules: validation.rules } : {}),
         ...(validation.apis ? { apis: validation.apis } : {}),
         ...(validation.bindings ? { bindings: validation.bindings } : {}),
-        ...(validation.pages ? { pages: validation.pages } : {}),
+        ...(validation.site ? { site: validation.site } : {}),
         ...(validation.seed ? { seed: validation.seed } : {}),
       },
     };
@@ -439,21 +439,21 @@ async function checkServer(
   }
 }
 
-interface DatabaseSummaryLike {
-  database?: { id?: string; name?: string; slug?: string | null; siteUrl?: string | null };
+interface SiteSummaryLike {
+  site?: { id?: string; name?: string; slug?: string | null; siteUrl?: string | null };
   id?: string;
   name?: string;
   slug?: string | null;
   siteUrl?: string | null;
 }
 
-async function checkDatabase(
+async function checkSite(
   ctx: CliContext,
   opts: { offline: boolean; signedIn: boolean; serverReachable: boolean },
 ): Promise<DoctorCheckResult> {
   if (opts.offline) {
     return {
-      id: "database",
+      id: "site",
       status: "pass",
       message: "Skipped (--offline).",
       details: { skipped: true, reason: "offline" },
@@ -461,53 +461,53 @@ async function checkDatabase(
   }
   if (!opts.signedIn) {
     return {
-      id: "database",
+      id: "site",
       status: "pass",
       message: "Skipped (not signed in).",
       details: { skipped: true, reason: "unauthenticated" },
     };
   }
-  if (!ctx.defaultDatabaseId) {
+  if (!ctx.defaultSiteId) {
     return {
-      id: "database",
+      id: "site",
       status: "pass",
-      message: "Skipped (no default database configured).",
-      details: { skipped: true, reason: "no_database" },
+      message: "Skipped (no default site configured).",
+      details: { skipped: true, reason: "no_site" },
     };
   }
   if (!opts.serverReachable) {
     return {
-      id: "database",
+      id: "site",
       status: "pass",
       message: "Skipped (server unreachable).",
       details: { skipped: true, reason: "server_unreachable" },
     };
   }
 
-  const requestedDb = ctx.defaultDatabaseId;
+  const requestedSite = ctx.defaultSiteId;
   try {
-    const { databaseId, raw } = await withTimeout(
+    const { siteId, raw } = await withTimeout(
       (async () => {
-        const resolvedId = await ctx.resolveDatabaseId(requestedDb);
+        const resolvedId = await ctx.resolveSiteId(requestedSite);
         const connection = await ctx.connect();
-        const summary = (await connection.call("database_inspect", {
-          databaseId: resolvedId,
+        const summary = (await connection.call("site_inspect", {
+          siteId: resolvedId,
           section: "summary",
-        })) as DatabaseSummaryLike;
-        return { databaseId: resolvedId, raw: summary };
+        })) as SiteSummaryLike;
+        return { siteId: resolvedId, raw: summary };
       })(),
       SERVER_PROBE_TIMEOUT_MS,
     );
-    const name = raw.database?.name ?? raw.name ?? null;
-    const slug = raw.database?.slug ?? raw.slug ?? null;
-    const siteUrl = raw.siteUrl ?? raw.database?.siteUrl ?? null;
+    const name = raw.site?.name ?? raw.name ?? null;
+    const slug = raw.site?.slug ?? raw.slug ?? null;
+    const siteUrl = raw.siteUrl ?? raw.site?.siteUrl ?? null;
 
     return {
-      id: "database",
+      id: "site",
       status: "pass",
-      message: `Default database '${name ?? databaseId}' is accessible${siteUrl ? ` (${siteUrl})` : ""}.`,
+      message: `Default site '${name ?? siteId}' is accessible${siteUrl ? ` (${siteUrl})` : ""}.`,
       details: {
-        databaseId,
+        siteId,
         name,
         slug,
         siteUrl,
@@ -516,20 +516,20 @@ async function checkDatabase(
   } catch (err) {
     const isTimeout = err instanceof ProbeTimeoutError;
     return {
-      id: "database",
+      id: "site",
       status: "fail",
       message: isTimeout
-        ? `Default database '${ctx.defaultDatabaseId}' check timed out after ${SERVER_PROBE_TIMEOUT_MS}ms.`
-        : `Default database '${ctx.defaultDatabaseId}' check failed: ${err instanceof Error ? err.message : String(err)}`,
+        ? `Default site '${ctx.defaultSiteId}' check timed out after ${SERVER_PROBE_TIMEOUT_MS}ms.`
+        : `Default site '${ctx.defaultSiteId}' check failed: ${err instanceof Error ? err.message : String(err)}`,
       details: {
-        database: ctx.defaultDatabaseId,
+        site: ctx.defaultSiteId,
         ...(isTimeout ? { timedOut: true, timeoutMs: SERVER_PROBE_TIMEOUT_MS } : {}),
         ...(err instanceof FlamingoError ? { code: err.code } : {}),
       },
       hint: isTimeout
         ? "The MCP server or token refresh stalled. Check server health, or run 'npx @semistrict/flamingo login' and try again."
         : (err instanceof FlamingoError && err.hint) ||
-          "Verify --db / .flamingo.json and your access permissions, or run 'npx @semistrict/flamingo login'.",
+          "Verify --site / .flamingo.json and your access permissions, or run 'npx @semistrict/flamingo login'.",
     };
   }
 }
@@ -537,7 +537,7 @@ async function checkDatabase(
 const doctorCommand: CliCommand = {
   path: ["doctor"],
   category: "Setup & Context",
-  summary: "Run offline & live diagnostics on CLI config, auth, server connectivity, default database, and local project",
+  summary: "Run offline & live diagnostics on CLI config, auth, server connectivity, default site, and local project",
   options: {
     offline: {
       type: "boolean",
@@ -559,9 +559,9 @@ const doctorCommand: CliCommand = {
       checkProject(ctx, explicitDir),
       checkServer(ctx, offline, serverUrlValid),
     ]);
-    const databaseCheck = await checkDatabase(ctx, { offline, signedIn, serverReachable: reachable });
+    const siteCheck = await checkSite(ctx, { offline, signedIn, serverReachable: reachable });
 
-    const checks: DoctorCheckResult[] = [configCheck, authCheck, projectCheck, serverCheck, databaseCheck];
+    const checks: DoctorCheckResult[] = [configCheck, authCheck, projectCheck, serverCheck, siteCheck];
     const summary = { pass: 0, warn: 0, fail: 0 };
     for (const check of checks) {
       summary[check.status]++;

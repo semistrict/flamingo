@@ -8,10 +8,10 @@ import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import {
   FlamingoError,
-  type DatabaseSummary,
+  type SiteSummary,
   type LogEntry,
   type OrgOverview,
-  type PagePreviewResult,
+  type SitePreviewResult,
 } from "@flamingo/protocol";
 import { formatErrorDetails, runCli } from "./cli.ts";
 import pkg from "../package.json" with { type: "json" };
@@ -54,14 +54,14 @@ async function flamingo(
 }
 
 function makeSummary(
-  databaseId: string,
+  siteId: string,
   pages: Array<{ route: string; contentType: string }>,
-): DatabaseSummary {
+): SiteSummary {
   return {
-    database: {
-      id: databaseId,
+    site: {
+      id: siteId,
       orgId: "org_test",
-      name: databaseId,
+      name: siteId,
       ownerId: "usr_1",
       folderId: null,
       folderName: null,
@@ -80,7 +80,7 @@ function makeSummary(
   };
 }
 
-function makePreview(overrides: Partial<PagePreviewResult> = {}): PagePreviewResult {
+function makePreview(overrides: Partial<SitePreviewResult> = {}): SitePreviewResult {
   return {
     screenshotBase64: Buffer.from("png").toString("base64"),
     mimeType: "image/png",
@@ -102,12 +102,12 @@ function makePreview(overrides: Partial<PagePreviewResult> = {}): PagePreviewRes
   };
 }
 
-function makeOverview(databases: OrgOverview["databases"]): OrgOverview {
+function makeOverview(sites: OrgOverview["sites"]): OrgOverview {
   return {
     orgId: "org_test",
     name: "Test Org",
     plan: "pro",
-    databases,
+    sites,
     folders: [],
     agents: [],
     oidcProviders: [],
@@ -122,11 +122,11 @@ function makeOverview(databases: OrgOverview["databases"]): OrgOverview {
   };
 }
 
-describe("flamingo sites check / pages check", () => {
-  it("passes (exit 0) for a healthy single database with --db and supports the pages check alias", async () => {
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () =>
+describe("flamingo site check / pages check", () => {
+  it("passes (exit 0) for a healthy single database with --site and supports the pages check alias", async () => {
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async () =>
       makePreview({
-        siteUrl: "http://127.0.0.1:8787/sites/org_test/db_app/",
+        siteUrl: "http://127.0.0.1:8787/sites/org_test/site_app/",
         console: [{ type: "log", text: "booted ok" }],
       }),
     );
@@ -137,14 +137,14 @@ describe("flamingo sites check / pages check", () => {
     }));
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
       makeOverview([
-        { id: "db_app", orgId: "org_test", name: "Customer Portal", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
+        { id: "site_app", orgId: "org_test", name: "Customer Portal", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
       ]),
     );
 
-    for (const cmd of [["sites", "check"], ["pages", "check"]]) {
-      const res = await flamingo([...cmd, "--db", "db_app", "--route", "/dashboard", "--device", "mobile", "--color-scheme", "light"], {
+    for (const cmd of [["site", "check"], ["site", "check"]]) {
+      const res = await flamingo([...cmd, "--site", "site_app", "--route", "/dashboard", "--device", "mobile", "--color-scheme", "light"], {
         orgOverview,
-        pagesPreview,
+        sitePreview,
         logsQuery,
       });
       expect(res.code, res.stderr).toBe(0);
@@ -155,10 +155,10 @@ describe("flamingo sites check / pages check", () => {
       });
     }
 
-    expect(pagesPreview).toHaveBeenCalledWith(
+    expect(sitePreview).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        databaseId: "db_app",
+        siteId: "site_app",
         route: "/dashboard",
         device: "mobile",
         colorScheme: "light",
@@ -167,7 +167,7 @@ describe("flamingo sites check / pages check", () => {
     expect(logsQuery).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        databaseId: "db_app",
+        siteId: "site_app",
         minLevel: "error",
         limit: 20,
       }),
@@ -179,7 +179,7 @@ describe("flamingo sites check / pages check", () => {
       seq: 19,
       ts: "2026-12-18T05:00:00.000Z",
       level: "error",
-      source: "page",
+      source: "site",
       message: "Uncaught TypeError: Cannot read properties of null",
       code: null,
       route: "/",
@@ -189,24 +189,24 @@ describe("flamingo sites check / pages check", () => {
 
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
       makeOverview([
-        { id: "db_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
-        { id: "db_no_site", orgId: "org_test", name: "Data Only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: false },
-        { id: "db_broken", orgId: "org_test", name: "Broken App", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/app" },
-        { id: "db_unknown_site", orgId: "org_test", name: "Legacy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
+        { id: "site_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
+        { id: "site_no_site", orgId: "org_test", name: "Data Only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: false },
+        { id: "site_broken", orgId: "org_test", name: "Broken App", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/app" },
+        { id: "site_unknown_site", orgId: "org_test", name: "Legacy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
       ]),
     );
 
-    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) => {
-      if (input.databaseId === "db_unknown_site") {
-        return makeSummary("db_unknown_site", [{ route: "/", contentType: "text/html" }]);
+    const siteSummary = vi.fn<FlamingoBackend["siteSummary"]>(async (_auth, input) => {
+      if (input.siteId === "site_unknown_site") {
+        return makeSummary("site_unknown_site", [{ route: "/", contentType: "text/html" }]);
       }
-      return makeSummary(input.databaseId, []);
+      return makeSummary(input.siteId, []);
     });
 
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async (_auth, input) => {
-      if (input.databaseId === "db_broken") {
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async (_auth, input) => {
+      if (input.siteId === "site_broken") {
         return makePreview({
-          siteUrl: "http://127.0.0.1:8787/sites/org_test/db_broken/",
+          siteUrl: "http://127.0.0.1:8787/sites/org_test/site_broken/",
           pageErrors: ["ReferenceError: foo is not defined"],
           console: [
             { type: "warn", text: "minor warning" },
@@ -215,22 +215,22 @@ describe("flamingo sites check / pages check", () => {
           failedRequests: [{ url: "/missing.js", method: "GET", reason: "HTTP 404", status: 404 }],
         });
       }
-      if (input.databaseId === "db_unknown_site") {
+      if (input.siteId === "site_unknown_site") {
         throw new FlamingoError("INTERNAL_ERROR", "Preview browser crashed");
       }
-      return makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/db_ok/" });
+      return makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/site_ok/" });
     });
 
     const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async (_auth, input) => ({
-      entries: input.databaseId === "db_broken" ? [logError] : [],
+      entries: input.siteId === "site_broken" ? [logError] : [],
       nextBeforeSeq: null,
       lastSeq: 19,
     }));
 
-    const res = await flamingo(["sites", "check", "--all", "--log-limit", "10", "--since", "2026-12-18T00:00:00.000Z"], {
+    const res = await flamingo(["site", "check", "--all", "--log-limit", "10", "--since", "2026-12-18T00:00:00.000Z"], {
       orgOverview,
-      databaseSummary,
-      pagesPreview,
+      siteSummary,
+      sitePreview,
       logsQuery,
     });
 
@@ -241,9 +241,9 @@ describe("flamingo sites check / pages check", () => {
       checked: 3,
       failures: [
         {
-          databaseId: "db_broken",
+          siteId: "site_broken",
           name: "Broken App",
-          siteUrl: "http://127.0.0.1:8787/sites/org_test/db_broken/",
+          siteUrl: "http://127.0.0.1:8787/sites/org_test/site_broken/",
           pageErrors: ["ReferenceError: foo is not defined"],
           consoleErrors: ["Failed to mount app"],
           failedRequests: [{ url: "/missing.js", method: "GET", reason: "HTTP 404", status: 404 }],
@@ -251,37 +251,37 @@ describe("flamingo sites check / pages check", () => {
             {
               seq: 19,
               ts: "2026-12-18T05:00:00.000Z",
-              source: "page",
+              source: "site",
               message: "Uncaught TypeError: Cannot read properties of null",
               route: "/",
             },
           ],
         },
         {
-          databaseId: "db_unknown_site",
+          siteId: "site_unknown_site",
           name: "Legacy Site",
-          siteUrl: "http://127.0.0.1:8787/sites/org_test/db_unknown_site/",
-          pageErrors: ["pages_preview failed (INTERNAL_ERROR): Preview browser crashed"],
+          siteUrl: "http://127.0.0.1:8787/sites/org_test/site_unknown_site/",
+          pageErrors: ["site_preview failed (INTERNAL_ERROR): Preview browser crashed"],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
         },
       ],
     });
-    expect(pagesPreview).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_no_site" }));
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_broken", route: "/app" }));
+    expect(sitePreview).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_no_site" }));
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_broken", route: "/app" }));
     expect(logsQuery).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ databaseId: "db_broken", limit: 10, since: "2026-12-18T00:00:00.000Z" }),
+      expect.objectContaining({ siteId: "site_broken", limit: 10, since: "2026-12-18T00:00:00.000Z" }),
     );
   });
 
-  it("works without org:read when --db and --org are provided, and flags HTTP >= 400 preview responses", async () => {
+  it("works without org:read when --site and --org are provided, and flags HTTP >= 400 preview responses", async () => {
     const res = await flamingo(
-      ["sites", "check", "--db", "db_1", "--org", "org_direct"],
+      ["site", "check", "--site", "site_1", "--org", "org_direct"],
       {
-        databaseSummary: async () => makeSummary("db_1", [{ route: "/", contentType: "text/html" }]),
-        pagesPreview: async () => makePreview({ status: 404 }),
+        siteSummary: async () => makeSummary("site_1", [{ route: "/", contentType: "text/html" }]),
+        sitePreview: async () => makePreview({ status: 404 }),
         logsQuery: async () => ({ entries: [], nextBeforeSeq: null, lastSeq: 0 }),
       },
       ["data:read"],
@@ -293,9 +293,9 @@ describe("flamingo sites check / pages check", () => {
       checked: 1,
       failures: [
         {
-          databaseId: "db_1",
-          name: "db_1",
-          siteUrl: "http://127.0.0.1:8787/sites/org_direct/db_1/",
+          siteId: "site_1",
+          name: "site_1",
+          siteUrl: "http://127.0.0.1:8787/sites/org_direct/site_1/",
           pageErrors: ["HTTP 404 loading /"],
           consoleErrors: [],
           failedRequests: [],
@@ -305,29 +305,29 @@ describe("flamingo sites check / pages check", () => {
     });
   });
 
-  it("fails with INVALID_QUERY when neither --db nor --all is given", async () => {
-    const res = await flamingo(["sites", "check", "--json-errors"]);
+  it("fails with INVALID_QUERY when neither --site nor --all is given", async () => {
+    const res = await flamingo(["site", "check", "--json-errors"]);
     expect(res.code).toBe(1);
     const parsed = JSON.parse(res.stderr);
     expect(parsed.error.code).toBe("INVALID_QUERY");
     expect(parsed.error.retryable).toBe(false);
-    expect(parsed.error.details).toEqual({ missing: ["db", "all"] });
+    expect(parsed.error.details).toEqual({ missing: ["site", "all"] });
   });
 
-  it("exits 1 with a structured failure when explicit --db has no hosted pages", async () => {
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => makePreview());
+  it("exits 1 with a structured failure when explicit --site has no hosted pages", async () => {
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async () => makePreview());
     const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
       entries: [],
       nextBeforeSeq: null,
       lastSeq: 0,
     }));
 
-    const fromOverview = await flamingo(["sites", "check", "--db", "db_empty"], {
+    const fromOverview = await flamingo(["site", "check", "--site", "site_empty"], {
       orgOverview: async () =>
         makeOverview([
-          { id: "db_empty", orgId: "org_test", name: "Data Only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: false },
+          { id: "site_empty", orgId: "org_test", name: "Data Only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: false },
         ]),
-      pagesPreview,
+      sitePreview,
       logsQuery,
     });
     expect(fromOverview.code).toBe(1);
@@ -336,10 +336,10 @@ describe("flamingo sites check / pages check", () => {
       checked: 0,
       failures: [
         {
-          databaseId: "db_empty",
+          siteId: "site_empty",
           name: "Data Only",
           siteUrl: null,
-          pageErrors: ["Database 'db_empty' has no deployed hosted site pages."],
+          pageErrors: ["Site 'site_empty' has no deployed hosted site files."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
@@ -348,14 +348,14 @@ describe("flamingo sites check / pages check", () => {
     });
 
     const fromQueryOnlyAssets = await flamingo(
-      ["sites", "check", "--db", "db_css_only", "--org", "org_direct"],
+      ["site", "check", "--site", "site_css_only", "--org", "org_direct"],
       {
         orgOverview: async () =>
           makeOverview([
-            { id: "db_css_only", orgId: "org_test", name: "db_css_only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
+            { id: "site_css_only", orgId: "org_test", name: "site_css_only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
           ]),
-        databaseSummary: async () => makeSummary("db_css_only", [{ route: "/styles.css", contentType: "text/css" }]),
-        pagesPreview,
+        siteSummary: async () => makeSummary("site_css_only", [{ route: "/styles.css", contentType: "text/css" }]),
+        sitePreview,
         logsQuery,
       },
       ["org:read", "data:read"],
@@ -366,10 +366,10 @@ describe("flamingo sites check / pages check", () => {
       checked: 0,
       failures: [
         {
-          databaseId: "db_css_only",
-          name: "db_css_only",
+          siteId: "site_css_only",
+          name: "site_css_only",
           siteUrl: null,
-          pageErrors: ["Database 'db_css_only' has no deployed hosted site pages."],
+          pageErrors: ["Site 'site_css_only' has no deployed hosted site files."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
@@ -377,22 +377,22 @@ describe("flamingo sites check / pages check", () => {
       ],
     });
 
-    expect(pagesPreview).not.toHaveBeenCalled();
+    expect(sitePreview).not.toHaveBeenCalled();
     expect(logsQuery).not.toHaveBeenCalled();
   });
 
-  it("resolves non-root HTML entry routes from database_inspect summary when siteRoute is null under --all and --db", async () => {
+  it("resolves non-root HTML entry routes from site_inspect summary when siteRoute is null under --all and --site", async () => {
     const pagesByDb: Record<string, Array<{ route: string; contentType: string }>> = {
-      db_non_root: [
+      site_non_root: [
         { route: "/app.js", contentType: "application/javascript" },
         { route: "/settings", contentType: "text/html; charset=utf-8" },
         { route: "/dashboard", contentType: "text/html" },
       ],
-      db_index_html: [
+      site_index_html: [
         { route: "/about", contentType: "text/html" },
         { route: "/index.html", contentType: "text/html" },
       ],
-      db_root_preferred: [
+      site_root_preferred: [
         { route: "/index.html", contentType: "text/html" },
         { route: "/", contentType: "text/html" },
       ],
@@ -400,18 +400,18 @@ describe("flamingo sites check / pages check", () => {
 
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
       makeOverview([
-        { id: "db_non_root", orgId: "org_test", name: "Dashboard App", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
-        { id: "db_index_html", orgId: "org_test", name: "Index Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
-        { id: "db_root_preferred", orgId: "org_test", name: "Root Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+        { id: "site_non_root", orgId: "org_test", name: "Dashboard App", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+        { id: "site_index_html", orgId: "org_test", name: "Index Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+        { id: "site_root_preferred", orgId: "org_test", name: "Root Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
       ]),
     );
-    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) =>
-      makeSummary(input.databaseId, pagesByDb[input.databaseId] ?? []),
+    const siteSummary = vi.fn<FlamingoBackend["siteSummary"]>(async (_auth, input) =>
+      makeSummary(input.siteId, pagesByDb[input.siteId] ?? []),
     );
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async (_auth, input) =>
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async (_auth, input) =>
       makePreview({
         route: input.route ?? "/",
-        siteUrl: `http://127.0.0.1:8787/sites/org_test/${input.databaseId}${input.route ?? "/"}`,
+        siteUrl: `http://127.0.0.1:8787/sites/org_test/${input.siteId}${input.route ?? "/"}`,
       }),
     );
     const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
@@ -420,46 +420,46 @@ describe("flamingo sites check / pages check", () => {
       lastSeq: 0,
     }));
 
-    const allRes = await flamingo(["sites", "check", "--all"], {
+    const allRes = await flamingo(["site", "check", "--all"], {
       orgOverview,
-      databaseSummary,
-      pagesPreview,
+      siteSummary,
+      sitePreview,
       logsQuery,
     });
     expect(allRes.code, allRes.stderr).toBe(0);
     expect(JSON.parse(allRes.stdout)).toEqual({ ok: true, checked: 3, failures: [] });
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_index_html", route: "/" }));
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_root_preferred", route: "/" }));
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_non_root", route: "/dashboard" }));
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_index_html", route: "/" }));
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_root_preferred", route: "/" }));
 
-    pagesPreview.mockClear();
-    const singleRes = await flamingo(["sites", "check", "--db", "db_non_root"], {
+    sitePreview.mockClear();
+    const singleRes = await flamingo(["site", "check", "--site", "site_non_root"], {
       orgOverview,
-      databaseSummary,
-      pagesPreview,
+      siteSummary,
+      sitePreview,
       logsQuery,
     });
     expect(singleRes.code, singleRes.stderr).toBe(0);
     expect(JSON.parse(singleRes.stdout)).toEqual({ ok: true, checked: 1, failures: [] });
-    expect(pagesPreview).toHaveBeenCalledTimes(1);
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
+    expect(sitePreview).toHaveBeenCalledTimes(1);
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_non_root", route: "/dashboard" }));
   });
 
-  it("records a failure and continues sweeping under --all when a database without hasSite fails database_inspect", async () => {
+  it("records a failure and continues sweeping under --all when a database without hasSite fails site_inspect", async () => {
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
       makeOverview([
-        { id: "db_inaccessible", orgId: "org_test", name: "Restricted Legacy DB", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
-        { id: "db_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
+        { id: "site_inaccessible", orgId: "org_test", name: "Restricted Legacy DB", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
+        { id: "site_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
       ]),
     );
-    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) => {
-      if (input.databaseId === "db_inaccessible") {
+    const siteSummary = vi.fn<FlamingoBackend["siteSummary"]>(async (_auth, input) => {
+      if (input.siteId === "site_inaccessible") {
         throw new FlamingoError("RULE_DENIED", "Access denied to database summary.");
       }
-      return makeSummary(input.databaseId, []);
+      return makeSummary(input.siteId, []);
     });
-    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () =>
-      makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/db_ok/" }),
+    const sitePreview = vi.fn<FlamingoBackend["sitePreview"]>(async () =>
+      makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/site_ok/" }),
     );
     const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
       entries: [],
@@ -467,10 +467,10 @@ describe("flamingo sites check / pages check", () => {
       lastSeq: 0,
     }));
 
-    const res = await flamingo(["sites", "check", "--all"], {
+    const res = await flamingo(["site", "check", "--all"], {
       orgOverview,
-      databaseSummary,
-      pagesPreview,
+      siteSummary,
+      sitePreview,
       logsQuery,
     });
 
@@ -480,24 +480,24 @@ describe("flamingo sites check / pages check", () => {
       checked: 2,
       failures: [
         {
-          databaseId: "db_inaccessible",
+          siteId: "site_inaccessible",
           name: "Restricted Legacy DB",
-          siteUrl: "http://127.0.0.1:8787/sites/org_test/db_inaccessible/",
-          pageErrors: ["database_inspect failed (RULE_DENIED): Access denied to database summary."],
+          siteUrl: "http://127.0.0.1:8787/sites/org_test/site_inaccessible/",
+          pageErrors: ["site_inspect failed (RULE_DENIED): Access denied to database summary."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
         },
       ],
     });
-    expect(pagesPreview).toHaveBeenCalledTimes(1);
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_ok", route: "/" }));
+    expect(sitePreview).toHaveBeenCalledTimes(1);
+    expect(sitePreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ siteId: "site_ok", route: "/" }));
   });
 });
 
 describe("flamingo CLI: --json-errors and human error details", () => {
   it("emits the full canonical JSON error envelope on stderr with --json-errors", async () => {
-    const res = await flamingo(["records", "query", "--collection", "tasks", "--db", "db_1", "--json-errors"], {
+    const res = await flamingo(["records", "query", "--collection", "tasks", "--site", "site_1", "--json-errors"], {
       recordsQuery: async () => {
         throw new FlamingoError("SCAN_LIMIT_EXCEEDED", "Query scanned more than 5000 documents.", {
           details: {
@@ -535,7 +535,7 @@ describe("flamingo CLI: --json-errors and human error details", () => {
     };
     const ops = JSON.stringify([{ op: "update", path: "tasks/t1", ifVersion: 2, data: { state: "done" } }]);
 
-    const jsonRes = await flamingo(["records", "mutate", "--db", "db_1", "--operations", ops, "--json-errors"], backend);
+    const jsonRes = await flamingo(["records", "mutate", "--site", "site_1", "--operations", ops, "--json-errors"], backend);
     expect(jsonRes.code).toBe(1);
     expect(JSON.parse(jsonRes.stderr)).toMatchObject({
       error: {
@@ -545,7 +545,7 @@ describe("flamingo CLI: --json-errors and human error details", () => {
       },
     });
 
-    const humanRes = await flamingo(["records", "mutate", "--db", "db_1", "--operations", ops], backend);
+    const humanRes = await flamingo(["records", "mutate", "--site", "site_1", "--operations", ops], backend);
     expect(humanRes.code).toBe(1);
     expect(humanRes.stderr).toContain("VERSION_CONFLICT: Record 'tasks/t1' changed concurrently.");
     expect(humanRes.stderr).toContain("Details:");
@@ -567,7 +567,7 @@ describe("flamingo CLI: --json-errors and human error details", () => {
       },
     });
 
-    const unknownOpt = await flamingo(["sites", "check", "--all", "--devic", "mobile", "--json-errors"]);
+    const unknownOpt = await flamingo(["site", "check", "--all", "--devic", "mobile", "--json-errors"]);
     expect(unknownOpt.code).toBe(1);
     expect(JSON.parse(unknownOpt.stderr)).toMatchObject({
       error: {

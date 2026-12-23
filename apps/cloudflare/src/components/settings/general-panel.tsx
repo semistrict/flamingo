@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeftRight, Building2, Loader2, Plus, Shield } from "lucide-react";
-import type { OrgDefaultDbAccess } from "@flamingo/protocol";
+import type { OrgDefaultSiteAccess } from "@flamingo/protocol";
 import type {
   BouncerOrgInvitationItem,
   BouncerOrgItem,
@@ -35,18 +35,18 @@ import { OrgMembersPanel } from "./org-members-panel";
 import { buildSessionHeaders } from "./status-banner";
 
 const DEFAULT_DB_ACCESS_OPTIONS: ReadonlyArray<{
-  value: OrgDefaultDbAccess;
+  value: OrgDefaultSiteAccess;
   label: string;
 }> = [
-  { value: "none", label: "None — no automatic database role" },
+  { value: "none", label: "None — no automatic site role" },
   { value: "viewer", label: "Viewer — grant 'viewer' role to all org members" },
   { value: "editor", label: "Editor — grant 'editor' role to all org members" },
 ];
 
-function labelForDefaultDbAccess(level: OrgDefaultDbAccess): string {
+function labelForDefaultDbAccess(level: OrgDefaultSiteAccess): string {
   return (
     DEFAULT_DB_ACCESS_OPTIONS.find((opt) => opt.value === level)?.label ??
-    "None — no automatic database role"
+    "None — no automatic site role"
   );
 }
 
@@ -64,7 +64,7 @@ export interface GeneralPanelProps {
   initialOrgs: BouncerOrgItem[];
   initialMembers: BouncerOrgMemberItem[];
   initialInvitations: BouncerOrgInvitationItem[];
-  initialDefaultDbAccess?: OrgDefaultDbAccess;
+  initialDefaultDbAccess?: OrgDefaultSiteAccess;
   trackRequest: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
@@ -85,7 +85,7 @@ export function GeneralPanel({
   const [newOrgName, setNewOrgName] = useState("");
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
-  const [defaultDbAccess, setDefaultDbAccess] = useState<OrgDefaultDbAccess>(
+  const [defaultDbAccess, setDefaultDbAccess] = useState<OrgDefaultSiteAccess>(
     initialDefaultDbAccess ?? "none",
   );
   const [loadingDefaultAccess, setLoadingDefaultAccess] = useState(
@@ -110,7 +110,7 @@ export function GeneralPanel({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data || typeof data !== "object") return;
-        const level = (data as { defaultDbAccess?: OrgDefaultDbAccess }).defaultDbAccess;
+        const level = (data as { defaultSiteAccess?: OrgDefaultSiteAccess }).defaultSiteAccess;
         if (level === "none" || level === "viewer" || level === "editor") {
           setDefaultDbAccess(level);
         }
@@ -135,20 +135,20 @@ export function GeneralPanel({
         const res = await fetch("/api/console/org/default-access", {
           method: "PUT",
           headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ defaultDbAccess: nextValue }),
+          body: JSON.stringify({ defaultSiteAccess: nextValue }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           setDefaultDbAccess(previous);
           toastManager.add({
-            title: "Failed to update default database access",
+            title: "Failed to update default site access",
             description: formatApiError(data, res.status),
             type: "error",
           });
           return;
         }
         toastManager.add({
-          title: "Updated default database access",
+          title: "Updated default site access",
           description: labelForDefaultDbAccess(nextValue),
           type: "success",
         });
@@ -259,18 +259,18 @@ export function GeneralPanel({
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Shield className="size-4 text-primary" />
-            Default Database Access
+            Default Site Access
           </CardTitle>
           <CardDescription>
-            Baseline role granted to all non-guest members of {orgName} on every database in this
-            organization. Folder and per-database grants add on top of this default.
+            Baseline role granted to all non-guest members of {orgName} on every site in this
+            organization. Folder and per-site grants add on top of this default.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           {isOrgAdmin ? (
             <div className="flex flex-wrap items-center gap-3">
               <SelectField
-                aria-label="Default database access for organization members"
+                aria-label="Default site access for organization members"
                 className="w-full sm:max-w-sm"
                 value={defaultDbAccess}
                 onValueChange={(next) => void handleDefaultDbAccessChange(next)}
@@ -287,14 +287,14 @@ export function GeneralPanel({
                 {loadingDefaultAccess ? "Loading…" : labelForDefaultDbAccess(defaultDbAccess)}
               </Badge>
               <span className="text-xs text-muted-foreground">
-                Only organization admins can change default database access.
+                Only organization admins can change default site access.
               </span>
             </div>
           )}
           <p className="text-xs text-muted-foreground">
             Automatic roles appear in{" "}
             <code className="font-mono text-[11px]">request.auth.token.flamingo.roles</code> for
-            your Security Rules. Database management always requires the{" "}
+            your Security Rules. Site management always requires the{" "}
             <code className="font-mono text-[11px]">owner</code> role (or org admin). External
             guests and temporary accounts never inherit default organization access.
           </p>
@@ -367,7 +367,7 @@ export function GeneralPanel({
                 <TableRow>
                   <TableCell colSpan={4} className="text-muted-foreground">
                     You&apos;re in a personal workspace. Create an organization above to invite
-                    coworkers and share databases.
+                    coworkers and share sites.
                   </TableCell>
                 </TableRow>
               ) : (

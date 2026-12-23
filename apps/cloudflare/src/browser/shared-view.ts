@@ -1,5 +1,5 @@
 import type { RpcStub } from "capnweb";
-import type { PageBridgeRpcApi, ViewServerFrame } from "@flamingo/protocol";
+import type { SiteBridgeRpcApi, ViewServerFrame } from "@flamingo/protocol";
 
 // Only the trusted shell sees the invitation. Never forward it to the hosted page.
 export function takeViewInvitation() {
@@ -12,7 +12,7 @@ export function takeViewInvitation() {
 export function shareView(realtimeUrl: string, invitation: string, siteBase: string) {
   const route = () => location.pathname.slice(siteBase.length, siteBase.length + 512) || "/";
   const socket = new WebSocket(realtimeUrl);
-  let bridge: RpcStub<PageBridgeRpcApi> | null = null;
+  let bridge: RpcStub<SiteBridgeRpcApi> | null = null;
   let sharing = false;
   let control = false;
   const sharingLabel = () => (control ? "Page control · " : "Sharing with ") + label;
@@ -150,7 +150,7 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
       void bridge?.clearView().catch(() => {});
       if (sharing && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "view_route", route: currentRoute }));
     },
-    connect(page: RpcStub<PageBridgeRpcApi> | null) {
+    connect(page: RpcStub<SiteBridgeRpcApi> | null) {
       if (closed) return;
       bridge = page;
       if (sharing) title.textContent = sharingLabel();

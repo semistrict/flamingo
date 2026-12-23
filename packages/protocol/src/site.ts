@@ -1,9 +1,9 @@
-import type { PageApiStatus } from "./apis.ts";
+import type { SiteApiStatus } from "./apis.ts";
 import type { BrowserRoleInfo, PreviewRoleUserInput } from "./browser.ts";
 import type { EmbedAppearance, EmbedContext, EmbedHostInfo, EmbedTool } from "./embed.ts";
-import type { DatabaseRpcApi } from "./rpc.ts";
-import type { PageLogInput } from "./logs.ts";
-import type { DatabaseAgentInfo, LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
+import type { SiteRpcApi } from "./rpc.ts";
+import type { SiteLogInput } from "./logs.ts";
+import type { SiteAgentInfo, LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
 import type { ViewAction, ViewResult } from "./views.ts";
 
 /**
@@ -29,17 +29,17 @@ export const SITE_HISTORY_INIT_MESSAGE = "flamingo:history-init";
 export const SITE_UNLOAD_MESSAGE = "flamingo:unload";
 /** Sent by a sandboxed page asking to open a link outside the site (the shell asks the viewer first). */
 export const SITE_OPEN_LINK_MESSAGE = "flamingo:open-link";
-/** Sent by a sandboxed page's head bootstrap so the shell can immediately push viewer preferences. */
-export const SITE_LOAD_BRIDGE_MESSAGE = "flamingo:load-page-bridge";
+/** Sent by a sandboxed site's head bootstrap so the shell can immediately push viewer preferences. */
+export const SITE_LOAD_BRIDGE_MESSAGE = "flamingo:load-site-bridge";
 export const SITE_READY_MESSAGE = "flamingo:ready";
-/** Sent by the shell to override (or reset to system) a page's light/dark appearance live. */
+/** Sent by the shell to override (or reset to system) a site's light/dark appearance live. */
 export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
-/** Sent by a sandboxed page's head bootstrap with one console call or uncaught error (`PageLogInput`) for the database log. */
+/** Sent by a sandboxed site's head bootstrap with one console call or uncaught error (`SiteLogInput`) for the site log. */
 export const SITE_LOG_MESSAGE = "flamingo:log";
-/** Sent by a sandboxed page's head bootstrap when scroll direction requests collapsing or expanding the top bar. */
+/** Sent by a sandboxed site's head bootstrap when scroll direction requests collapsing or expanding the top bar. */
 export const SITE_SCROLL_MESSAGE = "flamingo:site:scroll";
-/** Sent by the Flamingo Page Bridge inside the page iframe with its Cap'n Web MessagePort. */
-export const SITE_PAGE_BRIDGE_CONNECT_MESSAGE = "flamingo:page-bridge-connect";
+/** Sent by the Flamingo Site Bridge inside the site iframe with its Cap'n Web MessagePort. */
+export const SITE_BRIDGE_CONNECT_MESSAGE = "flamingo:site-bridge-connect";
 /** Sent by the shell of an embedded page (`embed.ts`): the app around it, and again whenever its look changes. */
 export const SITE_HOST_MESSAGE = "flamingo:host";
 /** Sent by a page with every WebMCP tool it offers now, on each change. */
@@ -71,7 +71,7 @@ export type SiteSuggestPromptMessage = { type: typeof SITE_SUGGEST_PROMPT_MESSAG
  * (`/sandbox/<token>`): the shell only answers documents of its own site, so a document that
  * replaced it in the frame (another site, another token) gets nothing.
  */
-export interface SitePageMessage {
+export interface SiteMessage {
   type: string;
   sandboxBase: string;
 }
@@ -198,7 +198,7 @@ const utf8Encoder = new TextEncoder();
  * binary/collection DoS payloads (`ArrayBuffer`, typed arrays, `Map`, `Set`, `Blob`),
  * `__proto__` keys, and payloads exceeding `maxBytes` UTF-8 bytes (default 128 KiB).
  */
-export function sanitizePageState(value: unknown, maxBytes: number = MAX_HISTORY_STATE_BYTES): unknown {
+export function sanitizeSiteState(value: unknown, maxBytes: number = MAX_HISTORY_STATE_BYTES): unknown {
   if (value === undefined || value === null) return null;
   if (isRejectedNonJsonValue(value)) return null;
   let serialized: string | undefined;
@@ -217,11 +217,11 @@ export function sanitizePageState(value: unknown, maxBytes: number = MAX_HISTORY
 }
 
 /**
- * What a page is told synchronously, via `iframe.name`: its initial `history.state` (left out when
+ * What a site is told synchronously, via `iframe.name`: its initial `history.state` (left out when
  * it is over {@link MAX_HISTORY_STATE_BYTES}) and, when embedded, the app around it.
  */
 export function encodeInitFrameName(pageState: unknown, host: EmbedHostInfo | null = null): string {
-  const state = { [INIT_STATE_FRAME_NAME_KEY]: sanitizePageState(pageState) };
+  const state = { [INIT_STATE_FRAME_NAME_KEY]: sanitizeSiteState(pageState) };
   const passState =
     state[INIT_STATE_FRAME_NAME_KEY] !== null &&
     utf8Encoder.encode(JSON.stringify(state)).byteLength <= MAX_HISTORY_STATE_BYTES;
@@ -247,7 +247,7 @@ export function decodeInitFrameName(rawName: string): InitFrameName {
     const host = parsed[INIT_HOST_FRAME_NAME_KEY] as EmbedHostInfo | undefined;
     return {
       ...(Object.hasOwn(parsed, INIT_STATE_FRAME_NAME_KEY)
-        ? { found: true, state: sanitizePageState(parsed[INIT_STATE_FRAME_NAME_KEY]) }
+        ? { found: true, state: sanitizeSiteState(parsed[INIT_STATE_FRAME_NAME_KEY]) }
         : { found: false }),
       ...(host && typeof host === "object" ? { host } : {}),
     };
@@ -277,9 +277,9 @@ export const EMBED_CREDENTIAL_HEADER = "X-Flamingo-Embed";
 /** Sent by the OAuth callback page to the window that opened it. */
 export const API_CONNECTED_MESSAGE = "flamingo:api-connected";
 
-/** The data-plane operations a page may perform: no admin, no `flamingo:` writes. */
+/** The data-plane operations a site may perform on its database: no admin, no `flamingo:` writes. */
 export type SiteDatabaseRpcApi = Pick<
-  DatabaseRpcApi,
+  SiteRpcApi,
   | "get"
   | "create"
   | "update"
@@ -293,8 +293,8 @@ export type SiteDatabaseRpcApi = Pick<
   | "env"
   | "binding"
 > & {
-  /** Add the page's console output and errors to the database log, as its viewer (rate-limited). */
-  reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }>;
+  /** Add the site's console output and errors to the site log, as its viewer (rate-limited). */
+  reportLogs(entries: SiteLogInput[]): Promise<{ accepted: number; dropped: number }>;
 };
 
 /**
@@ -307,16 +307,16 @@ export interface CommentsDatabaseRpcApi
     SiteDatabaseRpcApi,
     "get" | "create" | "update" | "delete" | "query" | "batch" | "verifyIdentity"
   > {
-  /** Active named agents recorded on this database for `@mention` autocomplete. */
-  actors(): Promise<DatabaseAgentInfo[]>;
+  /** Active named agents recorded on this site for `@mention` autocomplete. */
+  actors(): Promise<SiteAgentInfo[]>;
 }
 
-/* ----------------------------- Page Bridge Cap'n Web API ----------------------------- */
+/* ----------------------------- Site Bridge Cap'n Web API ----------------------------- */
 
-export const PAGE_BRIDGE_ICONS = ["comment", "pin"] as const;
-export type PageBridgeIconName = (typeof PAGE_BRIDGE_ICONS)[number];
+export const SITE_BRIDGE_ICONS = ["comment", "pin"] as const;
+export type SiteBridgeIconName = (typeof SITE_BRIDGE_ICONS)[number];
 
-export interface PageTextAnchor {
+export interface SiteTextAnchor {
   type: "text";
   exact: string;
   prefix: string;
@@ -324,7 +324,7 @@ export interface PageTextAnchor {
   selector: string;
 }
 
-export interface PagePointAnchor {
+export interface SitePointAnchor {
   type: "point";
   selector: string;
   xRatio: number;
@@ -333,34 +333,34 @@ export interface PagePointAnchor {
   label: string;
 }
 
-export interface PageRootAnchor {
+export interface SiteRootAnchor {
   type: "page";
 }
 
-export type PageAnchor = PageTextAnchor | PagePointAnchor | PageRootAnchor;
+export type SiteAnchor = SiteTextAnchor | SitePointAnchor | SiteRootAnchor;
 
-export interface PageSelectionActionSpec {
+export interface SiteSelectionActionSpec {
   id: string;
   label: string;
-  icon?: PageBridgeIconName;
+  icon?: SiteBridgeIconName;
 }
 
-export interface PageVisualActionSpec {
+export interface SiteVisualActionSpec {
   id: string;
   label: string;
-  icon?: PageBridgeIconName;
+  icon?: SiteBridgeIconName;
   placingHint?: string;
 }
 
-export interface PageHighlightRangeSpec {
+export interface SiteHighlightRangeSpec {
   id: string;
-  anchor: PageTextAnchor;
+  anchor: SiteTextAnchor;
   variant?: "default" | "active" | "draft";
 }
 
-export interface PageMarkerSpec {
+export interface SiteMarkerSpec {
   id: string;
-  anchor: PagePointAnchor;
+  anchor: SitePointAnchor;
   label: string;
   title?: string;
   color?: string;
@@ -368,34 +368,34 @@ export interface PageMarkerSpec {
   dot?: boolean;
 }
 
-export interface PageAnchorTriggerEvent {
+export interface SiteAnchorTriggerEvent {
   actionId: string;
-  anchor: PageAnchor;
-  /** Viewport coordinates relative to the page iframe. */
+  anchor: SiteAnchor;
+  /** Viewport coordinates relative to the site iframe. */
   x: number;
   y: number;
 }
 
-/** Callbacks the Shell passes to the Page Bridge for selection/visual actions, highlights, and markers. */
-export interface PageBridgeListenerApi {
-  onSelectionAction(event: PageAnchorTriggerEvent): void;
-  onVisualAction(event: PageAnchorTriggerEvent): void;
+/** Callbacks the Shell passes to the Site Bridge for selection/visual actions, highlights, and markers. */
+export interface SiteBridgeListenerApi {
+  onSelectionAction(event: SiteAnchorTriggerEvent): void;
+  onVisualAction(event: SiteAnchorTriggerEvent): void;
   onHighlightClick(itemId: string): void;
   onMarkerClick(markerId: string): void;
   onMarkerHover(markerId: string | null): void;
   onDetachedChange(detachedIds: string[]): void;
 }
 
-/** Cap'n Web RPC target hosted inside the sandboxed page by Flamingo's frozen Page Bridge. */
-export interface PageBridgeRpcApi {
+/** Cap'n Web RPC target hosted inside the sandboxed site by Flamingo's frozen Site Bridge. */
+export interface SiteBridgeRpcApi {
   view(request: ViewAction): Promise<ViewResult>;
   clearView(): Promise<void>;
   followEdits(enabled: boolean): Promise<void>;
-  setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void>;
-  setVisualActions(ownerId: string, actions: PageVisualActionSpec[]): Promise<void>;
-  setHighlights(ownerId: string, items: PageHighlightRangeSpec[], draft?: PageTextAnchor | null): Promise<void>;
-  setMarkers(ownerId: string, markers: PageMarkerSpec[], draft?: PagePointAnchor | null): Promise<void>;
-  scrollTo(anchor: PageAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void>;
+  setSelectionActions(ownerId: string, actions: SiteSelectionActionSpec[]): Promise<void>;
+  setVisualActions(ownerId: string, actions: SiteVisualActionSpec[]): Promise<void>;
+  setHighlights(ownerId: string, items: SiteHighlightRangeSpec[], draft?: SiteTextAnchor | null): Promise<void>;
+  setMarkers(ownerId: string, markers: SiteMarkerSpec[], draft?: SitePointAnchor | null): Promise<void>;
+  scrollTo(anchor: SiteAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void>;
   clearOwner(ownerId: string): Promise<void>;
 }
 
@@ -408,8 +408,8 @@ export interface SiteViewer {
 
 export interface SiteInfo {
   orgId: string;
-  databaseId: string;
-  databaseName: string;
+  siteId: string;
+  siteName: string;
   viewer: SiteViewer;
 }
 
@@ -463,22 +463,22 @@ export interface SiteBridgeApi {
     onFrame: (frame: LiveQueryServerFrame) => void,
   ): Promise<SiteSubscription>;
   /** Installed outside APIs and whether this viewer is connected to each. */
-  apis(): Promise<PageApiStatus[]>;
+  apis(): Promise<SiteApiStatus[]>;
   /** Call an installed outside API; Flamingo adds the credential. */
   fetch(request: Request, api?: string): Promise<Response>;
   /**
    * Sign the viewer in to an OAuth API: the shell opens the provider's sign-in in a popup (call
    * from a click handler). Resolves with the API's status once the popup closes.
    */
-  connectApi(apiId: string): Promise<PageApiStatus>;
+  connectApi(apiId: string): Promise<SiteApiStatus>;
   disconnectApi(apiId: string): Promise<void>;
-  /** Save bytes as a file (sandboxed pages cannot start downloads themselves). */
+  /** Save bytes as a file (sandboxed sites cannot start downloads themselves). */
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
   /** Ask the shell to open an external http(s) URL in a new tab (with viewer confirmation for off-site URLs). */
   open(url: string): Promise<void>;
   /**
    * Scoped persistent cache backed by IndexedDB in the shell, partitioned strictly by
-   * `(orgId, databaseId, viewer.uid)` with a per-database LRU byte cap.
+   * `(orgId, siteId, viewer.uid)` with a per-site LRU byte cap.
    */
   cacheGet(key: string): Promise<string | null>;
   cacheSet(key: string, value: string): Promise<void>;
@@ -486,37 +486,36 @@ export interface SiteBridgeApi {
   cacheClear(): Promise<void>;
 }
 
-/** One console message recorded while rendering a page preview. */
-export interface PagePreviewConsoleEntry {
+/** One console message recorded while rendering a site preview. */
+export interface SitePreviewConsoleEntry {
   type: string;
   text: string;
 }
 
-/** One failed or sandbox-blocked request recorded while rendering a page preview. */
-export interface PagePreviewFailedRequest {
+/** One failed or sandbox-blocked request recorded while rendering a site preview. */
+export interface SitePreviewFailedRequest {
   url: string;
   method: string;
   reason: string;
   status?: number;
 }
 
-/** Concise local project sync guide surfaced via MCP server instructions. */
+/** Concise local project deploy guide surfaced via MCP server instructions. */
 export const PROJECT_SYNC_GUIDE = [
-  "When editing a database's hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the Flamingo CLI (`npx @semistrict/flamingo`) over rewriting whole files over MCP:",
-  "(1) Download: run `npx @semistrict/flamingo pull ./my-app --db <databaseId>` (or `npx @semistrict/flamingo pages pull ./site` for hosted site files only).",
-  "(2) Edit: use your normal filesystem tools (recursive search/grep, line-by-line reads, search-and-replace edits, local linters/bundlers, Git) on the local files.",
-  "(3) Sync: run `npx @semistrict/flamingo sync ./my-app` (or `npx @semistrict/flamingo pages push ./site`) to validate rules, manifest, bindings, APIs, and HTML, take an automatic safety checkpoint, and apply everything in one step.",
-  "Use direct MCP write tools (`assets_read`, `assets_write`, `records_mutate`, `rules_manage`, `bindings_manage`, `apis_manage`) when you do not have shell access or are making a single small targeted edit.",
+  "When editing a site's frontend files, Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the Flamingo CLI (`npx @semistrict/flamingo`) and Git:",
+  "(1) Clone: run `npx @semistrict/flamingo clone <siteId> ./my-site`.",
+  "(2) Edit & preview locally: run `npx @semistrict/flamingo dev` and use your normal filesystem tools.",
+  "(3) Deploy: commit and run `npx @semistrict/flamingo deploy` (or `git push`) to deploy atomically.",
 ].join(" ");
 
 /** Concise visual-verification guide surfaced via MCP server instructions. */
 export const SITE_PREVIEW_GUIDE = [
-  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` for a quick visual screenshot, layout metrics, console output, page errors, and blocked-request diagnostics.",
-  "By default, `pages_preview` acts as the logged-in user. Database owners can pass `asRoles` (and optional `asUser`) to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
+  "After deploying or editing a site — or before saving draft HTML — call `site_preview` for a quick visual screenshot, layout metrics, console output, page errors, and blocked-request diagnostics.",
+  "By default, `site_preview` acts as the logged-in user. Site owners can pass `asRoles` (and optional `asUser`) to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
   "Supports `device` presets (`desktop`, `mobile`, `mobile-landscape`, `tablet`, `tablet-landscape`), custom viewport/DPR/touch/UA overrides, and `colorScheme` (`dark` default, or `light`).",
 ].join(" ");
 
-/** Supported simulated device presets for `pages_preview`. */
+/** Supported simulated device presets for `site_preview`. */
 export const PREVIEW_DEVICE_PRESETS = [
   "desktop",
   "mobile",
@@ -527,7 +526,7 @@ export const PREVIEW_DEVICE_PRESETS = [
 
 export type PreviewDevicePreset = (typeof PREVIEW_DEVICE_PRESETS)[number];
 
-/** Resolved browser emulation profile for a `pages_preview` render. */
+/** Resolved browser emulation profile for a `site_preview` render. */
 export interface PreviewDeviceProfile {
   device: PreviewDevicePreset;
   width: number;
@@ -598,15 +597,15 @@ export const PREVIEW_DEVICES: Readonly<Record<PreviewDevicePreset, PreviewDevice
   },
 };
 
-/** One interactive step executed inside the previewed page before capturing the screenshot. */
-export type PagePreviewAction =
+/** One interactive step executed inside the previewed site before capturing the screenshot. */
+export type SitePreviewAction =
   | { op: "click"; selector: string }
   | { op: "fill"; selector: string; value: string }
   | { op: "wait"; ms?: number; selector?: string };
 
-/** Input to `pages_preview`: render a saved `flamingo:pages` route or inline HTML in headless Chromium. */
-export interface PagePreviewInput {
-  databaseId?: string;
+/** Input to `site_preview`: render a deployed site route or inline HTML in headless Chromium. */
+export interface SitePreviewInput {
+  siteId?: string;
   route?: string;
   html?: string;
   device: PreviewDevicePreset;
@@ -621,16 +620,16 @@ export interface PagePreviewInput {
   waitMs: number;
   hideChrome: boolean;
   /** Optional interactive steps (`click`, `fill`, `wait`) run after initial load before screenshotting. */
-  actions?: PagePreviewAction[];
-  /** Database owner only: preview the page under these exact simulated roles (Security Rules enforced). */
+  actions?: SitePreviewAction[];
+  /** Site owner only: preview the site under these exact simulated roles (Security Rules enforced). */
   asRoles?: string[];
-  /** Database owner only: optionally override the simulated viewer UID/displayName/principalType. */
+  /** Site owner only: optionally override the simulated viewer UID/displayName/principalType. */
   asUser?: PreviewRoleUserInput;
 }
 
 /** Merge a `device` preset with any explicit per-call overrides. */
 export function resolvePreviewDevice(
-  input: Pick<PagePreviewInput, "device" | "width" | "height" | "deviceScaleFactor" | "isMobile" | "hasTouch" | "userAgent">,
+  input: Pick<SitePreviewInput, "device" | "width" | "height" | "deviceScaleFactor" | "isMobile" | "hasTouch" | "userAgent">,
 ): PreviewDeviceProfile {
   const base = PREVIEW_DEVICES[input.device];
   const width = input.width ?? base.width;
@@ -648,8 +647,8 @@ export function resolvePreviewDevice(
   };
 }
 
-/** Rendered screenshot + layout/console diagnostics returned by `pages_preview`. */
-export interface PagePreviewResult {
+/** Rendered screenshot + layout/console diagnostics returned by `site_preview`. */
+export interface SitePreviewResult {
   screenshotBase64: string;
   mimeType: "image/png";
   device: PreviewDevicePreset;
@@ -664,9 +663,9 @@ export interface PagePreviewResult {
   siteUrl?: string;
   status?: number;
   colorScheme: "light" | "dark";
-  console: PagePreviewConsoleEntry[];
+  console: SitePreviewConsoleEntry[];
   pageErrors: string[];
-  failedRequests: PagePreviewFailedRequest[];
+  failedRequests: SitePreviewFailedRequest[];
   role?: BrowserRoleInfo;
   truncated?: {
     console?: boolean;

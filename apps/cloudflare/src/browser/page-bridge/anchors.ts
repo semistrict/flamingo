@@ -1,4 +1,4 @@
-import type { PagePointAnchor, PageTextAnchor } from "@flamingo/protocol";
+import type { SitePointAnchor, SiteTextAnchor } from "@flamingo/protocol";
 
 export const DIAGRAM_SELECTOR = "svg, canvas, img, figure, [data-diagram], [data-visual], [role='img']";
 export const MIN_DIAGRAM_WIDTH = 96;
@@ -121,7 +121,7 @@ export function collectTextNodes(): TextEntry[] {
   return nodes;
 }
 
-export function buildTextQuote(range: Range): PageTextAnchor | null {
+export function buildTextQuote(range: Range): SiteTextAnchor | null {
   const exact = range.toString();
   if (!exact.trim()) return null;
   const nodes = collectTextNodes();
@@ -182,7 +182,7 @@ export function rangeFromOffsets(nodes: TextEntry[], start: number, end: number)
   }
 }
 
-export function resolveTextRange(anchor: PageTextAnchor, nodes: TextEntry[], fullText: string): Range | null {
+export function resolveTextRange(anchor: SiteTextAnchor, nodes: TextEntry[], fullText: string): Range | null {
   const exact = anchor.exact;
   if (!exact) return null;
   const matches: number[] = [];
@@ -221,7 +221,7 @@ export function resolveTextRange(anchor: PageTextAnchor, nodes: TextEntry[], ful
   return rangeFromOffsets(nodes, bestIdx, bestIdx + exact.length);
 }
 
-export function resolvePoint(anchor: PagePointAnchor): { el: Element; x: number; y: number } | null {
+export function resolvePoint(anchor: SitePointAnchor): { el: Element; x: number; y: number } | null {
   if (!anchor.selector) return null;
   let el: Element | null = null;
   try {

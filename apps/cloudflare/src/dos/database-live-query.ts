@@ -1,6 +1,6 @@
 import type {
   AuthContext,
-  DatabaseChangeArea,
+  SiteChangeArea,
   PresenceViewer,
   RecordsWatchRequest,
   RecordsWatchResponse,
@@ -113,7 +113,7 @@ export class DatabaseLiveQuery {
   }
 
   /** Push a control-plane invalidation frame to authenticated inspector sockets (never hosted-site sockets). */
-  broadcastInvalidation(areas: readonly DatabaseChangeArea[], seq?: number): void {
+  broadcastInvalidation(areas: readonly SiteChangeArea[], seq?: number): void {
     broadcastInvalidationNow(this.ctx, areas, seq);
   }
 

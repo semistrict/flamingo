@@ -47,13 +47,13 @@ describe("code_execute and stored bindings (Git-deployed)", () => {
     ).rejects.toThrow(/gitReceivePack failed/);
 
     await deployTestConfigDo(t.dbStub, t.owner, { bindings: { VOTES: binding } });
-    await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId })).resolves.toEqual([
+    await expect(t.backend.codeDescribe(t.owner, { siteId: t.databaseId })).resolves.toEqual([
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
       expect.objectContaining({ name: "DB", kind: "database" }),
       { name: "VOTES", kind: "binding", description: "Votes in polls.", methods: ["cast", "tally"] },
     ]);
     await deployTestConfigDo(t.dbStub, t.owner, { bindings: { VOTES: null } });
-    await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
+    await expect(t.backend.bindingsList(t.owner, { siteId: t.databaseId })).resolves.toEqual({
       bindings: [],
     });
   });
@@ -61,7 +61,7 @@ describe("code_execute and stored bindings (Git-deployed)", () => {
   it("gives code the caller, the database and the stored bindings: outside APIs only through bindings", async () => {
     const t = await setup("execute");
     await t.backend.recordsMutate(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       operations: [
         { op: "create", collection: "tasks", id: "a", data: { status: "open" } },
         { op: "create", collection: "tasks", id: "b", data: { status: "done" } },
@@ -82,7 +82,7 @@ describe("code_execute and stored bindings (Git-deployed)", () => {
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async function (env) {
         const open = await env.REPORTS.openTasks();
         let blocked;
@@ -97,12 +97,12 @@ describe("code_execute and stored bindings (Git-deployed)", () => {
     });
     expect((await t.readDoc("reports/r1"))!.data).toEqual({ open: 1 });
 
-    const thrown = await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default async () => { console.warn("before"); throw new Error("boom"); }` }));
+    const thrown = await failure(t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default async () => { console.warn("before"); throw new Error("boom"); }` }));
     expect(thrown).toMatchObject({ code: "CODE_ERROR", details: { error: "Error", logs: [{ level: "warn", message: "before" }] } });
-    expect((await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default class {}` }))).message).toContain(
+    expect((await failure(t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default class {}` }))).message).toContain(
       "must export a function",
     );
-    const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
+    const logs = (await t.backend.logsQuery(t.owner, { siteId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
     expect(logs.entries.filter((e) => e.route === "code_execute").map((e) => [e.route, e.level])).toEqual([
       ["code_execute", "error"],
       ["code_execute", "error"],
@@ -125,7 +125,7 @@ match /secrets/{secret} {
     });
     await t.dbStub.createRecord(t.owner, "secrets", { text: "hidden" }, { id: "s1" });
     const res = await t.backend.codeExecute(t.member, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async function (env) {
         const created = await env.DB.create("notes", { text: "hi" }, { id: "n1" });
         await env.DB.update(created.path, { text: "hello" });
@@ -141,18 +141,18 @@ match /secrets/{secret} {
 
     // A Flamingo error code lets through comes back unchanged.
     expect(
-      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.DB.get("secrets/s1")` })),
+      await failure(t.backend.codeExecute(t.member, { siteId: t.databaseId, code: `export default (env) => env.DB.get("secrets/s1")` })),
     ).toMatchObject({ code: "RULE_DENIED" });
     // A read-only credential cannot write through it, and an owner cannot write flamingo: either.
     expect(
-      await failure(t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default (env) => env.DB.create("notes", { text: "no" })` })),
+      await failure(t.backend.codeExecute(t.reader, { siteId: t.databaseId, code: `export default (env) => env.DB.create("notes", { text: "no" })` })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
     expect(
-      await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default (env) => env.DB.delete("flamingo:bindings/X")` })),
+      await failure(t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default (env) => env.DB.delete("flamingo:bindings/X")` })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE", message: expect.stringContaining("cannot write to 'flamingo:bindings/X'") });
     // The owner reads what rules keep from members (owners bypass rules, as on a page).
     await expect(
-      t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default async (env) => (await env.DB.get("secrets/s1")).data.text` }),
+      t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default async (env) => (await env.DB.get("secrets/s1")).data.text` }),
     ).resolves.toMatchObject({ result: "hidden" });
   });
 
@@ -182,11 +182,11 @@ match /polls/{poll} {
     expect(await failure(t.dbStub.updateRecord(t.member, "polls/p1", { votes: 100 }))).toMatchObject({ code: "RULE_DENIED" });
     expect(await failure(t.dbStub.getRecord(t.member, "polls/p1"))).toMatchObject({ code: "RULE_DENIED" });
     // …and see only the bindings `allow invoke` admits them to…
-    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "DB" }, { name: "VOTES" }]);
+    await expect(t.backend.codeDescribe(t.member, { siteId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "DB" }, { name: "VOTES" }]);
     // …but vote through the binding, which decides for itself what its caller may do (once each).
     // Code reaches the instance's public methods only, never its this.env.
     const res = await t.backend.codeExecute(t.member, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async function (env) {
         const after = await env.VOTES.cast("p1");
         let again;
@@ -199,19 +199,19 @@ match /polls/{poll} {
     // The binding's console output goes to the log, not to the member.
     expect(res.logs).toEqual([]);
     expect((await t.readDoc("polls/p1"))!.data).toEqual({ votes: 1, voters: [t.member.uid] });
-    const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
+    const logs = (await t.backend.logsQuery(t.owner, { siteId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
     expect(logs.entries.filter((e) => e.route === "VOTES").map((e) => e.message)).toEqual(["vote counted"]);
 
     // Like a service key, a binding writes whatever its caller's credential: a read-only one votes too.
     await expect(
-      t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default (env) => env.VOTES.tally("p1")` }),
+      t.backend.codeExecute(t.reader, { siteId: t.databaseId, code: `export default (env) => env.VOTES.tally("p1")` }),
     ).resolves.toMatchObject({ result: 1 });
   });
 
   it("hands code a binding's objects by reference: their methods are called directly, pipelined", async () => {
     const t = await setup("objects");
     await t.backend.recordsMutate(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       operations: [
         { op: "create", collection: "tasks", id: "a", data: { title: "Pay rent", due: "2026-12-01", status: "open" } },
         { op: "create", collection: "tasks", id: "b", data: { title: "Call mom", due: "2026-12-05", status: "open" } },
@@ -251,7 +251,7 @@ match /polls/{poll} {
       },
     });
     const res = await t.backend.codeExecute(t.member, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async function (env) {
         const overdue = await env.TASKS.overdue("2026-12-07");
         const titles = await Promise.all(overdue.map((task) => task.title));
@@ -266,10 +266,10 @@ match /polls/{poll} {
 
     // A Flamingo error inside a binding reaches the code, and then the caller, unchanged; other throws as CODE_ERROR.
     expect(
-      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.TASKS.broken()` })),
+      await failure(t.backend.codeExecute(t.member, { siteId: t.databaseId, code: `export default (env) => env.TASKS.broken()` })),
     ).toMatchObject({ code: "INVALID_QUERY", message: "env.DB.get() takes a document path." });
     expect(
-      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.TASKS.get("zzz").close("x")` })),
+      await failure(t.backend.codeExecute(t.member, { siteId: t.databaseId, code: `export default (env) => env.TASKS.get("zzz").close("x")` })),
     ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("no task zzz") });
   });
 
@@ -301,7 +301,7 @@ match /polls/{poll} {
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `export default async function (env) {
         const dune = await env.SHELF.book("Dune");
         const copy = dune.dup();
@@ -338,11 +338,11 @@ export default class Greeter {
     });
     const [greeterRow] = await t.dbStub.listBindings(t.owner);
     expect(greeterRow?.typeWarnings ?? []).toEqual([]);
-    await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({
+    await expect(t.backend.codeDescribe(t.owner, { siteId: t.databaseId, name: "DB" })).resolves.toMatchObject({
       types: ENV_TYPES,
       description: expect.stringContaining("Security Rules decide"),
     });
-    await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "GREETER" })).resolves.toEqual({
+    await expect(t.backend.codeDescribe(t.owner, { siteId: t.databaseId, name: "GREETER" })).resolves.toEqual({
       name: "GREETER",
       kind: "binding",
       description: "Greets people.",
@@ -355,7 +355,7 @@ export default class Greeter {
 `,
       source: GREETER,
     });
-    expect(await failure(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "NOPE" }))).toMatchObject({ code: "NOT_FOUND" });
+    expect(await failure(t.backend.codeDescribe(t.owner, { siteId: t.databaseId, name: "NOPE" }))).toMatchObject({ code: "NOT_FOUND" });
 
     // JavaScript is TypeScript too; what its declarations cannot say exactly comes back as warnings.
     const ADMIN = "export default class { async reset(everything) { return everything; } }";
@@ -369,7 +369,7 @@ export default class Greeter {
     ]);
 
     // bindings_manage({ action: "list" }): every definition, by name.
-    await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
+    await expect(t.backend.bindingsList(t.owner, { siteId: t.databaseId })).resolves.toEqual({
       bindings: [
         { name: "ADMIN", description: "Owners only.", source: ADMIN, version: 1, updatedAt: expect.any(String) },
         { name: "GREETER", description: "Greets people.", source: GREETER, version: 1, updatedAt: expect.any(String) },
@@ -397,7 +397,7 @@ export default class Greeter {
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
-      databaseId: t.databaseId,
+      siteId: t.databaseId,
       code: `type Env = { COUNTER: { start(): { add(step: { by: number }): Promise<number> } } };
       export default async function (env: Env): Promise<number> {
         const tally = env.COUNTER.start();
@@ -415,7 +415,7 @@ export default class Greeter {
       }),
     ).rejects.toThrow(/does not compile: 1:27: Unexpected token/);
     expect(
-      await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: "export default async function (env: {) {}" })),
+      await failure(t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: "export default async function (env: {) {}" })),
     ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("does not compile: 1:38: Unexpected token") });
   });
 
@@ -456,11 +456,11 @@ export default class Greeter {
         },
       });
       await expect(
-        t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default (env) => env.WEATHER.today()` }),
+        t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default (env) => env.WEATHER.today()` }),
       ).resolves.toMatchObject({ result: 21 });
       // Agent code itself has no network, even to an installed API.
       expect(
-        (await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default () => fetch("https://api.example.com/today")` })))
+        (await failure(t.backend.codeExecute(t.owner, { siteId: t.databaseId, code: `export default () => fetch("https://api.example.com/today")` })))
           .message,
       ).toContain("no network");
       expect(upstream).toEqual([{ url: "https://api.example.com/today", authorization: "Bearer secret-weather-key" }]);

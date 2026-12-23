@@ -66,7 +66,7 @@ export function buildUsageSnippet(binding: ConsoleBindingInfo): string {
 function buildCliRunSnippet(binding: ConsoleBindingInfo, databaseId: string): string {
   const method = binding.methods[0];
   const callExpr = method ? `env.${binding.name}.${method}()` : `env.${binding.name}`;
-  return `npx @semistrict/flamingo code run 'export default async (env) => ${callExpr}' --db ${databaseId}`;
+  return `npx @semistrict/flamingo code run 'export default async (env) => ${callExpr}' --site ${databaseId}`;
 }
 
 export function BindingDetailCard({

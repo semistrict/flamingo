@@ -12,10 +12,10 @@ import {
   type AuthContext,
   type BindingScheduleCreateInput,
   type CompositeIndexSpec,
-  type DatabaseRulesBundle,
+  type SiteRulesBundle,
   type FullTextFieldsSpec,
   type IndexedFieldsSpec,
-  type PageThemeMode,
+  type SiteThemeMode,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
@@ -29,7 +29,7 @@ export interface DeployTestSiteOptions {
     spa?: boolean;
     hideChrome?: boolean;
     comments?: boolean;
-    theme?: PageThemeMode;
+    theme?: SiteThemeMode;
     cacheControl?: string;
     redirects?: Record<string, string>;
   };
@@ -38,10 +38,10 @@ export interface DeployTestSiteOptions {
 
 export interface DeployTestConfigInput {
   rules?: string;
-  indexes?: DatabaseRulesBundle["indexes"];
-  indexedFields?: DatabaseRulesBundle["indexedFields"];
-  fullTextFields?: DatabaseRulesBundle["fullTextFields"];
-  vectorFields?: DatabaseRulesBundle["vectorFields"];
+  indexes?: SiteRulesBundle["indexes"];
+  indexedFields?: SiteRulesBundle["indexedFields"];
+  fullTextFields?: SiteRulesBundle["fullTextFields"];
+  vectorFields?: SiteRulesBundle["vectorFields"];
   /** Map of API id -> manifest object (or `null` to delete when merging). Inline `{ $secret: "..." }` is stripped to `null` before committing and applied via `setApiSecret` when using DO helpers. */
   apis?: Record<string, Record<string, unknown> | null>;
   /** Map of binding name -> `{ description, source }` (or `null` to delete when merging). */
@@ -255,7 +255,7 @@ export async function deployTestSiteHttp(
 ): Promise<{ commitOid: string; treeOid: string; ref: string }> {
   const origin = params.origin ?? "https://flamingo.test";
   const refName = params.ref ?? DEPLOY_REF;
-  const baseUrl = `${origin}/v1/orgs/${encodeURIComponent(params.orgId)}/dbs/${encodeURIComponent(params.databaseId)}/git`;
+  const baseUrl = `${origin}/v1/orgs/${encodeURIComponent(params.orgId)}/sites/${encodeURIComponent(params.databaseId)}/git`;
 
   const infoRes = await fetchFn(`${baseUrl}/info/refs?service=git-receive-pack`, {
     headers: params.headers,
@@ -371,7 +371,7 @@ export async function deployTestConfigDo(
 export async function applyTestRulesDo(
   dbStub: DurableObjectStub<DatabaseDO>,
   auth: AuthContext,
-  bundle: string | DatabaseRulesBundle,
+  bundle: string | SiteRulesBundle,
 ): Promise<{ version: number; commitOid: string }> {
   const config: DeployTestConfigInput =
     typeof bundle === "string"

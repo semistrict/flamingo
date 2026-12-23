@@ -34,7 +34,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       doNames.member(session.orgId, session.userId),
     ).queryInbox({
       ...(filterParam ? { filter: filterParam } : {}),
-      ...(url.searchParams.get("databaseId") ? { databaseId: url.searchParams.get("databaseId")! } : {}),
+      ...(url.searchParams.get("siteId") ? { siteId: url.searchParams.get("siteId")! } : {}),
       ...(kindParam ? { kind: kindParam } : {}),
       ...(beforeSeqParam ? { beforeSeq: Number(beforeSeqParam) } : {}),
       ...(limitParam ? { limit: Number(limitParam) } : {}),
@@ -51,7 +51,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       doNames.member(session.orgId, session.userId),
     ).watchInbox({
       ...(afterSeqParam !== null ? { afterSeq: Number(afterSeqParam) } : {}),
-      ...(url.searchParams.get("databaseId") ? { databaseId: url.searchParams.get("databaseId")! } : {}),
+      ...(url.searchParams.get("siteId") ? { siteId: url.searchParams.get("siteId")! } : {}),
       unreadOnly: url.searchParams.get("unreadOnly") === "1" || url.searchParams.get("unreadOnly") === "true",
       ...(timeoutParam !== null ? { timeoutMs: Number(timeoutParam) } : {}),
       ...(maxEventsParam !== null ? { maxEvents: Number(maxEventsParam) } : {}),
@@ -66,10 +66,10 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       upToSeq?: number;
       all?: boolean;
       unread?: boolean;
-      databaseId?: string;
+      siteId?: string;
       kinds?: unknown;
     };
-    const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
+    const siteId = typeof body.siteId === "string" ? body.siteId.trim() : "";
     const kinds = parseOptionalInboxKinds(body.kinds);
     const result = await env.MEMBER_DO.getByName(
       doNames.member(session.orgId, session.userId),
@@ -78,7 +78,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       ...(typeof body.upToSeq === "number" ? { upToSeq: body.upToSeq } : {}),
       ...(body.all === true ? { all: true } : {}),
       ...(body.unread === true ? { unread: true } : {}),
-      ...(databaseId ? { databaseId } : {}),
+      ...(siteId ? { siteId } : {}),
       ...(kinds ? { kinds } : {}),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
@@ -90,10 +90,10 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       eventId?: string;
       archived?: boolean;
       allRead?: boolean;
-      databaseId?: string;
+      siteId?: string;
       kinds?: unknown;
     };
-    const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
+    const siteId = typeof body.siteId === "string" ? body.siteId.trim() : "";
     const kinds = parseOptionalInboxKinds(body.kinds);
     const result = await env.MEMBER_DO.getByName(
       doNames.member(session.orgId, session.userId),
@@ -101,7 +101,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       ...(typeof body.eventId === "string" ? { eventId: body.eventId } : {}),
       ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
       ...(body.allRead === true ? { allRead: true } : {}),
-      ...(databaseId ? { databaseId } : {}),
+      ...(siteId ? { siteId } : {}),
       ...(kinds ? { kinds } : {}),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
@@ -120,20 +120,20 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       const auth = await resolveAuthFromBouncerSession(env, session);
       await assertOrgAdmin(env, auth, "send inbox notifications to other organization members");
     }
-    const dbMeta = input.databaseId
-      ? await env.ORG_DO.getByName(doNames.org(session.orgId)).getDatabaseMeta(input.databaseId).catch(() => null)
+    const dbMeta = input.siteId
+      ? await env.ORG_DO.getByName(doNames.org(session.orgId)).getDatabaseMeta(input.siteId).catch(() => null)
       : null;
     const event = await env.MEMBER_DO.getByName(
       doNames.member(session.orgId, targetUserId),
     ).appendInboxEvent({
       kind: "notification",
-      databaseId: input.databaseId ?? null,
-      databaseName: dbMeta?.name ?? null,
+      siteId: input.siteId ?? null,
+      siteName: dbMeta?.name ?? null,
       title: input.title,
       body: input.body ?? null,
       href:
         input.href ??
-        (input.databaseId ? `/console/databases/${encodeURIComponent(input.databaseId)}` : null),
+        (input.siteId ? `/console/sites/${encodeURIComponent(input.siteId)}` : null),
       actor: auditActorFromSession(session),
       dedupeKey: input.dedupeKey ?? null,
       markRead: false,

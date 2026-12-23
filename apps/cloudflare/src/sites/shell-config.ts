@@ -25,7 +25,7 @@ export interface ShellConfig {
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */
   sandboxBase: string;
-  /** `/v1/orgs/<orgId>/dbs/<databaseId>`: the database's HTTP API. */
+  /** `/v1/orgs/<orgId>/sites/<siteId>`: the site's HTTP API. */
   apiBase: string;
   realtimeUrl: string;
 }

@@ -7,17 +7,17 @@ import { bearerTokenFrom } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 
 /**
- * Git Smart HTTP v2 / v1 endpoint for per-database hosted Git repositories:
- *  - `GET  /v1/orgs/:orgId/dbs/:databaseId/git[.git]/info/refs?service=git-upload-pack|git-receive-pack`
- *  - `POST /v1/orgs/:orgId/dbs/:databaseId/git[.git]/git-upload-pack`
- *  - `POST /v1/orgs/:orgId/dbs/:databaseId/git[.git]/git-receive-pack`
+ * Git Smart HTTP v2 / v1 endpoint for per-site hosted Git repositories:
+ *  - `GET  /v1/orgs/:orgId/sites/:siteId/git[.git]/info/refs?service=git-upload-pack|git-receive-pack`
+ *  - `POST /v1/orgs/:orgId/sites/:siteId/git[.git]/git-upload-pack`
+ *  - `POST /v1/orgs/:orgId/sites/:siteId/git[.git]/git-receive-pack`
  *
  * Authenticates via standard `Authorization: Bearer <token>` OR Git HTTP `Authorization: Basic`
  * (using the Basic password, or username when password is empty, as a Flamingo OAuth token or API key).
  */
 
 const GIT_ROUTE_RE =
-  /^\/v1\/orgs\/([^/]+)\/dbs\/([^/]+)\/git(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/;
+  /^\/v1\/orgs\/([^/]+)\/sites\/([^/]+)\/git(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 
 function decodeSegment(raw: string): string | null {
   try {
@@ -69,9 +69,9 @@ async function readGitRequestBody(request: Request): Promise<Uint8Array> {
   return raw;
 }
 
-export function gitRemoteUrlFor(origin: string, orgId: string, databaseId: string): string {
+export function gitRemoteUrlFor(origin: string, orgId: string, siteId: string): string {
   const cleanOrigin = origin.replace(/\/+$/, "");
-  return `${cleanOrigin}/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/git`;
+  return `${cleanOrigin}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(siteId)}/git`;
 }
 
 export async function handleGitRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -79,10 +79,10 @@ export async function handleGitRequest(request: Request, env: Env, url: URL): Pr
   if (!match) return null;
 
   const orgId = decodeSegment(match[1]!);
-  const databaseId = decodeSegment(match[2]!);
+  const siteId = decodeSegment(match[2]!);
   const endpoint = match[3] as "info/refs" | "git-upload-pack" | "git-receive-pack";
-  if (!orgId || !databaseId) {
-    throw new FlamingoError("INVALID_QUERY", "Invalid orgId or databaseId in Git URL.");
+  if (!orgId || !siteId) {
+    throw new FlamingoError("INVALID_QUERY", "Invalid orgId or siteId in Git URL.");
   }
 
   const token = gitTokenFrom(request);
@@ -94,7 +94,7 @@ export async function handleGitRequest(request: Request, env: Env, url: URL): Pr
   try {
     auth = await resolveAuthContext(env, {
       orgId,
-      databaseId,
+      databaseId: siteId,
       token,
       origin: resolvePrimaryOrigin(env, url),
     });
@@ -106,7 +106,7 @@ export async function handleGitRequest(request: Request, env: Env, url: URL): Pr
     throw err;
   }
 
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, siteId));
   const gitProtocol = request.headers.get("Git-Protocol");
 
   if (endpoint === "info/refs") {

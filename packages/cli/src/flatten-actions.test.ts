@@ -95,8 +95,8 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     const allowedAuditActionCommands = new Set([
       "org inspect",
       "org audit",
-      "database inspect",
-      "database audit",
+      "site inspect",
+      "site audit",
     ]);
     for (const cmd of CLI_COMMANDS) {
       const key = cmd.path.join(" ");
@@ -161,7 +161,7 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "org_manage",
       "teams_manage",
       "inbox_manage",
-      "database_manage",
+      "site_manage",
       "rules_inspect",
       "comments_manage",
       "apis_manage",
@@ -204,7 +204,7 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
 
   it("dispatches flat subcommands to the exact underlying MCP tool + bound action payload", async () => {
     const workspaceSetStarred = vi.fn<FlamingoBackend["workspaceSetStarred"]>(async (_auth, input) => ({
-      databaseId: input.databaseId,
+      siteId: input.siteId,
       starred: input.starred,
       starredAt: input.starred ? "2026-12-19T00:00:00Z" : null,
       lastOpenedAt: null,
@@ -217,14 +217,14 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       mutedAt: null,
       updatedAt: "2026-12-19T00:00:00Z",
     }));
-    const starRes = await runTestCli(["inbox", "star", "--db", "db_1"], {
+    const starRes = await runTestCli(["inbox", "star", "--site", "site_1"], {
       backend: { workspaceSetStarred },
     });
     expect(starRes.code, starRes.stderr).toBe(0);
-    expect(workspaceSetStarred).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", starred: true });
+    expect(workspaceSetStarred).toHaveBeenCalledWith(expect.anything(), { siteId: "site_1", starred: true });
 
     const edit = vi.fn(async () => ({ active: true, ref: "e7" }));
-    const viewEditRes = await runTestCli(["view", "edit", "start", "--db", "db_1", "--ref", "e7"], {
+    const viewEditRes = await runTestCli(["view", "edit", "start", "--site", "site_1", "--ref", "e7"], {
       backend: {
         views: (() => ({
           current: () => ({ edit }),
@@ -316,8 +316,8 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       [["connections", "revoke", "--name", "gh", "--revision", "r1", "--grant", "k1"], "connections revoke"],
       [["connections", "suspend", "--name", "gh", "--revision", "r1"], "connections suspend"],
       [["connections", "disconnect", "--name", "gh"], "connections disconnect"],
-      [["connections", "disconnect-here", "--name", "gh", "--db", "db_1", "--api", "gh"], "connections disconnect-here"],
-      [["database", "folder-delete", "--folder-id", "fld_1"], "database folder-delete"],
+      [["connections", "disconnect-here", "--name", "gh", "--site", "site_1", "--api", "gh"], "connections disconnect-here"],
+      [["site", "folder-delete", "--folder-id", "fld_1"], "site folder-delete"],
     ];
 
     for (const [argv, expectedLabel] of destructiveCases) {
@@ -352,10 +352,10 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     const discovered = discoveredSubcommands(
       [
         {
-          name: "database_manage",
+          name: "site_manage",
           title: "Manage Databases",
           description: "Manage DBs",
-          requiredScopes: ["db:manage"],
+          requiredScopes: ["site:manage"],
           inputSchema: {
             type: "object",
             properties: {
@@ -383,11 +383,11 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     );
 
     const paths = discovered.map((c) => c.path.join(" "));
-    // `database create` is skipped because WORKFLOW_COMMANDS already defines it.
-    expect(paths).not.toContain("database create");
-    expect(paths).not.toContain("database manage");
-    expect(paths).toContain("database folder-create");
-    expect(paths).toContain("database archive-all");
+    // `site create` is skipped because WORKFLOW_COMMANDS already defines it.
+    expect(paths).not.toContain("site create");
+    expect(paths).not.toContain("site manage");
+    expect(paths).toContain("site folder-create");
+    expect(paths).toContain("site archive-all");
     expect(paths).toContain("widgets batch run-now");
     expect(paths).toContain("widgets batch dry-check");
 
@@ -422,7 +422,7 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     expect((fullConnSchema.inputSchema?.properties as { action?: { enum?: string[] } })?.action?.enum).toContain("rotate");
 
     const folderSearch = searchCliCommands("folder create", CLI_COMMANDS, 5);
-    expect(folderSearch.map((r) => r.command)).toContain("database folder-create");
+    expect(folderSearch.map((r) => r.command)).toContain("site folder-create");
 
     expect(completeWords(["connections", ""], CLI_COMMANDS, GLOBAL_OPTIONS)).toEqual([
       "catalog",
@@ -453,12 +453,12 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
   });
 
   it("emits flattened CLI command names in local validation error hints", async () => {
-    const res = await runTestCli(["database", "folder-create"], {
+    const res = await runTestCli(["site", "folder-create"], {
       backend: {},
     });
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("INVALID_QUERY:");
-    expect(res.stderr).toContain("npx @semistrict/flamingo database folder-create --help");
+    expect(res.stderr).toContain("npx @semistrict/flamingo site folder-create --help");
     expect(res.stderr).not.toContain("database manage");
   });
 
@@ -472,7 +472,7 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       expect(connTestHelp.stdout, `connections test --help must not show ${forbidden}`).not.toContain(forbidden);
     }
 
-    const folderCreateHelp = await runTestCli(["database", "folder-create", "--help"], { failOnConnect: true });
+    const folderCreateHelp = await runTestCli(["site", "folder-create", "--help"], { failOnConnect: true });
     expect(folderCreateHelp.code, folderCreateHelp.stderr).toBe(0);
     expect(folderCreateHelp.stdout).toContain("--name");
     expect(folderCreateHelp.stdout).toContain("--input");
@@ -485,17 +485,17 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     const connTestProps = Object.keys((connTestSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort();
     expect(connTestProps).toEqual(["action", "name", "revision"]);
 
-    const folderCreateSchema = buildCommandSchema(["database", "folder-create"]);
+    const folderCreateSchema = buildCommandSchema(["site", "folder-create"]);
     expect(folderCreateSchema.options.map((o) => o.name).sort()).toEqual(["input", "name"]);
     const folderCreateProps = Object.keys((folderCreateSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort();
     expect(folderCreateProps).toEqual(["action", "name"]);
 
     const viewEditFinishSchema = buildCommandSchema(["view", "edit", "finish"]);
-    expect(viewEditFinishSchema.options.map((o) => o.name).sort()).toEqual(["database-id", "input", "name"]);
+    expect(viewEditFinishSchema.options.map((o) => o.name).sort()).toEqual(["input", "name", "site-id"]);
     expect(Object.keys((viewEditFinishSchema.inputSchema?.properties ?? {}) as Record<string, unknown>).sort()).toEqual([
       "action",
-      "databaseId",
       "name",
+      "siteId",
     ]);
 
     // Sibling-action flags are rejected at parse time on scoped subcommands
@@ -510,25 +510,25 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
 
     // --input JSON still works end-to-end on scoped subcommands
     const dryRunJson = await runTestCli(
-      ["database", "folder-create", "--input", '{"name":"Production"}', "--dry-run"],
+      ["site", "folder-create", "--input", '{"name":"Production"}', "--dry-run"],
       { failOnConnect: true },
     );
     expect(dryRunJson.code, dryRunJson.stderr).toBe(0);
     expect(JSON.parse(dryRunJson.stdout)).toMatchObject({
-      command: "database folder-create",
-      toolName: "database_manage",
+      command: "site folder-create",
+      toolName: "site_manage",
       input: { action: "folder_create", name: "Production" },
     });
   });
 
   it("uses flattened hints on missing database errors and schema fallback in cliHelpCommandFor / connectFlamingo", async () => {
-    const missingDb = await runTestCli(["records", "query", "--collection", "tasks", "--db", "nonexistent"], {
+    const missingDb = await runTestCli(["records", "query", "--collection", "tasks", "--site", "nonexistent"], {
       backend: {
         orgOverview: async () => ({
           orgId: "org_1",
           name: "Acme",
           plan: "pro",
-          databases: [],
+          sites: [],
           folders: [],
           agents: [],
           oidcProviders: [],
@@ -544,11 +544,11 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       },
     });
     expect(missingDb.code).toBe(1);
-    expect(missingDb.stderr).toContain("npx @semistrict/flamingo database create <name>");
+    expect(missingDb.stderr).toContain("npx @semistrict/flamingo site create <name>");
     expect(missingDb.stderr).not.toContain("database manage");
 
     // cliHelpCommandFor returns `schema <toolName>` when action is missing/invalid for flattened tools
-    expect(cliHelpCommandFor("database_manage", {})).toBe("schema database_manage");
+    expect(cliHelpCommandFor("site_manage", {})).toBe("schema site_manage");
     expect(cliHelpCommandFor("connections_manage", { action: "nonexistent" })).toBe("schema connections_manage");
     expect(cliHelpCommandFor("rules_inspect", {})).toBe("schema rules_inspect");
     expect(cliHelpCommandFor("roles_manage", { action: "list" })).toBe("roles list");
@@ -562,10 +562,10 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     await createFlamingoMcpServer({ backend: stubBackend({}), auth: testAuth([...FLAMINGO_MCP_SCOPES]) }).connect(serverA);
     const defaultConn = await connectFlamingo(clientA);
     await expect(
-      defaultConn.call("database_manage", {} as never),
+      defaultConn.call("site_manage", {} as never),
     ).rejects.toMatchObject({
       code: "INVALID_QUERY",
-      hint: "See 'npx @semistrict/flamingo database manage --help'.",
+      hint: "See 'npx @semistrict/flamingo site manage --help'.",
     });
     await defaultConn.close();
 
@@ -573,10 +573,10 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     await createFlamingoMcpServer({ backend: stubBackend({}), auth: testAuth([...FLAMINGO_MCP_SCOPES]) }).connect(serverB);
     const injectedConn = await connectFlamingo(clientB, { helpCommandFor: cliHelpCommandFor });
     await expect(
-      injectedConn.call("database_manage", {} as never),
+      injectedConn.call("site_manage", {} as never),
     ).rejects.toMatchObject({
       code: "INVALID_QUERY",
-      hint: "See 'npx @semistrict/flamingo schema database_manage'.",
+      hint: "See 'npx @semistrict/flamingo schema site_manage'.",
     });
     await injectedConn.close();
   });

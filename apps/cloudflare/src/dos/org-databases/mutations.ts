@@ -1,8 +1,8 @@
 import {
-  DatabaseNameSchema,
+  SiteNameSchema,
   FlamingoError,
   type AuditActor,
-  type DatabaseMeta,
+  type SiteMeta,
 } from "@flamingo/protocol";
 import {
   rowToDatabaseMeta,
@@ -49,8 +49,8 @@ export async function deleteDatabase(
     deps.sql.exec("DELETE FROM _inherited_role_sync_outbox WHERE database_id = ?", input.databaseId);
     deps.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
     deps.audit.recordSync({
-      action: "database.delete",
-      resourceType: "database",
+      action: "site.delete",
+      resourceType: "site",
       resourceId: existing.id,
       resourceName: existing.name,
       actor: resolvedDeleteActor,
@@ -64,8 +64,8 @@ export async function deleteDatabase(
     orgId: meta.org_id,
     databaseId: existing.id,
     databaseName: existing.name,
-    kind: "database.delete",
-    title: `Deleted database "${existing.name}"`,
+    kind: "site.delete",
+    title: `Deleted site "${existing.name}"`,
     href: "/console",
     actor: resolvedDeleteActor,
     recipientUserIds: [existing.owner_id],
@@ -84,21 +84,21 @@ export async function updateDatabase(
     slug?: string;
     actor?: AuditActor | null;
   },
-): Promise<DatabaseMeta> {
+): Promise<SiteMeta> {
   const meta = deps.getMetaOrThrow();
   const hasName = input.name !== undefined;
   const hasSlug = input.slug !== undefined;
   if (!hasName && !hasSlug) {
-    throw new FlamingoError("INVALID_QUERY", "Provide database 'name' and/or 'slug'.");
+    throw new FlamingoError("INVALID_QUERY", "Provide site 'name' and/or 'slug'.");
   }
 
   let nextName: string | undefined;
   if (hasName) {
-    const parsed = DatabaseNameSchema.safeParse(input.name);
+    const parsed = SiteNameSchema.safeParse(input.name);
     if (!parsed.success) {
       throw new FlamingoError(
         "INVALID_QUERY",
-        "Database 'name' must be between 1 and 64 non-whitespace characters.",
+        "Site 'name' must be between 1 and 64 non-whitespace characters.",
       );
     }
     nextName = parsed.data;
@@ -141,7 +141,7 @@ export async function updateDatabase(
       }
 
       const auditBase = {
-        resourceType: "database" as const,
+        resourceType: "site" as const,
         resourceId: db.id,
         resourceName: effectiveName,
         actor: resolvedActor,
@@ -150,14 +150,14 @@ export async function updateDatabase(
       if (didRename) {
         deps.audit.recordSync({
           ...auditBase,
-          action: "database.rename",
+          action: "site.rename",
           details: { previousName: db.name, name: effectiveName },
         });
       }
       if (didChangeSlug) {
         deps.audit.recordSync({
           ...auditBase,
-          action: "database.slug",
+          action: "site.slug",
           details: { previousSlug: prevSlug, slug: effectiveSlug },
         });
       }
@@ -192,8 +192,8 @@ export async function updateDatabase(
     sideEffects.push(
       deps
         .recordDatabaseExternalAudit(meta.org_id, updated.id, {
-          action: "database.slug",
-          resourceType: "database",
+          action: "site.slug",
+          resourceType: "site",
           resourceId: updated.id,
           resourceName: updated.name,
           actor: resolvedActor,
@@ -215,9 +215,9 @@ export async function updateDatabase(
         orgId: meta.org_id,
         databaseId: updated.id,
         databaseName: updated.name,
-        kind: "database.rename",
+        kind: "site.rename",
         title: activityTitle,
-        href: `/console/databases/${encodeURIComponent(updated.id)}`,
+        href: `/console/sites/${encodeURIComponent(updated.id)}`,
         actor: resolvedActor,
         recipientUserIds: [ownerId],
         touchOrg: false,
@@ -234,7 +234,7 @@ export async function setDatabaseSlug(
   databaseId: string,
   rawSlug: string,
   opts?: { actor?: AuditActor | null },
-): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
+): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: SiteMeta }> {
   const database = await updateDatabase(deps, { databaseId, slug: rawSlug, actor: opts?.actor });
   const meta = deps.getMetaOrThrow();
   return { databaseId: database.id, slug: database.slug!, orgSlug: meta.org_slug ?? null, database };

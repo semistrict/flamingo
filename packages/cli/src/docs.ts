@@ -160,8 +160,8 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 ## 0. Discover Context & Embedded Docs (Offline)
 
-- Check current server/database/auth: \`npx @semistrict/flamingo status\`
-- Save default server & database once: \`npx @semistrict/flamingo use --server <url> --db <databaseId>\` (pass \`--local\` to write \`.flamingo.json\`)
+- Check current server/site/auth: \`npx @semistrict/flamingo status\`
+- Save default server & site once: \`npx @semistrict/flamingo use --server <url> --site <siteId>\` (pass \`--local\` to write \`.flamingo.json\`)
 - List all embedded guides offline: \`npx @semistrict/flamingo docs\`
 - Read any guide offline: \`npx @semistrict/flamingo docs <slug>\` (e.g. \`hosted-sites\`, \`page-apis\`, \`auth-and-permissions\`, \`data-model\`, \`realtime\`, \`assets\`, \`errors\`, \`templates\`, \`cli\`)
 - Search every guide offline: \`npx @semistrict/flamingo docs search "<query>"\`
@@ -169,10 +169,10 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 ## 1. Core Operating Checklist
 
-1. Discover or create a database: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo database create <name> [--template agent-board]\`.
-2. Capture a checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database checkpoint pre-migration\`.
+1. Discover or create a site: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo site create <name>\`.
+2. Capture a checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo site checkpoint pre-migration\`.
 3. Every command prints JSON to stdout (except raw markdown in \`docs\` / \`skill\`, and human text in \`logs\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
-4. Pass \`--db <id>\` or configure it once with \`npx @semistrict/flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
+4. Pass \`--site <id>\`, configure it once with \`npx @semistrict/flamingo use --site <id>\` / \`FLAMINGO_SITE_ID\`, or run inside a cloned site Git repo (inferred automatically from \`origin\`).
 
 ## 2. Data Model, Atomic Ops & Optimistic Concurrency
 
@@ -192,7 +192,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`{ "$inc": 1 }\`, \`{ "$addUnique": ["tag"] }\`, \`{ "$remove": ["tag"] }\`, \`{ "$unset": true }\`
   - \`{ "$serverTimestamp": true }\` (server timestamp, stored as \`{ "$ts": "..." }\`)
   - \`{ "$identity": true }\` (unforgeable server-minted actor stamp)
-  - \`{ "$ref": "collection/id" }\` / \`{ "$dbRef": "db_id/collection/id" }\`
+  - \`{ "$ref": "collection/id" }\` / \`{ "$siteRef": "site_id/collection/id" }\`
   - \`{ "$asset": "ast_..." }\` (auto-expands to signed download URL on read)
   - \`{ "$secret": "<plaintext>" }\` (write-only encrypted secret; reads back only as \`{ "$secret": true, "hint": "..." }\`)
 - Use \`--if-version <n>\` (or \`ifVersion\` in \`records mutate\`) for race-safe compare-and-swap (e.g. task claims/leases). Competing writers get \`VERSION_CONFLICT\`.
@@ -212,29 +212,26 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`npx @semistrict/flamingo rules test <method> <path> [--auth '<json>'] [--resource '<json>']\` (simulate any caller/auth/resource)
   - \`npx @semistrict/flamingo rules audit\` (exits \`1\` if audit fails)
 
-## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
+## 4. Git-Backed Site Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps
 
-You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`) and sync bidirectionally:
+Every Flamingo Site has a built-in Git repository, a deployed static build, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
 
-- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
-- \`npx @semistrict/flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
-- \`npx @semistrict/flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
-- \`npx @semistrict/flamingo sync [dir]\` — validate, capture an automatic checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
-- In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).
+- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`
+- \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
+- \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
+- \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules), run \`site.build\`, and deploy static output (\`--create\`, \`--seed\`, \`--dry-run\`)
+- In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live site) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at deploy time).
 
-Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
+Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
 
-- Direct site directory workflows:
-  - \`npx @semistrict/flamingo pages push ./dist --spa --prune\` (diffs against remote pages; uploads only changed files; binaries & >64 KiB text files become \`$asset\`s automatically)
-  - \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
-  - \`npx @semistrict/flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
-  - \`npx @semistrict/flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
-  - \`npx @semistrict/flamingo sites check --db <dbId>\` / \`--all\` (alias \`pages check\`; runs \`pages_preview\` + error-level \`logs_read\`, exits \`1\` on runtime errors)
-- Verify before sharing (real signed-in browser + \`pages_preview\` / \`npx @semistrict/flamingo pages preview\`):
-  - After \`pages push\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors (if \`siteUrl\` is omitted because the token lacks \`org:read\`, pass \`--org <orgId>\` or run \`npx @semistrict/flamingo use --org <orgId>\`).
-  - \`npx @semistrict/flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
-  - \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
-  - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
+- Site verification & preview:
+  - \`npx @semistrict/flamingo site check --site <siteId>\` / \`--all\` (runs \`site_preview\` + error-level \`logs_read\`, exits \`1\` on runtime errors)
+  - \`npx @semistrict/flamingo open [--console [--tab <tab>]]\` — open the live site or Console Inspector in your browser
+- Verify before sharing (real signed-in browser + \`site_preview\` / \`npx @semistrict/flamingo site preview\`):
+  - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors.
+  - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
+  - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
+  - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (with \`--site\` to run inside that site's sandbox, or standalone without \`--site\`)
 - **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_write(edit)\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_write(edit)\` / SDK).
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
@@ -302,24 +299,17 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 # Flamingo Hosted Sites & Outside APIs Skill
 
 ## Publishing & Iterating Locally
-- Push directory (diffs unchanged files, uploads binaries as \`$asset\`s):
-  \`npx @semistrict/flamingo pages push ./dist --spa --prune\`
-- White-label (hide Flamingo top bar) & watch mode:
-  \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\`
-- Pull existing site to local files:
-  \`npx @semistrict/flamingo pages pull ./site\`
-- List routes & site URL:
-  \`npx @semistrict/flamingo pages list\`
+- Scaffold a new site project: \`npx @semistrict/flamingo init my-app\`
+- Clone an existing site repo: \`npx @semistrict/flamingo clone <site> ./my-app\`
+- Run locally with live reload: \`npx @semistrict/flamingo dev\`
+- Deploy Git source and static build: \`npx @semistrict/flamingo deploy\`
 - Verify in a real signed-in browser AND visually preview before sharing (desktop & mobile, dark default or light mode):
-  - After \`pages push\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console/network for errors (pass \`--org <orgId>\` if \`siteUrl\` is unavailable).
-  - \`npx @semistrict/flamingo pages preview --route / --out preview.png\`
-  - \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\`
-  - \`npx @semistrict/flamingo pages preview --route / --color-scheme light --out light.png\`
-  - \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
+  - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console/network for errors.
+  - \`npx @semistrict/flamingo site preview --route / --out preview.png\`
+  - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\`
+  - \`npx @semistrict/flamingo site preview --route / --color-scheme light --out light.png\`
+  - \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
   Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` alongside your real-browser check before handing the site URL to the user.
-- Surgical in-place edits on \`$asset\` pages without pulling:
-  \`npx @semistrict/flamingo assets read --path flamingo:pages/<id> --query "..."\`
-  \`npx @semistrict/flamingo assets edit flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).

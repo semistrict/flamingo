@@ -54,7 +54,7 @@ function buildPreviewUrl(params: {
   }
   if (params.updatedAt) qs.set("u", params.updatedAt);
   const query = qs.toString();
-  return `/api/console/databases/${encodeURIComponent(params.databaseId)}/site-preview${query ? `?${query}` : ""}`;
+  return `/api/console/sites/${encodeURIComponent(params.databaseId)}/site-preview${query ? `?${query}` : ""}`;
 }
 
 export function SitePreviewThumbnail({

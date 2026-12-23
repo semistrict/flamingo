@@ -9,7 +9,7 @@ import {
   type AgentSessionRecord,
   type AuthContext,
   type CreateSessionInput,
-  type DatabaseAgentInfo,
+  type SiteAgentInfo,
   type UsageMetric,
   type ViewAction,
 } from "@flamingo/protocol";
@@ -144,7 +144,7 @@ export class DatabaseSessionsStore {
     }
   }
 
-  listAgentsSync(): DatabaseAgentInfo[] {
+  listAgentsSync(): SiteAgentInfo[] {
     return this.deps.sql
       .exec<{
         agent_id: string;
@@ -171,7 +171,7 @@ export class DatabaseSessionsStore {
     return { recorded: true };
   }
 
-  async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
+  async listActors(auth: AuthContext): Promise<SiteAgentInfo[]> {
     this.deps.assertOrg(auth);
     return this.listAgentsSync();
   }

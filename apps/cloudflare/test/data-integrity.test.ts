@@ -197,12 +197,12 @@ it("rolls billing forward on reads, ingestion, alarms and leases, preserving sto
   expect(await orgStub.requestQuotaLease({ databaseId: "db", requestedOps: 17 })).toMatchObject({ grantedOps: 17, resetsAt: end });
   await expire();
   const event: UsageEvent = {
-    orgId, databaseId: "db", eventId: createId("event"), principalId: null, sessionId: null,
+    orgId, siteId: "site_1", eventId: createId("event"), principalId: null, sessionId: null,
     metric: "op.read", units: 3, ts: Date.now(),
   };
   const late = { ...event, eventId: createId("event"), ts: Date.UTC(2000, 0, 1) };
   expect(await orgStub.ingestUsageBatch([late, event, event])).toEqual({ ingested: 2 });
-  expect(await orgStub.getUsageReport({ databaseId: "db" })).toMatchObject({
+  expect(await orgStub.getUsageReport({ siteId: "site_1" })).toMatchObject({
     periodEnd: end, quota: { opsUsed: 3, storageBytesUsed: 42 }, totals: { "op.read": 3 },
   });
 });

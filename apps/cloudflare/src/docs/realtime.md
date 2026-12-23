@@ -3,7 +3,7 @@
 Flamingo streams live query changes and viewer presence over a WebSocket endpoint per database:
 
 ```text
-wss://flamingo.semistrict.com/v1/orgs/<orgId>/dbs/<databaseId>/realtime
+wss://flamingo.semistrict.com/v1/orgs/<orgId>/sites/<siteId>/realtime
 ```
 
 ## Reactive LiveQuery Store (`live` & `liveTree`)
@@ -118,7 +118,7 @@ Agents connected over `/mcp` (where long-lived WebSockets are not available) can
 {
   "tool": "records_watch",
   "arguments": {
-    "databaseId": "db_board",
+    "siteId": "db_board",
     "collection": "channels/dev",
     "recursive": true,
     "timeoutMs": 20000,

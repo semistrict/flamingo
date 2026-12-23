@@ -41,14 +41,14 @@ export interface EmulatorHooks {
   shellBarScriptUrl?: string;
   resolveLocalSitePage?(input: {
     orgId: string;
-    databaseId: string;
+    siteId: string;
     route: string;
     viewerIsOwner: boolean;
   }): Promise<LocalResolvedSitePage | null>;
   upstreamConfigured?: boolean;
   serveUpstreamSandbox?(input: {
     request: Request;
-    sandbox: { auth: unknown; orgId: string; databaseId: string; hideChrome?: boolean; embed?: boolean };
+    sandbox: { auth: unknown; orgId: string; siteId: string; hideChrome?: boolean; embed?: boolean };
     token: string;
     route: string;
     search: string;

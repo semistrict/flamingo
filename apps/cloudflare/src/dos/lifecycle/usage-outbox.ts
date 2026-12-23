@@ -232,7 +232,7 @@ async function flushUsageOutboxOnce(deps: DatabaseLifecycleDependencies): Promis
   const events: QuotaUsageEvent[] = rows.map((r) => ({
     eventId: r.event_id,
     orgId: meta.orgId,
-    databaseId: meta.databaseId,
+    siteId: meta.databaseId,
     principalId: r.principal_id,
     sessionId: r.session_id,
     metric: r.metric as QuotaUsageMetric,

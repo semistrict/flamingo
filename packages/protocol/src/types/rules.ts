@@ -61,20 +61,20 @@ export const RulesSourceSchema = z
   });
 
 /**
- * Everything a database enforces about its data (loaded from Git):
+ * Everything a site enforces about its database (loaded from Git):
  * - `rules`: Security Rules source text (`match /users/{userId} { ... }`).
  * - `indexes`: composite indexes.
  * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
  */
-export const DatabaseRulesBundleSchema = z.object({
+export const SiteRulesBundleSchema = z.object({
   rules: RulesSourceSchema,
   indexes: z.array(CompositeIndexSpecSchema).default([]),
   indexedFields: z.array(IndexedFieldsSpecSchema).default([]),
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
 });
-export type DatabaseRulesBundle = z.input<typeof DatabaseRulesBundleSchema>;
+export type SiteRulesBundle = z.input<typeof SiteRulesBundleSchema>;
 
 /** The active rules of a database as returned by `rules_inspect(get)`: canonical source plus its parsed AST. */
 export interface ActiveRulesBundle {
@@ -109,10 +109,10 @@ const SimulatedActorAgentSchema = z.union([
 const SimulatedAuthSchema = z.object({
   principalType: z.enum(["user", "agent", "service"]).default("user"),
   uid: z.string().min(1),
-  /** Effective org + database roles (`request.auth.token.flamingo.roles`). */
+  /** Effective org + site roles (`request.auth.token.flamingo.roles`). */
   roles: z.array(z.string().min(1)).default([]),
-  /** Optional database-scoped roles merged into `request.auth.token.flamingo.roles`. */
-  dbRoles: z.array(z.string().min(1)).optional(),
+  /** Optional site-scoped roles merged into `request.auth.token.flamingo.roles`. */
+  siteRoles: z.array(z.string().min(1)).optional(),
   teams: z.array(TeamSlugSchema).optional(),
   teamLeads: z.array(TeamSlugSchema).optional(),
   isGuest: z.boolean().optional(),

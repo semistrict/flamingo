@@ -4,9 +4,9 @@ import {
   isPublicHostname,
   matchProviderByHosts,
   type AuthContext,
-  type PageApi,
-  type PageApiGrantState,
-  type PageApiStatus,
+  type SiteApi,
+  type SiteApiGrantState,
+  type SiteApiStatus,
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { hostsCover, type PersonalConnectionLookupInput } from "../personal-connections.ts";
@@ -43,7 +43,7 @@ export async function listInstalledApis(
 export async function listPageApis(
   deps: DatabaseApisRuntimeDependencies,
   auth: AuthContext,
-): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
+): Promise<Array<Omit<SiteApiStatus, "connectUrl">>> {
   deps.assertOrg(auth);
   const hydrated = deps.hydrateAuth(auth);
   const allowed = deps.pageApis.listSync().filter((a) => canInspectPageApi(deps, hydrated, a));
@@ -52,7 +52,7 @@ export async function listPageApis(
   const personalLookups: PersonalConnectionLookupInput[] =
     consumers.length && canUsePersonal
       ? consumers.map((c) => ({
-          name: (c.api.auth as Extract<PageApi["auth"], { type: "connection" }>).name,
+          name: (c.api.auth as Extract<SiteApi["auth"], { type: "connection" }>).name,
           databaseId: c.db,
           apiAlias: c.alias,
           generation: c.generation,
@@ -81,14 +81,14 @@ export async function listPageApis(
       const baseStatus = deps.pageApis.status(a, hydrated);
       if (a.api.auth.type !== "connection") {
         const providerEntry = matchProviderByHosts(a.api.hosts);
-        const grantState: PageApiGrantState =
+        const grantState: SiteApiGrantState =
           baseStatus.auth === "oauth2" && baseStatus.connected === false ? "needs_connect" : "ready";
         return {
           ...baseStatus,
           ...(providerEntry ? { provider: providerEntry.id } : {}),
           connectionName: null,
           grantState,
-          credentialSource: a.api.auth.type === "none" ? ("none" as const) : ("database" as const),
+          credentialSource: a.api.auth.type === "none" ? ("none" as const) : ("site" as const),
           personalSupported: false,
         };
       }

@@ -143,7 +143,7 @@ test("copying a panel gives its viewer their own, even when the page's own code 
   await openPanel(page, stack, panel, REMY);
 
   const copy = await request(page, { type: "clone", name: "Fork", key: "thread-2" });
-  expect(copy).toMatchObject({ type: "clone-result", ok: true, url: expect.stringMatching(/\/sites\/[^/]+\/db_[^/]+\/$/) });
+  expect(copy).toMatchObject({ type: "clone-result", ok: true, url: expect.stringMatching(/\/sites\/[^/]+\/site_[^/]+\/$/) });
   expect(copy.url).not.toBe(panel.url);
   expect((await request(page, { type: "clone", name: "Fork", key: "thread-2" })).url).toBe(copy.url);
   expect(await request(page, { type: "clone", name: "Fork" })).toMatchObject({ type: "clone-result", ok: false });
@@ -250,7 +250,7 @@ test("a panel is closed to outsiders and to whoever is not signed in to the app,
   await page.goto(stack.host.showing(REMY, `${stack.flamingo.url}/s/acme/launch/`));
   await state(page).toBe("no-access");
   expect(await asked(page)).toBe(0);
-  await page.goto(stack.host.showing(REMY, `${stack.flamingo.url}/sites/${panel.orgId}/db_missing/`));
+  await page.goto(stack.host.showing(REMY, `${stack.flamingo.url}/sites/${panel.orgId}/site_missing/`));
   await state(page).toBe("not-found");
 });
 

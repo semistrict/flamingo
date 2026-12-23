@@ -38,8 +38,8 @@ function ownerAuthFor(orgId: string, ownerId: string): AuthContext {
     uid: ownerId,
     principalType: "user",
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     claims: {},
     scopes: ["*"],
     agent: null,
@@ -105,10 +105,10 @@ async function seedInspectorDatabase(sub: string, orgId: string) {
       org_id: orgId,
       org_name: "Inspector Org",
       roles: ["admin"],
-      permissions: ["db:manage"],
+      permissions: ["site:manage"],
     }),
   });
-  const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+  const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
     method: "POST",
     headers: { Cookie: cookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
     body: JSON.stringify({ name: "Wave 34A Inspector DB" }),
@@ -116,7 +116,7 @@ async function seedInspectorDatabase(sub: string, orgId: string) {
   expect(createRes.status).toBe(201);
   const created = (await createRes.json()) as { id: string; orgId: string; ownerId: string };
   const auth = ownerAuthFor(created.orgId, created.ownerId);
-  const dbStub = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
+  const dbStub = realEnv.DATABASE_DO.getByName(doNames.site(created.orgId, created.id));
 
   await deployTestSiteDo(dbStub, auth, {
     "index.html": "<!doctype html><html><body>Home</body></html>",
@@ -138,12 +138,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
     const restore = fakeBouncer.install();
     try {
       const { cookie, created } = await seedInspectorDatabase("usr_w34_default", "org_w34_default");
-      const session = await sessionFromCookie(cookie, `/console/databases/${created.id}`);
+      const session = await sessionFromCookie(cookie, `/console/sites/${created.id}`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const state = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/sites/${created.id}`),
         session,
         databaseId: created.id,
       });
@@ -162,7 +162,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       });
 
       // End-to-end SSR HTTP route renders the expected first collection and record
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/sites/${created.id}`, {
         headers: { Cookie: cookie },
       });
       expect(ssrRes.status).toBe(200);
@@ -179,12 +179,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
     const restore = fakeBouncer.install();
     try {
       const { cookie, created } = await seedInspectorDatabase("usr_w34_explicit", "org_w34_explicit");
-      const session = await sessionFromCookie(cookie, `/console/databases/${created.id}?collection=items`);
+      const session = await sessionFromCookie(cookie, `/console/sites/${created.id}?collection=items`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const state = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}?collection=items`),
+        url: new URL(`${APP_ORIGIN}/console/sites/${created.id}?collection=items`),
         session,
         databaseId: created.id,
         collection: "items",
@@ -202,7 +202,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
         queryRecords: 0,
       });
 
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}?collection=items`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/sites/${created.id}?collection=items`, {
         headers: { Cookie: cookie },
       });
       expect(ssrRes.status).toBe(200);
@@ -227,12 +227,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
           permissions: [],
         }),
       });
-      const guestSession = await sessionFromCookie(guestCookie, `/console/databases/${created.id}`);
+      const guestSession = await sessionFromCookie(guestCookie, `/console/sites/${created.id}`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const deniedState = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/sites/${created.id}`),
         session: guestSession,
         databaseId: created.id,
       });
@@ -249,12 +249,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       expect(deniedState.error).toMatch(/Guests need an explicit grant/i);
 
       // SSR route fails closed with error card and leaks no record/collection data
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/sites/${created.id}`, {
         headers: { Cookie: guestCookie },
       });
       expect(ssrRes.status).toBe(200);
       const html = await ssrRes.text();
-      expect(html).toContain("Unable to inspect database");
+      expect(html).toContain("Unable to inspect site");
       expect(html).not.toContain("Secret Inspector Payload");
       expect(html).not.toContain("First Article");
 
@@ -263,7 +263,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       const { spiedEnv: grantedEnv, counts: grantedCounts } = wrapDatabaseDoSpy(realEnv);
       const allowedState = await loadInspectorState({
         env: grantedEnv,
-        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/sites/${created.id}`),
         session: guestSession,
         databaseId: created.id,
       });
@@ -296,7 +296,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           org_id: "org_w34_settings",
           org_name: "Settings Org",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const session = await sessionFromCookie(cookie, "/console/settings/appearance");
@@ -304,7 +304,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       const memberGate = Promise.withResolvers<{
         id: string;
         roles: string[];
-        dbGrants: string[];
+        siteGrants: string[];
         teams: [];
         isGuest: boolean;
       }>();
@@ -344,7 +344,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       memberGate.resolve({
         id: `mem_${session.orgId}:${session.userId}`,
         roles: ["admin"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
         teams: [],
         isGuest: false,
       });
@@ -368,7 +368,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           org_id: "org_w34_settings_gen",
           org_name: "Settings General Org",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const session = await sessionFromCookie(cookie, "/console/settings/general");
@@ -394,7 +394,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       const memberGate = Promise.withResolvers<{
         id: string;
         roles: string[];
-        dbGrants: string[];
+        siteGrants: string[];
         teams: [];
         isGuest: boolean;
       }>();
@@ -426,7 +426,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       memberGate.resolve({
         id: `mem_${session.orgId}:${session.userId}`,
         roles: ["admin"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
         teams: [],
         isGuest: false,
       });
@@ -450,7 +450,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           org_id: "org_w34_settings_teams",
           org_name: "Teams Org",
           roles: ["admin"],
-          permissions: ["db:manage"],
+          permissions: ["site:manage"],
         }),
       });
       const session = await sessionFromCookie(cookie, "/console/settings/teams");
@@ -461,7 +461,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       const memberGate = Promise.withResolvers<{
         id: string;
         roles: string[];
-        dbGrants: string[];
+        siteGrants: string[];
         teams: [];
         isGuest: boolean;
       }>();
@@ -503,7 +503,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       memberGate.resolve({
         id: `mem_${session.orgId}:${session.userId}`,
         roles: ["admin"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
         teams: [],
         isGuest: false,
       });
@@ -556,7 +556,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       const getMemberContext = vi.fn(async () => ({
         id: `mem_${staleSession.orgId}:${staleSession.userId}`,
         roles: ["guest"],
-        dbGrants: [],
+        siteGrants: [],
         teams: [],
         isGuest: true,
       }));

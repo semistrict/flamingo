@@ -185,17 +185,17 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
     }
     return {
       ...snapshot,
-      member: { id: `mem_${snapshot.orgId}:${snapshot.uid}`, roles: [], dbGrants: [databaseId] },
-      dbRoles: [...snapshot.roleSimulation.roles],
+      member: { id: `mem_${snapshot.orgId}:${snapshot.uid}`, roles: [], siteGrants: [databaseId] },
+      siteRoles: [...snapshot.roleSimulation.roles],
       session: null,
     };
   }
   if (snapshot.principalType === "service") {
-    return { ...snapshot, dbRoles: [], session: null };
+    return { ...snapshot, siteRoles: [], session: null };
   }
   const auth = await currentMembership(env, snapshot);
   assertDatabaseGrant(auth, databaseId);
-  if (auth.isGuest || auth.session) auth.dbRoles = await databaseRoles(env, auth, databaseId);
+  if (auth.isGuest || auth.session) auth.siteRoles = await databaseRoles(env, auth, databaseId);
   if (auth.session) auth.session = await currentSession(env, auth, databaseId);
   return auth;
 }
@@ -204,7 +204,7 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
  * Resolve the effective `AuthContext` and `BrowserRoleInfo` for a preview or interactive browser
  * session:
  * - By default (no `asRoles` / `asUser`), acts as the logged-in caller with their real roles.
- * - When `asRoles` or `asUser` is provided, requires the logged-in caller to hold the database's
+ * - When `asRoles` or `asUser` is provided, requires the logged-in caller to hold the site's
  *   `owner` role (or org `admin` / `service`), and constructs a server-sealed
  *   `roleSimulation` auth context so Security Rules, `site.info().viewer`, and `$actor` behave
  *   identically to a real user holding those roles.
@@ -220,8 +220,8 @@ export async function resolvePreviewAuth(
   if (!wantsSimulation) {
     let hydrated = callerAuth;
     if (databaseId) {
-      const dbRoles = await databaseRoles(env, callerAuth, databaseId);
-      hydrated = { ...callerAuth, dbRoles };
+      const siteRoles = await databaseRoles(env, callerAuth, databaseId);
+      hydrated = { ...callerAuth, siteRoles };
     }
     const displayName = await resolveViewerName(env, hydrated);
     return {
@@ -283,8 +283,8 @@ export async function resolvePreviewAuth(
     principalType: simPrincipalType,
     uid: simUid,
     issuer: callerAuth.issuer,
-    member: { id: `mem_${callerAuth.orgId}:${simUid}`, roles: [], dbGrants: [databaseId] },
-    dbRoles: cleanRoles,
+    member: { id: `mem_${callerAuth.orgId}:${simUid}`, roles: [], siteGrants: [databaseId] },
+    siteRoles: cleanRoles,
     agent:
       simPrincipalType === "agent"
         ? {
@@ -327,7 +327,7 @@ async function currentSession(
   snapshot: AuthContext,
   databaseId: string,
 ): Promise<AuthContext["session"]> {
-  const db = env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.site(snapshot.orgId, databaseId));
   const isAdmin = isDatabaseOwner(snapshot);
   try {
     return await db.resolveSessionForCaller(snapshot.session!.id, snapshot.uid, isAdmin);

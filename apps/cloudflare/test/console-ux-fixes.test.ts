@@ -15,11 +15,11 @@ function makeEvent(seq: number, overrides: Partial<InboxEvent> = {}): InboxEvent
     seq,
     id: `event_${seq}`,
     kind: "notification",
-    databaseId: "db_1",
-    databaseName: "Primary DB",
+    siteId: "db_1",
+    siteName: "Primary DB",
     title: `Event ${seq}`,
     body: null,
-    href: `/console/databases/db_1?tab=rules`,
+    href: `/console/sites/db_1?tab=rules`,
     actor: null,
     details: {},
     repeatCount: 1,
@@ -134,9 +134,9 @@ describe("Console UX fixes — pure helpers", () => {
 
   it("preserves full deep-link query params in login redirect URLs", () => {
     expect(
-      buildLoginReturnUrl("/console/databases/db_123", "?tab=rules&collection=users/u_1/posts"),
+      buildLoginReturnUrl("/console/sites/db_123", "?tab=rules&collection=users/u_1/posts"),
     ).toBe(
-      `/auth/login?return_to=${encodeURIComponent("/console/databases/db_123?tab=rules&collection=users/u_1/posts")}`,
+      `/auth/login?return_to=${encodeURIComponent("/console/sites/db_123?tab=rules&collection=users/u_1/posts")}`,
     );
     expect(buildLoginReturnUrl("/console/settings", "?tab=appearance")).toBe(
       `/auth/login?return_to=${encodeURIComponent("/console/settings?tab=appearance")}`,
@@ -165,69 +165,69 @@ describe("Inbox database-scoped bulk mark-read and archive", () => {
     expect((await memberStub.queryInbox({ filter: "all" })).events).toHaveLength(0);
     await memberStub.appendInboxEvent({
       kind: "notification",
-      databaseId: t.databaseId,
-      databaseName: "Baseline",
+      siteId: t.databaseId,
+      siteName: "Baseline",
       title: "Baseline notification",
       markRead: true,
     });
     const baselineSetup = await memberStub.queryInbox({ filter: "all" });
     expect(baselineSetup.events).toHaveLength(1);
-    expect(baselineSetup.events.every((e) => e.databaseId === t.databaseId && e.readAt !== null)).toBe(true);
+    expect(baselineSetup.events.every((e) => e.siteId === t.databaseId && e.readAt !== null)).toBe(true);
 
     await memberStub.appendInboxEvent({
       kind: "notification",
-      databaseId: dbA,
-      databaseName: "Alpha",
+      siteId: dbA,
+      siteName: "Alpha",
       title: "Alpha 1",
       markRead: false,
     });
     await memberStub.appendInboxEvent({
       kind: "notification",
-      databaseId: dbA,
-      databaseName: "Alpha",
+      siteId: dbA,
+      siteName: "Alpha",
       title: "Alpha 2",
       markRead: false,
     });
     await memberStub.appendInboxEvent({
       kind: "notification",
-      databaseId: dbB,
-      databaseName: "Beta",
+      siteId: dbB,
+      siteName: "Beta",
       title: "Beta 1",
       markRead: false,
     });
 
     // Mark all read ONLY for dbA -> dbB stays unread
-    const markedA = await memberStub.markInboxRead({ all: true, databaseId: dbA });
+    const markedA = await memberStub.markInboxRead({ all: true, siteId: dbA });
     expect(markedA.updated).toBe(2);
     expect(markedA.unreadCount).toBe(1);
 
     const unreadAfterMarkA = await memberStub.queryInbox({ filter: "unread" });
-    expect(unreadAfterMarkA.events.map((e) => e.databaseId)).toEqual([dbB]);
+    expect(unreadAfterMarkA.events.map((e) => e.siteId)).toEqual([dbB]);
 
     // Add a read event in dbB too so both dbA and dbB have read events
     await memberStub.appendInboxEvent({
       kind: "notification",
-      databaseId: dbB,
-      databaseName: "Beta",
+      siteId: dbB,
+      siteName: "Beta",
       title: "Beta read",
       markRead: true,
     });
 
     // Archive read ONLY for dbA -> dbB's events and setup()'s t.databaseId events remain unarchived
-    const archivedA = await memberStub.archiveInbox({ allRead: true, databaseId: dbA });
+    const archivedA = await memberStub.archiveInbox({ allRead: true, siteId: dbA });
     expect(archivedA.updated).toBe(2);
     expect(archivedA.unreadCount).toBe(1);
 
     const activeAll = await memberStub.queryInbox({ filter: "all" });
-    expect(activeAll.events.some((e) => e.databaseId === dbA)).toBe(false);
-    expect(activeAll.events.filter((e) => e.databaseId === dbB)).toHaveLength(2);
-    expect(activeAll.events.filter((e) => e.databaseId === t.databaseId).map((e) => e.id)).toEqual(
+    expect(activeAll.events.some((e) => e.siteId === dbA)).toBe(false);
+    expect(activeAll.events.filter((e) => e.siteId === dbB)).toHaveLength(2);
+    expect(activeAll.events.filter((e) => e.siteId === t.databaseId).map((e) => e.id)).toEqual(
       baselineSetup.events.map((e) => e.id),
     );
     expect(activeAll.events).toHaveLength(2 + baselineSetup.events.length);
 
     const archived = await memberStub.queryInbox({ filter: "archived" });
-    expect(archived.events.every((e) => e.databaseId === dbA)).toBe(true);
+    expect(archived.events.every((e) => e.siteId === dbA)).toBe(true);
     expect(archived.events).toHaveLength(2);
   });
 });

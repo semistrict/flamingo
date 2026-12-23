@@ -81,9 +81,9 @@ function makeOverview(): OrgOverview {
     orgId: "org_1",
     name: "Acme Corp",
     plan: "pro",
-    databases: [
+    sites: [
       {
-        id: "db_1",
+        id: "site_1",
         orgId: "org_1",
         ownerId: "usr_1",
         name: "Tasks App",
@@ -105,10 +105,10 @@ function makeOverview(): OrgOverview {
   };
 }
 
-function makeUsageReport(databaseId?: string): UsageReport {
+function makeUsageReport(siteId?: string): UsageReport {
   return {
     orgId: "org_1",
-    ...(databaseId ? { databaseId } : {}),
+    ...(siteId ? { siteId } : {}),
     periodStart: "2026-06-01T00:00:00.000Z",
     periodEnd: "2026-07-01T00:00:00.000Z",
     totals: {
@@ -158,7 +158,7 @@ function makeTeamDetails(overrides: Partial<TeamDetails> = {}): TeamDetails {
       { userId: "usr_alice", role: "lead", addedAt: "2026-06-01T00:00:00.000Z" },
       { userId: "usr_bob", role: "member", addedAt: "2026-06-02T00:00:00.000Z" },
     ],
-    databases: [{ databaseId: "db_1", roles: ["editor"] }],
+    sites: [{ siteId: "site_1", roles: ["editor"] }],
     ...overrides,
   };
 }
@@ -205,12 +205,12 @@ describe("flamingo org & teams CLI workflows", () => {
     expect(teamsRoleHelp.stdout).toContain("MCP tool: teams_manage (action: set_member_role)");
   });
 
-  it("handles `org info` calling org_inspect({ section: 'overview' }) without requiring --db", async () => {
+  it("handles `org info` calling org_inspect({ section: 'overview' }) without requiring --site", async () => {
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => makeOverview());
 
     const res = await runTestCli(["org", "info"], {
       backend: { orgOverview },
-      env: { FLAMINGO_DATABASE_ID: "db_env_ignored" },
+      env: { FLAMINGO_SITE_ID: "site_env_ignored" },
     });
     expect(res.code, res.stderr).toBe(0);
     expect(orgOverview).toHaveBeenCalledTimes(1);
@@ -225,28 +225,28 @@ describe("flamingo org & teams CLI workflows", () => {
     });
   });
 
-  it("handles `org usage` calling org_inspect({ section: 'usage' }), honoring optional explicit --db only", async () => {
+  it("handles `org usage` calling org_inspect({ section: 'usage' }), honoring optional explicit --site only", async () => {
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () => makeOverview());
-    const usageReport = vi.fn<FlamingoBackend["usageReport"]>(async (_auth, input) => makeUsageReport(input.databaseId));
+    const usageReport = vi.fn<FlamingoBackend["usageReport"]>(async (_auth, input) => makeUsageReport(input.siteId));
 
-    // Env FLAMINGO_DATABASE_ID does NOT implicitly filter org usage.
+    // Env FLAMINGO_SITE_ID does NOT implicitly filter org usage.
     const orgWide = await runTestCli(["org", "usage"], {
       backend: { usageReport },
-      env: { FLAMINGO_DATABASE_ID: "db_1" },
+      env: { FLAMINGO_SITE_ID: "site_1" },
     });
     expect(orgWide.code, orgWide.stderr).toBe(0);
     expect(usageReport).toHaveBeenCalledTimes(1);
     expect(usageReport.mock.calls[0]![1]).toEqual({});
     expect(JSON.parse(orgWide.stdout)).toMatchObject({ orgId: "org_1" });
 
-    // Explicit --db resolves database name or ID and passes databaseId filter.
-    const scoped = await runTestCli(["org", "usage", "--db", "Tasks App"], {
+    // Explicit --site resolves database name or ID and passes siteId filter.
+    const scoped = await runTestCli(["org", "usage", "--site", "Tasks App"], {
       backend: { orgOverview, usageReport },
     });
     expect(scoped.code, scoped.stderr).toBe(0);
     expect(usageReport).toHaveBeenCalledTimes(2);
-    expect(usageReport.mock.calls[1]![1]).toEqual({ databaseId: "db_1" });
-    expect(JSON.parse(scoped.stdout)).toMatchObject({ orgId: "org_1", databaseId: "db_1" });
+    expect(usageReport.mock.calls[1]![1]).toEqual({ siteId: "site_1" });
+    expect(JSON.parse(scoped.stdout)).toMatchObject({ orgId: "org_1", siteId: "site_1" });
 
     // Read-only `org usage` rejects --dry-run offline.
     const dryRejected = await runTestCli(["org", "usage", "--dry-run", "--json-errors"], { failOnConnect: true });
@@ -761,7 +761,7 @@ describe("flamingo org & teams CLI workflows", () => {
 
   it("rejects invalid team IDs, slugs, names, descriptions, user IDs, roles, and audit flags with INVALID_QUERY offline", async () => {
     const cases: string[][] = [
-      ["org", "usage", "--db", "   ", "--json-errors"],
+      ["org", "usage", "--site", "   ", "--json-errors"],
       ["org", "audit", "--limit", "0", "--json-errors"],
       ["org", "audit", "--limit", "101", "--json-errors"],
       ["org", "audit", "--limit", "-5", "--json-errors"],

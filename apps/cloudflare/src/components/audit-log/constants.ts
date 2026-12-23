@@ -2,19 +2,19 @@ import type { AuditAction, AuditLogEntry } from "@flamingo/protocol";
 import type { AuditDatePreset } from "@/lib/audit-export.ts";
 
 export const ACTION_LABELS: Record<AuditAction, string> = {
-  "database.create": "Created database",
-  "database.rename": "Renamed database",
-  "database.slug": "Updated URL slug",
-  "database.move": "Moved database",
-  "database.delete": "Deleted database",
-  "database.clone": "Cloned database",
-  "database.template.set": "Shared template",
-  "database.template.unset": "Unshared template",
+  "site.create": "Created site",
+  "site.rename": "Renamed site",
+  "site.slug": "Updated URL slug",
+  "site.move": "Moved site",
+  "site.delete": "Deleted site",
+  "site.clone": "Cloned site",
+  "site.template.set": "Shared template",
+  "site.template.unset": "Unshared template",
   "folder.create": "Created folder",
   "folder.rename": "Renamed folder",
   "folder.delete": "Deleted folder",
   "folder.role.set": "Updated folder access",
-  "org.access.set": "Updated default DB access",
+  "org.access.set": "Updated default site access",
   "org.theme.set": "Updated theme",
   "org.theme.reset": "Reset theme",
   "api_key.create": "Created API key",
@@ -25,9 +25,7 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   "rules.apply": "Applied rules",
   "role.set": "Updated role",
   "checkpoint.create": "Created checkpoint",
-  "checkpoint.rollback": "Rolled back DB",
-  "pages.publish": "Published page",
-  "pages.delete": "Deleted page",
+  "checkpoint.rollback": "Rolled back database",
   "connection.manage": "Managed API connection",
   "apis.install": "Installed API",
   "apis.remove": "Removed API",
@@ -38,13 +36,13 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
 };
 
 export const ORG_FILTER_ACTIONS: AuditAction[] = [
-  "database.create",
-  "database.rename",
-  "database.slug",
-  "database.move",
-  "database.delete",
-  "database.template.set",
-  "database.template.unset",
+  "site.create",
+  "site.rename",
+  "site.slug",
+  "site.move",
+  "site.delete",
+  "site.template.set",
+  "site.template.unset",
   "folder.create",
   "folder.rename",
   "folder.delete",
@@ -59,15 +57,13 @@ export const ORG_FILTER_ACTIONS: AuditAction[] = [
 ];
 
 export const DB_FILTER_ACTIONS: AuditAction[] = [
-  "database.create",
-  "database.rename",
-  "database.slug",
-  "database.move",
-  "database.clone",
-  "database.template.set",
-  "database.template.unset",
-  "pages.publish",
-  "pages.delete",
+  "site.create",
+  "site.rename",
+  "site.slug",
+  "site.move",
+  "site.clone",
+  "site.template.set",
+  "site.template.unset",
   "connection.manage",
   "apis.install",
   "apis.remove",
@@ -95,7 +91,6 @@ export function actionTone(action: AuditAction): string {
   }
   if (
     action.endsWith(".create") ||
-    action === "pages.publish" ||
     action === "apis.install" ||
     action === "bindings.install" ||
     action === "agent.register" ||
@@ -107,7 +102,7 @@ export function actionTone(action: AuditAction): string {
   if (
     action.endsWith(".move") ||
     action.endsWith(".rename") ||
-    action === "database.slug" ||
+    action === "site.slug" ||
     action === "checkpoint.rollback"
   ) {
     return "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-200";
@@ -118,51 +113,43 @@ export function actionTone(action: AuditAction): string {
 export function formatDetails(entry: AuditLogEntry): string {
   const d = entry.details;
   switch (entry.action) {
-    case "database.move": {
+    case "site.move": {
       const from = typeof d.fromFolderName === "string" && d.fromFolderName ? d.fromFolderName : "Unfiled";
       const to = typeof d.toFolderName === "string" && d.toFolderName ? d.toFolderName : "Unfiled";
       const reason = d.reason === "folder_deleted" ? " (folder deleted)" : "";
       return `${from} → ${to}${reason}`;
     }
-    case "database.rename":
+    case "site.rename":
     case "folder.rename": {
       const prev = typeof d.previousName === "string" ? d.previousName : "?";
       const next = typeof d.name === "string" ? d.name : entry.resourceName ?? "?";
       return `"${prev}" → "${next}"`;
     }
-    case "database.slug": {
+    case "site.slug": {
       const prev = typeof d.previousSlug === "string" ? d.previousSlug : "?";
       const next = typeof d.slug === "string" ? d.slug : "?";
       return `"${prev}" → "${next}"`;
     }
-    case "database.create": {
+    case "site.create": {
       const parts: string[] = [];
       if (typeof d.folderName === "string" && d.folderName) parts.push(`in ${d.folderName}`);
       if (typeof d.template === "string" && d.template) parts.push(`from ${d.template}`);
       if (typeof d.clonedFrom === "string" && d.clonedFrom) parts.push(`cloned from ${d.clonedFrom}`);
       return parts.join(" · ") || "Unfiled";
     }
-    case "database.clone":
+    case "site.clone":
       return [typeof d.cloneName === "string" ? d.cloneName : "", typeof d.cloneId === "string" ? d.cloneId : ""]
         .filter(Boolean)
         .join(" · ");
-    case "database.delete": {
+    case "site.delete": {
       return typeof d.previousFolderName === "string" && d.previousFolderName
         ? `was in ${d.previousFolderName}`
         : "Unfiled";
     }
     case "folder.delete": {
       const count = typeof d.unfiledCount === "number" ? d.unfiledCount : 0;
-      return count === 0 ? "empty folder" : `${count} ${count === 1 ? "database" : "databases"} moved to Unfiled`;
+      return count === 0 ? "empty folder" : `${count} ${count === 1 ? "site" : "sites"} moved to Unfiled`;
     }
-    case "pages.publish": {
-      const route = typeof d.route === "string" ? d.route : entry.resourceName ?? "";
-      const op = d.op === "create" ? "created" : "updated";
-      const storage = typeof d.storage === "string" ? d.storage : "";
-      return [route, op, storage].filter(Boolean).join(" · ");
-    }
-    case "pages.delete":
-      return typeof d.route === "string" ? d.route : "";
     case "apis.install": {
       const parts: string[] = [];
       if (typeof d.baseUrl === "string") parts.push(d.baseUrl);
@@ -181,7 +168,7 @@ export function formatDetails(entry: AuditLogEntry): string {
     case "checkpoint.create":
     case "checkpoint.rollback":
       return typeof d.label === "string" && d.label ? d.label : entry.resourceId;
-    case "database.template.set":
+    case "site.template.set":
       return [typeof d.title === "string" ? d.title : "", typeof d.visibility === "string" ? d.visibility : ""]
         .filter(Boolean)
         .join(" · ");

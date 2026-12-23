@@ -3,7 +3,7 @@ import {
   FlamingoError,
   isValidApiId,
 } from "@flamingo/protocol";
-import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
 import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Outside APIs & Secrets" as const;
@@ -110,7 +110,7 @@ const connectionsListCommand: CliCommand = {
   category: CATEGORY,
   summary: "List organization API connections, pending requests, grants, and linked accounts",
   description:
-    "Shortcut for connections_inspect({ section: 'overview' }). Requires a user login with connections:manage; no --db needed.",
+    "Shortcut for connections_inspect({ section: 'overview' }). Requires a user login with connections:manage; no --site needed.",
   async run(ctx) {
     const result = await (await ctx.connect()).call("connections_inspect", { section: "overview" });
     printJson(ctx.io, result);
@@ -122,7 +122,7 @@ const connectionsGetCommand: CliCommand = {
   category: CATEGORY,
   summary: "Inspect a single organization API connection by name",
   description:
-    "Looks up <name> in connections_inspect({ section: 'overview' }) and prints that connection (exits with NOT_FOUND if absent). Requires a user login with connections:manage; no --db needed.",
+    "Looks up <name> in connections_inspect({ section: 'overview' }) and prints that connection (exits with NOT_FOUND if absent). Requires a user login with connections:manage; no --site needed.",
   positionals: [{ name: "name" }],
   async run(ctx, { positionals: [rawName] }) {
     const name = parseConnectionName(rawName);
@@ -150,12 +150,12 @@ const apisListCommand: CliCommand = {
   category: CATEGORY,
   summary: "List installed outside APIs in flamingo:apis and their connection status",
   description:
-    "Shortcut for apis_manage({ action: 'list', databaseId }). Secrets are returned masked as { $secret: true, hint }.",
+    "Shortcut for apis_manage({ action: 'list', siteId }). Secrets are returned masked as { $secret: true, hint }.",
   async run(ctx) {
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("apis_manage", {
       action: "list",
-      databaseId,
+      siteId,
     });
     printJson(ctx.io, result);
   },
@@ -166,14 +166,14 @@ const apisGetCommand: CliCommand = {
   category: CATEGORY,
   summary: "Inspect a single installed outside API in flamingo:apis by ID",
   description:
-    "Looks up <id> in apis_manage({ action: 'list', databaseId }) and prints that outside API definition and status (exits with NOT_FOUND if absent).",
+    "Looks up <id> in apis_manage({ action: 'list', siteId }) and prints that outside API definition and status (exits with NOT_FOUND if absent).",
   positionals: [{ name: "id" }],
   async run(ctx, { positionals: [rawId] }) {
     const id = parseApiId(rawId);
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("apis_manage", {
       action: "list",
-      databaseId,
+      siteId,
     });
     const apis =
       result && typeof result === "object" && Array.isArray((result as { apis?: unknown }).apis)
@@ -184,8 +184,8 @@ const apisGetCommand: CliCommand = {
         Boolean(entry) && typeof entry === "object" && (entry as { id?: unknown }).id === id,
     );
     if (!match) {
-      throw new FlamingoError("NOT_FOUND", `Outside API '${id}' was not found in database '${databaseId}'.`, {
-        details: { databaseId, id },
+      throw new FlamingoError("NOT_FOUND", `Outside API '${id}' was not found in site '${siteId}'.`, {
+        details: { siteId, id },
         hint: "Run 'npx @semistrict/flamingo apis list' to see installed outside APIs.",
       });
     }
@@ -196,10 +196,10 @@ const apisGetCommand: CliCommand = {
 const apisRequestSecretCommand: CliCommand = {
   path: ["apis", "request-secret"],
   category: CATEGORY,
-  summary: "Mint a one-time 1-hour link for a database owner to enter a secret field",
+  summary: "Mint a one-time 1-hour link for a site owner to enter a secret field",
   supportsDryRun: true,
   description:
-    "Shortcut for apis_manage({ action: 'request_secret', databaseId, path, field, label? }). Never passes the secret value through the CLI or agent. Pass --dry-run to validate and preview offline.",
+    "Shortcut for apis_manage({ action: 'request_secret', siteId, path, field, label? }). Never passes the secret value through the CLI or agent. Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "path" }, { name: "field" }],
   options: {
     label: {
@@ -219,12 +219,12 @@ const apisRequestSecretCommand: CliCommand = {
       ...(label !== undefined ? { label } : {}),
     };
     if (options["dry-run"] === true) {
-      printCommandDryRun(ctx, "apis request-secret", "apis_manage", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "apis request-secret", "apis_manage", actionPayload, { requiresSiteId: true });
       return;
     }
-    const databaseId = await requireDatabaseId(ctx);
+    const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("apis_manage", {
-      databaseId,
+      siteId,
       ...actionPayload,
     });
     printJson(ctx.io, result);

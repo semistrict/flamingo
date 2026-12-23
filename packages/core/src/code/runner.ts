@@ -528,7 +528,7 @@ function bindingInfo(binding: StoredBinding, inspected: InspectedModule | { thro
 function notInEnv(name: string): FlamingoError {
   return new FlamingoError("NOT_FOUND", `env has no binding '${name}'.`, {
     details: { binding: name },
-    hint: "List what env holds with code_describe({ databaseId }); a binding is there only if `allow invoke` admits you.",
+    hint: "List what env holds with code_describe({ siteId }); a binding is there only if `allow invoke` admits you.",
   });
 }
 

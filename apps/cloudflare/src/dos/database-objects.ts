@@ -159,7 +159,7 @@ export class DatabaseObjects {
   /** Where a large Git object (`> 64 KiB`) is written in object storage under a per-object SSE-C key. */
   async newGitObject(oid: string): Promise<NewObject> {
     const { orgId, databaseId } = this.#scope();
-    return this.#newObject((keyId) => `orgs/${orgId}/dbs/${databaseId}/git/${oid}.${keyId}`);
+    return this.#newObject((keyId) => `orgs/${orgId}/sites/${databaseId}/git/${oid}.${keyId}`);
   }
 
   /**

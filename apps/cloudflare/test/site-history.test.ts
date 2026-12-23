@@ -8,7 +8,7 @@ import {
   isReservedShellHash,
   MAX_HISTORY_STATE_BYTES,
   resolveSiteHistoryUrl,
-  sanitizePageState,
+  sanitizeSiteState,
   stripReservedShellHash,
   type SiteRouteContext,
 } from "../src/sites/pages/sandbox-bootstrap.ts";
@@ -244,44 +244,44 @@ describe("shell-history resolveShellTargetUrl & siteRouteFromLocation", () => {
   });
 });
 
-describe("sanitizePageState & init frame name encoding (M2 & M5)", () => {
+describe("sanitizeSiteState & init frame name encoding (M2 & M5)", () => {
   it("clones valid JSON-safe state and rejects non-JSON / cyclic / BigInt / binary / oversized payloads", () => {
-    expect(sanitizePageState(undefined)).toBeNull();
-    expect(sanitizePageState(null)).toBeNull();
-    expect(sanitizePageState({ ok: true, list: [1, "two", null] })).toEqual({ ok: true, list: [1, "two", null] });
+    expect(sanitizeSiteState(undefined)).toBeNull();
+    expect(sanitizeSiteState(null)).toBeNull();
+    expect(sanitizeSiteState({ ok: true, list: [1, "two", null] })).toEqual({ ok: true, list: [1, "two", null] });
 
     // Binary and collection DoS payloads are rejected cleanly without throwing.
-    expect(sanitizePageState(new ArrayBuffer(32))).toBeNull();
-    expect(sanitizePageState(new Uint8Array([1, 2, 3]))).toBeNull();
-    expect(sanitizePageState(new Map([["a", 1]]))).toBeNull();
-    expect(sanitizePageState(new Set([1, 2]))).toBeNull();
-    expect(sanitizePageState(new Blob(["hello"]))).toBeNull();
-    expect(sanitizePageState({ keep: 1, drop: new ArrayBuffer(16), dropMap: new Map() })).toEqual({ keep: 1 });
+    expect(sanitizeSiteState(new ArrayBuffer(32))).toBeNull();
+    expect(sanitizeSiteState(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(sanitizeSiteState(new Map([["a", 1]]))).toBeNull();
+    expect(sanitizeSiteState(new Set([1, 2]))).toBeNull();
+    expect(sanitizeSiteState(new Blob(["hello"]))).toBeNull();
+    expect(sanitizeSiteState({ keep: 1, drop: new ArrayBuffer(16), dropMap: new Map() })).toEqual({ keep: 1 });
 
     // BigInt, cyclic objects, throwing getters, functions, and symbols degrade to null without throwing.
-    expect(sanitizePageState(42n)).toBeNull();
-    expect(sanitizePageState({ n: 42n })).toBeNull();
+    expect(sanitizeSiteState(42n)).toBeNull();
+    expect(sanitizeSiteState({ n: 42n })).toBeNull();
     const cyclic: Record<string, unknown> = { a: 1 };
     cyclic.self = cyclic;
-    expect(sanitizePageState(cyclic)).toBeNull();
+    expect(sanitizeSiteState(cyclic)).toBeNull();
     expect(
-      sanitizePageState({
+      sanitizeSiteState({
         get boom() {
           throw new Error("getter exploded");
         },
       }),
     ).toBeNull();
-    expect(sanitizePageState(() => "fn")).toBeNull();
-    expect(sanitizePageState(Symbol("s"))).toBeNull();
+    expect(sanitizeSiteState(() => "fn")).toBeNull();
+    expect(sanitizeSiteState(Symbol("s"))).toBeNull();
 
     // Exact UTF-8 byte cap (> 128 KiB rejected, both ASCII and multi-byte).
-    expect(sanitizePageState("a".repeat(MAX_HISTORY_STATE_BYTES + 1))).toBeNull();
-    expect(sanitizePageState("é".repeat(Math.floor(MAX_HISTORY_STATE_BYTES / 2) + 1))).toBeNull();
-    expect(sanitizePageState("a".repeat(1024))).toBe("a".repeat(1024));
+    expect(sanitizeSiteState("a".repeat(MAX_HISTORY_STATE_BYTES + 1))).toBeNull();
+    expect(sanitizeSiteState("é".repeat(Math.floor(MAX_HISTORY_STATE_BYTES / 2) + 1))).toBeNull();
+    expect(sanitizeSiteState("a".repeat(1024))).toBe("a".repeat(1024));
 
     // Strips `__proto__` keys during JSON parse.
     const protoPayload = JSON.parse('{"safe":1,"__proto__":{"polluted":true}}');
-    const cleaned = sanitizePageState(protoPayload) as Record<string, unknown>;
+    const cleaned = sanitizeSiteState(protoPayload) as Record<string, unknown>;
     expect(cleaned).toEqual({ safe: 1 });
     expect(Object.prototype.hasOwnProperty.call(cleaned, "__proto__")).toBe(false);
   });

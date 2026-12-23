@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import {
   EMBEDDED_DOCS,
   EMBEDDED_SKILLS,
   parseDurationMs,
+  parseFlamingoGitRemoteUrl,
   runCli,
   type RealtimeSocket,
   type WebSocketFactory,
@@ -198,7 +200,7 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
     expect(main.code).toBe(0);
     expect(main.stdout).toContain("name: flamingo");
     expect(main.stdout).toContain("npx @semistrict/flamingo watch");
-    expect(main.stdout).toContain("npx @semistrict/flamingo pages push");
+    expect(main.stdout).toContain("npx @semistrict/flamingo deploy");
 
     const outPath = join(workDir, "skills", "SKILL.md");
     const written = await flamingo(["skill", "agent-board", "--write", outPath]);
@@ -214,12 +216,12 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
 
 describe("flamingo CLI: config, use & status", () => {
   it("saves defaults via `use`, walks up for `.flamingo.json`, and respects flag > env > project > user precedence", async () => {
-    const setUser = await flamingo(["use", "--server", "https://user.example.com", "--db", "db_user", "--org", "org_user"]);
+    const setUser = await flamingo(["use", "--server", "https://user.example.com", "--site", "site_user", "--org", "org_user"]);
     expect(setUser.code).toBe(0);
 
     const nested = join(workDir, "apps", "web");
     await mkdir(nested, { recursive: true });
-    const setProj = await flamingo(["use", "--local", "--db", "db_proj"], { cwd: workDir });
+    const setProj = await flamingo(["use", "--local", "--site", "site_proj"], { cwd: workDir });
     expect(setProj.code).toBe(0);
 
     // From nested directory: db comes from project `.flamingo.json`, server & org from user config.
@@ -227,21 +229,66 @@ describe("flamingo CLI: config, use & status", () => {
     expect(status.code).toBe(0);
     const info = JSON.parse(status.stdout) as {
       server: { value: string; source: string };
-      db: { value: string; source: string };
+      site: { value: string; source: string };
       org: { value: string; source: string };
     };
     expect(info.server).toEqual({ value: "https://user.example.com", source: "user" });
-    expect(info.db).toEqual({ value: "db_proj", source: "project" });
+    expect(info.site).toEqual({ value: "site_proj", source: "project" });
     expect(info.org).toEqual({ value: "org_user", source: "user" });
 
     // Env overrides project config; flag overrides env.
-    const envStatus = await flamingo(["status", "--offline", "--db", "db_flag"], {
+    const envStatus = await flamingo(["status", "--offline", "--site", "site_flag"], {
       cwd: nested,
-      env: { FLAMINGO_URL: "https://env.example.com", FLAMINGO_DATABASE_ID: "db_env" },
+      env: { FLAMINGO_URL: "https://env.example.com", FLAMINGO_SITE_ID: "site_env" },
     });
     const envInfo = JSON.parse(envStatus.stdout) as typeof info;
     expect(envInfo.server).toEqual({ value: "https://env.example.com", source: "env" });
-    expect(envInfo.db).toEqual({ value: "db_flag", source: "flag" });
+    expect(envInfo.site).toEqual({ value: "site_flag", source: "flag" });
+  });
+
+  it("auto-infers { server, org, site } from git remote origin when not set by flag, env, or .flamingo.json", async () => {
+    expect(
+      parseFlamingoGitRemoteUrl("https://flamingo.example.com/v1/orgs/org_team/sites/site_abc123/git"),
+    ).toEqual({
+      server: "https://flamingo.example.com",
+      org: "org_team",
+      site: "site_abc123",
+    });
+    expect(
+      parseFlamingoGitRemoteUrl("http://user:secret@127.0.0.1:8787/v1/orgs/org_dev/sites/site_local/git.git"),
+    ).toEqual({
+      server: "http://127.0.0.1:8787",
+      org: "org_dev",
+      site: "site_local",
+    });
+    expect(parseFlamingoGitRemoteUrl("https://github.com/org/repo.git")).toBeUndefined();
+    expect(parseFlamingoGitRemoteUrl("git@github.com:org/repo.git")).toBeUndefined();
+
+    const repoDir = join(workDir, "cloned-site");
+    await mkdir(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["remote", "add", "origin", "https://git.flamingo.test/v1/orgs/org_git/sites/site_from_git/git.git"],
+      { cwd: repoDir, stdio: "ignore" },
+    );
+
+    const status = await flamingo(["status", "--offline"], { cwd: repoDir, env: { FLAMINGO_URL: undefined } });
+    expect(status.code, status.stderr).toBe(0);
+    const info = JSON.parse(status.stdout) as {
+      server: { value: string; source: string };
+      site: { value: string; source: string };
+      org: { value: string; source: string };
+    };
+    expect(info.server).toEqual({ value: "https://git.flamingo.test", source: "git" });
+    expect(info.org).toEqual({ value: "org_git", source: "git" });
+    expect(info.site).toEqual({ value: "site_from_git", source: "git" });
+
+    // `.flamingo.json` overrides git remote inference.
+    await flamingo(["use", "--local", "--site", "site_project_override"], { cwd: repoDir });
+    const projStatus = await flamingo(["status", "--offline"], { cwd: repoDir, env: { FLAMINGO_URL: undefined } });
+    const projInfo = JSON.parse(projStatus.stdout) as { site: { value: string; source: string } };
+    expect(projInfo.site).toEqual({ value: "site_project_override", source: "project" });
   });
 });
 
@@ -259,7 +306,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
 
   it.each([0, -1, 1.5, 1001])("rejects --limit=%s before connecting", async (limit) => {
     const res = await flamingo(
-      ["watch", "tasks", `--limit=${limit}`, "--db", "db_1", "--org", "org_1", "--token", "tok_1"],
+      ["watch", "tasks", `--limit=${limit}`, "--site", "site_1", "--org", "org_1", "--token", "tok_1"],
       { webSocketFactory: () => { throw new Error("unexpected connection"); } },
     );
     expect(res.code).toBe(1);
@@ -291,7 +338,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     };
 
     const res = await flamingo(
-      ["watch", "tasks", "--limit", "1000", "--where", '{"state":{"$eq":"open"}}', "--once", "--collect", "--db", "db_1", "--token", "tok_1", "--session", "ses_9"],
+      ["watch", "tasks", "--limit", "1000", "--where", '{"state":{"$eq":"open"}}', "--once", "--collect", "--site", "site_1", "--token", "tok_1", "--session", "ses_9"],
       {
         backend: {
           orgOverview: async () =>
@@ -303,7 +350,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
 
     expect(res.code).toBe(0);
     expect(socket.sent[0]).toMatchObject({ op: "subscribe", limit: 1000 });
-    expect(capturedUrl).toBe("ws://127.0.0.1:8787/v1/orgs/org_42/dbs/db_1/realtime");
+    expect(capturedUrl).toBe("ws://127.0.0.1:8787/v1/orgs/org_42/sites/site_1/realtime");
     expect(capturedHeaders).toEqual({ Authorization: "Bearer tok_1", "X-Flamingo-Session": "ses_9" });
     const out = JSON.parse(res.stdout) as {
       reason: string;
@@ -363,8 +410,8 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
         "--timeout",
         "2s",
         "--collect",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--org",
         "org_1",
         "--token",
@@ -411,8 +458,8 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
         "42",
         "--timeout",
         "30ms",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--org",
         "org_1",
         "--token",
@@ -445,7 +492,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     };
 
     const res = await flamingo(
-      ["watch", "private", "--db", "db_1", "--org", "org_1", "--token", "tok_1"],
+      ["watch", "private", "--site", "site_1", "--org", "org_1", "--token", "tok_1"],
       { webSocketFactory },
     );
 
@@ -464,7 +511,7 @@ describe("flamingo CLI: assets put & download", () => {
 
     const mutations: BatchOperation[][] = [];
     const put = await flamingo(
-      ["assets", "put", filePath, "--attach", "notes/n_1", "--field", "attachment", "--if-version", "2", "--db", "db_1"],
+      ["assets", "put", filePath, "--attach", "notes/n_1", "--field", "attachment", "--if-version", "2", "--site", "site_1"],
       {
         backend: {
           assetsUpload: async (_auth, input) => {
@@ -493,7 +540,7 @@ describe("flamingo CLI: assets put & download", () => {
 
     const outPath = join(workDir, "downloaded.txt");
     const dl = await flamingo(
-      ["assets", "download", "notes/n_1", outPath, "--field", "attachment", "--db", "db_1"],
+      ["assets", "download", "notes/n_1", outPath, "--field", "attachment", "--site", "site_1"],
       {
         backend: {
           recordsGet: async () =>
@@ -527,11 +574,11 @@ describe("flamingo CLI: assets put of a large file in parts", () => {
     const { bytes, filePath } = await bigFile();
     const uploads = createFakeUploadServer({ partBytes: PART });
     uploads.failNext((r) => r.url.endsWith("/1") && r.url.startsWith("/part/"), () => new TypeError("connection reset"));
-    const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
+    const put = await flamingo(["assets", "put", filePath, "--site", "site_1"], {
       backend: {
         assetsUpload: async (_auth, input) => {
           // No declared hash: nothing on the server would check it.
-          expect(input).toEqual({ databaseId: "db_1", filename: "big.bin", mimeType: "application/octet-stream", sizeBytes: bytes.byteLength });
+          expect(input).toEqual({ siteId: "site_1", filename: "big.bin", mimeType: "application/octet-stream", sizeBytes: bytes.byteLength });
           return uploads.multipartIntent(input.sizeBytes!, "ast_big");
         },
       },
@@ -550,7 +597,7 @@ describe("flamingo CLI: assets put of a large file in parts", () => {
       (r) => r.url.endsWith("/2") && r.url.startsWith("/part/"),
       () => Response.json({ error: { code: "RULE_DENIED", message: "denied", details: {}, hint: "check rules" } }, { status: 403 }),
     );
-    const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
+    const put = await flamingo(["assets", "put", filePath, "--site", "site_1"], {
       backend: { assetsUpload: async (_auth, input) => uploads.multipartIntent(input.sizeBytes!, "ast_big") },
       fetch: uploads.fetch,
     });
@@ -567,7 +614,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
   it("supports ergonomic get, create, update, delete, export (NDJSON) and import (upsert + checkpoint)", async () => {
     const taskRec = makeRecord("tasks/t_1", { title: "Ship CLI", state: "open" }, 3);
 
-    const got = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], {
+    const got = await flamingo(["records", "get", "tasks/t_1", "--site", "site_1"], {
       backend: { recordsGet: async () => taskRec },
     });
     expect(got.code).toBe(0);
@@ -575,7 +622,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
 
     const mutations: BatchOperation[][] = [];
     const upd = await flamingo(
-      ["records", "update", "tasks/t_1", '{"state":"done"}', "--if-version", "3", "--db", "db_1"],
+      ["records", "update", "tasks/t_1", '{"state":"done"}', "--if-version", "3", "--site", "site_1"],
       {
         backend: {
           recordsMutate: async (_auth, { operations }) => {
@@ -591,7 +638,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     // Export skips flamingo:pages by default and writes NDJSON
     const exportPath = join(workDir, "backup.ndjson");
     const pageRec = makeRecord("flamingo:pages/pg_1", { route: "/index.html", body: "<h1>Hi</h1>" });
-    const exp = await flamingo(["records", "export", exportPath, "--db", "db_1"], {
+    const exp = await flamingo(["records", "export", exportPath, "--site", "site_1"], {
       backend: { recordsQuery: async () => ({ ...emptyPage, records: [taskRec, pageRec] }) },
     });
     expect(exp.code).toBe(0);
@@ -599,7 +646,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
 
     // Import that NDJSON back with --mode upsert --checkpoint
     const importMutations: BatchOperation[][] = [];
-    const checkpoint = vi.fn<FlamingoBackend["databaseCheckpoint"]>(async () => ({
+    const checkpoint = vi.fn<FlamingoBackend["siteCheckpoint"]>(async () => ({
       checkpointId: "chk_1",
       bookmark: "bm_1",
       label: "pre-records-import",
@@ -610,11 +657,11 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     await writeFile(exportPath, ndjson);
 
     const imp = await flamingo(
-      ["records", "import", exportPath, "--mode", "upsert", "--checkpoint", "--db", "db_1"],
+      ["records", "import", exportPath, "--mode", "upsert", "--checkpoint", "--site", "site_1"],
       {
         backend: {
           recordsQuery: async () => ({ ...emptyPage, records: [taskRec] }),
-          databaseCheckpoint: checkpoint,
+          siteCheckpoint: checkpoint,
           recordsMutate: async (_auth, { operations }) => {
             importMutations.push(operations);
             return { results: [] };
@@ -653,7 +700,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     ];
     expect(JSON.parse(dry.stdout)).toMatchObject({ total: 2, preview: rows });
     expect(recordsMutate).not.toHaveBeenCalled();
-    const imported = await flamingo([...args, "--db", "db_1"], { backend });
+    const imported = await flamingo([...args, "--site", "site_1"], { backend });
     expect(imported.code, imported.stderr).toBe(0);
     expect(recordsMutate.mock.calls[0]![1].operations).toEqual(rows.map((row) => ({ op: "create", ...row })));
   });

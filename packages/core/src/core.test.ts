@@ -13,7 +13,7 @@ import {
   encodeFloat32Vector,
   expandAssetsInData,
   extractAssetIds,
-  extractDbRefs,
+  extractSiteRefs,
   extractFullTextValue,
   extractIndexEntries,
   extractRefs,
@@ -27,7 +27,7 @@ import {
   mintSealedIdentity,
   nullifyRefsToTarget,
   planIndexLookup,
-  processDbRefsForWrite,
+  processSiteRefsForWrite,
   processIdentityFieldsForWrite,
   readAssetTextSlice,
   sha256Hex,
@@ -111,7 +111,7 @@ describe("@flamingo/core", () => {
     const rec = makeRecord({
       data: {
         refField: { $ref: "users/a" },
-        dbRefField: { $dbRef: "db_1", orgId: "org_1", name: "Main" },
+        siteRefField: { $siteRef: "site_1", orgId: "org_1", name: "Main" },
         tsField: { $ts: "2026-01-01T00:00:00.000001Z" },
         badTsField: { $ts: "not-a-date" },
       },
@@ -119,14 +119,14 @@ describe("@flamingo/core", () => {
     // Plain strings / numbers must NEVER equal marker objects
     expect(matchesWhere(rec, { refField: "users/a" })).toBe(false);
     expect(matchesWhere(rec, { refField: { $eq: "users/a" } })).toBe(false);
-    expect(matchesWhere(rec, { dbRefField: "db_1" })).toBe(false);
+    expect(matchesWhere(rec, { siteRefField: "site_1" })).toBe(false);
     expect(matchesWhere(rec, { tsField: ms })).toBe(false);
     expect(matchesWhere(rec, { badTsField: "not-a-date" })).toBe(false);
     // Cross-marker comparisons must also fail
-    expect(matchesWhere(rec, { refField: { $eq: { $dbRef: "users/a" } } })).toBe(false);
+    expect(matchesWhere(rec, { refField: { $eq: { $siteRef: "users/a" } } })).toBe(false);
     // Same-marker comparisons succeed, with nanosecond precision on $ts
     expect(matchesWhere(rec, { refField: { $eq: { $ref: "users/a" } } })).toBe(true);
-    expect(matchesWhere(rec, { dbRefField: { $eq: { $dbRef: "db_1" } } })).toBe(true);
+    expect(matchesWhere(rec, { siteRefField: { $eq: { $siteRef: "site_1" } } })).toBe(true);
     expect(matchesWhere(rec, { tsField: { $eq: { $ts: "2026-01-01T00:00:00.000Z" } } })).toBe(false);
     expect(matchesWhere(rec, { tsField: { $eq: { $ts: "2026-01-01T00:00:00.000001000Z" } } })).toBe(true);
     expect(matchesWhere(rec, { badTsField: { $eq: { $ts: "not-a-date" } } })).toBe(true);
@@ -213,8 +213,8 @@ describe("@flamingo/core", () => {
     expect(classifyLiveEvent(open, null, where)).toBe("delete");
   });
 
-  it("names objects by organization, database, file and data key, and computes Web Crypto hashes", async () => {
-    expect(buildAssetObjectKey("org_1", "db_1", "ast_1", "dk_1")).toBe("orgs/org_1/dbs/db_1/assets/ast_1.dk_1");
+  it("names objects by organization, site, file and data key, and computes Web Crypto hashes", async () => {
+    expect(buildAssetObjectKey("org_1", "site_1", "ast_1", "dk_1")).toBe("orgs/org_1/sites/site_1/assets/ast_1.dk_1");
 
     expect(await sha256Hex("hello")).toBe(
       "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
@@ -229,7 +229,7 @@ describe("@flamingo/core", () => {
 
     const identity = await mintSealedIdentity({
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
       sessionId: "ses_1",
@@ -246,7 +246,7 @@ describe("@flamingo/core", () => {
     const ok = await verifySealedIdentity({
       identity,
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
       sealKeyJwk: sealKey,
@@ -259,7 +259,7 @@ describe("@flamingo/core", () => {
     const tamperedCheck = await verifySealedIdentity({
       identity: tampered,
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
       sealKeyJwk: sealKey,
@@ -271,7 +271,7 @@ describe("@flamingo/core", () => {
     const transplanted = await verifySealedIdentity({
       identity,
       orgId: "org_1",
-      databaseId: "db_1",
+      siteId: "site_1",
       recordPath: "tasks/rec_OTHER",
       fieldPath: "approvedBy",
       sealKeyJwk: sealKey,
@@ -291,48 +291,48 @@ describe("@flamingo/core", () => {
     ).rejects.toThrow("Invalid or forged $identity");
   });
 
-  it("enriches, indexes, and queries $dbRef cross-database references", async () => {
+  it("enriches, indexes, and queries $siteRef cross-site references", async () => {
     const raw = {
       title: "Project Directory",
-      projectDb: { $dbRef: "db_proj1" },
-      linkedRecord: { $dbRef: "db_proj1", path: "tasks/rec_1" },
-      relatedDbs: [{ $dbRef: "db_proj1" }, { $dbRef: "db_proj2" }],
+      projectSite: { $siteRef: "site_proj1" },
+      linkedRecord: { $siteRef: "site_proj1", path: "tasks/rec_1" },
+      relatedSites: [{ $siteRef: "site_proj1" }, { $siteRef: "site_proj2" }],
     };
-    const extracted = extractDbRefs(raw);
-    expect(extracted.map((r) => r.targetDatabaseId)).toEqual([
-      "db_proj1",
-      "db_proj1",
-      "db_proj1",
-      "db_proj2",
+    const extracted = extractSiteRefs(raw);
+    expect(extracted.map((r) => r.targetSiteId)).toEqual([
+      "site_proj1",
+      "site_proj1",
+      "site_proj1",
+      "site_proj2",
     ]);
 
-    const enriched = await processDbRefsForWrite(
+    const enriched = await processSiteRefsForWrite(
       raw,
       async (ref) => ({
         orgId: "org_1",
-        databaseId: ref.targetDatabaseId,
-        name: ref.targetDatabaseId === "db_proj1" ? "Project Alpha" : "Project Beta",
+        siteId: ref.targetSiteId,
+        name: ref.targetSiteId === "site_proj1" ? "Project Alpha" : "Project Beta",
       }),
       "2026-12-05T03:00:00.000Z",
     );
-    expect(enriched.projectDb).toEqual({
-      $dbRef: "db_proj1",
+    expect(enriched.projectSite).toEqual({
+      $siteRef: "site_proj1",
       orgId: "org_1",
       name: "Project Alpha",
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
     expect(enriched.linkedRecord).toEqual({
-      $dbRef: "db_proj1",
+      $siteRef: "site_proj1",
       orgId: "org_1",
       name: "Project Alpha",
       path: "tasks/rec_1",
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
 
-    // `$dbRef`s index by their target id.
-    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"]);
-    expect(entries.some((e) => e.field === "projectDb" && e.valText === "db_proj1")).toBe(true);
-    expect(entries.some((e) => e.field === "relatedDbs" && e.valText === "db_proj2")).toBe(true);
+    // `$siteRef`s index by their target id.
+    const entries = extractIndexEntries(enriched, ["projectSite", "relatedSites"]);
+    expect(entries.some((e) => e.field === "projectSite" && e.valText === "site_proj1")).toBe(true);
+    expect(entries.some((e) => e.field === "relatedSites" && e.valText === "site_proj2")).toBe(true);
 
     const rec: RecordEnvelope = {
       id: "rec_1",
@@ -347,10 +347,10 @@ describe("@flamingo/core", () => {
       updatedBy: null,
       data: enriched,
     };
-    expect(matchesWhere(rec, { projectDb: { $eq: { $dbRef: "db_proj1" } } })).toBe(true);
-    expect(matchesWhere(rec, { relatedDbs: { $contains: { $dbRef: "db_proj2" } } })).toBe(true);
-    expect(matchesWhere(rec, { projectDb: { $eq: { $dbRef: "db_other" } } })).toBe(false);
-    expect(matchesWhere(rec, { projectDb: { $eq: "db_proj1" } })).toBe(false);
+    expect(matchesWhere(rec, { projectSite: { $eq: { $siteRef: "site_proj1" } } })).toBe(true);
+    expect(matchesWhere(rec, { relatedSites: { $contains: { $siteRef: "site_proj2" } } })).toBe(true);
+    expect(matchesWhere(rec, { projectSite: { $eq: { $siteRef: "site_other" } } })).toBe(false);
+    expect(matchesWhere(rec, { projectSite: { $eq: "site_proj1" } })).toBe(false);
   });
 
   it("applies atomic partial find/replace edits and slices text assets safely", () => {

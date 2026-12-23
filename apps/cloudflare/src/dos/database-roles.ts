@@ -4,7 +4,7 @@ import {
   toFlamingoError,
   type AuditActor,
   type AuthContext,
-  type DatabaseChangeArea,
+  type SiteChangeArea,
   type InboxDetailValue,
   type InboxEventKind,
   type InheritedRoleGrant,
@@ -73,7 +73,7 @@ export interface DatabaseRolesDependencies {
   syncOrgDatabaseTeamRoles(orgId: string, databaseId: string, teamId: string, roles: string[]): Promise<void>;
   syncOrgDatabaseUserGrant(orgId: string, databaseId: string, userId: string, granted: boolean): Promise<void>;
   emitActivity(meta: DatabaseRolesMeta, auth: AuthContext, input: DatabaseRolesActivityInput): Promise<void>;
-  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
+  broadcastInvalidation?(areas: readonly SiteChangeArea[]): void;
 }
 
 /** Deduplicate and trim a list of database role names. */
@@ -444,7 +444,7 @@ export class DatabaseRolesStore {
       kind: "role.set",
       title: cleanRoles.length > 0 ? `Granted ${cleanRoles.join(", ")} role` : "Removed database roles",
       body: `Principal: ${principalId}`,
-      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/internals`,
+      href: `/console/sites/${encodeURIComponent(meta.databaseId)}/internals`,
       details: { principalId, roles: cleanRoles },
       forceUnreadForUserIds: isTeam || principalId === ORG_MEMBERS_PRINCIPAL_ID ? [] : [principalId],
       nowIso: now,

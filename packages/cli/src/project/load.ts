@@ -1,11 +1,10 @@
 import { access, readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import {
-  DatabaseProjectManifestSchema,
   DEFAULT_APIS_DIR,
-  DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
   DEFAULT_SEED_FILENAMES,
+  DEFAULT_SITE_DIR,
   FlamingoError,
   MAX_DOCUMENT_BYTES,
   parseBindingDefinition,
@@ -16,10 +15,11 @@ import {
   PROJECT_MANIFEST_FILENAMES,
   ProjectApiSpecSchema,
   ProjectSeedFileSchema,
+  SiteProjectManifestSchema,
   type BindingDefinition,
-  type DatabaseProjectManifest,
   type ProjectApiSpec,
   type ProjectSeedDocument,
+  type SiteProjectManifest,
 } from "@flamingo/protocol";
 import type { LoadedProject } from "./types.ts";
 
@@ -61,7 +61,7 @@ export async function findManifestPath(dir: string): Promise<string | undefined>
 
 async function loadProjectRules(
   root: string,
-  manifest: DatabaseProjectManifest,
+  manifest: SiteProjectManifest,
 ): Promise<{ rulesPath?: string; rulesSource?: string }> {
   if (manifest.rules !== undefined) {
     const rulesPath = resolveProjectPath(root, manifest.rules, "rules");
@@ -77,20 +77,20 @@ async function loadProjectRules(
   return {};
 }
 
-async function loadProjectPagesDir(root: string, manifest: DatabaseProjectManifest): Promise<string | undefined> {
-  if (manifest.pages?.dir !== undefined) {
-    const pagesDir = resolveProjectPath(root, manifest.pages.dir, "pages.dir");
-    if (!(await isDirectory(pagesDir))) {
-      throw new FlamingoError("NOT_FOUND", `Pages directory '${manifest.pages.dir}' not found at '${pagesDir}'.`);
+async function loadProjectSiteDir(root: string, manifest: SiteProjectManifest): Promise<string | undefined> {
+  if (manifest.site?.dir !== undefined) {
+    const siteDir = resolveProjectPath(root, manifest.site.dir, "site.dir");
+    if (!(await isDirectory(siteDir))) {
+      throw new FlamingoError("NOT_FOUND", `Site directory '${manifest.site.dir}' not found at '${siteDir}'.`);
     }
-    return pagesDir;
+    return siteDir;
   }
-  const candidate = join(root, DEFAULT_PAGES_DIR);
+  const candidate = join(root, DEFAULT_SITE_DIR);
   if (await isDirectory(candidate)) return candidate;
-  if (manifest.pages) {
+  if (manifest.site) {
     throw new FlamingoError(
       "NOT_FOUND",
-      `Manifest configures 'pages' but directory '${DEFAULT_PAGES_DIR}/' does not exist. Set pages.dir or create '${DEFAULT_PAGES_DIR}/'.`,
+      `Manifest configures 'site' but directory '${DEFAULT_SITE_DIR}/' does not exist. Set site.dir or create '${DEFAULT_SITE_DIR}/'.`,
     );
   }
   return undefined;
@@ -98,7 +98,7 @@ async function loadProjectPagesDir(root: string, manifest: DatabaseProjectManife
 
 async function loadProjectApis(
   root: string,
-  manifest: DatabaseProjectManifest,
+  manifest: SiteProjectManifest,
 ): Promise<{ apis: Record<string, ProjectApiSpec>; apisDir?: string }> {
   const apis: Record<string, ProjectApiSpec> = {};
   if (typeof manifest.apis === "object" && manifest.apis !== null) {
@@ -147,7 +147,7 @@ async function loadProjectApis(
 
 async function loadProjectBindings(
   root: string,
-  manifest: DatabaseProjectManifest,
+  manifest: SiteProjectManifest,
 ): Promise<Record<string, BindingDefinition>> {
   const bindings: Record<string, BindingDefinition> = {};
   for (const [name, spec] of Object.entries(manifest.bindings ?? {})) {
@@ -160,7 +160,7 @@ async function loadProjectBindings(
   return bindings;
 }
 
-async function loadProjectSeedPath(root: string, manifest: DatabaseProjectManifest): Promise<string | undefined> {
+async function loadProjectSeedPath(root: string, manifest: SiteProjectManifest): Promise<string | undefined> {
   if (manifest.seed !== undefined) {
     const seedPath = resolveProjectPath(root, manifest.seed, "seed");
     if (!(await fileExists(seedPath))) {
@@ -175,7 +175,7 @@ async function loadProjectSeedPath(root: string, manifest: DatabaseProjectManife
   return undefined;
 }
 
-/** Load and validate an on-disk Flamingo database project directory. */
+/** Load and validate an on-disk Flamingo site project directory. */
 export async function loadProject(dir: string): Promise<LoadedProject> {
   const root = resolve(dir);
   const manifestPath = await findManifestPath(root);
@@ -183,7 +183,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     throw new FlamingoError(
       "NOT_FOUND",
       `No ${PROJECT_MANIFEST_FILENAME} (or flamingo.json) found in '${root}'.`,
-      { hint: "Run 'npx @semistrict/flamingo init' to scaffold a project or 'npx @semistrict/flamingo pull' to download a live database." },
+      { hint: "Run 'npx @semistrict/flamingo init' to scaffold a site project or 'npx @semistrict/flamingo clone' to clone a live site." },
     );
   }
 
@@ -194,7 +194,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     throw new FlamingoError("INVALID_QUERY", err instanceof Error ? err.message : String(err));
   }
 
-  const parsed = DatabaseProjectManifestSchema.safeParse(rawManifest);
+  const parsed = SiteProjectManifestSchema.safeParse(rawManifest);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new FlamingoError("INVALID_QUERY", `Invalid ${basename(manifestPath)}: ${issues}`);
@@ -202,7 +202,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
   const manifest = parsed.data;
 
   const { rulesPath, rulesSource } = await loadProjectRules(root, manifest);
-  const pagesDir = await loadProjectPagesDir(root, manifest);
+  const siteDir = await loadProjectSiteDir(root, manifest);
   const { apis, apisDir } = await loadProjectApis(root, manifest);
   const bindings = await loadProjectBindings(root, manifest);
   const seedPath = await loadProjectSeedPath(root, manifest);
@@ -213,7 +213,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     manifest,
     rulesPath,
     rulesSource,
-    pagesDir,
+    siteDir,
     apis,
     apisDir,
     bindings,

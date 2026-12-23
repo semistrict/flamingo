@@ -70,7 +70,7 @@ function makeThread(overrides: Partial<Extract<CommentsManageResult, { action: "
   return {
     id: "thr_1",
     route: "/dashboard",
-    url: "https://example.test/sites/org_1/db_1/dashboard#comment=thr_1",
+    url: "https://example.test/sites/org_1/site_1/dashboard#comment=thr_1",
     status: "open" as const,
     body: "Please check this chart.",
     anchor: { type: "page" },
@@ -86,7 +86,7 @@ describe("flamingo comments CLI workflows", () => {
   it("lists comment threads with --status, --route, --mention, and --limit", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "list",
-      databaseId: input.databaseId,
+      siteId: input.siteId,
       status: input.action === "list" ? (input.status ?? "open") : "open",
       route: input.action === "list" ? (input.route ?? null) : null,
       mention: input.action === "list" ? (input.mention ?? null) : null,
@@ -98,8 +98,8 @@ describe("flamingo comments CLI workflows", () => {
       [
         "comments",
         "list",
-        "--db",
-        "db_1",
+        "--site",
+        "site_1",
         "--status",
         "resolved",
         "--route",
@@ -115,7 +115,7 @@ describe("flamingo comments CLI workflows", () => {
     expect(res.code, res.stderr).toBe(0);
     expect(commentsManage).toHaveBeenCalledTimes(1);
     expect(commentsManage.mock.calls[0]![1]).toEqual<CommentsManageInput>({
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "list",
       status: "resolved",
       route: "/dashboard",
@@ -128,7 +128,7 @@ describe("flamingo comments CLI workflows", () => {
   it("rejects invalid --status and --limit locally with INVALID_QUERY", async () => {
     for (const status of ["closed", "pending", ""]) {
       const res = await runTestCli(
-        ["comments", "list", "--db", "db_1", "--status", status, "--json-errors"],
+        ["comments", "list", "--site", "site_1", "--status", status, "--json-errors"],
         { failOnConnect: true },
       );
       expect(res.code).toBe(1);
@@ -143,7 +143,7 @@ describe("flamingo comments CLI workflows", () => {
 
     for (const limit of ["0", "-5", "101", "12.5", "abc", "1e2", ""]) {
       const res = await runTestCli(
-        ["comments", "list", "--db", "db_1", `--limit=${limit}`, "--json-errors"],
+        ["comments", "list", "--site", "site_1", `--limit=${limit}`, "--json-errors"],
         { failOnConnect: true },
       );
       expect(res.code).toBe(1);
@@ -160,17 +160,17 @@ describe("flamingo comments CLI workflows", () => {
   it("gets a single comment thread", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "get",
-      databaseId: input.databaseId,
+      siteId: input.siteId,
       thread: makeThread({ id: "thr_42" }),
     }));
 
-    const res = await runTestCli(["comments", "get", "thr_42", "--db", "db_1"], {
+    const res = await runTestCli(["comments", "get", "thr_42", "--site", "site_1"], {
       backend: { commentsManage },
     });
 
     expect(res.code, res.stderr).toBe(0);
     expect(commentsManage).toHaveBeenCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "get",
       threadId: "thr_42",
     });
@@ -180,19 +180,19 @@ describe("flamingo comments CLI workflows", () => {
   it("posts a new comment thread with optional --quote", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "create",
-      databaseId: input.databaseId,
+      siteId: input.siteId,
       thread: makeThread({ id: "thr_new", route: "/pricing", body: "Typo here" }),
-      url: "https://example.test/sites/org_1/db_1/pricing#comment=thr_new",
+      url: "https://example.test/sites/org_1/site_1/pricing#comment=thr_new",
     }));
 
     const res = await runTestCli(
-      ["comments", "post", "/pricing", "Typo here", "--quote", "Enterprize plan", "--db", "db_1"],
+      ["comments", "post", "/pricing", "Typo here", "--quote", "Enterprize plan", "--site", "site_1"],
       { backend: { commentsManage } },
     );
 
     expect(res.code, res.stderr).toBe(0);
     expect(commentsManage).toHaveBeenCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "create",
       route: "/pricing",
       body: "Typo here",
@@ -206,7 +206,7 @@ describe("flamingo comments CLI workflows", () => {
       if (input.action === "reply") {
         return {
           action: "reply",
-          databaseId: input.databaseId,
+          siteId: input.siteId,
           threadId: input.threadId,
           reply: {
             id: "rep_1",
@@ -219,41 +219,41 @@ describe("flamingo comments CLI workflows", () => {
         };
       }
       if (input.action === "resolve") {
-        return { action: "resolve", databaseId: input.databaseId, thread: makeThread({ id: input.threadId, status: "resolved" }) };
+        return { action: "resolve", siteId: input.siteId, thread: makeThread({ id: input.threadId, status: "resolved" }) };
       }
       if (input.action === "reopen") {
-        return { action: "reopen", databaseId: input.databaseId, thread: makeThread({ id: input.threadId, status: "open" }) };
+        return { action: "reopen", siteId: input.siteId, thread: makeThread({ id: input.threadId, status: "open" }) };
       }
       throw new Error(`Unexpected action: ${input.action}`);
     });
 
-    const replyRes = await runTestCli(["comments", "reply", "thr_1", "Fixed!", "--db", "db_1"], {
+    const replyRes = await runTestCli(["comments", "reply", "thr_1", "Fixed!", "--site", "site_1"], {
       backend: { commentsManage },
     });
     expect(replyRes.code, replyRes.stderr).toBe(0);
     expect(commentsManage).toHaveBeenLastCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "reply",
       threadId: "thr_1",
       body: "Fixed!",
     });
 
-    const resolveRes = await runTestCli(["comments", "resolve", "thr_1", "--db", "db_1"], {
+    const resolveRes = await runTestCli(["comments", "resolve", "thr_1", "--site", "site_1"], {
       backend: { commentsManage },
     });
     expect(resolveRes.code, resolveRes.stderr).toBe(0);
     expect(commentsManage).toHaveBeenLastCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "resolve",
       threadId: "thr_1",
     });
 
-    const reopenRes = await runTestCli(["comments", "reopen", "thr_1", "--db", "db_1"], {
+    const reopenRes = await runTestCli(["comments", "reopen", "thr_1", "--site", "site_1"], {
       backend: { commentsManage },
     });
     expect(reopenRes.code, reopenRes.stderr).toBe(0);
     expect(commentsManage).toHaveBeenLastCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "reopen",
       threadId: "thr_1",
     });
@@ -262,14 +262,14 @@ describe("flamingo comments CLI workflows", () => {
   it("supports --dry-run offline without connecting for mutating commands", async () => {
     const cases: Array<{ argv: string[]; expectedCommand: string; expectedInput: Record<string, unknown> }> = [
       {
-        argv: ["comments", "post", "pricing", "Check copy", "--quote", "Free tier", "--db", "db_1", "--dry-run"],
+        argv: ["comments", "post", "pricing", "Check copy", "--quote", "Free tier", "--site", "site_1", "--dry-run"],
         expectedCommand: "comments post",
-        expectedInput: { databaseId: "db_1", action: "create", route: "/pricing", body: "Check copy", quote: "Free tier" },
+        expectedInput: { siteId: "site_1", action: "create", route: "/pricing", body: "Check copy", quote: "Free tier" },
       },
       {
-        argv: ["comments", "reply", "thr_1", "On it", "--db", "db_1", "--dry-run"],
+        argv: ["comments", "reply", "thr_1", "On it", "--site", "site_1", "--dry-run"],
         expectedCommand: "comments reply",
-        expectedInput: { databaseId: "db_1", action: "reply", threadId: "thr_1", body: "On it" },
+        expectedInput: { siteId: "site_1", action: "reply", threadId: "thr_1", body: "On it" },
       },
       {
         argv: ["comments", "resolve", "thr_1", "--dry-run"],
@@ -305,7 +305,7 @@ describe("flamingo comments CLI workflows", () => {
   it("enforces destructive confirmation for comments delete unless --force is passed", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "delete",
-      databaseId: input.databaseId,
+      siteId: input.siteId,
       threadId: input.action === "delete" ? input.threadId : "thr_1",
       ...(input.action === "delete" && input.replyId ? { replyId: input.replyId } : {}),
       deleted: true,
@@ -313,7 +313,7 @@ describe("flamingo comments CLI workflows", () => {
 
     // Non-interactive without --force fails closed before connecting.
     const refused = await runTestCli(
-      ["comments", "delete", "thr_1", "--db", "db_1", "--json-errors"],
+      ["comments", "delete", "thr_1", "--site", "site_1", "--json-errors"],
       { backend: { commentsManage }, isInteractive: false },
     );
     expect(refused.code).toBe(1);
@@ -325,7 +325,7 @@ describe("flamingo comments CLI workflows", () => {
     // Interactive decline aborts cleanly without connecting.
     const confirmDecline = vi.fn(async () => false);
     const aborted = await runTestCli(
-      ["comments", "delete", "thr_1", "rep_2", "--db", "db_1"],
+      ["comments", "delete", "thr_1", "rep_2", "--site", "site_1"],
       { backend: { commentsManage }, isInteractive: true, confirm: confirmDecline },
     );
     expect(aborted.code).toBe(1);
@@ -335,24 +335,24 @@ describe("flamingo comments CLI workflows", () => {
 
     // --force deletes a whole thread.
     const deletedThread = await runTestCli(
-      ["comments", "delete", "thr_1", "--db", "db_1", "--force"],
+      ["comments", "delete", "thr_1", "--site", "site_1", "--force"],
       { backend: { commentsManage }, isInteractive: false },
     );
     expect(deletedThread.code, deletedThread.stderr).toBe(0);
     expect(commentsManage).toHaveBeenLastCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "delete",
       threadId: "thr_1",
     });
 
     // --force deletes a single reply.
     const deletedReply = await runTestCli(
-      ["comments", "delete", "thr_1", "rep_2", "--db", "db_1", "--force"],
+      ["comments", "delete", "thr_1", "rep_2", "--site", "site_1", "--force"],
       { backend: { commentsManage }, isInteractive: false },
     );
     expect(deletedReply.code, deletedReply.stderr).toBe(0);
     expect(commentsManage).toHaveBeenLastCalledWith(expect.anything(), {
-      databaseId: "db_1",
+      siteId: "site_1",
       action: "delete",
       threadId: "thr_1",
       replyId: "rep_2",

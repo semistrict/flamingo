@@ -1,7 +1,7 @@
 import {
   FlamingoError,
   type AuditActor,
-  type DatabaseMeta,
+  type SiteMeta,
 } from "@flamingo/protocol";
 import { dispatchInheritedRoleSync, enqueueInheritedRoleSyncSync } from "./inherited-sync.ts";
 import {
@@ -18,7 +18,7 @@ export async function moveDatabase(
     folderId: string | null;
     actor?: AuditActor | null;
   },
-): Promise<DatabaseMeta> {
+): Promise<SiteMeta> {
   const res = await moveDatabases(deps, state, {
     databaseIds: [input.databaseId],
     folderId: input.folderId,
@@ -35,7 +35,7 @@ export async function moveDatabases(
     folderId: string | null;
     actor?: AuditActor | null;
   },
-): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+): Promise<{ moved: SiteMeta[]; folderId: string | null }> {
   const orgId = deps.getOrgId();
   const uniqueIds = [...new Set(input.databaseIds.map((id) => id.trim()).filter(Boolean))];
   if (uniqueIds.length === 0 || uniqueIds.length > 100) {
@@ -63,7 +63,7 @@ export async function moveDatabases(
     });
 
     const nowIso = new Date(nowMs).toISOString();
-    const movedList: DatabaseMeta[] = [];
+    const movedList: SiteMeta[] = [];
     const mirrors: Array<{
       databaseId: string;
       databaseName: string;
@@ -92,8 +92,8 @@ export async function moveDatabases(
           toFolderName: targetFolder?.name ?? null,
         };
         deps.recordAuditSync({
-          action: "database.move",
-          resourceType: "database",
+          action: "site.move",
+          resourceType: "site",
           resourceId: db.id,
           resourceName: db.name,
           actor: resolvedActor,
@@ -132,8 +132,8 @@ export async function moveDatabases(
       ...mirrorEvents.mirrors.flatMap((m) => [
         deps
           .recordDatabaseExternalAudit(orgId, m.databaseId, {
-            action: "database.move",
-            resourceType: "database",
+            action: "site.move",
+            resourceType: "site",
             resourceId: m.databaseId,
             resourceName: m.databaseName,
             actor: resolvedActor,

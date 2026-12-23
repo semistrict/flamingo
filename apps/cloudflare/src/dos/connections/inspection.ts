@@ -1,4 +1,4 @@
-import type { AuthContext, PageApi } from "@flamingo/protocol";
+import type { AuthContext, SiteApi } from "@flamingo/protocol";
 import {
   buildAwsOidcSummary,
   isAwsOidc,
@@ -77,9 +77,9 @@ export function findMaintainedGrantConsumer(
   const { connection } = stored;
   const isAdmin = Boolean(auth.member?.roles.includes("admin"));
   if (!isAdmin && !connection.maintainers.includes(auth.uid)) return null;
-  let api: PageApi | null = null;
+  let api: SiteApi | null = null;
   try {
-    api = JSON.parse(grant.policy) as PageApi;
+    api = JSON.parse(grant.policy) as SiteApi;
   } catch {
     api = null;
   }

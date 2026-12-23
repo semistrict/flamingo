@@ -4,7 +4,7 @@ import {
   doNames,
   type ApiAccessContext,
   type AuthContext,
-  type PageApiStatus,
+  type SiteApiStatus,
   type PersonalConnectionSummary,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
@@ -19,7 +19,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     org_id: bouncerOrgId,
     org_name: "Personal Connections Org",
     roles,
-    permissions: ["db:manage"],
+    permissions: ["site:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -31,8 +31,8 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
   const auth: AuthContext = {
     uid,
     orgId,
-    member: { id: `mem_${orgId}:${uid}`, roles, dbGrants: ["*"] },
-    dbRoles: [],
+    member: { id: `mem_${orgId}:${uid}`, roles, siteGrants: ["*"] },
+    siteRoles: [],
     principalType: "user",
     claims: { name: sub },
     session: null,
@@ -43,14 +43,14 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
   };
   const base = `${APP_ORIGIN}/v1/orgs/${orgId}`;
   const createDb = async (name: string) => {
-    const res = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+    const res = await SELF.fetch(`${APP_ORIGIN}/api/console/sites`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
     expect(res.status, await res.clone().text()).toBe(201);
     const meta = (await res.json()) as { id: string; name: string };
-    const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    const db = env.DATABASE_DO.getByName(doNames.site(orgId, meta.id));
     await applyTestRulesDo(db, auth, {
       rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
       indexes: [],
@@ -59,7 +59,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
       id: meta.id,
       name: meta.name,
       db,
-      apiBase: `${base}/dbs/${meta.id}/apis`,
+      apiBase: `${base}/sites/${meta.id}/apis`,
     };
   };
   return { uid, orgId, auth, headers, base, createDb };
@@ -174,7 +174,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       // 4. GET /apis on DB1 reflects ready state; DB1 proxy call succeeds with Alice's PAT
       const listDb1Res = await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers });
       expect(listDb1Res.status).toBe(200);
-      const listDb1 = (await listDb1Res.json()) as { apis: PageApiStatus[] };
+      const listDb1 = (await listDb1Res.json()) as { apis: SiteApiStatus[] };
       expect(listDb1.apis[0]).toMatchObject({
         id: "github",
         grantState: "ready",
@@ -257,7 +257,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
         label: "@ramon",
         placement: { kind: "bearer" },
       });
-      expect(consoleList.connections[0]!.grants.map((g) => g.databaseId).sort()).toEqual(
+      expect(consoleList.connections[0]!.grants.map((g) => g.siteId).sort()).toEqual(
         [db1.id, db2.id].sort(),
       );
     } finally {
@@ -1045,7 +1045,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
 
       const listSuspended = (await (
         await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })
-      ).json()) as { apis: PageApiStatus[] };
+      ).json()) as { apis: SiteApiStatus[] };
       expect(listSuspended.apis[0]).toMatchObject({
         id: "github",
         grantState: "needs_setup",
@@ -1185,7 +1185,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
         await SELF.fetch(`${APP_ORIGIN}/api/console/personal-connections`, { headers: alice.headers })
       ).json()) as { connections: PersonalConnectionSummary[] };
       const customConn = listAfterDbDelete.connections.find((c) => c.name === "customsvc");
-      expect(customConn?.grants.map((g) => g.databaseId)).toEqual([db1.id]);
+      expect(customConn?.grants.map((g) => g.siteId)).toEqual([db1.id]);
 
       // Confirm grant was actually pruned from MemberDO storage
       const storedAfterPrune = await env.MEMBER_DO.getByName(
@@ -1328,7 +1328,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
 
       // 3. GET /apis reports ready, and outbound proxy call uses Alice's personal PAT
       const listRes = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
       expect(listRes.apis[0]).toMatchObject({
         id: "github",
@@ -1450,7 +1450,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
 
       // 1. Before personal PAT: Alice sees grantState: "ready" (via org service key) AND personalConnection.supported = true
       const listBeforePat = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
       expect(listBeforePat.apis[0]).toMatchObject({
         id: "github",
@@ -1701,9 +1701,9 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
 
       // Verify M2 fields across org_oauth, aws (personalSupported: false), database-local headers, and none
       const listOAuth = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
-      const byId = (apis: PageApiStatus[], id: string) => apis.find((a) => a.id === id);
+      const byId = (apis: SiteApiStatus[], id: string) => apis.find((a) => a.id === id);
       expect(byId(listOAuth.apis, "github")).toMatchObject({
         grantState: "ready",
         connected: true,
@@ -1717,7 +1717,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       });
       expect(byId(listOAuth.apis, "local-key")).toMatchObject({
         grantState: "ready",
-        credentialSource: "database",
+        credentialSource: "site",
         personalSupported: false,
       });
       expect(byId(listOAuth.apis, "public-api")).toMatchObject({
@@ -1738,7 +1738,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(savePatRes.status, await savePatRes.clone().text()).toBe(200);
 
       const listWithPat = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
       expect(byId(listWithPat.apis, "github")).toMatchObject({
         grantState: "ready",
@@ -1761,7 +1761,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(firstDisc.status).toBe(200);
 
       const listAfterFirstDisc = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
       expect(byId(listAfterFirstDisc.apis, "github")).toMatchObject({
         grantState: "ready",
@@ -1784,7 +1784,7 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(secondDisc.status).toBe(200);
 
       const listAfterSecondDisc = (await (await SELF.fetch(`${db1.apiBase}`, { headers: alice.headers })).json()) as {
-        apis: PageApiStatus[];
+        apis: SiteApiStatus[];
       };
       expect(byId(listAfterSecondDisc.apis, "github")).toMatchObject({
         grantState: "needs_connect",

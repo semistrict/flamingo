@@ -58,7 +58,7 @@ export type CliCommandCategory =
   | "Security Rules & Indexes"
   | "Outside APIs & Secrets"
   | "Code & Bindings"
-  | "Orgs, Databases & Sessions";
+  | "Orgs, Sites & Sessions";
 
 /** What a running command can use. */
 export interface CliContext {
@@ -74,9 +74,9 @@ export interface CliContext {
   requireServerUrl(): string;
   /** Return the MCP endpoint URL for the configured server, or throw if missing/invalid. */
   requireMcpUrl(): string;
-  /** `--db` / `FLAMINGO_DATABASE_ID` / `.flamingo.json` / user config. */
-  defaultDatabaseId: string | undefined;
-  /** `--org` / `FLAMINGO_ORG_ID` / `.flamingo.json` / user config. */
+  /** `--site` / `FLAMINGO_SITE_ID` / `.flamingo.json` / Git remote / user config. */
+  defaultSiteId: string | undefined;
+  /** `--org` / `FLAMINGO_ORG_ID` / `.flamingo.json` / Git remote / user config. */
   defaultOrgId: string | undefined;
   /** Active named auth profile (`--profile` / `FLAMINGO_PROFILE` / config; default `"default"`). */
   profile: string;
@@ -89,10 +89,10 @@ export interface CliContext {
   connect(): Promise<FlamingoConnection>;
   /** Resolve a bearer token for native HTTP/WebSocket endpoints. */
   resolveToken(options?: { refresh?: boolean }): Promise<string>;
-  /** Resolve the active organization ID (`--org` / config, else fetched once via `org_overview`). */
+  /** Resolve the active organization ID (`--org` / config, else fetched once via `org_inspect`). */
   resolveOrgId(): Promise<string>;
-  /** Resolve a database name or ID (`db_*` passes through; names resolve via cached `org_inspect`). */
-  resolveDatabaseId(db?: string): Promise<string>;
+  /** Resolve a site name or ID (`site_*` passes through; names resolve via cached `org_inspect`). */
+  resolveSiteId(site?: string): Promise<string>;
   /** Custom WebSocket factory (for tests). */
   webSocketFactory?: WebSocketFactory;
   /** Custom fetch implementation (for tests). */
@@ -145,7 +145,7 @@ export function printJson(io: CliIo, value: unknown): void {
   io.stdout(raw);
 }
 
-/** Resolve `databaseId` (ID or friendly name) from the command line, env, or config. */
-export async function requireDatabaseId(ctx: CliContext): Promise<string> {
-  return ctx.resolveDatabaseId();
+/** Resolve `siteId` (ID or friendly name) from the command line, env, Git remote, or config. */
+export async function requireSiteId(ctx: CliContext): Promise<string> {
+  return ctx.resolveSiteId();
 }

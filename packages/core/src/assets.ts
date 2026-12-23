@@ -266,8 +266,8 @@ export function readAssetTextSlice(
  * (Objects stored before every database encrypted its data are named without a key id; they are
  * read by their stored name, never by one built here.)
  */
-export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string, keyId: string): string {
-  return `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}.${keyId}`;
+export function buildAssetObjectKey(orgId: string, siteId: string, assetId: string, keyId: string): string {
+  return `orgs/${orgId}/sites/${siteId}/assets/${assetId}.${keyId}`;
 }
 
 /** Web Crypto SHA-256 hex digest (Workers + Node compatible). */

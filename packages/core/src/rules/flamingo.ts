@@ -1,5 +1,5 @@
 import {
-  DatabaseRulesBundleSchema,
+  SiteRulesBundleSchema,
   RulesSourceSchema,
   FlamingoError,
   isGenericAgentDisplayName,
@@ -61,7 +61,7 @@ export function teamClaims(auth: AuthContext) {
 export function getEffectiveRoles(auth: AuthContext): string[] {
   const combined = auth.roleSimulation
     ? [...new Set(auth.roleSimulation.roles)]
-    : [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
+    : [...new Set([...(auth.member?.roles ?? []), ...(auth.siteRoles ?? [])])];
   if (!auth.enforceRules) return combined;
   const filtered = combined.filter((r) => !OWNER_ROLES.has(r));
   return filtered.length > 0 ? filtered : ["member"];
@@ -538,7 +538,7 @@ export type PrepareRulesResult =
  * Validate a rules bundle (`rules` source text plus index settings).
  */
 export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
-  const parsed = DatabaseRulesBundleSchema.safeParse(raw);
+  const parsed = SiteRulesBundleSchema.safeParse(raw);
   if (!parsed.success) {
     return {
       ok: false,

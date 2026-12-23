@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { renderSiteThemeHeadMarkup, type OrgThemeRecord, type PageThemeMode } from "@flamingo/protocol";
+import { renderSiteThemeHeadMarkup, type OrgThemeRecord, type SiteThemeMode } from "@flamingo/protocol";
 import { WebSocket as NodeWs } from "ws";
 import { WORKER_RUNTIME } from "./runtime/load-worker.ts";
 
@@ -68,7 +68,7 @@ export async function serveUpstreamSandboxRequest(
   emulatorOrigin: string,
   input: {
     request: Request;
-    sandbox: { auth: unknown; orgId: string; databaseId: string; hideChrome?: boolean; embed?: boolean };
+    sandbox: { auth: unknown; orgId: string; siteId: string; hideChrome?: boolean; embed?: boolean };
     token: string;
     route: string;
     search: string;
@@ -140,7 +140,7 @@ export async function serveUpstreamSandboxRequest(
     const rewritten = rewriteUpstreamHtml(rawHtml, sandboxBase);
     const themeMarkup = renderSiteThemeHeadMarkup(
       (input.themeRecord as OrgThemeRecord | null) ?? null,
-      (input.themeMode as PageThemeMode) ?? "inherit",
+      (input.themeMode as SiteThemeMode) ?? "inherit",
     );
     const finalHtml = input.injectHtml(rewritten, themeMarkup);
     return new Response(finalHtml, { status: upstreamRes.status, headers });

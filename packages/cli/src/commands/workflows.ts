@@ -8,7 +8,7 @@ import { CLI_META_COMMANDS } from "./workflows/cli-meta.ts";
 import { DOCS_COMMANDS } from "./workflows/docs.ts";
 import { COMMENTS_COMMANDS } from "./workflows/comments.ts";
 import { INBOX_COMMANDS } from "./workflows/inbox.ts";
-import { SITES_COMMANDS } from "./workflows/sites.ts";
+import { SITE_COMMANDS } from "./workflows/site.ts";
 import { WATCH_COMMANDS } from "./workflows/watch.ts";
 import { LOGS_COMMANDS } from "./workflows/logs.ts";
 import { ASSETS_COMMANDS } from "./workflows/assets.ts";
@@ -17,7 +17,6 @@ import { RULES_COMMANDS } from "./workflows/rules.ts";
 import { ROLES_COMMANDS } from "./workflows/roles.ts";
 import { THEME_COMMANDS } from "./workflows/theme.ts";
 import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
-import { DATABASE_COMMANDS } from "./workflows/database.ts";
 import { DEV_COMMANDS } from "./workflows/dev.ts";
 import { GIT_COMMANDS } from "./workflows/git.ts";
 import { ORG_TEAMS_COMMANDS } from "./workflows/org-teams.ts";
@@ -35,7 +34,7 @@ export {
   type SiteCheckFailure,
   type SiteCheckLogError,
   type SiteCheckReport,
-} from "./workflows/sites.ts";
+} from "./workflows/site.ts";
 export { formatLogEntry } from "./workflows/logs.ts";
 export {
   buildCommandSchema,
@@ -62,7 +61,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...DOCS_COMMANDS,
   ...COMMENTS_COMMANDS,
   ...INBOX_COMMANDS,
-  ...SITES_COMMANDS,
+  ...SITE_COMMANDS,
   ...WATCH_COMMANDS,
   ...LOGS_COMMANDS,
   ...ASSETS_COMMANDS,
@@ -71,7 +70,6 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...ROLES_COMMANDS,
   ...THEME_COMMANDS,
   ...CODE_BINDINGS_COMMANDS,
-  ...DATABASE_COMMANDS,
   ...ORG_TEAMS_COMMANDS,
   ...APIS_CONNECTIONS_COMMANDS,
 ];

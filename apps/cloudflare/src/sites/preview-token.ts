@@ -4,7 +4,7 @@ import { parseCookies } from "../http.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 
 /**
- * Short-lived, single-database, site-only cookie token used by `pages_preview` (Cloudflare
+ * Short-lived, single-site cookie token used by `site_preview` (Cloudflare
  * Browser Rendering) so the headless browser's shell can talk to `/rpc`, `/realtime`, and
  * `/v1/.../apis` as the previewed viewer without holding a full Bouncer session or OAuth token.
  *

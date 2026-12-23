@@ -10,7 +10,7 @@ import {
   type ActorAgentContext,
   type AuditActor,
   type AuthContext,
-  type DatabaseRulesBundle,
+  type SiteRulesBundle,
   type RecordEnvelope,
   type RulesTestInput,
   type RulesTestResult,
@@ -272,8 +272,8 @@ export class DatabaseRulesStore {
   }
 
   /** Serialized canonical rules bundle (for copy/template manifests). */
-  loadRulesBundleSync(): DatabaseRulesBundle {
-    return JSON.parse(serializeRulesBundle(this.loadRulesSync().bundle)) as DatabaseRulesBundle;
+  loadRulesBundleSync(): SiteRulesBundle {
+    return JSON.parse(serializeRulesBundle(this.loadRulesSync().bundle)) as SiteRulesBundle;
   }
 
   /** The active rules bound to this database's documents (for `get()` / `exists()`). */
@@ -394,8 +394,8 @@ export class DatabaseRulesStore {
       principalType: inputAuth.principalType,
       uid: inputAuth.uid,
       issuer: null,
-      member: { id: `mem_${orgId}:${inputAuth.uid}`, roles: inputAuth.roles, dbGrants: ["*"] },
-      dbRoles: inputAuth.dbRoles ?? [],
+      member: { id: `mem_${orgId}:${inputAuth.uid}`, roles: inputAuth.roles, siteGrants: ["*"] },
+      siteRoles: inputAuth.siteRoles ?? [],
       teams: [...slugs].map((slug) => ({ id: `simulated:${slug}`, slug, role: leads.has(slug) ? "lead" : "member" })),
       isGuest: inputAuth.isGuest ?? false,
       agent:

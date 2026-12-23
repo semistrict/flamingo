@@ -78,7 +78,7 @@ export function buildScheduleServiceAuth(
     uid: `sys_schedule:${schedule.id}`,
     issuer: null,
     member: null,
-    dbRoles: ["owner"],
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {

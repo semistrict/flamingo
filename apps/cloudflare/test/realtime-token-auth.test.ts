@@ -29,7 +29,7 @@ async function bootstrapDatabase(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -45,7 +45,7 @@ async function bootstrapDatabase(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
   const ownerAuth: AuthContext = {
@@ -53,8 +53,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -144,7 +144,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
 
     // Open an authenticated socket to verify presence does not leak to pending-auth sockets
     const ownerRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       { headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.ownerKey}` } },
     );
     expect(ownerRes.status).toBe(101);
@@ -154,7 +154,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
 
     // Cross-origin upgrade with NO cookie, NO bearer, NO ?token= (even requesting mode=inspector)
     const res = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime?mode=inspector`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime?mode=inspector`,
       {
         headers: {
           Upgrade: "websocket",
@@ -252,7 +252,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
     await ctx.dbStub.createRecord(ctx.ownerAuth, "tasks", { title: "Pipelined task" }, { id: "p1" });
 
     const res = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
     );
     expect(res.status).toBe(101);
@@ -290,7 +290,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
     const ctx = await bootstrapDatabase("pending-auth-invalid");
 
     const res = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
       { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
     );
     expect(res.status).toBe(101);
@@ -316,7 +316,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
     const ctx = await bootstrapDatabase("pending-auth-no-inspector");
 
     const res = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime?mode=inspector`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime?mode=inspector`,
       { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
     );
     expect(res.status).toBe(101);
@@ -380,14 +380,14 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
 
     // Malformed IDs rejected with 401 before touching any DO
     const badIdRes = await SELF.fetch(
-      "https://flamingo.test/v1/orgs/not-an-org/dbs/not-a-db/realtime",
+      "https://flamingo.test/v1/orgs/not-an-org/sites/not-a-db/realtime",
       { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
     );
     expect(badIdRes.status).toBe(401);
 
     // Non-existent database in a real org rejected with 401 before instantiating DatabaseDO
     const missingDbRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/db_does_not_exist_12345/realtime`,
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/db_does_not_exist_12345/realtime`,
       { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
     );
     expect(missingDbRes.status).toBe(401);
@@ -397,7 +397,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
     try {
       for (let i = 0; i < 32; i++) {
         const res = await SELF.fetch(
-          `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+          `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
           { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
         );
         expect(res.status).toBe(101);
@@ -406,7 +406,7 @@ describe("Realtime WebSocket pending-auth handshake (H1)", () => {
         sockets.push(ws);
       }
       const overflowRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+        `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime`,
         { headers: { Upgrade: "websocket", Origin: "https://app.example" } },
       );
       expect(overflowRes.status).toBe(429);

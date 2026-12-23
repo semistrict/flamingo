@@ -7,37 +7,37 @@ const previewAsRoles = z
   .array(z.string().min(1))
   .optional()
   .describe(
-    "Database owner only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
+    "Site owner only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
   );
 
 const previewAsUser = PreviewRoleUserInputSchema.optional().describe(
-  "Database owner only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
+  "Site owner only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
 );
 
-export const PAGES_PREVIEW_COMMANDS = [
+export const SITE_PREVIEW_COMMANDS = [
   defineCommand({
-    name: "pages_preview",
-    title: "Preview HTML / Hosted Page",
+    name: "site_preview",
+    title: "Preview HTML / Hosted Site",
     description: [
       "Render a deployed hosted site route or inline HTML in headless Chromium and return a PNG screenshot, contentHeight, console output, uncaught pageErrors, and failed/blocked requests so you can visually verify layout and fix runtime errors before sharing a site.",
-      "Pass { databaseId, route } to render a deployed hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
-      "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling deployed site assets work).",
-      "Pass { html } without databaseId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
+      "Pass { siteId, route } to render a deployed hosted site with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
+      "Pass { siteId, html } to preview unsaved draft HTML inside that site's live Flamingo sandbox (createSiteClient() and sibling deployed site assets work).",
+      "Pass { html } without siteId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
       "Follow org_inspect({ section: 'theme' }) styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
-      databaseId: z
+      siteId: z
         .string()
         .min(1)
         .optional()
-        .describe("Target database ID. Required for a saved route; optional for inline html."),
+        .describe("Target site ID. Required for a deployed route; optional for inline html."),
       route: z
         .string()
         .min(1)
         .max(2048)
         .optional()
-        .describe("Saved flamingo:pages route (e.g. '/' or '/tasks?tab=open'). Defaults to '/' when databaseId is given without html."),
+        .describe("Deployed site route (e.g. '/' or '/tasks?tab=open'). Defaults to '/' when siteId is given without html."),
       html: z
         .string()
         .min(1)
@@ -132,21 +132,21 @@ export const PAGES_PREVIEW_COMMANDS = [
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => {
-      if (!input.databaseId && !input.html) {
+      if (!input.siteId && !input.html) {
         throw new FlamingoError(
           "INVALID_QUERY",
-          "Provide 'databaseId' (to preview a hosted flamingo:pages route) or 'html' (to preview inline HTML).",
+          "Provide 'siteId' (to preview a deployed site route) or 'html' (to preview inline HTML).",
           {
-            hint: "Pass { databaseId, route: '/' } for a saved site page, { databaseId, html } for draft HTML in that database's sandbox, or { html } for standalone HTML.",
+            hint: "Pass { siteId, route: '/' } for a deployed site route, { siteId, html } for draft HTML in that site's sandbox, or { html } for standalone HTML.",
           },
         );
       }
-      if (input.route !== undefined && !input.databaseId) {
-        throw new FlamingoError("INVALID_QUERY", "'route' requires 'databaseId'.", {
-          hint: "Pass databaseId alongside route, or pass html alone for a standalone preview.",
+      if (input.route !== undefined && !input.siteId) {
+        throw new FlamingoError("INVALID_QUERY", "'route' requires 'siteId'.", {
+          hint: "Pass siteId alongside route, or pass html alone for a standalone preview.",
         });
       }
-      return backend.pagesPreview(auth, input);
+      return backend.sitePreview(auth, input);
     },
     formatResult: (result) => {
       const { screenshotBase64, ...meta } = result;

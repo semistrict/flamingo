@@ -1,4 +1,4 @@
-import { databaseCopyAuditDetails, type AuditActor } from "@flamingo/protocol";
+import type { AuditActor } from "@flamingo/protocol";
 import { billingPeriod, OPS_LEASE_RETURN_METRIC, STORAGE_LEASE_RETURN_METRIC } from "../org-quota.ts";
 import {
   getMetaSync,
@@ -50,8 +50,8 @@ export async function initializeDatabase(
     }
 
     deps.audit.recordSync({
-      action: "database.create",
-      resourceType: "database",
+      action: "site.create",
+      resourceType: "site",
       resourceId: input.databaseId,
       resourceName: input.name,
       actor: input.actor ?? {
@@ -208,8 +208,8 @@ export async function setDatabaseName(
     if (previousName === name) return false;
     setMetaValue(deps.sql, "name", name);
     deps.audit.recordSync({
-      action: "database.rename",
-      resourceType: "database",
+      action: "site.rename",
+      resourceType: "site",
       resourceId: dbMeta.databaseId,
       resourceName: name,
       actor: actor ?? { id: null, type: "system", source: "system" },

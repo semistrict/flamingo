@@ -9,7 +9,7 @@ import {
   FLUSH_PKT,
   ZERO_OID,
 } from "@flamingo/core/git";
-import { FlamingoError, type PageThemeMode } from "@flamingo/protocol";
+import { FlamingoError, type SiteThemeMode } from "@flamingo/protocol";
 import { inferMime } from "./assets.ts";
 
 export interface CollectedSiteFile {
@@ -79,7 +79,7 @@ export interface PushSiteToGitDeployOptions {
     spa?: boolean;
     hideChrome?: boolean;
     comments?: boolean;
-    theme?: PageThemeMode;
+    theme?: SiteThemeMode;
     cacheControl?: string;
   };
   message?: string;

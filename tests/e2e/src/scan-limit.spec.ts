@@ -30,7 +30,7 @@ test("a query past the scan cap is refused with a ready fix, and answers once th
   await writeRecords(org, databaseId, "events", events);
   const rare = events.filter((e) => e.data.kind === "rare").map((e) => e.id);
 
-  const refused = await org.mcp.fails("records_query", { databaseId, collection: "events", where: { kind: { $eq: "rare" } } });
+  const refused = await org.mcp.fails("records_query", { siteId: databaseId, collection: "events", where: { kind: { $eq: "rare" } } });
   expect(refused.code).toBe("SCAN_LIMIT_EXCEEDED");
   expect(refused.hint).toBeTruthy();
   expect(refused.details).toMatchObject({
@@ -49,7 +49,7 @@ test("a query past the scan cap is refused with a ready fix, and answers once th
   expect(answered.explain?.indexUsed).toContain("kind");
 
   // An unindexed filter on the same collection is still refused: the index covers only `kind`.
-  const stillRefused = await org.mcp.fails("records_query", { databaseId, collection: "events", where: { n: { $eq: 7 } } });
+  const stillRefused = await org.mcp.fails("records_query", { siteId: databaseId, collection: "events", where: { n: { $eq: 7 } } });
   expect(stillRefused).toBeInstanceOf(FlamingoCallError);
   expect(stillRefused.code).toBe("SCAN_LIMIT_EXCEEDED");
 });

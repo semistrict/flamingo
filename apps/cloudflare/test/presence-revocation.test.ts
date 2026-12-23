@@ -27,7 +27,7 @@ async function bootstrapDatabase(label: string) {
       principalId,
       principalType: "user",
       roles: [...roles],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
     });
   }
 
@@ -43,7 +43,7 @@ async function bootstrapDatabase(label: string) {
   ).apiKey;
 
   const dbMeta = await orgStub.createDatabase({ name: `db-${label}`, ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.site(orgId, dbMeta.id));
   await holdAlarms(dbStub);
 
   const ownerAuth: AuthContext = {
@@ -51,8 +51,8 @@ async function bootstrapDatabase(label: string) {
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
-    dbRoles: ["owner"],
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], siteGrants: ["*"] },
+    siteRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
@@ -157,7 +157,7 @@ function createWsReader(ws: WebSocket) {
 
 async function openRealtimeSocket(orgId: string, databaseId: string, token: string) {
   const res = await SELF.fetch(
-    `https://flamingo.test/v1/orgs/${orgId}/dbs/${databaseId}/realtime`,
+    `https://flamingo.test/v1/orgs/${orgId}/sites/${databaseId}/realtime`,
     { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } },
   );
   expect(res.status).toBe(101);
@@ -167,7 +167,7 @@ async function openRealtimeSocket(orgId: string, databaseId: string, token: stri
 }
 
 describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
-  it("evicts a presence-only viewer with revoked dbGrants and stops leaking presence updates", async () => {
+  it("evicts a presence-only viewer with revoked siteGrants and stops leaking presence updates", async () => {
     const ctx = await bootstrapDatabase("presence-revoke-grant");
     const owner = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey);
     const member = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey);
@@ -193,7 +193,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         principalId: ctx.memberId,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["db_other"],
+        siteGrants: ["db_other"],
       });
 
       const memberFrameCountBefore = member.reader.allFrames.length;
@@ -293,7 +293,7 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         principalId: ctx.memberId,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["db_other"],
+        siteGrants: ["db_other"],
       });
 
       member.ws.send(JSON.stringify({ op: "presence", page: "/after-revoke", name: "Member" }));
@@ -426,14 +426,14 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         member.reader.nextPresence((f) => f.viewers.length === 2),
       ]);
 
-      // Admin revokes Member's dbGrants while Member has NO subscriptions.
+      // Admin revokes Member's siteGrants while Member has NO subscriptions.
       const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.memberId));
       await memberDo.upsertMember({
         orgId: ctx.orgId,
         principalId: ctx.memberId,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["db_other"],
+        siteGrants: ["db_other"],
       });
 
       const memberFrameCountBefore = member.reader.allFrames.length;
@@ -469,14 +469,14 @@ describe("LiveQuery presence revocation and token expiry (Wave 41C)", () => {
         member.reader.nextPresence((f) => f.viewers.length === 2),
       ]);
 
-      // Admin revokes Member's dbGrants while Member has NO subscriptions.
+      // Admin revokes Member's siteGrants while Member has NO subscriptions.
       const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.memberId));
       await memberDo.upsertMember({
         orgId: ctx.orgId,
         principalId: ctx.memberId,
         principalType: "user",
         roles: ["member"],
-        dbGrants: ["db_other"],
+        siteGrants: ["db_other"],
       });
 
       // Call async liveQuery.listPresence() -> MUST refresh against MemberDO, evict Member, and omit Member.

@@ -80,9 +80,9 @@ export function parseEventFilter(input: string): Set<LiveQueryEventType> {
   return result;
 }
 
-export function buildRealtimeUrl(serverUrl: string, orgId: string, databaseId: string): string {
+export function buildRealtimeUrl(serverUrl: string, orgId: string, siteId: string): string {
   const url = new URL(
-    `/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId)}/realtime`,
+    `/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(siteId)}/realtime`,
     serverUrl,
   );
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -104,7 +104,7 @@ export type WatchOverflowFrame = Extract<LiveQueryServerFrame, { op: "overflow" 
 export interface WatchOptions {
   serverUrl: string;
   orgId: string;
-  databaseId: string;
+  siteId: string;
   token: string;
   sessionId?: string;
   thread?: string;
@@ -195,7 +195,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
     ...(options.maxEventsPerSecond !== undefined ? { maxEventsPerSecond: options.maxEventsPerSecond } : {}),
   };
 
-  const url = buildRealtimeUrl(options.serverUrl, options.orgId, options.databaseId);
+  const url = buildRealtimeUrl(options.serverUrl, options.orgId, options.siteId);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${options.token}`,
     ...(options.thread && !options.sessionId ? { [THREAD_HEADER]: options.thread } : {}),
@@ -355,7 +355,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
       if (!opened) {
         fail(
           new FlamingoError("UNAUTHENTICATED", `Could not connect to realtime endpoint ${url}: ${detail}`, {
-            hint: "Check your server URL, database ID, org ID, and sign-in ('npx @semistrict/flamingo status' or 'npx @semistrict/flamingo login').",
+            hint: "Check your server URL, site ID, org ID, and sign-in ('npx @semistrict/flamingo status' or 'npx @semistrict/flamingo login').",
           }),
         );
       } else {
@@ -369,7 +369,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
         const reason = evt.reason ? ` (${evt.reason})` : "";
         fail(
           new FlamingoError("UNAUTHENTICATED", `Realtime connection closed before opening (code ${evt.code ?? 1006})${reason}.`, {
-            hint: "Verify your sign-in ('npx @semistrict/flamingo login'), --org, and --db.",
+            hint: "Verify your sign-in ('npx @semistrict/flamingo login'), --org, and --site.",
           }),
         );
         return;

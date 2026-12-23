@@ -15,8 +15,8 @@ import type {
   BindingScheduleUpdateInput,
   CheckpointRecord,
   CreateSessionInput,
-  DatabaseAgentInfo,
-  DatabaseSummary,
+  SiteAgentInfo,
+  SiteSummary,
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
@@ -25,9 +25,9 @@ import type {
   LogsQueryResponse,
   LogsWatchInput,
   LogsWatchResponse,
-  PageApi,
-  PageApiStatus,
-  PageLogInput,
+  SiteApi,
+  SiteApiStatus,
+  SiteLogInput,
   QueryRequest,
   QueryResponse,
   ReadRecordAssetInput,
@@ -176,12 +176,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.sessions.touchAgent(auth);
   }
 
-  async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
+  async listActors(auth: AuthContext): Promise<SiteAgentInfo[]> {
     return this.stores.sessions.listActors(auth);
   }
 
   async getSiteContext(auth: AuthContext): Promise<{
-    agents: DatabaseAgentInfo[];
+    agents: SiteAgentInfo[];
     currentUser: {
       uid: string | null;
       name: string | null;
@@ -249,7 +249,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /** Record the console output and errors a hosted page reported while `auth` (its viewer) used it. */
-  async recordPageLogs(auth: AuthContext, input: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
+  async recordPageLogs(auth: AuthContext, input: SiteLogInput[]): Promise<{ accepted: number; dropped: number }> {
     return this.stores.observability.recordPageLogs(auth, input);
   }
 
@@ -644,8 +644,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     apiId: string,
   ): Promise<{
     id: string;
-    api: PageApi;
-    status: Omit<PageApiStatus, "connectUrl">;
+    api: SiteApi;
+    status: Omit<SiteApiStatus, "connectUrl">;
     consumer: Consumer | null;
   }> {
     return this.stores.apisRuntime.inspectPageApi(auth, apiId);
@@ -659,7 +659,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /** APIs this caller may invoke, with OAuth connection status. */
-  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
+  async listPageApis(auth: AuthContext): Promise<Array<Omit<SiteApiStatus, "connectUrl">>> {
     return this.stores.apisRuntime.listPageApis(auth);
   }
 
@@ -819,7 +819,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
   }
 
-  async summarize(auth: AuthContext, catalog: DatabaseSummarizeCatalog): Promise<DatabaseSummary> {
+  async summarize(auth: AuthContext, catalog: DatabaseSummarizeCatalog): Promise<SiteSummary> {
     return this.stores.lifecycle.summarize(auth, catalog);
   }
 

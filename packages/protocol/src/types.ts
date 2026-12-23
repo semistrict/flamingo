@@ -5,4 +5,4 @@ export * from "./types/assets.ts";
 export * from "./types/realtime.ts";
 export * from "./types/usage.ts";
 export * from "./types/audit.ts";
-export * from "./types/database.ts";
+export * from "./types/site.ts";

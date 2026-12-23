@@ -86,7 +86,7 @@ describe("Wave 31B — H1: Asset download sandbox & Content-Disposition hardenin
     const { databaseId, dbStub } = await org.createDatabase("h1-html");
 
     const uploadRes = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=evil.html`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=evil.html`,
       {
         method: "POST",
         headers: {
@@ -149,7 +149,7 @@ describe("Wave 31B — H1: Asset download sandbox & Content-Disposition hardenin
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
     const uploadRes = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=pic.png`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=pic.png`,
       {
         method: "POST",
         headers: {
@@ -180,7 +180,7 @@ describe("Wave 31B — H1: Asset download sandbox & Content-Disposition hardenin
     const { databaseId, dbStub } = await org.createDatabase("h1-smuggle-pdf");
 
     const smuggledRes = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=phish.png`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=phish.png`,
       {
         method: "POST",
         headers: {
@@ -194,7 +194,7 @@ describe("Wave 31B — H1: Asset download sandbox & Content-Disposition hardenin
     const { assetId: smuggledId } = (await smuggledRes.json()) as { assetId: string };
 
     const pdfRes = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=report.pdf`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=report.pdf`,
       {
         method: "POST",
         headers: {
@@ -393,7 +393,7 @@ describe("Wave 31B — M1: OAuth /register, /authorize CSRF, scope intersection,
       expect(wildcardRes.status).toBe(403);
       expect(((await wildcardRes.json()) as { error: { code: string } }).error.code).toBe("FORBIDDEN_SCOPE");
 
-      // 6. Same-origin POST with scope="org:read * db:manage" -> intersected to "org:read" (subset of client's registered scopes, never "*")
+      // 6. Same-origin POST with scope="org:read * site:manage" -> intersected to "org:read" (subset of client's registered scopes, never "*")
       const mixedRes = await SELF.fetch(`${APP_ORIGIN}/oauth/authorize`, {
         method: "POST",
         headers: {
@@ -403,7 +403,7 @@ describe("Wave 31B — M1: OAuth /register, /authorize CSRF, scope intersection,
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({ ...basePayload, scope: "org:read * db:manage" }),
+        body: JSON.stringify({ ...basePayload, scope: "org:read * site:manage" }),
       });
       expect(mixedRes.status).toBe(200);
       const { code } = (await mixedRes.json()) as { code: string };
@@ -424,7 +424,7 @@ describe("Wave 31B — M1: OAuth /register, /authorize CSRF, scope intersection,
       const tokenBody = (await exchangeRes.json()) as { access_token: string; scope: string };
       expect(tokenBody.scope).toBe("org:read");
       expect(tokenBody.scope).not.toContain("*");
-      expect(tokenBody.scope).not.toContain("db:manage");
+      expect(tokenBody.scope).not.toContain("site:manage");
     } finally {
       signedIn.restore();
     }
@@ -492,7 +492,7 @@ describe("Wave 31B — M3: Bounded streaming proxy asset upload", () => {
     );
 
     const res = await SELF.fetch(
-      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/assets/upload?filename=big.bin`,
+      `${ORIGIN}/v1/orgs/${org.orgId}/sites/${databaseId}/assets/upload?filename=big.bin`,
       {
         method: "POST",
         headers: {

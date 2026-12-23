@@ -2,7 +2,7 @@ import {
   FlamingoError,
   type AuditActor,
   type AuthContext,
-  type DatabaseMeta,
+  type SiteMeta,
   type OrgOverview,
 } from "@flamingo/protocol";
 import {
@@ -15,7 +15,7 @@ import {
 export function getDatabaseMetaSync(
   deps: OrgDatabasesDependencies,
   databaseId: string,
-): DatabaseMeta | null {
+): SiteMeta | null {
   const meta = deps.getMetaOrThrow();
   const row = selectCatalogRowSync(deps.sql, databaseId);
   if (!row) return null;
@@ -25,7 +25,7 @@ export function getDatabaseMetaSync(
 export async function getDatabaseMeta(
   deps: OrgDatabasesDependencies,
   databaseId: string,
-): Promise<DatabaseMeta | null> {
+): Promise<SiteMeta | null> {
   const meta = deps.getMetaOrThrow();
   let row = selectCatalogRowSync(deps.sql, databaseId);
   if (!row) return null;
@@ -83,12 +83,12 @@ async function readOverview(
 
   const guest = caller?.isGuest || caller?.member?.isGuest || caller?.member?.roles.includes("guest");
   if (guest && caller) {
-    const visible = deps.teams.guestDatabases(caller.uid ?? "", caller.member?.dbGrants ?? []);
+    const visible = deps.teams.guestDatabases(caller.uid ?? "", caller.member?.siteGrants ?? []);
     dbRows = dbRows.filter((row) => visible.has(row.id));
   }
   const themeVersion = deps.getOrgThemeVersionSync();
-  const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
-  const folders = deps.folders.listSync(meta.org_id, guest ? new Set(databases.map((db) => db.folderId)) : null);
+  const sites = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
+  const folders = deps.folders.listSync(meta.org_id, guest ? new Set(sites.map((site) => site.folderId)) : null);
   const agents = deps.oauth.listAgentSummariesSync();
   const oidcProviders = deps.oauth.listOidcProviderSummariesSync();
 
@@ -98,7 +98,7 @@ async function readOverview(
     orgSlug: meta.org_slug ?? null,
     siteSubdomainBase: deps.siteSubdomainBase(),
     plan: meta.plan,
-    ...(guest ? {} : { defaultDbAccess: deps.getDefaultDbAccessSync() }),
+    ...(guest ? {} : { defaultSiteAccess: deps.getDefaultDbAccessSync() }),
     ...(meta.temporary === 1
       ? {
           temporary: true,
@@ -106,7 +106,7 @@ async function readOverview(
             meta.temporary_expires_at !== null ? new Date(meta.temporary_expires_at).toISOString() : null,
         }
       : {}),
-    databases,
+    sites,
     folders,
     agents: guest ? [] : agents,
     oidcProviders: guest ? [] : oidcProviders,

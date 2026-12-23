@@ -114,7 +114,7 @@ describe("resolveServerFnAuth per-request deduplication", () => {
     const getMemberContext = vi.fn(async () => ({
       id: "mem_org_test:usr_1",
       roles: ["admin"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
       teams: [],
       isGuest: false,
     }));
@@ -131,7 +131,7 @@ describe("resolveServerFnAuth per-request deduplication", () => {
     const gate = Promise.withResolvers<{
       id: string;
       roles: string[];
-      dbGrants: string[];
+      siteGrants: string[];
       teams: [];
       isGuest: boolean;
     }>();
@@ -148,7 +148,7 @@ describe("resolveServerFnAuth per-request deduplication", () => {
     gate.resolve({
       id: "mem_org_test:usr_1",
       roles: ["admin"],
-      dbGrants: ["*"],
+      siteGrants: ["*"],
       teams: [],
       isGuest: false,
     });

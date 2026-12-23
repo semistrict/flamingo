@@ -5,7 +5,7 @@ Every Flamingo database doubles as a live web app host through its built-in `fla
 ```text
 https://<org>.<base>/<app>/               # Org subdomain (when SITE_SUBDOMAIN_BASE is set)
 https://<host>/s/<org>/<app>/             # Zero-config short path (automatic fallback)
-https://<host>/sites/<orgId>/<databaseId>/ # Immutable canonical URL (never breaks)
+https://<host>/sites/<orgId>/<siteId>/ # Immutable canonical URL (never breaks)
 ```
 
 This lets a **stock agent with zero external hosting setup** ship an interactive dashboard, approval queue, internal tool, or customer portal right next to the data it operates on.
@@ -16,12 +16,12 @@ Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links st
 
 1. **Org subdomain (`https://<org>.<base>/<app>/`):** Used automatically whenever the deployment sets `SITE_SUBDOMAIN_BASE` (for example `https://acme.flamingo.semistrict.com/issue-tracker/`) and both the organization and database have valid slugs.
 2. **Short path fallback (`https://<host>/s/<org>/<app>/`):** Works out of the box with zero wildcard DNS/TLS setup (including `localhost` and self-hosted `workerd` instances where `SITE_SUBDOMAIN_BASE` is unset).
-3. **Immutable canonical URL (`https://<host>/sites/<orgId>/<databaseId>/`):** Always reachable by opaque IDs, even if an organization or database slug is later renamed.
+3. **Immutable canonical URL (`https://<host>/sites/<orgId>/<siteId>/`):** Always reachable by opaque IDs, even if an organization or database slug is later renamed.
 
-- **Editable app slugs:** Every database receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Database Inspector** (Console), via MCP (`database_manage({ action: "update", databaseId, slug: "my-app" })`), or from the CLI:
+- **Editable app slugs:** Every database receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Database Inspector** (Console), via MCP (`site_manage({ action: "update", siteId, slug: "my-app" })`), or from the CLI:
 
   ```sh
-  npx @semistrict/flamingo database set-slug my-app --db <databaseId>
+  npx @semistrict/flamingo site set-slug my-app --site <siteId>
   ```
 
 - **Launch Day-1 starters from the terminal:** Browse all built-in interactive starter apps offline (zero network or credentials required) and launch any of them into a live database and hosted site in one command:
@@ -37,7 +37,7 @@ Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links st
 Give HTML pages in `flamingo:pages` an optional human-readable **`title`** (recommended for every page, either directly on the `flamingo:pages` record or under `pages.routes.<route>.title` in `flamingo.jsonc`):
 
 - **Sets `<title>` and readable page routes:** `title` sets the rendered page `<title>` and shell title. On non-root pages, omitting `route` (or supplying `title`) auto-generates a unique, DNS-safe **`slug`** and serves the page at `/<slug>` — so multi-page apps and agent-published docs get clean URLs without manually inventing paths.
-- **Changeable slugs with permanent redirects:** Both **page slugs** (`slug` on a `flamingo:pages` record) and **database slugs** (`database_manage({ action: "update", databaseId, slug })`) can be renamed anytime. Flamingo records every prior slug and automatically responds with **`308 Permanent Redirect`** to the current slug (preserving subpaths and query strings), so bookmarks and shared links never break.
+- **Changeable slugs with permanent redirects:** Both **page slugs** (`slug` on a `flamingo:pages` record) and **database slugs** (`site_manage({ action: "update", siteId, slug })`) can be renamed anytime. Flamingo records every prior slug and automatically responds with **`308 Permanent Redirect`** to the current slug (preserving subpaths and query strings), so bookmarks and shared links never break.
 
 ## How a Site Runs
 
@@ -110,15 +110,15 @@ Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs t
 2. Call `assets_write` with `action: "edit"` and exact `{ target, replacement }` edits.
 3. The live site serves the updated asset on the next load.
 
-### 3. Visually Preview & Interactively Test Before Sharing (`pages_preview` & `browser_*`)
+### 3. Visually Preview & Interactively Test Before Sharing (`site_preview` & `browser_*`)
 
 Agents can inspect how a page renders and interactively test workflows — without leaving MCP:
 
-- **One-shot visual preview (`pages_preview`):** `pages_preview({ databaseId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ databaseId, html }` for draft HTML before saving, or `{ html }` for standalone HTML.
-- **Interactive Playwright-style browser automation (`browser_*`):** Call `browser_navigate({ databaseId, route: "/" })` to start a persistent headless browser session and get a structured ARIA accessibility snapshot with `[ref=eN]` element references. Follow up with `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_press_key`, `browser_mouse_*_xy`, `browser_wait_for`, `browser_evaluate`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, and `browser_close`.
-- **Test as another user or role (database owners only):** By default, preview and `browser_*` tools interact as the logged-in user. Database owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to `browser_navigate` or `pages_preview` — or switch mid-session with `browser_set_role({ roles: ["viewer"] })` and reset with `browser_set_role({ roles: null })` — to verify Security Rules and viewer UI as a regular end user.
+- **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before saving, or `{ html }` for standalone HTML.
+- **Interactive Playwright-style browser automation (`browser_*`):** Call `browser_navigate({ siteId, route: "/" })` to start a persistent headless browser session and get a structured ARIA accessibility snapshot with `[ref=eN]` element references. Follow up with `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_press_key`, `browser_mouse_*_xy`, `browser_wait_for`, `browser_evaluate`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, and `browser_close`.
+- **Test as another user or role (database owners only):** By default, preview and `browser_*` tools interact as the logged-in user. Database owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to `browser_navigate` or `site_preview` — or switch mid-session with `browser_set_role({ roles: ["viewer"] })` and reset with `browser_set_role({ roles: null })` — to verify Security Rules and viewer UI as a regular end user.
 
-From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo pages preview --db db_... --route / --out preview.png` (and `--device mobile`) or `npx @semistrict/flamingo browser take-screenshot --out shot.png`. For fast automated self-verification and CI checks, run `npx @semistrict/flamingo sites check --db db_...` (or `--all` across every hosted site in your organization; also aliased as `pages check`) — it runs `pages_preview` and error-level `logs_read`, prints `{ ok, checked, failures }`, and exits non-zero if any site reports `pageErrors`, `consoleErrors`, `failedRequests`, or recent error logs. After publishing changes with `npx @semistrict/flamingo pages push`, open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors alongside those desktop/mobile preview checks.
+From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo site preview --site site_... --route / --out preview.png` (and `--device mobile`) or `npx @semistrict/flamingo browser take-screenshot --out shot.png`. For fast automated self-verification and CI checks, run `npx @semistrict/flamingo site check --site site_...` (or `--all` across every hosted site in your organization; also aliased as `pages check`) — it runs `site_preview` and error-level `logs_read`, prints `{ ok, checked, failures }`, and exits non-zero if any site reports `pageErrors`, `consoleErrors`, `failedRequests`, or recent error logs. After publishing changes with `npx @semistrict/flamingo pages push`, open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors alongside those desktop/mobile preview checks.
 
 Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_read` (or `npx @semistrict/flamingo logs -f`) when something breaks for a viewer.
 
@@ -225,7 +225,7 @@ Every HTML page in `flamingo:pages` automatically receives a `<style id="flaming
   - **Transparent page background:** Leave `html`, `body`, and outer page wrappers with no background color (transparent) and avoid wrapping the whole page in an outer card or border. The injected base sheet and any org `stylesheets`/`customCss` already provide the canvas, text color, and typography — keeping outer elements transparent lets custom org backgrounds (gradients, patterns, textures, and dark/light modes) shine through cleanly.
   - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--accent-surface`, `--warning-surface`, `--destructive-surface`, `--success-surface`, `--info-surface`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_inspect({ section: "theme" })` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
   - **Style inner surfaces consistently:** When an inner card, panel, or callout genuinely needs its own background, use semantic surface tokens (`var(--card)` / `var(--card-foreground)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.
-  - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `pages_preview` full-page captures and mobile scrolling.
+  - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `site_preview` full-page captures and mobile scrolling.
 - **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
 
 ### 9. Call Outside APIs
@@ -274,7 +274,7 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `route` | `string` | Route served under `/sites/:orgId/:databaseId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). Optional on non-root pages with `title` (auto-defaults to `"/<slug>"`). |
+| `route` | `string` | Route served under `/sites/:orgId/:siteId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). Optional on non-root pages with `title` (auto-defaults to `"/<slug>"`). |
 | `title` | `string` | Optional human-readable page title (recommended for HTML pages). Sets `<title>` and auto-generates a unique changeable `slug` on non-root pages. |
 | `slug` | `string` | Optional lowercase DNS-safe slug for non-root pages (`/<slug>`). Changeable anytime; all prior slugs redirect permanently (`308`). |
 | `contentType` | `string` | HTTP `Content-Type` header. |

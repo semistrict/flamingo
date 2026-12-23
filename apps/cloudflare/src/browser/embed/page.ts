@@ -77,7 +77,7 @@ export class EmbeddedPage {
     this.#http = new HttpTransport({
       url: location.origin,
       orgId: config.orgId,
-      databaseId: config.databaseId,
+      siteId: config.databaseId,
       mode: "embed",
       getToken: () => deps.credentials.credential(),
     });

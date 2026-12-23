@@ -31,7 +31,7 @@ interface LogsPanelProps {
   databaseId: string;
 }
 
-const SOURCE_LABELS: Record<LogSource, string> = { page: "Page", request: "Request", api: "Outside API", code: "Code" };
+const SOURCE_LABELS: Record<LogSource, string> = { site: "Site", request: "Request", api: "Outside API", code: "Code" };
 
 const LEVEL_TONES: Record<LogLevel, string> = {
   debug: "border-border bg-secondary/50 text-muted-foreground",
@@ -86,7 +86,7 @@ function downloadExportFile(content: string, filename: string, mimeType: string)
  * requests, and outside API failures, followed live.
  */
 export function LogsPanel({ databaseId }: LogsPanelProps) {
-  const base = `/api/console/databases/${encodeURIComponent(databaseId)}/logs`;
+  const base = `/api/console/sites/${encodeURIComponent(databaseId)}/logs`;
   const [filter, setFilter] = useState<LogFilter>({ minLevel: "", source: "", search: "" });
   const [search, setSearch] = useState("");
   const [entries, setEntries] = useState<LogEntry[]>([]);
@@ -275,7 +275,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
               Logs
             </CardTitle>
             <CardDescription>
-              Console output and errors from this database&rsquo;s pages as people use them, requests against it that
+              Console output and errors from this site as people use it, requests against it that
               failed, and outside API calls that failed. Kept for 7 days. Agents read the same log with{" "}
               <code className="font-mono text-xs">logs_read</code>.
             </CardDescription>

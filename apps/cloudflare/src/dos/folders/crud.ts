@@ -2,7 +2,7 @@ import {
   createId,
   FlamingoError,
   type AuditActor,
-  type DatabaseFolder,
+  type SiteFolder,
 } from "@flamingo/protocol";
 import { dispatchInheritedRoleSync, enqueueInheritedRoleSyncSync } from "./inherited-sync.ts";
 import {
@@ -19,7 +19,7 @@ export function listFoldersSync(
   sql: SqlStorage,
   orgId: string,
   visibleDatabaseFolderIds?: ReadonlySet<string | null | undefined> | null,
-): DatabaseFolder[] {
+): SiteFolder[] {
   const roleCounts = new Map(
     sql
       .exec<{ folder_id: string; role_count: number }>(
@@ -44,7 +44,7 @@ export function listFoldersSync(
   return folders.filter((f) => visibleDatabaseFolderIds.has(f.id));
 }
 
-export function getFolder(deps: OrgFoldersDependencies, folderId: string): DatabaseFolder | null {
+export function getFolder(deps: OrgFoldersDependencies, folderId: string): SiteFolder | null {
   const orgId = deps.getOrgId();
   const row = findFolderByIdSync(deps.sql, folderId);
   if (!row) return null;
@@ -60,7 +60,7 @@ export function getFolder(deps: OrgFoldersDependencies, folderId: string): Datab
 export function createFolder(
   deps: OrgFoldersDependencies,
   input: { name: string; actor?: AuditActor | null },
-): DatabaseFolder {
+): SiteFolder {
   const orgId = deps.getOrgId();
   const name = parseFolderName(input.name);
   const now = new Date().toISOString();
@@ -113,7 +113,7 @@ export async function renameFolder(
     name: string;
     actor?: AuditActor | null;
   },
-): Promise<DatabaseFolder> {
+): Promise<SiteFolder> {
   const orgId = deps.getOrgId();
   const name = parseFolderName(input.name);
   const nowMs = Date.now();
@@ -231,8 +231,8 @@ export async function deleteFolder(
       ...affected.map((db) =>
         deps
           .recordDatabaseExternalAudit(orgId, db.id, {
-            action: "database.move",
-            resourceType: "database",
+            action: "site.move",
+            resourceType: "site",
             resourceId: db.id,
             resourceName: db.name,
             actor: resolvedActor,

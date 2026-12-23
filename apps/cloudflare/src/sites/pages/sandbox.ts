@@ -1,4 +1,4 @@
-import { FlamingoError, renderSiteThemeHeadMarkup, type OrgThemeRecord, type PageThemeMode } from "@flamingo/protocol";
+import { FlamingoError, renderSiteThemeHeadMarkup, type OrgThemeRecord, type SiteThemeMode } from "@flamingo/protocol";
 import { assetStore } from "../../asset-store.ts";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
@@ -66,9 +66,9 @@ export async function serveSandbox(
     if (env.EMULATOR?.resolveLocalSitePage) {
       page = await env.EMULATOR.resolveLocalSitePage({
         orgId: sandbox.orgId,
-        databaseId: sandbox.databaseId,
+        siteId: sandbox.databaseId,
         route,
-        viewerIsOwner: Boolean(auth.dbRoles?.includes("owner") || auth.member?.roles.includes("admin")),
+        viewerIsOwner: Boolean(auth.siteRoles?.includes("owner") || auth.member?.roles.includes("admin")),
       });
     }
     if (!page) {
@@ -91,7 +91,7 @@ export async function serveSandbox(
   }
 
   const inject = isHtml(page.contentType);
-  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
   // Use the resolved content type, since even a .js URL can match an HTML SPA fallback.
   // Start R2 alongside HTML metadata unless a conditional request could avoid the read.
   const object = page.object;

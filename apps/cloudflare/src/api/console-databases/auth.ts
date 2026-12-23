@@ -18,7 +18,7 @@ export async function requireConsoleDbOwner(
     session,
     auth: caller,
     org: env.ORG_DO.getByName(doNames.org(session.orgId)),
-    db: env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId)),
+    db: env.DATABASE_DO.getByName(doNames.site(session.orgId, databaseId)),
   };
 }
 

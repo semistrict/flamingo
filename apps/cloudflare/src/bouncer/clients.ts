@@ -81,7 +81,7 @@ export async function createBouncerAgentClient(
         principalId: agentPrincipalId,
         principalType: "agent",
         roles: ["agent", "member"],
-        dbGrants: ["*"],
+        siteGrants: ["*"],
       }),
     ]);
   }

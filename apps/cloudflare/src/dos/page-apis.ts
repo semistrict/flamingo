@@ -1,12 +1,12 @@
 import {
   FlamingoError,
   isSecretRef,
-  PageApiSchema,
+  SiteApiSchema,
   resolveOAuthConfig,
   type AuthContext,
-  type PageApi,
-  type PageApiOAuth,
-  type PageApiStatus,
+  type SiteApi,
+  type SiteApiOAuth,
+  type SiteApiStatus,
   type RecordEnvelope,
   type SecretRef,
 } from "@flamingo/protocol";
@@ -73,7 +73,7 @@ export interface InstalledApi {
   path: string;
   /** Synthetic document envelope exposed as `resource` to `allow invoke` Security Rules. */
   record: RecordEnvelope;
-  api: PageApi;
+  api: SiteApi;
   updatedAt: string;
 }
 
@@ -146,7 +146,7 @@ export interface ApiOAuthStart {
  * client and endpoints issued them. Changing it invalidates stored secrets and connections, so a
  * owner editing an API cannot redirect credentials (theirs or viewers') to a new destination.
  */
-export function apiBinding(api: PageApi): string {
+export function apiBinding(api: SiteApi): string {
   const auth = api.auth;
   return JSON.stringify({
     hosts: [...api.hosts].sort(),
@@ -161,8 +161,8 @@ export function apiBinding(api: PageApi): string {
   });
 }
 
-export function parsePageApi(data: unknown): PageApi {
-  const parsed = PageApiSchema.safeParse(data);
+export function parsePageApi(data: unknown): SiteApi {
+  const parsed = SiteApiSchema.safeParse(data);
   if (!parsed.success) {
     throw new FlamingoError(
       "INVALID_QUERY",
@@ -176,7 +176,7 @@ export function parsePageApi(data: unknown): PageApi {
 }
 
 /** Field paths on an API manifest that may hold a runtime-entered `$secret`. */
-export function apiSecretFieldPaths(api: PageApi): Set<string> {
+export function apiSecretFieldPaths(api: SiteApi): Set<string> {
   const fields = new Set<string>();
   if (api.auth.type === "oauth2") {
     fields.add("auth.clientSecret");
@@ -193,7 +193,7 @@ export function apiSecretFieldPaths(api: PageApi): Set<string> {
 
 /** Replace secret-capable fields on `api` with masked `{ $secret: true, hint, setAt }` refs when set. */
 function maskApiDataWithHints(
-  api: PageApi,
+  api: SiteApi,
   hints: ReadonlyMap<string, { hint: string; setAt: string }>,
 ): Record<string, unknown> {
   const out = structuredClone(api) as unknown as Record<string, unknown>;
@@ -297,7 +297,7 @@ export class PageApiStore {
    * `_secrets` for that API are immediately dropped.
    */
   syncFromGitSync(
-    apis: ReadonlyArray<{ id: string; api: PageApi }>,
+    apis: ReadonlyArray<{ id: string; api: SiteApi }>,
     nowIso: string,
   ): { changed: boolean; reboundIds: string[]; removedIds: string[] } {
     const existingRows = this.sql
@@ -584,7 +584,7 @@ export class PageApiStore {
     };
   }
 
-  status(installed: InstalledApi, auth: AuthContext): Omit<PageApiStatus, "connectUrl"> {
+  status(installed: InstalledApi, auth: AuthContext): Omit<SiteApiStatus, "connectUrl"> {
     const { api } = installed;
     if (api.auth.type !== "oauth2") {
       return { id: installed.id, name: api.name ?? null, hosts: api.hosts, auth: api.auth.type, tokens: null, connected: null };
@@ -601,7 +601,7 @@ export class PageApiStore {
   }
 }
 
-function oauthAuth(installed: InstalledApi): PageApiOAuth {
+function oauthAuth(installed: InstalledApi): SiteApiOAuth {
   if (installed.api.auth.type !== "oauth2") {
     throw new FlamingoError("INVALID_QUERY", `Outside API '${installed.id}' does not sign in with OAuth.`);
   }

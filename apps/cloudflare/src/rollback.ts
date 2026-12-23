@@ -21,7 +21,7 @@ export async function rollbackDatabase(
   databaseId: string,
   checkpointId: string,
 ): Promise<{ restored: true; checkpointId: string; bookmark: string }> {
-  const stub = () => env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  const stub = () => env.DATABASE_DO.getByName(doNames.site(auth.orgId, databaseId));
   const { restart, ...rollback } = await stub().rollbackToCheckpoint(auth, checkpointId);
   if (restart) await recordInRestoredSession(() => stub().recordRestoredRollback(auth, rollback));
   return { restored: true, checkpointId: rollback.checkpointId, bookmark: rollback.bookmark };

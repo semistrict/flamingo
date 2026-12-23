@@ -1,4 +1,4 @@
-import type { PageAnchor, PagePointAnchor } from "@flamingo/protocol";
+import type { SiteAnchor, SitePointAnchor } from "@flamingo/protocol";
 import {
   buildCssSelector,
   collectTextNodes,
@@ -104,7 +104,7 @@ export function attachPageBridgeListeners(state: PageBridgeState): void {
         }
         const xRatio = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0.5;
         const yRatio = rect.height > 0 ? Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)) : 0.5;
-        const anchor: PagePointAnchor = {
+        const anchor: SitePointAnchor = {
           type: "point",
           selector: buildCssSelector(el),
           xRatio: Number(xRatio.toFixed(4)),
@@ -162,7 +162,7 @@ export function attachPageBridgeListeners(state: PageBridgeState): void {
 
 export function scrollToAnchor(
   state: PageBridgeState,
-  anchor: PageAnchor,
+  anchor: SiteAnchor,
   opts?: { pulse?: boolean; itemId?: string },
 ): void {
   const shouldPulse = opts?.pulse !== false;
