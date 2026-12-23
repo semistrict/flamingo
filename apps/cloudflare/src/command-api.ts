@@ -11,6 +11,7 @@ import {
   FlamingoError,
   THREAD_HEADER,
   isGenericAgentDisplayName,
+  toFlamingoError,
   type AuthContext,
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
@@ -270,7 +271,7 @@ export async function handleCommandApiRequest(
         : {}),
     });
   } catch (err) {
-    const flg = err instanceof FlamingoError ? err : new FlamingoError("UNAUTHENTICATED", String(err));
+    const flg = toFlamingoError(err);
     return jsonError(flg, {
       ...(flg.status === 401 ? { "WWW-Authenticate": "Bearer" } : {}),
       "Cache-Control": "no-store",

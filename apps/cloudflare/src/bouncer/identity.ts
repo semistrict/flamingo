@@ -13,6 +13,7 @@ import {
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { deriveOrgId, deriveUserId } from "../identity-ids.ts";
+import { InFlight } from "../in-flight.ts";
 import { getBouncerClient, isBouncerConfigured, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
@@ -133,7 +134,7 @@ const MAX_BOUNCER_ORG_SLUG_ENTRIES = 2_000;
 
 /** Isolate-memory TTL cache mapping `(issuer, bouncerOrgId)` -> Bouncer organization slug (or `null` when unavailable). */
 const bouncerOrgSlugCache = new Map<string, CachedBouncerOrgSlug>();
-const inFlightBouncerOrgSlugs = new Map<string, Promise<string | null>>();
+const bouncerOrgSlugLookups = new InFlight<string | null>();
 
 function bouncerOrgSlugKey(issuer: string, bouncerOrgId: string): string {
   return `${issuer.replace(/\/+$/, "")}|${bouncerOrgId}`;
@@ -169,7 +170,7 @@ export function invalidateBouncerOrgSlugCache(issuer: string, bouncerOrgId: stri
 /** Clear isolate-memory identity provisioning and org-slug caches (for tests). */
 export function clearBouncerIdentityCaches(): void {
   bouncerOrgSlugCache.clear();
-  inFlightBouncerOrgSlugs.clear();
+  bouncerOrgSlugLookups.clear();
   provisioned.clear();
 }
 
@@ -194,40 +195,23 @@ export async function resolveBouncerOrgSlug(
     return cached?.slug ?? null;
   }
 
-  let pending = inFlightBouncerOrgSlugs.get(key);
-  if (!pending) {
+  return bouncerOrgSlugLookups.run(key, async () => {
     const previousValidSlug = cached?.slug ?? null;
-    pending = getBouncerClient(env, resolvedOrigin)
-      .getOrg(bouncerOrgId)
-      .then((org) => {
-        const slug = normalizeOrgSlug(org?.slug);
-        setCachedBouncerOrgSlug(issuer, bouncerOrgId, slug);
-        return slug;
-      })
-      .catch(() => {
-        const latest = bouncerOrgSlugCache.get(key);
-        if (latest && latest.expiresAt > Date.now() && latest.slug) {
-          return latest.slug;
-        }
-        const preservedSlug = latest?.slug ?? previousValidSlug;
-        if (preservedSlug) {
-          setCachedBouncerOrgSlug(
-            issuer,
-            bouncerOrgId,
-            preservedSlug,
-            BOUNCER_ORG_SLUG_NEGATIVE_TTL_MS,
-          );
-          return preservedSlug;
-        }
-        setCachedBouncerOrgSlug(issuer, bouncerOrgId, null);
-        return null;
-      })
-      .finally(() => {
-        inFlightBouncerOrgSlugs.delete(key);
-      });
-    inFlightBouncerOrgSlugs.set(key, pending);
-  }
-  return pending;
+    try {
+      const org = await getBouncerClient(env, resolvedOrigin).getOrg(bouncerOrgId);
+      const slug = normalizeOrgSlug(org?.slug);
+      setCachedBouncerOrgSlug(issuer, bouncerOrgId, slug);
+      return slug;
+    } catch {
+      const latest = bouncerOrgSlugCache.get(key);
+      if (latest && latest.expiresAt > Date.now() && latest.slug) {
+        return latest.slug;
+      }
+      const preservedSlug = latest?.slug ?? previousValidSlug;
+      setCachedBouncerOrgSlug(issuer, bouncerOrgId, preservedSlug, BOUNCER_ORG_SLUG_NEGATIVE_TTL_MS);
+      return preservedSlug;
+    }
+  });
 }
 
 /**

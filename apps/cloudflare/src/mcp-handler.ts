@@ -3,9 +3,9 @@ import { createFlamingoMcpServer } from "@flamingo/mcp";
 import {
   createId,
   doNames,
-  FlamingoError,
   THREAD_HEADER,
   isGenericAgentDisplayName,
+  toFlamingoError,
   type AuthContext,
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
@@ -145,12 +145,11 @@ export async function handleMcpRequest(
       agentHint: { name: hintedName, kind: "coding", explicit: Boolean(explicitAgentName) },
     });
   } catch (err) {
-    const flg = err instanceof FlamingoError ? err : new FlamingoError("UNAUTHENTICATED", String(err));
+    const flg = toFlamingoError(err);
     return Response.json(flg.toEnvelope(), {
       status: flg.status,
-      headers: {
-        "WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}"`,
-      },
+      // Only a refused credential asks the client to sign in again.
+      headers: flg.status === 401 ? { "WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}"` } : {},
     });
   }
 

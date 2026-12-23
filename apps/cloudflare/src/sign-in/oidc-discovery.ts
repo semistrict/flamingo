@@ -1,6 +1,7 @@
 import { createRemoteJWKSet } from "jose";
 import { FlamingoError } from "@flamingo/protocol";
 import { readBoundedText } from "../http.ts";
+import { InFlight } from "../in-flight.ts";
 
 export interface OidcDiscoveryDocument {
   issuer: string;
@@ -22,7 +23,7 @@ const DISCOVERY_TIMEOUT_MS = 10_000;
 const MAX_DISCOVERY_BYTES = 128 * 1024;
 
 const discoveryCache = new Map<string, CachedDiscovery>();
-const inFlightDiscovery = new Map<string, Promise<OidcDiscoveryDocument>>();
+const discoveryLookups = new InFlight<OidcDiscoveryDocument>();
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 function isValidHttpUrl(raw: unknown): raw is string {
@@ -147,19 +148,11 @@ export async function getOidcDiscovery(issuer: string): Promise<OidcDiscoveryDoc
     return cached.doc;
   }
 
-  let pending = inFlightDiscovery.get(key);
-  if (!pending) {
-    pending = fetchDiscovery(key)
-      .then((doc) => {
-        discoveryCache.set(key, { doc, expiresAt: Date.now() + DISCOVERY_TTL_MS });
-        return doc;
-      })
-      .finally(() => {
-        inFlightDiscovery.delete(key);
-      });
-    inFlightDiscovery.set(key, pending);
-  }
-  return pending;
+  return discoveryLookups.run(key, async () => {
+    const doc = await fetchDiscovery(key);
+    discoveryCache.set(key, { doc, expiresAt: Date.now() + DISCOVERY_TTL_MS });
+    return doc;
+  });
 }
 
 /** Return a cached `jose` remote JWKS verifier for `jwksUri`. */
@@ -175,6 +168,6 @@ export function getOidcJwks(jwksUri: string): ReturnType<typeof createRemoteJWKS
 /** Clear cached OIDC discovery & JWKS handles (for tests). */
 export function clearOidcDiscoveryCache(): void {
   discoveryCache.clear();
-  inFlightDiscovery.clear();
+  discoveryLookups.clear();
   jwksCache.clear();
 }

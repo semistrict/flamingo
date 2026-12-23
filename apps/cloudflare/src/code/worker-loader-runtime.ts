@@ -15,10 +15,11 @@ import {
   type Watch,
 } from "@flamingo/core";
 import { COMPILER_VERSION, compilerModules, type CompileResult } from "@flamingo/code-compiler";
+import { InFlight } from "../in-flight.ts";
 import HARNESS_SOURCE from "./harness.js?raw";
 
 /** The compatibility date code isolates run at (the Worker's own). */
-const CODE_COMPATIBILITY_DATE = "2026-12-04";
+export const CODE_COMPATIBILITY_DATE = "2026-12-04";
 
 /** A binding's instance as the harness hands it over: its public face (a stub) and a control to end it. */
 type HarnessOpen =
@@ -39,7 +40,8 @@ interface Compiler {
 
 /** How many compiled modules (stored bindings, by key) an isolate of the Worker keeps. */
 const MAX_COMPILED_MODULES = 256;
-const compiledByKey = new Map<string, Promise<CompileResult>>();
+const compiledByKey = new Map<string, CompileResult>();
+const compiling = new InFlight<CompileResult>();
 
 /**
  * Runs code in Dynamic Worker Loader isolates: the harness plus the user's module, with no
@@ -124,25 +126,25 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
    * `module` compiled: a stored binding's (keyed) once per key, declarations included, kept for
    * later runs; anything else (`code_execute` code) as JavaScript only, unless `declarations`.
    */
-  #compile(module: CodeModule, declarations = false): Promise<CompileResult> {
-    const compile = (withDeclarations: boolean) =>
-      this.#compiler()
-        .compile(module.source, { declarations: withDeclarations })
-        .then((result) => plain(result));
-    if (!module.key) return compile(declarations);
-    const cached = compiledByKey.get(module.key);
+  async #compile(module: CodeModule, declarations = false): Promise<CompileResult> {
+    const compile = async (withDeclarations: boolean) =>
+      plain(await this.#compiler().compile(module.source, { declarations: withDeclarations }));
+    const { key } = module;
+    if (!key) return compile(declarations);
+    const cached = compiledByKey.get(key);
     if (cached) {
       // Most recently used last: the first entry is the one to evict.
-      compiledByKey.delete(module.key);
-      compiledByKey.set(module.key, cached);
+      compiledByKey.delete(key);
+      compiledByKey.set(key, cached);
       return cached;
     }
-    const compiling = compile(true);
-    compiledByKey.set(module.key, compiling);
     // A failure to compile at all (not syntax errors, which are a result) is not kept.
-    compiling.catch(() => compiledByKey.delete(module.key!));
-    while (compiledByKey.size > MAX_COMPILED_MODULES) compiledByKey.delete(compiledByKey.keys().next().value!);
-    return compiling;
+    return compiling.run(key, async () => {
+      const compiled = await compile(true);
+      compiledByKey.set(key, compiled);
+      while (compiledByKey.size > MAX_COMPILED_MODULES) compiledByKey.delete(compiledByKey.keys().next().value!);
+      return compiled;
+    });
   }
 
   /**

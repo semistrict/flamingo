@@ -108,15 +108,17 @@ export function isBouncerConfigured(env: Pick<Env, "BOUNCER_ORIGIN_SEED">): bool
   return Boolean(env.BOUNCER_ORIGIN_SEED?.trim());
 }
 
-const clientCache = new Map<string, BouncerClient>();
-
 /**
- * Memoized `@bouncer/client` web-app client for Flamingo served at `origin`. Flamingo's policy
+ * A `@bouncer/client` web-app client for Flamingo served at `origin`. Flamingo's policy
  * (orgs, roles, ...) is sealed into `/.well-known/bouncer.json`; the ML-DSA-65 origin key from
  * `BOUNCER_ORIGIN_SEED` signs every token request and seals the browser session cookie.
  *
  * Non-default-HTTPS origins (e.g. `http://localhost:8787`) or deployments with
  * `BOUNCER_PRIVATE_APP=true` register themselves directly with Bouncer as private apps.
+ *
+ * Build one per request and never keep it: a client shares its app-token request among its
+ * callers, and a promise is dead to every other request once the one that made it ends. What
+ * clients learn (discovery, keys, app token) they keep in a cache all of the isolate's share.
  */
 export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const seed = env.BOUNCER_ORIGIN_SEED?.trim();
@@ -137,80 +139,73 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
   const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
   const cookieDomain = resolveSessionCookieDomain(env, new URL(resolvedOrigin));
-  const cacheKey = JSON.stringify([
+  const webOptions: NonNullable<BouncerClientConfig["web"]> = {
+    afterLoginPath: "/console",
+    afterLogoutPath: "/",
+    ...(cookieDomain ? { cookieDomain } : {}),
+    // Private apps cannot serve RFC 9728 protected-resource metadata.
+    ...(!effectivePrivate
+      ? {
+          protectedResource: {
+            resource: `${resolvedOrigin}/mcp`,
+            scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
+          },
+        }
+      : {}),
+  };
+  const clientConfig: BouncerClientConfig & { appearance: BouncerAppearanceConfig } = {
+    origin: resolvedOrigin,
     issuer,
-    resolvedOrigin,
-    cookieDomain ?? "",
-    orgs,
+    originKey: { seed },
+    name: "Flamingo",
+    privacyPolicyUri: `${resolvedOrigin}/privacy`,
+    // Sealed into `/.well-known/bouncer.json` once `@bouncer/client` publishes `appearance` support.
+    appearance: FLAMINGO_BOUNCER_APPEARANCE,
     waitlist,
-    temporaryAccounts,
-    temporaryAccountTtlSec ?? null,
-    seed,
-    privateApp,
-    insecureHttp,
-  ]);
-  let client = clientCache.get(cacheKey);
-  if (!client) {
-    const webOptions: NonNullable<BouncerClientConfig["web"]> = {
-      afterLoginPath: "/console",
-      afterLogoutPath: "/",
-      ...(cookieDomain ? { cookieDomain } : {}),
-      // Private apps cannot serve RFC 9728 protected-resource metadata.
-      ...(!effectivePrivate
-        ? {
-            protectedResource: {
-              resource: `${resolvedOrigin}/mcp`,
-              scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
-            },
-          }
-        : {}),
-    };
-    const clientConfig: BouncerClientConfig & { appearance: BouncerAppearanceConfig } = {
-      origin: resolvedOrigin,
-      issuer,
-      originKey: { seed },
-      name: "Flamingo",
-      privacyPolicyUri: `${resolvedOrigin}/privacy`,
-      // Sealed into `/.well-known/bouncer.json` once `@bouncer/client` publishes `appearance` support.
-      appearance: FLAMINGO_BOUNCER_APPEARANCE,
-      waitlist,
-      orgs,
-      defaultRole: "member",
-      roles: FLAMINGO_BOUNCER_ROLES,
-      requestName: true,
-      requestUsername: true,
-      impersonationSupported: true,
-      // CLIs sign in with device login or temporary accounts under Flamingo's origin (docs/auth-and-sessions.md).
-      nativeClients: true,
-      deviceReturnUris: [`${resolvedOrigin}/console`, `${resolvedOrigin}/`],
-      ...(temporaryAccounts
-        ? {
-            temporaryAccounts: true,
-            temporaryTokenFormat: "short" as const,
-            temporaryAccountPow: "optional" as const,
-          }
-        : {}),
-      ...(temporaryAccountTtlSec !== undefined ? { temporaryAccountTtlSec } : {}),
-      offlineAccess: true,
-      ...(privateApp !== undefined ? { privateApp } : {}),
-      ...(insecureHttp ? { insecureHttp: true } : {}),
-      ...(Object.keys(webOptions).length > 0 ? { web: webOptions } : {}),
-    };
-    client = new BouncerClient(clientConfig);
-    clientCache.set(cacheKey, client);
-  }
-  return client;
+    orgs,
+    defaultRole: "member",
+    roles: FLAMINGO_BOUNCER_ROLES,
+    requestName: true,
+    requestUsername: true,
+    impersonationSupported: true,
+    // CLIs sign in with device login or temporary accounts under Flamingo's origin (docs/auth-and-sessions.md).
+    nativeClients: true,
+    deviceReturnUris: [`${resolvedOrigin}/console`, `${resolvedOrigin}/`],
+    ...(temporaryAccounts
+      ? {
+          temporaryAccounts: true,
+          temporaryTokenFormat: "short" as const,
+          temporaryAccountPow: "optional" as const,
+        }
+      : {}),
+    ...(temporaryAccountTtlSec !== undefined ? { temporaryAccountTtlSec } : {}),
+    offlineAccess: true,
+    ...(privateApp !== undefined ? { privateApp } : {}),
+    ...(insecureHttp ? { insecureHttp: true } : {}),
+    ...(Object.keys(webOptions).length > 0 ? { web: webOptions } : {}),
+  };
+  return new BouncerClient(clientConfig);
 }
 
 /* ----------------------------- BouncerError -> FlamingoError ----------------------------- */
 
-/** Map an SDK token/verification failure onto `UNAUTHENTICATED` / `TOKEN_EXPIRED`. */
+/**
+ * Map an SDK token/verification failure onto `UNAUTHENTICATED` / `TOKEN_EXPIRED`, or onto
+ * `UPSTREAM_UNAVAILABLE` when Bouncer itself failed, which says nothing about the token.
+ */
 function toAuthError(err: unknown, label: string): unknown {
   if (!(err instanceof BouncerError)) return err;
+  const options = { details: { bouncerCode: err.code }, cause: err };
+  if (err.status !== undefined && err.status >= 500) {
+    return new FlamingoError("UPSTREAM_UNAVAILABLE", `${label} could not be checked: ${err.message}`, {
+      ...options,
+      hint: "The sign-in service is unavailable. Keep your credentials and retry with backoff.",
+    });
+  }
   return new FlamingoError(
     err.code === "token_expired" ? "TOKEN_EXPIRED" : "UNAUTHENTICATED",
     `${label}: ${err.message}`,
-    { details: { bouncerCode: err.code }, cause: err },
+    options,
   );
 }
 

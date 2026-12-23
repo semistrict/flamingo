@@ -9,6 +9,7 @@ import { orgMemberOnly } from "../auth.ts";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { contentCacheControl } from "../content-cache.ts";
+import { InFlight } from "../in-flight.ts";
 import type { DatabaseSitePreviewState } from "../dos/org-do.ts";
 import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
 
@@ -17,8 +18,7 @@ const SITE_PREVIEW_HEIGHT = 800;
 const SITE_PREVIEW_WAIT_MS = 500;
 
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
-const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
-
+const renders = new InFlight<Uint8Array<ArrayBuffer>>();
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
@@ -128,72 +128,62 @@ export async function renderOrServeSitePreview(input: {
 
   const resolvedTheme = resolveOrgTheme(state.orgThemeRecord);
   const colorScheme = resolvedTheme.appearance === "light" ? "light" : "dark";
-  const inflightKey = `${auth.orgId}:${databaseId}:${expectedVersion}:${forceRefresh ? "refresh" : "std"}`;
+  const render = async () => {
+    const result = await previewPage(
+      env,
+      origin,
+      // A sealed preview cookie requires a non-empty UID. Use a reserved synthetic
+      // principal, independent of the requester, with roles pinned on every refresh.
+      {
+        orgId: auth.orgId,
+        uid: "flamingo:site-preview",
+        principalType: "user",
+        issuer: null,
+        member: { id: "flamingo:site-preview", roles: [], siteGrants: [databaseId] },
+        siteRoles: ["member"],
+        roleSimulation: {
+          roles: ["member"],
+          authorizedByUid: "flamingo:site-preview",
+          authorizedByPrincipalType: "service",
+        },
+        enforceRules: true,
+        agent: null,
+        session: null,
+        claims: {},
+        scopes: ["data:read"],
+      },
+      {
+        siteId: databaseId,
+        route: siteRoute,
+        device: "desktop",
+        width: SITE_PREVIEW_WIDTH,
+        height: SITE_PREVIEW_HEIGHT,
+        deviceScaleFactor: 1,
+        fullPage: false,
+        colorScheme,
+        waitMs: SITE_PREVIEW_WAIT_MS,
+        hideChrome: true,
+      },
+      launcher,
+    );
+    const pngBytes = base64ToBytes(result.screenshotBase64);
+    // Where and under which key, asked right before writing (its current data key).
+    const target = await dbStub.sitePreviewObject();
+    await store.put(target.ref, pngBytes, { contentType: "image/png" });
+    await orgStub.setDatabaseSitePreview({
+      databaseId,
+      objectKey: target.ref.objectKey,
+      keyId: target.keyId,
+      previewVersion: expectedVersion,
+    });
+    return pngBytes;
+  };
 
   try {
-    let renderPromise = !forceRefresh ? inflightRenders.get(inflightKey) : undefined;
-    if (!renderPromise) {
-      renderPromise = (async () => {
-        try {
-          const result = await previewPage(
-            env,
-            origin,
-            // A sealed preview cookie requires a non-empty UID. Use a reserved synthetic
-            // principal, independent of the requester, with roles pinned on every refresh.
-            {
-              orgId: auth.orgId,
-              uid: "flamingo:site-preview",
-              principalType: "user",
-              issuer: null,
-              member: { id: "flamingo:site-preview", roles: [], siteGrants: [databaseId] },
-              siteRoles: ["member"],
-              roleSimulation: {
-                roles: ["member"],
-                authorizedByUid: "flamingo:site-preview",
-                authorizedByPrincipalType: "service",
-              },
-              enforceRules: true,
-              agent: null,
-              session: null,
-              claims: {},
-              scopes: ["data:read"],
-            },
-            {
-              siteId: databaseId,
-              route: siteRoute,
-              device: "desktop",
-              width: SITE_PREVIEW_WIDTH,
-              height: SITE_PREVIEW_HEIGHT,
-              deviceScaleFactor: 1,
-              fullPage: false,
-              colorScheme,
-              waitMs: SITE_PREVIEW_WAIT_MS,
-              hideChrome: true,
-            },
-            launcher,
-          );
-          const pngBytes = base64ToBytes(result.screenshotBase64);
-          // Where and under which key, asked right before writing (its current data key).
-          const target = await dbStub.sitePreviewObject();
-          await store.put(target.ref, pngBytes, { contentType: "image/png" });
-          await orgStub.setDatabaseSitePreview({
-            databaseId,
-            objectKey: target.ref.objectKey,
-            keyId: target.keyId,
-            previewVersion: expectedVersion,
-          });
-          return pngBytes;
-        } finally {
-          if (inflightRenders.get(inflightKey) === renderPromise) {
-            inflightRenders.delete(inflightKey);
-          }
-        }
-      })();
-
-      inflightRenders.set(inflightKey, renderPromise);
-    }
-
-    const pngBytes = await renderPromise;
+    // A forced refresh asks for a new screenshot, so it never takes one already under way.
+    const pngBytes = await (forceRefresh
+      ? render()
+      : renders.run(`${auth.orgId}:${databaseId}:${expectedVersion}`, render));
     return pngResponse(pngBytes, {
       etag,
       cacheControl,
