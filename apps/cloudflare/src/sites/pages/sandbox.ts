@@ -60,12 +60,22 @@ export async function serveSandbox(
     });
   }
 
-  let page: ResolvedSitePage | null;
+  let page: ResolvedSitePage | null = null;
   try {
     const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
-    page = await timing.measure("page", () =>
-      databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
-    );
+    if (env.EMULATOR?.resolveLocalSitePage) {
+      page = await env.EMULATOR.resolveLocalSitePage({
+        orgId: sandbox.orgId,
+        databaseId: sandbox.databaseId,
+        route,
+        viewerIsOwner: Boolean(auth.dbRoles?.includes("owner") || auth.member?.roles.includes("admin")),
+      });
+    }
+    if (!page) {
+      page = await timing.measure("page", () =>
+        databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
+      );
+    }
   } catch (err) {
     headers.set("Cache-Control", "no-store");
     return jsonError(err, headers);

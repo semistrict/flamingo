@@ -21,9 +21,6 @@ const CHECK_CLOSED_MS = 15_000;
 const LONGEST_RETRY_MS = 30_000;
 /** What went wrong in an open page may go wrong again at once: least time between asking about it. */
 const RECHECK_GAP_MS = 5_000;
-/** A copy takes as long as its database is large; another request may be making the same one. */
-const CLONE_RETRY_MS = 2_000;
-const CLONE_ATTEMPTS = 45;
 const PROMPTS_PER_WINDOW = 10;
 const PROMPT_WINDOW_MS = 10_000;
 
@@ -89,28 +86,13 @@ export class EmbedSession implements HostRequests {
     return this.#tools.call(call);
   }
 
-  async onClone({ id, name, key }: Extract<EmbedHostMessage, { type: "clone" }>): Promise<EmbedFrameMessage> {
-    try {
-      const page = this.#page;
-      if (!page) throw new FlamingoError("UNAUTHENTICATED", "The page is not open, so it can't be copied.");
-      const { url, partial } = await this.#clone(page, { name, key });
-      return { type: "clone-result", id, ok: true, url, ...(partial ? { partial } : {}) };
-    } catch (err) {
-      return { type: "clone-result", id, ok: false, error: toFlamingoError(err).message };
-    }
-  }
-
-  /** The same `key` always means the same copy, so asking again is safe. */
-  async #clone(page: EmbeddedPage, input: { name: string; key: string }) {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await page.clone(input);
-      } catch (err) {
-        const { code, retryable } = toFlamingoError(err);
-        if (attempt === CLONE_ATTEMPTS || !(code === "VERSION_CONFLICT" || retryable)) throw err;
-        await new Promise((resolve) => setTimeout(resolve, CLONE_RETRY_MS));
-      }
-    }
+  async onClone({ id }: Extract<EmbedHostMessage, { type: "clone" }>): Promise<EmbedFrameMessage> {
+    return {
+      type: "clone-result",
+      id,
+      ok: false,
+      error: "Database cloning is no longer supported; use Git to fork a database.",
+    };
   }
 
   #suggestPrompt(text: unknown, label: unknown): void {

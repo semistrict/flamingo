@@ -98,7 +98,7 @@ describe("flamingo search & schema (offline)", () => {
     const synonymCases: Array<[string, string[]]> = [
       ["logs", ["logs"]],
       ["tables", ["records query", "records mutate", "records get"]],
-      ["deploy", ["pages push", "sync"]],
+      ["deploy", ["deploy"]],
       ["theme", ["org theme push", "org theme pull", "org inspect", "org set-theme"]],
       ["team", ["teams list", "teams create", "teams update", "teams delete"]],
       ["oauth", ["login", "auth scopes", "connections connect"]],
@@ -469,12 +469,8 @@ describe("universal --dry-run & destructive guard", () => {
 
   it("refuses --dry-run on every workflow without supportsDryRun (including records delete) before executing", async () => {
     const expectedDryRunWorkflows = new Set([
-      "sync",
-      "pull",
+      "seed",
       "deploy",
-      "starters launch",
-      "pages push",
-      "pages pull",
       "pages set-slug",
       "pages rename",
       "pages delete",
@@ -492,7 +488,6 @@ describe("universal --dry-run & destructive guard", () => {
       "org theme push",
       "code run",
       "database create",
-      "database clone",
       "database rename",
       "database set-slug",
       "database checkpoint",
@@ -627,17 +622,8 @@ describe("universal --dry-run & destructive guard", () => {
     expect(connSuspend).toHaveBeenCalledTimes(1);
   });
 
-  it("guards destructive native workflows (records delete, sync --prune, pages push --prune, pull --clean, pages pull --clean) while respecting --dry-run", async () => {
-    const projectDir = join(workDir, "proj");
-    const pagesDir = join(projectDir, "pages");
-    await mkdir(pagesDir, { recursive: true });
-    await writeFile(
-      join(projectDir, "flamingo.jsonc"),
-      JSON.stringify({ schemaVersion: 1, name: "demo", pages: { dir: "pages" } }),
-    );
-    await writeFile(join(pagesDir, "index.html"), "<h1>Hi</h1>");
-
-    // 1. records delete: blocked without --force, prompts interactively, succeeds with --force
+  it("guards destructive native workflows (records delete) while respecting --force and interactive confirmation", async () => {
+    // records delete: blocked without --force, prompts interactively, succeeds with --force
     const delBlocked = await runTestCli(["records", "delete", "tasks/t1", "--db", "db_1", "--json-errors"], {
       failOnConnect: true,
     });
@@ -673,106 +659,6 @@ describe("universal --dry-run & destructive guard", () => {
     });
     expect(delForced.code, delForced.stderr).toBe(0);
     expect(recordsMutate).toHaveBeenCalledTimes(1);
-
-    // 2. sync --prune: blocked without --force, allowed on --dry-run without --force
-    const syncBlocked = await runTestCli(["sync", projectDir, "--prune", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(syncBlocked.code).toBe(1);
-    expect(syncBlocked.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(syncBlocked.stderr)).toMatchObject({
-      error: { code: "INVALID_QUERY", details: { command: "sync --prune", destructive: true } },
-    });
-
-    const syncDry = await runTestCli(["sync", projectDir, "--prune", "--dry-run"], { failOnConnect: true });
-    expect(syncDry.code, syncDry.stderr).toBe(0);
-    expect(JSON.parse(syncDry.stdout)).toMatchObject({ dryRun: true, offline: true });
-
-    // 3. pull --clean: blocked without --force, allowed on --dry-run without --force, allowed with --force
-    const pullDir = join(workDir, "pulled");
-    await mkdir(join(pullDir, "pages"), { recursive: true });
-    await writeFile(join(pullDir, "pages", "stale.html"), "<p>stale</p>");
-
-    const pullBlocked = await runTestCli(["pull", pullDir, "--clean", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(pullBlocked.code).toBe(1);
-    expect(pullBlocked.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(pullBlocked.stderr)).toMatchObject({
-      error: { code: "INVALID_QUERY", details: { command: "pull --clean", destructive: true } },
-    });
-
-    const pullBackend: Partial<FlamingoBackend> = {
-      orgOverview: async () =>
-        ({
-          orgId: "org_1",
-          name: "Acme",
-          plan: "pro",
-          databases: [{ id: "db_1", orgId: "org_1", ownerId: null, name: "Demo", folderId: null, createdAt: "2026-01-01T00:00:00Z" }],
-          folders: [],
-          agents: [],
-          oidcProviders: [],
-          quota: {
-            opsLimit: 100_000,
-            opsUsed: 0,
-            opsRemaining: 100_000,
-            storageBytesUsed: 0,
-            storageBytesLimit: 1_000_000_000,
-            resetsAt: "2027-01-01T00:00:00.000Z",
-          },
-        }) as OrgOverview,
-      databaseSummary: async () =>
-        ({
-          id: "db_1",
-          name: "Demo",
-          orgId: "org_1",
-          template: null,
-        }) as unknown as Awaited<ReturnType<FlamingoBackend["databaseSummary"]>>,
-      rulesGet: async () =>
-        ({
-          version: 1,
-          rules: "",
-          indexes: [],
-          indexedFields: [],
-          fullTextFields: [],
-          vectorFields: [],
-        }) as unknown as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>,
-      apisList: async () => ({ apis: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["apisList"]>>,
-      bindingsList: async () => ({ bindings: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["bindingsList"]>>,
-      templatesList: async () => [] as unknown as Awaited<ReturnType<FlamingoBackend["templatesList"]>>,
-      recordsQuery: async () => ({
-        ...emptyPage,
-        records: [
-          {
-            id: "pg_index",
-            path: "flamingo:pages/pg_index",
-            collection: "flamingo:pages",
-            version: 1,
-            ownerId: null,
-            sessionId: null,
-            createdBy: null,
-            updatedBy: null,
-            createdAt: "2026-01-01T00:00:00Z",
-            updatedAt: "2026-01-01T00:00:00Z",
-            data: { route: "/index.html", contentType: "text/html; charset=utf-8", body: "<h1>Live</h1>" },
-          },
-        ],
-      }),
-    };
-
-    const pullDry = await runTestCli(["pull", pullDir, "--clean", "--dry-run", "--db", "db_1"], {
-      backend: pullBackend,
-    });
-    expect(pullDry.code, pullDry.stderr).toBe(0);
-    expect(JSON.parse(pullDry.stdout)).toMatchObject({ dryRun: true });
-    // Stale file still exists after dry-run
-    expect(await readFile(join(pullDir, "pages", "stale.html"), "utf8")).toBe("<p>stale</p>");
-
-    const pullForced = await runTestCli(["pull", pullDir, "--clean", "--force", "--no-link", "--db", "db_1"], {
-      backend: pullBackend,
-    });
-    expect(pullForced.code, pullForced.stderr).toBe(0);
-    await expect(readFile(join(pullDir, "pages", "stale.html"), "utf8")).rejects.toThrow();
   });
 
   it("redacts plain-string headers, query, defaultHeaders, credential-like field names, and nested $secret on --dry-run", async () => {

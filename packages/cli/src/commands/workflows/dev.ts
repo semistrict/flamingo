@@ -1,12 +1,14 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { FlamingoError } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  MAX_BATCH_OPS,
+  type BatchOperation,
+  type ProjectSeedDocument,
+} from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
-import { connectFlamingo } from "../../connection.ts";
-import { pushSiteDirectoryToGitDeploy } from "../../git-deploy.ts";
-import { syncProject, watchProjectDirectory, type SyncSection } from "../../project.ts";
+import { loadProject, loadSeedDocuments } from "../../project/load.ts";
 import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { deriveProjectDatabaseName } from "./project.ts";
 import { withProcessSignals } from "./shared.ts";
@@ -30,12 +32,67 @@ function parsePort(raw: string | boolean | undefined): number {
   return n;
 }
 
+async function seedEmulatorProject(
+  emulator: EmulatorHandle,
+  projectDir: string,
+): Promise<{ created: number; skipped: number; total: number }> {
+  const loaded = await loadProject(projectDir);
+  if (!loaded.seedPath) {
+    throw new FlamingoError(
+      "NOT_FOUND",
+      `--seed was passed but no seed file (seed.jsonc / seed.json) was found in '${loaded.dir}'.`,
+    );
+  }
+  const docs = await loadSeedDocuments(loaded.seedPath);
+  const owner = emulator.asUser("owner");
+  const existingByPath = new Set<string>();
+  const collectionsWithIds = [...new Set(docs.filter((d) => d.id).map((d) => d.collection))];
+  for (const col of collectionsWithIds) {
+    let cursor: string | null = null;
+    do {
+      const res: { records: Array<{ path: string }>; nextCursor: string | null } =
+        await owner.mcpCall("records_query", {
+          databaseId: emulator.databaseId,
+          collection: col,
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        });
+      for (const r of res.records) existingByPath.add(r.path);
+      cursor = res.nextCursor;
+    } while (cursor);
+  }
+  const docsToCreate: ProjectSeedDocument[] = [];
+  let skipped = 0;
+  for (const doc of docs) {
+    if (doc.id && existingByPath.has(`${doc.collection}/${doc.id}`)) {
+      skipped += 1;
+    } else {
+      docsToCreate.push(doc);
+    }
+  }
+  if (docsToCreate.length > 0) {
+    const ops: BatchOperation[] = docsToCreate.map((doc) => ({
+      op: "create",
+      collection: doc.collection,
+      ...(doc.id ? { id: doc.id } : {}),
+      data: doc.data,
+    }));
+    for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+      await owner.mcpCall("records_mutate", {
+        databaseId: emulator.databaseId,
+        operations: ops.slice(i, i + MAX_BATCH_OPS),
+      });
+    }
+  }
+  return { created: docsToCreate.length, skipped, total: docs.length };
+}
+
 const devCommand: CliCommand = {
   path: ["dev"],
   category: CATEGORY,
-  summary: "Run a local SQLite Flamingo emulator with multi-user testing, auto-sync, and optional HMR proxy",
+  summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Syncs your compiled site output (pages.dir) and flamingo.rules locally — or proxies a local dev server (--upstream http://localhost:5173) through /sandbox/<token>/* for HMR. When ready, run `npx @semistrict/flamingo sync` to upload the exact same compiled output to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from pages.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. When ready, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -50,13 +107,11 @@ const devCommand: CliCommand = {
     "pages-dir": {
       type: "string",
       valueName: "dir",
-      description: "Override pages directory to sync (default: pages.dir in flamingo.jsonc or pages/)",
+      description: "Override static pages directory served from disk (default: pages.dir in flamingo.jsonc or pages/)",
     },
-    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc" },
+    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc on startup" },
     seed: { type: "boolean", description: "Insert missing records from seed.jsonc / seed.json on startup" },
-    prune: { type: "boolean", description: "Delete local pages/APIs removed from disk during sync" },
-    "no-lint": { type: "boolean", description: "Override HTML lint errors during local sync" },
-    "no-watch": { type: "boolean", description: "Sync once on startup without watching the project directory" },
+    "no-watch": { type: "boolean", description: "Load project config once on startup without watching config files" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
@@ -65,9 +120,10 @@ const devCommand: CliCommand = {
 
     const port = parsePort(options.port);
     const host = typeof options.host === "string" && options.host.trim() ? options.host.trim() : "127.0.0.1";
-    const dataDir = typeof options["data-dir"] === "string" && options["data-dir"].trim()
-      ? resolve(ctx.cwd, options["data-dir"].trim())
-      : undefined;
+    const dataDir =
+      typeof options["data-dir"] === "string" && options["data-dir"].trim()
+        ? resolve(ctx.cwd, options["data-dir"].trim())
+        : undefined;
     const upstream =
       (typeof options.upstream === "string" && options.upstream.trim() ? options.upstream.trim() : undefined) ??
       manifest?.dev?.upstream;
@@ -78,8 +134,34 @@ const devCommand: CliCommand = {
     const databaseName = manifest?.name || deriveProjectDatabaseName(targetDir);
     const skipBuild = options["no-build"] === true;
 
+    if (!upstream && !skipBuild && manifest?.pages?.build) {
+      ctx.io.stderr(`Running pages.build: ${manifest.pages.build}`);
+      await runProjectPagesBuild(targetDir, manifest.pages.build, {
+        env: ctx.io.env,
+        onOutput: (line) => ctx.io.stderr(line),
+      });
+    }
+
+    let localPagesDir: string | undefined;
+    if (!upstream) {
+      const candidate = pagesDirOverride ?? resolve(targetDir, manifest?.pages?.dir ?? "pages");
+      if (await isDir(candidate)) {
+        localPagesDir = candidate;
+      }
+    }
+
     const emulator: EmulatorHandle = await startEmulator({
       projectDir: targetDir,
+      pagesDir: localPagesDir,
+      loadProjectConfig: Boolean(preflight),
+      watchConfig: Boolean(preflight) && options["no-watch"] !== true,
+      onConfigReload: (event) => {
+        if (event.ok) {
+          ctx.io.stderr(`Reloaded local config (${event.files.join(", ")}) into ${emulator.databaseId}.`);
+        } else {
+          ctx.io.stderr(`Local config reload error: ${event.error.message}`);
+        }
+      },
       databaseName,
       host,
       port,
@@ -91,86 +173,10 @@ const devCommand: CliCommand = {
     });
 
     const owner = emulator.asUser("owner");
-    const mcpTransport = new StreamableHTTPClientTransport(new URL("/mcp", emulator.url), {
-      requestInit: {
-        headers: {
-          Authorization: `Bearer ${owner.oauthToken}`,
-        },
-      },
-    });
-    const connection = await connectFlamingo(mcpTransport, {
-      clientName: "flamingo-dev",
-      serverUrl: emulator.url,
-    });
-
-    const runSyncOnce = async (initial: boolean) => {
-      if (!preflight) {
-        if (pagesDirOverride && (await isDir(pagesDirOverride))) {
-          return await pushSiteDirectoryToGitDeploy({
-            gitUrl: emulator.gitUrl,
-            token: owner.oauthToken,
-            dir: pagesDirOverride,
-            manifest: { spa: true },
-          });
-        }
-        return null;
-      }
-
-      const latest = await readProjectManifestOnly(targetDir);
-      const activeManifest = latest?.manifest ?? manifest;
-
-      if (!upstream && !skipBuild && activeManifest?.pages?.build) {
-        ctx.io.stderr(`Running pages.build: ${activeManifest.pages.build}`);
-        await runProjectPagesBuild(targetDir, activeManifest.pages.build, {
-          env: ctx.io.env,
-          onOutput: (line) => ctx.io.stderr(line),
-        });
-      }
-
-      // Skip `bindings` in local emulator (bindings emulation is intentionally omitted)
-      // and push config (`flamingo.rules`, `flamingo.jsonc`, `apis/*`) to Git `refs/heads/main`,
-      // while serving static pages via Git `refs/flamingo/deploy`.
-      const sections: SyncSection[] = ["rules", "apis", "template"];
-      if (initial && options.seed === true) sections.push("seed");
-
-      const syncRes = await syncProject(connection, emulator.databaseId, targetDir, {
-        prune: options.prune === true,
-        seed: initial && options.seed === true,
-        noCheckpoint: true,
-        only: sections,
-        env: ctx.io.env,
-        gitUrl: emulator.gitUrl,
-        token: owner.oauthToken,
-      });
-
-      const configuredPagesDir = pagesDirOverride ?? resolve(targetDir, activeManifest?.pages?.dir ?? "pages");
-      const hasPagesDir = await isDir(configuredPagesDir);
-      if (hasPagesDir && (!upstream || Boolean(pagesDirOverride))) {
-        const siteDeploy = await pushSiteDirectoryToGitDeploy({
-          gitUrl: emulator.gitUrl,
-          token: owner.oauthToken,
-          dir: configuredPagesDir,
-          ignore: activeManifest?.pages?.ignore,
-          manifest: {
-            spa: activeManifest?.pages?.spa ?? true,
-            hideChrome: activeManifest?.pages?.hideChrome,
-            theme: activeManifest?.pages?.theme,
-            cacheControl: activeManifest?.pages?.cacheControl,
-          },
-        });
-        return {
-          ...syncRes,
-          hasChanges: syncRes.hasChanges || siteDeploy.filesCount > 0,
-          siteDeploy,
-        };
-      }
-      return syncRes;
-    };
-
     const { signal, dispose } = withProcessSignals(ctx.signal);
 
     try {
-      const initialSync = await runSyncOnce(true);
+      const seedResult = options.seed === true ? await seedEmulatorProject(emulator, targetDir) : undefined;
 
       const userSummary = emulator.listUsers().map((u) => {
         const handle = emulator.asUser(u.handle);
@@ -192,6 +198,7 @@ const devCommand: CliCommand = {
         orgId: emulator.orgId,
         databaseId: emulator.databaseId,
         dataDir: emulator.dataDir,
+        ...(localPagesDir ? { pagesDir: localPagesDir } : {}),
         ...(emulator.upstream ? { upstream: emulator.upstream } : {}),
         users: userSummary,
         cliEnv: {
@@ -200,7 +207,7 @@ const devCommand: CliCommand = {
           FLAMINGO_DATABASE_ID: emulator.databaseId,
           FLAMINGO_TOKEN: owner.oauthToken,
         },
-        ...(initialSync ? { sync: initialSync } : {}),
+        ...(seedResult ? { seed: seedResult } : {}),
       });
 
       ctx.io.stderr(`\nFlamingo Local Emulator running at ${emulator.url}`);
@@ -208,6 +215,9 @@ const devCommand: CliCommand = {
       ctx.io.stderr(`  Git:       ${emulator.gitUrl}`);
       ctx.io.stderr(`  Dashboard: ${emulator.dashboardUrl}`);
       ctx.io.stderr(`  Data dir:  ${emulator.dataDir}`);
+      if (localPagesDir) {
+        ctx.io.stderr(`  Pages dir: ${localPagesDir} (served directly from disk)`);
+      }
       if (emulator.upstream) {
         ctx.io.stderr(`  Upstream:  ${emulator.upstream} (HMR proxied through /sandbox/<token>/*)`);
       }
@@ -218,31 +228,12 @@ const devCommand: CliCommand = {
       }
       ctx.io.stderr("Press Ctrl+C to stop.\n");
 
-      if (options["no-watch"] === true || (!preflight && !pagesDirOverride)) {
-        await new Promise<void>((resolveWait) => {
-          if (signal.aborted) resolveWait();
-          else signal.addEventListener("abort", () => resolveWait(), { once: true });
-        });
-      } else {
-        await watchProjectDirectory(
-          targetDir,
-          async (initial) => {
-            if (initial) return; // Initial sync already ran above before printing startup info.
-            try {
-              const res = await runSyncOnce(false);
-              if (res && "hasChanges" in res && res.hasChanges) {
-                ctx.io.stderr(`Synced local changes to ${emulator.databaseId}.`);
-              }
-            } catch (err) {
-              ctx.io.stderr(`Local sync error: ${err instanceof Error ? err.message : String(err)}`);
-            }
-          },
-          { signal },
-        );
-      }
+      await new Promise<void>((resolveWait) => {
+        if (signal.aborted) resolveWait();
+        else signal.addEventListener("abort", () => resolveWait(), { once: true });
+      });
     } finally {
       dispose();
-      await connection.close().catch(() => {});
       await emulator.close();
     }
   },

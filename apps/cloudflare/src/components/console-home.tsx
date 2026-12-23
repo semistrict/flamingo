@@ -20,7 +20,6 @@ import {
 } from "@/components/console-ux-helpers.ts";
 import { DatabaseList } from "@/components/home/database-list";
 import {
-  CloneDatabaseDialog,
   CreateDatabaseDialog,
   DeleteDatabaseDialog,
   DeleteFolderDialog,
@@ -40,7 +39,6 @@ import {
   selectScopeDatabases,
   selectViewDatabases,
   sortFolders,
-  toConsoleItem,
   type ActiveSelection,
   type HomeSearch,
   type MagicView,
@@ -50,7 +48,6 @@ import {
   HomeMobileNav,
   HomeSidebar,
 } from "@/components/home/home-sidebar";
-import { StarterGallery } from "@/components/home/starter-gallery";
 import { useDatabaseActions } from "@/components/home/use-database-actions";
 import { useHomeDialogs } from "@/components/home/use-home-dialogs";
 import { useInboxWatcher } from "@/components/home/use-inbox-watcher";
@@ -178,21 +175,6 @@ export function ConsoleHome({
       onEventsReceived: handleInboxEvents,
     });
 
-  const templates = initialOverview.templates;
-  const ownTemplatesByDbId = useMemo(
-    () =>
-      new Map(
-        templates
-          .filter((t) => t.orgId === initialOverview.orgId)
-          .map((t) => [t.databaseId, t]),
-      ),
-    [templates, initialOverview.orgId],
-  );
-  const featuredTemplates = useMemo(
-    () => templates.filter((t) => t.orgId !== initialOverview.orgId),
-    [templates, initialOverview.orgId],
-  );
-
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   const selection: ActiveSelection = useMemo(() => {
@@ -302,12 +284,10 @@ export function ConsoleHome({
     () =>
       computeHomeCounts({
         databases,
-        ownTemplatesByDbId,
-        featuredTemplateCount: featuredTemplates.length,
         folderById,
         unreadInboxCount,
       }),
-    [databases, ownTemplatesByDbId, featuredTemplates.length, folderById, unreadInboxCount],
+    [databases, folderById, unreadInboxCount],
   );
 
   const scopeDatabases = useMemo(
@@ -334,7 +314,6 @@ export function ConsoleHome({
         selection,
         currentUserId,
         referenceNowMs,
-        ownTemplatesByDbId,
         folderById,
         sort,
         activeFilters: effectiveFilters,
@@ -344,7 +323,6 @@ export function ConsoleHome({
       selection,
       currentUserId,
       referenceNowMs,
-      ownTemplatesByDbId,
       folderById,
       sort,
       effectiveFilters,
@@ -373,7 +351,6 @@ export function ConsoleHome({
         totalDatabaseCount: databases.length,
         orgName: initialOverview.name,
         unreadInboxCount,
-        featuredTemplateCount: featuredTemplates.length,
         sort,
         activeFilters: effectiveFilters,
       }),
@@ -385,7 +362,6 @@ export function ConsoleHome({
       databases.length,
       initialOverview.name,
       unreadInboxCount,
-      featuredTemplates.length,
       sort,
       effectiveFilters,
     ],
@@ -400,7 +376,6 @@ export function ConsoleHome({
   });
 
   const dialogs = useHomeDialogs({
-    templates,
     selection,
     activeFolder,
     sessionId,
@@ -513,7 +488,7 @@ export function ConsoleHome({
               )}
             </div>
 
-            {/* Inbox Event Stream, Inline Templates Gallery, or Database Views */}
+            {/* Inbox Event Stream or Database Views */}
             {isSelectedMagic("inbox") ? (
               <InboxView
                 currentUserId={currentUserId}
@@ -525,20 +500,6 @@ export function ConsoleHome({
                 liveVersion={inboxLiveVersion}
                 onUnreadCountChange={setUnreadInboxCount}
                 onToggleMute={actions.handleToggleMute}
-              />
-            ) : isSelectedMagic("templates") ? (
-              <StarterGallery
-                orgId={initialOverview.orgId}
-                templates={templates}
-                sessionId={sessionId}
-                query={filter}
-                onQueryChange={handleFilterChange}
-                onInstalled={(created) => {
-                  setReferenceNowMs(Date.now());
-                  setDatabases((prev) => [toConsoleItem(created), ...prev]);
-                  setNewDbIds((prev) => new Set(prev).add(created.id));
-                }}
-                onCustomize={(templateRef) => dialogs.openCreateModal(templateRef)}
               />
             ) : (
               <DatabaseList
@@ -557,7 +518,6 @@ export function ConsoleHome({
                 totalMatchesAcrossAll={totalMatchesAcrossAll}
                 folders={folders}
                 folderById={folderById}
-                ownTemplatesByDbId={ownTemplatesByDbId}
                 sort={sort}
                 activeFilters={effectiveFilters}
                 filterCounts={filterCounts}
@@ -573,17 +533,11 @@ export function ConsoleHome({
                 onFilterChange={handleFilterChange}
                 onSelect={setSelection}
                 onCreateDatabase={dialogs.openCreateModal}
-                onStarterInstalled={(created) => {
-                  setReferenceNowMs(Date.now());
-                  setDatabases((prev) => [toConsoleItem(created), ...prev]);
-                  setNewDbIds((prev) => new Set(prev).add(created.id));
-                }}
                 onDragStart={actions.handleCardDragStart}
                 onDragEnd={actions.handleCardDragEnd}
                 onOpenSite={actions.handleRecordSiteOpen}
                 onRename={dialogs.openRenameDbModal}
                 onToggleStar={(target) => void actions.handleToggleStar(target)}
-                onClone={dialogs.openCloneDbModal}
                 onDelete={dialogs.openDeleteDbDialog}
                 onMoveFolder={(target, folderId) => void actions.handleMoveDatabase(target, folderId)}
               />
@@ -609,15 +563,12 @@ export function ConsoleHome({
       <CreateDatabaseDialog
         orgName={initialOverview.name}
         folders={folders}
-        templates={templates}
         {...dialogs.createDialog}
       />
 
       <FolderDialog orgName={initialOverview.name} {...dialogs.folderDialog} />
 
       <RenameDatabaseDialog {...dialogs.renameDialog} />
-
-      <CloneDatabaseDialog {...dialogs.cloneDialog} />
 
       <DeleteFolderDialog
         databaseCount={

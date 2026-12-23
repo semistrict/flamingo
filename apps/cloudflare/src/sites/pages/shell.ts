@@ -154,7 +154,18 @@ export async function serveShell(
 
   // Overlap read-only HTML shell metadata with resolveSitePage on likely HTML routes; never fetch
   // org theme eagerly on non-HTML file extensions (e.g. .js, .css, images, fonts, .json).
-  const pagePromise = timing.measure("page", () => db.resolveSitePage(auth, site.route));
+  const pagePromise = timing.measure("page", async () => {
+    if (env.EMULATOR?.resolveLocalSitePage) {
+      const local = await env.EMULATOR.resolveLocalSitePage({
+        orgId: site.orgId,
+        databaseId: site.databaseId,
+        route: site.route,
+        viewerIsOwner: Boolean(auth.dbRoles?.includes("owner") || auth.member?.roles.includes("admin")),
+      });
+      if (local) return local;
+    }
+    return db.resolveSitePage(auth, site.route);
+  });
   const eagerMetadata = isLikelyHtmlSiteRoute(site.route)
     ? fetchShellMetadata().then(
         (value) => ({ ok: true as const, value }),

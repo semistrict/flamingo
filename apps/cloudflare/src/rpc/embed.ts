@@ -1,15 +1,10 @@
 import { RpcTarget } from "capnweb";
 import {
-  DatabaseNameSchema,
-  EMBED_LIMITS,
   FlamingoError,
   type AuthContext,
   type EmbeddedSiteRpcApi,
   type SiteDatabaseRpcApi,
 } from "@flamingo/protocol";
-import { sha256Hex } from "@flamingo/core";
-import { orgMemberOnly } from "../auth.ts";
-import { cloneDatabase } from "../copies.ts";
 import { resolveEmbedAuth } from "../embed/grants.ts";
 import type { Env } from "../env.ts";
 import { rpcGuard } from "../rpc-errors.ts";
@@ -89,26 +84,6 @@ export class EmbeddedSiteCapability extends RpcTarget implements EmbeddedSiteRpc
     // What is called after this goes by the new one, without having to wait for the answer.
     this.#renewal = renewed.catch(() => undefined);
     return rpcGuard(() => renewed);
-  }
-
-  clone(input: { name: string; key: string }): Promise<{ databaseId: string; partial: boolean }> {
-    return rpcGuard(async () => {
-      if (typeof input?.key !== "string" || !input.key || input.key.length > EMBED_LIMITS.keyChars) {
-        throw new FlamingoError("INVALID_QUERY", `'key' must be a string of 1-${EMBED_LIMITS.keyChars} characters.`);
-      }
-      const { databaseId } = this.#page;
-      const auth = orgMemberOnly(await this.#current());
-      // The id is the retry's memory: one key of one viewer names one copy of this database.
-      const id = `db_${(await sha256Hex(JSON.stringify([auth.uid, databaseId, input.key]))).slice(0, 26)}`;
-      const name = String(input.name ?? "").trim().slice(0, DatabaseNameSchema.maxLength ?? 64).trim();
-      const { database, partial } = await cloneDatabase(
-        this.#env,
-        auth,
-        { databaseId, id, ...(name ? { name } : {}) },
-        "rpc",
-      );
-      return { databaseId: database.id, partial };
-    });
   }
 
   [Symbol.dispose](): void {

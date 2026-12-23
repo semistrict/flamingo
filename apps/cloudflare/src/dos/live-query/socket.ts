@@ -130,11 +130,6 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
     return new Response("Expected WebSocket upgrade", { status: 426 });
   }
   const meta = ctx.deps.getMetaOrThrow();
-  try {
-    ctx.deps.assertNotImportingSync(null);
-  } catch (err) {
-    return jsonError(err);
-  }
   const preAuthHeader = request.headers.get(PRE_AUTH_HEADER);
   // Only the code runner names a binding (trusted server access): a socket is one only when the
   // code runner opens it for a binding's watch (`this.env.DB.watch`); the public realtime route

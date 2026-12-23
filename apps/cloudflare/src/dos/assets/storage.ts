@@ -1,11 +1,8 @@
 import {
   FlamingoError,
   type AuthContext,
-  type DatabaseCopyAsset,
 } from "@flamingo/protocol";
 import { isAuthenticatedOrgMember, sha256Hex } from "@flamingo/core";
-import type { CopyAssetSource } from "../database-copy.ts";
-import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, NewObject } from "../database-objects.ts";
 import {
   ASSET_HASHES_COMPUTED_META,
@@ -131,67 +128,6 @@ export function forgetDeclaredHashesSync(ctx: AssetStoreContext): void {
   ctx.deps.sql.exec("DROP INDEX IF EXISTS idx_assets_sha");
   ctx.deps.sql.exec("UPDATE _assets SET sha256 = NULL WHERE sha256 IS NOT NULL");
   ctx.deps.meta.set(ASSET_HASHES_COMPUTED_META, "1");
-}
-
-/** Source handle for `readCopyPage` when exporting this database's referenced files. */
-export function copySource(ctx: AssetStoreContext): CopyAssetSource {
-  return {
-    sql: ctx.deps.sql,
-    objects: ctx.deps.objects,
-  };
-}
-
-/**
- * Copy a source file into this database's storage and register it, unreferenced until written:
- * read with the source's key, written under this database's.
- */
-export async function copyAsset(ctx: AssetStoreContext, asset: DatabaseCopyAsset): Promise<void> {
-  const meta = ctx.deps.getMetaOrThrow();
-  const reservation = await ctx.deps.reserveStorageQuota(meta, asset.sizeBytes);
-  let extraReservation: StorageQuotaReservation | null = null;
-  let targetObjectKey: string | null = null;
-  try {
-    const source = await ctx.deps.objects.store.get(asset.object);
-    if (!source?.body) {
-      throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
-    }
-    const actualSize = source.sizeBytes ?? asset.sizeBytes;
-    if (actualSize > asset.sizeBytes) {
-      extraReservation = await ctx.deps.reserveStorageQuota(meta, actualSize - asset.sizeBytes);
-    }
-    const target = await ctx.deps.objects.newAsset(asset.id);
-    // Stream the object (files may be far larger than the Worker's memory).
-    await ctx.deps.objects.store.put(target.ref, source.body, {
-      contentType: asset.mimeType,
-      sizeBytes: source.sizeBytes,
-    });
-    targetObjectKey = target.ref.objectKey;
-    ctx.deps.transactionSync(() => {
-      reservation.assertActiveSync();
-      extraReservation?.assertActiveSync();
-      insertAssetSync(ctx, {
-        id: asset.id,
-        object: target,
-        status: "committed",
-        filename: asset.filename,
-        mimeType: asset.mimeType,
-        sizeBytes: actualSize,
-        sha256: asset.sha256,
-        expiresAt: null,
-      });
-      if (actualSize < asset.sizeBytes) {
-        ctx.deps.creditStorageQuotaSync(asset.sizeBytes - actualSize);
-      }
-      ctx.deps.recordStorageAddedSync(actualSize);
-    });
-    reservation.commit();
-    extraReservation?.commit();
-  } catch (err) {
-    extraReservation?.release();
-    reservation.release();
-    if (targetObjectKey) await ctx.deps.objects.store.delete([targetObjectKey]);
-    throw err;
-  }
 }
 
 /**

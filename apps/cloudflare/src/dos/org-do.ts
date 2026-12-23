@@ -18,6 +18,9 @@ import {
   DATABASE_COLUMN_MIGRATIONS,
   DATABASES_TABLES_SQL,
   OrgDatabasesStore,
+  OrgSiteInfoStore,
+  SITE_COLUMN_MIGRATIONS,
+  type DatabaseSitePreviewState,
 } from "./org-databases.ts";
 import {
   ORG_META_COLUMN_MIGRATIONS,
@@ -27,12 +30,6 @@ import {
   type InitOrgResult,
   type SetOrgSlugResult,
 } from "./org-lifecycle.ts";
-import {
-  OrgTemplatesStore,
-  SITE_COLUMN_MIGRATIONS,
-  TEMPLATES_TABLE_SQL,
-  type DatabaseSitePreviewState,
-} from "./org-templates.ts";
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import {
@@ -57,9 +54,7 @@ import {
   type AuditLogQueryResponse,
   type DeviceLoginTokenResponse,
   type DatabaseFolder,
-  type DatabaseCopyOrigin,
   type DatabaseMeta,
-  type DatabaseTemplateInfo,
   type FolderRoleGrant,
   type InheritedRoleGrant,
   type OidcProviderConfig,
@@ -68,7 +63,6 @@ import {
   type OrgThemeRecord,
   type PrincipalType,
   type QuotaLease,
-  type TemplateVisibility,
   type OrgOverview,
   type UsageReport,
 } from "@flamingo/protocol";
@@ -116,7 +110,7 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly theme: OrgThemeStore;
   private readonly connections: OrgConnectionsFacade;
   private readonly lifecycle: OrgLifecycleStore;
-  private readonly templates: OrgTemplatesStore;
+  private readonly siteInfo: OrgSiteInfoStore;
   private readonly databases: OrgDatabasesStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
@@ -226,19 +220,13 @@ export class OrgDO extends FlamingoDurableObject {
       appendMemberInboxEvent: (orgId, uid, event) =>
         this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).appendInboxEvent(event),
     });
-    this.templates = new OrgTemplatesStore({
+    this.siteInfo = new OrgSiteInfoStore({
       sql: ctx.storage.sql,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      audit: this.audit,
-      getMetaOrNull: () => this.lifecycle.getMetaOrNull(),
       getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
       getOrgThemeState: () => this.theme.getOrgThemeState(),
-      fallbackActor: (ownerId) => this.fallbackActor(ownerId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
       getDatabaseSiteSummary: (orgId, databaseId) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).getSiteSummary(),
-      recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
     });
     this.databases = new OrgDatabasesStore({
       sql: ctx.storage.sql,
@@ -248,7 +236,7 @@ export class OrgDO extends FlamingoDurableObject {
       teams: this.teams,
       quotas: this.quotas,
       oauth: this.oauth,
-      templates: this.templates,
+      siteInfo: this.siteInfo,
       audit: this.audit,
       getMetaOrNull: () => this.lifecycle.getMetaOrNull(),
       getMetaOrThrow: () => this.lifecycle.getMetaOrThrow(),
@@ -260,10 +248,6 @@ export class OrgDO extends FlamingoDurableObject {
       fallbackActor: (ownerId, actorAgent) => this.fallbackActor(ownerId, actorAgent),
       clearConnectionGrantsSync: (databaseId) => this.connections.clearConnectionGrantsSync(databaseId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
-      getDatabaseImportState: (orgId, databaseId, token) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).importState(token),
-      cancelDatabaseImport: (orgId, databaseId, token) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).cancelImport(token),
       initializeDatabase: (orgId, databaseId, input) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).initialize(input),
       syncDatabaseInheritedRoles: (_orgId, databaseId) =>
@@ -290,12 +274,10 @@ export class OrgDO extends FlamingoDurableObject {
         this.ctx.storage.sql.exec(`
           ${ORG_META_TABLE_SQL}
           ${DATABASES_TABLES_SQL}
-          ${TEMPLATES_TABLE_SQL}
           ${ORG_THEME_TABLE_SQL}
           ${ORG_AUDIT_SQL}
           ${CONN_ACCESS_REQUESTS_TABLE_SQL}
         `);
-        // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
           ...ORG_META_COLUMN_MIGRATIONS,
           ...DATABASE_COLUMN_MIGRATIONS,
@@ -545,11 +527,10 @@ export class OrgDO extends FlamingoDurableObject {
     return this.slugs.listAliasesForDatabase(databaseId);
   }
 
-  /** Return this org's slug, a single database's slug, and its template record in one DO roundtrip. */
+  /** Return this org's slug and a single database's slug in one DO roundtrip. */
   async getDatabaseSlugContext(databaseId: string): Promise<{
     orgSlug: string | null;
     databaseSlug: string | null;
-    template: DatabaseTemplateInfo | null;
   }> {
     return this.databases.getDatabaseSlugContext(databaseId);
   }
@@ -588,22 +569,14 @@ export class OrgDO extends FlamingoDurableObject {
     return (await this.provisionDatabase(input)).database;
   }
 
-  /**
-   * Like `createDatabase`, but says whether this call created the database (`created: false` =
-   * `id` existed). With `importToken` the new database stays closed while a copy (template or clone)
-   * fills it (`finishImport`); meanwhile the same `id` is refused rather than reported as ready. A copy
-   * that stopped without finishing is reconciled: completed ones open, stalled ones are replaced.
-   */
   async provisionDatabase(input: {
     name: string;
     ownerId: string | null;
     id?: string;
     slug?: string;
     folderId?: string | null;
-    importToken?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-    copiedFrom?: DatabaseCopyOrigin | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const res = await this.databases.provisionDatabase(input);
     if (res.created) this.events.emit(["databases", "audit"]);
@@ -625,7 +598,7 @@ export class OrgDO extends FlamingoDurableObject {
     return this.databases.getDatabaseMeta(databaseId);
   }
 
-  /** Update a database's cached hosted-site status when its `flamingo:pages` collection changes. */
+  /** Update a database's cached hosted-site status when its Git site ref changes. */
   async setDatabaseSiteInfo(input: {
     databaseId: string;
     hasSite: boolean;
@@ -633,18 +606,18 @@ export class OrgDO extends FlamingoDurableObject {
     siteUpdatedAt: string | null;
     siteRevision: string | null;
   }): Promise<void> {
-    await this.templates.setDatabaseSiteInfo(input);
+    await this.siteInfo.setDatabaseSiteInfo(input);
     this.events.emit(["databases"]);
   }
 
   /** Clear cached site metadata so the next read lazily re-syncs from DatabaseDO (e.g. after PITR restore). */
   async resetDatabaseSiteInfo(databaseId: string): Promise<void> {
-    await this.templates.resetDatabaseSiteInfo(databaseId);
+    await this.siteInfo.resetDatabaseSiteInfo(databaseId);
     this.events.emit(["databases"]);
   }
 
   async getDatabaseSitePreviewState(databaseId: string): Promise<DatabaseSitePreviewState | null> {
-    return this.templates.getDatabaseSitePreviewState(databaseId);
+    return this.siteInfo.getDatabaseSitePreviewState(databaseId);
   }
 
   /**
@@ -659,23 +632,8 @@ export class OrgDO extends FlamingoDurableObject {
     previewVersion: string;
     updatedAt?: string;
   }): Promise<void> {
-    await this.templates.setDatabaseSitePreview(input);
+    await this.siteInfo.setDatabaseSitePreview(input);
     this.events.emit(["databases"]);
-  }
-
-  /** Mark a copy complete (only the provisioning that started it can). */
-  async finishImport(databaseId: string, importToken: string): Promise<void> {
-    await this.databases.finishImport(databaseId, importToken);
-    this.events.emit(["databases"]);
-  }
-
-  /**
-   * Remove a database whose copy failed: only if it is still that copy here and the
-   * database itself agrees to cancel it (if it completed and opened, it is kept).
-   */
-  async abortImport(databaseId: string, importToken: string): Promise<void> {
-    await this.databases.abortImport(databaseId, importToken);
-    this.events.emit(["databases", "audit"]);
   }
 
   async deleteDatabase(input: {
@@ -815,30 +773,6 @@ export class OrgDO extends FlamingoDurableObject {
   async queryAuditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
     const meta = this.lifecycle.getMetaOrThrow();
     return this.audit.querySync({ orgId: meta.org_id }, input);
-  }
-
-  /* ----------------------------- Templates ----------------------------- */
-
-  /**
-   * Mark one of this organization's databases as a template (or stop it being one with `null`).
-   * Without `visibility` an existing template keeps its own and a new one is shared with the org.
-   */
-  async setDatabaseTemplate(
-    databaseId: string,
-    template: { title: string; description: string; visibility?: TemplateVisibility } | null,
-    actor?: AuditActor | null,
-  ): Promise<DatabaseTemplateInfo | null> {
-    const res = await this.templates.setDatabaseTemplate(databaseId, template, actor);
-    this.events.emit(["databases", "audit"]);
-    return res;
-  }
-
-  async getDatabaseTemplate(databaseId: string): Promise<DatabaseTemplateInfo | null> {
-    return this.templates.getDatabaseTemplate(databaseId);
-  }
-
-  async listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return this.templates.listTemplates();
   }
 
   async registerAgent(input: {

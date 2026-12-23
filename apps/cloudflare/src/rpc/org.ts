@@ -4,15 +4,12 @@ import {
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
   type AuthContext,
-  type CloneDatabaseInput,
-  type ClonedDatabase,
   type CommentsDatabaseRpcApi,
   type CreateDatabaseInput,
   type DatabaseFolder,
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseSummary,
-  type DatabaseTemplateInfo,
   type EmbeddedSiteRpcApi,
   type FlamingoRpcRootApi,
   type OrgOverview,
@@ -23,10 +20,8 @@ import {
 import {
   authorizedCatalog,
   createDatabase,
-  listVisibleTemplates,
   summarizeDatabase,
 } from "../templates.ts";
-import { cloneDatabase } from "../copies.ts";
 import type { Env } from "../env.ts";
 import {
   auditActorFromAuth,
@@ -70,14 +65,6 @@ export class OrgCapability extends RpcTarget implements OrgRpcApi {
 
   createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta> {
     return rpcGuard(async () => createDatabase(this.env, await this.#caller("db:manage"), input, "rpc"));
-  }
-
-  cloneDatabase(input: CloneDatabaseInput): Promise<ClonedDatabase> {
-    return rpcGuard(async () => cloneDatabase(this.env, orgMemberOnly(await this.#caller("db:manage")), input, "rpc"));
-  }
-
-  listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return rpcGuard(async () => listVisibleTemplates(this.env, orgMemberOnly(await this.#caller("org:read")).orgId));
   }
 
   deleteDatabase(input: {

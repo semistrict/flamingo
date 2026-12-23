@@ -5,7 +5,7 @@ import type { BrowserSession } from "./bouncer/types.ts";
 import type { OrgDO } from "./dos/org-do.ts";
 import type { UserDO } from "./dos/user-do.ts";
 import type { MemberDO } from "./dos/member-do.ts";
-import type { DatabaseDO } from "./dos/database-do.ts";
+import type { DatabaseDO, ResolvedSitePage } from "./dos/database-do.ts";
 import type { VerifiedSandboxToken } from "./sites/sandbox-token.ts";
 
 /**
@@ -22,6 +22,13 @@ export interface EmulatorHooks {
   handleRpc?(request: Request, mainTarget: unknown, options: RpcSessionOptions): Promise<Response>;
   /** Optional script URL injected into the site shell for the local multi-user switcher bar. */
   shellBarScriptUrl?: string;
+  /** Resolve a hosted site file directly from a local project directory on disk (zero DB/Git upload on save). */
+  resolveLocalSitePage?(input: {
+    orgId: string;
+    databaseId: string;
+    route: string;
+    viewerIsOwner: boolean;
+  }): Promise<ResolvedSitePage | null>;
   /** True when proxying sandbox requests to a local upstream dev server (e.g. Vite HMR). */
   upstreamConfigured?: boolean;
   /** Serve `/sandbox/<token>/*` from the upstream dev server while preserving Flamingo's sandbox contract. */
@@ -100,9 +107,6 @@ export interface Env {
    * federation (e.g. AWS STS `AssumeRoleWithWebIdentity`).
    */
   WORKLOAD_IDENTITY_KEY?: string;
-
-  /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
-  FEATURED_TEMPLATES?: string;
 
   /** In-memory local emulator hooks (only attached by `@flamingo/emulator` in Node; always undefined on Cloudflare). */
   EMULATOR?: EmulatorHooks;

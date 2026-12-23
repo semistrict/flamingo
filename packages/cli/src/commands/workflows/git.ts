@@ -1,13 +1,12 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { FlamingoError } from "@flamingo/protocol";
-import { confirmDestructiveAction } from "../../agent-context.ts";
+import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, PROJECT_CONFIG_FILENAMES, updateConfigFile } from "../../config.ts";
 import { pushSiteDirectoryToGitDeploy, type PushSiteToGitDeployResult } from "../../git-deploy.ts";
-import { loadProject, syncProject, validateProjectOffline, type SyncSection } from "../../project.ts";
+import { loadProject, seedProject, validateProjectOffline, type SeedProjectResult } from "../../project.ts";
 import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { deriveProjectDatabaseName } from "./project.ts";
 
@@ -32,16 +31,27 @@ interface GitStatusInfo {
   } | null;
 }
 
+/**
+ * Ephemeral Git credential helper that supplies the bearer token from `FLAMINGO_GIT_TOKEN`
+ * via stdin/stdout so the token never appears on argv (visible in `ps`).
+ */
+const GIT_ENV_CREDENTIAL_HELPER =
+  '!f() { test "$1" = get && printf "username=flamingo\\npassword=%s\\n" "$FLAMINGO_GIT_TOKEN"; }; f';
+
 function runGit(
   args: string[],
-  opts: { cwd: string; env?: Record<string, string | undefined>; stdin?: string },
+  opts: { cwd: string; env?: Record<string, string | undefined>; stdin?: string; token?: string },
 ): Promise<GitRunResult> {
+  const fullArgs = opts.token
+    ? ["-c", "credential.helper=", "-c", `credential.helper=${GIT_ENV_CREDENTIAL_HELPER}`, ...args]
+    : args;
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn("git", args, {
+    const child = spawn("git", fullArgs, {
       cwd: opts.cwd,
       env: {
         ...process.env,
         ...opts.env,
+        ...(opts.token ? { FLAMINGO_GIT_TOKEN: opts.token } : {}),
         // Never hang waiting for an interactive terminal prompt inside CLI workflows.
         GIT_TERMINAL_PROMPT: "0",
       },
@@ -205,14 +215,12 @@ const cloneCommand: CliCommand = {
     const token = await ctx.resolveToken();
 
     const cloneArgs = [
-      "-c",
-      `http.extraHeader=Authorization: Bearer ${token}`,
       "clone",
       ...(typeof options.branch === "string" && options.branch.trim() ? ["--branch", options.branch.trim()] : []),
       status.gitUrl,
       targetDir,
     ];
-    const cloned = await runGit(cloneArgs, { cwd: ctx.cwd, env: ctx.io.env });
+    const cloned = await runGit(cloneArgs, { cwd: ctx.cwd, env: ctx.io.env, token });
     if (cloned.code !== 0) {
       throw new FlamingoError("INTERNAL_ERROR", `git clone failed: ${cloned.stderr.trim() || `exit ${cloned.code}`}`, {
         details: { databaseId, gitUrl: status.gitUrl, exitCode: cloned.code },
@@ -254,22 +262,21 @@ const cloneCommand: CliCommand = {
 const deployCommand: CliCommand = {
   path: ["deploy"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Push Git source, build pages.build, sync compiled output, and stamp the deployed commit",
+  summary: "Push Git source (activating rules/indexes/APIs/bindings/schedules), build pages, and deploy",
   supportsDryRun: true,
   description:
-    "Versioned deployment for Git-backed Flamingo projects: verifies a clean Git commit, pushes HEAD to the database's built-in Git repository (failing fast on non-fast-forward conflicts before mutating live pages), runs pages.build, syncs compiled pages/rules/indexes/APIs, and records the deployed commit SHA on the database.",
+    SITE_AUTHORING_HINT +
+    "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, pushes HEAD to the database's built-in Git repository (atomically activating flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/* while rejecting non-fast-forward conflicts), runs pages.build if configured, pushes compiled static output to refs/flamingo/deploy, and optionally seeds seed.jsonc when --seed is passed.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     create: { type: "boolean", description: "Create a new database from the manifest name and write .flamingo.json" },
     name: { type: "string", valueName: "name", description: "Override database name when using --create" },
     branch: { type: "string", short: "b", valueName: "ref", description: "Target Git branch or ref to push (default: current branch)" },
     "allow-dirty": { type: "boolean", description: "Allow deploying with uncommitted changes in the working tree" },
-    "no-push": { type: "boolean", description: "Skip pushing Git source to the database remote before syncing" },
-    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc before syncing" },
-    prune: { type: "boolean", description: "Delete live pages and APIs not present on disk" },
+    "no-push": { type: "boolean", description: "Skip pushing Git source to the database remote before deploying static output" },
+    "no-build": { type: "boolean", description: "Skip running pages.build from flamingo.jsonc before deploying" },
     seed: { type: "boolean", description: "Also insert missing records from seed.jsonc / seed.json" },
-    "no-checkpoint": { type: "boolean", description: "Skip the automatic pre-sync safety checkpoint" },
-    "no-lint": { type: "boolean", description: "Override HTML lint/validation errors and deploy anyway" },
+    "no-lint": { type: "boolean", description: "Accepted for compatibility (validation still runs on manifest/rules)" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
@@ -285,7 +292,7 @@ const deployCommand: CliCommand = {
     if (insideCheck.code !== 0 || insideCheck.stdout.trim() !== "true") {
       throw new FlamingoError("INVALID_QUERY", `'${targetDir}' is not inside a Git repository.`, {
         details: { dir: targetDir },
-        hint: "Initialize Git (`git init && git add -A && git commit -m 'init'`), or use `npx @semistrict/flamingo sync` for unversioned sync.",
+        hint: "Initialize Git (`git init -b main && git add -A && git commit -m 'init'`) before running `npx @semistrict/flamingo deploy`.",
       });
     }
 
@@ -329,36 +336,7 @@ const deployCommand: CliCommand = {
       }
     }
 
-    if (options.prune === true && !isDryRun) {
-      const confirmed = await confirmDestructiveAction(ctx, "deploy --prune", {
-        force: isForce,
-        supportsDryRun: true,
-      });
-      if (!confirmed) return 1;
-    }
-
-    if (isDryRun && (options.create === true || !ctx.defaultDatabaseId)) {
-      const offline = await validateProjectOffline(targetDir, {
-        seed: options.seed === true ? true : undefined,
-        ignoreHtmlErrors: options["no-lint"] === true,
-        env: ctx.io.env,
-        wouldCreateDatabase: options.create === true,
-      });
-      printJson(ctx.io, {
-        dryRun: true,
-        commit,
-        ref: targetRef,
-        wouldPush: !skipPush,
-        sync: offline,
-      });
-      return;
-    }
-
-    let databaseId: string;
-    let isNewDatabase = false;
     let didBuild = false;
-    let connection: Awaited<ReturnType<CliContext["connect"]>>;
-
     const runBuildIfNeeded = async () => {
       if (skipBuild || didBuild) return;
       didBuild = true;
@@ -372,12 +350,30 @@ const deployCommand: CliCommand = {
       }
     };
 
+    if (isDryRun && (options.create === true || !ctx.defaultDatabaseId)) {
+      await runBuildIfNeeded();
+      const offline = await validateProjectOffline(targetDir, {
+        seed: options.seed === true ? true : undefined,
+        wouldCreateDatabase: options.create === true,
+      });
+      printJson(ctx.io, {
+        dryRun: true,
+        commit,
+        ref: targetRef,
+        wouldPush: !skipPush,
+        validation: offline,
+      });
+      return;
+    }
+
+    let databaseId: string;
+    let isNewDatabase = false;
+    let connection: Awaited<ReturnType<CliContext["connect"]>>;
+
     if (options.create === true) {
       await runBuildIfNeeded();
       await validateProjectOffline(targetDir, {
         seed: options.seed === true,
-        ignoreHtmlErrors: options["no-lint"] === true,
-        env: ctx.io.env,
       });
       const loaded = await loadProject(targetDir);
       connection = await ctx.connect();
@@ -410,17 +406,8 @@ const deployCommand: CliCommand = {
 
     if (isDryRun) {
       await runBuildIfNeeded();
-      const nonPageSections: SyncSection[] = ["rules", "apis", "bindings", "template"];
-      if (options.seed === true) nonPageSections.push("seed");
-      const syncPreview = await syncProject(connection, databaseId, targetDir, {
-        dryRun: true,
-        prune: options.prune === true,
-        force: isForce,
-        seed: options.seed === true,
-        noCheckpoint: true,
-        only: nonPageSections,
-        env: ctx.io.env,
-        fetch: ctx.fetch,
+      const validation = await validateProjectOffline(targetDir, {
+        seed: options.seed === true ? true : undefined,
       });
       printJson(ctx.io, {
         dryRun: true,
@@ -431,20 +418,21 @@ const deployCommand: CliCommand = {
         ref: targetRef,
         currentDeploy: gitStatus.deploy,
         wouldPush: !skipPush,
-        sync: syncPreview,
+        validation,
       });
       return;
     }
 
-    // 1. Push Git source FIRST so non-fast-forward conflicts fail before mutating live site.
+    // 1. Push Git source FIRST so non-fast-forward conflicts or invalid config fail before touching live output.
     const token = await ctx.resolveToken();
     if (!skipPush) {
       const refspec = `${isForce ? "+" : ""}HEAD:${targetRef}`;
       ctx.io.stderr(`Pushing ${commit.slice(0, 12)} → ${gitStatus.gitUrl} (${targetRef})...`);
-      const pushRes = await runGit(
-        ["-c", `http.extraHeader=Authorization: Bearer ${token}`, "push", gitStatus.gitUrl, refspec],
-        { cwd: targetDir, env: ctx.io.env },
-      );
+      const pushRes = await runGit(["push", gitStatus.gitUrl, refspec], {
+        cwd: targetDir,
+        env: ctx.io.env,
+        token,
+      });
       if (pushRes.code !== 0) {
         const stderr = pushRes.stderr.trim();
         if (isNonFastForwardStderr(stderr)) {
@@ -489,6 +477,7 @@ const deployCommand: CliCommand = {
         token,
         dir: loadedForDeploy.pagesDir,
         ...(existingDeployRef ? { oldOid: existingDeployRef } : {}),
+        force: isForce,
         ignore: loadedForDeploy.manifest.pages?.ignore,
         manifest: {
           sourceCommit: commit,
@@ -502,29 +491,17 @@ const deployCommand: CliCommand = {
       });
     }
 
-    // 4. Sync rules, indexes, APIs, bindings, template, and optional seed to the live database.
-    const nonPageSections: SyncSection[] = ["rules", "apis", "bindings", "template"];
-    if (options.seed === true) nonPageSections.push("seed");
-    const syncRes = await syncProject(connection, databaseId, targetDir, {
-      dryRun: false,
-      prune: options.prune === true,
-      force: isForce,
-      seed: options.seed === true,
-      noCheckpoint: options["no-checkpoint"] === true,
-      only: nonPageSections,
-      isNewDatabase,
-      env: ctx.io.env,
-      fetch: ctx.fetch,
-    });
+    // 4. Optional one-shot seed from seed.jsonc / seed.json when --seed is passed.
+    let seedResult: SeedProjectResult | undefined;
+    if (options.seed === true) {
+      seedResult = await seedProject(connection, databaseId, targetDir);
+    }
 
-    // 5. Stamp deployed commit SHA on the database (enforcing ancestry check unless --force).
-    const deployInfo = await connection.call("database_manage", {
-      action: "record_deploy",
+    // 5. Read the final recorded deploy metadata updated automatically by git-receive-pack.
+    const updatedGitStatus = (await connection.call("database_inspect", {
       databaseId,
-      commit,
-      ref: targetRef,
-      ...(isForce ? { allowNonDescendant: true } : {}),
-    });
+      section: "git",
+    })) as GitStatusInfo;
 
     const siteUrl = `${ctx.requireServerUrl()}/sites/${encodeURIComponent(gitStatus.orgId)}/${encodeURIComponent(databaseId)}/`;
     printJson(ctx.io, {
@@ -537,8 +514,8 @@ const deployCommand: CliCommand = {
       pushed: !skipPush,
       ...(isNewDatabase ? { createdDatabase: true } : {}),
       ...(siteDeploy ? { siteDeploy } : {}),
-      deploy: deployInfo,
-      sync: syncRes,
+      ...(seedResult ? { seed: seedResult } : {}),
+      deploy: updatedGitStatus.deploy,
       siteUrl,
     });
   },

@@ -125,9 +125,6 @@ export interface InitializeDatabaseInput {
   ownerId: string | null;
   folderId?: string | null;
   folderName?: string | null;
-  copiedFrom?: DatabaseCopyOrigin | null;
-  /** Opens the database only once the copy holding this token completes. */
-  importToken?: string;
   actorAgent?: ActorAgentContext | null;
   actor?: AuditActor | null;
 }
@@ -137,7 +134,6 @@ export interface DatabaseSummarizeCatalog {
   folderId: string | null;
   folderName: string | null;
   createdAt: string;
-  isTemplate: boolean;
 }
 
 export interface InspectOverviewOptions {

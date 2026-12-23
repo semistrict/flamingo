@@ -4,7 +4,6 @@ import {
   doNames,
   FlamingoError,
   type AuthContext,
-  type DatabaseTemplateInfo,
 } from "@flamingo/protocol";
 import type { Env } from "../src/env.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
@@ -12,8 +11,6 @@ import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-
 import { clearOrgSlugCache, primeOrgSlugCache } from "../src/sites/routing.ts";
 import { SHELL_CONFIG_ELEMENT_ID, type ShellConfig } from "../src/sites/shell-config.ts";
 import { isLikelyHtmlSiteRoute } from "../src/sites/pages/shell.ts";
-import { mergeVisibleTemplates } from "../src/templates.ts";
-import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
 import { env as realEnv } from "./env.ts";
 import { setup } from "./code-setup.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
@@ -389,55 +386,6 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
     } finally {
       restore();
     }
-  });
-});
-
-describe("Wave 31A — OrgDO.getOverview templates & mergeVisibleTemplates zero-RPC fast path", () => {
-  it("returns org templates inside OrgDO.getOverview for non-guests and [] for guests", async () => {
-    const t = await setup("overview-templates");
-    const orgStub = realEnv.ORG_DO.getByName(doNames.org(t.owner.orgId));
-    await orgStub.setDatabaseTemplate(t.databaseId, {
-      title: "Team Tracker",
-      description: "Starter template for the team",
-      visibility: "org",
-    });
-
-    const memberOverview = await orgStub.getOverview(t.owner);
-    expect((memberOverview as { templates?: DatabaseTemplateInfo[] }).templates).toEqual([
-      expect.objectContaining({
-        orgId: t.owner.orgId,
-        databaseId: t.databaseId,
-        title: "Team Tracker",
-        visibility: "org",
-      }),
-    ]);
-
-    const guestOverview = await orgStub.getOverview({
-      ...t.member,
-      isGuest: true,
-      member: { ...t.member.member!, roles: ["guest"], isGuest: true },
-    });
-    expect((guestOverview as { templates?: DatabaseTemplateInfo[] }).templates).toEqual([]);
-  });
-
-  it("mergeVisibleTemplates makes 0 DO RPCs when FEATURED_TEMPLATES is unset", async () => {
-    const getByName = vi.fn(() => {
-      throw new Error("Should not call ORG_DO when FEATURED_TEMPLATES is unset");
-    });
-    const env = { ORG_DO: { getByName } } as unknown as Env;
-    const own: DatabaseTemplateInfo[] = [
-      {
-        orgId: "org_1",
-        databaseId: "db_tpl",
-        title: "My Org Template",
-        description: "Reusable app",
-        visibility: "org",
-        updatedAt: "2026-12-19T00:00:00.000Z",
-      },
-    ];
-    const merged = await mergeVisibleTemplates(env, own);
-    expect(getByName).not.toHaveBeenCalled();
-    expect(merged).toEqual([...own, ...BUILTIN_STARTER_TEMPLATES]);
   });
 });
 

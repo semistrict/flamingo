@@ -1,6 +1,6 @@
-import { watch as fsWatch } from "node:fs";
+import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
@@ -11,7 +11,7 @@ import { fileExists, findManifestPath } from "./load.ts";
 import type { InitProjectOptions, InitProjectResult } from "./types.ts";
 
 const STARTER_RULES = `// Flamingo Security Rules
-// Every org member reads every document (including hosted pages); owners write.
+// Every org member reads every document; owners write.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
 }
@@ -131,7 +131,19 @@ db.collection("items").subscribe(
 );
 `;
 
-/** Scaffold a new Flamingo database project directory on disk. */
+function runGitSilent(args: string[], cwd: string): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const child = spawn("git", args, {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    child.on("error", () => resolvePromise(false));
+    child.on("close", (code) => resolvePromise(code === 0));
+  });
+}
+
+/** Scaffold a new Git-backed Flamingo database project directory on disk. */
 export async function initProject(dir: string, options: InitProjectOptions = {}): Promise<InitProjectResult> {
   const root = resolve(dir);
   const manifestPath = join(root, PROJECT_MANIFEST_FILENAME);
@@ -147,7 +159,7 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
 
   const manifestLines = [
     "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
-    "// Sync to a live database: npx @semistrict/flamingo sync  (or `npx @semistrict/flamingo sync --create` for a brand-new DB)",
+    "// Run locally: npx @semistrict/flamingo dev  |  Deploy via Git: npx @semistrict/flamingo deploy --create",
     "{",
     '  "schemaVersion": 1,',
     `  "name": ${JSON.stringify(name)},`,
@@ -199,68 +211,11 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     }
   }
 
-  return { projectDir: root, files: written };
-}
+  let gitInitialized = false;
+  const alreadyGit = await runGitSilent(["rev-parse", "--is-inside-work-tree"], root);
+  if (!alreadyGit) {
+    gitInitialized = await runGitSilent(["init", "-b", "main"], root);
+  }
 
-const WATCH_IGNORES = new Set(["node_modules", ".git", "Thumbs.db", ".DS_Store"]);
-
-/** Watch a project directory and run `onSync` whenever manifest, rules, pages, or APIs change. */
-export async function watchProjectDirectory(
-  dir: string,
-  onSync: (initial: boolean) => Promise<void>,
-  options: { debounceMs?: number; signal?: AbortSignal } = {},
-): Promise<void> {
-  const debounceMs = options.debounceMs ?? 250;
-  await onSync(true);
-
-  return new Promise<void>((resolvePromise, rejectPromise) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false;
-    let rerun = false;
-
-    const trigger = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(async () => {
-        if (running) {
-          rerun = true;
-          return;
-        }
-        running = true;
-        try {
-          await onSync(false);
-        } catch (err) {
-          watcher.close();
-          rejectPromise(err);
-          return;
-        } finally {
-          running = false;
-          if (rerun) {
-            rerun = false;
-            trigger();
-          }
-        }
-      }, debounceMs);
-    };
-
-    const watcher = fsWatch(dir, { recursive: true }, (_eventType, filename) => {
-      if (filename) {
-        const parts = filename.split(sep);
-        if (parts.some((p) => WATCH_IGNORES.has(p))) return;
-        // Ignore hidden files (e.g. .flamingo.json, editor swap files)
-        if (parts.some((p) => p.startsWith("."))) return;
-      }
-      trigger();
-    });
-
-    const stop = () => {
-      if (timer) clearTimeout(timer);
-      watcher.close();
-      resolvePromise();
-    };
-
-    if (options.signal) {
-      if (options.signal.aborted) stop();
-      else options.signal.addEventListener("abort", stop, { once: true });
-    }
-  });
+  return { projectDir: root, files: written, ...(gitInitialized ? { gitInitialized: true } : {}) };
 }

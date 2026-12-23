@@ -87,11 +87,6 @@ export interface EmbeddedSiteRpcApi {
   database(): Promise<SiteDatabaseRpcApi>;
   /** Go on with the same viewer's next credential, here and in every capability got from here. */
   renew(credential: string): Promise<void>;
-  /**
-   * Copy the page's database into a new one the viewer owns (see {@link CloneDatabaseInput}).
-   * The same `key` from the same viewer always means the same copy.
-   */
-  clone(input: { name: string; key: string }): Promise<{ databaseId: string; partial: boolean }>;
 }
 
 export interface OrgOverview {
@@ -109,8 +104,6 @@ export interface OrgOverview {
   temporaryExpiresAt?: string | null;
   databases: DatabaseMeta[];
   folders: DatabaseFolder[];
-  /** Organization's own templates (omitted/empty for guests). */
-  templates?: DatabaseTemplateInfo[];
   agents: Array<{
     id: string;
     name: string;
@@ -141,10 +134,6 @@ export interface DatabaseAdminRpcApi {
   rulesGet(): Promise<ActiveRulesBundle>;
   rulesTest(input: RulesTestInput): Promise<RulesTestResult>;
   securityAudit(): Promise<SecurityAuditReport>;
-  /** This database's template settings, or `null` if it is not a template. */
-  templateGet(): Promise<DatabaseTemplateInfo | null>;
-  /** Mark this database as an organization template (`null` stops it being one). */
-  templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null>;
   /** Team principals accept a stable tm_ ID or team:<slug>. Responses always use IDs. */
   setRole(principalId: string, roles: string[]): Promise<{ principalId: string; roles: string[] }>;
   listRoles(): Promise<Array<{ principalId: string; roles: string[] }>>;
@@ -224,12 +213,8 @@ export interface DatabaseRpcApi {
 /** Capability scoped to an OrgDO after authenticating with an OIDC JWT, OAuth 2.1 token, or API key. */
 export interface OrgRpcApi {
   overview(): Promise<OrgOverview>;
-  /** Create a database, optionally copying a template's rules, settings, documents and assets into it. */
+  /** Create a new isolated database in this organization. */
   createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta>;
-  /** Copy a database you develop into a new one in this organization (see `CloneDatabaseInput`). */
-  cloneDatabase(input: CloneDatabaseInput): Promise<ClonedDatabase>;
-  /** Templates this caller can instantiate: its organization's templates plus featured public ones. */
-  listTemplates(): Promise<DatabaseTemplateInfo[]>;
   deleteDatabase(input: {
     databaseId: string;
     confirmDatabaseId: string;

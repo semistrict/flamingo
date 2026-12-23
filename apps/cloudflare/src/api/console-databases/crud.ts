@@ -1,9 +1,8 @@
 import { DatabaseSurfaceSchema, doNames, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import { isSameOriginRequest } from "../../http.ts";
-import { auditActorFromSession, orgMemberOnly, resolveAuthFromBouncerSession } from "../../auth.ts";
+import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
 import { authorizedCatalog, createDatabase } from "../../templates.ts";
-import { cloneDatabase } from "../../copies.ts";
 import { validateSlugInput } from "../../dos/org-slugs.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../../lib/site-url.ts";
 import { renderOrServeSitePreview } from "../../sites/site-preview.ts";
@@ -21,7 +20,6 @@ export interface ConsoleDatabaseSlugResponse {
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_SLUG_RE = /^\/api\/console\/databases\/([^/]+)\/slug$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
-const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
 const CONSOLE_DATABASE_STAR_RE = /^\/api\/console\/databases\/([^/]+)\/star$/;
 const CONSOLE_DATABASE_MUTE_RE = /^\/api\/console\/databases\/([^/]+)\/mute$/;
 const CONSOLE_DATABASE_OPEN_RE = /^\/api\/console\/databases\/([^/]+)\/open$/;
@@ -37,7 +35,6 @@ export async function handleConsoleDatabasesCrudRequest(
     const body = (await request.json()) as {
       name?: string;
       id?: string;
-      template?: string;
       folderId?: string | null;
     };
     const dbMeta = await createDatabase(
@@ -46,7 +43,6 @@ export async function handleConsoleDatabasesCrudRequest(
       {
         name: body.name,
         id: body.id,
-        template: body.template,
         folderId: body.folderId,
       },
       "console",
@@ -187,24 +183,6 @@ export async function handleConsoleDatabasesCrudRequest(
       actor: auditActorFromSession(session),
     });
     return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
-  }
-
-  const dbCloneMatch = CONSOLE_DATABASE_CLONE_RE.exec(url.pathname);
-  if (dbCloneMatch && request.method === "POST") {
-    const session = await requireApiSession(request, env, "clone a database");
-    const databaseId = decodeURIComponent(dbCloneMatch[1]!);
-    const body = ((await request.json().catch(() => null)) ?? {}) as {
-      name?: string;
-      id?: string;
-      folderId?: string | null;
-    };
-    const cloned = await cloneDatabase(
-      env,
-      orgMemberOnly(await resolveAuthFromBouncerSession(env, session, { databaseId })),
-      { databaseId, name: body.name, id: body.id, folderId: body.folderId },
-      "console",
-    );
-    return Response.json(cloned, { status: 201, headers: { "Cache-Control": "no-store" } });
   }
 
   const dbFolderMatch = CONSOLE_DATABASE_FOLDER_RE.exec(url.pathname);

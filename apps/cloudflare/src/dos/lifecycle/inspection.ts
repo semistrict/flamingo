@@ -182,7 +182,7 @@ export async function summarizeDatabase(
       folderName: catalog.folderName,
       createdAt: catalog.createdAt,
       rulesVersion: meta.rulesVersion,
-      isTemplate: catalog.isTemplate,
+      isTemplate: false,
     },
     totalRecords: Number(totalRow?.cnt ?? 0),
     collections: collectionRows.map((r) => ({

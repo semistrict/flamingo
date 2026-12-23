@@ -179,7 +179,7 @@ export async function runCli(
       const commandName = command.path.join(" ");
       throw new FlamingoError("INVALID_QUERY", `'${commandName}' does not support --dry-run.`, {
         details: { command: commandName, flag: "dry-run" },
-        hint: "Omit --dry-run to run this command, or use a command that supports dry-run previews (server commands, sync, pull, pages push, pages pull, rules push, records import, or org theme push).",
+        hint: "Omit --dry-run to run this command, or use a command that supports dry-run previews (server commands, deploy, seed, records import, or org theme push).",
       });
     }
     const quiet = values.quiet === true;

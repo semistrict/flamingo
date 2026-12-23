@@ -4,23 +4,20 @@ import {
   ArrowRight,
   Bot,
   Copy,
-  CopyPlus,
   ExternalLink,
   Folder,
   History,
-  LayoutTemplate,
   MoreHorizontal,
   Pencil,
   PenLine,
   Star,
   Trash2,
 } from "lucide-react";
-import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
+import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Menu,
@@ -46,7 +43,6 @@ export interface DatabaseCardProps {
   referenceNowMs: number;
   folders: DatabaseFolder[];
   dbFolder: DatabaseFolder | null;
-  ownTemplate: DatabaseTemplateInfo | null;
   siteHref: string | null;
   showFolderBadge: boolean;
   inOpenedView: boolean;
@@ -61,8 +57,6 @@ export interface DatabaseCardProps {
   onOpenSite: (db: ConsoleDatabaseItem) => void;
   onRename: (db: ConsoleDatabaseItem) => void;
   onToggleStar: (db: ConsoleDatabaseItem) => void;
-  onUseTemplate: (templateRef: string) => void;
-  onClone: (db: ConsoleDatabaseItem) => void;
   onDelete: (db: ConsoleDatabaseItem) => void;
   onMoveFolder: (db: ConsoleDatabaseItem, folderId: string | null) => void;
 }
@@ -77,7 +71,6 @@ export function DatabaseCard({
   referenceNowMs,
   folders,
   dbFolder,
-  ownTemplate,
   siteHref,
   showFolderBadge,
   inOpenedView,
@@ -92,8 +85,6 @@ export function DatabaseCard({
   onOpenSite,
   onRename,
   onToggleStar,
-  onUseTemplate,
-  onClone,
   onDelete,
   onMoveFolder,
 }: DatabaseCardProps) {
@@ -150,12 +141,6 @@ export function DatabaseCard({
             >
               {db.name}
             </Link>
-            {ownTemplate && (
-              <Badge variant="secondary" className="shrink-0 text-[11px]">
-                <LayoutTemplate className="size-3" />
-                Template
-              </Badge>
-            )}
             {showFolderBadge && dbFolder && (
               <Link
                 to="/folders/$folderId"
@@ -206,20 +191,6 @@ export function DatabaseCard({
                   <Copy className="size-3.5" />
                   <span>Copy database ID</span>
                 </MenuItem>
-                {ownTemplate && (
-                  <MenuItem
-                    onClick={() => onUseTemplate(`${ownTemplate.orgId}/${ownTemplate.databaseId}`)}
-                  >
-                    <CopyPlus className="size-3.5" />
-                    <span>Use template</span>
-                  </MenuItem>
-                )}
-                {!isGuest && (
-                  <MenuItem onClick={() => onClone(db)}>
-                    <CopyPlus className="size-3.5" />
-                    <span>Clone database…</span>
-                  </MenuItem>
-                )}
                 {!isGuest && folders.length > 0 && (
                   <MenuSub>
                     <MenuSubTrigger disabled={isMoving}>

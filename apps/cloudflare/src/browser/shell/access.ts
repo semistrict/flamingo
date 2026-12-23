@@ -90,12 +90,6 @@ export class EmbedAccess implements ShellAccess {
     return fetchWith(url, init, { [EMBED_CREDENTIAL_HEADER]: await this.#credentials.credential() });
   }
 
-  /** Copy the page's database into a new one of its viewer's. */
-  async clone(input: Parameters<EmbeddedSiteRpcApi["clone"]>[0]): ReturnType<EmbeddedSiteRpcApi["clone"]> {
-    const credential = await this.#credentials.credential();
-    return this.#over(this.#server.root(), credential).clone(input);
-  }
-
   /** There is a new credential: what the page holds on to goes on with it. */
   renew(): void {
     const credential = this.#credentials.current();

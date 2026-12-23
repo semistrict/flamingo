@@ -250,7 +250,7 @@ describe("an agent with an assertion", () => {
     expect((await exchange("x".repeat(100_000))).status).toBeGreaterThanOrEqual(400);
   });
 
-  it("builds in an organization nobody has seen before: a database, its rules, its page, a copy", async () => {
+  it("builds in an organization nobody has seen before: a database, its rules, its page", async () => {
     const ada = vouched("Ada", "member");
     const { uid, orgId } = await idsOf(ada);
     const token = await agentToken(ada);
@@ -275,10 +275,9 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
     await callTool(token, "session_start", { databaseId, name: "Launch" }, thread);
     const operations = [{ op: "create", collection: "notes", id: "n1", data: { text: "Hi", by: { $identity: true } } }];
     await callTool(token, "records_mutate", { databaseId, operations }, thread);
-    const copy = await callTool<{ database: { id: string } }>(token, "database_manage", { action: "clone", databaseId, name: "Again" });
     const overview = await callTool<{ orgId: string; name: string; databases: { id: string }[] }>(token, "org_inspect");
     expect(overview).toMatchObject({ orgId, name: "Acme" });
-    expect(overview.databases.map(({ id }) => id).sort()).toEqual([databaseId, copy.database.id].sort());
+    expect(overview.databases.map(({ id }) => id)).toEqual([databaseId]);
 
     // The same person in a panel, a colleague there too, and the same person again in what they signed.
     const inPanel = await openEmbed(`${pageUrl}?flamingo_embed=1`, await embedCredential({ who: ada, uid, orgId }));

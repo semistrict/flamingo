@@ -4,7 +4,6 @@ import {
   type AuthContext,
   type DatabaseFolder,
   type DatabaseSurface,
-  type DatabaseTemplateInfo,
   type MemberDatabaseState,
   type MemberWorkspaceState,
   type OrgDefaultDbAccess,
@@ -13,7 +12,6 @@ import {
 import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../lib/site-url.ts";
-import { combineLoadedTemplates, loadFeaturedTemplates } from "../templates.ts";
 
 export interface ConsoleDatabaseItem {
   id: string;
@@ -53,8 +51,6 @@ export interface ConsoleOverview {
   };
   databases: ConsoleDatabaseItem[];
   folders: DatabaseFolder[];
-  /** Templates new databases can start from: the org's own plus featured public ones. */
-  templates: DatabaseTemplateInfo[];
   /** Current user's unread inbox event count in this org. */
   unreadInboxCount: number;
   /** Latest inbox sequence number for live watching. */
@@ -74,7 +70,6 @@ export interface ConsoleOverview {
 export interface ConsoleOverviewBundle {
   caller: AuthContext;
   rawOverview: OrgOverview | null;
-  templates: DatabaseTemplateInfo[];
   workspace: MemberWorkspaceState | null;
   isOrgAdmin: boolean;
   isGuest: boolean;
@@ -87,25 +82,23 @@ function isGuestCaller(caller: AuthContext): boolean {
 }
 
 /**
- * Load the organization overview, member workspace state, and optional visible templates
- * in a single DO RTT for non-guest sessions by overlapping `resolveAuth` with speculative
- * read-only `OrgDO.getOverview` and featured-template lookups.
+ * Load the organization overview and member workspace state in a single DO RTT for non-guest
+ * sessions by overlapping `resolveAuth` with speculative read-only `OrgDO.getOverview`.
  *
  * Security:
  * - Known guest sessions (`session.roles.includes("guest")`) never issue a speculative
- *   non-guest `getOverview` or featured-template lookup.
+ *   non-guest `getOverview`.
  * - If a stale non-guest cookie resolves to `isGuest: true` in `MemberDO`, all speculative
- *   overview and template data is discarded and `OrgDO.getOverview` is re-fetched using the
- *   authoritative guest `AuthContext` (with `templates: []`).
+ *   overview data is discarded and `OrgDO.getOverview` is re-fetched using the authoritative
+ *   guest `AuthContext`.
  */
 export async function loadConsoleOverviewBundle(input: {
   request: Request;
   env: Env;
   session: FlamingoSession;
-  includeTemplates: boolean;
   resolveAuth: (request: Request, env: Env, session: FlamingoSession) => Promise<AuthContext>;
 }): Promise<ConsoleOverviewBundle> {
-  const { request, env, session, includeTemplates, resolveAuth } = input;
+  const { request, env, session, resolveAuth } = input;
   const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
   const memberStub = env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId));
 
@@ -119,18 +112,16 @@ export async function loadConsoleOverviewBundle(input: {
     return {
       caller,
       rawOverview,
-      templates: [],
       workspace,
       isOrgAdmin: Boolean(!isGuest && caller.member?.roles.includes("admin")),
       isGuest,
     };
   }
 
-  const [caller, speculativeOverviewResult, workspace, loadedFeatured] = await Promise.all([
+  const [caller, speculativeOverviewResult, workspace] = await Promise.all([
     resolveAuth(request, env, session),
     orgStub.getOverview({ uid: session.userId, isGuest: false, member: null }),
     memberStub.getWorkspaceState().catch(() => null),
-    includeTemplates ? loadFeaturedTemplates(env) : Promise.resolve(null),
   ]);
 
   if (isGuestCaller(caller)) {
@@ -138,7 +129,6 @@ export async function loadConsoleOverviewBundle(input: {
     return {
       caller,
       rawOverview,
-      templates: [],
       workspace,
       isOrgAdmin: false,
       isGuest: true,
@@ -146,15 +136,10 @@ export async function loadConsoleOverviewBundle(input: {
   }
 
   const rawOverview = speculativeOverviewResult as unknown as OrgOverview | null;
-  const templates =
-    includeTemplates && loadedFeatured
-      ? combineLoadedTemplates(rawOverview?.templates ?? [], loadedFeatured)
-      : [];
 
   return {
     caller,
     rawOverview,
-    templates,
     workspace,
     isOrgAdmin: Boolean(caller.member?.roles.includes("admin")),
     isGuest: false,
@@ -163,7 +148,6 @@ export async function loadConsoleOverviewBundle(input: {
 
 export function buildConsoleOverview(
   rawOverview: OrgOverview | null,
-  templates: DatabaseTemplateInfo[],
   workspace: MemberWorkspaceState | null,
   siteCtx: { env: Pick<Env, "SITE_SUBDOMAIN_BASE" | "PUBLIC_ORIGIN">; origin: string },
   access?: { isOrgAdmin: boolean; isGuest: boolean },
@@ -227,7 +211,6 @@ export function buildConsoleOverview(
       };
     }),
     folders: rawOverview.folders ?? [],
-    templates,
     unreadInboxCount: workspace?.unreadCount ?? 0,
     inboxLastSeq: workspace?.inboxLastSeq ?? 0,
     ...(typeof rawOverview.eventsSeq === "number" ? { orgEventsSeq: rawOverview.eventsSeq } : {}),

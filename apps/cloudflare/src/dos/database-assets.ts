@@ -2,7 +2,6 @@ import type {
   AssetIntentRequest,
   AssetIntentResponse,
   AuthContext,
-  DatabaseCopyAsset,
   EditRecordAssetInput,
   EditRecordAssetResult,
   ReadRecordAssetInput,
@@ -11,7 +10,6 @@ import type {
   StoredObjectRef,
 } from "@flamingo/protocol";
 import type { UploadTarget } from "./asset-uploads.ts";
-import type { CopyAssetSource } from "./database-copy.ts";
 import type { NewObject } from "./database-objects.ts";
 import type { PlainRecordRow } from "./record-store.ts";
 import {
@@ -22,8 +20,6 @@ import {
   verifyStagingAssetsInR2,
 } from "./assets/refs-gc.ts";
 import {
-  copyAsset,
-  copySource,
   forgetDeclaredHashesSync,
   listRecentAssetsSync,
   purgeAllAssets,
@@ -63,18 +59,10 @@ export class DatabaseAssetsStore {
     this.ctx = { deps };
   }
 
-  /* ----------------------------- Schema Migrations, Copy & Purge ----------------------------- */
+  /* ----------------------------- Schema Migrations & Purge ----------------------------- */
 
   forgetDeclaredHashesSync(): void {
     forgetDeclaredHashesSync(this.ctx);
-  }
-
-  copySource(): CopyAssetSource {
-    return copySource(this.ctx);
-  }
-
-  copyAsset(asset: DatabaseCopyAsset): Promise<void> {
-    return copyAsset(this.ctx, asset);
   }
 
   purgeAllAssets(): Promise<void> {

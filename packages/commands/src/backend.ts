@@ -204,7 +204,6 @@ export interface FlamingoBackend {
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
-  databaseClone(auth: AuthContext, input: CloneDatabaseInput): Promise<ClonedDatabase>;
   databaseUpdate(
     auth: AuthContext,
     input: { databaseId: string; name?: string; slug?: string },
@@ -224,11 +223,6 @@ export interface FlamingoBackend {
   folderCreate(auth: AuthContext, input: { name: string }): Promise<DatabaseFolder>;
   folderRename(auth: AuthContext, input: { folderId: string; name: string }): Promise<DatabaseFolder>;
   folderDelete(auth: AuthContext, input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
-  templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
-  databaseTemplateSet(
-    auth: AuthContext,
-    input: { databaseId: string; template: { title: string; description?: string } | null },
-  ): Promise<DatabaseTemplateInfo | null>;
   databaseDelete(
     auth: AuthContext,
     input: { databaseId: string; confirmDatabaseId: string },
@@ -254,15 +248,6 @@ export interface FlamingoBackend {
       deployedAt: string;
       deployedBy: string | null;
     } | null;
-  }>;
-  databaseRecordGitDeploy?(
-    auth: AuthContext,
-    input: { databaseId: string; commit: string; ref?: string; force?: boolean },
-  ): Promise<{
-    commit: string;
-    ref: string;
-    deployedAt: string;
-    deployedBy: string | null;
   }>;
   rulesGet(auth: AuthContext, input: { databaseId: string }): Promise<ActiveRulesBundle>;
   rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;

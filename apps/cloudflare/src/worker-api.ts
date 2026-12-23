@@ -6,7 +6,6 @@ import { isSameOriginRequest, jsonError } from "./http.ts";
 import { checkWorkerDeploymentSecrets } from "./lib/startup-secrets.ts";
 import { handleBouncerRequest } from "./bouncer.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
-import { handleTemplateUsePage } from "./template-use-page.ts";
 import { handleMcpRequest } from "./mcp-handler.ts";
 import { handleCommandApiRequest } from "./command-api.ts";
 import { handleApiRequest } from "./sites/apis.ts";
@@ -62,7 +61,6 @@ export async function handleWorkerApiRequest(
       (await handleBouncerRequest(request, env)) ??
       (await handleWorkloadIdentityRequest(request, env, url)) ??
       (await handleAuthRequest(request, env, url)) ??
-      (await handleTemplateUsePage(request, env, url)) ??
       (await handleSuperadminRequest(request, env, url));
     if (accountResponse) return accountResponse;
 

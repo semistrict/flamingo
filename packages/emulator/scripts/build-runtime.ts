@@ -67,17 +67,9 @@ const cloudflareWorkersShimPlugin: Plugin = {
   },
 };
 
-const virtualStartersPlugin: Plugin = {
-  name: "flamingo-virtual-starters",
+const emulatorStubsPlugin: Plugin = {
+  name: "flamingo-emulator-stubs",
   setup(b) {
-    b.onResolve({ filter: /^virtual:flamingo-starters(?:-meta)?$/ }, (args) => ({
-      path: args.path,
-      namespace: "virtual-starters",
-    }));
-    b.onLoad({ filter: /.*/, namespace: "virtual-starters" }, () => ({
-      contents: "export const STARTERS = Object.freeze([]); export const STARTER_SUMMARIES = Object.freeze([]);",
-      loader: "js",
-    }));
     // Bindings / code_execute emulation is intentionally omitted in the local SQLite emulator,
     // so stub `@flamingo/code-compiler` (and `@cloudflare/puppeteer`) to keep the runtime pure JS.
     b.onResolve({ filter: /^@flamingo\/code-compiler$/ }, (args) => ({
@@ -126,7 +118,7 @@ export async function buildWorkerRuntime(): Promise<void> {
     target: "node22",
     format: "esm",
     packages: "external",
-    plugins: [rawAssetPlugin, cloudflareWorkersShimPlugin, virtualStartersPlugin],
+    plugins: [rawAssetPlugin, cloudflareWorkersShimPlugin, emulatorStubsPlugin],
   });
 }
 

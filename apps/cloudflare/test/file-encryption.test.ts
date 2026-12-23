@@ -12,8 +12,6 @@ import {
 import type { DatabaseSitePreviewState } from "../src/dos/org-do.ts";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
-import { cloneDatabase } from "../src/copies.ts";
-import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
 import {
@@ -356,7 +354,6 @@ describe("file encryption", () => {
     await env.ASSETS_BUCKET.delete(rows[0]!.object_key);
     await expectEnvelope(await SELF.fetch(url), 404, "NOT_FOUND");
     expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f1", field: "notes" }))).toMatchObject({ code: "NOT_FOUND" });
-    expect(await rejection(cloneDatabase(env, org.owner, { databaseId }))).toMatchObject({ code: "NOT_FOUND" });
 
     // A page whose R2-backed Git blob object is gone.
     const gitKeys = await runInDurableObject(dbStub, (_instance, state) =>
@@ -544,40 +541,6 @@ describe("file encryption", () => {
     // Once committed, the URL is refused up front.
     expect((await upload(enc.encode(`later ${CANARY}`))).status).toBe(404);
     expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
-  });
-
-  it("copies files between databases and organizations, each stored under the copy's own key", async () => {
-    const orgA = await setupOrg("copy-a");
-    const orgB = await setupOrg("copy-b");
-    const source = async (org: Org, label: string) => {
-      const { databaseId, dbStub } = await org.createDatabase(label);
-      const assetId = await intentUpload(dbStub, org.owner, "copied.txt", enc.encode(`copied from ${label} ${CANARY}`));
-      await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "c" });
-      await setDatabaseTemplate(env, org.orgId, databaseId, { title: label, description: "copy source" }, "public");
-      return databaseId;
-    };
-    const expectCopied = async (org: Org, from: Org, fromDb: string, label: string) => {
-      const meta = await createDatabase(env, org.owner, { name: "copy", template: `${from.orgId}/${fromDb}` });
-      const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, meta.id));
-      expect((await download(await downloadUrl(copy, org.owner, "files/c", "file"))).text).toBe(`copied from ${label} ${CANARY}`);
-      const [row] = await assetRows(copy);
-      expect(row!.object_key_id).toBe(await currentKeyId(copy));
-      await expectUnreadableWithoutItsKey(row!.object_key);
-    };
-    await expectCopied(orgB, orgA, await source(orgA, "org-a-src"), "org-a-src");
-    await expectCopied(orgA, orgB, await source(orgB, "org-b-src"), "org-b-src");
-
-    // A clone: its own data key, so its own object keys.
-    const { databaseId: srcDb, dbStub: srcStub } = await orgB.createDatabase("clone-src");
-    const assetId = await proxyUpload(orgB, srcDb, "c.txt", "text/plain", `cloned ${CANARY}`);
-    await srcStub.createRecord(orgB.owner, "files", { file: { $asset: assetId } }, { id: "c" });
-    const clone = await cloneDatabase(env, orgB.owner, { databaseId: srcDb });
-    const cloneStub = env.DATABASE_DO.getByName(doNames.database(orgB.orgId, clone.database.id));
-    expect((await download(await downloadUrl(cloneStub, orgB.owner, "files/c", "file"))).text).toBe(`cloned ${CANARY}`);
-    const [sourceRow] = await assetRows(srcStub);
-    const [cloneRow] = await assetRows(cloneStub);
-    expect(cloneRow!.object_key_id).not.toBe(sourceRow!.object_key_id);
-    expect(fakeSsec.keys.get(cloneRow!.object_key)).not.toBe(fakeSsec.keys.get(sourceRow!.object_key));
   });
 
   it("stores SQLite records, indexes, logs, and checkpoints in plain text while keeping R2 assets encrypted", async () => {

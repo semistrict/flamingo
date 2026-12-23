@@ -41,7 +41,6 @@ export type LiveWatchDependencies = Pick<
   | "getMetaSync"
   | "getMetaOrThrow"
   | "assertOrg"
-  | "assertNotImportingSync"
   | "hydrateAuth"
   | "ensureQuota"
   | "chargeUsageSync"
@@ -109,7 +108,6 @@ export class LiveWatch {
     const wantsSnapshot = req.afterSeq === undefined ? (req.includeInitial ?? true) : false;
 
     const meta = this.deps.assertOrg(auth);
-    this.deps.assertNotImportingSync(auth);
     const hydrated = this.deps.hydrateAuth(auth);
     if (wantsSnapshot) {
       await this.deps.ensureQuota(meta, 1);

@@ -1,8 +1,4 @@
-import type {
-  DatabaseFolder,
-  DatabaseMeta,
-  DatabaseTemplateInfo,
-} from "@flamingo/protocol";
+import type { DatabaseFolder, DatabaseMeta } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../../server/console-fns.ts";
 import {
   DEFAULT_DATABASE_SORT,
@@ -11,7 +7,7 @@ import {
   type WorkspaceSearch,
 } from "../console-ux-helpers.ts";
 
-export const HOME_MAGIC_VIEWS = ["inbox", "databases", "starred", "templates"] as const;
+export const HOME_MAGIC_VIEWS = ["inbox", "databases", "starred"] as const;
 export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
 
 export type HomeSearch = WorkspaceSearch;
@@ -24,7 +20,6 @@ export interface HomeCounts {
   inbox: number;
   all: number;
   starred: number;
-  templates: number;
   byFolder: Map<string, number>;
 }
 
@@ -55,10 +50,6 @@ export const DATABASE_FILTER_LABELS: Record<DatabaseFilterKey, string> = {
 };
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-export function templateId(t: DatabaseTemplateInfo): string {
-  return `${t.orgId}/${t.databaseId}`;
-}
 
 export function sortFolders(list: DatabaseFolder[]): DatabaseFolder[] {
   return [...list].sort(
@@ -134,25 +125,15 @@ export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
 
 export function computeHomeCounts(params: {
   databases: ConsoleDatabaseItem[];
-  ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
-  featuredTemplateCount: number;
   folderById: Map<string, DatabaseFolder>;
   unreadInboxCount: number;
 }): HomeCounts {
-  const {
-    databases,
-    ownTemplatesByDbId,
-    featuredTemplateCount,
-    folderById,
-    unreadInboxCount,
-  } = params;
+  const { databases, folderById, unreadInboxCount } = params;
   const byFolder = new Map<string, number>();
   let starred = 0;
-  let ownTemplates = 0;
 
   for (const db of databases) {
     if (db.starred) starred++;
-    if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
     if (db.folderId && folderById.has(db.folderId)) {
       byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
     }
@@ -162,7 +143,6 @@ export function computeHomeCounts(params: {
     inbox: unreadInboxCount,
     all: databases.length,
     starred,
-    templates: ownTemplates + featuredTemplateCount,
     byFolder,
   };
 }
@@ -314,7 +294,6 @@ export function selectViewDatabases(params: {
   selection: ActiveSelection;
   currentUserId: string;
   referenceNowMs: number;
-  ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
   folderById: Map<string, DatabaseFolder>;
   sort?: DatabaseSortKey;
   activeFilters?: readonly DatabaseFilterKey[];
@@ -324,7 +303,6 @@ export function selectViewDatabases(params: {
     selection,
     currentUserId,
     referenceNowMs,
-    ownTemplatesByDbId,
     folderById,
     sort = DEFAULT_DATABASE_SORT,
     activeFilters = [],
@@ -356,25 +334,7 @@ export function selectViewDatabases(params: {
         (a, b) =>
           (b.starredAt ?? "").localeCompare(a.starredAt ?? "") || a.name.localeCompare(b.name),
       );
-    case "templates":
-      return databases.filter((db) => ownTemplatesByDbId.has(db.id));
   }
-}
-
-export function filterFeaturedTemplates(
-  selection: ActiveSelection,
-  featuredTemplates: DatabaseTemplateInfo[],
-  filter: string,
-): DatabaseTemplateInfo[] {
-  if (!(selection.kind === "magic" && selection.view === "templates")) return [];
-  const q = filter.trim().toLowerCase();
-  if (!q) return featuredTemplates;
-  return featuredTemplates.filter(
-    (t) =>
-      t.title.toLowerCase().includes(q) ||
-      t.description.toLowerCase().includes(q) ||
-      templateId(t).toLowerCase().includes(q),
-  );
 }
 
 export function filterDatabasesByQuery(
@@ -410,7 +370,6 @@ export function getViewHeader(params: {
   totalDatabaseCount: number;
   orgName: string;
   unreadInboxCount: number;
-  featuredTemplateCount: number;
   sort?: DatabaseSortKey;
   activeFilters?: readonly DatabaseFilterKey[];
 }): ViewHeader {
@@ -422,7 +381,6 @@ export function getViewHeader(params: {
     totalDatabaseCount,
     orgName,
     unreadInboxCount,
-    featuredTemplateCount,
     sort = DEFAULT_DATABASE_SORT,
     activeFilters = [],
   } = params;
@@ -489,12 +447,5 @@ export function getViewHeader(params: {
             ? "Star databases you return to often for quick access from the sidebar."
             : `${viewDatabaseCount} starred ${viewDatabaseCount === 1 ? "database" : "databases"}`,
       };
-    case "templates": {
-      const total = viewDatabaseCount + featuredTemplateCount;
-      return {
-        title: "Templates",
-        subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${orgName}`,
-      };
-    }
   }
 }

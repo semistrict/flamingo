@@ -14,7 +14,6 @@ import {
   verifyBouncerAccessToken,
   verifyBouncerIdToken,
 } from "../bouncer.ts";
-import { setDatabaseTemplate } from "../templates.ts";
 import { requireApiSession, parseBouncerOrgCreateInput, parseBouncerOrgUpdateInput } from "./shared.ts";
 
 const SUPERADMIN_BOUNCER_ORG_RE = /^\/v1\/superadmin\/bouncer\/orgs\/([^/]+)$/;
@@ -53,25 +52,6 @@ export async function handleSuperadminRequest(request: Request, env: Env, url: U
     const orgId = decodeURIComponent(superadminBouncerOrgMatch[1]!);
     const deleted = await deleteBouncerOrgAsApp(env, url.origin, orgId);
     return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
-  }
-  const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
-  if (superadminTemplateMatch && (request.method === "PUT" || request.method === "DELETE")) {
-    await requireSuperadmin(request, env, url.origin);
-    const body =
-      request.method === "PUT"
-        ? ((await request.json()) as { title?: string; description?: string; visibility?: string })
-        : null;
-    if (body && body.visibility !== "org" && body.visibility !== "public") {
-      throw new FlamingoError("INVALID_QUERY", "Template 'visibility' must be 'org' or 'public'.");
-    }
-    const template = await setDatabaseTemplate(
-      env,
-      decodeURIComponent(superadminTemplateMatch[1]!),
-      decodeURIComponent(superadminTemplateMatch[2]!),
-      body ? { title: body.title ?? "", description: body.description } : null,
-      body?.visibility === "public" ? "public" : "org",
-    );
-    return Response.json({ template }, { headers: { "Cache-Control": "no-store" } });
   }
   const superadminDbsMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases$/.exec(url.pathname);
   const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/sql$/.exec(url.pathname);

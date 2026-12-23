@@ -93,16 +93,6 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get("www-authenticate")).toContain("Basic");
 
-    // 0b. Empty repo rejects stamping a nonexistent commit SHA via record_deploy.
-    await expect(
-      owner.mcpCall("database_manage", {
-        action: "record_deploy",
-        databaseId: emu.databaseId,
-        commit: "f".repeat(40),
-        ref: "refs/heads/main",
-      }),
-    ).rejects.toThrow(/not present/i);
-
     // 1. Clone empty repository with real `git clone` (Protocol v2 unborn HEAD).
     const repoA = join(work, "repo-a");
     await gitOk(["clone", emu.gitUrl, repoA], work, owner.oauthToken);
@@ -122,19 +112,20 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     // Push to remote via modern Smart HTTP receive-pack.
     await gitOk(["push", "-u", "origin", "main"], repoA, owner.oauthToken);
 
-    // Inspect Git status via MCP.
+    // Inspect Git status via MCP — deploy metadata is recorded automatically on push to main.
     const status1 = await owner.mcpCall<{
       gitUrl: string;
       head: string;
       refs: Array<{ name: string; oid: string }>;
       objectCount: number;
-      deploy: unknown;
+      deploy: { commit: string; ref: string } | null;
     }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
     expect(status1.gitUrl).toBe(emu.gitUrl);
     expect(status1.head).toBe("refs/heads/main");
     expect(status1.refs).toEqual([{ name: "refs/heads/main", oid: commit1 }]);
     expect(status1.objectCount).toBeGreaterThanOrEqual(4); // commit + tree + 2 blobs
-    expect(status1.deploy).toBeNull();
+    expect(status1.deploy?.commit).toBe(commit1);
+    expect(status1.deploy?.ref).toBe("refs/heads/main");
 
     // 2. Viewer (org member) can `git clone` and verify large R2-backed blob byte-for-byte...
     const repoViewer = join(work, "repo-viewer");
@@ -200,43 +191,49 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(statusAfterDelete.refs).toEqual([{ name: "refs/heads/main", oid: commit3 }]);
     expect(statusAfterDelete.objectCount).toBe(statusBeforeBranch.objectCount);
 
-    // 5. Deploy commit stamping & stale deploy conflict protection.
-    const deploy1 = await owner.mcpCall<{ commit: string; ref: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId: emu.databaseId,
-      commit: commit2,
-      ref: "refs/heads/main",
-    });
-    expect(deploy1.commit).toBe(commit2);
+    // 5. Automatic deploy commit tracking on refs/heads/main & refs/flamingo/deploy + ancestry guard.
+    const statusAfterPush3 = await owner.mcpCall<{
+      deploy: { commit: string; ref: string } | null;
+    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    expect(statusAfterPush3.deploy?.commit).toBe(commit3);
+    expect(statusAfterPush3.deploy?.ref).toBe("refs/heads/main");
 
-    // Advancing to descendant commit3 succeeds.
-    const deploy2 = await owner.mcpCall<{ commit: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId: emu.databaseId,
-      commit: commit3,
-      ref: "refs/heads/main",
-    });
-    expect(deploy2.commit).toBe(commit3);
+    // Stale refs/flamingo/deploy with sourceCommit = commit1 (not descendant of commit3) is rejected BEFORE mutating.
+    const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
+      await import("@flamingo/core/git");
+    const pushDeployRef = async (sourceCommit: string, force?: boolean) => {
+      const files = new Map<string, string>([
+        ["index.html", `<!doctype html><h1>${sourceCommit}</h1>`],
+        [".flamingo-deploy.json", JSON.stringify({ sourceCommit, ...(force ? { force: true } : {}) })],
+      ]);
+      const built = buildGitTreeFromFiles(files);
+      const c = createGitCommit({ tree: built.rootTreeOid, parents: [], message: `deploy ${sourceCommit}` });
+      const pack = buildPackfile([...built.objects, c]);
+      const body = concatBytes([encodePktLine(`${ZERO_OID} ${c.oid} refs/flamingo/deploy\0report-status\n`), FLUSH_PKT, pack]);
+      const res = await fetch(`${emu.gitUrl}/git-receive-pack`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${owner.oauthToken}`,
+          "Content-Type": "application/x-git-receive-pack-request",
+        },
+        body: new Uint8Array(body),
+      });
+      return res.text();
+    };
 
-    // Rolling back to ancestor commit1 without allowNonDescendant fails with VERSION_CONFLICT.
-    await expect(
-      owner.mcpCall("database_manage", {
-        action: "record_deploy",
-        databaseId: emu.databaseId,
-        commit: commit1,
-        ref: "refs/heads/main",
-      }),
-    ).rejects.toThrow(/not an ancestor/i);
+    const staleDeployReply = await pushDeployRef(commit1);
+    expect(staleDeployReply).toContain("ng refs/flamingo/deploy");
+    expect(staleDeployReply).toContain("not an ancestor");
 
-    // With allowNonDescendant: true, intentional rollback succeeds.
-    const rollbackDeploy = await owner.mcpCall<{ commit: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId: emu.databaseId,
-      commit: commit1,
-      ref: "refs/heads/main",
-      allowNonDescendant: true,
-    });
-    expect(rollbackDeploy.commit).toBe(commit1);
+    // Force deploy rollback to commit1 succeeds and updates deploy_commit.
+    const forcedDeployReply = await pushDeployRef(commit1, true);
+    expect(forcedDeployReply).toContain("ok refs/flamingo/deploy");
+    const statusAfterForce = await owner.mcpCall<{
+      deploy: { commit: string; ref: string } | null;
+    }>("database_inspect", { databaseId: emu.databaseId, section: "git" });
+    expect(statusAfterForce.deploy?.commit).toBe(commit1);
+    expect(statusAfterForce.deploy?.ref).toBe("refs/flamingo/deploy");
+    expect(commit2).toBeTruthy();
 
     // 6. Restart emulator on the same `dataDir` and verify full Git + R2 + deploy persistence!
     await emu.close();

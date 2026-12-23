@@ -6,7 +6,6 @@ import {
   Database,
   History,
   Layers,
-  LayoutTemplate,
   MessageSquare,
   Plus,
   ScrollText,
@@ -36,7 +35,6 @@ import { useInspectorRealtime } from "@/components/inspector/use-inspector-realt
 import { useInspectorRecords } from "@/components/inspector/use-inspector-records";
 import { LogsPanel } from "@/components/logs-panel";
 import { RulesViewerPanel } from "@/components/inspector/rules-viewer-panel";
-import { TemplateSettings } from "@/components/template-settings";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
@@ -413,7 +411,6 @@ export function DatabaseInspector({
                   <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
                   <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
                   <TabsTrigger value="internals"><Layers className="size-3.5" />Assets, Roles &amp; Indexes</TabsTrigger>
-                  <TabsTrigger value="template"><LayoutTemplate className="size-3.5" />Template</TabsTrigger>
                   <TabsTrigger value="logs"><Terminal className="size-3.5" />Logs</TabsTrigger>
                 </>
               )}
@@ -523,12 +520,6 @@ export function DatabaseInspector({
                 liveVersion={areaVersions.bindings + reconnectCount}
                 schedulesLiveVersion={areaVersions.schedules + reconnectCount}
               />
-            </TabsContent>
-          )}
-
-          {overview.template !== undefined && (
-            <TabsContent value="template">
-              <TemplateSettings databaseId={db.id} databaseName={db.name} totalRecords={overview.totalRecords} initialTemplate={overview.template} />
             </TabsContent>
           )}
 

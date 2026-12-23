@@ -40,7 +40,6 @@ export async function initializeDatabase(
     setMetaValue(deps.sql, "quota_resets_at", now);
     setMetaValue(deps.sql, "rules_version", "1");
     deps.indexRebuild.markCurrentSync();
-    if (input.importToken) setMetaValue(deps.sql, "import_token", input.importToken);
     for (const [key, value] of identityKeys) setMetaValue(deps.sql, key, value);
 
     deps.rolesStore.initializeSync(input.ownerId, now);
@@ -67,10 +66,7 @@ export async function initializeDatabase(
           : {}),
         source: "system",
       },
-      details: {
-        ...(input.folderId ? { folderId: input.folderId, folderName: input.folderName ?? null } : {}),
-        ...databaseCopyAuditDetails(input.copiedFrom),
-      },
+      details: input.folderId ? { folderId: input.folderId, folderName: input.folderName ?? null } : {},
       nowIso: now,
     });
   });

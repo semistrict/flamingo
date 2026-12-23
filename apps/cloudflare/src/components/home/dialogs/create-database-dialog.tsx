@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
-import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
+import type { DatabaseFolder } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,32 +20,24 @@ export function CreateDatabaseDialog({
   orgName,
   dbName,
   dbFolderId,
-  dbTemplate,
   folders,
-  templates,
-  selectedTemplate,
   creating,
   error,
   onOpenChange,
   onDbNameChange,
   onDbFolderIdChange,
-  onDbTemplateChange,
   onSubmit,
 }: {
   open: boolean;
   orgName: string;
   dbName: string;
   dbFolderId: string;
-  dbTemplate: string;
   folders: DatabaseFolder[];
-  templates: DatabaseTemplateInfo[];
-  selectedTemplate: DatabaseTemplateInfo | null;
   creating: boolean;
   error: string | null;
   onOpenChange: (open: boolean) => void;
   onDbNameChange: (value: string) => void;
   onDbFolderIdChange: (value: string) => void;
-  onDbTemplateChange: (value: string) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
   return (
@@ -65,8 +57,8 @@ export function CreateDatabaseDialog({
             <Input
               value={dbName}
               onChange={(e) => onDbNameChange(e.target.value)}
-              placeholder={selectedTemplate?.title ?? "my-app"}
-              required={!selectedTemplate}
+              placeholder="my-app"
+              required
               disabled={creating}
               autoFocus
             />
@@ -85,30 +77,6 @@ export function CreateDatabaseDialog({
                   ...folders.map((f) => ({ value: f.id, label: f.name })),
                 ]}
               />
-            </div>
-          )}
-
-          {templates.length > 0 && (
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-muted-foreground">Start from</span>
-              <SelectField
-                aria-label="Start from"
-                value={dbTemplate}
-                onValueChange={onDbTemplateChange}
-                disabled={creating}
-                options={[
-                  { value: "", label: "Empty database" },
-                  ...templates.map((t) => ({
-                    value: `${t.orgId}/${t.databaseId}`,
-                    label: `Template: ${t.title}`,
-                  })),
-                ]}
-              />
-              {selectedTemplate?.description && (
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {selectedTemplate.description}
-                </p>
-              )}
             </div>
           )}
 

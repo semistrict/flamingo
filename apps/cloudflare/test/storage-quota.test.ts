@@ -1033,66 +1033,6 @@ describe("end-to-end storage quota enforcement", () => {
     expect(outcome.concurrentEnsureCode).toBe("VERSION_CONFLICT");
   });
 
-  it("H-1 (review): scopes asset storage_freed event IDs per database so clones in the same org do not collide on GC", async () => {
-    const org = await setupCustomOrg("clone-asset-gc-collision", {
-      hardLimit: true,
-      storageLimitBytes: 20 * MiB,
-    });
-    const db1 = await org.createDatabase("db-clone-src");
-
-    const fileSize = 512 * KiB;
-    const uploaded = await db1.dbStub.uploadSmallAsset(org.owner, {
-      filename: "shared.bin",
-      mimeType: "application/octet-stream",
-      bytes: new Uint8Array(fileSize),
-    });
-    const created = (await db1.dbStub.createRecord(org.owner, "docs", {
-      file: { $asset: uploaded.assetId },
-    })) as { path: string };
-
-    // Clone db1 -> db2 in the same org via provisionDatabase + importCopy (copyAsset reuses uploaded.assetId).
-    const importToken = "imp_tok_clone_h1";
-    const provisioned = await org.orgStub.provisionDatabase({
-      name: "db-clone-dst",
-      ownerId: org.owner.uid!,
-      importToken,
-      copiedFrom: { kind: "clone", databaseId: db1.databaseId },
-    });
-    const db2Id = provisioned.database.id;
-    const db2Stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, db2Id));
-    const manifest = await db1.dbStub.exportCloneManifest(org.owner, { databaseId: db2Id, name: "db-clone-dst" });
-    await db2Stub.importCopy(org.owner, manifest, importToken);
-    await org.orgStub.finishImport(db2Id, importToken);
-
-    await db1.dbStub.flushUsageOutbox();
-    await db2Stub.flushUsageOutbox();
-
-    const usedBeforeGc = await runInDurableObject(
-      org.orgStub,
-      (_instance, state) =>
-        state.storage.sql.exec<{ storage_used_bytes: number }>("SELECT storage_used_bytes FROM _org_meta").one()
-          .storage_used_bytes,
-    );
-    expect(usedBeforeGc).toBe(2 * fileSize);
-
-    // Unreference and orphan-GC the same assetId in BOTH db1 and db2.
-    for (const stub of [db1.dbStub, db2Stub]) {
-      await stub.deleteRecord(org.owner, created.path);
-      const gcNow = Date.now() + 31 * 24 * 60 * 60 * 1000;
-      const gcRes = await runAssetGc(stub, gcNow);
-      expect(gcRes.deletedAssets).toBe(1);
-      await stub.flushUsageOutbox();
-    }
-
-    const usedAfterGc = await runInDurableObject(
-      org.orgStub,
-      (_instance, state) =>
-        state.storage.sql.exec<{ storage_used_bytes: number }>("SELECT storage_used_bytes FROM _org_meta").one()
-          .storage_used_bytes,
-    );
-    expect(usedAfterGc).toBe(0);
-  });
-
   it("M-2 & M-3 (review): rollback drains >500 outbox rows unconditionally, fences concurrent reserves/ops, and returns pendingReservedBytes", async () => {
     const org = await setupCustomOrg("rollback-full-drain-fence", {
       hardLimit: true,

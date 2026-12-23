@@ -33,7 +33,6 @@ export interface DatabaseRuntimeStoreHooks {
   getMetaOrThrow(): DbMeta;
   assertOrg(auth: AuthContext): DbMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
-  assertNotImportingSync(auth: AuthContext | null): void;
   ensureQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void>;
   reserveStorageQuota(
     dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
@@ -127,7 +126,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     getMetaSync: hooks.getMetaSync,
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
-    assertNotImportingSync: hooks.assertNotImportingSync,
     rolesForAuth: (auth) => rolesStore.rolesForAuth(auth),
     getPrincipalRolesSync: (principalId, teamIds) => rolesStore.getPrincipalRolesSync(principalId, teamIds),
     ...quota,

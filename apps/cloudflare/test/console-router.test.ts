@@ -121,7 +121,7 @@ describe("Console path routing — SSR routes and route-scoped Settings loaders"
       const headers = { Cookie: cookie };
 
       // 1. Canonical workspace path routes render 200 directly
-      for (const path of ["/", "/inbox", "/starred", "/templates"]) {
+      for (const path of ["/", "/inbox", "/starred"]) {
         const res = await SELF.fetch(`${APP_ORIGIN}${path}`, { headers });
         expect(res.status, path).toBe(200);
       }

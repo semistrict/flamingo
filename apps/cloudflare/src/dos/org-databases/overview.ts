@@ -3,7 +3,6 @@ import {
   type AuditActor,
   type AuthContext,
   type DatabaseMeta,
-  type DatabaseTemplateInfo,
   type OrgOverview,
 } from "@flamingo/protocol";
 import {
@@ -31,28 +30,26 @@ export async function getDatabaseMeta(
   let row = selectCatalogRowSync(deps.sql, databaseId);
   if (!row) return null;
   if (row.has_site === null) {
-    await deps.templates.backfillMissingSiteInfo(meta.org_id, [row.id]);
+    await deps.siteInfo.backfillMissingSiteInfo(meta.org_id, [row.id]);
     row = selectCatalogRowSync(deps.sql, databaseId);
     if (!row) return null;
   }
   return rowToDatabaseMeta(meta.org_id, row, deps.getOrgThemeVersionSync());
 }
 
-/** Return this org's slug, a single database's slug, and its template record in one DO roundtrip. */
+/** Return this org's slug and a single database's slug in one DO roundtrip. */
 export function getDatabaseSlugContext(
   deps: OrgDatabasesDependencies,
   databaseId: string,
 ): {
   orgSlug: string | null;
   databaseSlug: string | null;
-  template: DatabaseTemplateInfo | null;
 } {
   const meta = deps.getMetaOrNull();
-  if (!meta) return { orgSlug: null, databaseSlug: null, template: null };
+  if (!meta) return { orgSlug: null, databaseSlug: null };
   return {
     orgSlug: meta.org_slug ?? null,
     databaseSlug: deps.slugs.getForDatabase(databaseId),
-    template: deps.templates.getDatabaseTemplateSync(databaseId),
   };
 }
 
@@ -80,7 +77,7 @@ async function readOverview(
 
   const missingSiteIds = dbRows.filter((d) => d.has_site === null).map((d) => d.id);
   if (missingSiteIds.length > 0) {
-    await deps.templates.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
+    await deps.siteInfo.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
     dbRows = selectAllCatalogRowsSync(deps.sql);
   }
 
@@ -92,7 +89,6 @@ async function readOverview(
   const themeVersion = deps.getOrgThemeVersionSync();
   const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
   const folders = deps.folders.listSync(meta.org_id, guest ? new Set(databases.map((db) => db.folderId)) : null);
-  const templates = guest ? [] : deps.templates.listSync();
   const agents = deps.oauth.listAgentSummariesSync();
   const oidcProviders = deps.oauth.listOidcProviderSummariesSync();
 
@@ -112,7 +108,6 @@ async function readOverview(
       : {}),
     databases,
     folders,
-    templates,
     agents: guest ? [] : agents,
     oidcProviders: guest ? [] : oidcProviders,
     quota: deps.quotas.formatQuotaSummary(meta),

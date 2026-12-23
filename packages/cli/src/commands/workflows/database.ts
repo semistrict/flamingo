@@ -1,4 +1,3 @@
-import { findCommand } from "@flamingo/commands";
 import {
   AuditLogQuerySchema,
   DatabaseNameSchema,
@@ -10,7 +9,8 @@ import {
   type AuditResourceType,
 } from "@flamingo/protocol";
 import { confirmDestructiveAction, isNonInteractive } from "../../agent-context.ts";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Orgs, Databases & Sessions" as const;
 const MAX_DATABASE_ID_CHARS = 64;
@@ -74,23 +74,6 @@ function parseOptionalNonEmpty(
   if (maxLength !== undefined && trimmed.length > maxLength) {
     throw new FlamingoError("INVALID_QUERY", `--${flag} must be at most ${maxLength} characters.`, {
       details: { field, length: trimmed.length, max: maxLength },
-    });
-  }
-  return trimmed;
-}
-
-function parseCloneFolder(raw: string | boolean | undefined): string | null | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string") {
-    throw new FlamingoError("INVALID_QUERY", "--folder must be a folder ID string (or empty string '' to unfile).", {
-      details: { field: "folderId" },
-    });
-  }
-  if (raw === "") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "--folder must be a non-empty folder ID (or empty string '' to unfile).", {
-      details: { field: "folderId", value: raw },
     });
   }
   return trimmed;
@@ -198,66 +181,15 @@ function parseAuditLimit(raw: string | boolean | undefined): number | undefined 
   return n;
 }
 
-function printDatabaseDryRun(
-  ctx: CliContext,
-  command: string,
-  payload: Record<string, unknown>,
-  options: { requiresDatabaseId: boolean; includeConfirmDatabaseId?: boolean; confirmDatabaseId?: string },
-): void {
-  const spec = findCommand("database_manage");
-  if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'database_manage'.");
-  }
-  const previewDb = ctx.defaultDatabaseId?.trim();
-  const inputForValidation: Record<string, unknown> = {
-    ...(options.requiresDatabaseId ? { databaseId: previewDb || "<databaseId>" } : {}),
-    ...payload,
-    ...(options.includeConfirmDatabaseId
-      ? { confirmDatabaseId: options.confirmDatabaseId ?? (previewDb || "<databaseId>") }
-      : {}),
-  };
-  const parsed = spec.input.safeParse(inputForValidation);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for database_manage: ${issues.join("; ")}`, {
-      details: {
-        command: "database_manage",
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema database_manage' for exact input schema.",
-    });
-  }
-  const data = parsed.data as Record<string, unknown>;
-  let validated: Record<string, unknown>;
-  if (options.requiresDatabaseId && !previewDb) {
-    const { databaseId: _db, confirmDatabaseId: _confirm, ...rest } = data;
-    validated = rest;
-  } else {
-    validated = data;
-  }
-  printJson(ctx.io, {
-    command,
-    toolName: "database_manage",
-    dryRun: true,
-    validated: true,
-    input: validated,
-  });
-}
-
 const databaseCreateCommand: CliCommand = {
   path: ["database", "create"],
   category: CATEGORY,
   summary: "Create a new isolated database",
   supportsDryRun: true,
   description:
-    "Shortcut for database_manage({ action: 'create', name?, template?, folderId?, id? }). Pass --dry-run to validate and preview offline.",
-  positionals: [{ name: "name", optional: true }],
+    "Shortcut for database_manage({ action: 'create', name, folderId?, id? }). Pass --dry-run to validate and preview offline.",
+  positionals: [{ name: "name" }],
   options: {
-    template: {
-      type: "string",
-      valueName: "slug-or-org/db",
-      description: "Optional template slug or '<orgId>/<databaseId>' to clone from",
-    },
     folder: {
       type: "string",
       valueName: "folderId",
@@ -270,65 +202,20 @@ const databaseCreateCommand: CliCommand = {
     },
   },
   async run(ctx, { positionals: [rawName], options }) {
-    const name = rawName !== undefined ? parseDatabaseName(rawName) : undefined;
-    const template = parseOptionalNonEmpty(options.template, "template", "template");
+    const name = parseDatabaseName(rawName);
     const folderId = parseOptionalNonEmpty(options.folder, "folder", "folderId");
     const id = parseOptionalNonEmpty(options.id, "id", "id", MAX_DATABASE_ID_CHARS);
     const payload = {
       action: "create" as const,
-      ...(name !== undefined ? { name } : {}),
-      ...(template !== undefined ? { template } : {}),
+      name,
       ...(folderId !== undefined ? { folderId } : {}),
       ...(id !== undefined ? { id } : {}),
     };
     if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database create", payload, { requiresDatabaseId: false });
+      printCommandDryRun(ctx, "database create", "database_manage", payload, { requiresDatabaseId: false });
       return;
     }
     const result = await (await ctx.connect()).call("database_manage", payload);
-    printJson(ctx.io, result);
-  },
-};
-
-const databaseCloneCommand: CliCommand = {
-  path: ["database", "clone"],
-  category: CATEGORY,
-  summary: "Clone a database (omits secrets, roles, sessions, and checkpoints)",
-  supportsDryRun: true,
-  description:
-    "Shortcut for database_manage({ action: 'clone', databaseId, name?, folderId?, id? }). Pass --dry-run to validate and preview offline.",
-  positionals: [{ name: "name", optional: true }],
-  options: {
-    folder: {
-      type: "string",
-      valueName: "folderId",
-      description: "Optional shared organization folder ID (pass '' to leave unfiled)",
-    },
-    id: {
-      type: "string",
-      valueName: "id",
-      description: `Optional caller-chosen database ID (1..${MAX_DATABASE_ID_CHARS} chars) for idempotent retries`,
-    },
-  },
-  async run(ctx, { positionals: [rawName], options }) {
-    const name = rawName !== undefined ? parseDatabaseName(rawName) : undefined;
-    const folderId = parseCloneFolder(options.folder);
-    const id = parseOptionalNonEmpty(options.id, "id", "id", MAX_DATABASE_ID_CHARS);
-    const actionPayload = {
-      action: "clone" as const,
-      ...(name !== undefined ? { name } : {}),
-      ...(folderId !== undefined ? { folderId } : {}),
-      ...(id !== undefined ? { id } : {}),
-    };
-    if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database clone", actionPayload, { requiresDatabaseId: true });
-      return;
-    }
-    const databaseId = await requireDatabaseId(ctx);
-    const result = await (await ctx.connect()).call("database_manage", {
-      databaseId,
-      ...actionPayload,
-    });
     printJson(ctx.io, result);
   },
 };
@@ -348,7 +235,7 @@ const databaseRenameCommand: CliCommand = {
       name,
     };
     if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database rename", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "database rename", "database_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -375,7 +262,7 @@ const databaseSetSlugCommand: CliCommand = {
       slug,
     };
     if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database set-slug", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "database set-slug", "database_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -409,7 +296,7 @@ const databaseCheckpointCommand: CliCommand = {
       ...(label !== undefined ? { label } : {}),
     };
     if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database checkpoint", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "database checkpoint", "database_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -436,7 +323,7 @@ const databaseRollbackCommand: CliCommand = {
       checkpointId,
     };
     if (options["dry-run"] === true) {
-      printDatabaseDryRun(ctx, "database rollback", actionPayload, { requiresDatabaseId: true });
+      printCommandDryRun(ctx, "database rollback", "database_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -556,9 +443,10 @@ const databaseDeleteCommand: CliCommand = {
           },
         );
       }
-      printDatabaseDryRun(
+      printCommandDryRun(
         ctx,
         "database delete",
+        "database_manage",
         { action: "delete" },
         {
           requiresDatabaseId: true,
@@ -608,7 +496,6 @@ const databaseDeleteCommand: CliCommand = {
 
 export const DATABASE_COMMANDS: readonly CliCommand[] = [
   databaseCreateCommand,
-  databaseCloneCommand,
   databaseRenameCommand,
   databaseSetSlugCommand,
   databaseCheckpointCommand,

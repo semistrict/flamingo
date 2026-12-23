@@ -8,15 +8,11 @@ import {
 } from "@flamingo/protocol";
 import { gitRemoteUrlFor } from "../api/git-api.ts";
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth, orgMemberOnly } from "../auth.ts";
-import { cloneDatabase } from "../copies.ts";
 import { resolveDatabaseSiteUrl } from "../lib/site-url.ts";
 import { rollbackDatabase } from "../rollback.ts";
 import {
-  assertDatabaseOwner,
   authorizedCatalog,
   createDatabase,
-  listVisibleTemplates,
-  setDatabaseTemplate,
   summarizeDatabase,
 } from "../templates.ts";
 import type { BackendContext } from "./helpers.ts";
@@ -40,7 +36,6 @@ type OrgWorkspaceMethods = Pick<
   | "orgThemeGet"
   | "orgThemeSet"
   | "databaseCreate"
-  | "databaseClone"
   | "databaseUpdate"
   | "databaseSummary"
   | "databaseAuditLog"
@@ -49,13 +44,10 @@ type OrgWorkspaceMethods = Pick<
   | "folderCreate"
   | "folderRename"
   | "folderDelete"
-  | "templatesList"
-  | "databaseTemplateSet"
   | "databaseDelete"
   | "databaseCheckpoint"
   | "databaseRollback"
   | "databaseGitStatus"
-  | "databaseRecordGitDeploy"
   | "usageReport"
 >;
 
@@ -241,14 +233,6 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       ]);
       return withSiteUrl(created, orgSlug);
     },
-    databaseClone: async (auth, input) => {
-      const member = orgMemberOnly(auth);
-      const [cloned, orgSlug] = await Promise.all([
-        cloneDatabase(env, member, input, source),
-        orgStub(member).getOrgSlug().catch(() => null),
-      ]);
-      return { ...cloned, database: withSiteUrl(cloned.database, orgSlug) };
-    },
     databaseUpdate: async (auth, input) => {
       const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
       const [updated, orgSlug] = await Promise.all([
@@ -313,18 +297,6 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       (await authorizedCatalog(env, auth, "db:manage")).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderDelete: async (auth, input) =>
       (await authorizedCatalog(env, auth, "db:manage")).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
-    templatesList: (auth) => listVisibleTemplates(env, orgMemberOnly(auth).orgId),
-    databaseTemplateSet: async (auth, input) => {
-      await assertDatabaseOwner(env, orgMemberOnly(auth), input.databaseId);
-      return setDatabaseTemplate(
-        env,
-        auth.orgId,
-        input.databaseId,
-        input.template,
-        undefined,
-        auditActorFromAuth(auth, source),
-      );
-    },
     databaseDelete: async (auth, input) =>
       (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseCheckpoint: (auth, input) =>
@@ -351,20 +323,6 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
               deployedBy: status.deploy.deployedBy,
             }
           : null,
-      };
-    },
-    databaseRecordGitDeploy: async (auth, input) => {
-      assertDatabaseGrant(auth, input.databaseId);
-      const deploy = await dbStub(auth, input.databaseId).recordGitDeploy(auth, {
-        commit: input.commit,
-        ...(input.ref !== undefined ? { ref: input.ref } : {}),
-        ...(input.force !== undefined ? { force: input.force } : {}),
-      });
-      return {
-        commit: deploy.commit,
-        ref: deploy.ref,
-        deployedAt: deploy.deployedAt,
-        deployedBy: deploy.deployedBy,
       };
     },
     usageReport: async (auth, { databaseId }) => {

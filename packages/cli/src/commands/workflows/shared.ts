@@ -1,4 +1,6 @@
+import { findCommand } from "@flamingo/commands";
 import { FlamingoError } from "@flamingo/protocol";
+import { printJson, type CliContext } from "../../cli-command.ts";
 
 export const RULES_OPTION = { type: "string", valueName: "file", description: "Rules file (default flamingo.rules)" } as const;
 export const INDEXES_OPTION = {
@@ -21,6 +23,77 @@ export function parseNonNegInt(raw: string | boolean | undefined, flag: string):
     throw new FlamingoError("INVALID_QUERY", `--${flag} must be a non-negative integer.`);
   }
   return n;
+}
+
+/**
+ * Shared offline `--dry-run` validator and JSON printer for CLI workflow commands backed by an MCP tool.
+ */
+export function printCommandDryRun(
+  ctx: CliContext,
+  command: string,
+  toolName: string,
+  payload: Record<string, unknown>,
+  options: {
+    requiresDatabaseId?: boolean;
+    includeConfirmDatabaseId?: boolean;
+    confirmDatabaseId?: string;
+    validateSchema?: boolean;
+  } = {},
+): void {
+  const requiresDatabaseId = options.requiresDatabaseId === true;
+  const previewDb = ctx.defaultDatabaseId?.trim();
+
+  if (options.validateSchema === false) {
+    printJson(ctx.io, {
+      command,
+      toolName,
+      dryRun: true,
+      validated: true,
+      input: {
+        ...(requiresDatabaseId && previewDb ? { databaseId: previewDb } : {}),
+        ...payload,
+      },
+    });
+    return;
+  }
+
+  const spec = findCommand(toolName);
+  if (!spec) {
+    throw new FlamingoError("INTERNAL_ERROR", `Missing command definition for '${toolName}'.`);
+  }
+  const inputForValidation: Record<string, unknown> = {
+    ...(requiresDatabaseId ? { databaseId: previewDb || "<databaseId>" } : {}),
+    ...payload,
+    ...(options.includeConfirmDatabaseId
+      ? { confirmDatabaseId: options.confirmDatabaseId ?? (previewDb || "<databaseId>") }
+      : {}),
+  };
+  const parsed = spec.input.safeParse(inputForValidation);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+    throw new FlamingoError("INVALID_QUERY", `Invalid input for ${toolName}: ${issues.join("; ")}`, {
+      details: {
+        command: toolName,
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+      },
+      hint: `Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema ${toolName}' for exact input schema.`,
+    });
+  }
+  const data = parsed.data as Record<string, unknown>;
+  let validated: Record<string, unknown>;
+  if (requiresDatabaseId && !previewDb) {
+    const { databaseId: _db, confirmDatabaseId: _confirm, ...rest } = data;
+    validated = rest;
+  } else {
+    validated = data;
+  }
+  printJson(ctx.io, {
+    command,
+    toolName,
+    dryRun: true,
+    validated: true,
+    input: validated,
+  });
 }
 
 /** Combine an optional external AbortSignal with SIGINT/SIGTERM for clean terminal cancellation. */

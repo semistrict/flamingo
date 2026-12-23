@@ -18,7 +18,6 @@ import type {
 import {
   EMBEDDED_DOCS,
   EMBEDDED_SKILLS,
-  pageIdForRoute,
   parseDurationMs,
   runCli,
   type RealtimeSocket,

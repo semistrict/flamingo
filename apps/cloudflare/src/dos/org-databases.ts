@@ -2,9 +2,7 @@ import type {
   ActorAgentContext,
   AuditActor,
   AuthContext,
-  DatabaseCopyOrigin,
   DatabaseMeta,
-  DatabaseTemplateInfo,
   OrgOverview,
 } from "@flamingo/protocol";
 import { deleteDatabase, setDatabaseSlug, updateDatabase } from "./org-databases/mutations.ts";
@@ -16,7 +14,7 @@ import {
   getOverview,
   touchDatabaseActivity,
 } from "./org-databases/overview.ts";
-import { abortImport, finishImport, provisionDatabase } from "./org-databases/provisioning.ts";
+import { provisionDatabase } from "./org-databases/provisioning.ts";
 import type { OrgDatabasesDependencies } from "./org-databases/types.ts";
 
 export {
@@ -28,9 +26,15 @@ export {
   type OrgDatabasesMetaRow,
 } from "./org-databases/types.ts";
 
+export {
+  OrgSiteInfoStore,
+  SITE_COLUMN_MIGRATIONS,
+  type DatabaseSitePreviewState,
+} from "./org-databases/site-info.ts";
+
 /**
- * Organization Databases Catalog (`_databases`), provisioning & import finalization,
- * atomic rename/slug updates, deletion, and overview listing sub-store for `OrgDO`.
+ * Organization Databases Catalog (`_databases`), provisioning, atomic rename/slug updates,
+ * deletion, and overview listing sub-store for `OrgDO`.
  */
 export class OrgDatabasesStore {
   constructor(private readonly deps: OrgDatabasesDependencies) {}
@@ -39,11 +43,10 @@ export class OrgDatabasesStore {
     return getDatabaseMetaSync(this.deps, databaseId);
   }
 
-  /** Return this org's slug, a single database's slug, and its template record in one DO roundtrip. */
+  /** Return this org's slug and a single database's slug in one DO roundtrip. */
   getDatabaseSlugContext(databaseId: string): {
     orgSlug: string | null;
     databaseSlug: string | null;
-    template: DatabaseTemplateInfo | null;
   } {
     return getDatabaseSlugContext(this.deps, databaseId);
   }
@@ -83,22 +86,14 @@ export class OrgDatabasesStore {
     return (await this.provisionDatabase(input)).database;
   }
 
-  /**
-   * Like `createDatabase`, but says whether this call created the database (`created: false` =
-   * `id` existed). With `importToken` the new database stays closed while a copy (template or clone)
-   * fills it (`finishImport`); meanwhile the same `id` is refused rather than reported as ready. A copy
-   * that stopped without finishing is reconciled: completed ones open, stalled ones are replaced.
-   */
   async provisionDatabase(input: {
     name: string;
     ownerId: string | null;
     id?: string;
     slug?: string;
     folderId?: string | null;
-    importToken?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-    copiedFrom?: DatabaseCopyOrigin | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     return provisionDatabase(this.deps, input);
   }
@@ -115,19 +110,6 @@ export class OrgDatabasesStore {
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
     return getDatabaseMeta(this.deps, databaseId);
-  }
-
-  /** Mark a copy complete (only the provisioning that started it can). */
-  async finishImport(databaseId: string, importToken: string): Promise<void> {
-    return finishImport(this.deps, databaseId, importToken);
-  }
-
-  /**
-   * Remove a database whose copy failed: only if it is still that copy here and the
-   * database itself agrees to cancel it (if it completed and opened, it is kept).
-   */
-  async abortImport(databaseId: string, importToken: string): Promise<void> {
-    return abortImport(this.deps, databaseId, importToken);
   }
 
   async deleteDatabase(input: {

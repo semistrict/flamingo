@@ -121,12 +121,10 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       request,
       env,
       session,
-      includeTemplates: true,
       resolveAuth: resolveServerFnAuth,
     });
     const overview = buildConsoleOverview(
       bundle.rawOverview,
-      bundle.templates,
       bundle.workspace,
       { env, origin: url.origin },
       {
@@ -200,12 +198,10 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
       request,
       env,
       session,
-      includeTemplates: false,
       resolveAuth: resolveServerFnAuth,
     });
     const overview = buildConsoleOverview(
       bundle.rawOverview,
-      bundle.templates,
       bundle.workspace,
       { env, origin: url.origin },
       {

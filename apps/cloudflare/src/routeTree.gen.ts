@@ -16,7 +16,6 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ConsoleIndexRouteImport } from './routes/_console.index'
 import { Route as ConsoleInboxRouteImport } from './routes/_console.inbox'
 import { Route as ConsoleStarredRouteImport } from './routes/_console.starred'
-import { Route as ConsoleTemplatesRouteImport } from './routes/_console.templates'
 import { Route as DatabasesDatabaseIdRouteImport } from './routes/databases.$databaseId'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
 import { Route as DocsSlugRouteImport } from './routes/docs.$slug'
@@ -59,11 +58,6 @@ const ConsoleInboxRoute = ConsoleInboxRouteImport.update({
 const ConsoleStarredRoute = ConsoleStarredRouteImport.update({
   id: '/starred',
   path: '/starred',
-  getParentRoute: () => ConsoleRoute,
-} as any)
-const ConsoleTemplatesRoute = ConsoleTemplatesRouteImport.update({
-  id: '/templates',
-  path: '/templates',
   getParentRoute: () => ConsoleRoute,
 } as any)
 const DatabasesDatabaseIdRoute = DatabasesDatabaseIdRouteImport.update({
@@ -120,7 +114,6 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteWithChildren
   '/inbox': typeof ConsoleInboxRoute
   '/starred': typeof ConsoleStarredRoute
-  '/templates': typeof ConsoleTemplatesRoute
   '/databases/$databaseId': typeof DatabasesDatabaseIdRouteWithChildren
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
@@ -136,7 +129,6 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/inbox': typeof ConsoleInboxRoute
   '/starred': typeof ConsoleStarredRoute
-  '/templates': typeof ConsoleTemplatesRoute
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/settings/$section': typeof SettingsSectionRoute
@@ -155,7 +147,6 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteWithChildren
   '/_console/inbox': typeof ConsoleInboxRoute
   '/_console/starred': typeof ConsoleStarredRoute
-  '/_console/templates': typeof ConsoleTemplatesRoute
   '/databases/$databaseId': typeof DatabasesDatabaseIdRouteWithChildren
   '/docs/$slug': typeof DocsSlugRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
@@ -176,7 +167,6 @@ export interface FileRouteTypes {
     | '/settings'
     | '/inbox'
     | '/starred'
-    | '/templates'
     | '/databases/$databaseId'
     | '/docs/$slug'
     | '/oauth/authorize'
@@ -192,7 +182,6 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/inbox'
     | '/starred'
-    | '/templates'
     | '/docs/$slug'
     | '/oauth/authorize'
     | '/settings/$section'
@@ -210,7 +199,6 @@ export interface FileRouteTypes {
     | '/settings'
     | '/_console/inbox'
     | '/_console/starred'
-    | '/_console/templates'
     | '/databases/$databaseId'
     | '/docs/$slug'
     | '/oauth/authorize'
@@ -285,13 +273,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleStarredRouteImport
       parentRoute: typeof ConsoleRoute
     }
-    '/_console/templates': {
-      id: '/_console/templates'
-      path: '/templates'
-      fullPath: '/templates'
-      preLoaderRoute: typeof ConsoleTemplatesRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
     '/databases/$databaseId': {
       id: '/databases/$databaseId'
       path: '/databases/$databaseId'
@@ -361,7 +342,6 @@ declare module '@tanstack/react-router' {
 interface ConsoleRouteChildren {
   ConsoleInboxRoute: typeof ConsoleInboxRoute
   ConsoleStarredRoute: typeof ConsoleStarredRoute
-  ConsoleTemplatesRoute: typeof ConsoleTemplatesRoute
   ConsoleIndexRoute: typeof ConsoleIndexRoute
   ConsoleFoldersFolderIdRoute: typeof ConsoleFoldersFolderIdRoute
 }
@@ -369,7 +349,6 @@ interface ConsoleRouteChildren {
 const ConsoleRouteChildren: ConsoleRouteChildren = {
   ConsoleInboxRoute: ConsoleInboxRoute,
   ConsoleStarredRoute: ConsoleStarredRoute,
-  ConsoleTemplatesRoute: ConsoleTemplatesRoute,
   ConsoleIndexRoute: ConsoleIndexRoute,
   ConsoleFoldersFolderIdRoute: ConsoleFoldersFolderIdRoute,
 }

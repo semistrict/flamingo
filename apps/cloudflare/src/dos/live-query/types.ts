@@ -98,7 +98,6 @@ export interface DatabaseLiveQueryDependencies {
   getMetaSync(): LiveQueryMeta | null;
   getMetaOrThrow(): LiveQueryMeta;
   assertOrg(auth: AuthContext): LiveQueryMeta;
-  assertNotImportingSync(auth: AuthContext | null): void;
   hydrateAuth(auth: AuthContext): AuthContext;
   rolesForAuth(auth: AuthContext): string[];
   getPrincipalRolesSync(principalId: string, teamIds?: string[]): string[];

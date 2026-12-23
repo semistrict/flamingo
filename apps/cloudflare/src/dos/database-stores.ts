@@ -3,7 +3,6 @@ import { isAuthenticatedOrgMember } from "@flamingo/core";
 import { assertGuestGrant } from "../auth.ts";
 import type { Env } from "../env.ts";
 import { DatabaseCheckpointsStore } from "./database-checkpoints.ts";
-import { DatabaseCopyStore } from "./database-copy.ts";
 import { createDatabaseCoreStores, type DatabaseCoreStores } from "./database-core-stores.ts";
 import { DatabaseGitStore } from "./database-git.ts";
 import { DatabaseLifecycleStore, USAGE_FLUSH_BATCH, type DbMeta } from "./database-lifecycle.ts";
@@ -21,7 +20,6 @@ export type DatabaseTaskKind =
 
 export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores {
   checkpoints: DatabaseCheckpointsStore;
-  copyStore: DatabaseCopyStore;
   gitStore: DatabaseGitStore;
   observability: DatabaseObservabilityStore;
   lifecycle: DatabaseLifecycleStore;
@@ -52,7 +50,6 @@ export function createDatabaseStores(input: {
   // Late-bound store references captured only inside callbacks invoked after construction.
   let core!: DatabaseCoreStores;
   let runtime!: DatabaseRuntimeStores;
-  let copyStore!: DatabaseCopyStore;
   let observability!: DatabaseObservabilityStore;
   let lifecycle!: DatabaseLifecycleStore;
 
@@ -76,7 +73,6 @@ export function createDatabaseStores(input: {
         "A signed-in member of this organization is required to access this database.",
       );
     }
-    copyStore.assertNotImportingSync(auth);
     if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) {
       assertGuestGrant(auth.member, runtime.rolesStore.rolesForAuth(auth), dbMeta.databaseId);
     }
@@ -167,7 +163,6 @@ export function createDatabaseStores(input: {
     getMetaSync: () => lifecycle.getMetaSync(),
     getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
     ...authDeps,
-    assertNotImportingSync: (auth) => copyStore.assertNotImportingSync(auth),
     ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
       lifecycle.ensureQuota(dbMeta, neededOps),
     reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
@@ -249,36 +244,6 @@ export function createDatabaseStores(input: {
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
   });
 
-  copyStore = new DatabaseCopyStore({
-    ...storage,
-    meta,
-    records: core.records,
-    assetsStore: runtime.assetsStore,
-    audit: core.audit,
-    getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
-    assertOrg,
-    assertOwner: (auth, action) => runtime.rolesStore.assertOwner(auth, action),
-    hydrateAuth: authDeps.hydrateAuth,
-    queryRunner: runtime.queryRunner,
-    actorFromAuth,
-    loadRulesBundleSync: () => runtime.rulesStore.loadRulesBundleSync(),
-    activateRulesFromGitSync: (bundle, actor, nowIso) =>
-      runtime.rulesStore.activateFromGitSync(bundle, actor, nowIso),
-    openCopySource: (orgId, databaseId) => {
-      const source = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-      return {
-        exportCopyPage: (cursor, reader) => source.exportCopyPage(cursor, reader),
-        exportGitSiteSnapshots: () => source.exportGitSiteSnapshots(),
-      };
-    },
-    createRecord: (auth, rawCollection, rawData, opts) => runtime.writes.createRecord(auth, rawCollection, rawData, opts),
-    batch: (auth, operations) => runtime.writes.batch(auth, operations),
-    commitSiteFiles: async (input) => {
-      await gitStore.commitSiteFiles(input);
-    },
-    syncSiteSummaryToOrg: (dbMeta) => gitStore.syncSiteSummaryToOrg(dbMeta),
-  });
-
   observability = new DatabaseObservabilityStore({
     env,
     logs: core.logs,
@@ -321,7 +286,6 @@ export function createDatabaseStores(input: {
     ...core,
     ...runtime,
     checkpoints,
-    copyStore,
     gitStore,
     observability,
     lifecycle,

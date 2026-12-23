@@ -3,14 +3,10 @@ import type {
   AuditLogQueryInput,
   AuditLogQueryResponse,
   CheckpointRecord,
-  CloneDatabaseInput,
-  ClonedDatabase,
   CreateDatabaseInput,
   DatabaseFolder,
   DatabaseMeta,
   DatabaseSummary,
-  DatabaseTemplateInfo,
-  DatabaseTemplateInput,
   LogsQueryInput,
   LogsQueryResponse,
   LogsWatchInput,
@@ -25,13 +21,9 @@ import type { FlamingoTransport } from "../transport.ts";
 export function createOrgNamespace(transport: FlamingoTransport) {
   return {
     overview: (): Promise<OrgOverview> => transport.withOrg((org) => org.overview()),
-    /** Create a database; `template` (featured slug or `orgId/databaseId`) copies a template into it. */
+    /** Create a new isolated database in this organization. */
     createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> =>
       transport.withOrg((org) => org.createDatabase(input)),
-    /** Copy a database you develop into a new one in this organization (rules, documents, files). */
-    cloneDatabase: (input: CloneDatabaseInput): Promise<ClonedDatabase> =>
-      transport.withOrg((org) => org.cloneDatabase(input)),
-    listTemplates: (): Promise<DatabaseTemplateInfo[]> => transport.withOrg((org) => org.listTemplates()),
     deleteDatabase: (input: {
       databaseId: string;
       confirmDatabaseId: string;
@@ -67,11 +59,6 @@ export function createAdminNamespace(transport: FlamingoTransport) {
     rulesTest: (input: RulesTestInput) => transport.withDatabase((db) => db.admin().rulesTest(input)),
     securityAudit: (): Promise<SecurityAuditReport> =>
       transport.withDatabase((db) => db.admin().securityAudit()),
-    templateGet: (): Promise<DatabaseTemplateInfo | null> =>
-      transport.withDatabase((db) => db.admin().templateGet()),
-    /** Share this database as an organization template (`null` stops sharing). */
-    templateSet: (template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null> =>
-      transport.withDatabase((db) => db.admin().templateSet(template)),
     setRole: (principalId: string, roles: string[]) =>
       transport.withDatabase((db) => db.admin().setRole(principalId, roles)),
     listRoles: () => transport.withDatabase((db) => db.admin().listRoles()),

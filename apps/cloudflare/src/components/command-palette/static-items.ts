@@ -10,7 +10,6 @@ import {
   History,
   Inbox,
   KeyRound,
-  LayoutTemplate,
   MessageSquare,
   Monitor,
   Moon,
@@ -100,15 +99,6 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       keywords: "starred favorites pinned",
       icon: Star,
       onSelect: () => void navigate({ to: "/starred" }),
-    },
-    {
-      id: "view:templates",
-      group: "Views",
-      label: "Templates",
-      subtitle: "Starter apps and reusable organization templates",
-      keywords: "templates starters gallery examples",
-      icon: LayoutTemplate,
-      onSelect: () => void navigate({ to: "/templates" }),
     },
     {
       id: "view:edited",

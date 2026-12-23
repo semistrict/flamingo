@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { findCommand } from "@flamingo/commands";
 import {
   CodeSourceSchema,
   DATABASE_BINDING_NAME,
@@ -11,6 +10,7 @@ import {
   type EnvEntryInfo,
 } from "@flamingo/protocol";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Code & Bindings" as const;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -81,49 +81,6 @@ function validateCodeSource(source: string, field: "source" | "code", what: stri
     });
   }
   return parsed.data;
-}
-
-function printSchemaDryRun(
-  ctx: CliContext,
-  command: string,
-  toolName: "bindings_manage" | "code_execute",
-  payload: Record<string, unknown>,
-): void {
-  const spec = findCommand(toolName);
-  if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", `Missing command definition for '${toolName}'.`);
-  }
-  const previewDb = ctx.defaultDatabaseId?.trim();
-  const inputForValidation = {
-    databaseId: previewDb || "<databaseId>",
-    ...payload,
-  };
-  const parsed = spec.input.safeParse(inputForValidation);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for ${toolName}: ${issues.join("; ")}`, {
-      details: {
-        command: toolName,
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: `Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema ${toolName}' for exact input schema.`,
-    });
-  }
-  const data = parsed.data as Record<string, unknown>;
-  let validated: Record<string, unknown>;
-  if (!previewDb) {
-    const { databaseId: _placeholder, ...rest } = data;
-    validated = rest;
-  } else {
-    validated = data;
-  }
-  printJson(ctx.io, {
-    command,
-    toolName,
-    dryRun: true,
-    validated: true,
-    input: validated,
-  });
 }
 
 function hasInlineTypes(entry: EnvEntryInfo): entry is EnvEntryDescription & { types: string } {
@@ -204,7 +161,7 @@ const codeRunCommand: CliCommand = {
     const code = validateCodeSource(rawCode, "code", "Code");
     const payload = { code };
     if (options["dry-run"] === true) {
-      printSchemaDryRun(ctx, "code run", "code_execute", payload);
+      printCommandDryRun(ctx, "code run", "code_execute", payload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);

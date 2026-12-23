@@ -127,7 +127,6 @@ export class OrgSlugStore {
 
   /**
    * Resolve a database slug (or raw `db_...` ID) within this organization.
-   * Ignores databases with an active `import_token` (copy still in progress).
    */
   resolve(rawSlug: string): ResolvedDatabaseSlug | null {
     const trimmed = rawSlug.trim();
@@ -139,7 +138,7 @@ export class OrgSlugStore {
           `SELECT d.id, s.slug
            FROM _databases d
            LEFT JOIN _database_slugs s ON s.database_id = d.id
-           WHERE d.id = ? AND d.import_token IS NULL`,
+           WHERE d.id = ?`,
           trimmed,
         )
         .toArray()[0];
@@ -155,7 +154,7 @@ export class OrgSlugStore {
         `SELECT s.database_id, s.slug
          FROM _database_slugs s
          JOIN _databases d ON d.id = s.database_id
-         WHERE s.slug = ? AND d.import_token IS NULL`,
+         WHERE s.slug = ?`,
         slug,
       )
       .toArray()[0];
@@ -167,7 +166,7 @@ export class OrgSlugStore {
          FROM _database_slug_aliases a
          JOIN _database_slugs s ON s.database_id = a.database_id
          JOIN _databases d ON d.id = a.database_id
-         WHERE a.slug = ? AND d.import_token IS NULL`,
+         WHERE a.slug = ?`,
         slug,
       )
       .toArray()[0];

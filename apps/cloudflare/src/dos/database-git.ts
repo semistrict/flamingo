@@ -44,6 +44,7 @@ import {
   listGitSitePages,
   loadGitSiteIndex,
   MAIN_REF,
+  readDeployManifestFromCommit,
   resolveGitSitePage,
   type DatabaseSiteSummary,
   type GitSiteIndex,
@@ -176,6 +177,10 @@ export class DatabaseGitStore {
     this.#deps.sql.exec("INSERT OR REPLACE INTO _git_meta (k, v) VALUES (?, ?)", key, value);
   }
 
+  #deleteGitMetaSync(key: string): void {
+    this.#deps.sql.exec("DELETE FROM _git_meta WHERE k = ?", key);
+  }
+
   #assertReadAccess(auth: AuthContext): { dbMeta: DbMeta; hydrated: AuthContext } {
     const dbMeta = this.#deps.assertOrg(auth);
     if (!hasScope(auth, "data:read")) {
@@ -233,9 +238,11 @@ export class DatabaseGitStore {
 
   #repoStore(activation?: {
     preparedByRef: ReadonlyMap<string, PreparedGitConfig>;
+    deployByRef: ReadonlyMap<string, { commit: string; ref: string }>;
     actor: AuditActor;
+    deployedBy: string | null;
     isOrgAdmin: boolean;
-    effect: { indexSignatureChanged: boolean; configActivated: boolean };
+    effect: { indexSignatureChanged: boolean; configActivated: boolean; deployRecorded: GitDeployInfo | null };
   }): GitRepoStore {
     const deps = this.#deps;
     const getHeadSync = () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
@@ -399,6 +406,7 @@ export class DatabaseGitStore {
             const results: GitRefUpdateResult[] = [];
             let firstCreatedBranch: string | null = null;
             let configToActivate: PreparedGitConfig | null = null;
+            let deployToRecord: { commit: string; ref: string } | null = null;
 
             for (const cmd of commands) {
               const current =
@@ -415,6 +423,12 @@ export class DatabaseGitStore {
               }
               if (cmd.newOid === ZERO_OID) {
                 deps.sql.exec("DELETE FROM _git_refs WHERE name = ?", cmd.refName);
+                if (this.#getGitMetaSync("deploy_ref") === cmd.refName) {
+                  this.#deleteGitMetaSync("deploy_commit");
+                  this.#deleteGitMetaSync("deploy_ref");
+                  this.#deleteGitMetaSync("deploy_at");
+                  this.#deleteGitMetaSync("deploy_by");
+                }
               } else {
                 deps.sql.exec(
                   "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
@@ -428,6 +442,10 @@ export class DatabaseGitStore {
                 const prepared = activation?.preparedByRef.get(cmd.refName);
                 if (prepared && prepared.commitOid === cmd.newOid) {
                   configToActivate = prepared;
+                }
+                const deployEntry = activation?.deployByRef.get(cmd.refName);
+                if (deployEntry && (!deployToRecord || cmd.refName === DEPLOY_REF)) {
+                  deployToRecord = deployEntry;
                 }
               }
               results.push({ refName: cmd.refName, ok: true });
@@ -456,6 +474,23 @@ export class DatabaseGitStore {
                 activation.effect.indexSignatureChanged = true;
               }
               activation.effect.configActivated = true;
+            }
+
+            if (activation && deployToRecord) {
+              this.#setGitMetaSync("deploy_commit", deployToRecord.commit);
+              this.#setGitMetaSync("deploy_ref", deployToRecord.ref);
+              this.#setGitMetaSync("deploy_at", now);
+              if (activation.deployedBy) {
+                this.#setGitMetaSync("deploy_by", activation.deployedBy);
+              } else {
+                this.#deleteGitMetaSync("deploy_by");
+              }
+              activation.effect.deployRecorded = {
+                commit: deployToRecord.commit,
+                ref: deployToRecord.ref,
+                deployedAt: now,
+                deployedBy: activation.deployedBy,
+              };
             }
 
             return results;
@@ -491,13 +526,25 @@ export class DatabaseGitStore {
     );
     const repoWasEmpty = existingRefCount === 0;
     const headRefBefore = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const previousDeployCommit = this.#getGitMetaSync("deploy_commit");
+    const previousDeployRef = this.#getGitMetaSync("deploy_ref");
+    const currentDeployRefOid =
+      this.#deps.sql.exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", DEPLOY_REF).toArray()[0]?.oid ??
+      null;
     const preparedByRef = new Map<string, PreparedGitConfig>();
-    const activationEffect = { indexSignatureChanged: false, configActivated: false };
+    const deployByRef = new Map<string, { commit: string; ref: string }>();
+    const activationEffect: {
+      indexSignatureChanged: boolean;
+      configActivated: boolean;
+      deployRecorded: GitDeployInfo | null;
+    } = { indexSignatureChanged: false, configActivated: false, deployRecorded: null };
     let rejectedAny = false;
 
     const repoStore = this.#repoStore({
       preparedByRef,
+      deployByRef,
       actor,
+      deployedBy: hydrated.uid ?? null,
       isOrgAdmin,
       effect: activationEffect,
     });
@@ -507,6 +554,69 @@ export class DatabaseGitStore {
         const errors = new Map<string, string>();
         for (const cmd of commands) {
           if (cmd.newOid === ZERO_OID) continue;
+
+          const isDeployBranch =
+            cmd.refName === DEPLOY_REF ||
+            cmd.refName === MAIN_REF ||
+            cmd.refName === headRefBefore ||
+            (repoWasEmpty && cmd.refName.startsWith("refs/heads/"));
+
+          if (isDeployBranch) {
+            const targetObj = await repoStore.readObject(cmd.newOid);
+            if (!targetObj || targetObj.type !== "commit") {
+              errors.set(cmd.refName, `Ref '${cmd.refName}' must point to a commit object.`);
+              rejectedAny = true;
+              continue;
+            }
+            const refIsForce =
+              cmd.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, cmd.oldOid, cmd.newOid));
+            if (cmd.refName === DEPLOY_REF) {
+              const manifest = await readDeployManifestFromCommit((oid) => repoStore.readObject(oid), cmd.newOid);
+              const candidateCommit = manifest.sourceCommit ?? cmd.newOid;
+              const isForce = manifest.force === true || refIsForce;
+              if (previousDeployCommit && previousDeployCommit !== candidateCommit && !isForce) {
+                if (manifest.sourceCommit) {
+                  const prevWasOrphanDeploy =
+                    previousDeployRef === DEPLOY_REF && previousDeployCommit === cmd.oldOid;
+                  if (!prevWasOrphanDeploy && !(await isCommitAncestor(repoStore, previousDeployCommit, candidateCommit))) {
+                    errors.set(
+                      cmd.refName,
+                      `Refusing to deploy commit '${candidateCommit.slice(0, 12)}' because currently deployed commit '${previousDeployCommit.slice(0, 12)}' is not an ancestor (run git pull --rebase or force-push).`,
+                    );
+                    rejectedAny = true;
+                    continue;
+                  }
+                } else if (
+                  previousDeployRef === DEPLOY_REF &&
+                  !(await isCommitAncestor(repoStore, previousDeployCommit, candidateCommit))
+                ) {
+                  errors.set(
+                    cmd.refName,
+                    `Refusing to deploy commit '${candidateCommit.slice(0, 12)}' because currently deployed commit '${previousDeployCommit.slice(0, 12)}' is not an ancestor (force-push to override).`,
+                  );
+                  rejectedAny = true;
+                  continue;
+                }
+              }
+              deployByRef.set(cmd.refName, { commit: candidateCommit, ref: cmd.refName });
+            } else {
+              const candidateCommit = cmd.newOid;
+              if (previousDeployCommit && previousDeployCommit !== candidateCommit && !refIsForce) {
+                const prevWasOrphanDeploy =
+                  previousDeployRef === DEPLOY_REF && previousDeployCommit === currentDeployRefOid;
+                if (!prevWasOrphanDeploy && !(await isCommitAncestor(repoStore, previousDeployCommit, candidateCommit))) {
+                  errors.set(
+                    cmd.refName,
+                    `Refusing to push commit '${candidateCommit.slice(0, 12)}' because currently deployed commit '${previousDeployCommit.slice(0, 12)}' is not an ancestor (run git pull --rebase or force-push).`,
+                  );
+                  rejectedAny = true;
+                  continue;
+                }
+              }
+              deployByRef.set(cmd.refName, { commit: candidateCommit, ref: cmd.refName });
+            }
+          }
+
           if (!isConfigBranchRef(cmd.refName, headRefBefore, repoWasEmpty)) continue;
           try {
             const prepared = await prepareGitConfigFromCommit(
@@ -722,90 +832,6 @@ export class DatabaseGitStore {
         }
       : null;
     return { head, refs, objectCount, deploy };
-  }
-
-  /**
-   * Stamp the deployed Git commit SHA on the database after publishing compiled output.
-   * Rejects stale commits (where the previously deployed commit is not an ancestor of `commit`)
-   * with `VERSION_CONFLICT` unless `force: true` is specified.
-   */
-  async recordGitDeploy(
-    auth: AuthContext,
-    input: { commit: string; ref?: string; force?: boolean },
-  ): Promise<GitDeployInfo> {
-    const { dbMeta, hydrated } = this.#assertWriteAccess(auth, "record a Git deployment");
-    const commit = input.commit.trim().toLowerCase();
-    if (!isValidOid(commit)) {
-      throw new FlamingoError("INVALID_QUERY", `Invalid Git commit SHA '${input.commit}'. Expected a 40-character hex SHA-1.`);
-    }
-
-    const repoStore = this.#repoStore();
-    const head = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
-    const ref = input.ref?.trim() || head;
-
-    const objRow = this.#deps.sql
-      .exec<{ type: GitObjectType }>("SELECT type FROM _git_objects WHERE oid = ?", commit)
-      .toArray()[0];
-    if (!objRow) {
-      throw new FlamingoError(
-        "NOT_FOUND",
-        `Commit '${commit}' is not present in this database's Git repository.`,
-        {
-          details: { commit, ref },
-          hint: "Push your commit to the database's Git remote first (`git push`), or run `npx @semistrict/flamingo deploy`.",
-        },
-      );
-    }
-    if (objRow.type !== "commit") {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Git object '${commit}' is a '${objRow.type}', expected a 'commit'.`,
-        {
-          details: { commit, objectType: objRow.type, ref },
-          hint: "Pass a Git commit SHA-1 (not a blob, tree, or tag object).",
-        },
-      );
-    }
-
-    const previousCommit = this.#getGitMetaSync("deploy_commit");
-    if (previousCommit && previousCommit !== commit && !input.force) {
-      const isDescendant = await isCommitAncestor(repoStore, previousCommit, commit);
-      if (!isDescendant) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `Refusing to deploy commit '${commit.slice(0, 12)}' because currently deployed commit '${previousCommit.slice(0, 12)}' is not an ancestor.`,
-          {
-            details: { commit, currentDeployCommit: previousCommit, ref },
-            hint: "Pull and rebase onto the latest changes (`git pull --rebase`), then re-deploy. Pass --force to override intentionally (e.g. rollback).",
-          },
-        );
-      }
-    }
-
-    const deployedAt = new Date().toISOString();
-    const deployedBy = hydrated.uid ?? null;
-
-    this.#deps.transactionSync(() => {
-      this.#setGitMetaSync("deploy_commit", commit);
-      this.#setGitMetaSync("deploy_ref", ref);
-      this.#setGitMetaSync("deploy_at", deployedAt);
-      if (deployedBy) this.#setGitMetaSync("deploy_by", deployedBy);
-      this.#deps.audit.recordSync({
-        action: "git.deploy",
-        resourceType: "git",
-        resourceId: dbMeta.databaseId,
-        resourceName: dbMeta.name,
-        actor: this.#deps.actorFromAuth(hydrated),
-        details: {
-          commit,
-          ref,
-          ...(previousCommit ? { previousCommit } : {}),
-          ...(input.force ? { force: true } : {}),
-        },
-      });
-    });
-
-    return { commit, ref, deployedAt, deployedBy };
   }
 
   /* ----------------------------- Git-Backed Site Serving ----------------------------- */

@@ -166,11 +166,12 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await mkdir(projDir, { recursive: true });
     await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "Demo" }));
     await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if true;\n}\n");
+    await writeFile(join(projDir, "seed.json"), JSON.stringify([{ collection: "items", id: "i1", data: { ok: true } }]));
     await writeFile(join(projDir, ".flamingo.json"), JSON.stringify({ db: "db_from_proj", server: "https://example.test" }));
 
     const calls: Array<{ tool: string; input: unknown }> = [];
     const { io, out, err } = captureIo(tmp);
-    const code = await runCli(["sync", "examples/demo", "--dry-run"], {
+    const code = await runCli(["seed", "examples/demo", "--dry-run"], {
       io,
       transport: makeMemoryTransport(makeFakeBackend(calls)),
     });
@@ -180,7 +181,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(res.databaseId).toBe("db_from_proj");
   });
 
-  it("#16583: sync --dry-run validates offline without a database, and --create --seed validates seed IDs before creating", async () => {
+  it("#16583: seed --dry-run validates offline without a database and rejects invalid seed IDs before connecting", async () => {
     const projDir = join(tmp, "new-app");
     await mkdir(projDir, { recursive: true });
     await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "New App" }));
@@ -192,26 +193,26 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
 
     const calls: Array<{ tool: string; input: unknown }> = [];
     const { io, out, err } = captureIo(projDir);
-    const code = await runCli(["sync", "--dry-run"], {
+    const code = await runCli(["seed", "--dry-run"], {
       io,
       transport: makeMemoryTransport(makeFakeBackend(calls)),
     });
     expect(err).toEqual([]);
     expect(code).toBe(0);
     expect(calls).toEqual([]);
-    const dryRes = JSON.parse(out.join("\n")) as { offline: boolean; valid: boolean; seed?: { total: number } };
+    const dryRes = JSON.parse(out.join("\n")) as { offline: boolean; dryRun: boolean; seed?: { total: number } };
     expect(dryRes.offline).toBe(true);
-    expect(dryRes.valid).toBe(true);
+    expect(dryRes.dryRun).toBe(true);
     expect(dryRes.seed?.total).toBe(1);
 
-    // Invalid seed document ID must fail BEFORE database_create is ever called!
+    // Invalid seed document ID must fail offline before any server call!
     await writeFile(
       join(projDir, "seed.json"),
       JSON.stringify([{ collection: "releases", id: "bad:id", data: { tag: "bad" } }]),
     );
     const createCalls: Array<{ tool: string; input: unknown }> = [];
     const io2 = captureIo(projDir);
-    const failCode = await runCli(["sync", "--create", "--seed"], {
+    const failCode = await runCli(["seed", "--dry-run"], {
       io: io2.io,
       transport: makeMemoryTransport(makeFakeBackend(createCalls)),
     });

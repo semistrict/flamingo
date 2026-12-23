@@ -22,6 +22,5 @@ export {
   createInspectorCheckpoint,
   rollbackInspectorCheckpoint,
   runInspectorAudit,
-  saveInspectorTemplate,
   testInspectorRules,
 } from "./inspector/admin.ts";

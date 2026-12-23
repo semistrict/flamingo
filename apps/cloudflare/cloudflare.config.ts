@@ -32,9 +32,6 @@ export default defineConfig((ctx) => {
         TRUSTED_ISSUERS: ctx.mode === "e2e" ? bindings.secret() : bindings.text(trustedIssuers[target]),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
-        FEATURED_TEMPLATES: bindings.text(
-          JSON.stringify({ "agent-board": "tnt_12e7c31b6181311fe7b8/db_01M93RPM4ZJVW2Z4ZGCZ193TKF" }),
-        ),
         SESSION_SECRET: bindings.secret(),
         SECRETS_KEY: bindings.secret(),
         // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.

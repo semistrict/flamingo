@@ -4,7 +4,6 @@ import {
   doNames,
   type AuthContext,
   type DatabaseMeta,
-  type DatabaseTemplateInfo,
   type MemberWorkspaceState,
   type OrgDefaultDbAccess,
   type OrgOverview,
@@ -93,16 +92,6 @@ function makeOverview(overrides: Partial<OrgOverview> = {}): OrgOverview {
       makeDatabaseMeta("db_secret", "Secret DB"),
     ],
     folders: [],
-    templates: [
-      {
-        orgId: "org_w39_main",
-        databaseId: "db_tpl_own",
-        title: "Org Template",
-        description: "Org-internal starter",
-        visibility: "org",
-        updatedAt: "2026-12-20T00:00:00.000Z",
-      },
-    ],
     agents: [],
     oidcProviders: [],
     quota: {
@@ -145,25 +134,13 @@ function proxyNamespace<T extends object>(
 }
 
 describe("Wave 39A — Console Home & Settings single-RTT overview loader", () => {
-  it("starts OrgDO.getOverview, MemberDO.getWorkspaceState, and featured template lookups BEFORE resolveAuth resolves (1 DO RTT, zero waterfall)", async () => {
+  it("starts OrgDO.getOverview and MemberDO.getWorkspaceState BEFORE resolveAuth resolves (1 DO RTT, zero waterfall)", async () => {
     const session = makeSession({ roles: ["admin"] });
     const authGate = Promise.withResolvers<AuthContext>();
     const resolveAuth = vi.fn(() => authGate.promise);
 
-    const featuredTpl: DatabaseTemplateInfo = {
-      orgId: "org_featured",
-      databaseId: "db_featured_crm",
-      title: "Featured CRM",
-      description: "Public featured template",
-      visibility: "public",
-      updatedAt: "2026-12-20T00:00:00.000Z",
-    };
-
     const getOverview = vi.fn(async (_caller: Pick<AuthContext, "uid" | "member" | "isGuest">) =>
       makeOverview(),
-    );
-    const getDatabaseTemplate = vi.fn(async (dbId: string) =>
-      dbId === "db_featured_crm" ? featuredTpl : null,
     );
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
@@ -175,10 +152,8 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
 
     const fakeEnv: Env = {
       ...realEnv,
-      FEATURED_TEMPLATES: JSON.stringify({ crm: "org_featured/db_featured_crm" }),
       ORG_DO: proxyNamespace(realEnv.ORG_DO, (name) => {
         if (name === doNames.org(session.orgId)) return { getOverview };
-        if (name === doNames.org("org_featured")) return { getDatabaseTemplate };
         return {};
       }) as unknown as Env["ORG_DO"],
       MEMBER_DO: proxyNamespace(realEnv.MEMBER_DO, () => ({
@@ -191,11 +166,10 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       request: req,
       env: fakeEnv,
       session,
-      includeTemplates: true,
       resolveAuth,
     });
 
-    // All three RPC legs MUST already be in-flight BEFORE resolveAuth resolves!
+    // Both RPC legs MUST already be in-flight BEFORE resolveAuth resolves!
     await vi.waitFor(() => expect(resolveAuth).toHaveBeenCalledTimes(1));
     expect(getOverview).toHaveBeenCalledTimes(1);
     expect(getOverview).toHaveBeenCalledWith({
@@ -204,10 +178,8 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       member: null,
     });
     expect(getWorkspaceState).toHaveBeenCalledTimes(1);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(1);
-    expect(getDatabaseTemplate).toHaveBeenCalledWith("db_featured_crm");
 
-    // Resolve auth as an org admin -> no second getOverview call, featured template merged synchronously
+    // Resolve auth as an org admin -> no second getOverview call
     authGate.resolve(
       makeAuth({
         member: {
@@ -221,38 +193,13 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
 
     const bundle = await pending;
     expect(getOverview).toHaveBeenCalledTimes(1);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(1);
     expect(bundle.isGuest).toBe(false);
     expect(bundle.isOrgAdmin).toBe(true);
     expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed", "db_secret"]);
     expect(bundle.workspace?.unreadCount).toBe(3);
-    expect(bundle.templates.some((t) => t.databaseId === "db_tpl_own")).toBe(true);
-    expect(bundle.templates.some((t) => t.databaseId === "db_featured_crm")).toBe(true);
-
-    // Settings base path (`includeTemplates: false`) must skip featured template lookups completely
-    getOverview.mockClear();
-    getWorkspaceState.mockClear();
-    getDatabaseTemplate.mockClear();
-    const settingsAuthGate = Promise.withResolvers<AuthContext>();
-    const settingsPending = loadConsoleOverviewBundle({
-      request: new Request("https://app.test/settings/general"),
-      env: fakeEnv,
-      session,
-      includeTemplates: false,
-      resolveAuth: () => settingsAuthGate.promise,
-    });
-
-    expect(getOverview).toHaveBeenCalledTimes(1);
-    expect(getWorkspaceState).toHaveBeenCalledTimes(1);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(0);
-
-    settingsAuthGate.resolve(makeAuth({ isGuest: false }));
-    const settingsBundle = await settingsPending;
-    expect(settingsBundle.templates).toEqual([]);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(0);
   });
 
-  it("fails closed when a stale non-guest cookie resolves to a guest in MemberDO: discards speculative overview & templates and re-fetches guest-scoped overview", async () => {
+  it("fails closed when a stale non-guest cookie resolves to a guest in MemberDO: discards speculative overview and re-fetches guest-scoped overview", async () => {
     const staleSession = makeSession({
       userId: "usr_w39_demoted",
       roles: ["member"], // Stale cookie omits "guest"
@@ -269,15 +216,6 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       },
     });
 
-    const featuredTpl: DatabaseTemplateInfo = {
-      orgId: "org_featured",
-      databaseId: "db_featured_crm",
-      title: "Featured CRM",
-      description: "Public featured template",
-      visibility: "public",
-      updatedAt: "2026-12-20T00:00:00.000Z",
-    };
-
     const getOverview = vi.fn(
       async (caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> => {
         const isGuest = Boolean(
@@ -290,13 +228,11 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
               makeDatabaseMeta("db_allowed", "Allowed DB"),
               makeDatabaseMeta("db_secret", "Secret DB"),
             ].filter((db) => grants.has(db.id)),
-            templates: [],
           });
         }
         return makeOverview();
       },
     );
-    const getDatabaseTemplate = vi.fn(async () => featuredTpl);
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
         databases: [],
@@ -307,10 +243,8 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
 
     const fakeEnv: Env = {
       ...realEnv,
-      FEATURED_TEMPLATES: JSON.stringify({ crm: "org_featured/db_featured_crm" }),
       ORG_DO: proxyNamespace(realEnv.ORG_DO, (name) => {
         if (name === doNames.org(staleSession.orgId)) return { getOverview };
-        if (name === doNames.org("org_featured")) return { getDatabaseTemplate };
         return {};
       }) as unknown as Env["ORG_DO"],
       MEMBER_DO: proxyNamespace(realEnv.MEMBER_DO, () => ({
@@ -322,7 +256,6 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       request: new Request("https://app.test/"),
       env: fakeEnv,
       session: staleSession,
-      includeTemplates: true,
       resolveAuth: async () => guestCaller,
     });
 
@@ -335,11 +268,10 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     });
     expect(getOverview.mock.calls[1]?.[0]).toBe(guestCaller);
 
-    // Must leak ZERO ungranted databases and ZERO templates (no org, featured, or built-in starters)
+    // Must leak ZERO ungranted databases
     expect(bundle.isGuest).toBe(true);
     expect(bundle.isOrgAdmin).toBe(false);
     expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed"]);
-    expect(bundle.templates).toEqual([]);
   });
 
   it("never calls OrgDO.getOverview speculatively for known guest sessions (session.roles includes 'guest')", async () => {
@@ -369,11 +301,9 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
             makeDatabaseMeta("db_allowed", "Allowed DB"),
             makeDatabaseMeta("db_secret", "Secret DB"),
           ].filter((db) => grants.has(db.id)),
-          templates: [],
         });
       },
     );
-    const getDatabaseTemplate = vi.fn(async () => null);
     const getWorkspaceState = vi.fn(
       async (): Promise<MemberWorkspaceState> => ({
         databases: [],
@@ -384,10 +314,8 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
 
     const fakeEnv: Env = {
       ...realEnv,
-      FEATURED_TEMPLATES: JSON.stringify({ crm: "org_featured/db_featured_crm" }),
       ORG_DO: proxyNamespace(realEnv.ORG_DO, (name) => {
         if (name === doNames.org(guestSession.orgId)) return { getOverview };
-        if (name === doNames.org("org_featured")) return { getDatabaseTemplate };
         return {};
       }) as unknown as Env["ORG_DO"],
       MEMBER_DO: proxyNamespace(realEnv.MEMBER_DO, () => ({
@@ -399,15 +327,13 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       request: new Request("https://app.test/"),
       env: fakeEnv,
       session: guestSession,
-      includeTemplates: true,
       resolveAuth,
     });
 
-    // While resolveAuth is pending: workspace state starts in parallel, but getOverview & templates do NOT!
+    // While resolveAuth is pending: workspace state starts in parallel, but getOverview does NOT!
     await vi.waitFor(() => expect(resolveAuth).toHaveBeenCalledTimes(1));
     expect(getWorkspaceState).toHaveBeenCalledTimes(1);
     expect(getOverview).toHaveBeenCalledTimes(0);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(0);
 
     authGate.resolve(guestCaller);
     const bundle = await pending;
@@ -415,11 +341,9 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     // After resolveAuth settles: getOverview called exactly ONCE with the guest caller
     expect(getOverview).toHaveBeenCalledTimes(1);
     expect(getOverview).toHaveBeenCalledWith(guestCaller);
-    expect(getDatabaseTemplate).toHaveBeenCalledTimes(0);
     expect(bundle.isGuest).toBe(true);
     expect(bundle.isOrgAdmin).toBe(false);
     expect(bundle.rawOverview?.databases.map((d) => d.id)).toEqual(["db_allowed"]);
-    expect(bundle.templates).toEqual([]);
   });
 
   it("propagates defaultDbAccess ('none' | 'viewer' | 'editor') through buildConsoleOverview", () => {
@@ -427,7 +351,6 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
     for (const level of levels) {
       const overview = buildConsoleOverview(
         makeOverview({ defaultDbAccess: level }),
-        [],
         null,
         { env: { SITE_SUBDOMAIN_BASE: undefined, PUBLIC_ORIGIN: undefined }, origin: "https://app.test" },
         { isOrgAdmin: true, isGuest: false },
@@ -438,7 +361,6 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
 
     const withoutDefault = buildConsoleOverview(
       makeOverview({ defaultDbAccess: undefined }),
-      [],
       null,
       { env: { SITE_SUBDOMAIN_BASE: undefined, PUBLIC_ORIGIN: undefined }, origin: "https://app.test" },
       { isOrgAdmin: false, isGuest: false },

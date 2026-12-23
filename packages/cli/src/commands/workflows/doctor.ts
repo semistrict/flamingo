@@ -323,7 +323,7 @@ async function checkProject(ctx: CliContext, explicitDir: string | undefined): P
   }
 
   try {
-    const validation = await validateProjectOffline(targetDir, { env: ctx.io.env });
+    const validation = await validateProjectOffline(targetDir);
     return {
       id: "project",
       status: "pass",

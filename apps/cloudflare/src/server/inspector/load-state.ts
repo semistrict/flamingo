@@ -80,7 +80,7 @@ export async function loadInspectorState(input: {
         : memberStub.recordDatabaseOpen({ databaseId, surface: "inspector" }).catch(() => null),
       orgStub
         .getDatabaseSlugContext(databaseId)
-        .catch(() => ({ orgSlug: null, databaseSlug: null, template: null })),
+        .catch(() => ({ orgSlug: null, databaseSlug: null })),
     ]);
 
     const sortedCollections = [...rawOverview.collections].sort((a, b) => {
@@ -93,7 +93,6 @@ export async function loadInspectorState(input: {
     const selectedCollection = initial?.selectedCollection ?? null;
     const records = initial?.response ? toInspectorPage(initial.response) : EMPTY_RECORDS_PAGE;
     const recordsError = initial?.error ?? null;
-    const template = rawOverview.isOwner ? slugContext.template : undefined;
     const orgSlug = slugContext.orgSlug;
     const dbSlug = slugContext.databaseSlug;
     const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
@@ -135,7 +134,6 @@ export async function loadInspectorState(input: {
         collections: sortedCollections,
         activePresence: rawOverview.activePresence,
         rules: rawOverview.rules,
-        template,
         roles: rawOverview.roles,
         checkpoints: rawOverview.checkpoints,
         assets: rawOverview.assets,

@@ -160,8 +160,13 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     const unpackedLarge = unpacked.find((o) => o.oid === largeBlob.oid)!;
     expect(unpackedLarge.content).toEqual(largeBlobContent);
 
-    // 6. Inspect Git status & record deploy via MCP inside workerd.
-    const inspected = await org.mcp<{ gitUrl: string; refs: Array<{ name: string; oid: string }>; objectCount: number }>(
+    // 6. Inspect Git status via MCP inside workerd — deploy metadata is recorded automatically on push.
+    const inspected = await org.mcp<{
+      gitUrl: string;
+      refs: Array<{ name: string; oid: string }>;
+      objectCount: number;
+      deploy: { commit: string; ref: string; deployedAt: string; deployedBy: string | null } | null;
+    }>(
       "database_inspect",
       { databaseId, section: "git" },
     );
@@ -169,42 +174,31 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(inspected.body.gitUrl).toBe(base);
     expect(inspected.body.refs).toEqual([{ name: "refs/heads/main", oid: commit.oid }]);
     expect(inspected.body.objectCount).toBe(4);
+    expect(inspected.body.deploy?.commit).toBe(commit.oid);
+    expect(inspected.body.deploy?.ref).toBe("refs/heads/main");
 
-    const deployed = await org.mcp<{ commit: string; ref: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId,
-      commit: commit.oid,
-      ref: "refs/heads/main",
+    // Non-commit object (blob OID) pushed to refs/heads/main is rejected before mutating refs.
+    const badPushRes = await SELF.fetch(`${base}/git-receive-pack`, {
+      method: "POST",
+      headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+      body: new Uint8Array(
+        concatBytes([
+          encodePktLine(`${commit.oid} ${smallBlob.oid} refs/heads/main\0report-status\n`),
+          FLUSH_PKT,
+        ]),
+      ),
     });
-    expect(deployed.isError).toBe(false);
-    expect(deployed.body.commit).toBe(commit.oid);
-
-    // Non-commit object (blob OID) is rejected by record_deploy.
-    const badTypeDeploy = await org.mcp<{ message?: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId,
-      commit: smallBlob.oid,
-      ref: "refs/heads/main",
-    });
-    expect(badTypeDeploy.isError).toBe(true);
+    expect(badPushRes.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await badPushRes.arrayBuffer()))).toContain("ng refs/heads/main");
   });
 
-  it("rejects record_deploy for nonexistent SHAs on an empty repo and GCs orphaned R2/SQLite objects on branch delete and force-push", async () => {
+  it("GCs orphaned R2/SQLite objects on branch delete and force-push", async () => {
     const org = await setupOrg("git-hardening");
     const { databaseId } = await org.createDatabase("git-gc-db");
     const base = `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git`;
     const authHeader = { Authorization: `Bearer ${org.accessToken}` };
 
-    // 1. Empty repository must reject stamping a nonexistent commit SHA.
-    const emptyDeploy = await org.mcp<{ message?: string }>("database_manage", {
-      action: "record_deploy",
-      databaseId,
-      commit: "a".repeat(40),
-      ref: "refs/heads/main",
-    });
-    expect(emptyDeploy.isError).toBe(true);
-
-    // 2. Push main with a small commit (3 objects: commit, tree, blob).
+    // 1. Push main with a small commit (3 objects: commit, tree, blob).
     const mainBlobContent = new TextEncoder().encode("main content\n");
     const mainBlob: GitObject = {
       type: "blob",

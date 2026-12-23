@@ -1,6 +1,7 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Hosted Sites" as const;
 const COMMENT_STATUSES = ["open", "resolved", "all"] as const;
@@ -119,20 +120,6 @@ function parseQuote(raw: string | boolean | undefined): string | undefined {
   return trimmed;
 }
 
-function printDryRun(ctx: CliContext, command: string, input: Record<string, unknown>): void {
-  const previewDb = ctx.defaultDatabaseId?.trim();
-  printJson(ctx.io, {
-    command,
-    toolName: "comments_manage",
-    dryRun: true,
-    validated: true,
-    input: {
-      ...(previewDb ? { databaseId: previewDb } : {}),
-      ...input,
-    },
-  });
-}
-
 const commentsListCommand: CliCommand = {
   path: ["comments", "list"],
   category: CATEGORY,
@@ -223,7 +210,10 @@ const commentsPostCommand: CliCommand = {
       ...(quote !== undefined ? { quote } : {}),
     };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "comments post", actionPayload);
+      printCommandDryRun(ctx, "comments post", "comments_manage", actionPayload, {
+        requiresDatabaseId: true,
+        validateSchema: false,
+      });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -252,7 +242,10 @@ const commentsReplyCommand: CliCommand = {
       body,
     };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "comments reply", actionPayload);
+      printCommandDryRun(ctx, "comments reply", "comments_manage", actionPayload, {
+        requiresDatabaseId: true,
+        validateSchema: false,
+      });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -279,7 +272,10 @@ const commentsResolveCommand: CliCommand = {
       threadId,
     };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "comments resolve", actionPayload);
+      printCommandDryRun(ctx, "comments resolve", "comments_manage", actionPayload, {
+        requiresDatabaseId: true,
+        validateSchema: false,
+      });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -306,7 +302,10 @@ const commentsReopenCommand: CliCommand = {
       threadId,
     };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "comments reopen", actionPayload);
+      printCommandDryRun(ctx, "comments reopen", "comments_manage", actionPayload, {
+        requiresDatabaseId: true,
+        validateSchema: false,
+      });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -335,7 +334,10 @@ const commentsDeleteCommand: CliCommand = {
       ...(replyId !== undefined ? { replyId } : {}),
     };
     if (options["dry-run"] === true) {
-      printDryRun(ctx, "comments delete", actionPayload);
+      printCommandDryRun(ctx, "comments delete", "comments_manage", actionPayload, {
+        requiresDatabaseId: true,
+        validateSchema: false,
+      });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);

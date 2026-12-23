@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { createId, doNames, type AuthContext } from "@flamingo/protocol";
-import { cloneDatabase } from "../src/copies.ts";
 import { createDatabase } from "../src/templates.ts";
 import { env } from "./env.ts";
 import { failure } from "./code-setup.ts";
@@ -62,7 +61,7 @@ async function setupMultiUserOrg(label: string) {
 }
 
 describe("provisionDatabase cross-user ID isolation (M2)", () => {
-  it("refuses createDatabase, cloneDatabase, and template instantiation when another user owns the requested id", async () => {
+  it("refuses createDatabase when another user owns the requested id", async () => {
     const { orgStub, folder, userA, userB } = await setupMultiUserOrg("m2-disclosure");
 
     const secretDb = await createDatabase(env, userA, {
@@ -95,23 +94,7 @@ describe("provisionDatabase cross-user ID isolation (M2)", () => {
     expect(JSON.stringify(createProbeErr.details)).not.toContain(userA.uid!);
     expect(await orgStub.getDatabaseSlug("db_secret_m2")).toBeNull();
 
-    // 2. User B cloning their own database into User A's existing id must also get VERSION_CONFLICT.
-    await createDatabase(env, userB, { id: "db_b_src", name: "User B Source" });
-    const cloneProbeErr = await failure(
-      cloneDatabase(env, userB, { databaseId: "db_b_src", id: "db_secret_m2", name: "probe" }),
-    );
-    expect(cloneProbeErr.code).toBe("VERSION_CONFLICT");
-    expect(cloneProbeErr.message).not.toContain("Payroll Private");
-    expect(cloneProbeErr.message).not.toContain(userA.uid!);
-
-    // 3. User B instantiating a template into User A's existing id must also get VERSION_CONFLICT.
-    const templateProbeErr = await failure(
-      createDatabase(env, userB, { id: "db_secret_m2", template: "issue-tracker", name: "probe" }),
-    );
-    expect(templateProbeErr.code).toBe("VERSION_CONFLICT");
-    expect(templateProbeErr.message).not.toContain("Payroll Private");
-
-    // 4. Legitimate idempotent retry by the SAME owner (User A) still succeeds cleanly with created: false.
+    // 2. Legitimate idempotent retry by the SAME owner (User A) still succeeds cleanly with created: false.
     const provisionRetry = await orgStub.provisionDatabase({
       id: "db_secret_m2",
       name: "Payroll Private",
@@ -138,7 +121,7 @@ describe("provisionDatabase cross-user ID isolation (M2)", () => {
     });
   }, 15_000);
 
-  it("refuses null-owner and in-progress-import probes without revealing copy state", async () => {
+  it("refuses null-owner probes without returning existing unowned rows idempotently", async () => {
     const { orgStub, userA, userB } = await setupMultiUserOrg("m2-null-import");
 
     await createDatabase(env, userA, { id: "db_secret_m2", name: "Payroll Private" });
@@ -156,20 +139,5 @@ describe("provisionDatabase cross-user ID isolation (M2)", () => {
     expect(
       (await failure(orgStub.provisionDatabase({ id: "db_unowned_m2", name: "probe", ownerId: null }))).code,
     ).toBe("VERSION_CONFLICT");
-
-    // An in-progress import owned by User A must refuse User B with generic already-exists
-    // without disclosing copy state.
-    await orgStub.provisionDatabase({
-      id: "db_importing_m2",
-      name: "Secret Import",
-      ownerId: userA.uid,
-      importToken: "tok_secret_m2",
-    });
-    const importingProbeErr = await failure(
-      createDatabase(env, userB, { id: "db_importing_m2", name: "probe" }),
-    );
-    expect(importingProbeErr.code).toBe("VERSION_CONFLICT");
-    expect(importingProbeErr.message).toContain("already exists");
-    expect(importingProbeErr.message).not.toContain("being filled");
   }, 15_000);
 });

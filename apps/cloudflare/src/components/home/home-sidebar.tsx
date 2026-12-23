@@ -7,7 +7,6 @@ import {
   FolderOpen,
   FolderPlus,
   Inbox,
-  LayoutTemplate,
   Pencil,
   Plus,
   ScrollText,
@@ -55,13 +54,6 @@ export function buildMagicNavItems(counts: HomeCounts): MagicNavItem[] {
       shortLabel: "Starred",
       count: counts.starred,
       icon: Star,
-    },
-    {
-      view: "templates",
-      label: "Templates",
-      shortLabel: "Templates",
-      count: counts.templates,
-      icon: LayoutTemplate,
     },
   ];
 }

@@ -1,8 +1,4 @@
-import type {
-  ActiveRulesBundle,
-  DatabaseAgentInfo,
-  DatabaseTemplateInfo,
-} from "@flamingo/protocol";
+import type { ActiveRulesBundle, DatabaseAgentInfo } from "@flamingo/protocol";
 import type { PublicSessionUser } from "../console-fns.ts";
 import type { InspectorRecordsPage } from "../inspector-query.ts";
 
@@ -50,8 +46,6 @@ export interface InspectorOverviewDto {
   }>;
   /** Active rules (owners only): source text, JSON AST, and index settings. */
   rules?: ActiveRulesBundle;
-  /** Template settings (owners only); `null` when the database is not a template. */
-  template?: DatabaseTemplateInfo | null;
   roles?: Array<{
     principalId: string;
     roles: string[];

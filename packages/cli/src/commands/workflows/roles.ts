@@ -1,7 +1,7 @@
-import { findCommand } from "@flamingo/commands";
 import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Security Rules & Indexes" as const;
 
@@ -43,48 +43,6 @@ function parseRoles(rawArgs: readonly string[]): string[] {
   return roles;
 }
 
-function printRolesDryRun(
-  ctx: CliContext,
-  command: string,
-  payload: { action: "set"; principalId: string; roles: string[] },
-): void {
-  const spec = findCommand("roles_manage");
-  if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'roles_manage'.");
-  }
-  const previewDb = ctx.defaultDatabaseId?.trim();
-  const inputForValidation = {
-    databaseId: previewDb || "<databaseId>",
-    ...payload,
-  };
-  const parsed = spec.input.safeParse(inputForValidation);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for roles_manage: ${issues.join("; ")}`, {
-      details: {
-        command: "roles_manage",
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema roles_manage' for exact input schema.",
-    });
-  }
-  const data = parsed.data as Record<string, unknown>;
-  let validated: Record<string, unknown>;
-  if (!previewDb) {
-    const { databaseId: _placeholder, ...rest } = data;
-    validated = rest;
-  } else {
-    validated = data;
-  }
-  printJson(ctx.io, {
-    command,
-    toolName: "roles_manage",
-    dryRun: true,
-    validated: true,
-    input: validated,
-  });
-}
-
 const rolesListCommand: CliCommand = {
   path: ["roles", "list"],
   category: CATEGORY,
@@ -118,7 +76,7 @@ const rolesSetCommand: CliCommand = {
       roles,
     };
     if (options["dry-run"] === true) {
-      printRolesDryRun(ctx, "roles set", actionPayload);
+      printCommandDryRun(ctx, "roles set", "roles_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
@@ -146,7 +104,7 @@ const rolesRevokeCommand: CliCommand = {
       roles: [] as string[],
     };
     if (options["dry-run"] === true) {
-      printRolesDryRun(ctx, "roles revoke", actionPayload);
+      printCommandDryRun(ctx, "roles revoke", "roles_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);

@@ -151,14 +151,6 @@ export class EmbeddedPage {
     this.#access.renew();
   }
 
-  /** Copy its database into a new one of its viewer's. Answers with this page's address in the copy. */
-  async clone(input: { name: string; key: string }): Promise<{ url: string; partial: boolean }> {
-    const { databaseId, partial } = await this.#access.clone(input);
-    const { path, search, hash } = this.#history.route;
-    const base = `/sites/${encodeURIComponent(this.#config.orgId)}/${encodeURIComponent(databaseId)}`;
-    return { url: new URL(`${base}${path}${search}${hash}`, location.origin).href, partial };
-  }
-
   postToPage(message: object): void {
     this.#frame.getFrame().contentWindow?.postMessage({ ...message, sandboxBase: this.#config.sandboxBase }, "*");
   }

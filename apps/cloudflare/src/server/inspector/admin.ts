@@ -1,43 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import type {
-  DatabaseTemplateInfo,
-  DatabaseTemplateInput,
   RulesTestInput,
   RulesTestResult,
   SecurityAuditReport,
 } from "@flamingo/protocol";
-import { auditActorFromAuth } from "@/auth.ts";
-import { assertDatabaseOwner, setDatabaseTemplate } from "@/templates.ts";
 import { rollbackDatabase } from "../../rollback.ts";
 import { formatErr, requireInspectorContext } from "./context.ts";
-
-/** Share this database as an organization template, edit its title/description, or stop sharing (`null`). */
-export const saveInspectorTemplate = createServerFn({ method: "POST" })
-  .validator((input: { databaseId: string; template: DatabaseTemplateInput | null }) => input)
-  .handler(
-    async ({
-      data,
-    }): Promise<{ ok: true; template: DatabaseTemplateInfo | null } | { ok: false; error: string }> => {
-      try {
-        const { env, auth } = await requireInspectorContext(data.databaseId);
-        if (!auth) {
-          return { ok: false, error: "Sign in with Bouncer to share this database as a template." };
-        }
-        await assertDatabaseOwner(env, auth, data.databaseId);
-        const template = await setDatabaseTemplate(
-          env,
-          auth.orgId,
-          data.databaseId,
-          data.template,
-          undefined,
-          auditActorFromAuth(auth, "console"),
-        );
-        return { ok: true, template };
-      } catch (err) {
-        return { ok: false, error: formatErr(err) };
-      }
-    },
-  );
 
 /** Simulate a request against the active rules or a draft source (Rules Playground). */
 export const testInspectorRules = createServerFn({ method: "POST" })

@@ -460,7 +460,6 @@ export class OrgLifecycleStore {
         "_databases",
         "_folder_roles",
         "_folders",
-        "_templates",
         "_agents",
         "_api_keys",
         "_oauth_tokens",

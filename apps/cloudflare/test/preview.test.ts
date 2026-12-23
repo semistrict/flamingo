@@ -20,7 +20,7 @@ import {
   type PreviewBrowserLauncher,
 } from "../src/sites/preview.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
-import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
+import { createDatabase } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { deployTestSiteDo } from "./git-site-helper.ts";
@@ -551,22 +551,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       sitePreviewVersion: afterThemeChange?.sitePreviewVersion,
     });
 
-    // 8. Instantiating a template database with pages immediately sets hasSite: true
-    await setDatabaseTemplate(env, orgId, databaseId, {
-      title: "Site Template",
-      description: "Includes a live site",
-    });
-    const copyMeta = await createDatabase(env, auth, {
-      name: "Copied From Template",
-      template: `${orgId}/${databaseId}`,
-    });
-    expect(copyMeta).toMatchObject({
-      hasSite: true,
-      siteRoute: "/",
-      sitePreviewCached: false,
-    });
-
-    // 9. Removing all HTML pages flips hasSite back to false
+    // 8. Removing all HTML pages flips hasSite back to false
     await deployTestSiteDo(dbStub, auth, {
       "styles.css": "body { color: hotpink; }",
       "dashboard.html": "<!doctype html><title>Dashboard</title><h1>Dash</h1>",

@@ -25,7 +25,6 @@ export const ORG_INBOX_COMMANDS = [
       "`teams` — list organization teams or supply `teamId` to see a team’s members and database roles;",
       "`workspace` — the signed-in user's starred databases, recently opened databases, recently edited databases, and unread inbox count;",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-page layout rules (call before authoring hosted pages);",
-      "`templates` — org and featured public templates you can pass to `database_manage({ action: 'create', template })`;",
       "`audit_log` — immutable organization audit log (newest first, supports `action`, `resourceType`, `resourceId`, `actorId`, `since`, `until`, `limit`, `cursor`);",
       "`usage` — operation accounting (`op.read`/`write`/`delete`, `rt.event`, `asset`, `mcp`) and remaining org quotas (optional `databaseId`; requires `billing:read`).",
     ].join(" "),
@@ -40,7 +39,6 @@ export const ORG_INBOX_COMMANDS = [
         section === "teams" ||
         section === "workspace" ||
         section === "theme" ||
-        section === "templates" ||
         section === "audit_log"
       ) {
         assertScopes(auth, "org_inspect", ["org:read"]);
@@ -48,7 +46,7 @@ export const ORG_INBOX_COMMANDS = [
     },
     input: z.object({
       section: z
-        .enum(["overview", "teams", "workspace", "connections", "theme", "templates", "audit_log", "usage"])
+        .enum(["overview", "teams", "workspace", "connections", "theme", "audit_log", "usage"])
         .default("overview")
         .describe("Which organization section to read (default 'overview')."),
       teamId: TeamIdSchema.optional().describe("For section='teams', inspect one team by ID."),
@@ -68,8 +66,6 @@ export const ORG_INBOX_COMMANDS = [
           return backend.orgWorkspace(auth);
         case "theme":
           return backend.orgThemeGet(auth);
-        case "templates":
-          return backend.templatesList(auth);
         case "audit_log":
           return backend.orgAuditLog(auth, {
             ...(input.action !== undefined ? { action: input.action } : {}),

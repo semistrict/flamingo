@@ -10,7 +10,6 @@ import {
   MAX_SLUG_LENGTH,
   type AuditLogQueryResponse,
   type CheckpointRecord,
-  type ClonedDatabase,
   type DatabaseMeta,
 } from "@flamingo/protocol";
 import { CLI_COMMANDS, runCli } from "./cli.ts";
@@ -104,7 +103,6 @@ describe("flamingo database lifecycle CLI workflows", () => {
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
       "database create",
-      "database clone",
       "database rename",
       "database set-slug",
       "database checkpoint",
@@ -139,8 +137,6 @@ describe("flamingo database lifecycle CLI workflows", () => {
         "database",
         "create",
         "Sprint Board",
-        "--template",
-        "kanban",
         "--folder",
         "fld_eng",
         "--id",
@@ -161,42 +157,31 @@ describe("flamingo database lifecycle CLI workflows", () => {
       input: {
         action: "create",
         name: "Sprint Board",
-        template: "kanban",
         folderId: "fld_eng",
         id: "db_sprint",
       },
     });
 
     const dryNoArgs = await runTestCli(["database", "create", "--dry-run"], { failOnConnect: true });
-    expect(dryNoArgs.code, dryNoArgs.stderr).toBe(0);
-    expect(JSON.parse(dryNoArgs.stdout)).toEqual({
-      command: "database create",
-      toolName: "database_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        action: "create",
-      },
-    });
+    expect(dryNoArgs.code).toBe(1);
+    expect(dryNoArgs.stderr).toContain("Usage:");
 
     const created = await runTestCli(
-      ["database", "create", "  Sprint Board  ", "--template", "org_1/db_tpl", "--folder", "fld_eng", "--id", "db_sprint"],
+      ["database", "create", "  Sprint Board  ", "--folder", "fld_eng", "--id", "db_sprint"],
       { backend: { databaseCreate } },
     );
     expect(created.code, created.stderr).toBe(0);
     expect(databaseCreate).toHaveBeenCalledTimes(1);
     expect(databaseCreate.mock.calls[0]![1]).toEqual({
       name: "Sprint Board",
-      template: "org_1/db_tpl",
       folderId: "fld_eng",
       id: "db_sprint",
     });
     expect(JSON.parse(created.stdout)).toMatchObject({ id: "db_sprint", name: "Sprint Board" });
   });
 
-  it("preserves canonical path and org-subdomain siteUrl in `database create` and `database clone` output", async () => {
+  it("preserves canonical siteUrl in `database create` output", async () => {
     const pathUrl = "https://flamingo.semistrict.com/s/team/sprint-board/";
-    const subdomainUrl = "https://team.flamingo.semistrict.com/staging-copy/";
 
     const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async () =>
       makeDatabaseMeta({
@@ -214,96 +199,6 @@ describe("flamingo database lifecycle CLI workflows", () => {
       id: "db_sprint",
       slug: "sprint-board",
       siteUrl: pathUrl,
-    });
-
-    const databaseClone = vi.fn<FlamingoBackend["databaseClone"]>(async (): Promise<ClonedDatabase> => ({
-      database: makeDatabaseMeta({
-        id: "db_stage",
-        name: "Staging Copy",
-        slug: "staging-copy",
-        siteUrl: subdomainUrl,
-      }),
-      copied: null,
-      partial: false,
-    }));
-    const cloned = await runTestCli(["database", "clone", "Staging Copy", "--db", "db_sprint"], {
-      backend: { databaseClone },
-    });
-    expect(cloned.code, cloned.stderr).toBe(0);
-    expect(JSON.parse(cloned.stdout)).toMatchObject({
-      database: {
-        id: "db_stage",
-        slug: "staging-copy",
-        siteUrl: subdomainUrl,
-      },
-    });
-  });
-
-  it("handles `database clone` forwarding (including unfiling with empty --folder) and offline --dry-run", async () => {
-    const databaseClone = vi.fn<FlamingoBackend["databaseClone"]>(async (_auth, input): Promise<ClonedDatabase> => ({
-      database: makeDatabaseMeta({
-        id: input.id ?? "db_cloned",
-        name: input.name ?? "Acme Tracker (copy)",
-        folderId: input.folderId ?? null,
-      }),
-      copied: null,
-      partial: false,
-    }));
-
-    const dryOffline = await runTestCli(["database", "clone", "Staging Copy", "--folder", "fld_2", "--id", "db_stage", "--dry-run"], {
-      failOnConnect: true,
-    });
-    expect(dryOffline.code, dryOffline.stderr).toBe(0);
-    expect(dryOffline.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(dryOffline.stdout)).toEqual({
-      command: "database clone",
-      toolName: "database_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        action: "clone",
-        name: "Staging Copy",
-        folderId: "fld_2",
-        id: "db_stage",
-      },
-    });
-
-    const dryWithDb = await runTestCli(["database", "clone", "--db", "db_1", "--dry-run"], {
-      failOnConnect: true,
-    });
-    expect(dryWithDb.code, dryWithDb.stderr).toBe(0);
-    expect(JSON.parse(dryWithDb.stdout)).toEqual({
-      command: "database clone",
-      toolName: "database_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        databaseId: "db_1",
-        action: "clone",
-      },
-    });
-
-    const cloned = await runTestCli(
-      ["database", "clone", "Staging Copy", "--db", "db_1", "--folder", "fld_2", "--id", "db_stage"],
-      { backend: { databaseClone } },
-    );
-    expect(cloned.code, cloned.stderr).toBe(0);
-    expect(databaseClone).toHaveBeenCalledTimes(1);
-    expect(databaseClone.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
-      name: "Staging Copy",
-      folderId: "fld_2",
-      id: "db_stage",
-    });
-
-    const unfiled = await runTestCli(["database", "clone", "--db", "db_1", "--folder", ""], {
-      backend: { databaseClone },
-    });
-    expect(unfiled.code, unfiled.stderr).toBe(0);
-    expect(databaseClone).toHaveBeenCalledTimes(2);
-    expect(databaseClone.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
-      folderId: null,
     });
   });
 
@@ -795,14 +690,9 @@ describe("flamingo database lifecycle CLI workflows", () => {
     const cases: string[][] = [
       ["database", "create", "   ", "--json-errors"],
       ["database", "create", "a".repeat(65), "--json-errors"],
-      ["database", "create", "--template", "   ", "--json-errors"],
       ["database", "create", "--folder", "", "--json-errors"],
       ["database", "create", "--id", "   ", "--json-errors"],
       ["database", "create", "--id", "i".repeat(65), "--json-errors"],
-      ["database", "clone", "   ", "--json-errors"],
-      ["database", "clone", "a".repeat(65), "--json-errors"],
-      ["database", "clone", "--folder", "   ", "--json-errors"],
-      ["database", "clone", "--id", "i".repeat(65), "--json-errors"],
       ["database", "rename", "   ", "--json-errors"],
       ["database", "rename", "n".repeat(65), "--json-errors"],
       ["database", "set-slug", "   ", "--json-errors"],

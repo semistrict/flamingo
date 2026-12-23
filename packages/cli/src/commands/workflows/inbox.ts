@@ -1,4 +1,3 @@
-import { findCommand } from "@flamingo/commands";
 import {
   FlamingoError,
   INBOX_EVENT_KINDS,
@@ -13,7 +12,8 @@ import {
   type InboxEventKind,
   type InboxFilter,
 } from "@flamingo/protocol";
-import { printJson, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Orgs, Databases & Sessions" as const;
 const MAX_EVENT_ID_CHARS = 256;
@@ -188,32 +188,6 @@ function parseOptionalHref(raw: string | boolean | undefined): string | undefine
   return trimmed;
 }
 
-function printDryRun(ctx: CliContext, command: string, input: Record<string, unknown>): void {
-  const spec = findCommand("inbox_manage");
-  let validated = input;
-  if (spec) {
-    const parsed = spec.input.safeParse(input);
-    if (!parsed.success) {
-      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-      throw new FlamingoError("INVALID_QUERY", `Invalid input for inbox_manage: ${issues.join("; ")}`, {
-        details: {
-          command: "inbox_manage",
-          issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-        },
-        hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema inbox_manage' for exact input schema.",
-      });
-    }
-    validated = parsed.data as Record<string, unknown>;
-  }
-  printJson(ctx.io, {
-    command,
-    toolName: "inbox_manage",
-    dryRun: true,
-    validated: true,
-    input: validated,
-  });
-}
-
 const inboxListCommand: CliCommand = {
   path: ["inbox", "list"],
   category: CATEGORY,
@@ -317,7 +291,7 @@ const inboxMarkReadCommand: CliCommand = {
       payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
     }
     if (isDryRun) {
-      printDryRun(ctx, "inbox mark-read", payload);
+      printCommandDryRun(ctx, "inbox mark-read", "inbox_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("inbox_manage", payload);
@@ -381,7 +355,7 @@ const inboxArchiveCommand: CliCommand = {
       payload.databaseId = await ctx.resolveDatabaseId(payload.databaseId);
     }
     if (isDryRun) {
-      printDryRun(ctx, "inbox archive", payload);
+      printCommandDryRun(ctx, "inbox archive", "inbox_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("inbox_manage", payload);
@@ -440,7 +414,7 @@ const inboxNotifyCommand: CliCommand = {
       ...(dedupeKey !== undefined ? { dedupeKey } : {}),
     };
     if (isDryRun) {
-      printDryRun(ctx, "inbox notify", payload);
+      printCommandDryRun(ctx, "inbox notify", "inbox_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("inbox_manage", payload);

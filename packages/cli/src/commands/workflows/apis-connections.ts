@@ -1,10 +1,10 @@
-import { findCommand } from "@flamingo/commands";
 import {
   ConnectionNameSchema,
   FlamingoError,
   isValidApiId,
 } from "@flamingo/protocol";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, requireDatabaseId, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Outside APIs & Secrets" as const;
 const MAX_SECRET_LABEL_CHARS = 200;
@@ -103,48 +103,6 @@ function parseSecretLabel(raw: string | boolean | undefined): string | undefined
     });
   }
   return trimmed;
-}
-
-function printApisDryRun(
-  ctx: CliContext,
-  command: string,
-  payload: Record<string, unknown>,
-): void {
-  const spec = findCommand("apis_manage");
-  if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'apis_manage'.");
-  }
-  const previewDb = ctx.defaultDatabaseId?.trim();
-  const inputForValidation = {
-    databaseId: previewDb || "<databaseId>",
-    ...payload,
-  };
-  const parsed = spec.input.safeParse(inputForValidation);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for apis_manage: ${issues.join("; ")}`, {
-      details: {
-        command: "apis_manage",
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema apis_manage' for exact input schema.",
-    });
-  }
-  const data = parsed.data as Record<string, unknown>;
-  let validated: Record<string, unknown>;
-  if (!previewDb) {
-    const { databaseId: _placeholder, ...rest } = data;
-    validated = rest;
-  } else {
-    validated = data;
-  }
-  printJson(ctx.io, {
-    command,
-    toolName: "apis_manage",
-    dryRun: true,
-    validated: true,
-    input: validated,
-  });
 }
 
 const connectionsListCommand: CliCommand = {
@@ -261,7 +219,7 @@ const apisRequestSecretCommand: CliCommand = {
       ...(label !== undefined ? { label } : {}),
     };
     if (options["dry-run"] === true) {
-      printApisDryRun(ctx, "apis request-secret", actionPayload);
+      printCommandDryRun(ctx, "apis request-secret", "apis_manage", actionPayload, { requiresDatabaseId: true });
       return;
     }
     const databaseId = await requireDatabaseId(ctx);

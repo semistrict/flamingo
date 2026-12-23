@@ -55,6 +55,7 @@ export interface DatabaseSiteSummary {
 
 export interface GitDeployManifest {
   sourceCommit?: string;
+  force?: boolean;
   spa?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
@@ -303,6 +304,7 @@ function parseDeployManifest(raw: unknown): GitDeployManifest {
   if (typeof obj.sourceCommit === "string" && isValidOid(obj.sourceCommit)) {
     manifest.sourceCommit = obj.sourceCommit;
   }
+  if (typeof obj.force === "boolean") manifest.force = obj.force;
   if (typeof obj.spa === "boolean") manifest.spa = obj.spa;
   if (typeof obj.hideChrome === "boolean") manifest.hideChrome = obj.hideChrome;
   if (typeof obj.comments === "boolean") manifest.comments = obj.comments;
@@ -315,6 +317,30 @@ function parseDeployManifest(raw: unknown): GitDeployManifest {
   const redirects = parseRedirects(obj.redirects);
   if (redirects) manifest.redirects = redirects;
   return manifest;
+}
+
+/** Read and parse `.flamingo-deploy.json` from a commit's root tree, if present. */
+export async function readDeployManifestFromCommit(
+  readObject: (oid: string) => Promise<GitObject | null>,
+  commitOid: string,
+): Promise<GitDeployManifest> {
+  const commitObj = await readObject(commitOid);
+  if (!commitObj || commitObj.type !== "commit") return {};
+  const { tree } = parseCommitObject(commitObj.content);
+  if (!tree) return {};
+  const rootTreeObj = await readObject(tree);
+  if (!rootTreeObj || rootTreeObj.type !== "tree") return {};
+  const manifestEntry = parseTreeObject(rootTreeObj.content).find(
+    (e) => e.name === DEPLOY_MANIFEST_FILE && isBlobMode(e.mode),
+  );
+  if (!manifestEntry) return {};
+  const manifestBlob = await readObject(manifestEntry.oid);
+  if (!manifestBlob || manifestBlob.type !== "blob") return {};
+  try {
+    return parseDeployManifest(JSON.parse(textDecoder.decode(manifestBlob.content)));
+  } catch {
+    return {};
+  }
 }
 
 function parseFlamingoConfig(raw: unknown): { siteDir: string | null; manifest: GitDeployManifest } {

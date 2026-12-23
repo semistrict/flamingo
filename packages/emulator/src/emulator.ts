@@ -2,8 +2,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { createClient, type FlamingoClient } from "@flamingo/client";
-import { FlamingoError, type ProjectDevUserSpec } from "@flamingo/protocol";
+import { doNames, FlamingoError, type ProjectDevUserSpec } from "@flamingo/protocol";
 import { WebSocketServer, type WebSocket as NodeWs } from "ws";
+import {
+  collectLocalConfigFiles,
+  resolveLocalSitePageFromDir,
+  watchLocalProjectConfig,
+} from "./local-project.ts";
 import { LocalDiskR2Bucket } from "./runtime/disk-r2.ts";
 import { installEmulatorGlobals } from "./runtime/globals.ts";
 import { WORKER_RUNTIME, type EmulatorHooks, type EmulatorWorkerEnv } from "./runtime/load-worker.ts";
@@ -43,8 +48,16 @@ export interface StartEmulatorOptions {
    * or `~/.flamingo/emulator/default/`.
    */
   dataDir?: string;
-  /** Optional project directory used to derive a stable per-project default `dataDir`. */
+  /** Optional project directory used to derive a stable per-project default `dataDir` and load local config. */
   projectDir?: string;
+  /** Optional local directory of static site files served straight from disk (zero DB/Git upload on save). */
+  pagesDir?: string;
+  /** Load `flamingo.rules`, `flamingo.jsonc`, and `apis/*.jsonc` from `projectDir` into `DatabaseDO` on startup. */
+  loadProjectConfig?: boolean;
+  /** Watch declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `apis/`, `bindings/`) and reload on change. */
+  watchConfig?: boolean;
+  /** Optional callback invoked when watched project config reloads or fails validation. */
+  onConfigReload?: (event: { ok: true; files: string[] } | { ok: false; error: Error }) => void;
   /** Display name for the default local database (default: `"local-app"`). */
   databaseName?: string;
   /** Bind hostname (default: `"127.0.0.1"`). */
@@ -111,7 +124,9 @@ export interface EmulatorHandle {
   deleteUser(handle: string): Promise<{ deleted: true; handle: string }>;
   /** Obtain tokens, URLs, SDK client, and MCP caller for an emulated user by handle (e.g. `"owner"`, `"member"`, `"viewer"`). */
   asUser(handle: string): EmulatedUserHandle;
-  /** Stop the HTTP/WebSocket server and close all SQLite Durable Objects cleanly. */
+  /** Reload `flamingo.rules`, `flamingo.jsonc`, and `apis/*` from `projectDir` into the emulator's `DatabaseDO`. */
+  reloadProjectConfig(): Promise<{ files: string[] }>;
+  /** Stop the HTTP/WebSocket server, config watchers, and close all SQLite Durable Objects cleanly. */
   close(): Promise<void>;
 }
 
@@ -296,6 +311,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   let actualPort = requestedPort;
   const getOrigin = () => `http://${host}:${actualPort}`;
 
+  const localPagesDir = !upstream && options.pagesDir?.trim() ? options.pagesDir.trim() : undefined;
+
   let userStore!: EmulatedUserStore;
   const emulatorHooks: EmulatorHooks = {
     readSession: (request) => userStore.readBrowserSession(request),
@@ -309,6 +326,22 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       }),
     handleRpc: (request, mainTarget, rpcOptions) => handleNodeCapnwebRpc(request, mainTarget, rpcOptions),
     shellBarScriptUrl: EMULATOR_BAR_SCRIPT_URL,
+    ...(localPagesDir
+      ? {
+          resolveLocalSitePage: ({ orgId: targetOrgId, databaseId: targetDbId, route, viewerIsOwner }) => {
+            if (targetOrgId !== userStore.defaultOrg.orgId || targetDbId !== userStore.defaultDatabaseId) {
+              return Promise.resolve(null);
+            }
+            return resolveLocalSitePageFromDir({
+              pagesDir: localPagesDir,
+              projectDir: options.projectDir,
+              databaseName: options.databaseName ?? state.defaultDatabaseName ?? "local-app",
+              route,
+              viewerIsOwner,
+            });
+          },
+        }
+      : {}),
     upstreamConfigured: Boolean(upstream),
     ...(upstream
       ? {
@@ -359,6 +392,73 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   }
   for (const extra of customByHandle.values()) {
     await userStore.upsertUser(extra);
+  }
+
+  const reloadProjectConfig = async (): Promise<{ files: string[] }> => {
+    if (!options.projectDir) return { files: [] };
+    const collected = await collectLocalConfigFiles(options.projectDir);
+    if (collected.files.size === 0) return { files: [] };
+    const dbStub = workerEnv.DATABASE_DO.getByName(doNames.database(userStore.defaultOrg.orgId, databaseId));
+    await (
+      dbStub.commitSiteFiles as (input: {
+        ref?: string;
+        files: ReadonlyMap<string, string>;
+        message?: string;
+        syncOrg?: boolean;
+        isOrgAdmin?: boolean;
+      }) => Promise<unknown>
+    )({
+      ref: "refs/heads/main",
+      files: collected.files,
+      message: "Load local project config",
+      syncOrg: true,
+      isOrgAdmin: true,
+    });
+    return { files: [...collected.files.keys()].sort() };
+  };
+
+  let configWatcher: { close(): void } | null = null;
+  if (options.projectDir && options.loadProjectConfig) {
+    const initialCollected = await collectLocalConfigFiles(options.projectDir);
+    if (initialCollected.files.size > 0) {
+      const dbStub = workerEnv.DATABASE_DO.getByName(doNames.database(userStore.defaultOrg.orgId, databaseId));
+      await (
+        dbStub.commitSiteFiles as (input: {
+          ref?: string;
+          files: ReadonlyMap<string, string>;
+          message?: string;
+          syncOrg?: boolean;
+          isOrgAdmin?: boolean;
+        }) => Promise<unknown>
+      )({
+        ref: "refs/heads/main",
+        files: initialCollected.files,
+        message: "Load local project config",
+        syncOrg: true,
+        isOrgAdmin: true,
+      });
+    }
+    if (options.watchConfig) {
+      configWatcher = watchLocalProjectConfig(
+        options.projectDir,
+        {
+          rulesFilename: initialCollected.rulesFilename,
+          apisDir: initialCollected.apisDir,
+          bindingsDir: initialCollected.bindingsDir,
+        },
+        async () => {
+          try {
+            const res = await reloadProjectConfig();
+            options.onConfigReload?.({ ok: true, files: res.files });
+          } catch (err) {
+            options.onConfigReload?.({
+              ok: false,
+              error: err instanceof Error ? err : new Error(String(err)),
+            });
+          }
+        },
+      );
+    }
   }
 
   const executionCtx = {
@@ -512,9 +612,12 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     },
     deleteUser: (handle) => userStore.deleteUser(handle),
     asUser: (handle) => makeUserHandle(handle),
+    reloadProjectConfig,
     close: async () => {
       if (closed) return;
       closed = true;
+      configWatcher?.close();
+      configWatcher = null;
       for (const ws of activeSockets) {
         try {
           ws.terminate();

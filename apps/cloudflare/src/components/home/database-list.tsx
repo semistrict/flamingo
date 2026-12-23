@@ -1,10 +1,6 @@
 import type { DragEvent } from "react";
 import { Plus, Search } from "lucide-react";
-import type {
-  DatabaseFolder,
-  DatabaseMeta,
-  DatabaseTemplateInfo,
-} from "@flamingo/protocol";
+import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type {
   DatabaseFilterKey,
@@ -13,7 +9,6 @@ import type {
 } from "@/components/console-ux-helpers.ts";
 import { DatabaseCard } from "@/components/home/database-card";
 import { DatabaseToolbar } from "@/components/home/database-toolbar";
-import { StarterEmptyStateStrip } from "@/components/home/starter-gallery";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -39,7 +34,6 @@ export interface DatabaseListProps {
   totalMatchesAcrossAll: number;
   folders: DatabaseFolder[];
   folderById: Map<string, DatabaseFolder>;
-  ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
   sort: DatabaseSortKey;
   activeFilters: readonly DatabaseFilterKey[];
   filterCounts: FilterChipCounts;
@@ -54,14 +48,12 @@ export interface DatabaseListProps {
   onClearFilters: (opts?: { includeQuery?: boolean }) => void;
   onFilterChange: (nextFilter: string) => void;
   onSelect: (next: ActiveSelection) => void;
-  onCreateDatabase: (presetTemplate?: string) => void;
-  onStarterInstalled: (created: DatabaseMeta) => void;
+  onCreateDatabase: () => void;
   onDragStart: (e: DragEvent<HTMLDivElement>, dbId: string) => void;
   onDragEnd: () => void;
   onOpenSite: (db: ConsoleDatabaseItem) => void;
   onRename: (db: ConsoleDatabaseItem) => void;
   onToggleStar: (db: ConsoleDatabaseItem) => void;
-  onClone: (db: ConsoleDatabaseItem) => void;
   onDelete: (db: ConsoleDatabaseItem) => void;
   onMoveFolder: (db: ConsoleDatabaseItem, folderId: string | null) => void;
 }
@@ -82,7 +74,6 @@ export function DatabaseList({
   totalMatchesAcrossAll,
   folders,
   folderById,
-  ownTemplatesByDbId,
   sort,
   activeFilters,
   filterCounts,
@@ -98,13 +89,11 @@ export function DatabaseList({
   onFilterChange,
   onSelect,
   onCreateDatabase,
-  onStarterInstalled,
   onDragStart,
   onDragEnd,
   onOpenSite,
   onRename,
   onToggleStar,
-  onClone,
   onDelete,
   onMoveFolder,
 }: DatabaseListProps) {
@@ -150,12 +139,16 @@ export function DatabaseList({
 
       {/* Database Cards or Empty States */}
       {databases.length === 0 ? (
-        <StarterEmptyStateStrip
-          orgId={orgId}
-          sessionId={sessionId}
-          onCreateBlank={() => onCreateDatabase()}
-          onInstalled={onStarterInstalled}
-        />
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
+          <p className="text-sm font-medium text-foreground">No databases yet</p>
+          <p className="mt-1 max-w-sm text-xs text-muted-foreground">
+            Create your first database, then deploy pages, rules, and bindings with Git.
+          </p>
+          <Button size="sm" className="mt-4" onClick={() => onCreateDatabase()}>
+            <Plus className="size-3.5" />
+            <span>New database</span>
+          </Button>
+        </div>
       ) : filteredDatabases.length === 0 ? (
         hasActiveFilters || hasQuery ? (
           <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
@@ -242,7 +235,6 @@ export function DatabaseList({
               referenceNowMs={referenceNowMs}
               folders={folders}
               dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
-              ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
               siteHref={
                 db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl) : null
               }
@@ -259,8 +251,6 @@ export function DatabaseList({
               onOpenSite={onOpenSite}
               onRename={onRename}
               onToggleStar={onToggleStar}
-              onUseTemplate={onCreateDatabase}
-              onClone={onClone}
               onDelete={onDelete}
               onMoveFolder={onMoveFolder}
             />

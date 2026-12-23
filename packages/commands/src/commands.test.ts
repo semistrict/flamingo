@@ -262,7 +262,7 @@ describe("@flamingo/commands", () => {
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
   });
 
-  it("unifies rename, slug, move, and template updates under database_manage(action='update')", async () => {
+  it("unifies rename, slug, and move updates under database_manage(action='update')", async () => {
     const calls: string[] = [];
     const backend = stubBackend({
       databaseUpdate: async (_auth, input) => {
@@ -280,10 +280,6 @@ describe("@flamingo/commands", () => {
       databaseMoveMany: async (_auth, input) => {
         calls.push(`moveMany:${input.databaseIds.join(",")}:${input.folderId}`);
         return { moved: [], folderId: input.folderId };
-      },
-      databaseTemplateSet: async (_auth, input) => {
-        calls.push(`template:${input.databaseId}:${input.template?.title ?? "null"}`);
-        return input.template ? ({ databaseId: input.databaseId, title: input.template.title } as never) : null;
       },
     });
     const dbManage = commandNamed("database_manage");
@@ -320,19 +316,11 @@ describe("@flamingo/commands", () => {
     expect(
       await runCommand(dbManage, backend, auth, { action: "update", databaseIds: ["db_1", "db_2"], folderId: "fld_1" }),
     ).toEqual({ moved: [], folderId: "fld_1" });
-    expect(
-      await runCommand(dbManage, backend, auth, {
-        action: "update",
-        databaseId: "db_1",
-        template: { title: "Starter" },
-      }),
-    ).toEqual({ databaseId: "db_1", title: "Starter" });
     expect(calls).toEqual([
       "update:db_1:Renamed:",
       "update:db_1::ops-hub",
       "update:db_1:Ops Hub:ops-hub-2",
       "moveMany:db_1,db_2:fld_1",
-      "template:db_1:Starter",
     ]);
   });
 

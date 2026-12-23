@@ -12,8 +12,6 @@ import {
   type CreateSessionInput,
   type DatabaseAdminRpcApi,
   type DatabaseRpcApi,
-  type DatabaseTemplateInfo,
-  type DatabaseTemplateInput,
   type LogsQueryInput,
   type LogsQueryResponse,
   type LogsWatchInput,
@@ -22,9 +20,9 @@ import {
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import { rollbackDatabase } from "../rollback.ts";
-import { assertDatabaseOwner, setDatabaseTemplate } from "../templates.ts";
+import { assertDatabaseOwner } from "../templates.ts";
 import type { Env } from "../env.ts";
-import { auditActorFromAuth, currentMembership, orgMemberOnly, requireScope } from "../auth.ts";
+import { currentMembership, orgMemberOnly, requireScope } from "../auth.ts";
 import { rpcGuard } from "../rpc-errors.ts";
 import { ConnectedDatabaseCapability, DB_INTERNAL, pageViewer, type CurrentAuth } from "./guards.ts";
 
@@ -60,25 +58,6 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   securityAudit(): Promise<SecurityAuditReport> {
     return this.#run("rules:read", (auth) => this.#stub().securityAudit(auth));
-  }
-
-  templateGet(): Promise<DatabaseTemplateInfo | null> {
-    return this.#run("org:read", (auth) =>
-      this.env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseTemplate(this.databaseId),
-    );
-  }
-
-  templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null> {
-    return this.#run("db:manage", (auth) => {
-      return setDatabaseTemplate(
-        this.env,
-        auth.orgId,
-        this.databaseId,
-        template,
-        undefined,
-        auditActorFromAuth(auth, "rpc"),
-      );
-    });
   }
 
   setRole(principalId: string, roles: string[]) {

@@ -16,9 +16,6 @@ import type {
   CheckpointRecord,
   CreateSessionInput,
   DatabaseAgentInfo,
-  DatabaseCopyManifest,
-  DatabaseCopyPage,
-  DatabaseCopyResult,
   DatabaseSummary,
   EditRecordAssetInput,
   EditRecordAssetResult,
@@ -60,10 +57,8 @@ import type { Consumer } from "./connections.ts";
 import type { SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { SiteBindingRecord } from "./database-bindings.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
-import type { StarterImportPayload } from "./database-copy.ts";
 import type {
   DatabaseSiteSummary,
-  GitDeployInfo,
   GitHttpReply,
   GitRepoStatus,
   ResolvedSitePage,
@@ -98,14 +93,11 @@ export type {
   ResolvedSitePage,
   RollbackResult,
   SecretRequestInfo,
-  StarterImportPayload,
 };
 
 const KEYLESS_ENTRIES = [
   "initialize",
   "purgeAllData",
-  "importState",
-  "cancelImport",
 ];
 
 /**
@@ -155,25 +147,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  /* ----------------------------- Lifecycle & Copy Import State ----------------------------- */
-
-  /**
-   * Where the copy holding `token` stands: still `pending`, `completed` (this database
-   * recorded it), `cancelled`, or `unknown` (no record of it here).
-   */
-  async importState(token: string): Promise<"pending" | "completed" | "cancelled" | "unknown"> {
-    return this.stores.copyStore.importState(token);
-  }
-
-  /**
-   * Cancel the pending copy holding `token`, atomically: once this returns `true` the
-   * database stays closed for good (the copy's own later writes are refused too), so it can be
-   * removed without losing anything anyone was told was saved. `false`: it already completed or
-   * belongs to another copy.
-   */
-  async cancelImport(token: string): Promise<boolean> {
-    return this.stores.copyStore.cancelImport(token);
-  }
+  /* ----------------------------- Lifecycle ----------------------------- */
 
   async initialize(input: InitializeDatabaseInput): Promise<{ initialized: true; databaseId: string }> {
     return this.stores.lifecycle.initialize(input);
@@ -299,68 +273,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     db.stores.observability.logFailedCall(method, args, err);
   }
 
-  /* ----------------------------- Copies (templates & clones) ----------------------------- */
-
-  /** Manifest for copying this database as a template (the Worker checks template visibility). */
-  async exportTemplateManifest(): Promise<DatabaseCopyManifest> {
-    return this.stores.copyStore.exportTemplateManifest();
-  }
-
-  /**
-   * Manifest for cloning this database into `clone` in the same organization: all of it for an
-   * owner, what Security Rules let them read for another member. Audited here.
-   */
-  async exportCloneManifest(
-    auth: AuthContext,
-    clone: { databaseId: string; name: string },
-  ): Promise<DatabaseCopyManifest> {
-    return this.stores.copyStore.exportCloneManifest(auth, clone);
-  }
-
-  /**
-   * The page after `cursor` of this database's documents, read by a copy being filled from it
-   * (only what `reader` may read, when given).
-   */
-  async exportCopyPage(cursor: string | null, reader: AuthContext | null = null): Promise<DatabaseCopyPage> {
-    return this.stores.copyStore.exportCopyPage(cursor, reader);
-  }
-
   async exportGitSiteSnapshots(): Promise<Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }>> {
     return this.stores.gitStore.exportSiteSnapshots();
-  }
-
-  async isPartialCopy(): Promise<boolean> {
-    return this.stores.copyStore.isPartialCopy();
-  }
-
-  /**
-   * Fill this (new, empty) database with a copy of the manifest's source: apply its rules bundle
-   * (so documents are indexed under its field settings) and extensions, then read the source page
-   * by page, copying each page's files in R2 and writing its documents through the normal write
-   * path (indexes, refs, search, provenance, quotas). The caller must be this database's
-   * owner, and the database opens only once the copy holding `importToken` completes.
-   */
-  async importCopy(
-    auth: AuthContext,
-    manifest: DatabaseCopyManifest,
-    importToken: string,
-  ): Promise<DatabaseCopyResult> {
-    return this.stores.copyStore.importCopy(auth, manifest, importToken);
-  }
-
-  /**
-   * Fill this (new, empty) database with a built-in starter: apply its rules & indexes (so seed
-   * documents are indexed on insert), seed its initial documents in chunks, install its outside
-   * APIs, stored bindings, and hosted site pages, and sync the site summary to OrgDO once at the
-   * end. The caller must be this database's owner, and the database opens only once the import
-   * holding `importToken` completes.
-   */
-  async importStarter(
-    auth: AuthContext,
-    payload: StarterImportPayload,
-    importToken: string,
-  ): Promise<void> {
-    return this.stores.copyStore.importStarter(auth, payload, importToken);
   }
 
   /**
@@ -862,11 +776,15 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.gitStore.getGitStatus(auth);
   }
 
-  async recordGitDeploy(
-    auth: AuthContext,
-    input: { commit: string; ref?: string; force?: boolean },
-  ): Promise<GitDeployInfo> {
-    return this.stores.gitStore.recordGitDeploy(auth, input);
+  async commitSiteFiles(input: {
+    ref?: string;
+    files: ReadonlyMap<string, Uint8Array | string> | Readonly<Record<string, Uint8Array | string>>;
+    message?: string;
+    syncOrg?: boolean;
+    actor?: AuditActor;
+    isOrgAdmin?: boolean;
+  }): Promise<{ commitOid: string; treeOid: string }> {
+    return this.stores.gitStore.commitSiteFiles(input);
   }
 
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */

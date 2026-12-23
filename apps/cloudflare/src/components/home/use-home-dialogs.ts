@@ -1,11 +1,5 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
-import {
-  defaultCloneName,
-  type ClonedDatabase,
-  type DatabaseFolder,
-  type DatabaseMeta,
-  type DatabaseTemplateInfo,
-} from "@flamingo/protocol";
+import type { DatabaseFolder, DatabaseMeta } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { PENDING_CONSOLE_ACTION_KEY } from "@/components/command-palette";
 import { toastManager } from "@/components/ui/toast";
@@ -13,13 +7,11 @@ import {
   buildSessionHeaders,
   formatApiError,
   sortFolders,
-  templateId,
   toConsoleItem,
   type ActiveSelection,
 } from "@/components/home/home-helpers";
 
 export function useHomeDialogs(params: {
-  templates: DatabaseTemplateInfo[];
   selection: ActiveSelection;
   activeFolder: DatabaseFolder | null;
   sessionId?: string | null;
@@ -31,7 +23,6 @@ export function useHomeDialogs(params: {
   onOpenDatabase: (databaseId: string) => void;
 }) {
   const {
-    templates,
     selection,
     activeFolder,
     sessionId,
@@ -47,7 +38,6 @@ export function useHomeDialogs(params: {
   // Create Database modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [dbName, setDbName] = useState("");
-  const [dbTemplate, setDbTemplate] = useState("");
   const [dbFolderId, setDbFolderId] = useState("");
   const [creatingDb, setCreatingDb] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -69,26 +59,17 @@ export function useHomeDialogs(params: {
   const [savingDbRename, setSavingDbRename] = useState(false);
   const [renameDbError, setRenameDbError] = useState<string | null>(null);
 
-  // Clone Database modal state
-  const [cloningDb, setCloningDb] = useState<ConsoleDatabaseItem | null>(null);
-  const [cloneDbInput, setCloneDbInput] = useState("");
-  const [savingDbClone, setSavingDbClone] = useState(false);
-  const [cloneDbError, setCloneDbError] = useState<string | null>(null);
-
   // Delete Database confirmation state
   const [deletingDb, setDeletingDb] = useState<ConsoleDatabaseItem | null>(null);
   const [deleteDbConfirmInput, setDeleteDbConfirmInput] = useState("");
   const [deletingDatabase, setDeletingDatabase] = useState(false);
   const [deleteDbError, setDeleteDbError] = useState<string | null>(null);
 
-  const selectedTemplate = templates.find((t) => templateId(t) === dbTemplate) ?? null;
-
   useEffect(() => {
     try {
       if (window.sessionStorage.getItem(PENDING_CONSOLE_ACTION_KEY) === "create-database") {
         window.sessionStorage.removeItem(PENDING_CONSOLE_ACTION_KEY);
         setDbName("");
-        setDbTemplate("");
         setDbFolderId("");
         setCreateError(null);
         setCreateOpen(true);
@@ -98,9 +79,8 @@ export function useHomeDialogs(params: {
     }
   }, []);
 
-  function openCreateModal(presetTemplate = "") {
+  function openCreateModal() {
     setDbName("");
-    setDbTemplate(presetTemplate);
     setDbFolderId(selection.kind === "folder" && activeFolder ? activeFolder.id : "");
     setCreateError(null);
     setCreateOpen(true);
@@ -124,12 +104,6 @@ export function useHomeDialogs(params: {
     setRenamingDb(db);
     setRenameDbInput(db.name);
     setRenameDbError(null);
-  }
-
-  function openCloneDbModal(db: ConsoleDatabaseItem) {
-    setCloningDb(db);
-    setCloneDbInput(defaultCloneName(db.name));
-    setCloneDbError(null);
   }
 
   function openDeleteDbDialog(db: ConsoleDatabaseItem) {
@@ -209,56 +183,9 @@ export function useHomeDialogs(params: {
     }
   }
 
-  async function handleCloneDatabase(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = cloneDbInput.trim();
-    if (!cloningDb || !trimmed || savingDbClone) return;
-
-    setSavingDbClone(true);
-    setCloneDbError(null);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(cloningDb.id)}/clone`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setCloneDbError(formatApiError(data, res.status));
-        return;
-      }
-      const { database, copied, partial } = data as ClonedDatabase;
-      setReferenceNowMs(Date.now());
-      setDatabases((prev) => [toConsoleItem(database), ...prev]);
-      setNewDbIds((prev) => new Set(prev).add(database.id));
-      setCloningDb(null);
-      toastManager.add({
-        title: `Cloned "${cloningDb.name}" into "${database.name}"`,
-        description: copied
-          ? [
-              `${copied.records} ${copied.records === 1 ? "document" : "documents"}, ${copied.assets} ${copied.assets === 1 ? "file" : "files"}`,
-              copied.clearedIdentities > 0
-                ? `${copied.clearedIdentities} signed $identity ${copied.clearedIdentities === 1 ? "value" : "values"} left out`
-                : null,
-              partial ? "What you may not read was left out" : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : database.id,
-        type: "success",
-      });
-      onOpenDatabase(database.id);
-    } catch (err) {
-      setCloneDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbClone(false);
-    }
-  }
-
   async function handleCreateDatabase(e: FormEvent) {
     e.preventDefault();
-    const template = templates.find((t) => templateId(t) === dbTemplate) ?? null;
-    const trimmed = dbName.trim() || template?.title || "";
+    const trimmed = dbName.trim();
     if (!trimmed || creatingDb) return;
 
     setCreatingDb(true);
@@ -269,7 +196,6 @@ export function useHomeDialogs(params: {
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({
           name: trimmed,
-          ...(template ? { template: templateId(template) } : {}),
           ...(dbFolderId ? { folderId: dbFolderId } : {}),
         }),
       });
@@ -390,15 +316,12 @@ export function useHomeDialogs(params: {
     openCreateFolderModal,
     openRenameFolderModal,
     openRenameDbModal,
-    openCloneDbModal,
     openDeleteDbDialog,
     setDeletingFolder,
     createDialog: {
       open: createOpen,
       dbName,
       dbFolderId,
-      dbTemplate,
-      selectedTemplate,
       creating: creatingDb,
       error: createError,
       onOpenChange: (open: boolean) => {
@@ -406,7 +329,6 @@ export function useHomeDialogs(params: {
       },
       onDbNameChange: setDbName,
       onDbFolderIdChange: setDbFolderId,
-      onDbTemplateChange: setDbTemplate,
       onSubmit: handleCreateDatabase,
     },
     folderDialog: {
@@ -430,15 +352,6 @@ export function useHomeDialogs(params: {
       onClose: () => setRenamingDb(null),
       onRenameInputChange: setRenameDbInput,
       onSubmit: handleSaveDbRename,
-    },
-    cloneDialog: {
-      cloningDb,
-      cloneInput: cloneDbInput,
-      saving: savingDbClone,
-      error: cloneDbError,
-      onClose: () => setCloningDb(null),
-      onCloneInputChange: setCloneDbInput,
-      onSubmit: handleCloneDatabase,
     },
     deleteFolderDialog: {
       deletingFolder,

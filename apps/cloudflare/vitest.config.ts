@@ -1,6 +1,5 @@
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import { startersBundle } from "./vite-starters.ts";
 
 /** Generated for these tests only; it protects nothing. */
 const TEST_WORKLOAD_IDENTITY_KEY = `-----BEGIN PRIVATE KEY-----
@@ -44,7 +43,6 @@ export default defineConfig({
     testTimeout: 15_000,
   },
   plugins: [
-    startersBundle(),
     cloudflareTest({
       config: true,
       // Test the built Worker: the TanStack Start entry only resolves through the app's Vite build.

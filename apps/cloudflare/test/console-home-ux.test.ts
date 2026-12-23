@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/components/home/folder-share-dialog", () => ({
   FolderShareDialog: () => null,
 }));
-import { doNames, type DatabaseFolder, type DatabaseTemplateInfo } from "@flamingo/protocol";
+import { doNames, type DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "../src/server/console-fns.ts";
 import { env as realEnv } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
@@ -62,8 +62,8 @@ function makeDb(id: string, overrides: Partial<ConsoleDatabaseItem> = {}): Conso
 }
 
 describe("Console Home UX — collapsed sidebar views, Recently Opened default, & combinable filters", () => {
-  it("collapses sidebar magic views to Databases, Starred, and Templates (plus Inbox)", () => {
-    expect(HOME_MAGIC_VIEWS).toEqual(["inbox", "databases", "starred", "templates"]);
+  it("collapses sidebar magic views to Databases and Starred (plus Inbox)", () => {
+    expect(HOME_MAGIC_VIEWS).toEqual(["inbox", "databases", "starred"]);
 
     const dbs = [
       makeDb("db_1", { hasSite: true, starred: true }),
@@ -71,16 +71,14 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
     ];
     const counts = computeHomeCounts({
       databases: dbs,
-      ownTemplatesByDbId: new Map<string, DatabaseTemplateInfo>(),
-      featuredTemplateCount: 4,
       folderById: new Map<string, DatabaseFolder>(),
       unreadInboxCount: 2,
     });
     const navItems = buildMagicNavItems(counts);
 
-    expect(navItems.map((i) => i.view)).toEqual(["databases", "starred", "templates"]);
-    expect(navItems.map((i) => i.label)).toEqual(["Databases", "Starred", "Templates"]);
-    expect(navItems.map((i) => i.count)).toEqual([2, 1, 4]);
+    expect(navItems.map((i) => i.view)).toEqual(["databases", "starred"]);
+    expect(navItems.map((i) => i.label)).toEqual(["Databases", "Starred"]);
+    expect(navItems.map((i) => i.count)).toEqual([2, 1]);
   });
 
   it("sorts the default `/` view by Recently opened with never-opened databases immediately after by latest activity", () => {
@@ -201,7 +199,6 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       selection: { kind: "folder", folderId: "fld_ops" },
       currentUserId: "usr_me",
       referenceNowMs: REF_NOW_MS,
-      ownTemplatesByDbId: new Map(),
       folderById,
       sort: "opened",
       activeFilters: ["site", "unfiled"],
@@ -234,7 +231,6 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       totalDatabaseCount: 4,
       orgName: "Acme",
       unreadInboxCount: 0,
-      featuredTemplateCount: 0,
       sort: "opened",
       activeFilters: [],
     });
@@ -249,7 +245,6 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       totalDatabaseCount: 4,
       orgName: "Acme",
       unreadInboxCount: 0,
-      featuredTemplateCount: 0,
       sort: "edited",
       activeFilters: ["site", "mine"],
     });
@@ -268,7 +263,6 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
   it("computes effectiveFilters cleanly across views and empty-folder states (L6)", () => {
     // Outside databases and folder views, chip filters are cleared completely
     expect(resolveEffectiveFilters(["site", "mine"], { kind: "magic", view: "starred" }, 2)).toEqual([]);
-    expect(resolveEffectiveFilters(["site", "unfiled"], { kind: "magic", view: "templates" }, 2)).toEqual([]);
     expect(resolveEffectiveFilters(["recent"], { kind: "magic", view: "inbox" }, 2)).toEqual([]);
 
     // Inside a folder view, `unfiled` is stripped while other filters stay active
@@ -339,19 +333,6 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       const starredHtml = await starredRes.text();
       expect(starredHtml).not.toContain("match the selected filters");
       expect(starredHtml).not.toContain("Clear filters");
-
-      // `/templates` renders inline inside ConsoleHome with the persistent left sidebar (no duplicate header or Back to workspace)
-      const templatesRes = await SELF.fetch(`${APP_ORIGIN}/templates`, { headers });
-      expect(templatesRes.status).toBe(200);
-      const templatesHtml = await templatesRes.text();
-      expect(templatesHtml).toContain("Templates — Flamingo Console");
-      expect(templatesHtml).toContain('aria-label="Database organization"');
-      expect(templatesHtml).toContain("Search starters");
-      expect(templatesHtml).toContain("Install &amp; Open");
-      expect(templatesHtml).toContain("Customize");
-      expect(templatesHtml).not.toContain("Back to workspace");
-      expect(templatesHtml).not.toContain("Your databases");
-      expect(templatesHtml.match(/<header\b/g)?.length ?? 0).toBe(1);
 
       // `/settings/connections` places `← Databases` + `Settings` inside the left `<aside>` above the section nav
       const settingsRes = await SELF.fetch(`${APP_ORIGIN}/settings/connections`, { headers });

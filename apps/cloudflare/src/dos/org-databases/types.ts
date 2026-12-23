@@ -1,7 +1,6 @@
 import type {
   ActorAgentContext,
   AuditActor,
-  DatabaseCopyOrigin,
   DatabaseMeta,
   InheritedRoleGrant,
   OrgDefaultDbAccess,
@@ -12,7 +11,7 @@ import type { AgentSummary } from "../org-oauth/types.ts";
 import type { OrgQuotaMetaRow, OrgQuotaStore } from "../org-quota.ts";
 import type { OrgSlugStore } from "../org-slugs.ts";
 import type { OrgTeamStore } from "../org-teams.ts";
-import { computeExpectedPreviewVersion, type OrgTemplatesStore } from "../org-templates.ts";
+import { computeExpectedPreviewVersion, type OrgSiteInfoStore } from "./site-info.ts";
 
 export const DATABASES_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _databases (
@@ -36,8 +35,6 @@ export const DATABASES_TABLES_SQL = `
 `;
 
 export const DATABASE_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
-  ["_databases", "import_token", "TEXT"],
-  ["_databases", "import_started_at", "INTEGER"],
   ["_databases", "folder_id", "TEXT"],
   ["_databases", "updated_at", "TEXT"],
   ["_databases", "last_edited_by", "TEXT"],
@@ -64,18 +61,10 @@ export type DatabaseCatalogRow = {
   site_preview_updated_at: string | null;
 };
 
-export type DatabaseProvisionRow = DatabaseCatalogRow & {
-  import_token: string | null;
-  import_started_at: number | null;
-};
-
 export const DATABASE_CATALOG_SELECT =
   "d.id, d.name, s.slug AS slug, d.owner_id, d.folder_id, d.created_at, d.updated_at, d.last_edited_by, d.last_edit_summary, d.has_site, d.site_route, d.site_updated_at, d.site_revision, d.site_preview_key, d.site_preview_key_id, d.site_preview_version, d.site_preview_updated_at";
 export const DATABASE_CATALOG_FROM =
   "_databases d LEFT JOIN _database_slugs s ON s.database_id = d.id";
-
-/** How long a copy (template or clone) may run before a retry treats it as stalled and starts over. */
-export const COPY_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface OrgDatabasesMetaRow extends OrgQuotaMetaRow {
   name: string;
@@ -87,7 +76,7 @@ export interface OrgDatabaseActivityInput {
   orgId: string;
   databaseId: string;
   databaseName: string;
-  kind: "database.create" | "database.clone" | "database.delete" | "database.rename";
+  kind: "database.create" | "database.delete" | "database.rename";
   title: string;
   body?: string | null;
   href: string;
@@ -105,8 +94,6 @@ export interface OrgDatabaseInitializeInput {
   ownerId: string | null;
   folderId?: string | null;
   folderName?: string | null;
-  copiedFrom?: DatabaseCopyOrigin | null;
-  importToken?: string;
   actorAgent?: ActorAgentContext | null;
   actor?: AuditActor | null;
 }
@@ -130,10 +117,7 @@ export interface OrgDatabasesDependencies {
     listAgentSummariesSync(): AgentSummary[];
     listOidcProviderSummariesSync(): Array<{ id: string; issuer: string }>;
   };
-  templates: Pick<
-    OrgTemplatesStore,
-    "getDatabaseTemplateSync" | "deleteDatabaseTemplateSync" | "backfillMissingSiteInfo" | "listSync"
-  >;
+  siteInfo: Pick<OrgSiteInfoStore, "backfillMissingSiteInfo">;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow OrgDO metadata, theme, connection cleanup, asset cleanup, and cross-DO RPC callbacks. */
   getMetaOrNull(): OrgDatabasesMetaRow | null;
@@ -146,8 +130,6 @@ export interface OrgDatabasesDependencies {
   fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor;
   clearConnectionGrantsSync(databaseId: string): void;
   deleteSitePreviewObject(objectKey: string): Promise<void>;
-  getDatabaseImportState(orgId: string, databaseId: string, token: string): Promise<"pending" | "completed" | "cancelled" | "unknown">;
-  cancelDatabaseImport(orgId: string, databaseId: string, token: string): Promise<boolean>;
   initializeDatabase(orgId: string, databaseId: string, input: OrgDatabaseInitializeInput): Promise<{ initialized: true; databaseId: string }>;
   syncDatabaseInheritedRoles(orgId: string, databaseId: string, grants: InheritedRoleGrant[]): Promise<void>;
   purgeDatabaseData(
@@ -225,16 +207,4 @@ export function selectAllCatalogRowsSync(sql: SqlStorage): DatabaseCatalogRow[] 
       `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`,
     )
     .toArray();
-}
-
-export function selectProvisionRowSync(
-  sql: SqlStorage,
-  databaseId: string,
-): DatabaseProvisionRow | undefined {
-  return sql
-    .exec<DatabaseProvisionRow>(
-      `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-      databaseId,
-    )
-    .toArray()[0];
 }

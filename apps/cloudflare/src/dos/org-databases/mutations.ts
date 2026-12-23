@@ -43,7 +43,6 @@ export async function deleteDatabase(
     deps.quotas.returnLeasedOpsSync(purged.returnedOps, purged.quotaResetsAt);
     deps.quotas.returnLeasedStorageSync(purged.returnedStorageBytes, purged.freedUsedStorageBytes);
     const prevFolder = existing.folder_id ? deps.folders.findByIdSync(existing.folder_id) : null;
-    deps.templates.deleteDatabaseTemplateSync(input.databaseId);
     deps.clearConnectionGrantsSync(input.databaseId);
     deps.teams.clearDatabase(input.databaseId);
     deps.slugs.deleteDatabaseSync(input.databaseId);

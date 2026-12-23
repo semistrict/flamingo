@@ -5,7 +5,6 @@ export const INSPECTOR_TABS = [
   "bindings",
   "checkpoints",
   "internals",
-  "template",
   "logs",
   "audit",
 ] as const;
@@ -22,7 +21,6 @@ export const OWNER_ONLY_TABS = new Set<InspectorTab>([
   "bindings",
   "checkpoints",
   "internals",
-  "template",
   "logs",
 ]);
 

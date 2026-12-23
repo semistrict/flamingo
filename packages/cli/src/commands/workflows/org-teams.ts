@@ -1,4 +1,3 @@
-import { findCommand } from "@flamingo/commands";
 import { z } from "zod";
 import {
   AuditLogQuerySchema,
@@ -14,7 +13,8 @@ import {
   type TeamRole,
 } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
-import { printJson, type CliCommand, type CliContext } from "../../cli-command.ts";
+import { printJson, type CliCommand } from "../../cli-command.ts";
+import { printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Orgs, Databases & Sessions" as const;
 const MAX_TEAM_NAME_CHARS = 96;
@@ -264,35 +264,6 @@ function parseTeamRole(raw: string | boolean | undefined): TeamRole | undefined 
   return parsed.data;
 }
 
-function printTeamsDryRun(
-  ctx: CliContext,
-  command: string,
-  payload: Record<string, unknown>,
-): void {
-  const spec = findCommand("teams_manage");
-  if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'teams_manage'.");
-  }
-  const parsed = spec.input.safeParse(payload);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for teams_manage: ${issues.join("; ")}`, {
-      details: {
-        command: "teams_manage",
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema teams_manage' for exact input schema.",
-    });
-  }
-  printJson(ctx.io, {
-    command,
-    toolName: "teams_manage",
-    dryRun: true,
-    validated: true,
-    input: parsed.data,
-  });
-}
-
 const orgInfoCommand: CliCommand = {
   path: ["org", "info"],
   category: CATEGORY,
@@ -447,7 +418,7 @@ const teamsCreateCommand: CliCommand = {
       ...(description !== undefined ? { description } : {}),
     };
     if (options["dry-run"] === true) {
-      printTeamsDryRun(ctx, "teams create", payload);
+      printCommandDryRun(ctx, "teams create", "teams_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("teams_manage", payload);
@@ -481,7 +452,7 @@ const teamsRenameCommand: CliCommand = {
       ...(description !== undefined ? { description } : {}),
     };
     if (options["dry-run"] === true) {
-      printTeamsDryRun(ctx, "teams rename", payload);
+      printCommandDryRun(ctx, "teams rename", "teams_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("teams_manage", payload);
@@ -515,7 +486,7 @@ const teamsAddMemberCommand: CliCommand = {
       ...(role !== undefined ? { role } : {}),
     };
     if (options["dry-run"] === true) {
-      printTeamsDryRun(ctx, "teams add-member", payload);
+      printCommandDryRun(ctx, "teams add-member", "teams_manage", payload);
       return;
     }
     const result = await (await ctx.connect()).call("teams_manage", payload);
@@ -540,7 +511,7 @@ const teamsRemoveMemberCommand: CliCommand = {
       userId,
     };
     if (options["dry-run"] === true) {
-      printTeamsDryRun(ctx, "teams remove-member", payload);
+      printCommandDryRun(ctx, "teams remove-member", "teams_manage", payload);
       return;
     }
     const confirmed = await confirmDestructiveAction(ctx, `teams remove-member ${teamId} ${userId}`, {
@@ -568,7 +539,7 @@ const teamsDeleteCommand: CliCommand = {
       teamId,
     };
     if (options["dry-run"] === true) {
-      printTeamsDryRun(ctx, "teams delete", payload);
+      printCommandDryRun(ctx, "teams delete", "teams_manage", payload);
       return;
     }
     const confirmed = await confirmDestructiveAction(ctx, `teams delete ${teamId}`, {

@@ -200,7 +200,6 @@ export const WORKSPACE_VIEW_PATHS = {
   databases: "/",
   inbox: "/inbox",
   starred: "/starred",
-  templates: "/templates",
 } as const;
 
 export type WorkspaceViewId = keyof typeof WORKSPACE_VIEW_PATHS;

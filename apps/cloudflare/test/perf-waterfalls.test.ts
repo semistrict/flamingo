@@ -6,8 +6,6 @@ import { ServerTiming } from "../src/lib/server-timing.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
-import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
-import { listVisibleTemplates, resolveTemplateRef } from "../src/templates.ts";
 
 const auth: AuthContext = {
   orgId: "org", uid: "viewer", principalType: "user", issuer: null,
@@ -121,41 +119,6 @@ describe("hosted site request stages", () => {
 });
 
 describe("independent reads and writes", () => {
-  it("starts featured reads before own templates resolve and preserves visibility and order", async () => {
-    const own = { orgId: "org", databaseId: "a", visibility: "public" };
-    const published = { orgId: "other", databaseId: "b", visibility: "public" };
-    const gate = Promise.withResolvers<typeof own[]>();
-    const getDatabaseTemplate = vi.fn(async (id: string) =>
-      id === "a" ? own : id === "b" ? published : { ...published, databaseId: id, visibility: "org" },
-    );
-    const env = {
-      FEATURED_TEMPLATES: JSON.stringify({ own: "org/a", first: "other/b", second: "other/b", hidden: "other/c" }),
-      ORG_DO: { getByName: () => ({ listTemplates: () => gate.promise, getDatabaseTemplate }) },
-    } as unknown as Env;
-    const pending = listVisibleTemplates(env, "org");
-    expect(getDatabaseTemplate).toHaveBeenCalledWith("b");
-    gate.resolve([own]);
-    expect(await pending).toEqual([own, published, ...BUILTIN_STARTER_TEMPLATES]);
-  });
-
-  it("lets a featured template win over a built-in starter with the same slug without duplicating it", async () => {
-    const own = { orgId: "org", databaseId: "a", visibility: "public" };
-    const featuredBoard = { orgId: "other", databaseId: "b", title: "Production Agent Board", visibility: "public" };
-    const getDatabaseTemplate = vi.fn(async (id: string) => (id === "b" ? featuredBoard : null));
-    const env = {
-      FEATURED_TEMPLATES: JSON.stringify({ "agent-board": "other/b" }),
-      ORG_DO: { getByName: () => ({ listTemplates: async () => [own], getDatabaseTemplate }) },
-    } as unknown as Env;
-
-    expect(resolveTemplateRef(env, "agent-board")).toEqual({ orgId: "other", databaseId: "b" });
-    const visible = await listVisibleTemplates(env, "org");
-    expect(visible).toEqual([
-      own,
-      featuredBoard,
-      ...BUILTIN_STARTER_TEMPLATES.filter((t) => t.databaseId !== "agent-board"),
-    ]);
-  });
-
   it("overlaps writes after org initialization and retries an incomplete identity without resetting grants", async () => {
     const init = Promise.withResolvers<void>();
     const initOrg = vi.fn(() => init.promise);
