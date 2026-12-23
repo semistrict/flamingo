@@ -16,7 +16,7 @@ import {
   type SiteChangeArea,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
-import { validateLiveQueryOptions } from "./query-eval.ts";
+import { validateSubscription } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 
 /**
@@ -801,7 +801,7 @@ export class HttpTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
-    validateLiveQueryOptions(frame);
+    validateSubscription(frame);
     return this.ensureRealtime().subscribe(frame, onFrame);
   }
 

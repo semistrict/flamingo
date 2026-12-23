@@ -17,6 +17,8 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 
 Flamingo avoids 1:1 REST wrapping. It exposes **40 cohesive, resource-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Site code and configuration (`site/`, `flamingo.rules`, `flamingo.jsonc`, `apis/*.jsonc`, `bindings/*.ts`) are deployed via Git. Start with `org_inspect` before calling deeper site or rule tools.
 
+Wherever a tool takes a `siteId`, the site's URL slug or its exact name (ignoring case) works too, among the sites the caller can see (`packages/commands/src/site-reference.ts`). If several sites match, the call fails with `INVALID_QUERY` and lists them in `details.sites`. Deleting a site still takes its real ID, in `confirmSiteId`.
+
 ### 1. Organization, Workspace, Inbox & Site Control Plane
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |

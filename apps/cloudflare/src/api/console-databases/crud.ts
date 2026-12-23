@@ -1,4 +1,4 @@
-import { SiteSurfaceSchema, doNames, FlamingoError } from "@flamingo/protocol";
+import { SiteSurfaceSchema, doNames, FlamingoError, siteNotFound } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import { isSameOriginRequest } from "../../http.ts";
 import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
@@ -68,7 +68,7 @@ export async function handleConsoleDatabasesCrudRequest(
       org.listDatabaseSlugAliases(databaseId),
     ]);
     if (!meta) {
-      throw new FlamingoError("NOT_FOUND", `Site '${databaseId}' not found.`);
+      throw siteNotFound(databaseId);
     }
     const slug = meta.slug ?? null;
     const canonicalUrl = resolveDatabaseSiteUrl({

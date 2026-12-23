@@ -12,6 +12,7 @@ import {
   renderSiteThemeHeadMarkup,
   resolvePreviewDevice,
   resolveShellBackgroundCss,
+  siteNotFound,
   toFlamingoError,
   type AuthContext,
   type BrowserRoleInfo,
@@ -476,9 +477,7 @@ export async function preparePreview(
     ])) as [OrgOverview, OrgThemeRecord | null];
     const dbMeta = overview.sites.find((d) => d.id === databaseId);
     if (!dbMeta) {
-      throw new FlamingoError("NOT_FOUND", `Site '${databaseId}' not found.`, {
-        hint: "Discover accessible sites with org_inspect.",
-      });
+      throw siteNotFound(databaseId);
     }
     const sandboxBase = `/sandbox/${await mintSandboxToken(env, previewAuth, databaseId)}`;
     const sandboxPathname = `${sandboxBase}${route.pathname}`;

@@ -80,7 +80,7 @@ export const SITE_COMMANDS = [
             "folder_delete",
           ])
           .describe("Site or folder lifecycle action to perform."),
-        siteId: z.string().min(1).optional().describe("Target site ID (required for update, delete, checkpoint, rollback)."),
+        siteId: z.string().min(1).optional().describe("The site's ID, name or slug (required for update, delete, checkpoint, rollback)."),
         siteIds: z
           .array(z.string().min(1))
           .min(1)
@@ -100,7 +100,7 @@ export const SITE_COMMANDS = [
           .nullable()
           .optional()
           .describe("Shared folder ID (null or empty string unfiles on update; required for folder_rename/folder_delete)."),
-        confirmSiteId: z.string().min(1).optional().describe("For delete: must match siteId."),
+        confirmSiteId: z.string().min(1).optional().describe("For delete: the site's ID (never its name or slug)."),
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
         checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
       })

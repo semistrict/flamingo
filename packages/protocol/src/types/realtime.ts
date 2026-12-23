@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DEFAULT_LIVE_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT } from "../limits.ts";
 import {
+  knownFieldsObject,
   OrderByClauseSchema,
   QueryWhereSchema,
   type OrderByClause,
@@ -94,7 +95,7 @@ export interface PresencePeer<TState extends Record<string, unknown> = Record<st
  * A live query: what a subscription (and a binding's `this.env.DB.watch()`) follows. The same
  * scope, filter and order as a query, without its cursor or field selection.
  */
-export const LiveQuerySchema = z.object({
+export const LiveQuerySchema = knownFieldsObject({
   collection: z.string().min(1),
   collectionGroup: z.boolean().default(false),
   recursive: z.boolean().default(false),

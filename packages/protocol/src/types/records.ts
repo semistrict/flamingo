@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { unknownFieldsIssue } from "../known-fields.ts";
 import { queryWhereIssue } from "../query-where.ts";
 import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_QUERY_LIMIT } from "../limits.ts";
 import type { PrincipalType } from "./auth.ts";
@@ -108,26 +109,36 @@ export const QueryWhereSchema: z.ZodType<QueryWhere> = z.record(z.string(), z.un
   if (issue) ctx.addIssue({ code: "custom", message: issue });
 });
 
-export const OrderByClauseSchema = z.object({
+/** An object that names its own fields when given one it does not have (also once extended). */
+export function knownFieldsObject<T extends z.ZodRawShape>(shape: T) {
+  return z.strictObject(shape, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys" && issue.inst instanceof z.ZodObject
+        ? unknownFieldsIssue(issue.keys as string[], Object.keys(issue.inst.shape))
+        : undefined,
+  });
+}
+
+export const OrderByClauseSchema = knownFieldsObject({
   field: z.string().min(1),
   dir: z.enum(["asc", "desc"]).default("asc"),
 });
 export type OrderByClause = z.infer<typeof OrderByClauseSchema>;
 
-export const FullTextSearchSchema = z.object({
+export const FullTextSearchSchema = knownFieldsObject({
   query: z.string().min(1).max(500),
   fields: z.array(z.string().min(1)).optional(),
 });
 export type FullTextSearch = z.infer<typeof FullTextSearchSchema>;
 
-export const VectorSearchSchema = z.object({
+export const VectorSearchSchema = knownFieldsObject({
   field: z.string().min(1),
   values: z.array(z.number().finite()).min(1).max(4096),
   minScore: z.number().finite().optional(),
 });
 export type VectorSearch = z.infer<typeof VectorSearchSchema>;
 
-export const QueryRequestSchema = z.object({
+export const QueryRequestSchema = knownFieldsObject({
   collection: z.string().min(1),
   collectionGroup: z.boolean().default(false),
   recursive: z.boolean().optional(),

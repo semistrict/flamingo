@@ -1,4 +1,4 @@
-import { FlamingoError } from "@flamingo/protocol";
+import { siteNotFound } from "@flamingo/protocol";
 import type { DbMeta } from "./types.ts";
 
 export function getMetaValue(sql: SqlStorage, key: string): string | null {
@@ -39,7 +39,8 @@ export function getMetaOrThrow(sql: SqlStorage): DbMeta {
   const orgId = getMetaValue(sql, "org_id");
   const databaseId = getMetaValue(sql, "database_id");
   if (!orgId || !databaseId) {
-    throw new FlamingoError("NOT_FOUND", "Database has not been initialized.");
+    // A Durable Object exists for any ID a caller makes up; only creating a site sets it up.
+    throw siteNotFound();
   }
   const quotaResetsAt = getMetaValue(sql, "quota_resets_at") ?? new Date().toISOString();
   return {

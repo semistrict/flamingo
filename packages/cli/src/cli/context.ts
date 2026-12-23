@@ -1,5 +1,5 @@
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
-import { FlamingoError, THREAD_HEADER, type OrgOverview } from "@flamingo/protocol";
+import { FlamingoError, sitesMatching, THREAD_HEADER, type OrgOverview } from "@flamingo/protocol";
 import { resolveAgentName } from "../agent-context.ts";
 import { CredentialStore } from "../auth/credential-store.ts";
 import { nativeTokenResolver, resolveCredential } from "../auth.ts";
@@ -163,7 +163,7 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     if (cached) return cached;
 
     const overview = await fetchOverview();
-    const matches = overview.sites.filter((s) => s.name.trim().toLowerCase() === cacheKey);
+    const matches = sitesMatching(overview.sites, value);
     if (matches.length === 1) {
       const match = matches[0]!;
       resolvedSites.set(cacheKey, match.id);

@@ -2,6 +2,7 @@ import {
   DEFAULT_LIVE_QUERY_LIMIT,
   getFieldValue,
   normalizeComparable,
+  validateKnownFields,
   validateLiveQueryLimit,
   validateQueryLimit,
   validateQueryWhere,
@@ -9,18 +10,44 @@ import {
   type QueryWhere,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+import type { QueryOptions, SubscribeOptions } from "./client/types.ts";
+import type { LiveQueryOptions } from "./live/types.ts";
+
+// Transports copy the options they know, so the server never sees a misspelled one.
+const QUERY_OPTIONS = Object.keys({
+  where: true, search: true, vector: true, orderBy: true, limit: true, cursor: true, select: true, explain: true,
+} satisfies Record<keyof QueryOptions, true>);
+const LIVE_QUERY_OPTIONS = Object.keys({
+  where: true, orderBy: true, limit: true, maxEventsPerSecond: true,
+} satisfies Record<keyof LiveQueryOptions, true>);
+const SUBSCRIBE_OPTIONS = [
+  ...LIVE_QUERY_OPTIONS,
+  ...Object.keys({ includeInitial: true, afterSeq: true } satisfies Record<Exclude<keyof SubscribeOptions, keyof LiveQueryOptions>, true>),
+];
 
 /** Check caller input before looking up shared state or contacting the transport. */
-export function validateQueryOptions(options: { where?: QueryWhere; limit?: number }): number {
+export function validateQueryOptions(options: QueryOptions): number {
+  validateKnownFields(options, QUERY_OPTIONS, "query()");
   const limit = validateQueryLimit(options.limit);
   validateQueryWhere(options.where);
   return limit;
 }
 
-export function validateLiveQueryOptions(options: { where?: QueryWhere; limit?: number }): number {
-  const limit = validateLiveQueryLimit(options.limit);
-  validateQueryWhere(options.where);
-  return limit;
+export function validateLiveQueryOptions(options: LiveQueryOptions): number {
+  validateKnownFields(options, LIVE_QUERY_OPTIONS, "live()");
+  return validateSubscription(options);
+}
+
+export function validateSubscribeOptions(options: SubscribeOptions): number {
+  validateKnownFields(options, SUBSCRIBE_OPTIONS, "subscribe()");
+  return validateSubscription(options);
+}
+
+/** Also for frames, whose other fields are the transport's own. */
+export function validateSubscription({ limit, where }: LiveQueryOptions): number {
+  const validLimit = validateLiveQueryLimit(limit);
+  validateQueryWhere(where);
+  return validLimit;
 }
 
 const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);

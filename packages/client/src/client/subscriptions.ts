@@ -6,7 +6,7 @@ import {
 } from "@flamingo/protocol";
 import { createLiveQuery, type LiveQuery, type LiveQueryOptions, type LiveQueryState } from "../live.ts";
 import type { MutationLedger } from "../mutations.ts";
-import { canonicalizeQueryKey, validateLiveQueryOptions } from "../query-eval.ts";
+import { canonicalizeQueryKey, validateLiveQueryOptions, validateSubscribeOptions } from "../query-eval.ts";
 import type { FlamingoTransport } from "../transport.ts";
 import type { SubscribeCallbacks, SubscribeOptions, SubscribeOverflowInfo } from "./types.ts";
 
@@ -143,7 +143,7 @@ export function subscribeLiveQuery<TData extends Record<string, unknown>>(
   subOpts: SubscribeOptions,
   callbacks: SubscribeCallbacks<TData>,
 ): () => void {
-  const limit = validateLiveQueryOptions(subOpts);
+  const limit = validateSubscribeOptions(subOpts);
   const subId = `sub_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return transport.subscribe(
     {

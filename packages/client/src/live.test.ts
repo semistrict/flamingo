@@ -123,6 +123,18 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     expect(getToken).not.toHaveBeenCalled();
   });
 
+  it("refuses options it would otherwise drop on the way to the server", async () => {
+    const tasks = createClient(config).collection("tasks");
+    // As plain JavaScript, a hosted page's, may call them.
+    const filter = { filter: { done: true } } as object;
+    await expect(tasks.query(filter)).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+      message: "Invalid arguments to query(): Unknown field 'filter' (it takes where, search, vector, orderBy, limit, cursor, select, explain).",
+    });
+    expect(() => tasks.live(filter)).toThrow("Invalid arguments to live(): Unknown field 'filter'");
+    expect(() => tasks.subscribe(filter, {})).toThrow("Invalid arguments to subscribe(): Unknown field 'filter'");
+  });
+
   it("uses the live default and accepts the maximum limit", async () => {
     const db = createClient(config);
     const live = db.collection("tasks").live();

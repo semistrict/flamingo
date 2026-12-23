@@ -1,6 +1,7 @@
 import {
   SiteNameSchema,
   FlamingoError,
+  siteNotFound,
   type AuditActor,
   type SiteMeta,
 } from "@flamingo/protocol";
@@ -22,7 +23,8 @@ export async function deleteDatabase(
   if (input.databaseId !== input.confirmDatabaseId) {
     throw new FlamingoError(
       "INVALID_QUERY",
-      "confirmDatabaseId must exactly match databaseId to delete a database.",
+      "confirmSiteId must be the exact ID of the site to delete.",
+      { hint: "Check that this is the right site with site_inspect, then pass its ID as confirmSiteId." },
     );
   }
   const existing = deps.sql
@@ -31,7 +33,7 @@ export async function deleteDatabase(
       input.databaseId,
     )
     .toArray()[0];
-  if (!existing) throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+  if (!existing) throw siteNotFound(input.databaseId);
 
   const purged = await deps.purgeDatabaseData(meta.org_id, input.databaseId);
   if (existing.site_preview_key) await deps.deleteSitePreviewObject(existing.site_preview_key);
@@ -110,7 +112,7 @@ export async function updateDatabase(
   const { updated, previousName, previousSlug, nameChanged, slugChanged, ownerId } =
     deps.transactionSync(() => {
       const db = selectCatalogRowSync(deps.sql, input.databaseId);
-      if (!db) throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+      if (!db) throw siteNotFound(input.databaseId);
 
       const effectiveName = nextName ?? db.name;
       const didRename = nextName !== undefined && db.name !== nextName;

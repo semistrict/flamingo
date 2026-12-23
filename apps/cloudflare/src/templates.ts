@@ -1,6 +1,7 @@
 import {
   doNames,
   FlamingoError,
+  siteNotFound,
   type AuditSource,
   type AuthContext,
   type CreateSiteInput,
@@ -51,7 +52,7 @@ export async function summarizeDatabase(
   const org = env.ORG_DO.getByName(doNames.org(caller.orgId));
   const meta = await org.getDatabaseMeta(siteId);
   if (!meta) {
-    throw new FlamingoError("NOT_FOUND", `Site '${siteId}' not found.`);
+    throw siteNotFound(siteId);
   }
   const folder = meta.folderId ? await org.getFolder(meta.folderId) : null;
   return env.DATABASE_DO.getByName(doNames.site(caller.orgId, siteId)).summarize(caller, {

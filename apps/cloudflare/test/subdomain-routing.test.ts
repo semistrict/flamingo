@@ -1089,6 +1089,21 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(updated.slug).toBe("ops-hub");
     expect(updated.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
 
+    // Commands also take the site's slug or name; an ID nobody created is simply not found
+    const inspect = commandNamed("rules_inspect");
+    for (const called of ["ops-hub", "OPS TRACKER"]) {
+      expect(await runCommand(inspect, subBackend, site.owner, { siteId: called })).toEqual(
+        await runCommand(inspect, subBackend, site.owner, { siteId: site.databaseId }),
+      );
+    }
+    for (const siteId of ["no-such-site", "site_nobody_made"]) {
+      expect(await failure(runCommand(inspect, subBackend, site.owner, { siteId }))).toMatchObject({
+        code: "NOT_FOUND",
+        message: expect.stringMatching(/^Site .*not found\.$/),
+        hint: expect.stringContaining("org_inspect"),
+      });
+    }
+
     // orgOverview returns orgSlug, siteSubdomainBase, and per-database slug & siteUrl (only when hasSite is true)
     const overview = await subBackend.orgOverview(site.owner);
     expect(overview.orgSlug).toBe("acme");

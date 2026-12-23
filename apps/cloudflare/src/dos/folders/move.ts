@@ -1,5 +1,6 @@
 import {
   FlamingoError,
+  siteNotFound,
   type AuditActor,
   type SiteMeta,
 } from "@flamingo/protocol";
@@ -57,7 +58,7 @@ export async function moveDatabases(
     const dbs = uniqueIds.map((id) => {
       const db = deps.getDatabaseMetaSync(id);
       if (!db) {
-        throw new FlamingoError("NOT_FOUND", `Database '${id}' not found.`);
+        throw siteNotFound(id);
       }
       return db;
     });

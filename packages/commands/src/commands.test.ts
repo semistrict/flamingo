@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { FlamingoError } from "@flamingo/protocol";
+import { FlamingoError, type OrgOverview } from "@flamingo/protocol";
 import { commandNamed, FLAMINGO_COMMANDS, findCommand, isCommandPermitted, runCommand } from "./index.ts";
 import { stubBackend, testAuth } from "./testing.ts";
 
@@ -32,14 +32,14 @@ describe("@flamingo/commands", () => {
     expect(isCommandPermitted(testAuth(["org:read"]), get)).toBe(false);
 
     // Valid document paths (even segments) vs invalid collection/malformed paths
-    expect(get.input.safeParse({ siteId: "db_1", path: "tasks/t_1" }).success).toBe(true);
-    expect(get.input.safeParse({ siteId: "db_1", path: "/users/u_1/notes/n_2/" }).success).toBe(true);
-    expect(get.input.safeParse({ siteId: "db_1", path: "flamingo:comments/thr_1" }).success).toBe(true);
-    expect(get.input.safeParse({ siteId: "db_1", path: "flamingo:apis/api_1" }).success).toBe(false);
-    expect(get.input.safeParse({ siteId: "db_1", path: "flamingo:pages/pg_1" }).success).toBe(false);
-    expect(get.input.safeParse({ siteId: "db_1", path: "tasks" }).success).toBe(false);
-    expect(get.input.safeParse({ siteId: "db_1", path: "tasks/t_1/comments" }).success).toBe(false);
-    expect(get.input.safeParse({ siteId: "db_1", path: "tasks/.." }).success).toBe(false);
+    expect(get.input.safeParse({ siteId: "site_1", path: "tasks/t_1" }).success).toBe(true);
+    expect(get.input.safeParse({ siteId: "site_1", path: "/users/u_1/notes/n_2/" }).success).toBe(true);
+    expect(get.input.safeParse({ siteId: "site_1", path: "flamingo:comments/thr_1" }).success).toBe(true);
+    expect(get.input.safeParse({ siteId: "site_1", path: "flamingo:apis/api_1" }).success).toBe(false);
+    expect(get.input.safeParse({ siteId: "site_1", path: "flamingo:pages/pg_1" }).success).toBe(false);
+    expect(get.input.safeParse({ siteId: "site_1", path: "tasks" }).success).toBe(false);
+    expect(get.input.safeParse({ siteId: "site_1", path: "tasks/t_1/comments" }).success).toBe(false);
+    expect(get.input.safeParse({ siteId: "site_1", path: "tasks/.." }).success).toBe(false);
 
     const record = {
       id: "t_1",
@@ -56,16 +56,16 @@ describe("@flamingo/commands", () => {
     };
     const recordsGet = vi.fn(async () => record);
     const result = await runCommand(get, stubBackend({ recordsGet }), testAuth(["data:read"]), {
-      siteId: "db_1",
+      siteId: "site_1",
       path: "/tasks/t_1/",
     });
     expect(result).toEqual(record);
-    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { siteId: "db_1", path: "tasks/t_1" });
+    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { siteId: "site_1", path: "tasks/t_1" });
   });
 
   it("allows larger watch snapshots without raising page or event limits", async () => {
     const watch = commandNamed("records_watch");
-    const input = { siteId: "db", collection: "tasks", limit: 1000 };
+    const input = { siteId: "site_1", collection: "tasks", limit: 1000 };
     expect(watch.input.parse(input)).toMatchObject(input);
     expect(watch.input.safeParse({ ...input, maxEvents: 101 }).success).toBe(false);
     expect(commandNamed("records_query").input.safeParse({ ...input, limit: 101 }).success).toBe(false);
@@ -88,7 +88,7 @@ describe("@flamingo/commands", () => {
     expect(valid({ tokenUrl: "https://other.example.org/token" })).toBe(false);
     expect(valid({ authorizeUrl: "http://files.example.org/login" })).toBe(false);
     expect(valid({ preset: "google" })).toBe(false);
-    const grant = { name, action: "grant", api: "list", siteId: "db_files", revision: "r" };
+    const grant = { name, action: "grant", api: "list", siteId: "site_files", revision: "r" };
     expect(schema.safeParse(grant).success).toBe(false);
     expect(schema.safeParse({ ...grant, generation: "g" }).success).toBe(true);
     expect(schema.safeParse({ ...grant, generation: "g", secret: "unrelated" }).success).toBe(false);
@@ -109,7 +109,7 @@ describe("@flamingo/commands", () => {
       thread: () => ({ start: async () => session, status: async () => session, end: async () => ({ ended: true }) }),
     });
     for (const scopes of [["sessions:write"], ["sessions:write", "org:read"]]) {
-      const result = await runCommand(commandNamed("session_start"), backend, testAuth(scopes), { siteId: "db" });
+      const result = await runCommand(commandNamed("session_start"), backend, testAuth(scopes), { siteId: "site_1" });
       expect(result).toEqual({ ...session, siteAuthoring: { guide: expect.stringContaining("org inspect theme") } });
       expect(reads).toBe(scopes.includes("org:read") ? 1 : 0);
     }
@@ -119,7 +119,7 @@ describe("@flamingo/commands", () => {
     const auth = testAuth(["sessions:write", "data:read"]);
     const click = commandNamed("view_click");
     const evaluate = commandNamed("view_eval");
-    const base = { siteId: "db" };
+    const base = { siteId: "site_1" };
     expect(isCommandPermitted(auth, click)).toBe(false);
     expect(isCommandPermitted(auth, evaluate)).toBe(false);
     await expect(runCommand(commandNamed("view_open"), stubBackend({}), auth, { ...base, control: true }))
@@ -140,7 +140,7 @@ describe("@flamingo/commands", () => {
 
   it("accepts a target only when starting an edit and requires explicit text for updates", () => {
     const edit = commandNamed("view_edit").input;
-    const valid = (input: object) => edit.safeParse({ siteId: "db", ...input }).success;
+    const valid = (input: object) => edit.safeParse({ siteId: "site_1", ...input }).success;
     expect(valid({ action: "start", ref: "e7" })).toBe(true);
     expect(valid({ action: "start", selector: "#title" })).toBe(true);
     expect(valid({ action: "start", selector: "#title", ref: "e7" })).toBe(false);
@@ -158,12 +158,12 @@ describe("@flamingo/commands", () => {
     expect(isCommandPermitted(testAuth(["sessions:write"]), open)).toBe(false);
     expect(isCommandPermitted(testAuth(["sessions:write", "data:read"]), open)).toBe(true);
     for (const route of ["//example.test", "/../other", "/%2e%2e/other", "/#fragment", "/?token", "/" + "文".repeat(60)]) {
-      expect(open.input.safeParse({ siteId: "db", route }).success).toBe(false);
+      expect(open.input.safeParse({ siteId: "site_1", route }).success).toBe(false);
     }
     const point = commandNamed("view_point").input;
-    expect(point.safeParse({ siteId: "db" }).success).toBe(false);
-    expect(point.safeParse({ siteId: "db", text: "here", top: 0 }).success).toBe(false);
-    expect(point.safeParse({ siteId: "db", top: 0 }).success).toBe(true);
+    expect(point.safeParse({ siteId: "site_1" }).success).toBe(false);
+    expect(point.safeParse({ siteId: "site_1", text: "here", top: 0 }).success).toBe(false);
+    expect(point.safeParse({ siteId: "site_1", top: 0 }).success).toBe(true);
   });
 
   it("finds commands by name", () => {
@@ -233,32 +233,32 @@ describe("@flamingo/commands", () => {
     const assetsWrite = commandNamed("assets_write");
     expect(
       await runCommand(assetsWrite, backend, testAuth(["assets:write"]), {
-        siteId: "db_1",
+        siteId: "site_1",
         action: "upload",
         filename: "a.txt",
         mimeType: "text/plain",
       }),
     ).toEqual({ assetId: "ast_1" });
     expect(
-      await refusal(runCommand(assetsWrite, backend, testAuth(["assets:write"]), { siteId: "db_1", action: "edit" })),
+      await refusal(runCommand(assetsWrite, backend, testAuth(["assets:write"]), { siteId: "site_1", action: "edit" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
 
     // apis_manage: list needs data:read, request_secret needs site:manage
     const apisManage = commandNamed("apis_manage");
-    expect(await runCommand(apisManage, backend, testAuth(["data:read"]), { siteId: "db_1", action: "list" })).toEqual({
+    expect(await runCommand(apisManage, backend, testAuth(["data:read"]), { siteId: "site_1", action: "list" })).toEqual({
       apis: [],
     });
     expect(
-      await refusal(runCommand(apisManage, backend, testAuth(["data:read"]), { siteId: "db_1", action: "request_secret" })),
+      await refusal(runCommand(apisManage, backend, testAuth(["data:read"]), { siteId: "site_1", action: "request_secret" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
 
     // roles_manage: list needs rules:read, set needs rules:write
     const rolesManage = commandNamed("roles_manage");
-    expect(await runCommand(rolesManage, backend, testAuth(["rules:read"]), { siteId: "db_1", action: "list" })).toEqual({
+    expect(await runCommand(rolesManage, backend, testAuth(["rules:read"]), { siteId: "site_1", action: "list" })).toEqual({
       roles: [],
     });
     expect(
-      await refusal(runCommand(rolesManage, backend, testAuth(["rules:read"]), { siteId: "db_1", action: "set" })),
+      await refusal(runCommand(rolesManage, backend, testAuth(["rules:read"]), { siteId: "site_1", action: "set" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
   });
 
@@ -285,21 +285,21 @@ describe("@flamingo/commands", () => {
     const dbManage = commandNamed("site_manage");
     const auth = testAuth(["site:manage"]);
 
-    expect(await runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", name: "Renamed" })).toEqual({
-      id: "db_1",
+    expect(await runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", name: "Renamed" })).toEqual({
+      id: "site_1",
       name: "Renamed",
     });
     expect(
-      await runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", slug: "ops-hub" }),
+      await runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", slug: "ops-hub" }),
     ).toEqual({
-      id: "db_1",
+      id: "site_1",
       slug: "ops-hub",
       siteUrl: "https://acme.flamingo.test/ops-hub/",
     });
     expect(
-      await runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", name: "Ops Hub", slug: "ops-hub-2" }),
+      await runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", name: "Ops Hub", slug: "ops-hub-2" }),
     ).toEqual({
-      id: "db_1",
+      id: "site_1",
       name: "Ops Hub",
       slug: "ops-hub-2",
       siteUrl: "https://acme.flamingo.test/ops-hub-2/",
@@ -307,20 +307,20 @@ describe("@flamingo/commands", () => {
     // Rejects reserved, malformed, and bulk slug updates
     for (const badSlug of ["api", "sites", "-leading", "trailing-", "has_underscore"]) {
       await expect(
-        runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", slug: badSlug }),
+        runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", slug: badSlug }),
       ).rejects.toMatchObject({ code: "INVALID_QUERY" });
     }
     await expect(
-      runCommand(dbManage, backend, auth, { action: "update", siteIds: ["db_1", "db_2"], slug: "bulk-slug" }),
+      runCommand(dbManage, backend, auth, { action: "update", siteIds: ["site_1", "site_2"], slug: "bulk-slug" }),
     ).rejects.toMatchObject({ code: "INVALID_QUERY" });
     expect(
-      await runCommand(dbManage, backend, auth, { action: "update", siteIds: ["db_1", "db_2"], folderId: "fld_1" }),
+      await runCommand(dbManage, backend, auth, { action: "update", siteIds: ["site_1", "site_2"], folderId: "fld_1" }),
     ).toEqual({ moved: [], folderId: "fld_1" });
     expect(calls).toEqual([
-      "update:db_1:Renamed:",
-      "update:db_1::ops-hub",
-      "update:db_1:Ops Hub:ops-hub-2",
-      "moveMany:db_1,db_2:fld_1",
+      "update:site_1:Renamed:",
+      "update:site_1::ops-hub",
+      "update:site_1:Ops Hub:ops-hub-2",
+      "moveMany:site_1,site_2:fld_1",
     ]);
   });
 
@@ -342,33 +342,33 @@ describe("@flamingo/commands", () => {
     expect(
       await runCommand(dbManage, backend, auth, {
         action: "update",
-        siteId: "db_1",
+        siteId: "site_1",
         name: "Ops Hub",
         slug: "  OPS-Hub  ",
       }),
     ).toEqual({
-      id: "db_1",
+      id: "site_1",
       name: "Ops Hub",
       slug: "ops-hub",
     });
     expect(
-      await runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", name: "Only Name" }),
+      await runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", name: "Only Name" }),
     ).toEqual({
-      id: "db_1",
+      id: "site_1",
       name: "Only Name",
       slug: "existing",
     });
     expect(
-      await runCommand(dbManage, backend, auth, { action: "update", siteId: "db_1", slug: "only-slug" }),
+      await runCommand(dbManage, backend, auth, { action: "update", siteId: "site_1", slug: "only-slug" }),
     ).toEqual({
-      id: "db_1",
+      id: "site_1",
       name: "Existing",
       slug: "only-slug",
     });
     expect(calls).toEqual([
-      { siteId: "db_1", name: "Ops Hub", slug: "ops-hub" },
-      { siteId: "db_1", name: "Only Name" },
-      { siteId: "db_1", slug: "only-slug" },
+      { siteId: "site_1", name: "Ops Hub", slug: "ops-hub" },
+      { siteId: "site_1", name: "Only Name" },
+      { siteId: "site_1", slug: "only-slug" },
     ]);
   });
 
@@ -421,14 +421,14 @@ describe("@flamingo/commands", () => {
     expect(manage.safeParse({ action: "notify", title: "Good link", href: "/console/sites/site_1/rules" }).success).toBe(true);
     expect(manage.safeParse({ action: "notify" }).success).toBe(false);
     expect(manage.safeParse({ action: "star" }).success).toBe(false);
-    expect(manage.safeParse({ action: "star", siteId: "db_1" }).success).toBe(true);
+    expect(manage.safeParse({ action: "star", siteId: "site_1" }).success).toBe(true);
     expect(manage.safeParse({ action: "mark_read" }).success).toBe(false);
     expect(manage.safeParse({ action: "mark_read", all: true }).success).toBe(true);
     expect(
       manage.safeParse({
         action: "mark_read",
         all: true,
-        siteId: "db_1",
+        siteId: "site_1",
         kinds: ["comment.mention", "comment.reply"],
       }).success,
     ).toBe(true);
@@ -447,7 +447,7 @@ describe("@flamingo/commands", () => {
       manage.safeParse({
         action: "archive",
         allRead: true,
-        siteId: "db_1",
+        siteId: "site_1",
         kinds: ["git.deploy"],
       }).success,
     ).toBe(true);
@@ -458,8 +458,8 @@ describe("@flamingo/commands", () => {
     expect(manage.safeParse({ action: "archive", eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
     expect(manage.safeParse({ action: "archive", allRead: true, eventId: "ev_1", kinds: ["notification"] }).success).toBe(false);
     expect(manage.safeParse({ action: "notify", title: "Hi", kinds: ["notification"] }).success).toBe(false);
-    expect(manage.safeParse({ action: "star", siteId: "db_1", kinds: ["notification"] }).success).toBe(false);
-    expect(manage.safeParse({ action: "mute", siteId: "db_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "star", siteId: "site_1", kinds: ["notification"] }).success).toBe(false);
+    expect(manage.safeParse({ action: "mute", siteId: "site_1", kinds: ["notification"] }).success).toBe(false);
   });
 
   it("forwards siteId and kinds on inbox_manage mark_read and archive", async () => {
@@ -473,13 +473,13 @@ describe("@flamingo/commands", () => {
       runCommand(manage, backend, auth, {
         action: "mark_read",
         all: true,
-        siteId: "db_1",
+        siteId: "site_1",
         kinds: ["comment.mention", "comment.reply"],
       }),
     ).resolves.toEqual({ updated: 3, unreadCount: 1 });
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
       all: true,
-      siteId: "db_1",
+      siteId: "site_1",
       kinds: ["comment.mention", "comment.reply"],
     });
 
@@ -487,13 +487,13 @@ describe("@flamingo/commands", () => {
       runCommand(manage, backend, auth, {
         action: "mark_read",
         upToSeq: 42,
-        siteId: "db_2",
+        siteId: "site_2",
         kinds: ["git.deploy"],
       }),
     ).resolves.toEqual({ updated: 3, unreadCount: 1 });
     expect(inboxMarkRead).toHaveBeenLastCalledWith(expect.anything(), {
       upToSeq: 42,
-      siteId: "db_2",
+      siteId: "site_2",
       kinds: ["git.deploy"],
     });
 
@@ -501,13 +501,13 @@ describe("@flamingo/commands", () => {
       runCommand(manage, backend, auth, {
         action: "archive",
         allRead: true,
-        siteId: "db_1",
+        siteId: "site_1",
         kinds: ["comment.mention", "comment.resolve"],
       }),
     ).resolves.toEqual({ updated: 2, unreadCount: 1 });
     expect(inboxArchive).toHaveBeenLastCalledWith(expect.anything(), {
       allRead: true,
-      siteId: "db_1",
+      siteId: "site_1",
       kinds: ["comment.mention", "comment.resolve"],
     });
   });
@@ -576,9 +576,9 @@ describe("organization teams", () => {
   it("preserves simulated team information and role targets", () => {
     const auth = { uid: "usr_1", teams: ["design"], teamLeads: ["engineering"], isGuest: true };
     expect(commandNamed("rules_inspect").input.parse({
-      action: "test", siteId: "db_1", method: "get", path: "notes/a", auth,
+      action: "test", siteId: "site_1", method: "get", path: "notes/a", auth,
     })).toMatchObject({ auth });
-    const grant = { action: "set", siteId: "db_1", principalId: "team:engineering", roles: ["editor"] };
+    const grant = { action: "set", siteId: "site_1", principalId: "team:engineering", roles: ["editor"] };
     expect(commandNamed("roles_manage").input.parse(grant)).toEqual(grant);
   });
 });
@@ -592,38 +592,38 @@ describe("comments_manage", () => {
     const backend = stubBackend({ commentsManage });
 
     expect(
-      await runCommand(manage, backend, testAuth(["data:read"]), { siteId: "db_1", action: "list" }),
-    ).toEqual({ action: "list", siteId: "db_1" });
+      await runCommand(manage, backend, testAuth(["data:read"]), { siteId: "site_1", action: "list" }),
+    ).toEqual({ action: "list", siteId: "site_1" });
     expect(
-      await runCommand(manage, backend, testAuth(["data:read"]), { siteId: "db_1", action: "get", threadId: "thr_1" }),
-    ).toEqual({ action: "get", siteId: "db_1" });
+      await runCommand(manage, backend, testAuth(["data:read"]), { siteId: "site_1", action: "get", threadId: "thr_1" }),
+    ).toEqual({ action: "get", siteId: "site_1" });
 
     // data:read cannot run write actions, even with incomplete input
     for (const action of ["create", "reply", "resolve", "reopen", "delete"] as const) {
-      expect(await refusal(runCommand(manage, backend, testAuth(["data:read"]), { siteId: "db_1", action }))).toMatchObject({
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:read"]), { siteId: "site_1", action }))).toMatchObject({
         code: "FORBIDDEN_SCOPE",
       });
     }
 
     // data:write cannot run read actions
     for (const action of ["list", "get"] as const) {
-      expect(await refusal(runCommand(manage, backend, testAuth(["data:write"]), { siteId: "db_1", action }))).toMatchObject({
+      expect(await refusal(runCommand(manage, backend, testAuth(["data:write"]), { siteId: "site_1", action }))).toMatchObject({
         code: "FORBIDDEN_SCOPE",
       });
     }
 
     expect(
       await runCommand(manage, backend, testAuth(["data:write"]), {
-        siteId: "db_1",
+        siteId: "site_1",
         action: "resolve",
         threadId: "thr_1",
       }),
-    ).toEqual({ action: "resolve", siteId: "db_1" });
+    ).toEqual({ action: "resolve", siteId: "site_1" });
     expect(commentsManage).toHaveBeenCalledTimes(3);
   });
 
   it("validates threadId/replyId, body bounds, routes, mentions, and limits across all 7 actions", () => {
-    const valid = (input: object) => manage.input.safeParse({ siteId: "db_1", ...input }).success;
+    const valid = (input: object) => manage.input.safeParse({ siteId: "site_1", ...input }).success;
 
     // list
     expect(valid({ action: "list" })).toBe(true);
@@ -673,44 +673,122 @@ describe("comments_manage", () => {
     const auth = testAuth(["data:read", "data:write"]);
 
     await runCommand(manage, backend, auth, {
-      siteId: "db_1",
+      siteId: "site_1",
       action: "list",
       route: "/pricing",
       status: "open",
       mention: "@claude",
       limit: 10,
     });
-    await runCommand(manage, backend, auth, { siteId: "db_1", action: "get", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, { siteId: "site_1", action: "get", threadId: "thr_1" });
     await runCommand(manage, backend, auth, {
-      siteId: "db_1",
+      siteId: "site_1",
       action: "create",
       route: "/pricing",
       body: "  Check pricing table  ",
       quote: "  Starter plan  ",
     });
     await runCommand(manage, backend, auth, {
-      siteId: "db_1",
+      siteId: "site_1",
       action: "reply",
       threadId: "thr_1",
       body: "  Updated!  ",
     });
-    await runCommand(manage, backend, auth, { siteId: "db_1", action: "resolve", threadId: "thr_1" });
-    await runCommand(manage, backend, auth, { siteId: "db_1", action: "reopen", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, { siteId: "site_1", action: "resolve", threadId: "thr_1" });
+    await runCommand(manage, backend, auth, { siteId: "site_1", action: "reopen", threadId: "thr_1" });
     await runCommand(manage, backend, auth, {
-      siteId: "db_1",
+      siteId: "site_1",
       action: "delete",
       threadId: "thr_1",
       replyId: "rep_1",
     });
 
     expect(calls).toEqual([
-      { siteId: "db_1", action: "list", route: "/pricing", status: "open", mention: "@claude", limit: 10 },
-      { siteId: "db_1", action: "get", threadId: "thr_1" },
-      { siteId: "db_1", action: "create", route: "/pricing", body: "Check pricing table", quote: "Starter plan" },
-      { siteId: "db_1", action: "reply", threadId: "thr_1", body: "Updated!" },
-      { siteId: "db_1", action: "resolve", threadId: "thr_1" },
-      { siteId: "db_1", action: "reopen", threadId: "thr_1" },
-      { siteId: "db_1", action: "delete", threadId: "thr_1", replyId: "rep_1" },
+      { siteId: "site_1", action: "list", route: "/pricing", status: "open", mention: "@claude", limit: 10 },
+      { siteId: "site_1", action: "get", threadId: "thr_1" },
+      { siteId: "site_1", action: "create", route: "/pricing", body: "Check pricing table", quote: "Starter plan" },
+      { siteId: "site_1", action: "reply", threadId: "thr_1", body: "Updated!" },
+      { siteId: "site_1", action: "resolve", threadId: "thr_1" },
+      { siteId: "site_1", action: "reopen", threadId: "thr_1" },
+      { siteId: "site_1", action: "delete", threadId: "thr_1", replyId: "rep_1" },
     ]);
+  });
+
+  describe("sites called by name", () => {
+    const sites = [
+      { id: "site_a", name: "Q4 Roadmap", slug: "roadmap" },
+      { id: "site_b", name: "Roadmap", slug: "roadmap-2" },
+      { id: "site_c", name: "Guestbook", slug: "guests" },
+    ];
+    const orgOverview = vi.fn(async () => ({ sites }) as unknown as OrgOverview);
+    const get = commandNamed("records_get");
+    const siteIdFor = async (siteId: string) => {
+      const recordsGet = vi.fn(async (_auth: unknown, input: { siteId: string }) => input as never);
+      await runCommand(get, stubBackend({ orgOverview, recordsGet }), testAuth(), { siteId, path: "tasks/t_1" });
+      return recordsGet.mock.calls[0]![1].siteId;
+    };
+
+    it("finds a site by its slug or its name, ignoring case", async () => {
+      expect(await siteIdFor("guests")).toBe("site_c");
+      expect(await siteIdFor("guestbook")).toBe("site_c");
+      expect(await siteIdFor("q4 roadmap")).toBe("site_a");
+    });
+
+    it("takes an ID as it is, without listing the organization's sites", async () => {
+      orgOverview.mockClear();
+      expect(await siteIdFor("site_unlisted")).toBe("site_unlisted");
+      expect(orgOverview).not.toHaveBeenCalled();
+    });
+
+    it("never picks between two sites, and says where to find the others", async () => {
+      // One site's slug, another's name.
+      await expect(siteIdFor("roadmap")).rejects.toMatchObject({
+        code: "INVALID_QUERY",
+        details: { sites: [{ id: "site_a" }, { id: "site_b" }] },
+      });
+      await expect(siteIdFor("road")).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        message: "Site 'road' not found.",
+        hint: expect.stringContaining("org_inspect"),
+      });
+    });
+
+    it("authorizes and meters the site found, and leaves a deletion's confirmation as given", async () => {
+      const siteAuth = vi.fn(async () => testAuth());
+      const onValidated = vi.fn(async () => {});
+      const siteDelete = vi.fn(async () => ({ deleted: true as const, siteId: "site_c" }));
+      await runCommand(
+        commandNamed("site_manage"),
+        stubBackend({ orgOverview, siteDelete }),
+        testAuth(),
+        { action: "delete", siteId: "guests", confirmSiteId: "guests" },
+        { siteAuth, onValidated },
+      );
+      expect(siteAuth).toHaveBeenCalledWith("site_c");
+      expect(onValidated).toHaveBeenCalledWith(expect.objectContaining({ siteId: "site_c" }), expect.anything());
+      expect(siteDelete).toHaveBeenCalledWith(expect.anything(), { siteId: "site_c", confirmSiteId: "guests" });
+    });
+
+    it("finds each site of a bulk move", async () => {
+      const siteMoveMany = vi.fn(async () => ({}) as never);
+      await runCommand(commandNamed("site_manage"), stubBackend({ orgOverview, siteMoveMany }), testAuth(), {
+        action: "update",
+        siteIds: ["guests", "site_a"],
+        folderId: null,
+      });
+      expect(siteMoveMany).toHaveBeenCalledWith(expect.anything(), { siteIds: ["site_c", "site_a"], folderId: null });
+    });
+  });
+
+  it("refuses query fields that records_query does not have, instead of ignoring them", async () => {
+    const run = (query: object) =>
+      runCommand(commandNamed("records_query"), stubBackend({}), testAuth(), { siteId: "site_1", collection: "tasks", ...query });
+    await expect(run({ filter: { done: true } })).rejects.toMatchObject({
+      code: "INVALID_QUERY",
+      message: expect.stringMatching(/Unknown field 'filter' \(it takes collection, .*where.*siteId\)/),
+    });
+    await expect(run({ orderBy: [{ field: "due", direction: "desc" }] })).rejects.toMatchObject({
+      message: expect.stringContaining("orderBy.0: Unknown field 'direction' (it takes field, dir)"),
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { oauthSettings, probeProvider, resolveConnectionProbe } from "../dos/shared-api.ts";
 import {
-  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, isValidSiteId, matchProviderByHosts, toFlamingoError,
+  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, isValidSiteId, matchProviderByHosts, siteNotFound, toFlamingoError,
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
 import { getAwsCallerIdentity } from "@flamingo/core";
@@ -99,7 +99,7 @@ async function review(env: Env, auth: AuthContext, db: string, alias: string) {
   }
   assertDatabaseGrant(auth, db);
   const meta = await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseMeta(db);
-  if (!meta) throw new FlamingoError("NOT_FOUND", "Site not found.");
+  if (!meta) throw siteNotFound(db);
   return env.DATABASE_DO.getByName(doNames.site(auth.orgId, db)).connectionRequest(alias, auth.orgId);
 }
 

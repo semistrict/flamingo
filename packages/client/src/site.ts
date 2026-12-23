@@ -19,7 +19,7 @@ import {
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
-import { validateLiveQueryOptions } from "./query-eval.ts";
+import { validateSubscription } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import {
   normalizeRpcError,
@@ -187,7 +187,7 @@ export class BridgeTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
-    validateLiveQueryOptions(frame);
+    validateSubscription(frame);
     const subscription = this.bridge.subscribe(frame, onFrame);
     subscription.catch((err: unknown) => {
       const flg = normalizeRpcError(err);

@@ -125,16 +125,16 @@ describe("@flamingo/mcp", () => {
 
     const result = await client.callTool({
       name: "records_query",
-      arguments: { siteId: "db_1", collection: "tasks" },
+      arguments: { siteId: "site_1", collection: "tasks" },
     });
 
     expect(result.isError).toBeFalsy();
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ nextCursor: null });
     expect(recordsQuery).toHaveBeenCalledWith(auth, {
-      siteId: "db_1",
+      siteId: "site_1",
       query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 25, explain: false },
     });
-    expect(recordToolCall).toHaveBeenCalledWith(auth, "records_query", "db_1");
+    expect(recordToolCall).toHaveBeenCalledWith(auth, "records_query", "site_1");
   });
 
   it("delivers a validated team membership change to the organization backend", async () => {
@@ -157,17 +157,17 @@ describe("@flamingo/mcp", () => {
     const client = await connect({
       backend: stubBackend({
         rulesGet: async () => {
-          throw new FlamingoError("NOT_FOUND", "No database 'db_x'.");
+          throw new FlamingoError("NOT_FOUND", "No database 'site_x'.");
         },
       }),
       auth: testAuth(),
     });
 
-    const result = await client.callTool({ name: "rules_inspect", arguments: { siteId: "db_x" } });
+    const result = await client.callTool({ name: "rules_inspect", arguments: { siteId: "site_x" } });
 
     expect(result.isError).toBe(true);
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
-      error: { code: "NOT_FOUND", message: "No database 'db_x'." },
+      error: { code: "NOT_FOUND", message: "No database 'site_x'." },
     });
   });
 
@@ -221,7 +221,7 @@ describe("@flamingo/mcp", () => {
       hasTouch: false,
       title: "Team Board",
       route: "/",
-      siteUrl: "https://flamingo.test/sites/org_1/db_1/",
+      siteUrl: "https://flamingo.test/sites/org_1/site_1/",
       status: 200,
       colorScheme: "dark",
       as: "caller",
@@ -233,7 +233,7 @@ describe("@flamingo/mcp", () => {
 
     const result = await client.callTool({
       name: "site_preview",
-      arguments: { siteId: "db_1", width: 728, colorScheme: "dark" },
+      arguments: { siteId: "site_1", width: 728, colorScheme: "dark" },
     });
 
     expect(result.isError).toBeFalsy();

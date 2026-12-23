@@ -104,6 +104,8 @@ const page = await db.collection("projects/prj_1/tasks").query({
 });
 ```
 
+`dir` is `"asc"` (the default) or `"desc"`. A field that queries do not have, such as `filter` or `direction`, fails with `INVALID_QUERY` and the ones they do.
+
 ### Supported Filter Operators
 
 | Operator | Meaning |

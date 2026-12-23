@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { FlamingoError, hasScope, type AuthContext } from "@flamingo/protocol";
 import type { FlamingoBackend } from "./backend.ts";
+import { withSiteIds } from "./site-reference.ts";
 
 /** A scope a command needs: one scope, or any one of several. */
 export type ScopeRequirement = string | readonly string[];
@@ -80,7 +81,7 @@ export function assertScopes(
 /**
  * Run `command` from untrusted JSON, the way every entrypoint does: check the caller's scopes,
  * then its other permissions (`authorize`), validate `rawInput` against the command's input
- * schema, then run it. `onValidated` runs just before the command (e.g. to meter the call).
+ * schema, look up the sites it names, then run it. `onValidated` runs just before the command (e.g. to meter the call).
  * Failures are `FlamingoError`s, ready for the canonical error envelope.
  */
 export async function runCommand<TName extends string, TInput extends z.ZodObject, TOutput>(
@@ -110,8 +111,9 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
       hint: `Fix the fields in details.issues and retry. ${command.name}'s description lists every field it takes.`,
     });
   }
-  const siteId = parsed.data.siteId;
+  const input = await withSiteIds(backend, auth, parsed.data);
+  const { siteId } = input;
   const caller = typeof siteId === "string" && options.siteAuth ? await options.siteAuth(siteId) : auth;
-  await options.onValidated?.(parsed.data, caller);
-  return command.run(backend, caller, parsed.data);
+  await options.onValidated?.(input, caller);
+  return command.run(backend, caller, input);
 }

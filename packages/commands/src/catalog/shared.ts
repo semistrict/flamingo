@@ -11,7 +11,7 @@ export async function siteAuthoring(backend: FlamingoBackend, auth: AuthContext)
   };
 }
 
-export const siteId = z.string().min(1);
+export const siteId = z.string().min(1).describe("The site's ID, name or slug.");
 
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
 
