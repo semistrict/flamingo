@@ -1,4 +1,5 @@
 import type { RpcSessionOptions } from "capnweb";
+import "./globals.ts";
 import type { DurableObjectConstructor, NodeDurableObjectInstance } from "./sqlite-do.ts";
 
 /**
