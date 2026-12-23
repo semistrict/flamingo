@@ -89,8 +89,9 @@ const COLLAB_CSS = `
     font-weight: 500;
     line-height: 1.35;
     color: #0b0c14;
-    max-width: 230px;
-    overflow-wrap: anywhere;
+    width: max-content;
+    max-width: 240px;
+    overflow-wrap: break-word;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.22);
   }
   .collab-cursor-chat.visible {
