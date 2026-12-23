@@ -99,6 +99,15 @@ export interface EmulatedUserHandle {
   mcpCall<T = Record<string, unknown>>(tool: string, args?: Record<string, unknown>): Promise<T>;
 }
 
+export interface EmulatedAgentHandle {
+  readonly agentId: string;
+  readonly name: string;
+  readonly kind: "coding" | "runtime";
+  readonly accessToken: string;
+  /** Create a `@flamingo/client` SDK instance acting as this registered agent. */
+  client(siteId?: string): FlamingoClient;
+}
+
 export interface EmulatorHandle {
   readonly url: string;
   readonly host: string;
@@ -114,6 +123,8 @@ export interface EmulatorHandle {
   listUsers(): EmulatedUserSummary[];
   /** Provision or update an emulated user (supports custom orgRoles, siteRoles, and separate orgs). */
   createUser(spec: ProjectDevUserSpec): Promise<EmulatedUserHandle>;
+  /** Register an emulated agent in OrgDO + MemberDO and mint its OAuth 2.1 access token. */
+  createAgent(spec: { name: string; kind?: "coding" | "runtime"; scopes?: string[] }): Promise<EmulatedAgentHandle>;
   /** Update an emulated user's orgRoles and/or siteRoles live in MemberDO + DatabaseDO. */
   updateUserRoles(
     handle: string,
@@ -605,6 +616,56 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     createUser: async (spec) => {
       const created = await userStore.upsertUser(spec);
       return makeUserHandle(created.handle);
+    },
+    createAgent: async ({ name, kind = "runtime", scopes = ["*"] }) => {
+      const orgStub = orgNs.getByName(doNames.org(orgId)) as unknown as {
+        registerAgent(input: { name: string; kind: "coding" | "runtime"; scopes: string[] }): Promise<{
+          agentId: string;
+          clientId: string;
+          clientSecret: string;
+        }>;
+        exchangeAgentClientCredentials(input: {
+          clientId: string;
+          clientSecret: string;
+          scope?: string;
+        }): Promise<{ access_token: string }>;
+      };
+      const registered = await orgStub.registerAgent({ name, kind, scopes });
+      const memberStub = memberNs.getByName(doNames.member(orgId, registered.agentId)) as unknown as {
+        upsertMember(input: {
+          orgId: string;
+          principalId: string;
+          principalType: "agent";
+          roles: string[];
+          siteGrants: string[];
+        }): Promise<unknown>;
+      };
+      await memberStub.upsertMember({
+        orgId,
+        principalId: registered.agentId,
+        principalType: "agent",
+        roles: ["member"],
+        siteGrants: ["*"],
+      });
+      const tokenRes = await orgStub.exchangeAgentClientCredentials({
+        clientId: registered.clientId,
+        clientSecret: registered.clientSecret,
+        scope: scopes.join(" "),
+      });
+      return {
+        agentId: registered.agentId,
+        name,
+        kind,
+        accessToken: tokenRes.access_token,
+        client: (targetSiteId = siteId) =>
+          createClient({
+            url: origin,
+            orgId,
+            siteId: targetSiteId,
+            getToken: () => tokenRes.access_token,
+            cache: false,
+          }),
+      };
     },
     updateUserRoles: async (handle, patch, targetSiteId) => {
       const updated = await userStore.updateUserRoles(handle, patch, targetSiteId);

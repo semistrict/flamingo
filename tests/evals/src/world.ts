@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import type { FlamingoClient } from "@flamingo/client";
+import { createClient, type FlamingoClient } from "@flamingo/client";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
 import { openSite, type OpenSite } from "./browser.ts";
 import type { EvalTask } from "./task.ts";
@@ -44,6 +44,41 @@ export class World {
   /** The site's database, as the member with this handle (`owner` is whom the agent acts for). */
   as(handle: string): FlamingoClient {
     return this.emulator.asUser(handle).client();
+  }
+
+  /** The site's database, as a coding agent acting on behalf of the member with this handle. */
+  asAgent(handle: string, agentName: string): FlamingoClient {
+    const user = this.emulator.asUser(handle);
+    return createClient({
+      url: this.emulator.url,
+      orgId: this.emulator.orgId,
+      siteId: this.emulator.siteId,
+      getToken: () => user.apiKey,
+      agentName,
+      cache: false,
+    });
+  }
+
+  /** Register an autonomous runtime agent (no human controller) and return its SDK client. */
+  async createRuntimeAgent(name: string): Promise<FlamingoClient> {
+    const agent = await this.emulator.createAgent({ name, kind: "runtime", scopes: ["*"] });
+    return agent.client();
+  }
+
+  /** Names of non-empty collections currently stored in the site's database. */
+  async collections(): Promise<string[]> {
+    const summary = await this.emulator
+      .asUser("owner")
+      .mcpCall<{ collections?: Array<{ name?: string; path?: string; count?: number; documentCount?: number }> }>(
+        "site_inspect",
+        {
+          siteId: this.emulator.siteId,
+          section: "summary",
+        },
+      );
+    return (summary.collections ?? [])
+      .filter((col) => (col.count ?? col.documentCount ?? 1) > 0)
+      .map((col) => col.name ?? col.path ?? "unknown");
   }
 
   /** Create documents as the owner. */

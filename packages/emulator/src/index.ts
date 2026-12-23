@@ -1,5 +1,6 @@
 export {
   startEmulator,
+  type EmulatedAgentHandle,
   type EmulatedUserHandle,
   type EmulatorHandle,
   type StartEmulatorOptions,

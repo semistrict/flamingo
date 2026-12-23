@@ -1,4 +1,5 @@
 import type { EvalTask } from "../task.ts";
+import { collabBoard } from "./collab-board.ts";
 import { guestbook } from "./guestbook.ts";
 import { openDealsReport } from "./open-deals-report.ts";
 import { ordersLookup } from "./orders-lookup.ts";
@@ -15,4 +16,5 @@ export const TASKS: readonly EvalTask[] = [
   ordersLookup,
   suggestionBox,
   guestbook,
+  collabBoard,
 ];

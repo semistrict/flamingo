@@ -164,14 +164,21 @@ const room = db.presence<{ cursor: { x: number; y: number } | null }>("canvas:ma
   initialState: { cursor: null },
 });
 
-const unsub = room.subscribe(({ status, self, others }) => renderCursors(others));
+// Snapshot: { status, selfPeerId, self, others, peers, error }
+// Each peer: { peerId, uid, name, initials, state, joinedAt, updatedAt,
+//              principalType?, agent?: { id, name, handle, kind, controlledBy: { uid, name } | null } | null }
+const unsub = room.subscribe(({ status, self, others, peers }) => renderPeers(peers));
 room.update({ cursor: { x: 120, y: 240 } }); // throttled & coalesced shallow merge
-room.onEvent<{ emoji: string }>("reaction", (msg) => showBurst(msg.name, msg.payload.emoji));
+
+// Broadcast event msg: { room, peerId, uid, name, principalType?, agent?, event, payload, sentAt }
+room.onEvent<{ emoji: string }>("reaction", (msg) => showBurst(msg.name, msg.payload.emoji, msg.agent));
 room.broadcast("reaction", { emoji: "🔥" });
 
 unsub();
 room.close();
 ```
+
+- **Agent participation & verified attribution:** Coding agents connecting with a user's token pass `agentName: "Claude"` to `createClient({ url, orgId, siteId, getToken, agentName })`; headless runtime agents connect with their agent OAuth token. Flamingo stamps server-verified `peer.agent` and `msg.agent` (with `controlledBy: { uid, name }` for human-controlled agents, or `null` when autonomous) so pages can label agents and their controllers reliably without trusting client state.
 
 ## Assets & Partial Text Editing
 
