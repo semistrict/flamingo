@@ -14,6 +14,7 @@ import {
   clearOidcDiscoveryCache,
   clearOidcProvisionCache,
   getPublicSignInInfo,
+  getSignInProvider,
   provisionOidcIdentity,
 } from "../src/sign-in/index.ts";
 import { clearOrgSlugCache, resolveOrgIdBySlug } from "../src/sites/routing.ts";
@@ -968,5 +969,47 @@ describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
     });
 
     expect(await resolveOrgIdBySlug(oidcEnv, "contested-slug", APP_ORIGIN)).toBe(orgAId);
+  });
+
+  it("migrates legacy v1 device grants onto UserDO so JWKS outages retain rotated refresh tokens", async () => {
+    const legacyV1Issuer = "https://idp.legacy-v1-outage.test";
+    const legacyV1Provider = new FakeOidcProvider(legacyV1Issuer);
+    const restoreV1 = legacyV1Provider.install();
+    try {
+      const oidcEnv = makeOidcEnv({ OIDC_ISSUER: legacyV1Issuer });
+      const rt = legacyV1Provider.mintRefreshToken();
+      const sealedV1 = await sealJson(oidcEnv, "device-grant", {
+        v: 1,
+        issuer: legacyV1Issuer,
+        sub: "ls_user_1",
+        providerOrgId: "ls_org_acme",
+        refreshToken: rt,
+      });
+
+      const provider = getSignInProvider(oidcEnv);
+      expect(provider.revalidateGrant).toBeDefined();
+
+      // 1. Cold JWKS + HTTP 503 after token rotation -> throws UPSTREAM_UNAVAILABLE, but UserDO
+      //    has already persisted the rotated refresh token under the deterministic grant ID.
+      legacyV1Provider.jwksOutageMode = "http503";
+      await expect(provider.revalidateGrant!(sealedV1, oidcEnv)).rejects.toMatchObject({
+        code: "UPSTREAM_UNAVAILABLE",
+      });
+
+      // 2. JWKS recovers -> retrying with the SAME stored v1 sealedGrant reuses the migrated UserDO
+      //    grant with its rotated refresh token (zero reuse violations!) and upgrades to v2.
+      legacyV1Provider.jwksOutageMode = null;
+      const upgraded = await provider.revalidateGrant!(sealedV1, oidcEnv);
+      expect(upgraded).not.toBeNull();
+      expect(upgraded).not.toBe(sealedV1);
+      expect(legacyV1Provider.refreshReuseViolations).toBe(0);
+
+      // 3. Subsequent refresh with the upgraded v2 grant also succeeds cleanly.
+      const again = await provider.revalidateGrant!(upgraded!, oidcEnv);
+      expect(again).toBe(upgraded);
+      expect(legacyV1Provider.refreshReuseViolations).toBe(0);
+    } finally {
+      restoreV1();
+    }
   });
 });

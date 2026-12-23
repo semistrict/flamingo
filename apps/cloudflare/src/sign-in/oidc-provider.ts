@@ -26,11 +26,7 @@ import {
   type OidcTokenClaimMap,
 } from "./oidc-config.ts";
 import { getOidcDiscovery, getOidcJwks } from "./oidc-discovery.ts";
-import {
-  isRetryableJwtVerificationError,
-  sealOidcRefreshToken,
-  validateTokenRefreshBody,
-} from "./oidc-refresh.ts";
+import { sealOidcRefreshToken } from "./oidc-refresh.ts";
 import { provisionOidcIdentity } from "./provision.ts";
 import {
   SignInSessionError,
@@ -990,118 +986,69 @@ export class OidcSignInProvider implements SignInProvider {
       return null;
     }
 
+    let userId: string;
+    let grantId: string;
+    let upgradedGrant: string = sealedGrant;
+
     if (grant.v === 2 && grant.kind === "ref") {
-      const result = await env.USER_DO.getByName(doNames.user(grant.userId)).refreshOidcGrant(grant.grantId, {
-        force: true,
-        refreshWindowMs: REFRESH_WINDOW_MS,
-        envOverrides: extractSignInEnvOverrides(env),
-      });
-      if (result.status === "revoked") {
-        return null;
-      }
-      if (result.status === "unreachable") {
-        throw new FlamingoError("UPSTREAM_UNAVAILABLE", result.message, { retryable: true });
-      }
-      if (
-        !this.isOrgAllowed(result.snapshot.providerOrgId) ||
-        result.snapshot.providerOrgId !== grant.providerOrgId
-      ) {
-        return null;
-      }
-      return sealedGrant;
-    }
-
-    if (grant.v !== 1 || !grant.refreshToken) {
-      return null;
-    }
-
-    let response: Response;
-    try {
-      const discovery = await getOidcDiscovery(this.issuer);
-      const body = new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: grant.refreshToken,
-        client_id: this.config.clientId,
-      });
-      if (this.config.clientSecret) {
-        body.set("client_secret", this.config.clientSecret);
-      }
-      response = await fetch(discovery.tokenEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
+      userId = grant.userId;
+      grantId = grant.grantId;
+    } else if (grant.v === 1 && grant.refreshToken) {
+      // Idempotently migrate legacy v1 device grants onto a deterministic UserDO grant BEFORE
+      // contacting the upstream token endpoint, so even a transient JWKS outage after token
+      // rotation retains the rotated refresh token in UserDO for the next retry.
+      userId = await deriveUserId(this.issuer, grant.sub);
+      grantId = `og_dev_${(await sha256Hex(grant.refreshToken)).slice(0, 32)}`;
+      const sealedRefreshToken = await sealOidcRefreshToken(env, grant.refreshToken);
+      await env.USER_DO.getByName(doNames.user(userId)).ensureOidcGrant({
+        grantId,
+        issuer: this.issuer,
+        sub: grant.sub,
+        providerOrgId: grant.providerOrgId,
+        sealedRefreshToken,
+        snapshot: {
+          providerOrgId: grant.providerOrgId,
+          orgName: null,
+          orgSlug: null,
+          name: null,
+          username: null,
+          email: null,
+          roles: this.config.defaultRoles.length > 0 ? [...this.config.defaultRoles] : ["member"],
+          expiresAt: 0,
         },
-        body,
-        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
       });
-    } catch (err) {
-      throw new FlamingoError(
-        "UPSTREAM_UNAVAILABLE",
-        `${this.name} is temporarily unreachable; cannot verify device login.`,
-        { retryable: true, cause: err },
-      );
-    }
-
-    if (response.status >= 500 || response.status === 429) {
-      throw new FlamingoError(
-        "UPSTREAM_UNAVAILABLE",
-        `${this.name} returned HTTP ${response.status} while refreshing device login.`,
-        { retryable: true },
-      );
-    }
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      const v2Grant: SealedDeviceGrant = {
+        v: 2,
+        kind: "ref",
+        issuer: this.issuer,
+        userId,
+        grantId,
+        sub: grant.sub,
+        providerOrgId: grant.providerOrgId,
+      };
+      upgradedGrant = await sealJson(env, "device-grant", v2Grant);
+    } else {
       return null;
     }
-    if (!response.ok) {
-      throw new FlamingoError(
-        "UPSTREAM_UNAVAILABLE",
-        `${this.name} returned unexpected HTTP ${response.status} while refreshing device login.`,
-        { retryable: true },
-      );
-    }
 
-    const rawBody = await response.json().catch(() => null);
-    const parsed = validateTokenRefreshBody(rawBody, this.name);
-    if (parsed.status === "revoked") {
+    const result = await env.USER_DO.getByName(doNames.user(userId)).refreshOidcGrant(grantId, {
+      force: true,
+      refreshWindowMs: REFRESH_WINDOW_MS,
+      envOverrides: extractSignInEnvOverrides(env),
+    });
+    if (result.status === "revoked") {
       return null;
     }
-    if (parsed.status === "unreachable") {
-      throw new FlamingoError("UPSTREAM_UNAVAILABLE", parsed.message, { retryable: true });
+    if (result.status === "unreachable") {
+      throw new FlamingoError("UPSTREAM_UNAVAILABLE", result.message, { retryable: true });
     }
-
-    let nextOrgId = grant.providerOrgId;
-    if (parsed.idToken) {
-      try {
-        const claims = await this.verifyIdTokenJwt(parsed.idToken, [this.config.clientId]);
-        const extracted = this.extractIdentityFields(claims, this.config.claims.idToken);
-        if (!extracted.sub || extracted.sub !== grant.sub) {
-          return null;
-        }
-        nextOrgId = extracted.providerOrgId ?? grant.providerOrgId;
-        if (!this.isOrgAllowed(nextOrgId) || nextOrgId !== grant.providerOrgId) {
-          return null;
-        }
-      } catch (err) {
-        if (isRetryableJwtVerificationError(err)) {
-          throw new FlamingoError(
-            "UPSTREAM_UNAVAILABLE",
-            `${this.name} JWKS verification temporarily unavailable while refreshing device login.`,
-            { retryable: true, cause: err },
-          );
-        }
-        return null;
-      }
+    if (
+      !this.isOrgAllowed(result.snapshot.providerOrgId) ||
+      result.snapshot.providerOrgId !== grant.providerOrgId
+    ) {
+      return null;
     }
-
-    const nextGrant: SealedDeviceGrant = {
-      v: 1,
-      issuer: this.issuer,
-      sub: grant.sub,
-      providerOrgId: nextOrgId,
-      refreshToken: parsed.refreshToken ?? grant.refreshToken,
-    };
-    return sealJson(env, "device-grant", nextGrant);
+    return upgradedGrant;
   }
 
   async resolveOrgSlug(slug: string, _primaryOrigin: string, env: Env): Promise<string | null> {
