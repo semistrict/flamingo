@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { LocalWebSocket, LocalWebSocketRequestResponsePair } from "./websockets.ts";
 
 /**
@@ -264,7 +264,10 @@ export class NodeDurableObjectContext {
       equals: (other: LocalDurableObjectId) => other.toString() === hexId,
     };
 
-    this.#db = new DatabaseSync(filePath);
+    // Loaded only now: Node 22 prints a warning on loading it, and the CLI bundles this module
+    // though only `flamingo dev` opens a database.
+    const sqlite = process.getBuiltinModule("node:sqlite");
+    this.#db = new sqlite.DatabaseSync(filePath);
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;");
     const sql = new NodeSqlStorage(this.#db, filePath);
 
