@@ -352,6 +352,22 @@ export async function handleMessage(
     await ctx.auth.handlePresenceFrame(ws, attachment, frame);
     return;
   }
+  if (frame.op === "presence_join") {
+    await ctx.auth.handlePresenceRoomJoin(ws, attachment, frame);
+    return;
+  }
+  if (frame.op === "presence_state") {
+    ctx.auth.handlePresenceRoomState(ws, attachment, frame);
+    return;
+  }
+  if (frame.op === "presence_broadcast") {
+    ctx.auth.handlePresenceRoomBroadcast(ws, attachment, frame);
+    return;
+  }
+  if (frame.op === "presence_leave") {
+    ctx.auth.handlePresenceRoomLeave(ws, attachment, frame);
+    return;
+  }
   if (frame.op === "unsubscribe") {
     handleUnsubscribeFrame(ctx, ws, attachment, frame.subId);
     return;

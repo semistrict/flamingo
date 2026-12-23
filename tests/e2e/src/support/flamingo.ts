@@ -55,6 +55,8 @@ export interface Org {
   baseUrl: string;
   orgId: string;
   ownerUserId: string;
+  /** The bootstrapped admin agent's principal ID (also has a real MemberDO in this org). */
+  agentId: string;
   /** The owner's API key (all scopes), which signs them in where there is no Bouncer. */
   ownerApiKey: string;
   /** OAuth 2.1 access token of the organization's admin agent (all scopes). */
@@ -100,6 +102,7 @@ export async function bootstrapOrg(baseUrl: string, name = "E2E Org"): Promise<O
     baseUrl,
     orgId: boot.orgId,
     ownerUserId: boot.ownerUserId,
+    agentId: boot.agent.agentId,
     ownerApiKey: boot.ownerApiKey,
     token,
     mcp: new McpClient(baseUrl, token),

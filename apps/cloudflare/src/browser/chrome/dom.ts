@@ -114,7 +114,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 
 const PALETTE = ["#f472b6", "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#2dd4bf", "#818cf8"];
 
-function colorForId(id: string | null): string {
+export function colorForId(id: string | null): string {
   let h = 2166136261;
   const s = String(id || "guest");
   for (let i = 0; i < s.length; i++) {

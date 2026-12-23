@@ -179,6 +179,41 @@ const unsub = tasks.subscribe(
 unsub();
 ```
 
+## Realtime Presence Rooms (`db.presence`)
+
+Join an ephemeral presence room over the client's existing multiplexed WebSocket for multiplayer cursors, active selections, typing indicators, or fire-and-forget broadcasts (zero SQLite writes). Works identically in both `createClient()` and hosted pages (`createSiteClient()`):
+
+```ts
+const room = db.presence<{ cursor: { x: number; y: number } | null; editingId?: string }>("canvas:main", {
+  initialState: { cursor: null },
+  throttleMs: 33, // default ~30Hz leading+trailing coalescing for update()
+});
+
+// Standard external-store contract (compatible with vanilla JS, React useSyncExternalStore, Preact, Solid)
+const unsub = room.subscribe(({ status, self, others, peers }) => {
+  renderRemoteCursors(others);
+});
+
+// Shallow-merge partial state (throttled & coalesced cleanly; local `self` updates at 0ms)
+room.update({ cursor: { x: 240, y: 180 } });
+
+// Replace full room state immediately
+room.setState({ cursor: null });
+
+// Fire-and-forget ephemeral broadcasts (reactions, pings, live strokes)
+const offReaction = room.onEvent<{ emoji: string }>("reaction", (msg) => {
+  spawnBurst(msg.name, msg.payload.emoji);
+});
+room.broadcast("reaction", { emoji: "🔥" });
+
+// Clean up
+offReaction();
+unsub();
+room.close();
+```
+
+In hosted pages (`createSiteClient()`), room names starting with `flamingo:` are reserved for the Flamingo Shell's built-in collaboration overlays.
+
 ## Stored Bindings (`db.env()`)
 
 `db.env()` gives you the database's `env`, as you, over one connection (Cap'n Web: a hosted page's shell bridge, or a WebSocket of its own for `createClient()`): `env.CALLER` (who you are), `env.DB` (the database as you, Security Rules enforced) and each stored binding (`flamingo:bindings`) that `allow invoke` admits you to, by name. A binding is a live object: call its methods, and those of the objects they return, directly; calls on a result you have not awaited are pipelined. See [code.md](../apps/cloudflare/src/docs/code.md#pages-and-clients-dbenv).

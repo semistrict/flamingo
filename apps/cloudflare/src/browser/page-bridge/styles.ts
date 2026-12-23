@@ -153,16 +153,18 @@ export function createPageBridgeDom(): PageBridgeDom {
 
   const pinsLayer = document.createElement("div");
   pinsLayer.className = "layer";
+  const collabLayer = document.createElement("div");
+  collabLayer.className = "layer";
   const diagramOutline = document.createElement("div");
   diagramOutline.className = "diagram-outline";
   const visualBar = document.createElement("div");
   visualBar.className = "visual-bar";
   const selBar = document.createElement("div");
   selBar.className = "sel-bar";
-  shadow.append(style, diagramOutline, pinsLayer, visualBar, selBar);
+  shadow.append(style, diagramOutline, pinsLayer, collabLayer, visualBar, selBar);
   document.body.appendChild(host);
 
-  return { host, shadow, pinsLayer, diagramOutline, visualBar, selBar };
+  return { host, shadow, pinsLayer, collabLayer, diagramOutline, visualBar, selBar };
 }
 
 export function pulseAt(shadow: ShadowRoot, x: number, y: number): void {

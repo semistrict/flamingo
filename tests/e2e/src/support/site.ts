@@ -17,9 +17,17 @@ async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<
   return `${b64u(iv)}.${b64u(new Uint8Array(ct))}`;
 }
 
-/** Give `page` a site preview cookie for one database of `org`, as its owner (a non-admin member). */
-export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">, databaseId: string, ttlMs = 5 * 60_000): Promise<void> {
-  const uid = org.ownerUserId;
+/** Give `page` a site preview cookie for one database of `org`, as its owner (or an explicit org member). */
+export async function signInToSite(
+  page: Page,
+  org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">,
+  databaseId: string,
+  ttlMs = 5 * 60_000,
+  viewer?: { uid?: string; name?: string; principalType?: "user" | "agent" },
+): Promise<void> {
+  const uid = viewer?.uid ?? org.ownerUserId;
+  const principalType = viewer?.principalType ?? "user";
+  const name = viewer?.name ?? "Owner";
   const token = await sealSitePreviewCookie(E2E_SECRETS.SESSION_SECRET, {
     v: 1,
     orgId: org.orgId,
@@ -28,14 +36,14 @@ export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId
     exp: Date.now() + ttlMs,
     auth: {
       orgId: org.orgId,
-      principalType: "user",
+      principalType,
       uid,
       issuer: null,
       member: { id: `mem_${org.orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
       dbRoles: [],
       agent: null,
       session: null,
-      claims: { name: "Owner" },
+      claims: { name },
       scopes: ["*"],
     },
   });

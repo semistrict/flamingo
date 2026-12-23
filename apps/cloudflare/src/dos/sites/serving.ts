@@ -118,6 +118,7 @@ export async function resolveSitePage(
 
   const hideChrome = data.hideChrome === true;
   const commentsDisabled = data.comments === false;
+  const presenceDisabled = data.presence === false;
   const themeMode: PageThemeMode | undefined =
     data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
   const viewerIsOwner = isDatabaseOwner(hydrated);
@@ -138,6 +139,7 @@ export async function resolveSitePage(
       viewerIsOwner,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(commentsDisabled ? { comments: false } : {}),
+      ...(presenceDisabled ? { presence: false } : {}),
       ...(themeMode ? { themeMode } : {}),
       object: resolved.object,
     };
@@ -154,6 +156,7 @@ export async function resolveSitePage(
     viewerIsOwner,
     ...(hideChrome ? { hideChrome: true } : {}),
     ...(commentsDisabled ? { comments: false } : {}),
+    ...(presenceDisabled ? { presence: false } : {}),
     ...(themeMode ? { themeMode } : {}),
     body: typeof data.body === "string" ? data.body : "",
   };

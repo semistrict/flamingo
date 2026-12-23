@@ -12,6 +12,7 @@ import {
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
   type OrgRpcApi,
+  type PresenceServerFrame,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
 import { validateLiveQueryOptions } from "./query-eval.ts";
@@ -32,6 +33,12 @@ export interface RpcHandles {
   db: DatabaseHandle;
 }
 
+export interface PresenceRoomHandle {
+  updateState(state: Record<string, unknown>, merge: boolean): void;
+  broadcast(event: string, payload?: unknown, includeSelf?: boolean): void;
+  close(): void;
+}
+
 export interface FlamingoTransport {
   /** Run (pipelined) calls on the database capability. */
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T>;
@@ -46,6 +53,12 @@ export interface FlamingoTransport {
   uploadAsset(data: UploadBody, filename: string, mimeType: string): Promise<{ $asset: string }>;
   /** Open a live query; returns a function that closes it. */
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void;
+  /** Join an ephemeral presence room over the multiplexed realtime connection. */
+  joinPresence(
+    room: string,
+    opts: { initialState?: Record<string, unknown>; name?: string },
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): PresenceRoomHandle;
   /** Optional persistent cache backing instant live-query hydration + `afterSeq` delta resume. */
   readonly cache?: FlamingoCacheStorage;
 }
@@ -91,12 +104,21 @@ interface ActiveRealtimeSub {
   handshakeErrorNotified: boolean;
 }
 
+interface ActivePresenceRoom {
+  room: string;
+  name?: string;
+  latestState: Record<string, unknown>;
+  onFrame: (frame: PresenceServerFrame) => void;
+  handshakeErrorNotified: boolean;
+}
+
 /**
- * Multiplexes all live-query subscriptions for one `HttpTransport` over a single WebSocket,
- * automatically reconnecting with exponential backoff and gapless `afterSeq` catch-up.
+ * Multiplexes all live-query subscriptions and presence rooms for one `HttpTransport` over a
+ * single WebSocket, automatically reconnecting with exponential backoff and gapless `afterSeq` catch-up.
  */
 class SharedRealtimeSocket {
   private readonly subs = new Map<string, ActiveRealtimeSub>();
+  private readonly rooms = new Map<string, Set<ActivePresenceRoom>>();
   private ws: WebSocket | null = null;
   private authReady = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,18 +172,102 @@ class SharedRealtimeSocket {
       if (this.ws && this.ws.readyState === this.ws.OPEN) {
         this.ws.send(JSON.stringify({ op: "unsubscribe", subId: frame.subId }));
       }
-      if (this.subs.size === 0) {
+      if (this.subs.size === 0 && this.rooms.size === 0) {
         this.teardown();
       }
     };
   }
 
-  private sendFrame(ws: WebSocket, frame: LiveQuerySubscribeFrame): void {
+  joinPresence(
+    room: string,
+    opts: { initialState?: Record<string, unknown>; name?: string },
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): PresenceRoomHandle {
+    const entry: ActivePresenceRoom = {
+      room,
+      ...(opts.name ? { name: opts.name } : {}),
+      latestState: { ...(opts.initialState ?? {}) },
+      onFrame,
+      handshakeErrorNotified: false,
+    };
+    let set = this.rooms.get(room);
+    if (!set) {
+      set = new Set();
+      this.rooms.set(room, set);
+    }
+    set.add(entry);
+
+    if (this.ws && this.authReady) {
+      this.sendRaw(this.ws, {
+        op: "presence_join",
+        room,
+        state: entry.latestState,
+        ...(entry.name ? { name: entry.name } : {}),
+      });
+    } else if (!this.ws && !this.reconnectTimer) {
+      this.open();
+    }
+
+    let closed = false;
+    return {
+      updateState: (state, merge) => {
+        if (closed) return;
+        entry.latestState = merge ? { ...entry.latestState, ...state } : { ...state };
+        if (this.ws && this.authReady && this.ws.readyState === this.ws.OPEN) {
+          this.sendRaw(this.ws, {
+            op: "presence_state",
+            room,
+            state,
+            ...(merge ? { merge: true } : {}),
+          });
+        }
+      },
+      broadcast: (event, payload, includeSelf) => {
+        if (closed) return;
+        if (this.ws && this.authReady && this.ws.readyState === this.ws.OPEN) {
+          this.sendRaw(this.ws, {
+            op: "presence_broadcast",
+            room,
+            event,
+            ...(payload !== undefined ? { payload } : {}),
+            ...(includeSelf ? { includeSelf: true } : {}),
+          });
+        }
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        const members = this.rooms.get(room);
+        if (members) {
+          members.delete(entry);
+          if (members.size === 0) {
+            this.rooms.delete(room);
+            if (this.ws && this.ws.readyState === this.ws.OPEN) {
+              this.sendRaw(this.ws, { op: "presence_leave", room });
+            }
+          }
+        }
+        if (this.subs.size === 0 && this.rooms.size === 0) {
+          this.teardown();
+        }
+      },
+    };
+  }
+
+  private sendRaw(ws: WebSocket, frame: unknown): void {
     try {
       ws.send(JSON.stringify(frame));
     } catch {
       // Socket closed mid-send; close handler will reconnect.
     }
+  }
+
+  private sendFrame(ws: WebSocket, frame: LiveQuerySubscribeFrame): void {
+    this.sendRaw(ws, frame);
+  }
+
+  private hasActiveConsumers(): boolean {
+    return this.subs.size > 0 || this.rooms.size > 0;
   }
 
   private resume(ws: WebSocket, replacing = false): void {
@@ -184,6 +290,20 @@ class SharedRealtimeSocket {
       sub.awaitingSync = outbound.afterSeq !== undefined;
       sub.pendingReplayMaxSeq = undefined;
       this.sendFrame(ws, outbound);
+    }
+    for (const [room, entries] of [...this.rooms.entries()]) {
+      let mergedState: Record<string, unknown> = {};
+      let name: string | undefined;
+      for (const entry of entries) {
+        mergedState = { ...mergedState, ...entry.latestState };
+        if (!name && entry.name) name = entry.name;
+      }
+      this.sendRaw(ws, {
+        op: "presence_join",
+        room,
+        state: mergedState,
+        ...(name ? { name } : {}),
+      });
     }
   }
 
@@ -215,9 +335,12 @@ class SharedRealtimeSocket {
 
   private failAuth(error: Extract<LiveQueryServerFrame, { op: "error" }>): void {
     const active = [...this.subs.values()];
+    const activeRooms = [...this.rooms.values()].flatMap((set) => [...set]);
     this.subs.clear();
+    this.rooms.clear();
     this.teardown();
     for (const sub of active) sub.onFrame({ ...error, subId: sub.frame.subId });
+    for (const room of activeRooms) room.onFrame({ ...error, room: room.room });
   }
 
   private async refreshToken(ws: WebSocket): Promise<void> {
@@ -258,7 +381,7 @@ class SharedRealtimeSocket {
   }
 
   private open(): void {
-    if (this.subs.size === 0) return;
+    if (!this.hasActiveConsumers()) return;
     const ws = new this.WsCtor(this.url);
     this.ws = ws;
     this.authReady = false;
@@ -269,6 +392,9 @@ class SharedRealtimeSocket {
       opened = true;
       this.consecutiveHandshakeFailures = 0;
       for (const sub of this.subs.values()) sub.handshakeErrorNotified = false;
+      for (const entries of this.rooms.values()) {
+        for (const entry of entries) entry.handshakeErrorNotified = false;
+      }
       let token: string | null | undefined;
       try {
         token = await this.getToken?.();
@@ -330,8 +456,29 @@ class SharedRealtimeSocket {
         return;
       }
       if (parsed.op === "pong" || parsed.op === "presence") return;
+      if (
+        parsed.op === "presence_snapshot" ||
+        parsed.op === "presence_peer_joined" ||
+        parsed.op === "presence_peer_updated" ||
+        parsed.op === "presence_peer_left" ||
+        parsed.op === "presence_event"
+      ) {
+        const listeners = this.rooms.get(parsed.room);
+        if (listeners) {
+          for (const entry of [...listeners]) entry.onFrame(parsed);
+        }
+        return;
+      }
 
       const subId = "subId" in parsed ? parsed.subId : undefined;
+      const roomName = parsed.op === "error" ? parsed.room : undefined;
+      if (parsed.op === "error" && roomName) {
+        const listeners = this.rooms.get(roomName);
+        if (listeners) {
+          for (const entry of [...listeners]) entry.onFrame(parsed);
+        }
+        return;
+      }
       // Never route a late frame from a closed subscription to another subscriber.
       const target = subId ? this.subs.get(subId) : undefined;
       if (subId && !target) return;
@@ -384,6 +531,9 @@ class SharedRealtimeSocket {
         for (const sub of [...this.subs.values()]) {
           sub.onFrame(parsed);
         }
+        for (const entries of [...this.rooms.values()]) {
+          for (const entry of [...entries]) entry.onFrame(parsed);
+        }
       }
     });
 
@@ -406,9 +556,22 @@ class SharedRealtimeSocket {
               hint: "Check network connectivity, server URL, and authentication credentials, then resync.",
             });
           }
+          for (const entries of [...this.rooms.values()]) {
+            for (const entry of [...entries]) {
+              if (entry.handshakeErrorNotified) continue;
+              entry.handshakeErrorNotified = true;
+              entry.onFrame({
+                op: "error",
+                room: entry.room,
+                code: "UPSTREAM_UNAVAILABLE",
+                message,
+                hint: "Check network connectivity, server URL, and authentication credentials.",
+              });
+            }
+          }
         }
       }
-      if (this.subs.size > 0) {
+      if (this.hasActiveConsumers()) {
         this.scheduleReconnect();
       }
     });
@@ -428,7 +591,7 @@ class SharedRealtimeSocket {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer || this.subs.size === 0) return;
+    if (this.reconnectTimer || !this.hasActiveConsumers()) return;
     const delayMs = Math.min(250 * 2 ** this.reconnectAttempts, 10_000);
     this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
@@ -572,8 +735,7 @@ export class HttpTransport implements FlamingoTransport {
     return { $asset: intent.assetId };
   }
 
-  subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
-    validateLiveQueryOptions(frame);
+  private ensureRealtime(): SharedRealtimeSocket {
     if (!this.realtime) {
       const query = this.config.enforceRules ? "?enforceRules=1" : this.config.mode === "embed" ? `?${EMBED_PARAMETER}=1` : "";
       this.realtime = new SharedRealtimeSocket(
@@ -583,6 +745,19 @@ export class HttpTransport implements FlamingoTransport {
         this.config.sessionId,
       );
     }
-    return this.realtime.subscribe(frame, onFrame);
+    return this.realtime;
+  }
+
+  subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
+    validateLiveQueryOptions(frame);
+    return this.ensureRealtime().subscribe(frame, onFrame);
+  }
+
+  joinPresence(
+    room: string,
+    opts: { initialState?: Record<string, unknown>; name?: string },
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): PresenceRoomHandle {
+    return this.ensureRealtime().joinPresence(room, opts, onFrame);
   }
 }

@@ -37,7 +37,8 @@ import { mountCommentsControls } from "./controls.ts";
 import { createCommentsSidebarView } from "./sidebar.ts";
 import { createCommentsStore } from "./store.ts";
 import { COMMENTS_SIDEBAR_WIDTH_PX } from "./styles.ts";
-import { buildOverlaySpecs, connectCommentsPageBridge, countOpenOnRoute, startCommentsSync } from "./sync.ts";
+import type { PageBridgeCommentsConsumer } from "../shell/page-bridge-hub.ts";
+import { buildOverlaySpecs, countOpenOnRoute, startCommentsSync } from "./sync.ts";
 
 const OWNER_ID = "comments";
 const NS = RESERVED_COMMENTS_COLLECTION;
@@ -47,7 +48,8 @@ const VISUAL_ACTIONS = [
 ];
 
 export interface CommentsHandle {
-  connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi>;
+  readonly callbacks: PageBridgeCommentsConsumer;
+  attachPageBridge(bridge: RpcStub<PageBridgeRpcApi>): void;
   routeChanged(route: string): void;
   pageUnloaded(): void;
 }
@@ -68,7 +70,6 @@ export function mountComments(opts: {
   let draftAnchor: PageAnchor | null = null;
   let activeComposer: ActiveComposerHandle | null = null;
   let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
-  let pageBridgePort: MessagePort | null = null;
   let pendingScroll: { anchor: PageAnchor; itemId: string } | null = null;
   let pendingDeepLinkThreadId: string | null = readDeepLinkedThreadId();
   let snapshotLoaded = false;
@@ -267,26 +268,41 @@ export function mountComments(opts: {
 
   renderAll();
 
+  const callbacks: PageBridgeCommentsConsumer = {
+    onSelectionAction(ownerId, event) {
+      if (ownerId !== OWNER_ID) return;
+      void openComposer(event.anchor, event.x, event.y);
+    },
+    onVisualAction(ownerId, event) {
+      if (ownerId !== OWNER_ID) return;
+      void openComposer(event.anchor, event.x, event.y);
+    },
+    onHighlightClick(ownerId, itemId) {
+      if (ownerId !== OWNER_ID) return;
+      openThread(itemId);
+    },
+    onMarkerClick(ownerId, markerId) {
+      if (ownerId !== OWNER_ID) return;
+      openThread(markerId);
+    },
+    onMarkerHover(ownerId, markerId) {
+      if (ownerId !== OWNER_ID) return;
+      hoveredThreadId = markerId;
+      syncPageOverlays();
+    },
+    onDetachedChange(ownerId, ids) {
+      if (ownerId !== OWNER_ID) return;
+      store.setDetachedIds(ids);
+      sidebar.render();
+    },
+  };
+
   return {
-    connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi> {
-      pageBridgePort?.close();
-      pageBridgePort = port;
-      pageBridge = connectCommentsPageBridge({
-        port,
-        ownerId: OWNER_ID,
-        selectionActions: SELECTION_ACTIONS,
-        visualActions: VISUAL_ACTIONS,
-        onOpenComposer: (anchor, x, y) => void openComposer(anchor, x, y),
-        onOpenThread: openThread,
-        onHoverThread: (markerId) => {
-          hoveredThreadId = markerId;
-          syncPageOverlays();
-        },
-        onDetachedIds: (ids) => {
-          store.setDetachedIds(ids);
-          sidebar.render();
-        },
-      });
+    callbacks,
+    attachPageBridge(bridge: RpcStub<PageBridgeRpcApi>): void {
+      pageBridge = bridge;
+      void bridge.setSelectionActions(OWNER_ID, SELECTION_ACTIONS).catch(() => {});
+      void bridge.setVisualActions(OWNER_ID, VISUAL_ACTIONS).catch(() => {});
       syncPageOverlays();
       if (pendingScroll) {
         const target = pendingScroll;
@@ -295,7 +311,6 @@ export function mountComments(opts: {
           void pageBridge?.scrollTo(target.anchor, { pulse: true, itemId: target.itemId }).catch(() => {});
         }, 80);
       }
-      return pageBridge;
     },
 
     routeChanged(route: string): void {
@@ -306,8 +321,6 @@ export function mountComments(opts: {
 
     pageUnloaded(): void {
       activeComposer?.close();
-      pageBridgePort?.close();
-      pageBridgePort = null;
       pageBridge = null;
     },
   };

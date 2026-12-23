@@ -6,6 +6,7 @@ import {
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
   type PageApiStatus,
+  type PresenceServerFrame,
   type RecordEnvelope,
   type SiteBridgeApi,
 } from "@flamingo/protocol";
@@ -42,6 +43,25 @@ class FakeSubscription extends RpcTarget {
   }
 }
 
+class FakePresenceRoom extends RpcTarget {
+  constructor(
+    private readonly onUpdate: (state: Record<string, unknown>, merge: boolean) => void,
+    private readonly onBroadcast: (event: string, payload?: unknown, includeSelf?: boolean) => void,
+    private readonly onClose: () => void,
+  ) {
+    super();
+  }
+  updateState(state: Record<string, unknown>, merge: boolean) {
+    this.onUpdate(state, merge);
+  }
+  broadcast(event: string, payload?: unknown, includeSelf?: boolean) {
+    this.onBroadcast(event, payload, includeSelf);
+  }
+  close() {
+    this.onClose();
+  }
+}
+
 /** Stands in for the shell's SiteBridge on the other end of the MessagePort. */
 class FakeShellBridge extends RpcTarget {
   uploads: Array<{ filename: string; mimeType: string; bytes: number[]; blob?: true }> = [];
@@ -49,6 +69,10 @@ class FakeShellBridge extends RpcTarget {
   cache = new Map<string, string>();
   subscribedFrames: LiveQuerySubscribeFrame[] = [];
   openedUrls: string[] = [];
+  presenceJoins: Array<{ room: string; initialState?: Record<string, unknown> }> = [];
+  presenceUpdates: Array<{ room: string; state: Record<string, unknown>; merge: boolean }> = [];
+  presenceBroadcasts: Array<{ room: string; event: string; payload?: unknown; includeSelf?: boolean }> = [];
+  presenceClosed: string[] = [];
 
   info() {
     return {
@@ -113,6 +137,64 @@ class FakeShellBridge extends RpcTarget {
     });
   }
 
+  async joinPresence(
+    room: string,
+    initialState: Record<string, unknown> | undefined,
+    onFrame: (frame: PresenceServerFrame) => void,
+  ) {
+    this.presenceJoins.push({ room, initialState });
+    const callback = (onFrame as unknown as RpcStub<(frame: PresenceServerFrame) => void>).dup();
+    queueMicrotask(() => {
+      void callback({
+        op: "presence_snapshot",
+        room,
+        selfPeerId: "sock_self",
+        peers: [
+          {
+            peerId: "sock_self",
+            uid: "usr_1",
+            name: "Ada",
+            initials: "AD",
+            joinedAt: 1,
+            updatedAt: 1,
+            state: initialState ?? {},
+          },
+          {
+            peerId: "sock_bob",
+            uid: "usr_2",
+            name: "Bob",
+            initials: "BO",
+            joinedAt: 2,
+            updatedAt: 2,
+            state: { cursor: { x: 12, y: 34 } },
+          },
+        ],
+      });
+    });
+    return new FakePresenceRoom(
+      (state, merge) => {
+        this.presenceUpdates.push({ room, state, merge });
+      },
+      (event, payload, includeSelf) => {
+        this.presenceBroadcasts.push({ room, event, payload, includeSelf });
+        void callback({
+          op: "presence_event",
+          room,
+          peerId: "sock_bob",
+          uid: "usr_2",
+          name: "Bob",
+          event,
+          payload,
+          sentAt: 99,
+        });
+      },
+      () => {
+        this.presenceClosed.push(room);
+        callback[Symbol.dispose]();
+      },
+    );
+  }
+
   async cacheGet(key: string): Promise<string | null> {
     return this.cache.get(key) ?? null;
   }
@@ -166,6 +248,34 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     expect(snapshots).toEqual([{ titles: ["a"], seq: 7 }]);
     unsubscribe();
     await expect.poll(() => shell.closed.length).toBe(1);
+  });
+
+  it("joins presence rooms over the shell bridge capability and forwards updates, broadcasts, and close", async () => {
+    const shell = new FakeShellBridge();
+    const db = connect(shell);
+
+    const room = db.presence<{ cursor: { x: number; y: number } | null }>("board:1", {
+      initialState: { cursor: null },
+      throttleMs: 0,
+    });
+
+    await expect.poll(() => room.getSnapshot().status).toBe("connected");
+    expect(room.getSnapshot().others).toHaveLength(1);
+    expect(room.getSnapshot().others[0]?.name).toBe("Bob");
+
+    const received: Array<{ event: string; payload: unknown }> = [];
+    room.onEvent("reaction", (msg) => received.push({ event: msg.event, payload: msg.payload }));
+
+    room.update({ cursor: { x: 50, y: 80 } });
+    room.broadcast("reaction", { emoji: "🎉" });
+
+    await expect.poll(() => shell.presenceUpdates.length).toBe(1);
+    expect(shell.presenceUpdates).toEqual([{ room: "board:1", state: { cursor: { x: 50, y: 80 } }, merge: true }]);
+    await expect.poll(() => received.length).toBe(1);
+    expect(received).toEqual([{ event: "reaction", payload: { emoji: "🎉" } }]);
+
+    room.close();
+    await expect.poll(() => shell.presenceClosed).toEqual(["board:1"]);
   });
 
   it("refuses organization operations: pages only reach their own database", async () => {

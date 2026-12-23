@@ -1,4 +1,4 @@
-import type { LiveQueryServerFrame } from "@flamingo/protocol";
+import type { LiveQueryServerFrame, PresenceServerFrame } from "@flamingo/protocol";
 
 export type PresenceUpdate = "connecting" | "offline" | Extract<LiveQueryServerFrame, { op: "presence" }>;
 
@@ -9,6 +9,9 @@ export type PresenceUpdate = "connecting" | "offline" | Extract<LiveQueryServerF
  */
 export class ShellRealtime {
   onPresence?: (update: PresenceUpdate) => void;
+  onRoomFrame?: (frame: PresenceServerFrame) => void;
+  onSocketOpen?: () => void;
+  onSocketClose?: () => void;
   #socket: WebSocket | null = null;
   #ping?: ReturnType<typeof setInterval>;
   #retry?: ReturnType<typeof setTimeout>;
@@ -31,6 +34,20 @@ export class ShellRealtime {
         return new QueryChannel(this.#connect(), this.presence, () => this.#hidden);
       },
     });
+  }
+
+  get isOpen(): boolean {
+    return this.#socket?.readyState === WebSocket.OPEN;
+  }
+
+  sendFrame(frame: unknown): boolean {
+    if (this.#socket?.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.#socket.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   pageChanged(): void {
@@ -65,6 +82,7 @@ export class ShellRealtime {
       if (socket !== this.#socket) return;
       this.#backoff = 1000;
       this.pageChanged();
+      this.onSocketOpen?.();
       this.#ping = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "ping" }));
       }, 25_000);
@@ -74,20 +92,38 @@ export class ShellRealtime {
       // Avoid parsing large snapshots twice. Fall back to parsing if the server
       // changes field order or whitespace.
       const data = String(event.data);
-      if (data.startsWith('{"op":"') && !data.startsWith('{"op":"presence"')) return;
+      if (
+        data.startsWith('{"op":"') &&
+        !data.startsWith('{"op":"presence') &&
+        !(data.startsWith('{"op":"error"') && data.includes('"room"'))
+      ) {
+        return;
+      }
       let frame: LiveQueryServerFrame;
       try {
         frame = JSON.parse(data);
       } catch {
         return;
       }
-      if (frame.op === "presence" && Array.isArray(frame.viewers)) this.onPresence?.(frame);
+      if (frame.op === "presence" && Array.isArray(frame.viewers)) {
+        this.onPresence?.(frame);
+      } else if (
+        frame.op === "presence_snapshot" ||
+        frame.op === "presence_peer_joined" ||
+        frame.op === "presence_peer_updated" ||
+        frame.op === "presence_peer_left" ||
+        frame.op === "presence_event" ||
+        (frame.op === "error" && "room" in frame && typeof frame.room === "string")
+      ) {
+        this.onRoomFrame?.(frame as PresenceServerFrame);
+      }
     });
     socket.addEventListener("close", () => {
       if (socket !== this.#socket || this.#hidden) return;
       this.#socket = null;
       clearInterval(this.#ping);
       this.onPresence?.("offline");
+      this.onSocketClose?.();
       this.#retry = setTimeout(() => this.#connect(), this.#backoff);
       this.#backoff = Math.min(this.#backoff * 2, 15_000);
     });

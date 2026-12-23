@@ -284,7 +284,18 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence, comments) above HTML pages. |
 | `comments` | `boolean` | Set `false` to disable built-in Comments on this HTML page (enabled by default whenever `hideChrome` is not `true`). |
+| `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on this HTML page (enabled by default whenever `hideChrome` is not `true`). |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
+
+## Built-In Live Collaboration (Multiplayer Presence)
+
+Every hosted page with Flamingo chrome enabled automatically includes zero-code multiplayer collaboration powered by ephemeral WebSocket presence rooms (zero SQLite writes, zero cursor/scroll history stored):
+
+- **Live multiplayer cursors:** When two or more colleagues are on the same route, each viewer sees smooth, interpolated colored pointers with name badges, click ripples, and automatic idle fade-out.
+- **Follow / Spotlight mode:** Open the presence bar and click **Follow** next to any teammate to mirror their route navigation and viewport scrolling (with a colored viewport frame and **Following** pill). Manual scrolling, clicking, or pressing `Escape` exits Follow mode immediately.
+- **Cursor chat & quick reactions:** Press `/` (outside text inputs) or click **Cursor chat** in the presence popover to type a live speech bubble attached to your cursor (`Enter` pins it briefly, `Escape` closes). Press `E` or click **React** to send ephemeral emoji bursts (`👍`, `🔥`, `🎉`, `❤️`, `👀`, `👏`).
+- **Live selection & active focus highlights:** Text selections and focused non-password elements are highlighted in each teammate's color so colleagues can see what others are reading or editing.
+- **Controls & opt-out:** Viewers can toggle **Live cursors** on/off anytime from the presence popover (persisted per browser). Page authors can opt out per page by setting `presence: false` (or `hideChrome: true`) on a `flamingo:pages` record, or build custom multiplayer rooms with `db.presence("my-room")`.
 
 ## Built-In Comments (`flamingo:comments`)
 

@@ -18,6 +18,7 @@ import {
   type PresenceRefreshDeps,
   type RefreshPresenceOptions,
 } from "./live-auth/presence.ts";
+import { PresenceRoomManager } from "./live-auth/rooms.ts";
 import {
   handleAuthFrame,
   liveAuth,
@@ -44,12 +45,20 @@ interface PendingPresenceRefresh {
  */
 export class LiveSocketAuth {
   private readonly store: SocketAuthStore;
+  private readonly rooms: PresenceRoomManager;
   private readonly presenceRateBuckets = new Map<string, PresenceRateBucket>();
   private presenceRefreshInFlight: Promise<void> | null = null;
   private presenceRefreshPending: PendingPresenceRefresh | null = null;
 
   constructor(private readonly deps: LiveSocketAuthDependencies) {
     this.store = new SocketAuthStore(deps);
+    this.rooms = new PresenceRoomManager({
+      getWebSockets: () => this.deps.getWebSockets(),
+      getMetaOrThrow: () => this.deps.getMetaOrThrow(),
+      socketAuth: (att) => this.socketAuth(att),
+      liveAuth: (att) => this.liveAuth(att),
+      refreshSocketMemberAuth: (att, databaseId) => this.refreshSocketMemberAuth(att, databaseId),
+    });
   }
 
   /** The signed-in org member a socket authenticated as (`null` if missing/invalid). */
@@ -68,11 +77,13 @@ export class LiveSocketAuth {
   deleteSocketAuthSync(socketId: string): void {
     this.store.deleteSocketAuthSync(socketId);
     this.presenceRateBuckets.delete(socketId);
+    this.rooms.removeSocket(socketId);
   }
 
   clearCache(): void {
     this.store.clearCache();
     this.presenceRateBuckets.clear();
+    this.rooms.clear();
   }
 
   /** Which principal's MemberDO must be checked when refreshing live membership/grants. */
@@ -131,7 +142,10 @@ export class LiveSocketAuth {
       },
     );
     if (presenceCleared) {
+      this.rooms.removeSocket(target.att.socketId, target.ws);
       this.broadcastPresence(target.att.socketId);
+    } else if (!result) {
+      this.rooms.removeSocket(target.att.socketId, target.ws);
     }
     return result;
   }
@@ -150,12 +164,16 @@ export class LiveSocketAuth {
       ws,
       attachment,
       frame,
-      onPrincipalSwap,
+      (socketId) => {
+        this.rooms.removeSocket(socketId, ws);
+        onPrincipalSwap(socketId);
+      },
       () => {
         presenceCleared = true;
       },
     );
     if (presenceCleared) {
+      this.rooms.removeSocket(attachment.socketId, ws);
       await this.refreshAndBroadcastPresence(attachment.socketId);
     }
   }
@@ -197,10 +215,45 @@ export class LiveSocketAuth {
     );
   }
 
+  handlePresenceRoomJoin(
+    ws: WebSocket,
+    attachment: WsAttachment,
+    frame: Extract<LiveQueryClientFrame, { op: "presence_join" }>,
+  ): Promise<void> {
+    return this.rooms.handleJoin(ws, attachment, frame);
+  }
+
+  handlePresenceRoomState(
+    ws: WebSocket,
+    attachment: WsAttachment,
+    frame: Extract<LiveQueryClientFrame, { op: "presence_state" }>,
+  ): void {
+    this.rooms.handleState(ws, attachment, frame);
+  }
+
+  handlePresenceRoomBroadcast(
+    ws: WebSocket,
+    attachment: WsAttachment,
+    frame: Extract<LiveQueryClientFrame, { op: "presence_broadcast" }>,
+  ): void {
+    this.rooms.handleBroadcast(ws, attachment, frame);
+  }
+
+  handlePresenceRoomLeave(
+    ws: WebSocket,
+    attachment: WsAttachment,
+    frame: Extract<LiveQueryClientFrame, { op: "presence_leave" }>,
+  ): void {
+    this.rooms.handleLeave(ws, attachment, frame);
+  }
+
+  removePresenceRoomsForSocket(socketId: string, ws?: WebSocket): void {
+    this.rooms.removeSocket(socketId, ws);
+  }
+
   /** Drop stored callers of sockets that went away without a close event, and sweep expired pending-auth sockets. */
   pruneDeadSocketsSync(): void {
     this.store.pruneDeadSocketsSync();
-    if (this.presenceRateBuckets.size === 0) return;
     const liveIds = new Set<string>();
     for (const ws of this.deps.getWebSockets()) {
       try {
@@ -210,6 +263,8 @@ export class LiveSocketAuth {
         // socket already closed
       }
     }
+    this.rooms.pruneDeadSockets(liveIds);
+    if (this.presenceRateBuckets.size === 0) return;
     for (const socketId of this.presenceRateBuckets.keys()) {
       if (!liveIds.has(socketId)) {
         this.presenceRateBuckets.delete(socketId);

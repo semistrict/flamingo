@@ -15,6 +15,8 @@ export interface ShellConfig {
   chrome: boolean;
   /** Enable built-in Shell Comments on this page (defaults to `true` when `chrome` is true). */
   comments?: boolean;
+  /** Enable built-in realtime collaboration overlays (cursors, follow, chat, reactions, selection; defaults to `true` when `chrome` is true). */
+  presence?: boolean;
   /** Whether the signed-in viewer has starred this database (omitted for anonymous/simulated viewers). */
   starred?: boolean;
   /** Effective page theme appearance mode (`"system"` enables the viewer dark/light toggle). */

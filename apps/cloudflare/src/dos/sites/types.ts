@@ -30,6 +30,7 @@ export interface ResolvedSitePage {
   viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
+  presence?: boolean;
   themeMode?: PageThemeMode;
   body?: string;
   /** The page's file, and the key to read it with (for the Worker serving the page only). */
