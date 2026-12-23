@@ -3,17 +3,13 @@ import {
   PAGE_API_METHODS,
   ProviderPresetSchema,
   findProviderById,
-  PageApiSchema,
   ConnectionNameSchema,
   ConnectionChangeSchema,
-  BindingDefinitionSchema,
   BindingNameSchema,
   CodeSourceSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "../command.ts";
 import { databaseId, READ_ONLY, peekStringField } from "./shared.ts";
-
-const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const authMode = z.enum(["oauth2", "oauth", "service", "header", "bearer", "basic", "headers", "query"]);
 const credentialKind = (mode: z.infer<typeof authMode>) =>
@@ -54,61 +50,40 @@ export const INTEGRATIONS_CODE_COMMANDS = [
 
   defineCommand({
     name: "apis_manage",
-    title: "Manage Outside APIs & Secrets",
+    title: "Inspect Outside APIs & Request Secrets",
     description: [
-      "Manage outside APIs in `flamingo:apis` (for hosted pages' `site.fetch(url)`) and one-time secret collection links:",
+      "Inspect Git-deployed outside APIs (`apis/*.jsonc`, for hosted pages' `site.fetch(url)`) and mint one-time secret entry links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
-      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, optional `paths`/`methods` allowlists, `auth`: `none` | `connection` (name, optional scopes and MCP tools, requires a separate maintainer grant) | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
-      "`remove` (`db:manage`) — uninstall an outside API by `id`, deleting its secrets and OAuth connections;",
-      "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret into a document `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
+      "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret for an installed API `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
     ].join(" "),
     requiredScopes: [["data:read", "db:manage"]],
     authorize: async (_backend, auth, rawInput) => {
       const action = peekStringField(rawInput, "action");
       if (action === "list") {
         assertScopes(auth, "apis_manage", ["data:read"]);
-      } else if (action === "install" || action === "remove" || action === "request_secret") {
+      } else if (action === "request_secret") {
         assertScopes(auth, "apis_manage", ["db:manage"]);
       }
     },
     input: z
       .object({
         databaseId,
-        action: z.enum(["list", "install", "remove", "request_secret"]).describe("Outside API or secret operation."),
-        id: z.string().min(1).optional().describe("For install/remove: document ID in flamingo:apis (e.g. 'github')."),
-        api: PageApiSchema.optional().describe("For install: outside API configuration."),
-        path: z.string().min(1).optional().describe("For request_secret: target document path (e.g. 'flamingo:apis/github')."),
+        action: z.enum(["list", "request_secret"]).describe("Outside API or secret operation."),
+        path: z.string().min(1).optional().describe("For request_secret: target API path (e.g. 'flamingo:apis/github')."),
         field: z.string().min(1).optional().describe("For request_secret: target field path (e.g. 'auth.clientSecret')."),
         label: z.string().max(200).optional().describe("For request_secret: optional human-facing prompt label."),
       })
       .superRefine((input, ctx) => {
-        if (input.action === "install") {
-          if (!input.id || !API_ID_RE.test(input.id)) {
-            ctx.addIssue({ code: "custom", path: ["id"], message: "id must match /^[a-zA-Z0-9_-]{1,64}$/ for action='install'." });
-          }
-          if (!input.api) {
-            ctx.addIssue({ code: "custom", path: ["api"], message: "api is required for action='install'." });
-          }
-        } else if (input.action === "remove") {
-          if (!input.id) ctx.addIssue({ code: "custom", path: ["id"], message: "id is required for action='remove'." });
-        } else if (input.action === "request_secret") {
+        if (input.action === "request_secret") {
           if (!input.path) ctx.addIssue({ code: "custom", path: ["path"], message: "path is required for action='request_secret'." });
           if (!input.field) ctx.addIssue({ code: "custom", path: ["field"], message: "field is required for action='request_secret'." });
         }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "list":
           return backend.apisList(auth, { databaseId: input.databaseId });
-        case "install":
-          return backend.apisInstall(auth, {
-            databaseId: input.databaseId,
-            id: input.id!,
-            api: input.api!,
-          });
-        case "remove":
-          return backend.apisRemove(auth, { databaseId: input.databaseId, id: input.id! });
         case "request_secret":
           return backend.secretsRequest(auth, {
             databaseId: input.databaseId,
@@ -205,52 +180,31 @@ export const INTEGRATIONS_CODE_COMMANDS = [
 
   defineCommand({
     name: "bindings_manage",
-    title: "Manage Stored Bindings",
+    title: "Inspect Stored Bindings",
     description: [
-      "Manage a database's stored bindings (`flamingo:bindings`), trusted server objects: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection), whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners); code_describe lists the ones you may use.",
-      "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
-      "`get` (`data:read`) — one binding's document, source included;",
-      "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
-      "`remove` (`db:manage`) — uninstall binding `name`.",
-      "Tip: with shell access, use `npx @semistrict/flamingo pull` / `sync` to edit `bindings/*.ts` locally with full TypeScript/grep/replace tools.",
+      "Read-only inspection of Git-deployed stored bindings (`bindings/*.ts`): trusted server objects exposed as `env.<NAME>` in `code_execute` and `db.env()`. Author and deploy bindings by committing `bindings/*.ts` to the database's Git repository.",
+      "`list` (`data:read`) — every installed binding's definition (as Security Rules permit);",
+      "`get` (`data:read`) — one binding's definition and source.",
     ].join(" "),
-    requiredScopes: [["data:read", "db:manage"]],
-    authorize: async (_backend, auth, rawInput) => {
-      const action = peekStringField(rawInput, "action");
-      if (action === "list" || action === "get") {
-        assertScopes(auth, "bindings_manage", ["data:read"]);
-      } else if (action === "install" || action === "remove") {
-        assertScopes(auth, "bindings_manage", ["db:manage"]);
-      }
-    },
+    requiredScopes: ["data:read"],
     input: z
       .object({
         databaseId,
-        action: z.enum(["list", "get", "install", "remove"]).describe("Binding operation."),
-        name: BindingNameSchema.optional().describe(
-          "For get/install/remove: the binding's name, its document ID in flamingo:bindings and its name in env.",
-        ),
-        binding: BindingDefinitionSchema.optional().describe("For install: the binding's definition."),
+        action: z.enum(["list", "get"]).describe("Binding inspection operation."),
+        name: BindingNameSchema.optional().describe("For get: the binding's name in env (e.g. TRACKER)."),
       })
       .superRefine((input, ctx) => {
-        if (input.action !== "list" && !input.name) {
-          ctx.addIssue({ code: "custom", path: ["name"], message: `name is required for action='${input.action}'.` });
-        }
-        if (input.action === "install" && !input.binding) {
-          ctx.addIssue({ code: "custom", path: ["binding"], message: "binding is required for action='install'." });
+        if (input.action === "get" && !input.name) {
+          ctx.addIssue({ code: "custom", path: ["name"], message: "name is required for action='get'." });
         }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    annotations: READ_ONLY,
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "list":
           return backend.bindingsList(auth, { databaseId: input.databaseId });
         case "get":
           return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name! });
-        case "install":
-          return backend.bindingsInstall(auth, { databaseId: input.databaseId, name: input.name!, binding: input.binding! });
-        case "remove":
-          return backend.bindingsRemove(auth, { databaseId: input.databaseId, name: input.name! });
       }
     },
   }),

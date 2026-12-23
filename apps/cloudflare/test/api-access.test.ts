@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createId, doNames, type ApiAccessContext, type AuthContext } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+import { applyTestRulesDo, deployTestConfigDo } from "./git-site-helper.ts";
 
 async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
@@ -50,7 +51,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     expect(res.status).toBe(201);
     const meta = (await res.json()) as { id: string; name: string };
     const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
-    await db.rulesApply(auth, {
+    await applyTestRulesDo(db, auth, {
       rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
       indexes: [],
     });
@@ -112,18 +113,17 @@ describe("API access routes & per-database OAuth token isolation", () => {
       const member = await signInUser("access-member", bouncerOrg, ["member"]);
 
       const { id: dbId, db, apiBase } = await admin.createDb("Ops Tracker");
-      await db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "GitHub API",
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(db, admin.auth, {
+        apis: {
+          github: {
+            name: "GitHub API",
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
+      });
 
       // 1. Removed /resources routes return 404 NOT_FOUND
       const getResources = await SELF.fetch(`${apiBase}/github/resources?kind=repo`, {
@@ -306,8 +306,8 @@ describe("API access routes & per-database OAuth token isolation", () => {
           scopes: ["https://www.googleapis.com/auth/calendar.readonly"],
         },
       };
-      await dbA.db.createRecord(owner.auth, "flamingo:apis", apiSpec, { id: "gcal" });
-      await dbB.db.createRecord(owner.auth, "flamingo:apis", apiSpec, { id: "gcal" });
+      await deployTestConfigDo(dbA.db, owner.auth, { apis: { gcal: apiSpec } });
+      await deployTestConfigDo(dbB.db, owner.auth, { apis: { gcal: apiSpec } });
 
       // Approve connection grant for both databases
       for (const target of [dbA, dbB]) {
@@ -469,18 +469,17 @@ describe("API access routes & per-database OAuth token isolation", () => {
       ).toBe(303);
 
       const { db, apiBase } = await owner.createDb("Gateway App");
-      await db.createRecord(
-        owner.auth,
-        "flamingo:apis",
-        {
-          name: "Gateway",
-          hosts: [host],
-          paths: ["/mcp/v1", "/v1/customers/*", "/repos/*/*/pulls/*"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "gateway", scopes: [] },
+      await deployTestConfigDo(db, owner.auth, {
+        apis: {
+          gateway: {
+            name: "Gateway",
+            hosts: [host],
+            paths: ["/mcp/v1", "/v1/customers/*", "/repos/*/*/pulls/*"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "gateway", scopes: [] },
+          },
         },
-        { id: "gateway" },
-      );
+      });
 
       const approved = await SELF.fetch(`${apiBase}/gateway/approve`, {
         method: "POST",

@@ -1,6 +1,5 @@
 import {
   monotonicIdFactory,
-  RESERVED_APIS_COLLECTION,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import type { PreparedRulesBundle } from "@flamingo/core";
@@ -127,11 +126,7 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     sql: storage.sql,
     scheduleGcSync: (runAt) => hooks.scheduleIdempotencyGcSync(runAt),
   });
-  const pageApis = new PageApiStore(storage.sql, secretStore, keyring, () =>
-    records
-      .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
-      .map((record) => hooks.hydrateLiveParticipants(record)),
-  );
+  const pageApis = new PageApiStore(storage.sql, secretStore, keyring);
 
   return {
     tasks,

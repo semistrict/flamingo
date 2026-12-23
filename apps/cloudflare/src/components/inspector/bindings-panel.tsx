@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { Blocks, Terminal } from "lucide-react";
-import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,7 +9,6 @@ import { BindingDetailCard } from "./bindings/binding-detail-card";
 import {
   BindingSidebar,
   BindingsLoadingSkeleton,
-  DeleteBindingDialog,
 } from "./bindings/binding-sidebar";
 import { SchedulesSection } from "./bindings/schedules-section";
 import { useBindings } from "./bindings/use-bindings";
@@ -34,12 +32,7 @@ export function BindingsPanel({
     setSelectedName,
     loading,
     error,
-    deleteTarget,
-    setDeleteTarget,
-    deleting,
     load,
-    handleConfirmDelete,
-    handleDeleteDialogOpenChange,
   } = useBindings({ databaseId, sessionId });
 
   const lastLiveVersionRef = useRef(liveVersion ?? 0);
@@ -59,7 +52,6 @@ export function BindingsPanel({
 
   const bindings = data?.bindings ?? [];
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
-  const emptyCliSnippet = `npx @semistrict/flamingo bindings push MY_BINDING ./binding.ts --db ${databaseId}`;
 
   return (
     <div className="space-y-4">
@@ -76,10 +68,9 @@ export function BindingsPanel({
               )}
             </CardTitle>
             <CardDescription>
-              Inspect installed <code className="font-mono text-xs">flamingo:bindings</code> modules,
-              extracted TypeScript declarations, and scheduled automations. Author and deploy
-              bindings with your agent or the CLI (
-              <code className="font-mono text-xs">npx @semistrict/flamingo bindings push</code>).
+              Inspect deployed <code className="font-mono text-xs">bindings/*.ts</code> modules,
+              extracted TypeScript declarations, and scheduled automations. Edit bindings in Git
+              and push to update or remove them.
             </CardDescription>
           </div>
         </CardHeader>
@@ -109,22 +100,16 @@ export function BindingsPanel({
           <CardContent className="flex flex-col items-start gap-3 py-4">
             <div className="flex items-center gap-2 text-sm font-medium text-foreground">
               <Terminal className="size-4 text-primary" />
-              <span>No stored bindings installed yet</span>
+              <span>No stored bindings deployed yet</span>
             </div>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Stored bindings live in <code className="font-mono text-xs">flamingo:bindings</code>{" "}
-              and run as trusted TypeScript classes exposed on{" "}
+              Stored bindings live in <code className="font-mono text-xs">bindings/*.ts</code> in
+              this database&apos;s Git repository and run as trusted TypeScript classes exposed on{" "}
               <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (
               <code className="font-mono text-xs">code_execute</code>) and pages (
-              <code className="font-mono text-xs">db.env()</code>). Author and deploy bindings with
-              your agent or the Flamingo CLI.
+              <code className="font-mono text-xs">db.env()</code>). Commit a binding module and{" "}
+              <code className="font-mono text-xs">git push</code> to deploy it.
             </p>
-            <div className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5">
-              <code className="min-w-0 break-all font-mono text-xs text-foreground">
-                {emptyCliSnippet}
-              </code>
-              <CopyButton value={emptyCliSnippet} label="Copy" />
-            </div>
           </CardContent>
         </Card>
       ) : (
@@ -139,11 +124,7 @@ export function BindingsPanel({
           <BindingSidebar bindings={bindings} />
           {bindings.map((binding) => (
             <TabsContent key={binding.name} value={binding.name} className="min-w-0">
-              <BindingDetailCard
-                binding={binding}
-                databaseId={databaseId}
-                onDelete={setDeleteTarget}
-              />
+              <BindingDetailCard binding={binding} databaseId={databaseId} />
             </TabsContent>
           ))}
         </Tabs>
@@ -155,13 +136,6 @@ export function BindingsPanel({
         bindings={bindings}
         bindingsLoading={loading}
         liveVersion={schedulesLiveVersion}
-      />
-
-      <DeleteBindingDialog
-        target={deleteTarget}
-        deleting={deleting}
-        onOpenChange={handleDeleteDialogOpenChange}
-        onConfirm={() => void handleConfirmDelete()}
       />
     </div>
   );

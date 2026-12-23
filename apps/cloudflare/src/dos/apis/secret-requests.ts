@@ -1,21 +1,52 @@
 import {
   createId,
   FlamingoError,
-  parseDocumentPath,
-  RESERVED_APIS_COLLECTION,
   type AuthContext,
-  type RecordEnvelope,
 } from "@flamingo/protocol";
-import { getAtFieldPath, setAtFieldPath } from "@flamingo/core";
-import { apiBinding, parsePageApi } from "../page-apis.ts";
+import { getAtFieldPath } from "@flamingo/core";
+import {
+  API_VIRTUAL_COLLECTION,
+  apiBinding,
+  apiSecretFieldPaths,
+  type InstalledApi,
+} from "../page-apis.ts";
 import type { DatabaseApisRuntimeDependencies, SecretRequestInfo } from "./types.ts";
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
 
-/** What a secret request is bound to: the document's identity, plus an outside API's destinations. */
-function secretRequestBindingSync(record: RecordEnvelope): string {
-  const api = record.collection === RESERVED_APIS_COLLECTION ? apiBinding(parsePageApi(record.data)) : "";
-  return `${record.createdAt}\u0000${api}`;
+function parseApiIdFromPath(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/^\/+/, "");
+  const prefix = `${API_VIRTUAL_COLLECTION}/`;
+  if (trimmed.startsWith(prefix)) {
+    const rest = trimmed.slice(prefix.length);
+    if (rest && !rest.includes("/")) return rest;
+  } else if (trimmed && !trimmed.includes("/")) {
+    return trimmed;
+  }
+  throw new FlamingoError(
+    "INVALID_QUERY",
+    `Secrets can only be requested for installed APIs (expected '${API_VIRTUAL_COLLECTION}/<apiId>', got '${rawPath}').`,
+    { hint: "Deploy the API manifest in apis/<id>.jsonc via Git, then pass its path 'flamingo:apis/<id>'." },
+  );
+}
+
+function assertValidSecretField(installed: InstalledApi, field: string): void {
+  if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+|\[\d+\])*$/.test(field)) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid field path '${field}' (use e.g. auth.clientSecret).`);
+  }
+  getAtFieldPath({}, field); // rejects segments such as __proto__
+  const allowed = apiSecretFieldPaths(installed.api);
+  if (!allowed.has(field)) {
+    const hint =
+      allowed.size > 0
+        ? `Allowed secret fields for API '${installed.id}': ${[...allowed].join(", ")}.`
+        : `API '${installed.id}' has no configurable secret fields.`;
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Field '${field}' is not a configurable secret field on outside API '${installed.id}'.`,
+      { details: { apiId: installed.id, field, allowedFields: [...allowed] }, hint },
+    );
+  }
 }
 
 function secretRequestBindingRowSync(deps: DatabaseApisRuntimeDependencies, id: string): string | null {
@@ -49,8 +80,8 @@ function secretRequestSync(deps: DatabaseApisRuntimeDependencies, id: string): S
 }
 
 /**
- * Ask a person to type a `$secret` value into a document field through a one-time page, so the
- * value never passes through an agent. Owners only; the document must exist.
+ * Ask a person to type a `$secret` value for an installed API through a one-time page, so the
+ * value never passes through an agent or Git. Owners only; the API must exist in `_site_apis`.
  */
 export async function createSecretRequest(
   deps: DatabaseApisRuntimeDependencies,
@@ -59,18 +90,9 @@ export async function createSecretRequest(
 ): Promise<SecretRequestInfo> {
   deps.assertOrg(auth);
   const hydrated = deps.rolesStore.assertOwner(auth, "request secrets");
-  const docPath = parseDocumentPath(input.path).documentPath;
-  const record = deps.getRecordSync(docPath);
-  if (!record) {
-    throw new FlamingoError(
-      "NOT_FOUND",
-      `Document '${docPath}' not found; create it before requesting a secret for it.`,
-    );
-  }
-  if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+|\[\d+\])*$/.test(input.field)) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid field path '${input.field}' (use e.g. auth.clientSecret).`);
-  }
-  getAtFieldPath({}, input.field); // rejects segments such as __proto__
+  const apiId = parseApiIdFromPath(input.path);
+  const installed = deps.pageApis.getSync(apiId);
+  assertValidSecretField(installed, input.field);
   const id = createId("secretRequest");
   const now = Date.now();
   const expiresAt = now + SECRET_REQUEST_TTL_MS;
@@ -78,15 +100,22 @@ export async function createSecretRequest(
     `INSERT INTO _secret_requests (id, record_path, field_path, label, requested_by, created_at, expires_at, fulfilled_at, binding)
      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
     id,
-    docPath,
+    installed.path,
     input.field,
     input.label ?? null,
     hydrated.uid,
     now,
     expiresAt,
-    secretRequestBindingSync(record),
+    apiBinding(installed.api),
   );
-  return { id, path: docPath, field: input.field, label: input.label ?? null, expiresAt, fulfilledAt: null };
+  return {
+    id,
+    path: installed.path,
+    field: input.field,
+    label: input.label ?? null,
+    expiresAt,
+    fulfilledAt: null,
+  };
 }
 
 export async function getSecretRequest(
@@ -114,31 +143,71 @@ export async function fulfillSecretRequest(
   if (request.expiresAt <= Date.now()) {
     throw new FlamingoError("INVALID_QUERY", "This secret request has expired; ask the agent for a new link.");
   }
-  const record = deps.getRecordSync(request.path);
-  if (!record) throw new FlamingoError("NOT_FOUND", `Document '${request.path}' no longer exists.`);
+  const apiId = parseApiIdFromPath(request.path);
+  const installed = deps.pageApis.getSync(apiId);
   const binding = secretRequestBindingRowSync(deps, id);
-  const next = structuredClone(record.data);
-  setAtFieldPath(next, request.field, { $secret: value });
+  if (apiBinding(installed.api) !== binding) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `'${request.path}' changed since this link was issued (replaced, or new hosts / OAuth client); ask the agent for a new link.`,
+    );
+  }
+  assertValidSecretField(installed, request.field);
+  // Seal before the transaction (no async I/O inside transactionSync).
+  const [sealed] = await deps.secretStore.seal(installed.path, [
+    { fieldPath: request.field, plaintext: value },
+  ]);
   const fulfilledAt = Date.now();
-  await deps.updateRecord(auth, request.path, next, {
-    ifVersion: record.version,
-    // Consume the link in the same transaction that stores the secret, and only for the
-    // document (and, for an outside API, the destinations) the link was issued for.
-    _inTransaction: (current) => {
-      if (secretRequestBindingSync(current) !== binding) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `'${request.path}' changed since this link was issued (replaced, or new hosts / OAuth client); ask the agent for a new link.`,
-        );
-      }
-      const claimed = deps.sql.exec(
-        "UPDATE _secret_requests SET fulfilled_at = ? WHERE id = ? AND fulfilled_at IS NULL AND expires_at > ?",
-        fulfilledAt,
-        id,
-        fulfilledAt,
-      ).rowsWritten;
-      if (claimed !== 1) throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
-    },
+  const nowIso = new Date(fulfilledAt).toISOString();
+
+  deps.transactionSync(() => {
+    const current = deps.pageApis.getSync(apiId);
+    if (apiBinding(current.api) !== binding) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `'${request.path}' changed since this link was issued (replaced, or new hosts / OAuth client); ask the agent for a new link.`,
+      );
+    }
+    const claimed = deps.sql.exec(
+      "UPDATE _secret_requests SET fulfilled_at = ? WHERE id = ? AND fulfilled_at IS NULL AND expires_at > ?",
+      fulfilledAt,
+      id,
+      fulfilledAt,
+    ).rowsWritten;
+    if (claimed !== 1) throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
+    deps.secretStore.setFieldSync(current.path, sealed!, nowIso);
   });
+
   return { ...request, fulfilledAt };
+}
+
+/**
+ * Directly seal and store a runtime secret field on an installed API (owner-only; used by
+ * programmatic runtime secret injection and integration tests).
+ */
+export async function setApiSecret(
+  deps: DatabaseApisRuntimeDependencies,
+  auth: AuthContext,
+  apiId: string,
+  field: string,
+  value: string,
+): Promise<{ path: string; field: string; hint: string }> {
+  deps.assertOrg(auth);
+  deps.rolesStore.assertOwner(auth, "set secrets");
+  const installed = deps.pageApis.getSync(apiId);
+  assertValidSecretField(installed, field);
+  const expectedBinding = apiBinding(installed.api);
+  const [sealed] = await deps.secretStore.seal(installed.path, [{ fieldPath: field, plaintext: value }]);
+  const nowIso = new Date().toISOString();
+  deps.transactionSync(() => {
+    const current = deps.pageApis.getSync(apiId);
+    if (apiBinding(current.api) !== expectedBinding) {
+      throw new FlamingoError(
+        "VERSION_CONFLICT",
+        `API '${apiId}' changed while setting its secret; retry.`,
+      );
+    }
+    deps.secretStore.setFieldSync(current.path, sealed!, nowIso);
+  });
+  return { path: installed.path, field, hint: sealed!.hint };
 }

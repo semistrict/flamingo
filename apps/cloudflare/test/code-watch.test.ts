@@ -4,6 +4,7 @@ import { DatabaseWatch, watchDatabase } from "../src/code/watch.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { setup } from "./code-setup.ts";
 import { pageEnv } from "./env-client.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 /**
  * Totals of a locked collection, pushed to whoever follows: the binding watches `votes` (no
@@ -31,7 +32,7 @@ const TALLY = `export default class Tally {
 
 async function tallyDatabase(label: string) {
   const t = await setup(label);
-  await t.dbStub.rulesApply(t.owner, {
+  await deployTestConfigDo(t.dbStub, t.owner, {
     rules: `
 match /flamingo:bindings/TALLY {
   allow invoke: if request.auth != null;
@@ -41,8 +42,10 @@ match /votes/{vote} {
   allow read, write: if false;
 }
 `,
+    bindings: {
+      TALLY: { description: "Vote totals, pushed.", source: TALLY },
+    },
   });
-  await t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "TALLY", binding: { description: "Vote totals, pushed.", source: TALLY } });
   return t;
 }
 

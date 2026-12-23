@@ -10,6 +10,7 @@ import { deriveUserId } from "../src/bouncer.ts";
 import { queryInspectorRecordsPage } from "../src/server/inspector-query.ts";
 import { setup } from "./code-setup.ts";
 import { env } from "./env.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
@@ -477,7 +478,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
     const t = await setup("inspector-pagination-search");
 
     // Declare an indexed field on `tickets` so we can verify both `indexed` and `scan` explain modes
-    await t.dbStub.rulesApply(t.owner, {
+    await applyTestRulesDo(t.dbStub, t.owner, {
       rules: "match /tickets/{id} { allow read, write: if true; }",
       indexedFields: [{ match: "tickets/{id}", fields: ["priority"] }],
     });

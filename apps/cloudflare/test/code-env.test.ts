@@ -4,6 +4,7 @@ import { DatabaseCapability, SiteDatabaseCapability } from "../src/rpc-gateway.t
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
 import { clientOf } from "./env-client.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 const ORIGIN = "https://flamingo.test";
 
@@ -51,7 +52,7 @@ export default class Polls {
 /** A database whose ballots only the POLLS binding reaches; members may use POLLS, not ADMIN. */
 async function pollsDatabase(label: string) {
   const t = await setup(label);
-  await t.dbStub.rulesApply(t.owner, {
+  await deployTestConfigDo(t.dbStub, t.owner, {
     rules: `
 match /flamingo:bindings/POLLS {
   allow invoke: if request.auth != null;
@@ -63,12 +64,10 @@ match /notes/{note} {
   allow read, write: if request.auth != null;
 }
 `,
-  });
-  await t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "POLLS", binding: { description: "Polls, as objects.", source: POLLS } });
-  await t.backend.bindingsInstall(t.owner, {
-    databaseId: t.databaseId,
-    name: "ADMIN",
-    binding: { description: "Owners only.", source: "export default class { async wipe() { return 'wiped'; } }" },
+    bindings: {
+      POLLS: { description: "Polls, as objects.", source: POLLS },
+      ADMIN: { description: "Owners only.", source: "export default class { async wipe() { return 'wiped'; } }" },
+    },
   });
   return t;
 }
@@ -147,7 +146,7 @@ describe("env for pages and clients: CALLER, DB as the caller, and stored bindin
 
   it("enforces code_execute's 50-fetch cap and shares the run session across env.DB.binding() and env.DB.env() (M3)", async () => {
     const t = await setup("fetch-cap-env-db");
-    await t.dbStub.rulesApply(t.owner, {
+    await deployTestConfigDo(t.dbStub, t.owner, {
       rules: `
 match /flamingo:bindings/PROXY {
   allow invoke: if request.auth != null;
@@ -156,33 +155,29 @@ match /flamingo:apis/proxy {
   allow invoke: if request.auth != null;
 }
 `,
-    });
-    await t.backend.apisInstall(t.owner, {
-      databaseId: t.databaseId,
-      id: "proxy",
-      api: {
-        name: "PROXY",
-        hosts: ["api.example.com"],
-        paths: ["/"],
-        methods: ["GET"],
-        auth: { type: "none" },
-      } as never,
-    });
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "PROXY",
-      binding: {
-        description: "Calls api.example.com/x.",
-        source: `export default class Proxy {
-          #calls = 0;
-          async ping() {
-            this.#calls += 1;
-            if (this.#calls === 1) console.log("proxy ping started");
-            const res = await fetch("https://api.example.com/x");
-            await res.text();
-            return this.#calls;
-          }
-        }`,
+      apis: {
+        proxy: {
+          name: "PROXY",
+          hosts: ["api.example.com"],
+          paths: ["/"],
+          methods: ["GET"],
+          auth: { type: "none" },
+        },
+      },
+      bindings: {
+        PROXY: {
+          description: "Calls api.example.com/x.",
+          source: `export default class Proxy {
+            #calls = 0;
+            async ping() {
+              this.#calls += 1;
+              if (this.#calls === 1) console.log("proxy ping started");
+              const res = await fetch("https://api.example.com/x");
+              await res.text();
+              return this.#calls;
+            }
+          }`,
+        },
       },
     });
 

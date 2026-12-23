@@ -193,6 +193,11 @@ export function createDatabaseStores(input: {
     ...storage,
     objects: core.objects,
     audit: core.audit,
+    rulesStore: runtime.rulesStore,
+    pageApis: core.pageApis,
+    bindingsStore: runtime.bindingsStore,
+    schedulesStore: runtime.schedulesStore,
+    startIndexRebuildSync,
     ...authDeps,
     actorFromAuth,
     getMetaValue: meta.get,
@@ -231,7 +236,6 @@ export function createDatabaseStores(input: {
     audit: core.audit,
     ...authDeps,
     actorFromAuth,
-    invalidateRulesCache: () => runtime.rulesStore.invalidateCache(),
     startIndexRebuildSync,
     scheduleRoleSync: (runAt) => scheduleTaskSync("role_sync", runAt),
     beginRestoreRollback: () => lifecycle.beginRestoreRollback(),
@@ -258,13 +262,13 @@ export function createDatabaseStores(input: {
     queryRunner: runtime.queryRunner,
     actorFromAuth,
     loadRulesBundleSync: () => runtime.rulesStore.loadRulesBundleSync(),
-    installRulesBundle: (auth, bundle) => runtime.rulesStore.installRulesBundle(auth, bundle),
-    rulesApply: (auth, bundle) => runtime.rulesStore.rulesApply(auth, bundle),
+    activateRulesFromGitSync: (bundle, actor, nowIso) =>
+      runtime.rulesStore.activateFromGitSync(bundle, actor, nowIso),
     openCopySource: (orgId, databaseId) => {
       const source = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
       return {
         exportCopyPage: (cursor, reader) => source.exportCopyPage(cursor, reader),
-        exportGitSiteSnapshot: () => source.exportGitSiteSnapshot(),
+        exportGitSiteSnapshots: () => source.exportGitSiteSnapshots(),
       };
     },
     createRecord: (auth, rawCollection, rawData, opts) => runtime.writes.createRecord(auth, rawCollection, rawData, opts),
@@ -296,6 +300,8 @@ export function createDatabaseStores(input: {
     assetsStore: runtime.assetsStore,
     rolesStore: runtime.rolesStore,
     rulesStore: runtime.rulesStore,
+    pageApis: core.pageApis,
+    bindingsStore: runtime.bindingsStore,
     sessions: runtime.sessions,
     checkpoints,
     gitStore,

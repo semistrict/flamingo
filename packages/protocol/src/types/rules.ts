@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TeamSlugSchema } from "../teams.ts";
-import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "../rules-ast.ts";
+import { RuleMethodSchema, type AllowMethod, type RulesetAst } from "../rules-ast.ts";
 
 /* ----------------------------- Rules, Indexes & Audit ----------------------------- */
 
@@ -61,15 +61,14 @@ export const RulesSourceSchema = z
   });
 
 /**
- * Everything a database enforces about its data:
- * - `rules`: Security Rules, either as source text
- *   (`match /users/{userId} { ... }`) or as its JSON AST.
+ * Everything a database enforces about its data (loaded from Git):
+ * - `rules`: Security Rules source text (`match /users/{userId} { ... }`).
  * - `indexes`: composite indexes.
  * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
  */
 export const DatabaseRulesBundleSchema = z.object({
-  rules: z.union([RulesSourceSchema, RulesetAstSchema]),
+  rules: RulesSourceSchema,
   indexes: z.array(CompositeIndexSpecSchema).default([]),
   indexedFields: z.array(IndexedFieldsSpecSchema).default([]),
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
@@ -77,11 +76,11 @@ export const DatabaseRulesBundleSchema = z.object({
 });
 export type DatabaseRulesBundle = z.input<typeof DatabaseRulesBundleSchema>;
 
-/** The active rules of a database as returned by `rules_get`: canonical source plus its JSON AST. */
+/** The active rules of a database as returned by `rules_inspect(get)`: canonical source plus its parsed AST. */
 export interface ActiveRulesBundle {
   version: number;
   rules: string;
-  ast: z.infer<typeof RulesetAstSchema>;
+  ast: RulesetAst;
   indexes: CompositeIndexSpec[];
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
@@ -164,18 +163,6 @@ export interface RulesTestResult {
   evaluations: AllowEvaluation[];
   /** Compile errors when a draft `rules` source fails to compile. */
   diagnostics: RulesDiagnostic[];
-}
-
-export interface RulesPlanResult {
-  valid: boolean;
-  diagnostics: RulesDiagnostic[];
-  indexCount: number;
-  indexedFieldCount: number;
-}
-
-/** What `rules_apply` returns: the new version. */
-export interface RulesApplyResult {
-  version: number;
 }
 
 /** One sub-expression or function call checked while explaining a failing `allow` condition. */

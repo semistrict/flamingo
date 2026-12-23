@@ -41,12 +41,11 @@ export const CHECKPOINT_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, strin
   ["_checkpoints", "encryption_state", "TEXT"],
 ];
 
-/** What a checkpoint stores (plain-text parts; legacy sealed values remain readable). */
+/** What a checkpoint stores (data plane only; Git-deployed rules/APIs/bindings are never rewound). */
 export interface CheckpointSnapshot {
   /** Plaintext bodies, whatever form they were stored in. */
   records: PlainRecordRow[];
   refs: Array<Record<string, SqlStorageValue>>;
-  rules: Array<Record<string, SqlStorageValue>>;
   dbRoles: Array<Record<string, SqlStorageValue>>;
   /** Absent in checkpoints taken before `$secret` fields existed. */
   secrets?: Array<Record<string, SqlStorageValue>>;
@@ -88,11 +87,10 @@ export interface DatabaseCheckpointsDependencies {
   assetsStore: Pick<DatabaseAssetsStore, "recountAssetReferencesSync">;
   liveQuery: Pick<DatabaseLiveQuery, "closeAllSocketsForRollback" | "broadcastInvalidation">;
   audit: Pick<AuditLogStore, "recordSync">;
-  /** Narrow DatabaseDO auth, rules, scheduling, activity, and OrgDO sync callbacks. */
+  /** Narrow DatabaseDO auth, scheduling, activity, and OrgDO sync callbacks. */
   assertOrg(auth: AuthContext): DatabaseCheckpointsMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
-  invalidateRulesCache(): void;
   startIndexRebuildSync(): void;
   scheduleRoleSync(runAt: number): void;
   beginRestoreRollback(): Promise<number>;
@@ -295,7 +293,6 @@ export class DatabaseCheckpointsStore {
         if (discardedBytes > 0 || discardedOps > 0) {
           await this.deps.flushUsageOutbox().catch(() => {});
         }
-        this.deps.invalidateRulesCache();
         this.deps.startIndexRebuildSync();
         this.recordRollbackSync(hydrated, result);
         this.deps.scheduleRoleSync(Date.now());
@@ -341,7 +338,6 @@ export class DatabaseCheckpointsStore {
     return {
       records: this.deps.records.plainRowsSync(),
       refs: this.deps.indexes.snapshotRefsSync(),
-      rules: this.deps.sql.exec("SELECT * FROM _rules").toArray(),
       dbRoles: this.deps.sql.exec("SELECT * FROM _db_roles").toArray(),
       secrets: this.deps.sql.exec("SELECT * FROM _secrets").toArray(),
       apiConnections: this.deps.sql.exec("SELECT * FROM _api_connections").toArray(),
@@ -352,7 +348,7 @@ export class DatabaseCheckpointsStore {
     return this.deps.transactionSync(() => {
       this.deps.records.deleteAllSync();
       this.deps.indexes.clearRefsSync();
-      this.deps.sql.exec("DELETE FROM _rules");
+      // Rolling back database data NEVER rewinds Git-deployed Security Rules, APIs, or bindings.
       this.deps.sql.exec("DELETE FROM _db_roles");
       this.deps.sql.exec("DELETE FROM _db_inherited_roles");
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
@@ -365,17 +361,7 @@ export class DatabaseCheckpointsStore {
       // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
       this.deps.assetsStore.recountAssetReferencesSync(snap.records);
       this.deps.indexes.restoreRefsSync(snap.refs);
-      for (const ru of snap.rules) {
-        this.deps.sql.exec(
-          `INSERT INTO _rules (id, bundle_json, version, updated_at) VALUES (?, ?, ?, ?)`,
-          ru.id,
-          ru.bundle_json,
-          ru.version,
-          ru.updated_at,
-        );
-      }
-      // Indexes are rebuilt for the restored documents under the restored field settings.
-      this.deps.invalidateRulesCache();
+      // Indexes are rebuilt for the restored documents under the active Git-deployed index settings.
       this.deps.indexRebuild.resetSync();
       for (const rl of snap.dbRoles) {
         this.deps.sql.exec(
@@ -391,13 +377,14 @@ export class DatabaseCheckpointsStore {
       this.deps.sql.exec("DELETE FROM _api_connections");
       for (const sec of snap.secrets ?? []) {
         this.deps.sql.exec(
-          `INSERT INTO _secrets (record_path, field_path, key_id, iv, ct, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO _secrets (record_path, field_path, key_id, iv, ct, updated_at, hint) VALUES (?, ?, ?, ?, ?, ?, ?)`,
           sec.record_path,
           sec.field_path,
           sec.key_id,
           sec.iv,
           sec.ct,
           sec.updated_at,
+          sec.hint ?? null,
         );
       }
       for (const c of snap.apiConnections ?? []) {

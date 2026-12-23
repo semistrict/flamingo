@@ -152,8 +152,8 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       }
     }
 
-    // Shadowed duplicate commands & overridden `inbox read` must not appear as duplicate siblings.
-    for (const removed of ["inbox read", "comments create", "bindings remove", "rules get", "rules roles", "rules set-roles"]) {
+    // Shadowed duplicate commands & overridden `inbox read` / `roles_manage` must not appear as duplicate siblings.
+    for (const removed of ["inbox read", "comments create", "rules get", "roles manage"]) {
       expect(cliPathSet.has(removed), `duplicate sibling '${removed}' must be suppressed`).toBe(false);
     }
 
@@ -163,7 +163,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "inbox_manage",
       "database_manage",
       "rules_inspect",
-      "rules_manage",
       "comments_manage",
       "apis_manage",
       "connections_manage",
@@ -319,7 +318,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       [["connections", "disconnect", "--name", "gh"], "connections disconnect"],
       [["connections", "disconnect-here", "--name", "gh", "--db", "db_1", "--api", "gh"], "connections disconnect-here"],
       [["database", "folder-delete", "--folder-id", "fld_1"], "database folder-delete"],
-      [["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'], "rules apply"],
     ];
 
     for (const [argv, expectedLabel] of destructiveCases) {
@@ -553,8 +551,8 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
     expect(cliHelpCommandFor("database_manage", {})).toBe("schema database_manage");
     expect(cliHelpCommandFor("connections_manage", { action: "nonexistent" })).toBe("schema connections_manage");
     expect(cliHelpCommandFor("rules_inspect", {})).toBe("schema rules_inspect");
-    expect(cliHelpCommandFor("rules_inspect", { action: "roles" })).toBe("roles list");
-    expect(cliHelpCommandFor("rules_manage", { action: "set_roles" })).toBe("roles set");
+    expect(cliHelpCommandFor("roles_manage", { action: "list" })).toBe("roles list");
+    expect(cliHelpCommandFor("roles_manage", { action: "set" })).toBe("roles set");
     expect(cliHelpCommandFor("inbox_read", {})).toBe("inbox list");
     expect(cliHelpCommandFor("inbox_read", { mode: "watch" })).toBe("inbox watch");
     expect(cliHelpCommandFor("records_get", {})).toBe("records get");

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ENV_TYPES, type LogsQueryResponse } from "@flamingo/protocol";
 import { failure, setup } from "./code-setup.ts";
+import { applyTestRulesDo, deployTestConfigDo } from "./git-site-helper.ts";
 
 const VOTES = `export default class Votes {
   /** Vote once in a poll, as whoever calls. */
@@ -19,39 +20,41 @@ const VOTES = `export default class Votes {
   _private() {}
 }`;
 
-describe("code_execute and stored bindings (flamingo:bindings)", () => {
-  it("installs only valid bindings whose module loads as a class with methods, and only for owners", async () => {
+describe("code_execute and stored bindings (Git-deployed)", () => {
+  it("deploys only valid bindings whose module loads as a class with methods, and only for owners", async () => {
     const t = await setup("install");
     const binding = { description: "Votes in polls.", source: VOTES };
-    expect(await failure(t.backend.bindingsInstall(t.member, { databaseId: t.databaseId, name: "VOTES", binding }))).toMatchObject({
+    expect(
+      await failure(deployTestConfigDo(t.dbStub, t.member, { bindings: { VOTES: binding } })),
+    ).toMatchObject({
       code: "FORBIDDEN_SCOPE",
-      message: "Only a database owner can install bindings (flamingo:bindings).",
     });
-    const notClass = await failure(
-      t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding: { ...binding, source: "export default async () => 1;" } }),
-    );
-    expect(notClass.message).toContain("must export a class");
-    const noMethods = await failure(
-      t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding: { ...binding, source: "export default class {}" } }),
-    );
-    expect(noMethods.message).toContain("at least one method");
-    expect((await failure(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "DB", binding }))).code).toBe("INVALID_QUERY");
-    expect((await failure(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "CALLER", binding }))).code).toBe("INVALID_QUERY");
+    await expect(
+      deployTestConfigDo(t.dbStub, t.owner, {
+        bindings: { VOTES: { ...binding, source: "export default async () => 1;" } },
+      }),
+    ).rejects.toThrow(/must export a class/);
+    await expect(
+      deployTestConfigDo(t.dbStub, t.owner, {
+        bindings: { VOTES: { ...binding, source: "export default class {}" } },
+      }),
+    ).rejects.toThrow(/at least one method/);
+    await expect(
+      deployTestConfigDo(t.dbStub, t.owner, { bindings: { DB: binding } }),
+    ).rejects.toThrow(/gitReceivePack failed/);
+    await expect(
+      deployTestConfigDo(t.dbStub, t.owner, { bindings: { CALLER: binding } }),
+    ).rejects.toThrow(/gitReceivePack failed/);
 
-    await expect(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding })).resolves.toMatchObject({
-      name: "VOTES",
-      version: 1,
-    });
+    await deployTestConfigDo(t.dbStub, t.owner, { bindings: { VOTES: binding } });
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId })).resolves.toEqual([
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
       expect.objectContaining({ name: "DB", kind: "database" }),
       { name: "VOTES", kind: "binding", description: "Votes in polls.", methods: ["cast", "tally"] },
     ]);
-    const audit = await t.backend.databaseAuditLog(t.owner, { databaseId: t.databaseId, resourceType: "binding" });
-    expect(audit.entries.map((e) => e.action)).toEqual(["bindings.install"]);
-    await expect(t.backend.bindingsRemove(t.owner, { databaseId: t.databaseId, name: "VOTES" })).resolves.toEqual({
-      deleted: true,
-      path: "flamingo:bindings/VOTES",
+    await deployTestConfigDo(t.dbStub, t.owner, { bindings: { VOTES: null } });
+    await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
+      bindings: [],
     });
   });
 
@@ -64,18 +67,18 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
         { op: "create", collection: "tasks", id: "b", data: { status: "done" } },
       ],
     });
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "REPORTS",
-      binding: {
-        description: "Open-task reports.",
-        source: `export default class {
-          async openTasks() {
-            const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open" } });
-            await this.env.DB.create("reports", { open: records.length }, { id: "r1" });
-            return records.length;
-          }
-        }`,
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: {
+        REPORTS: {
+          description: "Open-task reports.",
+          source: `export default class {
+            async openTasks() {
+              const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open" } });
+              await this.env.DB.create("reports", { open: records.length }, { id: "r1" });
+              return records.length;
+            }
+          }`,
+        },
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
@@ -110,7 +113,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
 
   it("gives code env.DB as its caller, the same capability a page's env.DB is: Security Rules apply, flamingo: is read-only", async () => {
     const t = await setup("caller-db");
-    await t.dbStub.rulesApply(t.owner, {
+    await applyTestRulesDo(t.dbStub, t.owner, {
       rules: `
 match /notes/{note} {
   allow read, write: if request.auth != null;
@@ -156,7 +159,7 @@ match /secrets/{secret} {
   it("puts the bindings a caller may use in env; bindings are trusted server code that Security Rules never judge", async () => {
     const t = await setup("bindings");
     // Polls are locked down: nobody reaches them directly, only through bindings.
-    await t.dbStub.rulesApply(t.owner, {
+    await deployTestConfigDo(t.dbStub, t.owner, {
       rules: `
 match /flamingo:bindings/VOTES {
   allow invoke: if request.auth != null;
@@ -165,14 +168,15 @@ match /polls/{poll} {
   allow read, write: if false;
 }
 `,
+      bindings: {
+        VOTES: { description: "Votes in polls.", source: VOTES },
+        ADMIN: {
+          description: "Resets polls.",
+          source: "export default class { async reset() { await this.env.DB.update('polls/p1', { votes: 0 }); } }",
+        },
+      },
     });
     await t.dbStub.createRecord(t.owner, "polls", { votes: 0, voters: [] }, { id: "p1" });
-    await t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding: { description: "Votes in polls.", source: VOTES } });
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "ADMIN",
-      binding: { description: "Resets polls.", source: "export default class { async reset() { await this.env.DB.update('polls/p1', { votes: 0 }); } }" },
-    });
 
     // Members cannot read or write polls themselves…
     expect(await failure(t.dbStub.updateRecord(t.member, "polls/p1", { votes: 100 }))).toMatchObject({ code: "RULE_DENIED" });
@@ -214,39 +218,38 @@ match /polls/{poll} {
         { op: "create", collection: "tasks", id: "c", data: { title: "Ship it", due: "2026-12-31", status: "open" } },
       ],
     });
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "TASKS",
-      binding: {
-        description: "Tasks, as objects.",
-        source: `import { RpcTarget } from "cloudflare:workers";
-        class Task extends RpcTarget {
-          #db; #record;
-          constructor(db, record) { super(); this.#db = db; this.#record = record; }
-          get title() { return this.#record.data.title; }
-          async close(reason) {
-            await this.#db.update(this.#record.path, { status: "closed", reason });
-            return this.#record.path;
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      rules: `match /flamingo:bindings/{b} { allow invoke: if request.auth != null; }`,
+      bindings: {
+        TASKS: {
+          description: "Tasks, as objects.",
+          source: `import { RpcTarget } from "cloudflare:workers";
+          class Task extends RpcTarget {
+            #db; #record;
+            constructor(db, record) { super(); this.#db = db; this.#record = record; }
+            get title() { return this.#record.data.title; }
+            async close(reason) {
+              await this.#db.update(this.#record.path, { status: "closed", reason });
+              return this.#record.path;
+            }
           }
-        }
-        export default class Tasks {
-          async overdue(today) {
-            const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open", due: { $lt: today } }, orderBy: [{ field: "due" }] });
-            return records.map((r) => new Task(this.env.DB, r));
-          }
-          async get(id) {
-            const record = await this.env.DB.get("tasks/" + id);
-            if (!record) throw new Error("no task " + id);
-            return new Task(this.env.DB, record);
-          }
-          async broken() {
-            return this.env.DB.get("");
-          }
-        }`,
+          export default class Tasks {
+            async overdue(today) {
+              const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open", due: { $lt: today } }, orderBy: [{ field: "due" }] });
+              return records.map((r) => new Task(this.env.DB, r));
+            }
+            async get(id) {
+              const record = await this.env.DB.get("tasks/" + id);
+              if (!record) throw new Error("no task " + id);
+              return new Task(this.env.DB, record);
+            }
+            async broken() {
+              return this.env.DB.get("");
+            }
+          }`,
+        },
       },
     });
-    // Members may use every binding.
-    await t.dbStub.rulesApply(t.owner, { rules: `match /flamingo:bindings/{b} { allow invoke: if request.auth != null; }` });
     const res = await t.backend.codeExecute(t.member, {
       databaseId: t.databaseId,
       code: `export default async function (env) {
@@ -272,33 +275,29 @@ match /polls/{poll} {
 
   it("passes a binding's objects back and on as themselves, and settles calls like promises", async () => {
     const t = await setup("faces");
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "SHELF",
-      binding: {
-        description: "Books, as objects.",
-        source: `import { RpcTarget } from "cloudflare:workers";
-        class Book extends RpcTarget {
-          #title;
-          constructor(title) { super(); this.#title = title; }
-          get title() { return this.#title; }
-          async fail() { throw new Error(this.#title + " is checked out"); }
-        }
-        export default class Shelf {
-          async book(title) { return new Book(title); }
-          async titles(books) { return Promise.all(books.map((book) => book.title)); }
-        }`,
-      },
-    });
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "LIBRARY",
-      binding: {
-        description: "Lends the shelf's books.",
-        source: `export default class Library {
-          async lend(title) { return this.env.SHELF.book(title); }
-          async lendAll(titles) { return { books: await Promise.all(titles.map((title) => this.env.SHELF.book(title))) }; }
-        }`,
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: {
+        SHELF: {
+          description: "Books, as objects.",
+          source: `import { RpcTarget } from "cloudflare:workers";
+          class Book extends RpcTarget {
+            #title;
+            constructor(title) { super(); this.#title = title; }
+            get title() { return this.#title; }
+            async fail() { throw new Error(this.#title + " is checked out"); }
+          }
+          export default class Shelf {
+            async book(title) { return new Book(title); }
+            async titles(books) { return Promise.all(books.map((book) => book.title)); }
+          }`,
+        },
+        LIBRARY: {
+          description: "Lends the shelf's books.",
+          source: `export default class Library {
+            async lend(title) { return this.env.SHELF.book(title); }
+            async lendAll(titles) { return { books: await Promise.all(titles.map((title) => this.env.SHELF.book(title))) }; }
+          }`,
+        },
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
@@ -334,9 +333,11 @@ export default class Greeter {
     return "hello " + name;
   }
 }`;
-    expect(
-      await t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "GREETER", binding: { description: "Greets people.", source: GREETER } }),
-    ).not.toHaveProperty("typeWarnings");
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: { GREETER: { description: "Greets people.", source: GREETER } },
+    });
+    const [greeterRow] = await t.dbStub.listBindings(t.owner);
+    expect(greeterRow?.typeWarnings ?? []).toEqual([]);
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({
       types: ENV_TYPES,
       description: expect.stringContaining("Security Rules decide"),
@@ -358,17 +359,16 @@ export default class Greeter {
 
     // JavaScript is TypeScript too; what its declarations cannot say exactly comes back as warnings.
     const ADMIN = "export default class { async reset(everything) { return everything; } }";
-    await expect(
-      t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "ADMIN", binding: { description: "Owners only.", source: ADMIN } }),
-    ).resolves.toMatchObject({
-      typeWarnings: [
-        "1:36: TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.",
-        "1:30: TS9008: Method must have an explicit return type annotation with --isolatedDeclarations.",
-      ],
-      hint: expect.stringContaining("annotate"),
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: { ADMIN: { description: "Owners only.", source: ADMIN } },
     });
+    const adminRow = (await t.dbStub.listBindings(t.owner)).find((b) => b.name === "ADMIN");
+    expect(adminRow?.typeWarnings).toEqual([
+      "1:36: TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.",
+      "1:30: TS9008: Method must have an explicit return type annotation with --isolatedDeclarations.",
+    ]);
 
-    // bindings_manage({ action: "list" }): every definition, by name (what `flamingo pull` and `sync` compare).
+    // bindings_manage({ action: "list" }): every definition, by name.
     await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
       bindings: [
         { name: "ADMIN", description: "Owners only.", source: ADMIN, version: 1, updatedAt: expect.any(String) },
@@ -379,21 +379,21 @@ export default class Greeter {
 
   it("runs TypeScript, code and bindings alike, and refuses or fails what does not compile", async () => {
     const t = await setup("typescript");
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "COUNTER",
-      binding: {
-        description: "Counts.",
-        source: `import { RpcTarget } from "cloudflare:workers";
-        interface Step { by: number }
-        class Tally extends RpcTarget {
-          #n = 0;
-          add({ by }: Step): number { return (this.#n += by); }
-        }
-        export default class Counter {
-          declare private env: unknown;
-          start(): Tally { return new Tally(); }
-        }`,
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: {
+        COUNTER: {
+          description: "Counts.",
+          source: `import { RpcTarget } from "cloudflare:workers";
+          interface Step { by: number }
+          class Tally extends RpcTarget {
+            #n = 0;
+            add({ by }: Step): number { return (this.#n += by); }
+          }
+          export default class Counter {
+            declare private env: unknown;
+            start(): Tally { return new Tally(); }
+          }`,
+        },
       },
     });
     const res = await t.backend.codeExecute(t.owner, {
@@ -407,15 +407,13 @@ export default class Greeter {
     });
     expect(res.result).toBe(5);
 
-    expect(
-      await failure(
-        t.backend.bindingsInstall(t.owner, {
-          databaseId: t.databaseId,
-          name: "BROKEN",
-          binding: { description: "Does not compile.", source: "export default class { go(: string) {} }" },
-        }),
-      ),
-    ).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("does not compile: 1:27: Unexpected token") });
+    await expect(
+      deployTestConfigDo(t.dbStub, t.owner, {
+        bindings: {
+          BROKEN: { description: "Does not compile.", source: "export default class { go(: string) {} }" },
+        },
+      }),
+    ).rejects.toThrow(/does not compile: 1:27: Unexpected token/);
     expect(
       await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: "export default async function (env: {) {}" })),
     ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("does not compile: 1:38: Unexpected token") });
@@ -434,29 +432,27 @@ export default class Greeter {
       return origFetch(input, init);
     }) as typeof fetch;
     try {
-      await t.backend.apisInstall(t.owner, {
-        databaseId: t.databaseId,
-        id: "weather",
-        api: {
-          name: "WEATHER",
-          hosts: ["api.example.com"],
-          paths: ["/"],
-          methods: ["GET"],
-          auth: { type: "headers", headers: { Authorization: { $secret: "Bearer secret-weather-key" } }, query: {} },
-        } as never,
-      });
-      await t.backend.bindingsInstall(t.owner, {
-        databaseId: t.databaseId,
-        name: "WEATHER",
-        binding: {
-          description: "Today's weather.",
-          source: `export default class {
-            async today() {
-              const { temp } = await (await fetch("https://api.example.com/today")).json();
-              await this.env.DB.create("readings", { temp }, { id: "today" });
-              return temp;
-            }
-          }`,
+      await deployTestConfigDo(t.dbStub, t.owner, {
+        apis: {
+          weather: {
+            name: "WEATHER",
+            hosts: ["api.example.com"],
+            paths: ["/"],
+            methods: ["GET"],
+            auth: { type: "headers", headers: { Authorization: { $secret: "Bearer secret-weather-key" } }, query: {} },
+          },
+        },
+        bindings: {
+          WEATHER: {
+            description: "Today's weather.",
+            source: `export default class {
+              async today() {
+                const { temp } = await (await fetch("https://api.example.com/today")).json();
+                await this.env.DB.create("readings", { temp }, { id: "today" });
+                return temp;
+              }
+            }`,
+          },
         },
       });
       await expect(

@@ -16,6 +16,7 @@ import type { LiveQueryChange, LiveQueryContext, LiveSocketAttachment } from "..
 import { LiveSocketAuth } from "../src/dos/live-socket-auth.ts";
 import { dispatchPostCommitEffects } from "../src/dos/writes/post-commit.ts";
 import { env } from "./env.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
 
 afterEach(() => {
@@ -80,7 +81,7 @@ async function bootstrapDatabase(label: string) {
     scopes: ["*"],
   };
 
-  await dbStub.rulesApply(ownerAuth, {
+  await applyTestRulesDo(dbStub, ownerAuth, {
     rules: "match /tasks/{id} { allow read, write: if request.auth != null; }",
   });
 

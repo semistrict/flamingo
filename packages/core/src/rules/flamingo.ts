@@ -27,7 +27,6 @@ import {
 } from "./engine.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { indexedFieldsDiagnostics } from "../indexing.ts";
-import { printRules } from "./printer.ts";
 import { buildQueryProbeResources } from "./query-probe.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
 
@@ -536,9 +535,7 @@ export type PrepareRulesResult =
   | { ok: false; diagnostics: RulesDiagnostic[] };
 
 /**
- * Validate a rules bundle whose `rules` is either source text or a JSON AST.
- * JSON ASTs are printed to canonical source first, so the stored form is always text
- * and diagnostics always carry source positions.
+ * Validate a rules bundle (`rules` source text plus index settings).
  */
 export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
   const parsed = DatabaseRulesBundleSchema.safeParse(raw);
@@ -550,8 +547,7 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
       })),
     };
   }
-  const source = typeof parsed.data.rules === "string" ? parsed.data.rules : printRules(parsed.data.rules);
-  // The canonical source is what gets stored and reloaded: an AST must fit the same limit as text.
+  const source = parsed.data.rules;
   const sized = RulesSourceSchema.safeParse(source);
   if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
   const compiled = compileRules(source);

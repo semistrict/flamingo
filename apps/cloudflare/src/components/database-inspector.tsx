@@ -35,7 +35,7 @@ import { CollectionsPane, RecordsListPane } from "@/components/inspector/records
 import { useInspectorRealtime } from "@/components/inspector/use-inspector-realtime";
 import { useInspectorRecords } from "@/components/inspector/use-inspector-records";
 import { LogsPanel } from "@/components/logs-panel";
-import { RulesEditor } from "@/components/rules-editor";
+import { RulesViewerPanel } from "@/components/inspector/rules-viewer-panel";
 import { TemplateSettings } from "@/components/template-settings";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -512,7 +512,7 @@ export function DatabaseInspector({
 
           {overview.rules && (
             <TabsContent value="rules">
-              <RulesEditor databaseId={db.id} initialRules={overview.rules} onPublished={() => router.invalidate()} />
+              <RulesViewerPanel databaseId={db.id} rules={overview.rules} />
             </TabsContent>
           )}
 

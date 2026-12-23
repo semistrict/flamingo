@@ -104,7 +104,7 @@ describe("@flamingo/emulator", () => {
     const editor = emu.asUser("editor");
     const outsider = emu.asUser("outsider");
 
-    // Apply real Flamingo Security Rules via MCP as owner.
+    // Apply real Flamingo Security Rules via Git push to refs/heads/main as owner.
     const rules = `
 match /notes/{noteId} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -114,11 +114,23 @@ match /secrets/{secretId} {
   allow read, write: if false;
 }
 `;
-    await owner.mcpCall("rules_manage", {
-      databaseId: emu.databaseId,
-      action: "apply",
-      bundle: { rules },
+    const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
+      await import("@flamingo/core/git");
+    const files = new Map<string, string>([["flamingo.rules", rules]]);
+    const { rootTreeOid, objects } = buildGitTreeFromFiles(files);
+    const commit = createGitCommit({ tree: rootTreeOid, parents: [], message: "Deploy security rules" });
+    const pack = buildPackfile([...objects, commit]);
+    const pushBody = concatBytes([encodePktLine(`${ZERO_OID} ${commit.oid} refs/heads/main\0report-status\n`), FLUSH_PKT, pack]);
+    const pushRes = await fetch(`${emu.gitUrl}/git-receive-pack`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.oauthToken}`,
+        "Content-Type": "application/x-git-receive-pack-request",
+      },
+      body: pushBody as BodyInit,
     });
+    expect(pushRes.status).toBe(200);
+    expect(await pushRes.text()).toContain("ok refs/heads/main");
 
     // Owner bypasses rules and can write both /notes and /secrets.
     const ownerDb = owner.client();

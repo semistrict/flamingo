@@ -1,22 +1,17 @@
 import {
   FlamingoError,
   isCommentsPath,
+  normalizePath,
   parseDocumentPath,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   RulesTestInputSchema,
   slugifyMentionHandle,
+  validateDocumentId,
   type ActiveRulesBundle,
   type ActorAgentContext,
   type AuditActor,
   type AuthContext,
-  type DatabaseChangeArea,
   type DatabaseRulesBundle,
-  type InboxDetailValue,
-  type InboxEventKind,
   type RecordEnvelope,
-  type RulesApplyResult,
-  type RulesPlanResult,
   type RulesTestInput,
   type RulesTestResult,
   type SecurityAuditReport,
@@ -28,7 +23,6 @@ import {
   isDatabaseOwner,
   prepareRulesBundle,
   runSecurityAudit,
-  sha256Hex,
   type AuthorizeInput,
   type AuthorizeResult,
   type CompiledRules,
@@ -48,12 +42,6 @@ export const RULES_TABLES_SQL = `
     updated_at TEXT NOT NULL
   );
 `;
-
-/** Built-in collections only owners write or delete (what each holds, for messages). */
-const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
-  [RESERVED_APIS_COLLECTION, "outside APIs"],
-  [RESERVED_BINDINGS_COLLECTION, "bindings"],
-]);
 
 /**
  * Stored bindings (`bindingId`), service principals (without role simulation or `enforceRules`),
@@ -125,10 +113,6 @@ export function serializeRulesBundle(bundle: PreparedRulesBundle): string {
   });
 }
 
-function formatDiagnostic(d: { message: string; line?: number; column?: number }): string {
-  return d.line ? `${d.message} (line ${d.line}, column ${d.column})` : d.message;
-}
-
 type ParsedRulesTestAuth = ReturnType<typeof RulesTestInputSchema.parse>["auth"];
 
 function buildSimulatedActorAgent(raw: NonNullable<ParsedRulesTestAuth>["actorAgent"]): ActorAgentContext | null {
@@ -149,42 +133,26 @@ export interface DatabaseRulesMeta {
   name: string;
 }
 
-export interface DatabaseRulesActivityInput {
-  kind: InboxEventKind;
-  title: string;
-  body?: string | null;
-  href?: string | null;
-  details?: Record<string, InboxDetailValue>;
-  forceUnreadForUserIds?: string[];
-  nowIso?: string;
-}
-
 export interface DatabaseRulesDependencies {
-  /** Durable Object SQLite & transaction primitives only (never full ctx or DatabaseDO). */
+  /** Durable Object SQLite primitive only (never full ctx or DatabaseDO). */
   sql: SqlStorage;
-  transactionSync<T>(fn: () => T): T;
   /** Database metadata key/value setter (`rules_version`). */
   meta: { set(key: string, value: string): void };
   /** Index rebuild & audit log sub-stores. */
   indexRebuild: Pick<IndexRebuild, "resetSync">;
   audit: Pick<AuditLogStore, "recordSync">;
-  /** Narrow DatabaseDO metadata, auth/role, idempotency, record lookup, and activity callbacks. */
+  /** Narrow DatabaseDO metadata, auth/role, and record lookup callbacks. */
   getMetaSync(): DatabaseRulesMeta | null;
   assertOrg(auth: AuthContext): DatabaseRulesMeta;
   assertOwner(auth: AuthContext, action: string): AuthContext;
   hydrateAuth(auth: AuthContext): AuthContext;
-  actorFromAuth(auth: AuthContext): AuditActor;
   getRecordSync(docPath: string): RecordEnvelope | null;
-  checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null;
-  saveIdempotencySync(auth: AuthContext, key: string, requestHash: string, response: unknown): void;
-  startIndexRebuildSync(): void;
-  emitActivity(meta: DatabaseRulesMeta, auth: AuthContext, input: DatabaseRulesActivityInput): Promise<void>;
-  broadcastInvalidation?(areas: readonly DatabaseChangeArea[]): void;
 }
 
 /**
- * Security Rules (`_rules`), built-in `flamingo:comments` rules routing, rule evaluation helpers,
- * rules plan/apply/test, and security audit sub-store for `DatabaseDO`.
+ * Derived Security Rules (`_rules`, activated exclusively from Git `flamingo.rules` + `flamingo.jsonc`),
+ * built-in `flamingo:comments` rules routing, rule evaluation helpers, `rulesTest`, and `securityAudit`
+ * sub-store for `DatabaseDO`.
  */
 export class DatabaseRulesStore {
   private cachedRules: { version: number; bundle: PreparedRulesBundle } | null = null;
@@ -197,7 +165,8 @@ export class DatabaseRulesStore {
   initializeSync(nowIso: string): void {
     this.deps.sql.exec(
       "INSERT OR IGNORE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, 1, ?)",
-      serializeRulesBundle(defaultRulesBundle()), nowIso,
+      serializeRulesBundle(defaultRulesBundle()),
+      nowIso,
     );
   }
 
@@ -207,23 +176,81 @@ export class DatabaseRulesStore {
     this.cachedRules = null;
   }
 
-  /** Drop the in-memory compiled rules cache (e.g. after checkpoint restore or superadmin SQL). */
+  /** Drop the in-memory compiled rules cache (e.g. after rollback or superadmin SQL). */
   invalidateCache(): void {
     this.cachedRules = null;
   }
 
   private bindRules(compiled: CompiledRules, bypassOwners?: boolean): DatabaseRules {
-    return new DatabaseRules(compiled, { get: (p) => this.deps.getRecordSync(p) }, bypassOwners === undefined ? undefined : { bypassOwners });
+    return new DatabaseRules(
+      compiled,
+      { get: (p) => this.deps.getRecordSync(p) },
+      bypassOwners === undefined ? undefined : { bypassOwners },
+    );
   }
 
   rulesForPath(path: string): DatabaseRules {
     if (isCommentsPath(path)) {
-      return new CommentsDatabaseRules(
-        compiledCommentsRules(),
-        { get: (p) => this.deps.getRecordSync(p) },
-      );
+      return new CommentsDatabaseRules(compiledCommentsRules(), {
+        get: (p) => this.deps.getRecordSync(p),
+      });
     }
     return this.rules();
+  }
+
+  /* ----------------------------- Git Activation ----------------------------- */
+
+  /**
+   * Atomically activate a pre-validated rules + index bundle from Git inside the caller's
+   * `transactionSync()`. Bumps `rules_version` and `access_resync_seq`, resets index rebuild
+   * state when `indexSignature` changed, and records an audit entry.
+   */
+  activateFromGitSync(
+    next: PreparedRulesBundle,
+    actor: AuditActor,
+    nowIso: string,
+  ): { version: number; changed: boolean; indexSignatureChanged: boolean } {
+    const cur = this.loadRulesSync();
+    const curSerialized = serializeRulesBundle(cur.bundle);
+    const nextSerialized = serializeRulesBundle(next);
+    if (curSerialized === nextSerialized) {
+      return { version: cur.version, changed: false, indexSignatureChanged: false };
+    }
+    const nextVersion = cur.version + 1;
+    const indexSignatureChanged = indexSignature(cur.bundle) !== indexSignature(next);
+    this.deps.sql.exec(
+      "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
+      nextSerialized,
+      nextVersion,
+      nowIso,
+    );
+    this.deps.meta.set("rules_version", String(nextVersion));
+    bumpAccessResyncSeqSync(this.deps.sql);
+    this.cachedRules = { version: nextVersion, bundle: next };
+
+    if (indexSignatureChanged) {
+      this.deps.indexRebuild.resetSync();
+    }
+
+    const dbMeta = this.deps.getMetaSync();
+    this.deps.audit.recordSync({
+      action: "rules.apply",
+      resourceType: "rules",
+      resourceId: dbMeta?.databaseId ?? "rules",
+      resourceName: dbMeta?.name ?? null,
+      actor,
+      details: {
+        version: nextVersion,
+        source: "git",
+        indexesCount: next.indexes.length,
+        indexedFieldsCount: next.indexedFields.length,
+        fullTextFieldsCount: next.fullTextFields.length,
+        vectorFieldsCount: next.vectorFields.length,
+      },
+      nowIso,
+    });
+
+    return { version: nextVersion, changed: true, indexSignatureChanged };
   }
 
   /* ----------------------------- Rules & Security Audit ----------------------------- */
@@ -267,12 +294,6 @@ export class DatabaseRulesStore {
     };
   }
 
-  /** Only owners remove outside APIs and bindings (other built-in documents follow Security Rules). */
-  assertReservedDeleteAllowed(hydrated: AuthContext, collectionPath: string): void {
-    const what = OWNER_MANAGED_COLLECTIONS.get(collectionPath);
-    if (what) this.deps.assertOwner(hydrated, `remove ${what} (${collectionPath})`);
-  }
-
   /**
    * Ensure a caller replaying an idempotent write still holds readback (or current write)
    * authorization for the cached record envelope so revoked access cannot read back prior results.
@@ -301,183 +322,6 @@ export class DatabaseRulesStore {
     return this.activeRulesBundle();
   }
 
-  async rulesPlan(auth: AuthContext, bundle: unknown): Promise<RulesPlanResult> {
-    this.deps.assertOrg(auth);
-    const prepared = prepareRulesBundle(bundle);
-    if (!prepared.ok) {
-      return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, indexedFieldCount: 0 };
-    }
-    return {
-      valid: true,
-      diagnostics: [],
-      indexCount: prepared.bundle.indexes.length,
-      indexedFieldCount: prepared.bundle.indexedFields.length,
-    };
-  }
-
-  async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
-    this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "modify database rules");
-    return this.installRules(auth, this.prepareRulesOrThrow(bundle), opts);
-  }
-
-  /**
-   * Atomically update Security Rules source while preserving the database's current active index
-   * configuration (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`). Runs in a single
-   * SQLite transaction so concurrent index changes cannot be lost, and returns the resulting
-   * `ActiveRulesBundle` in one RPC.
-   */
-  async rulesApplySource(auth: AuthContext, rulesSource: string): Promise<ActiveRulesBundle> {
-    this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "modify database rules");
-    const applied = await this.commitRulesApply(auth, {
-      includeBundle: true,
-      resolveNext: (current) => {
-        const next = this.prepareRulesOrThrow({
-          rules: rulesSource,
-          indexes: current.indexes,
-          indexedFields: current.indexedFields,
-          fullTextFields: current.fullTextFields,
-          vectorFields: current.vectorFields,
-        });
-        return { next, serialized: serializeRulesBundle(next) };
-      },
-    });
-    return applied.bundle!;
-  }
-
-  /** Compile and install a rules bundle for an already-authorized owner (e.g. copy import). */
-  async installRulesBundle(auth: AuthContext, bundle: unknown): Promise<RulesApplyResult> {
-    return this.installRules(auth, this.prepareRulesOrThrow(bundle));
-  }
-
-  private prepareRulesOrThrow(bundle: unknown): PreparedRulesBundle {
-    const prepared = prepareRulesBundle(bundle);
-    if (!prepared.ok) {
-      throw new FlamingoError(
-        "INVALID_RULES",
-        `Rules failed to compile: ${prepared.diagnostics.map(formatDiagnostic).join("; ")}`,
-        { details: { diagnostics: prepared.diagnostics } },
-      );
-    }
-    return prepared.bundle;
-  }
-
-  private async finalizeRulesApply(hydrated: AuthContext, version: number, now: string): Promise<void> {
-    // The new rules are in force; rebuilding indexes for new field settings is separate work, so
-    // it can never hold a rules change back. Until it completes, queries scan instead.
-    this.deps.startIndexRebuildSync();
-    this.deps.broadcastInvalidation?.(["rules", "audit"]);
-    const meta = this.deps.getMetaSync();
-    if (meta) {
-      await this.deps.emitActivity(meta, hydrated, {
-        kind: "rules.apply",
-        title: `Applied Security Rules v${version}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}/rules`,
-        details: { version },
-        nowIso: now,
-      });
-    }
-  }
-
-  /**
-   * Make `prepared` the active rules, then start re-indexing for its field settings. The caller
-   * has checked that `auth` is an owner of this database.
-   */
-  private async installRules(
-    auth: AuthContext,
-    prepared: PreparedRulesBundle,
-    opts?: { idempotencyKey?: string },
-  ): Promise<RulesApplyResult> {
-    const serialized = serializeRulesBundle(prepared);
-    const idempotency = opts?.idempotencyKey
-      ? { key: opts.idempotencyKey, reqHash: await sha256Hex(serialized) }
-      : null;
-    const { version } = await this.commitRulesApply(auth, {
-      idempotency,
-      resolveNext: () => ({ next: prepared, serialized }),
-    });
-    return { version };
-  }
-
-  /**
-   * Single source of truth for persisting a rules update: runs the atomic SQLite transaction
-   * (idempotency check/save, `_rules` persistence, `_meta.rules_version` bump, `access_resync_seq`
-   * bump, index-rebuild reset on signature change, and `rules.apply` audit record), clears the
-   * in-memory cache on rollback, and finalizes post-commit side effects.
-   */
-  private async commitRulesApply(
-    auth: AuthContext,
-    options: {
-      idempotency?: { key: string; reqHash: string } | null;
-      includeBundle?: boolean;
-      resolveNext(current: PreparedRulesBundle): { next: PreparedRulesBundle; serialized: string };
-    },
-  ): Promise<{ version: number; bundle?: ActiveRulesBundle }> {
-    const now = new Date().toISOString();
-    const hydrated = this.deps.hydrateAuth(auth);
-    const actor = this.deps.actorFromAuth(hydrated);
-    let applied: { version: number; bundle?: ActiveRulesBundle };
-    try {
-      applied = this.deps.transactionSync(() => {
-        if (options.idempotency) {
-          const hit = this.deps.checkIdempotencySync<{ version: number }>(
-            hydrated,
-            options.idempotency.key,
-            options.idempotency.reqHash,
-          );
-          if (hit) return hit;
-        }
-        const cur = this.loadRulesSync();
-        const { next, serialized } = options.resolveNext(cur.bundle);
-        const nextVersion = cur.version + 1;
-        this.deps.sql.exec(
-          "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
-          serialized,
-          nextVersion,
-          now,
-        );
-        this.deps.meta.set("rules_version", String(nextVersion));
-        bumpAccessResyncSeqSync(this.deps.sql);
-        this.cachedRules = { version: nextVersion, bundle: next };
-
-        // New field settings change what may be indexed: no entry made under the old ones may
-        // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
-        // rebuilt under the new ones.
-        if (indexSignature(cur.bundle) !== indexSignature(next)) this.deps.indexRebuild.resetSync();
-
-        const dbMeta = this.deps.getMetaSync();
-        this.deps.audit.recordSync({
-          action: "rules.apply",
-          resourceType: "rules",
-          resourceId: dbMeta?.databaseId ?? "rules",
-          resourceName: dbMeta?.name ?? null,
-          actor,
-          details: {
-            version: nextVersion,
-            indexesCount: next.indexes.length,
-            indexedFieldsCount: next.indexedFields.length,
-            fullTextFieldsCount: next.fullTextFields.length,
-            vectorFieldsCount: next.vectorFields.length,
-          },
-          nowIso: now,
-        });
-
-        const result = { version: nextVersion };
-        if (options.idempotency) {
-          this.deps.saveIdempotencySync(hydrated, options.idempotency.key, options.idempotency.reqHash, result);
-        }
-        return options.includeBundle ? { version: nextVersion, bundle: this.activeRulesBundle() } : result;
-      });
-    } catch (err) {
-      // The transaction rolled back; the in-memory rules must not outlive it.
-      this.cachedRules = null;
-      throw err;
-    }
-    await this.finalizeRulesApply(hydrated, applied.version, now);
-    return applied;
-  }
-
   /**
    * Simulate a request against the active rules (or a draft `rules` source) with a
    * synthetic caller and document, returning the decision and the evaluated `allow` trace.
@@ -493,7 +337,19 @@ export class DatabaseRulesStore {
       throw new FlamingoError("INVALID_QUERY", `Invalid rules_test input: ${msg}`);
     }
     const input = parsed.data;
-    const docPath = parseDocumentPath(input.path).documentPath;
+    const normalizedInputPath = normalizePath(input.path);
+    const virtualMatch = /^(flamingo:(?:apis|bindings))\/([^/]+)$/.exec(normalizedInputPath);
+    let docPath: string;
+    let docId: string;
+    if (virtualMatch) {
+      validateDocumentId(virtualMatch[2]!);
+      docPath = normalizedInputPath;
+      docId = virtualMatch[2]!;
+    } else {
+      const parsedPath = parseDocumentPath(input.path);
+      docPath = parsedPath.documentPath;
+      docId = parsedPath.id;
+    }
     let compiled = this.loadRulesSync().bundle.compiled;
     if (input.rules !== undefined) {
       const draft = prepareRulesBundle({ rules: input.rules });
@@ -506,7 +362,7 @@ export class DatabaseRulesStore {
     const nowIso = now.toISOString();
     const resource = input.resource
       ? {
-          id: parseDocumentPath(docPath).id,
+          id: docId,
           path: docPath,
           data: input.resource.data,
           ownerId: input.resource.ownerId ?? null,

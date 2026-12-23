@@ -211,7 +211,7 @@ it("enforces same-origin safeguards before sending bearer credentials during des
 
 it("keeps native workflows offline and uses bundled schemas on failure or explicit opt-out", async () => {
   const offline = vi.fn(async () => { throw new Error("offline"); });
-  for (const args of [["docs", "cli"], ["--version"], ["rules", "push", "--help"]]) {
+  for (const args of [["docs", "cli"], ["--version"], ["rules", "status", "--help"]]) {
     expect((await run(args, offline)).code).toBe(0);
   }
   const args = ["records", "query", "--help"];

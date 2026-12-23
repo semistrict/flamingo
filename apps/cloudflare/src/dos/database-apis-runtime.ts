@@ -8,7 +8,7 @@ import {
   inspectPageApi,
   viewerConnection,
 } from "./apis/auth-resolution.ts";
-import { listPageApis } from "./apis/listing.ts";
+import { listInstalledApis, listPageApis } from "./apis/listing.ts";
 import {
   apiOAuthClient,
   apiOAuthStart,
@@ -20,6 +20,7 @@ import {
   createSecretRequest,
   fulfillSecretRequest,
   getSecretRequest,
+  setApiSecret,
 } from "./apis/secret-requests.ts";
 import {
   createApisRuntimeState,
@@ -68,6 +69,13 @@ export class DatabaseApisRuntimeStore {
     consumer: Consumer | null;
   }> {
     return inspectPageApi(this.deps, auth, apiId);
+  }
+
+  /** Installed API declarations visible to this caller (masked secret hints). */
+  async listInstalledApis(
+    auth: AuthContext,
+  ): Promise<Array<{ id: string; path: string; data: Record<string, unknown>; updatedAt: string }>> {
+    return listInstalledApis(this.deps, auth);
   }
 
   /** APIs this caller may invoke, with OAuth connection status. */
@@ -122,5 +130,14 @@ export class DatabaseApisRuntimeStore {
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     return fulfillSecretRequest(this.deps, auth, id, value);
+  }
+
+  async setApiSecret(
+    auth: AuthContext,
+    apiId: string,
+    field: string,
+    value: string,
+  ): Promise<{ path: string; field: string; hint: string }> {
+    return setApiSecret(this.deps, auth, apiId, field, value);
   }
 }

@@ -19,6 +19,7 @@ import { isEligibleForOrgMemberRoles } from "../src/dos/database-roles.ts";
 import { failure, setup } from "./code-setup.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -96,7 +97,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       folderId: folder.id,
     });
     const db1Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db1.id));
-    await db1Stub.rulesApply(ownerAuth, { rules: ROLE_GATED_RULES });
+    await applyTestRulesDo(db1Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db1Stub.createRecord(ownerAuth, "items", { title: "Seed" }, { id: "doc1" });
 
     // Before folder grants: bob, carol, dave cannot read
@@ -145,7 +146,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       folderId: folder.id,
     });
     const db2Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db2.id));
-    await db2Stub.rulesApply(ownerAuth, { rules: ROLE_GATED_RULES });
+    await applyTestRulesDo(db2Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db2Stub.createRecord(ownerAuth, "items", { title: "Seed 2" }, { id: "doc2" });
     expect(await db2Stub.getRecord(daveAuth, "items/doc2")).toBeTruthy();
     await db2Stub.updateRecord(carolAuth, "items/doc2", { title: "Carol on DB2" });
@@ -153,7 +154,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
     // Unfiled DB3 has no inherited roles until moved into the folder
     const db3 = await orgStub.createDatabase({ name: "Moved DB", ownerId });
     const db3Stub = env.DATABASE_DO.getByName(doNames.database(orgId, db3.id));
-    await db3Stub.rulesApply(ownerAuth, { rules: ROLE_GATED_RULES });
+    await applyTestRulesDo(db3Stub, ownerAuth, { rules: ROLE_GATED_RULES });
     await db3Stub.createRecord(ownerAuth, "items", { title: "Seed 3" }, { id: "doc3" });
     expect((await failure(db3Stub.getRecord(bobAuth, "items/doc3"))).code).toBe("RULE_DENIED");
 
@@ -187,7 +188,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
   it("grants '*' all-org-members roles only to real non-guest org members, NEVER guests, anonymous, or temporary accounts", async () => {
     const t = await setup("wildcard-security");
     const orgId = t.owner.orgId;
-    await t.dbStub.rulesApply(t.owner, { rules: ROLE_GATED_RULES });
+    await applyTestRulesDo(t.dbStub, t.owner, { rules: ROLE_GATED_RULES });
     await t.dbStub.createRecord(t.owner, "items", { title: "Internal" }, { id: "secret1" });
 
     // Direct '*' grant of 'editor'
@@ -625,7 +626,7 @@ describe("Wave 29A — Graded Permissions, Folder-Level Sharing & Org Default Da
       folderId: folder.id,
     });
     const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
-    await dbStub.rulesApply(ownerAuth, { rules: ROLE_GATED_RULES });
+    await applyTestRulesDo(dbStub, ownerAuth, { rules: ROLE_GATED_RULES });
     await dbStub.createRecord(ownerAuth, "items", { title: "v1" }, { id: "doc1" });
 
     // 1. Grant bob editor on folder -> generation bumps & syncs

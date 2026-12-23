@@ -103,182 +103,6 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     });
   });
 
-  it("installs a binding from a local .ts file via `bindings push` and validates --dry-run offline", async () => {
-    const source = "export default class Tracker {\n  ping(): string { return 'pong'; }\n}\n";
-    await writeFile(join(workDir, "tracker.ts"), source, "utf8");
-
-    const bindingsInstall = vi.fn<FlamingoBackend["bindingsInstall"]>(async (_auth, input) => ({
-      name: input.name,
-      version: 1,
-      typeWarnings: [],
-    }));
-
-    // Offline --dry-run without --db (zero network)
-    const dryOffline = await runTestCli(
-      ["bindings", "push", "TRACKER", "tracker.ts", "--description", "Track issues", "--dry-run"],
-      { failOnConnect: true },
-    );
-    expect(dryOffline.code, dryOffline.stderr).toBe(0);
-    expect(dryOffline.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(dryOffline.stdout)).toEqual({
-      command: "bindings push",
-      toolName: "bindings_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        action: "install",
-        name: "TRACKER",
-        binding: {
-          description: "Track issues",
-          source,
-        },
-      },
-    });
-
-    // Offline --dry-run with --db and default description
-    const dryWithDb = await runTestCli(
-      ["bindings", "push", "ISSUE_QUEUE", "tracker.ts", "--db", "db_1", "--dry-run"],
-      { failOnConnect: true },
-    );
-    expect(dryWithDb.code, dryWithDb.stderr).toBe(0);
-    expect(JSON.parse(dryWithDb.stdout)).toEqual({
-      command: "bindings push",
-      toolName: "bindings_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        databaseId: "db_1",
-        action: "install",
-        name: "ISSUE_QUEUE",
-        binding: {
-          description: "Stored binding ISSUE_QUEUE",
-          source,
-        },
-      },
-    });
-
-    // Real push with explicit --description
-    const pushed = await runTestCli(
-      ["bindings", "push", "TRACKER", "tracker.ts", "--description", "Track issues", "--db", "db_1"],
-      { backend: { bindingsInstall } },
-    );
-    expect(pushed.code, pushed.stderr).toBe(0);
-    expect(bindingsInstall).toHaveBeenCalledTimes(1);
-    expect(bindingsInstall.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
-      name: "TRACKER",
-      binding: {
-        description: "Track issues",
-        source,
-      },
-    });
-    expect(JSON.parse(pushed.stdout)).toEqual({ name: "TRACKER", version: 1, typeWarnings: [] });
-
-    // Real push with absolute path and omitted --description
-    const pushedAbs = await runTestCli(
-      ["bindings", "push", "TRACKER_2", join(workDir, "tracker.ts"), "--db", "db_1"],
-      { backend: { bindingsInstall } },
-    );
-    expect(pushedAbs.code, pushedAbs.stderr).toBe(0);
-    expect(bindingsInstall.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
-      name: "TRACKER_2",
-      binding: {
-        description: "Stored binding TRACKER_2",
-        source,
-      },
-    });
-  });
-
-  it("handles `bindings delete` DB-before-prompt ordering, confirmation, --force, and --dry-run", async () => {
-    const bindingsRemove = vi.fn<FlamingoBackend["bindingsRemove"]>(async (_auth, input) => ({
-      deleted: true,
-      name: input.name,
-    }));
-
-    // Missing --db fails BEFORE prompting the user.
-    const confirmSpy = vi.fn(async () => true);
-    const missingDb = await runTestCli(["bindings", "delete", "TRACKER", "--json-errors"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(missingDb.code).toBe(1);
-    expect(confirmSpy).not.toHaveBeenCalled();
-
-    // Non-interactive without --force fails fast with canonical hint.
-    const blocked = await runTestCli(["bindings", "delete", "TRACKER", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(blocked.code).toBe(1);
-    expect(blocked.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(blocked.stderr)).toMatchObject({
-      error: {
-        code: "INVALID_QUERY",
-        details: { command: "bindings delete TRACKER", destructive: true },
-        hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
-      },
-    });
-
-    // Interactive decline aborts with zero network calls.
-    const prompts: string[] = [];
-    const declined = await runTestCli(["bindings", "delete", "TRACKER", "--db", "db_1"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: async (prompt) => {
-        prompts.push(prompt);
-        return false;
-      },
-    });
-    expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm bindings delete TRACKER? [y/N]"]);
-    expect(declined.stderr).toContain("Aborted.");
-
-    // Interactive accept calls bindings_manage remove.
-    const accepted = await runTestCli(["bindings", "delete", "TRACKER", "--db", "db_1"], {
-      backend: { bindingsRemove },
-      isInteractive: true,
-      confirm: async (prompt) => {
-        prompts.push(prompt);
-        return true;
-      },
-    });
-    expect(accepted.code, accepted.stderr).toBe(0);
-    expect(bindingsRemove).toHaveBeenCalledTimes(1);
-    expect(bindingsRemove.mock.calls[0]![1]).toEqual({ databaseId: "db_1", name: "TRACKER" });
-
-    // --force bypasses prompt and calls bindings_manage remove.
-    const forced = await runTestCli(["bindings", "delete", "TRACKER", "--db", "db_1", "--force"], {
-      backend: { bindingsRemove },
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(forced.code, forced.stderr).toBe(0);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(bindingsRemove).toHaveBeenCalledTimes(2);
-    expect(bindingsRemove.mock.calls[1]![1]).toEqual({ databaseId: "db_1", name: "TRACKER" });
-
-    // --dry-run validates offline without prompting or connecting.
-    const dry = await runTestCli(["bindings", "delete", "TRACKER", "--db", "db_1", "--dry-run"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(dry.code, dry.stderr).toBe(0);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(JSON.parse(dry.stdout)).toEqual({
-      command: "bindings delete",
-      toolName: "bindings_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        databaseId: "db_1",
-        action: "remove",
-        name: "TRACKER",
-      },
-    });
-  });
-
   it("executes inline code and @file via `code run` and validates --dry-run offline", async () => {
     const fileCode = "export default async function (env) {\n  return await env.DB.query({ collection: 'tasks' });\n}\n";
     await writeFile(join(workDir, "script.ts"), fileCode, "utf8");
@@ -529,28 +353,12 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     }
   });
 
-  it("rejects invalid binding names, missing/invalid files, and empty or oversized code with INVALID_QUERY offline", async () => {
-    await writeFile(join(workDir, "valid.ts"), "export default class Ok {}", "utf8");
+  it("rejects missing/invalid files and empty or oversized code with INVALID_QUERY offline", async () => {
     await writeFile(join(workDir, "empty.ts"), "   \n\t  ", "utf8");
     await writeFile(join(workDir, "binary.ts"), Buffer.from([0xff, 0xfe, 0xfd]));
     await writeFile(join(workDir, "huge.ts"), "a".repeat(MAX_CODE_SOURCE_BYTES + 1), "utf8");
 
     const cases: string[][] = [
-      // Reserved and malformed binding names
-      ["bindings", "push", "DB", "valid.ts", "--json-errors"],
-      ["bindings", "push", "CALLER", "valid.ts", "--json-errors"],
-      ["bindings", "push", "lowercase", "valid.ts", "--json-errors"],
-      ["bindings", "push", "123_BAD", "valid.ts", "--json-errors"],
-      ["bindings", "delete", "DB", "--json-errors"],
-      ["bindings", "delete", "CALLER", "--json-errors"],
-      ["bindings", "delete", "lowercase", "--json-errors"],
-      // Missing, directory, non-UTF-8, empty, or oversized binding files & bad --description
-      ["bindings", "push", "TRACKER", "does-not-exist.ts", "--json-errors"],
-      ["bindings", "push", "TRACKER", ".", "--json-errors"],
-      ["bindings", "push", "TRACKER", "binary.ts", "--json-errors"],
-      ["bindings", "push", "TRACKER", "empty.ts", "--json-errors"],
-      ["bindings", "push", "TRACKER", "huge.ts", "--json-errors"],
-      ["bindings", "push", "TRACKER", "valid.ts", "--description", "   ", "--json-errors"],
       // Invalid code run inputs
       ["code", "run", "   ", "--json-errors"],
       ["code", "run", "@", "--json-errors"],
@@ -570,7 +378,7 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     }
   });
 
-  it("reads UTF-8 source from stdin ('-') in `bindings push` and `code run`", async () => {
+  it("reads UTF-8 source from stdin ('-') in `code run`", async () => {
     const withStdin = async <T>(content: string | Buffer, fn: () => Promise<T>): Promise<T> => {
       const orig = Object.getOwnPropertyDescriptor(process, "stdin");
       Object.defineProperty(process, "stdin", {
@@ -583,28 +391,6 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
         if (orig) Object.defineProperty(process, "stdin", orig);
       }
     };
-
-    const bindingSource = "export default class StdinBinding { ok(): boolean { return true; } }";
-    const pushDry = await withStdin(bindingSource, () =>
-      runTestCli(["bindings", "push", "STDIN_BINDING", "-", "--description", "From stdin", "--dry-run"], {
-        failOnConnect: true,
-      }),
-    );
-    expect(pushDry.code, pushDry.stderr).toBe(0);
-    expect(JSON.parse(pushDry.stdout)).toEqual({
-      command: "bindings push",
-      toolName: "bindings_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        action: "install",
-        name: "STDIN_BINDING",
-        binding: {
-          description: "From stdin",
-          source: bindingSource,
-        },
-      },
-    });
 
     const runSource = "export default async () => 'from-stdin';";
     const runDry = await withStdin(runSource, () =>
@@ -623,22 +409,19 @@ describe("flamingo bindings & code ergonomic CLI workflows", () => {
     });
 
     const badStdin = await withStdin(Buffer.from([0xff, 0xfe]), () =>
-      runTestCli(["bindings", "push", "STDIN_BINDING", "-", "--json-errors"], { failOnConnect: true }),
+      runTestCli(["code", "run", "-", "--json-errors"], { failOnConnect: true }),
     );
     expect(badStdin.code).toBe(1);
     expect(JSON.parse(badStdin.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
   });
 
-  it("preserves flattened server commands (`bindings get`, `bindings install`, `code execute`, `code describe`) without collision", async () => {
+  it("preserves flattened server commands (`bindings get`, `code execute`, `code describe`) without collision", async () => {
     for (const argv of [
       ["schema", "bindings_manage"],
       ["schema", "bindings", "get"],
-      ["schema", "bindings", "install"],
       ["schema", "code", "execute"],
       ["schema", "code", "describe"],
       ["schema", "bindings", "list"],
-      ["schema", "bindings", "push"],
-      ["schema", "bindings", "delete"],
       ["schema", "code", "run"],
       ["schema", "code", "types"],
     ]) {

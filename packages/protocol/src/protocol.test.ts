@@ -116,23 +116,21 @@ describe("@flamingo/protocol", () => {
       id: "n1",
       segments: ["crm:contacts", "c1", "crm:notes", "n1"],
     });
-    expect(parseDocumentPath("flamingo:apis/api_1")).toEqual({
-      documentPath: "flamingo:apis/api_1",
-      collectionPath: "flamingo:apis",
-      collectionName: "flamingo:apis",
-      id: "api_1",
-      segments: ["flamingo:apis", "api_1"],
-    });
+    expect(() => parseDocumentPath("flamingo:apis/api_1")).toThrow(
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:comments).",
+    );
     expect(() => parseCollectionPath("flamingo:secrets")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:apis, flamingo:bindings, flamingo:comments).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:comments).",
     );
     expect(() => parseCollectionPath("flamingo:pages")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:apis, flamingo:bindings, flamingo:comments).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:comments).",
     );
-    expect(() => parseCollectionPath("users/u1/flamingo:apis")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:apis, flamingo:bindings, flamingo:comments).",
+    expect(() => parseCollectionPath("flamingo:bindings")).toThrow(
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:comments).",
     );
-    expect(parseCollectionPath("flamingo:apis").collectionPath).toBe("flamingo:apis");
+    expect(() => parseCollectionPath("users/u1/flamingo:comments")).toThrow(
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:comments).",
+    );
     expect(parseCollectionPath("flamingo:comments").collectionPath).toBe("flamingo:comments");
     expect(parseDocumentPath("flamingo:comments/thr_1/replies/rep_1").collectionPath).toBe(
       "flamingo:comments/thr_1/replies",

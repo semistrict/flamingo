@@ -6,13 +6,11 @@ import {
   FileCode2,
   ShieldAlert,
   Terminal,
-  Trash2,
 } from "lucide-react";
 import type { ConsoleBindingInfo } from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 
@@ -74,16 +72,13 @@ function buildCliRunSnippet(binding: ConsoleBindingInfo, databaseId: string): st
 export function BindingDetailCard({
   binding,
   databaseId,
-  onDelete,
 }: {
   binding: ConsoleBindingInfo;
   databaseId: string;
-  onDelete: (binding: ConsoleBindingInfo) => void;
 }) {
   const sourceLines = binding.source ? binding.source.split("\n").length : 0;
   const usageSnippet = buildUsageSnippet(binding);
   const cliRunSnippet = buildCliRunSnippet(binding, databaseId);
-  const cliPushSnippet = `npx @semistrict/flamingo bindings push ${binding.name} ./binding.ts --db ${databaseId}`;
 
   return (
     <Card className="min-w-0">
@@ -92,18 +87,6 @@ export function BindingDetailCard({
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle className="font-mono text-base">env.{binding.name}</CardTitle>
             <TypeHealthBadge binding={binding} />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="destructive"
-              aria-label={`Delete binding env.${binding.name}`}
-              onClick={() => onDelete(binding)}
-            >
-              <Trash2 className="size-3" />
-              <span>Delete</span>
-            </Button>
           </div>
         </div>
         <CardDescription>{binding.description}</CardDescription>
@@ -167,12 +150,6 @@ export function BindingDetailCard({
             <pre className="overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground">
               <code>{cliRunSnippet}</code>
             </pre>
-          </div>
-          <div className="flex max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-1.5">
-            <code className="min-w-0 break-all font-mono text-[11px] text-muted-foreground">
-              {cliPushSnippet}
-            </code>
-            <CopyButton value={cliPushSnippet} label="Copy update" copiedLabel="Copied" />
           </div>
         </div>
 

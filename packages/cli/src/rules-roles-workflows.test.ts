@@ -78,17 +78,13 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(paths).not.toContain("rules manage");
 
     const serverPaths = SERVER_COMMANDS.map((c) => c.path.join(" "));
-    expect(serverPaths).toContain("rules plan");
-    expect(serverPaths).toContain("rules apply");
     // Shadowed by richer native workflows (`rules status`, `roles list`, `roles set` / `roles revoke`)
     expect(serverPaths).not.toContain("rules get");
-    expect(serverPaths).not.toContain("rules roles");
-    expect(serverPaths).not.toContain("rules set-roles");
+    expect(serverPaths).not.toContain("roles list");
+    expect(serverPaths).not.toContain("roles set");
 
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
-      "rules pull",
-      "rules push",
       "rules fmt",
       "rules status",
       "rules audit",
@@ -100,13 +96,9 @@ describe("flamingo rules & roles CLI workflows", () => {
       expect(workflowPaths).toContain(expected);
     }
 
-    const planHelp = await runTestCli(["rules", "plan", "--help"], { failOnConnect: true });
-    expect(planHelp.code, planHelp.stderr).toBe(0);
-    expect(planHelp.stdout).toContain("MCP tool: rules_inspect (action: plan)");
-
-    const applyHelp = await runTestCli(["rules", "apply", "--help"], { failOnConnect: true });
-    expect(applyHelp.code, applyHelp.stderr).toBe(0);
-    expect(applyHelp.stdout).toContain("MCP tool: rules_manage (action: apply)");
+    const testHelp = await runTestCli(["rules", "test", "--help"], { failOnConnect: true });
+    expect(testHelp.code, testHelp.stderr).toBe(0);
+    expect(testHelp.stdout).toContain("rules_inspect");
   });
 
   it("handles `rules status` via rules_inspect(action='get') and rejects --dry-run offline", async () => {
@@ -256,9 +248,8 @@ describe("flamingo rules & roles CLI workflows", () => {
       },
     });
 
-    // Draft .json AST file + @file JSON options (resolved relative to cwd) + null --resource
-    const ast = parseRules("match /notes/{id} {\n  allow create: if request.auth != null;\n}\n");
-    await writeFile(join(workDir, "draft.json"), JSON.stringify(ast), "utf8");
+    // Draft .rules file + @file JSON options (resolved relative to cwd) + null --resource
+    await writeFile(join(workDir, "notes.rules"), "match /notes/{id} {\n  allow create: if request.auth != null;\n}\n", "utf8");
     await writeFile(join(workDir, "auth.json"), JSON.stringify({ uid: "agt_1", principalType: "agent" }), "utf8");
     await writeFile(join(workDir, "data.json"), JSON.stringify({ body: "hello" }), "utf8");
 
@@ -271,7 +262,7 @@ describe("flamingo rules & roles CLI workflows", () => {
         "--db",
         "db_1",
         "--rules",
-        "draft.json",
+        "notes.rules",
         "--auth",
         "@auth.json",
         "--resource",
@@ -325,7 +316,6 @@ describe("flamingo rules & roles CLI workflows", () => {
       ["rules", "test", "get", "tasks/t_1", "--rules", "   ", "--json-errors"],
       ["rules", "test", "get", "tasks/t_1", "--rules", "missing.rules", "--json-errors"],
       ["rules", "test", "get", "tasks/t_1", "--rules", dirPath, "--json-errors"],
-      ["rules", "test", "get", "tasks/t_1", "--rules", "bad-ast.json", "--json-errors"],
       ["rules", "test", "get", "tasks/t_1", "--auth", "{bad json", "--json-errors"],
       ["rules", "test", "get", "tasks/t_1", "--auth", "@missing.json", "--json-errors"],
       ["rules", "test", "get", "tasks/t_1", "--auth", "@bad.json", "--json-errors"],
@@ -348,39 +338,6 @@ describe("flamingo rules & roles CLI workflows", () => {
       expect(res.transport).not.toHaveBeenCalled();
       expect(JSON.parse(res.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
     }
-
-    // Invalid .json AST (syntax error and schema validation failure) produce distinct parse/validation errors.
-    const badJsonRules = await runTestCli(
-      ["rules", "test", "get", "tasks/t_1", "--rules", "bad.json", "--json-errors"],
-      { failOnConnect: true },
-    );
-    expect(badJsonRules.code).toBe(1);
-    expect(badJsonRules.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(badJsonRules.stderr)).toMatchObject({
-      error: {
-        code: "INVALID_QUERY",
-        message: expect.stringContaining("Invalid rules JSON AST in '--rules' file 'bad.json'"),
-        details: { option: "--rules", path: "bad.json" },
-        hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
-      },
-    });
-
-    const badAstRules = await runTestCli(
-      ["rules", "test", "get", "tasks/t_1", "--rules", "bad-ast.json", "--json-errors"],
-      { failOnConnect: true },
-    );
-    expect(badAstRules.code).toBe(1);
-    expect(badAstRules.transport).not.toHaveBeenCalled();
-    const badAstBody = JSON.parse(badAstRules.stderr) as {
-      error: { code: string; message: string; details: { option: string; path: string; issues: unknown[] }; hint: string };
-    };
-    expect(badAstBody.error).toMatchObject({
-      code: "INVALID_QUERY",
-      message: expect.stringContaining("Invalid rules JSON AST in '--rules' file 'bad-ast.json'"),
-      details: { option: "--rules", path: "bad-ast.json" },
-      hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
-    });
-    expect(badAstBody.error.details.issues.length).toBeGreaterThan(0);
 
     // Reject multiple stdin ('-') flags offline with INVALID_QUERY.
     const multiStdin = await runTestCli(
@@ -449,12 +406,12 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(dryWithDb.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dryWithDb.stdout)).toEqual({
       command: "roles set",
-      toolName: "rules_manage",
+      toolName: "roles_manage",
       dryRun: true,
       validated: true,
       input: {
         databaseId: "db_1",
-        action: "set_roles",
+        action: "set",
         principalId: "usr_alice",
         roles: ["editor", "reviewer"],
       },
@@ -468,11 +425,11 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(dryNoDb.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dryNoDb.stdout)).toEqual({
       command: "roles set",
-      toolName: "rules_manage",
+      toolName: "roles_manage",
       dryRun: true,
       validated: true,
       input: {
-        action: "set_roles",
+        action: "set",
         principalId: "team:eng",
         roles: ["owner", "editor"],
       },
@@ -626,12 +583,12 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(dryWithDb.transport).not.toHaveBeenCalled();
     expect(JSON.parse(dryWithDb.stdout)).toEqual({
       command: "roles revoke",
-      toolName: "rules_manage",
+      toolName: "roles_manage",
       dryRun: true,
       validated: true,
       input: {
         databaseId: "db_1",
-        action: "set_roles",
+        action: "set",
         principalId: "usr_alice",
         roles: [],
       },
@@ -646,11 +603,11 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(JSON.parse(dryNoDb.stdout)).toEqual({
       command: "roles revoke",
-      toolName: "rules_manage",
+      toolName: "roles_manage",
       dryRun: true,
       validated: true,
       input: {
-        action: "set_roles",
+        action: "set",
         principalId: "usr_alice",
         roles: [],
       },

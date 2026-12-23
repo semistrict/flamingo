@@ -2,6 +2,7 @@ import { UPLOAD_TABLES_SQL } from "./asset-uploads.ts";
 import { DATABASE_AUDIT_SQL } from "./audit-log.ts";
 import { CHANGE_LOG_TABLES_SQL } from "./change-log.ts";
 import { ASSET_TABLES_SQL } from "./database-assets.ts";
+import { BINDINGS_TABLES_SQL } from "./database-bindings.ts";
 import { CHECKPOINT_COLUMN_MIGRATIONS, CHECKPOINTS_TABLES_SQL } from "./database-checkpoints.ts";
 import { GIT_TABLES_SQL } from "./database-git.ts";
 import { IDEMPOTENCY_TABLE_SQL } from "./database-idempotency.ts";
@@ -20,7 +21,7 @@ import { PAGE_API_COLUMN_MIGRATIONS, PAGE_API_TABLES_SQL } from "./page-apis.ts"
 import { VIEW_SQL } from "./page-views.ts";
 import { RECORD_TABLES_SQL } from "./record-store.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL } from "./scheduled-tasks.ts";
-import { SECRET_TABLES_SQL } from "./secret-store.ts";
+import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL } from "./secret-store.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 
 export interface DatabaseSchemaDependencies {
@@ -40,7 +41,9 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   const { sql } = deps;
   sql.exec(KEY_TABLES_SQL);
   sql.exec(SECRET_TABLES_SQL);
+  addMissingColumns(sql, SECRET_COLUMN_MIGRATIONS);
   sql.exec(PAGE_API_TABLES_SQL);
+  sql.exec(BINDINGS_TABLES_SQL);
   sql.exec(VIEW_SQL);
   addMissingColumns(sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
   sql.exec(LOG_TABLES_SQL);

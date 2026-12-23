@@ -1,12 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
-import { ZodError } from "zod";
-import { parseRules, printRules } from "@flamingo/core";
+import { parseRules } from "@flamingo/core";
 import { FlamingoError, RulesTestInputSchema, type RuleMethod } from "@flamingo/protocol";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
-import { pullRules, pushRules, readRulesFile } from "../../rules.ts";
-import { RULES_OPTION, INDEXES_OPTION } from "./shared.ts";
+import { readRulesFile } from "../../rules.ts";
 
 const CATEGORY = "Security Rules & Indexes" as const;
 
@@ -45,24 +43,9 @@ async function readDraftRulesOption(ctx: CliContext, raw: string | boolean | und
   const filePath = raw.trim();
   const resolvedPath = resolve(ctx.cwd, filePath);
   try {
-    const loaded = await readRulesFile(resolvedPath);
-    return typeof loaded === "string" ? loaded : printRules(loaded);
+    return await readRulesFile(resolvedPath);
   } catch (err) {
     if (err instanceof FlamingoError) throw err;
-    if (err instanceof SyntaxError || err instanceof ZodError) {
-      const issues =
-        err instanceof ZodError
-          ? err.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message }))
-          : undefined;
-      const summary =
-        err instanceof ZodError
-          ? issues!.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ")
-          : err.message;
-      throw new FlamingoError("INVALID_QUERY", `Invalid rules JSON AST in '--rules' file '${filePath}': ${summary}`, {
-        details: { option: "--rules", path: filePath, ...(issues ? { issues } : {}) },
-        hint: "Provide a valid Security Rules .rules file or a valid rules JSON AST (.json).",
-      });
-    }
     const code = (err as NodeJS.ErrnoException)?.code;
     const message =
       code === "ENOENT"
@@ -72,7 +55,7 @@ async function readDraftRulesOption(ctx: CliContext, raw: string | boolean | und
           : `Could not read --rules file '${filePath}': ${err instanceof Error ? err.message : String(err)}`;
     throw new FlamingoError("INVALID_QUERY", message, {
       details: { field: "rules", file: filePath, ...(code ? { errno: code } : {}) },
-      hint: "Check that --rules points to a readable Security Rules file (or valid .json AST).",
+      hint: "Check that --rules points to a readable Security Rules file.",
     });
   }
 }
@@ -145,66 +128,22 @@ async function readJsonOption(
   return parsedJson as Record<string, unknown>;
 }
 
-const rulesPullCommand: CliCommand = {
-  path: ["rules", "pull"],
-  category: CATEGORY,
-  summary: "Write the active rules and indexes to local files",
-  options: { out: RULES_OPTION, indexes: INDEXES_OPTION },
-  async run(ctx, { options }) {
-    const paths = {
-      rules: typeof options.out === "string" ? options.out : "flamingo.rules",
-      indexes: typeof options.indexes === "string" ? options.indexes : "flamingo.indexes.json",
-    };
-    const databaseId = await requireDatabaseId(ctx);
-    const { version } = await pullRules(await ctx.connect(), databaseId, paths);
-    ctx.io.stderr(`Wrote rules (v${version}) to ${paths.rules} and indexes to ${paths.indexes}.`);
-  },
-};
-
-const rulesPushCommand: CliCommand = {
-  path: ["rules", "push"],
-  category: CATEGORY,
-  summary: "Validate and apply local rules (and indexes)",
-  supportsDryRun: true,
-  description:
-    "<rules> is Security Rules source, or its JSON AST when the file ends in .json. Without --indexes the database keeps its current indexes.",
-  positionals: [{ name: "rules" }],
-  options: {
-    indexes: INDEXES_OPTION,
-    checkpoint: { type: "boolean", description: "Take a checkpoint before applying" },
-  },
-  async run(ctx, { positionals: [rules], options }) {
-    const databaseId = await requireDatabaseId(ctx);
-    const result = await pushRules(await ctx.connect(), databaseId, {
-      rules: rules!,
-      ...(typeof options.indexes === "string" ? { indexes: options.indexes } : {}),
-      checkpoint: options.checkpoint === true,
-      dryRun: options["dry-run"] === true,
-    });
-    if (!result.plan.valid) {
-      ctx.io.stderr(JSON.stringify(result.plan, null, 2));
-      return 1;
-    }
-    printJson(ctx.io, result);
-  },
-};
-
 const rulesFmtCommand: CliCommand = {
   path: ["rules", "fmt"],
   category: CATEGORY,
-  summary: "Print a rules file in canonical form, or as JSON AST with --ast (offline)",
+  summary: "Validate a rules file offline, or print its parsed JSON AST with --ast",
   positionals: [{ name: "rules" }],
   options: {
-    ast: { type: "boolean", description: "Output the parsed JSON AST instead of canonical source" },
+    ast: { type: "boolean", description: "Output the parsed JSON AST instead of rules source" },
   },
   async run(ctx, { positionals: [path], options }) {
-    const rules = await readRulesFile(path!);
-    const parsed = typeof rules === "string" ? parseRules(rules) : rules;
+    const source = await readRulesFile(path!);
+    const parsed = parseRules(source);
     if (options.ast === true) {
       printJson(ctx.io, parsed);
       return;
     }
-    ctx.io.stdout(printRules(parsed).trimEnd());
+    ctx.io.stdout(source.trimEnd());
   },
 };
 
@@ -323,8 +262,6 @@ const rulesTestCommand: CliCommand = {
 };
 
 export const RULES_COMMANDS = [
-  rulesPullCommand,
-  rulesPushCommand,
   rulesFmtCommand,
   rulesStatusCommand,
   rulesAuditCommand,

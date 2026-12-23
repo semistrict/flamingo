@@ -1,7 +1,5 @@
 import {
   isCommentsPath,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   toFlamingoError,
   validateLiveQueryLimit,
   type AuthContext,
@@ -481,17 +479,9 @@ export async function dispatchChangesNow(
 export function classifyChangeAreas(changes: readonly LiveQueryChange[]): DatabaseChangeArea[] {
   const areas = new Set<DatabaseChangeArea>();
   for (const ch of changes) {
-    if (ch.collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      areas.add("bindings");
-      areas.add("meta");
-      areas.add("audit");
-    } else if (isCommentsPath(ch.collectionPath)) {
+    if (isCommentsPath(ch.collectionPath)) {
       areas.add("comments");
       areas.add("meta");
-    } else if (ch.collectionPath === RESERVED_APIS_COLLECTION) {
-      areas.add("records");
-      areas.add("meta");
-      areas.add("audit");
     } else if (ch.before === null || ch.after === null) {
       areas.add("records");
       areas.add("meta");

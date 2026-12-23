@@ -48,7 +48,7 @@ const DESTRUCTIVE_ACTION_VERBS = new Set(["delete", "remove", "revoke", "rollbac
 
 const DESTRUCTIVE_COMMAND_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   connections_manage: new Set(["rotate", "suspend", "disconnect", "disconnect_here"]),
-  rules_manage: new Set(["apply", "set_roles"]),
+  roles_manage: new Set(["set"]),
 };
 
 function isDestructiveActionValue(commandName: string, value: unknown): boolean {

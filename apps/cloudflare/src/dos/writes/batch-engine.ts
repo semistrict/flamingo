@@ -2,7 +2,6 @@ import {
   FlamingoError,
   MAX_BATCH_OPS,
   parseDocumentPath,
-  RESERVED_APIS_COLLECTION,
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
@@ -10,13 +9,8 @@ import {
 import { extractAssetIds, nullifyRefsToTarget, sha256Hex } from "@flamingo/core";
 import type { LiveQueryChange } from "../database-live-query.ts";
 import { stageAndAuthorizeBatchSync } from "./batch-stage.ts";
+import { dispatchPostCommitEffects } from "./post-commit.ts";
 import {
-  dispatchPostCommitEffects,
-  recordReservedDeleteAuditSync,
-  recordReservedWriteAuditSync,
-} from "./post-commit.ts";
-import {
-  commitDocumentWriteSync,
   prepareBatchOperations,
   recordChangeLogSync,
   retryPreparation,
@@ -192,17 +186,12 @@ export async function batchAttempt(
           batchBefore,
           batchAfter,
         });
-        deps.rulesStore.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
       }
 
       const incoming = deps.indexes.incomingDeleteActionsSync(docPath);
 
       deps.records.deleteSync(docPath);
       deps.indexes.deleteRecordSync(docPath);
-      deps.secretStore.deleteRecordSync(docPath);
-      if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-        deps.pageApis.deleteApiSync(parsedTarget.id);
-      }
       deps.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
       deps.chargeUsageSync(hydrated, "op.delete", 1);
 
@@ -213,7 +202,6 @@ export async function batchAttempt(
         existing,
         null,
       );
-      recordReservedDeleteAuditSync(deps, hydrated, parsedTarget.collectionPath, parsedTarget.id, existing.data);
       changes.push({
         collectionPath: parsedTarget.collectionPath,
         collectionName: parsedTarget.collectionName,
@@ -301,11 +289,9 @@ export async function batchAttempt(
           deps.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
         }
 
-        commitDocumentWriteSync(deps, item.path, collectionPath, item.prepared, nowIso);
         deps.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
         deps.chargeUsageSync(hydrated, "op.write", 1);
         const nextSeq = recordChangeLogSync(deps, collectionPath, collectionName, staged.before, after);
-        recordReservedWriteAuditSync(deps, hydrated, collectionPath, docId, after.data, item.op, nowIso);
         commitSeq = Math.max(commitSeq, nextSeq);
         changes.push({
           collectionPath,

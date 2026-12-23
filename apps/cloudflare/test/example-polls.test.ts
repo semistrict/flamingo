@@ -12,22 +12,26 @@ import SEED from "../../../examples/polls/seed.jsonc?raw";
 import POLLS_SOURCE from "../../../examples/polls/bindings/polls.ts?raw";
 import { pageEnv as openPageEnv } from "./env-client.ts";
 import { failure, setup } from "./code-setup.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
-/** examples/polls as `flamingo sync --create --seed` would install it, with Ada as owner and Ben a member. */
+/** examples/polls deployed via Git, with Ada as owner and Ben a member. */
 async function pollsExample() {
   const t = await setup("polls", { owner: "Ada", member: "Ben" });
   const manifest = parseJsonc<DatabaseProjectManifest>(MANIFEST);
-  await t.dbStub.rulesApply(t.owner, { rules: RULES, indexes: manifest.indexes ?? [], indexedFields: manifest.indexedFields ?? [] });
+  await deployTestConfigDo(t.dbStub, t.owner, {
+    rules: RULES,
+    indexes: manifest.indexes ?? [],
+    indexedFields: manifest.indexedFields ?? [],
+    bindings: {
+      POLLS: { description: manifest.bindings!.POLLS!.description, source: POLLS_SOURCE },
+    },
+  });
   const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
   const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
   await t.backend.recordsMutate(t.owner, { databaseId: t.databaseId, operations });
-  const installed = await t.backend.bindingsInstall(t.owner, {
-    databaseId: t.databaseId,
-    name: "POLLS",
-    binding: { description: manifest.bindings!.POLLS!.description, source: POLLS_SOURCE },
-  });
+  const [installed] = await t.dbStub.listBindings(t.owner);
   // Every member agents call is annotated, so its declarations say exactly what it does.
-  expect(installed).not.toHaveProperty("typeWarnings");
+  expect(installed?.typeWarnings ?? []).toEqual([]);
   return t;
 }
 

@@ -46,11 +46,11 @@ function parseRoles(rawArgs: readonly string[]): string[] {
 function printRolesDryRun(
   ctx: CliContext,
   command: string,
-  payload: { action: "set_roles"; principalId: string; roles: string[] },
+  payload: { action: "set"; principalId: string; roles: string[] },
 ): void {
-  const spec = findCommand("rules_manage");
+  const spec = findCommand("roles_manage");
   if (!spec) {
-    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'rules_manage'.");
+    throw new FlamingoError("INTERNAL_ERROR", "Missing command definition for 'roles_manage'.");
   }
   const previewDb = ctx.defaultDatabaseId?.trim();
   const inputForValidation = {
@@ -60,12 +60,12 @@ function printRolesDryRun(
   const parsed = spec.input.safeParse(inputForValidation);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    throw new FlamingoError("INVALID_QUERY", `Invalid input for rules_manage: ${issues.join("; ")}`, {
+    throw new FlamingoError("INVALID_QUERY", `Invalid input for roles_manage: ${issues.join("; ")}`, {
       details: {
-        command: "rules_manage",
+        command: "roles_manage",
         issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
       },
-      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema rules_manage' for exact input schema.",
+      hint: "Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema roles_manage' for exact input schema.",
     });
   }
   const data = parsed.data as Record<string, unknown>;
@@ -78,7 +78,7 @@ function printRolesDryRun(
   }
   printJson(ctx.io, {
     command,
-    toolName: "rules_manage",
+    toolName: "roles_manage",
     dryRun: true,
     validated: true,
     input: validated,
@@ -90,12 +90,12 @@ const rolesListCommand: CliCommand = {
   category: CATEGORY,
   summary: "List database-scoped roles granted to principals",
   description:
-    "Shortcut for rules_inspect({ databaseId, action: 'roles' }). Lists every principal and its database-scoped roles (request.auth.token.flamingo.roles).",
+    "Shortcut for roles_manage({ databaseId, action: 'list' }). Lists every principal and its database-scoped roles (request.auth.token.flamingo.roles).",
   async run(ctx) {
     const databaseId = await requireDatabaseId(ctx);
-    const result = await (await ctx.connect()).call("rules_inspect", {
+    const result = await (await ctx.connect()).call("roles_manage", {
       databaseId,
-      action: "roles",
+      action: "list",
     });
     printJson(ctx.io, result);
   },
@@ -107,13 +107,13 @@ const rolesSetCommand: CliCommand = {
   summary: "Grant or replace database-scoped roles for a principal",
   supportsDryRun: true,
   description:
-    "Shortcut for rules_manage({ databaseId, action: 'set_roles', principalId, roles }). Pass a role name, comma-separated list (e.g. 'owner,editor'), or multiple role arguments. Pass --dry-run to validate and preview offline.",
+    "Shortcut for roles_manage({ databaseId, action: 'set', principalId, roles }). Pass a role name, comma-separated list (e.g. 'owner,editor'), or multiple role arguments. Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "principalId" }, { name: "roles", variadic: true }],
   async run(ctx, { positionals: [rawPrincipalId, ...rawRoles], options }) {
     const principalId = parsePrincipalId(rawPrincipalId);
     const roles = parseRoles(rawRoles);
     const actionPayload = {
-      action: "set_roles" as const,
+      action: "set" as const,
       principalId,
       roles,
     };
@@ -122,7 +122,7 @@ const rolesSetCommand: CliCommand = {
       return;
     }
     const databaseId = await requireDatabaseId(ctx);
-    const result = await (await ctx.connect()).call("rules_manage", {
+    const result = await (await ctx.connect()).call("roles_manage", {
       databaseId,
       ...actionPayload,
     });
@@ -136,12 +136,12 @@ const rolesRevokeCommand: CliCommand = {
   summary: "Revoke all database-scoped roles for a principal",
   supportsDryRun: true,
   description:
-    "Shortcut for rules_manage({ databaseId, action: 'set_roles', principalId, roles: [] }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
+    "Shortcut for roles_manage({ databaseId, action: 'set', principalId, roles: [] }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
   positionals: [{ name: "principalId" }],
   async run(ctx, { positionals: [rawPrincipalId], options }) {
     const principalId = parsePrincipalId(rawPrincipalId);
     const actionPayload = {
-      action: "set_roles" as const,
+      action: "set" as const,
       principalId,
       roles: [] as string[],
     };
@@ -155,7 +155,7 @@ const rolesRevokeCommand: CliCommand = {
       supportsDryRun: true,
     });
     if (!confirmed) return 1;
-    const result = await (await ctx.connect()).call("rules_manage", {
+    const result = await (await ctx.connect()).call("roles_manage", {
       databaseId,
       ...actionPayload,
     });

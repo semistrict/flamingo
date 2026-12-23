@@ -16,6 +16,7 @@ import type { LiveQueryChange, LiveQueryContext, LiveSocketAttachment } from "..
 import { LiveSocketAuth } from "../src/dos/live-socket-auth.ts";
 import { env } from "./env.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -419,7 +420,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
     const ctx = await bootstrapDatabase("m7-rules-tighten");
 
     // Allow member to read all docs initially
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: "match /docs/{id} { allow read: if request.auth != null; allow write: if request.auth.token.flamingo.is_owner; }",
     });
     await ctx.dbStub.createRecord(ctx.ownerAuth, "docs", { title: "Public Doc", public: true }, { id: "doc_pub" });
@@ -447,7 +448,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
       expect(await reader.next()).toMatchObject({ op: "unsubscribed", subId: "sub_init" });
 
       // 2. Owner tightens Security Rules so only public docs are readable
-      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
         rules: "match /docs/{id} { allow read: if resource.data.public == true; allow write: if request.auth.token.flamingo.is_owner; }",
       });
 
@@ -511,8 +512,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
   it("forces cursor_unavailable overflow on afterSeq resume after rulesApplySource tightens rules", async () => {
     const ctx = await bootstrapDatabase("m7-rules-source");
 
-    await ctx.dbStub.rulesApplySource(
-      ctx.ownerAuth,
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth,
       "match /docs/{id} { allow read: if request.auth != null; allow write: if request.auth.token.flamingo.is_owner; }",
     );
     await ctx.dbStub.createRecord(ctx.ownerAuth, "docs", { title: "Allowed", ok: true }, { id: "doc_y" });
@@ -533,8 +533,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
       if (snap1.op !== "snapshot") throw new Error("Expected snapshot");
       const seqA = snap1.seq;
 
-      await ctx.dbStub.rulesApplySource(
-        ctx.ownerAuth,
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth,
         "match /docs/{id} { allow read: if resource.data.ok == true; allow write: if request.auth.token.flamingo.is_owner; }",
       );
 
@@ -564,7 +563,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
     const ctx = await bootstrapDatabase("m7-role-revoke");
 
     await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["reader"]);
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /secrets/{id} {
           allow read: if "reader" in request.auth.token.flamingo.roles || request.auth.token.flamingo.is_owner;
@@ -624,7 +623,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
     const ctx = await bootstrapDatabase("m7-role-revoke-partial");
 
     await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["reader"]);
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /notes/{id} {
           allow read: if resource.data.visibility == "public" || "reader" in request.auth.token.flamingo.roles || request.auth.token.flamingo.is_owner;
@@ -723,7 +722,7 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
       [{ source: "org_default", principalId: "*", roles: ["reader"] }],
       1,
     );
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /notes/{id} {
           allow read: if resource.data.visibility == "public" || "reader" in request.auth.token.flamingo.roles || request.auth.token.flamingo.is_owner;

@@ -17,13 +17,10 @@ import type { ChangeLog } from "../change-log.ts";
 import type { DatabaseAssetsStore } from "../database-assets.ts";
 import type { DatabaseIndexes } from "../database-indexes.ts";
 import type { DatabaseLiveQuery } from "../database-live-query.ts";
-import type { DatabaseBindingsStore } from "../database-bindings.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
-import type { PageApiStore } from "../page-apis.ts";
 import type { RecordStore } from "../record-store.ts";
-import type { SealedFieldSecret, SecretStore } from "../secret-store.ts";
 
 export interface DatabaseWritesMeta {
   orgId: string;
@@ -77,10 +74,6 @@ export interface BatchWriteOptions {
 
 export interface PreparedDocumentWrite {
   data: Record<string, unknown>;
-  sealedSecrets: SealedFieldSecret[];
-  secretFieldPaths: string[];
-  /** An `flamingo:apis` update that changes where its credentials go (drop its connections). */
-  rebindsApi: boolean;
 }
 
 export interface PreparedRecordWrite {
@@ -157,18 +150,12 @@ export interface DatabaseWritesDependencies {
   };
   /** Narrowed sub-store dependencies. */
   records: Pick<RecordStore, "insertSync" | "updateSync" | "deleteSync" | "whereSync">;
-  secretStore: Pick<SecretStore, "seal" | "storeSync" | "deleteRecordSync">;
   assetsStore: Pick<DatabaseAssetsStore, "adjustAssetRefCountsSync" | "expandRecordAssets">;
   indexes: Pick<DatabaseIndexes, "writeRecordSync" | "deleteRecordSync" | "incomingDeleteActionsSync">;
   changeLog: Pick<ChangeLog, "appendSync">;
   liveQuery: Pick<DatabaseLiveQuery, "dispatchChanges">;
-  pageApis: Pick<PageApiStore, "validateSync" | "deleteApiSync" | "newGeneration">;
-  rulesStore: Pick<
-    DatabaseRulesStore,
-    "rulesForPath" | "assertReservedDeleteAllowed" | "assertIdempotentRecordReplayAllowedSync"
-  >;
+  rulesStore: Pick<DatabaseRulesStore, "rulesForPath" | "assertIdempotentRecordReplayAllowedSync">;
   rolesStore: Pick<DatabaseRolesStore, "assertOwner" | "getPrincipalRolesSync" | "listStakeholderUserIdsSync">;
-  bindingsStore: Pick<DatabaseBindingsStore, "assertBindingLoads">;
   sessions: Pick<DatabaseSessionsStore, "touchAgentFromAuthSync">;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow DatabaseDO auth, quota, idempotency, identity, and activity callbacks. */

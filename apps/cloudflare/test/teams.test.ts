@@ -7,6 +7,7 @@ import { currentSiteAuth, resolvePreviewAuth } from "../src/sites/viewer.ts";
 import { resolveAuthContext } from "../src/auth.ts";
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 async function fixture(label: string) {
   const t = await setup(label);
@@ -32,8 +33,8 @@ describe("organization teams", () => {
     expect((await member.getMemberContext())?.teams).toEqual([{ id: teamId, slug: "engineering", role: "member" }]);
     await manage({ action: "set_member_role", teamId, userId, role: "lead" });
     await dbStub.setPrincipalRoles(owner, userId, ["reader"]);
-    await expect(runCommand(commandNamed("rules_manage"), backend, owner, {
-      action: "set_roles", databaseId, principalId: "team:engineering", roles: ["reader", "editor"],
+    await expect(runCommand(commandNamed("roles_manage"), backend, owner, {
+      action: "set", databaseId, principalId: "team:engineering", roles: ["reader", "editor"],
     })).resolves.toEqual({ principalId: teamId, roles: ["reader", "editor"] });
     expect(await org.getTeam(teamId)).toMatchObject({
       memberCount: 1, members: [{ userId, role: "lead" }], databases: [{ databaseId, roles: ["reader", "editor"] }],
@@ -43,7 +44,7 @@ describe("organization teams", () => {
         && 'engineering' in request.auth.token.flamingo.team_leads
         && 'editor' in request.auth.token.flamingo.roles;
     }`;
-    await dbStub.rulesApply(owner, { rules });
+    await applyTestRulesDo(dbStub, owner, { rules });
     await dbStub.createRecord(owner, "notes", { text: "hello" }, { id: "one" });
     expect((await auth(databaseId)).dbRoles).toEqual(["reader", "editor"]);
     expect(await dbStub.getRecord(await auth(), "notes/one")).toMatchObject({ data: { text: "hello" } });
@@ -63,7 +64,7 @@ describe("organization teams", () => {
   it("gates guests before permissive rules and recognizes direct and team grants", async () => {
     const { org, owner, userId, member, auth, dbStub, databaseId, backend } = await fixture("guest");
     await member.upsertMember({ orgId: owner.orgId, principalId: userId, principalType: "user", roles: ["guest"] });
-    await dbStub.rulesApply(owner, { rules: "match /notes/{id} { allow read: if true; }" });
+    await applyTestRulesDo(dbStub, owner, { rules: "match /notes/{id} { allow read: if true; }" });
     await dbStub.createRecord(owner, "notes", {}, { id: "one" });
     const guest = await auth();
     expect(guest.isGuest).toBe(true);
@@ -112,7 +113,7 @@ describe("organization teams", () => {
     const target = { teamId: team.id, userId };
     await org.addTeamMember({ ...target, role: "lead" });
     await dbStub.setPrincipalRoles(owner, team.id, ["owner"]);
-    await dbStub.rulesApply(owner, { rules: "match /notes/{id} { allow read: if false; }" });
+    await applyTestRulesDo(dbStub, owner, { rules: "match /notes/{id} { allow read: if false; }" });
     await dbStub.createRecord(owner, "notes", {}, { id: "one" });
     const caller = { ...await auth(databaseId), scopes: ["*"] };
     const site = new SiteDatabaseCapability(env, caller, databaseId);

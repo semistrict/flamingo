@@ -8,10 +8,36 @@ import {
   type PageApiGrantState,
   type PageApiStatus,
 } from "@flamingo/protocol";
+import { isDatabaseOwner } from "@flamingo/core";
 import { hostsCover, type PersonalConnectionLookupInput } from "../personal-connections.ts";
 import { accountOwner, canUsePersonalConnection, oauthSettings, providerFor } from "../shared-api.ts";
 import { canInspectPageApi, consumerFor } from "./auth-resolution.ts";
 import type { DatabaseApisRuntimeDependencies } from "./types.ts";
+
+/** Installed API declarations visible to this caller, with masked secret hints. */
+export async function listInstalledApis(
+  deps: DatabaseApisRuntimeDependencies,
+  auth: AuthContext,
+): Promise<Array<{ id: string; path: string; data: Record<string, unknown>; updatedAt: string }>> {
+  deps.assertOrg(auth);
+  const hydrated = deps.hydrateAuth(auth);
+  const owner = isDatabaseOwner(hydrated);
+  const rules = deps.rulesStore.rules();
+  return deps.pageApis
+    .listSync()
+    .filter(
+      (a) =>
+        owner ||
+        canInspectPageApi(deps, hydrated, a) ||
+        rules.authorize({ method: "list", path: a.path, auth: hydrated, resource: a.record }).allowed,
+    )
+    .map((a) => ({
+      id: a.id,
+      path: a.path,
+      data: a.record.data,
+      updatedAt: a.updatedAt,
+    }));
+}
 
 /** APIs this caller may invoke, with OAuth connection status. */
 export async function listPageApis(

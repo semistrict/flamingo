@@ -379,11 +379,23 @@ export async function handleGitUploadPack(
   };
 }
 
+export interface GitReceivePackOptions extends Omit<ParsePackfileOptions, "resolveExternalBase"> {
+  /**
+   * Optional pre-receive validation hook invoked after packfile objects are stored and before
+   * `store.applyRefUpdates` advances refs. Return a map of `refName -> errorMessage` to reject
+   * specific ref updates cleanly (`ng <ref> <message>`) without modifying `_git_refs`.
+   */
+  validateRefUpdates?: (
+    commands: readonly GitRefUpdateCommand[],
+    options: { atomic: boolean },
+  ) => Promise<ReadonlyMap<string, string> | void>;
+}
+
 /** Handle `POST /git-receive-pack` (`git push`). */
 export async function handleGitReceivePack(
   store: GitRepoStore,
   requestBody: Uint8Array,
-  packOptions?: Omit<ParsePackfileOptions, "resolveExternalBase">,
+  packOptions?: GitReceivePackOptions,
 ): Promise<{
   contentType: string;
   body: Uint8Array;
@@ -518,8 +530,40 @@ export async function handleGitReceivePack(
             results.push({ refName: commands[i]!.refName, ok: false, error: err });
           }
         }
-        const applied = await store.applyRefUpdates(validCommands, { atomic });
-        results.push(...applied);
+        let validationErrors: ReadonlyMap<string, string> | undefined;
+        if (packOptions?.validateRefUpdates && validCommands.length > 0) {
+          try {
+            validationErrors = (await packOptions.validateRefUpdates(validCommands, { atomic })) ?? undefined;
+          } catch (err) {
+            const msg = sanitizeGitStatusError(err instanceof Error ? err.message : String(err));
+            validationErrors = new Map(validCommands.map((c) => [c.refName, msg]));
+          }
+        }
+        if (validationErrors && validationErrors.size > 0) {
+          if (atomic) {
+            for (const cmd of validCommands) {
+              const reason = validationErrors.get(cmd.refName) ?? "atomic push failed (rejected by validation)";
+              results.push({ refName: cmd.refName, ok: false, error: sanitizeGitStatusError(reason) });
+            }
+            validCommands.length = 0;
+          } else {
+            const acceptedCommands: GitRefUpdateCommand[] = [];
+            for (const cmd of validCommands) {
+              const reason = validationErrors.get(cmd.refName);
+              if (reason) {
+                results.push({ refName: cmd.refName, ok: false, error: sanitizeGitStatusError(reason) });
+              } else {
+                acceptedCommands.push(cmd);
+              }
+            }
+            validCommands.length = 0;
+            validCommands.push(...acceptedCommands);
+          }
+        }
+        if (validCommands.length > 0) {
+          const applied = await store.applyRefUpdates(validCommands, { atomic });
+          results.push(...applied);
+        }
       }
     }
   }
@@ -545,6 +589,11 @@ export async function handleGitReceivePack(
     updatedRefs,
     results,
   };
+}
+
+function sanitizeGitStatusError(message: string): string {
+  const singleLine = message.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  return singleLine.slice(0, 500) || "rejected";
 }
 
 /**

@@ -9,7 +9,7 @@ import { requireFlamingoSignIn, trustedIssuers } from "../src/trusted-issuers/is
 import { env } from "./env.ts";
 import { embedCredential, openEmbed, person } from "./embed-setup.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER } from "./fake-bouncer.ts";
-import { deployTestSiteHttp } from "./git-site-helper.ts";
+import { deployTestConfigHttp, deployTestSiteHttp } from "./git-site-helper.ts";
 import {
   agentToken,
   callTool,
@@ -263,13 +263,13 @@ describe("an agent with an assertion", () => {
       files: { "index.html": "<h1>Launch</h1>" },
     });
     const pageUrl = `${APP_ORIGIN}/sites/${orgId}/${databaseId}/`;
-    await callTool(token, "rules_manage", {
+    await deployTestConfigHttp(SELF.fetch.bind(SELF), {
+      origin: APP_ORIGIN,
+      orgId,
       databaseId,
-      action: "apply",
-      bundle: {
-        rules: `match /{path=**} { allow read: if request.auth.token.flamingo.org_member == true; }
+      headers: { Authorization: `Bearer ${token}` },
+      rules: `match /{path=**} { allow read: if request.auth.token.flamingo.org_member == true; }
 match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.auth.token.sub == "${ada.sub}"; }`,
-      },
     });
     const thread = { "X-Flamingo-Thread": "thread-1" };
     await callTool(token, "session_start", { databaseId, name: "Launch" }, thread);
@@ -299,7 +299,7 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
     const bobs = await agentToken(bob);
     const { id: databaseId } = await callTool<{ id: string }>(bobs, "database_manage", { action: "create", name: "Bob's" });
     const manage = async (token: string) =>
-      callTool(token, "rules_manage", { databaseId, action: "set_roles", principalId: uid, roles: ["reader"] });
+      callTool(token, "roles_manage", { databaseId, action: "set", principalId: uid, roles: ["reader"] });
     // An organization's admins act as owners of all its databases.
     const asAdmin = await agentToken(ada);
     const earlier = await fakeIssuer.assertion(ada, TOKEN_AUDIENCE);
@@ -324,11 +324,9 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
   it("is told plainly what takes a Flamingo sign-in", async () => {
     const token = await agentToken(vouched("Ada", "admin"));
     const { id: databaseId } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name: "Launch" });
-    const oauth = { hosts: ["api.example.com"], auth: { type: "connection", name: "github" } };
     for (const [tool, args] of [
       ["org_inspect", { section: "connections" }],
-      ["apis_manage", { databaseId, action: "install", id: "example", api: oauth }],
-      ["apis_manage", { databaseId, action: "request_secret", path: "notes/n1", field: "key" }],
+      ["apis_manage", { databaseId, action: "request_secret", path: "flamingo:apis/example", field: "auth.headers.Authorization" }],
       ["connections_connect", { databaseId, api: "example" }],
     ] as const) {
       await expect(callTool(token, tool, args), tool).rejects.toThrow(

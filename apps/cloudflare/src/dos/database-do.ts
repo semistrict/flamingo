@@ -38,13 +38,12 @@ import type {
   RecordEnvelope,
   RecordsWatchRequest,
   RecordsWatchResponse,
-  RulesApplyResult,
-  RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
   SecurityAuditReport,
   StoredObjectRef,
   ViewAction,
+  InstalledBinding,
 } from "@flamingo/protocol";
 import type {
   CodeEnvGrant,
@@ -59,6 +58,7 @@ import type { UploadTarget } from "./asset-uploads.ts";
 import type { AuditEntryInput } from "./audit-log.ts";
 import type { Consumer } from "./connections.ts";
 import type { SecretRequestInfo } from "./database-apis-runtime.ts";
+import type { SiteBindingRecord } from "./database-bindings.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
 import type { StarterImportPayload } from "./database-copy.ts";
 import type {
@@ -325,8 +325,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.copyStore.exportCopyPage(cursor, reader);
   }
 
-  async exportGitSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null> {
-    return this.stores.gitStore.exportSiteSnapshot();
+  async exportGitSiteSnapshots(): Promise<Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }>> {
+    return this.stores.gitStore.exportSiteSnapshots();
   }
 
   async isPartialCopy(): Promise<boolean> {
@@ -377,18 +377,6 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
     return this.stores.rulesStore.rulesGet(auth);
-  }
-
-  async rulesPlan(auth: AuthContext, bundle: unknown): Promise<RulesPlanResult> {
-    return this.stores.rulesStore.rulesPlan(auth, bundle);
-  }
-
-  async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
-    return this.stores.rulesStore.rulesApply(auth, bundle, opts);
-  }
-
-  async rulesApplySource(auth: AuthContext, rulesSource: string): Promise<ActiveRulesBundle> {
-    return this.stores.rulesStore.rulesApplySource(auth, rulesSource);
   }
 
   /**
@@ -630,6 +618,14 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */
 
+  async listBindings(auth: AuthContext): Promise<SiteBindingRecord[]> {
+    return this.stores.bindingsStore.listBindings(auth);
+  }
+
+  async getBinding(auth: AuthContext, name: string): Promise<InstalledBinding & { path: string }> {
+    return this.stores.bindingsStore.getBinding(auth, name);
+  }
+
   /** The stored bindings this caller may use from `code_execute` code (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
   async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
     return this.stores.bindingsStore.listCodeBindings(auth);
@@ -741,6 +737,13 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.apisRuntime.inspectPageApi(auth, apiId);
   }
 
+  /** Installed API declarations visible to this caller (masked secret hints). */
+  async listInstalledApis(
+    auth: AuthContext,
+  ): Promise<Array<{ id: string; path: string; data: Record<string, unknown>; updatedAt: string }>> {
+    return this.stores.apisRuntime.listInstalledApis(auth);
+  }
+
   /** APIs this caller may invoke, with OAuth connection status. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     return this.stores.apisRuntime.listPageApis(auth);
@@ -802,6 +805,15 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     return this.stores.apisRuntime.fulfillSecretRequest(auth, id, value);
+  }
+
+  async setApiSecret(
+    auth: AuthContext,
+    apiId: string,
+    field: string,
+    value: string,
+  ): Promise<{ path: string; field: string; hint: string }> {
+    return this.stores.apisRuntime.setApiSecret(auth, apiId, field, value);
   }
 
   /* ----------------------------- Git-Backed Static Site Resolution ----------------------------- */

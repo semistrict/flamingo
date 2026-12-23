@@ -7,6 +7,7 @@ import {
   RESERVED_PROXY_HEADERS,
 } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
+import { BindingScheduleCreateSchema } from "./schedules.ts";
 import { SecretValueSchema } from "./secrets.ts";
 import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
@@ -409,6 +410,8 @@ export const DatabaseProjectManifestSchema = z
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
     /** Stored bindings (`flamingo:bindings`), by name: `{ "ISSUES": { description, source } }`. */
     bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
+    /** Optional declarative cron schedules for stored bindings (reconciled on Git push). */
+    schedules: z.array(BindingScheduleCreateSchema).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: DatabaseTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */

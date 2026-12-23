@@ -128,7 +128,8 @@ const devCommand: CliCommand = {
       }
 
       // Skip `bindings` in local emulator (bindings emulation is intentionally omitted)
-      // and serve static pages via Git `refs/flamingo/deploy`.
+      // and push config (`flamingo.rules`, `flamingo.jsonc`, `apis/*`) to Git `refs/heads/main`,
+      // while serving static pages via Git `refs/flamingo/deploy`.
       const sections: SyncSection[] = ["rules", "apis", "template"];
       if (initial && options.seed === true) sections.push("seed");
 
@@ -138,6 +139,8 @@ const devCommand: CliCommand = {
         noCheckpoint: true,
         only: sections,
         env: ctx.io.env,
+        gitUrl: emulator.gitUrl,
+        token: owner.oauthToken,
       });
 
       const configuredPagesDir = pagesDirOverride ?? resolve(targetDir, activeManifest?.pages?.dir ?? "pages");

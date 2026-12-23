@@ -1,7 +1,6 @@
 import {
   isReservedPath,
   parseCollectionPath,
-  RESERVED_APIS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
   toFlamingoError,
   validateQueryLimit,
@@ -171,13 +170,7 @@ export async function summarizeDatabase(
 
   const pages = await deps.gitStore.listSitePages();
 
-  const apis = deps.sql
-    .exec<{ id: string }>(
-      "SELECT id FROM _records WHERE collection_path = ? ORDER BY id ASC LIMIT 50",
-      RESERVED_APIS_COLLECTION,
-    )
-    .toArray()
-    .map((r) => r.id);
+  const apis = deps.pageApis.listIdsSync();
 
   return {
     database: {

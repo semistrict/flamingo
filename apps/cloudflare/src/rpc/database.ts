@@ -12,7 +12,6 @@ import {
   type CreateSessionInput,
   type DatabaseAdminRpcApi,
   type DatabaseRpcApi,
-  type DatabaseRulesBundle,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type LogsQueryInput,
@@ -53,14 +52,6 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   rulesGet(): Promise<ActiveRulesBundle> {
     return this.#run("rules:read", (auth) => this.#stub().rulesGet(auth));
-  }
-
-  rulesPlan(bundle: DatabaseRulesBundle) {
-    return this.#run("rules:read", (auth) => this.#stub().rulesPlan(auth, bundle));
-  }
-
-  rulesApply(bundle: DatabaseRulesBundle, opts?: { idempotencyKey?: string }) {
-    return this.#run("rules:write", (auth) => this.#stub().rulesApply(auth, bundle, opts));
   }
 
   rulesTest(input: RulesTestInput) {

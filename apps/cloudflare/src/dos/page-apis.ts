@@ -2,23 +2,36 @@ import {
   FlamingoError,
   isSecretRef,
   PageApiSchema,
-  RESERVED_APIS_COLLECTION,
   resolveOAuthConfig,
   type AuthContext,
   type PageApi,
   type PageApiOAuth,
   type PageApiStatus,
   type RecordEnvelope,
+  type SecretRef,
 } from "@flamingo/protocol";
 import type { DatabaseKeyring, SealedValue } from "./database-keyring.ts";
 import type { SecretStore } from "./secret-store.ts";
 
 /**
- * Outside APIs installed in a database (`flamingo:apis`): validation, credential lookup, and
- * OAuth connections. Pure storage logic; `DatabaseDO` does authorization (rules, roles).
+ * Outside APIs deployed from Git (`apis/*.jsonc` -> derived `_site_apis` table):
+ * validation, credential lookup, anti-exfiltration rebind checks, and OAuth connections.
+ * Virtual Security Rules paths remain `flamingo:apis/{apiId}` for `allow invoke`.
  */
 
+export const API_VIRTUAL_COLLECTION = "flamingo:apis";
+
+export function apiVirtualPath(apiId: string): string {
+  return `${API_VIRTUAL_COLLECTION}/${apiId}`;
+}
+
 export const PAGE_API_TABLES_SQL = `
+  CREATE TABLE IF NOT EXISTS _site_apis (
+    id TEXT PRIMARY KEY,
+    api_json TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS _api_generations (alias TEXT PRIMARY KEY, generation TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS _api_connections (
     api_id TEXT NOT NULL,
@@ -58,8 +71,10 @@ const TOKEN_REFRESH_MARGIN_MS = 60_000;
 export interface InstalledApi {
   id: string;
   path: string;
+  /** Synthetic document envelope exposed as `resource` to `allow invoke` Security Rules. */
   record: RecordEnvelope;
   api: PageApi;
+  updatedAt: string;
 }
 
 export interface ApiTokens {
@@ -151,7 +166,7 @@ export function parsePageApi(data: unknown): PageApi {
   if (!parsed.success) {
     throw new FlamingoError(
       "INVALID_QUERY",
-      `Invalid ${RESERVED_APIS_COLLECTION} document: ${parsed.error.issues
+      `Invalid outside API manifest: ${parsed.error.issues
         .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
         .join("; ")}`,
       { details: { issues: parsed.error.issues } },
@@ -160,32 +175,113 @@ export function parsePageApi(data: unknown): PageApi {
   return parsed.data;
 }
 
+/** Field paths on an API manifest that may hold a runtime-entered `$secret`. */
+export function apiSecretFieldPaths(api: PageApi): Set<string> {
+  const fields = new Set<string>();
+  if (api.auth.type === "oauth2") {
+    fields.add("auth.clientSecret");
+  } else if (api.auth.type === "headers") {
+    for (const [name, value] of Object.entries(api.auth.headers)) {
+      if (value === null || isSecretRef(value)) fields.add(`auth.headers.${name}`);
+    }
+    for (const [name, value] of Object.entries(api.auth.query)) {
+      if (value === null || isSecretRef(value)) fields.add(`auth.query.${name}`);
+    }
+  }
+  return fields;
+}
+
+/** Replace secret-capable fields on `api` with masked `{ $secret: true, hint, setAt }` refs when set. */
+function maskApiDataWithHints(
+  api: PageApi,
+  hints: ReadonlyMap<string, { hint: string; setAt: string }>,
+): Record<string, unknown> {
+  const out = structuredClone(api) as unknown as Record<string, unknown>;
+  const auth = out.auth as Record<string, unknown>;
+  if (api.auth.type === "oauth2") {
+    const stored = hints.get("auth.clientSecret");
+    auth.clientSecret = stored ? ({ $secret: true, hint: stored.hint, setAt: stored.setAt } satisfies SecretRef) : null;
+  } else if (api.auth.type === "headers") {
+    const headers = auth.headers as Record<string, unknown>;
+    for (const [name, val] of Object.entries(api.auth.headers)) {
+      if (typeof val === "string") continue;
+      const stored = hints.get(`auth.headers.${name}`);
+      headers[name] = stored ? ({ $secret: true, hint: stored.hint, setAt: stored.setAt } satisfies SecretRef) : null;
+    }
+    const query = auth.query as Record<string, unknown>;
+    for (const [name, val] of Object.entries(api.auth.query)) {
+      if (typeof val === "string") continue;
+      const stored = hints.get(`auth.query.${name}`);
+      query[name] = stored ? ({ $secret: true, hint: stored.hint, setAt: stored.setAt } satisfies SecretRef) : null;
+    }
+  }
+  return out;
+}
+
 /** What an API connection's sealed tokens are bound to. */
 export function connectionAad(apiId: string, principal: string): string {
-  return `${RESERVED_APIS_COLLECTION}/${apiId}#connection:${principal}`;
+  return `${apiVirtualPath(apiId)}#connection:${principal}`;
 }
+
+type SiteApiRow = {
+  id: string;
+  api_json: string;
+  binding: string;
+  updated_at: string;
+};
 
 export class PageApiStore {
   constructor(
     private readonly sql: SqlStorage,
     private readonly secrets: SecretStore,
     private readonly keyring: DatabaseKeyring,
-    /** The documents of `flamingo:apis`, in path order. */
-    private readonly apiRecords: () => RecordEnvelope[],
   ) {}
 
+  #rowToInstalled(row: SiteApiRow): InstalledApi {
+    const api = parsePageApi(JSON.parse(row.api_json));
+    const path = apiVirtualPath(row.id);
+    const hints = this.secrets.hintsSync(path);
+    const maskedData = maskApiDataWithHints(api, hints);
+    const record: RecordEnvelope = {
+      id: row.id,
+      path,
+      collection: API_VIRTUAL_COLLECTION,
+      version: 1,
+      createdAt: row.updated_at,
+      updatedAt: row.updated_at,
+      ownerId: null,
+      sessionId: null,
+      createdBy: null,
+      updatedBy: null,
+      data: maskedData,
+    };
+    return { id: row.id, path, record, api, updatedAt: row.updated_at };
+  }
+
   listSync(): InstalledApi[] {
-    return this.apiRecords().map((record) => ({ id: record.id, path: record.path, record, api: parsePageApi(record.data) }));
+    return this.sql
+      .exec<SiteApiRow>("SELECT id, api_json, binding, updated_at FROM _site_apis ORDER BY id ASC")
+      .toArray()
+      .map((row) => this.#rowToInstalled(row));
+  }
+
+  listIdsSync(): string[] {
+    return this.sql
+      .exec<{ id: string }>("SELECT id FROM _site_apis ORDER BY id ASC LIMIT 50")
+      .toArray()
+      .map((r) => r.id);
   }
 
   getSync(apiId: string): InstalledApi {
-    const found = this.listSync().find((a) => a.id === apiId);
-    if (!found) {
-      throw new FlamingoError("NOT_FOUND", `No outside API '${apiId}' is installed in ${RESERVED_APIS_COLLECTION}.`, {
-        hint: "List installed APIs with apis_manage({ action: 'list' }) (MCP) or site.apis.list() (pages).",
+    const row = this.sql
+      .exec<SiteApiRow>("SELECT id, api_json, binding, updated_at FROM _site_apis WHERE id = ?", apiId)
+      .toArray()[0];
+    if (!row) {
+      throw new FlamingoError("NOT_FOUND", `No outside API '${apiId}' is installed.`, {
+        hint: "List installed APIs with apis_manage({ action: 'list' }) (MCP) or site.apis.list() (pages). Declare APIs in apis/*.jsonc and push via Git.",
       });
     }
-    return found;
+    return this.#rowToInstalled(row);
   }
 
   findByHostSync(host: string): InstalledApi | null {
@@ -194,21 +290,94 @@ export class PageApiStore {
     return matches[0] ?? null;
   }
 
-  /** Validate an API document about to be written at `path`: schema, and hosts unclaimed by other APIs. */
-  validateSync(path: string, data: Record<string, unknown>): PageApi {
-    const api = parsePageApi(data);
-    for (const other of this.listSync()) {
-      if (other.path === path || (api.auth.type === "connection" && other.api.auth.type === "connection")) continue;
-      const clash = api.hosts.find((h) => other.api.hosts.includes(h));
-      if (clash) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Host '${clash}' is already served by outside API '${other.id}'; each host belongs to one API.`,
-          { details: { host: clash, apiId: other.id } },
-        );
+  /**
+   * Reconcile derived `_site_apis` from a validated Git commit tree inside `transactionSync()`.
+   * Preserves the anti-credential-exfiltration invariant: if an API's `apiBinding()` (hosts or
+   * OAuth client/endpoints) changes, all `_api_connections`, `_api_generations`, and bound
+   * `_secrets` for that API are immediately dropped.
+   */
+  syncFromGitSync(
+    apis: ReadonlyArray<{ id: string; api: PageApi }>,
+    nowIso: string,
+  ): { changed: boolean; reboundIds: string[]; removedIds: string[] } {
+    const existingRows = this.sql
+      .exec<SiteApiRow>("SELECT id, api_json, binding, updated_at FROM _site_apis")
+      .toArray();
+    const existingById = new Map(existingRows.map((row) => [row.id, row]));
+    const nextIds = new Set(apis.map((a) => a.id));
+
+    let changed = false;
+    const reboundIds: string[] = [];
+    const removedIds: string[] = [];
+
+    for (const prev of existingRows) {
+      if (!nextIds.has(prev.id)) {
+        this.sql.exec("DELETE FROM _site_apis WHERE id = ?", prev.id);
+        this.deleteApiSync(prev.id);
+        this.secrets.deleteRecordSync(apiVirtualPath(prev.id));
+        removedIds.push(prev.id);
+        changed = true;
       }
     }
-    return api;
+
+    for (const { id, api } of apis) {
+      const nextJson = JSON.stringify(api);
+      const nextBinding = apiBinding(api);
+      const prev = existingById.get(id);
+      if (prev) {
+        if (prev.binding !== nextBinding) {
+          // Anti-credential-exfiltration: host or OAuth client changed -> drop connections, generations, and bound secrets.
+          this.deleteApiSync(id);
+          this.secrets.deleteRecordSync(apiVirtualPath(id));
+          if (api.auth.type === "connection") {
+            this.newGeneration(id);
+          }
+          reboundIds.push(id);
+          changed = true;
+        } else {
+          if (prev.api_json !== nextJson) {
+            if (api.auth.type === "connection") {
+              this.newGeneration(id);
+            }
+            changed = true;
+          }
+          // Prune any secret fields no longer declared on this API.
+          this.secrets.pruneFieldsSync(apiVirtualPath(id), apiSecretFieldPaths(api));
+        }
+        if (prev.api_json !== nextJson || prev.binding !== nextBinding) {
+          this.sql.exec(
+            "UPDATE _site_apis SET api_json = ?, binding = ?, updated_at = ? WHERE id = ?",
+            nextJson,
+            nextBinding,
+            nowIso,
+            id,
+          );
+        }
+      } else {
+        this.sql.exec(
+          "INSERT INTO _site_apis (id, api_json, binding, updated_at) VALUES (?, ?, ?, ?)",
+          id,
+          nextJson,
+          nextBinding,
+          nowIso,
+        );
+        if (api.auth.type === "connection") {
+          this.newGeneration(id);
+        }
+        changed = true;
+      }
+    }
+
+    return { changed, reboundIds, removedIds };
+  }
+
+  purgeSync(): void {
+    this.sql.exec(`
+      DELETE FROM _site_apis;
+      DELETE FROM _api_generations;
+      DELETE FROM _api_connections;
+      DELETE FROM _secret_requests;
+    `);
   }
 
   /**
@@ -253,13 +422,13 @@ export class PageApiStore {
     value: unknown,
   ): Promise<{ value: string; isSecret: boolean }> {
     if (typeof value === "string") return { value, isSecret: false };
-    const stored = isSecretRef(value) ? sealed.get(fieldPath) : undefined;
+    const stored = value === null || isSecretRef(value) ? sealed.get(fieldPath) : undefined;
     const secret = stored ? await this.secrets.decrypt(installed.path, fieldPath, stored) : null;
     if (secret === null) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        `Outside API '${installed.id}' has no value for '${fieldPath}' (secrets are not copied with templates or clones).`,
-        { hint: `A database owner must set it: write { "$secret": "<value>" } to ${installed.path} field '${fieldPath}'.` },
+        `Outside API '${installed.id}' has no value for '${fieldPath}' (secrets are not stored in Git or copied with templates/clones).`,
+        { hint: `A database owner must set it via apis_manage({ action: 'request_secret', path: '${installed.path}', field: '${fieldPath}' }).` },
       );
     }
     return { value: secret, isSecret: true };
@@ -367,7 +536,7 @@ export class PageApiStore {
     return read()!.generation;
   }
 
-  /** Forget every connection of an API (when its document is deleted). */
+  /** Forget every connection and generation of an API (when removed or rebound). */
   deleteApiSync(apiId: string): void {
     this.sql.exec("DELETE FROM _api_generations WHERE alias = ?", apiId);
     this.sql.exec("DELETE FROM _api_connections WHERE api_id = ?", apiId);

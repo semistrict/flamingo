@@ -6,23 +6,18 @@ import {
   MAX_DOCUMENT_BYTES,
   parseCollectionPath,
   parseDocumentPath,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import {
   applyAtomicPatch,
-  collectSecretRefs,
   extractAssetIds,
   extractRefs,
-  planSecretWrites,
   processIdentityFieldsForWrite,
   resolveInlineServerTimestamps,
 } from "@flamingo/core";
 import { tryNormalizeStoredCommentRoute } from "../../comments-shared.ts";
-import { apiBinding, parsePageApi } from "../page-apis.ts";
 import {
   buildCallerActorStamp,
   resolveDbRefsForWrite,
@@ -70,35 +65,12 @@ export function assertPreparedVersion(
 
 /**
  * Per-write processing shared by creates and updates, done before the write transaction:
- * `flamingo:apis` and `flamingo:bindings` documents need an owner and a valid definition (a
- * binding's module must load and export a class with methods), and `$secret` plaintexts are
- * replaced by markers and encrypted.
+ * guards reserved collections (such as `flamingo:comments`) from cascading `$onDelete` policies.
  */
-export async function prepareDocumentWrite(
-  deps: Pick<DatabaseWritesDependencies, "rolesStore" | "bindingsStore" | "secretStore">,
-  hydrated: AuthContext,
-  docPath: string,
+export function prepareDocumentWrite(
   collectionPath: string,
   data: Record<string, unknown>,
-  existing: RecordEnvelope | null,
-  nowIso: string,
-): Promise<PreparedDocumentWrite> {
-  let rebindsApi = false;
-  if (collectionPath === RESERVED_APIS_COLLECTION) {
-    deps.rolesStore.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
-    const api = parsePageApi(data);
-    rebindsApi = existing !== null && apiBinding(parsePageApi(existing.data)) !== apiBinding(api);
-    if (rebindsApi && collectSecretRefs(data).size > 0) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Changing the hosts or OAuth client of outside API '${existing!.id}' requires entering its secrets again: write { "$secret": "<value>" } (or null) for ${[...collectSecretRefs(data).keys()].join(", ")}.`,
-      );
-    }
-  }
-  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-    deps.rolesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
-    await deps.bindingsStore.assertBindingLoads(parseDocumentPath(docPath).id, data);
-  }
+): PreparedDocumentWrite {
   if (isReservedPath(collectionPath)) {
     // Deleting another document must never change a built-in one (pages delete data as viewers).
     const cascading = extractRefs(data).find((r) => r.onDelete === "cascade" || r.onDelete === "nullify");
@@ -109,30 +81,7 @@ export async function prepareDocumentWrite(
       );
     }
   }
-  const plan = planSecretWrites(data, existing?.data ?? null, nowIso);
-  return {
-    data: plan.data,
-    sealedSecrets: await deps.secretStore.seal(docPath, plan.writes),
-    secretFieldPaths: plan.fieldPaths,
-    rebindsApi,
-  };
-}
-
-/** Inside the write transaction: checks needing current state, and storing the document's secrets. */
-export function commitDocumentWriteSync(
-  deps: Pick<DatabaseWritesDependencies, "pageApis" | "secretStore">,
-  docPath: string,
-  collectionPath: string,
-  prepared: PreparedDocumentWrite,
-  nowIso: string,
-): void {
-  if (collectionPath === RESERVED_APIS_COLLECTION) {
-    const installed = deps.pageApis.validateSync(docPath, prepared.data);
-    // Connections were authorized for the old destinations: viewers must connect again.
-    if (prepared.rebindsApi) deps.pageApis.deleteApiSync(parseDocumentPath(docPath).id);
-    if (installed.auth.type === "connection") deps.pageApis.newGeneration(parseDocumentPath(docPath).id);
-  }
-  deps.secretStore.storeSync(docPath, prepared.sealedSecrets, prepared.secretFieldPaths, nowIso);
+  return { data };
 }
 
 export function recordChangeLogSync(
@@ -157,9 +106,6 @@ export async function prepareRecordWrite(
   deps: Pick<
     DatabaseWritesDependencies,
     | "env"
-    | "rolesStore"
-    | "bindingsStore"
-    | "secretStore"
     | "verifyStagingAssetsInR2"
     | "mintIdentityForCaller"
     | "verifyIdentityCandidate"
@@ -224,15 +170,7 @@ export async function prepareRecordWrite(
     mintForField: (fieldPath) => deps.mintIdentityForCaller(meta, hydrated, docPath, fieldPath, true),
     verifyExisting: (candidate, fieldPath) => deps.verifyIdentityCandidate(meta, candidate, docPath, fieldPath),
   });
-  const prepared = await prepareDocumentWrite(
-    deps,
-    hydrated,
-    docPath,
-    collectionPath,
-    identityResolved,
-    existing,
-    nowIso,
-  );
+  const prepared = prepareDocumentWrite(collectionPath, identityResolved);
   const dataJson = JSON.stringify(prepared.data);
   if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
     throw new FlamingoError(
@@ -257,9 +195,6 @@ export async function prepareBatchOperations(
   deps: Pick<
     DatabaseWritesDependencies,
     | "env"
-    | "rolesStore"
-    | "bindingsStore"
-    | "secretStore"
     | "verifyStagingAssetsInR2"
     | "mintIdentityForCaller"
     | "verifyIdentityCandidate"

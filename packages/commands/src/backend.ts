@@ -25,7 +25,6 @@ import type {
   CreateDatabaseInput,
   DatabaseFolder,
   DatabaseMeta,
-  DatabaseRulesBundle,
   DatabaseSummary,
   DatabaseTemplateInfo,
   InboxEvent,
@@ -42,7 +41,6 @@ import type {
   MemberDatabaseState,
   OrgOverview,
   OrgThemeInput,
-  PageApi,
   PagePreviewInput,
   PagePreviewResult,
   QueryRequest,
@@ -51,12 +49,9 @@ import type {
   RecordsWatchRequest,
   RecordsWatchResponse,
   ResolvedOrgTheme,
-  RulesApplyResult,
-  RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
   SecurityAuditReport,
-  BindingDefinitionInput,
   CodeExecuteResult,
   InstalledBinding,
   EnvEntryDescription,
@@ -270,11 +265,6 @@ export interface FlamingoBackend {
     deployedBy: string | null;
   }>;
   rulesGet(auth: AuthContext, input: { databaseId: string }): Promise<ActiveRulesBundle>;
-  rulesPlan(auth: AuthContext, input: { databaseId: string; bundle: DatabaseRulesBundle }): Promise<RulesPlanResult>;
-  rulesApply(
-    auth: AuthContext,
-    input: { databaseId: string; bundle: DatabaseRulesBundle; idempotencyKey?: string },
-  ): Promise<RulesApplyResult>;
   rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;
   rolesList(
     auth: AuthContext,
@@ -350,8 +340,6 @@ export interface FlamingoBackend {
   connectionsManage(auth: AuthContext, input: ConnectionChange): Promise<unknown>;
   connectionsConnect(auth: AuthContext, input: { databaseId: string; api: string }): Promise<{ url: string }>;
   apisList(auth: AuthContext, input: { databaseId: string }): Promise<unknown>;
-  apisInstall(auth: AuthContext, input: { databaseId: string; id: string; api: PageApi }): Promise<unknown>;
-  apisRemove(auth: AuthContext, input: { databaseId: string; id: string }): Promise<unknown>;
   apisFetch(
     auth: AuthContext,
     input: { databaseId: string; api?: string; url: string; method: string; headers?: Record<string, string>; body?: string },
@@ -360,13 +348,10 @@ export interface FlamingoBackend {
   codeExecute(auth: AuthContext, input: { databaseId: string; code: string }): Promise<CodeExecuteResult>;
   /** What `env` holds for the caller, or one entry of it in full (TypeScript declarations included). */
   codeDescribe(auth: AuthContext, input: { databaseId: string; name?: string }): Promise<EnvEntryInfo[] | EnvEntryDescription>;
-  /** Every installed binding's definition (as Security Rules let the caller read flamingo:bindings). */
+  /** Every installed binding's definition (read-only from Git). */
   bindingsList(auth: AuthContext, input: { databaseId: string }): Promise<{ bindings: InstalledBinding[] }>;
-  /** One stored binding's document (as Security Rules let the caller read it). */
+  /** One stored binding's definition and source (read-only from Git). */
   bindingsGet(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
-  /** Install or replace a stored binding (owners). */
-  bindingsInstall(auth: AuthContext, input: { databaseId: string; name: string; binding: BindingDefinitionInput }): Promise<unknown>;
-  bindingsRemove(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
   secretsRequest(
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },

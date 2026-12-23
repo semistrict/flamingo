@@ -34,7 +34,8 @@ describe("@flamingo/commands", () => {
     // Valid document paths (even segments) vs invalid collection/malformed paths
     expect(get.input.safeParse({ databaseId: "db_1", path: "tasks/t_1" }).success).toBe(true);
     expect(get.input.safeParse({ databaseId: "db_1", path: "/users/u_1/notes/n_2/" }).success).toBe(true);
-    expect(get.input.safeParse({ databaseId: "db_1", path: "flamingo:apis/api_1" }).success).toBe(true);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "flamingo:comments/thr_1" }).success).toBe(true);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "flamingo:apis/api_1" }).success).toBe(false);
     expect(get.input.safeParse({ databaseId: "db_1", path: "flamingo:pages/pg_1" }).success).toBe(false);
     expect(get.input.safeParse({ databaseId: "db_1", path: "tasks" }).success).toBe(false);
     expect(get.input.safeParse({ databaseId: "db_1", path: "tasks/t_1/comments" }).success).toBe(false);
@@ -212,7 +213,9 @@ describe("@flamingo/commands", () => {
       assetsUpload: async () => ({ assetId: "ast_1" }) as never,
       assetsEdit: async () => ({ version: 2 }) as never,
       apisList: async () => ({ apis: [] }) as never,
-      apisInstall: async () => ({ id: "gh" }) as never,
+      secretsRequest: async () => ({ id: "sr_1" }) as never,
+      rolesList: async () => ({ roles: [] }),
+      rolesSet: async () => ({ principalId: "usr_1", roles: ["editor"] }),
     });
 
     // org_inspect: overview requires org:read, usage requires billing:read
@@ -240,13 +243,22 @@ describe("@flamingo/commands", () => {
       await refusal(runCommand(assetsWrite, backend, testAuth(["assets:write"]), { databaseId: "db_1", action: "edit" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
 
-    // apis_manage: list needs data:read, install/remove/request_secret need db:manage
+    // apis_manage: list needs data:read, request_secret needs db:manage
     const apisManage = commandNamed("apis_manage");
     expect(await runCommand(apisManage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "list" })).toEqual({
       apis: [],
     });
     expect(
-      await refusal(runCommand(apisManage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "install" })),
+      await refusal(runCommand(apisManage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "request_secret" })),
+    ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+
+    // roles_manage: list needs rules:read, set needs rules:write
+    const rolesManage = commandNamed("roles_manage");
+    expect(await runCommand(rolesManage, backend, testAuth(["rules:read"]), { databaseId: "db_1", action: "list" })).toEqual({
+      roles: [],
+    });
+    expect(
+      await refusal(runCommand(rolesManage, backend, testAuth(["rules:read"]), { databaseId: "db_1", action: "set" })),
     ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
   });
 
@@ -392,8 +404,9 @@ describe("@flamingo/commands", () => {
     expect(can("database_manage", ["org:read", "data:read"])).toBe(false);
 
     expect(can("rules_inspect", ["rules:read"])).toBe(true);
-    expect(can("rules_manage", ["rules:read"])).toBe(false);
-    expect(can("rules_manage", ["rules:write"])).toBe(true);
+    expect(can("roles_manage", ["rules:read"])).toBe(true);
+    expect(can("roles_manage", ["rules:write"])).toBe(true);
+    expect(can("roles_manage", ["data:read"])).toBe(false);
 
     expect(can("logs_read", ["data:read"])).toBe(true);
     expect(can("assets_read", ["data:read"])).toBe(true);
@@ -407,7 +420,7 @@ describe("@flamingo/commands", () => {
     expect(can("code_execute", ["data:read"])).toBe(true);
     expect(can("code_describe", ["data:read"])).toBe(true);
     expect(can("bindings_manage", ["data:read"])).toBe(true);
-    expect(can("bindings_manage", ["db:manage"])).toBe(true);
+    expect(can("bindings_manage", ["db:manage"])).toBe(false);
     expect(can("session_start", ["sessions:write"])).toBe(true);
     expect(can("docs_get", [])).toBe(true);
   });
@@ -514,7 +527,6 @@ describe("@flamingo/commands", () => {
   it("marks non-idempotent write commands with idempotentHint: false and documents idempotencyKey retry safety", () => {
     for (const name of [
       "records_mutate",
-      "rules_manage",
       "comments_manage",
       "apis_manage",
       "session_end",
@@ -527,12 +539,10 @@ describe("@flamingo/commands", () => {
       expect(commandNamed(name).annotations.idempotentHint, `${name} should not claim idempotentHint: true`).toBe(false);
     }
 
-    for (const name of ["records_mutate", "rules_manage"] as const) {
-      const desc = commandNamed(name).description;
-      expect(desc).toContain("idempotencyKey");
-      expect(desc.toLowerCase()).toContain("stable");
-      expect(desc.toLowerCase()).toContain("retr");
-    }
+    const desc = commandNamed("records_mutate").description;
+    expect(desc).toContain("idempotencyKey");
+    expect(desc.toLowerCase()).toContain("stable");
+    expect(desc.toLowerCase()).toContain("retr");
   });
 });
 
@@ -580,8 +590,8 @@ describe("organization teams", () => {
     expect(commandNamed("rules_inspect").input.parse({
       action: "test", databaseId: "db_1", method: "get", path: "notes/a", auth,
     })).toMatchObject({ auth });
-    const grant = { action: "set_roles", databaseId: "db_1", principalId: "team:engineering", roles: ["editor"] };
-    expect(commandNamed("rules_manage").input.parse(grant)).toEqual(grant);
+    const grant = { action: "set", databaseId: "db_1", principalId: "team:engineering", roles: ["editor"] };
+    expect(commandNamed("roles_manage").input.parse(grant)).toEqual(grant);
   });
 });
 

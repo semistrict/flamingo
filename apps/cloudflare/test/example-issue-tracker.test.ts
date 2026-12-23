@@ -14,29 +14,29 @@ import RULES from "../../../examples/issue-tracker/flamingo.rules?raw";
 import SEED from "../../../examples/issue-tracker/seed.jsonc?raw";
 import TRACKER_SOURCE from "../../../examples/issue-tracker/bindings/tracker.ts?raw";
 import { failure, setup } from "./code-setup.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
-/** examples/issue-tracker as `flamingo sync --create --seed` would install it, with Maya leading and Devon a member. */
+/** examples/issue-tracker deployed via Git, with Maya leading and Devon a member. */
 async function issueTracker() {
   const t = await setup("issue-tracker", { owner: "Maya Chen", member: "Devon Patel" });
   const manifest = parseJsonc<DatabaseProjectManifest>(MANIFEST);
-  await t.dbStub.rulesApply(t.owner, {
+  await deployTestConfigDo(t.dbStub, t.owner, {
     rules: RULES,
     indexes: manifest.indexes ?? [],
     indexedFields: manifest.indexedFields ?? [],
     fullTextFields: manifest.fullTextFields ?? [],
+    bindings: {
+      TRACKER: { description: manifest.bindings!.TRACKER!.description, source: TRACKER_SOURCE },
+    },
   });
   const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
   const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await t.backend.recordsMutate(t.owner, { databaseId: t.databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
   }
-  const installed = await t.backend.bindingsInstall(t.owner, {
-    databaseId: t.databaseId,
-    name: "TRACKER",
-    binding: { description: manifest.bindings!.TRACKER!.description, source: TRACKER_SOURCE },
-  });
+  const [installed] = await t.dbStub.listBindings(t.owner);
   // Every member agents call is annotated, so its declarations say exactly what it does.
-  expect(installed).not.toHaveProperty("typeWarnings");
+  expect(installed?.typeWarnings ?? []).toEqual([]);
   const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { databaseId: t.databaseId, code });
   /** `db.env()` in the hosted page, as `viewer`. */
   const pageEnv = (viewer: AuthContext) => openPageEnv<{ TRACKER: any }>(viewer, t.databaseId);

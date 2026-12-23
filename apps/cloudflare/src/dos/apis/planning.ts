@@ -1,4 +1,4 @@
-import { FlamingoError, matchApiPath, RESERVED_APIS_COLLECTION, type AuthContext } from "@flamingo/protocol";
+import { FlamingoError, matchApiPath, type AuthContext } from "@flamingo/protocol";
 import { refreshTokens } from "../../oauth-tokens.ts";
 import { denied } from "../connections.ts";
 import { notConnected, type ApiCallPlan, type ApiCallStep, type InstalledApi } from "../page-apis.ts";
@@ -28,7 +28,7 @@ function authorizeApiCallSync(
   if (!installed) {
     throw new FlamingoError("NOT_FOUND", `No outside API is installed for host '${input.host}'.`, {
       details: { host: input.host },
-      hint: `A database owner can install one in ${RESERVED_APIS_COLLECTION} (MCP: apis_manage({ action: 'install' })).`,
+      hint: "A database owner can declare one in apis/<id>.jsonc and push via Git.",
     });
   }
   if (!(installed.api.methods as readonly string[]).includes(input.method)) {

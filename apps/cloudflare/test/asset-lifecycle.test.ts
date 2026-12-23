@@ -1,5 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "./env.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 import { describe, expect, it } from "vitest";
 import {
   AssetIntentRequestSchema,
@@ -326,7 +327,7 @@ describe("batch cascade/nullify delete with subsequent operation on affected rec
   it("rejects cascade delete followed by stale update without double-decrementing asset refs or writing ghost index/ref rows", async () => {
     const org = await setupOrg("batch-cascade-update");
     const { databaseId, dbStub } = await org.createDatabase("batch-cascade-update");
-    await dbStub.rulesApply(org.owner, {
+    await applyTestRulesDo(dbStub, org.owner, {
       rules: DEFAULT_RULES_SOURCE,
       indexedFields: [{ match: "y/{id}", fields: ["tag"] }],
     });

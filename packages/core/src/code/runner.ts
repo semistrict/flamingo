@@ -8,7 +8,6 @@ import {
   LiveQuerySchema,
   parseInput,
   QueryRequestSchema,
-  RESERVED_BINDINGS_COLLECTION,
   toFlamingoError,
   type AuthContext,
   type BatchOperation,
@@ -59,6 +58,8 @@ export interface CodeDatabase {
 export interface StoredBinding {
   name: string;
   definition: BindingDefinition;
+  /** Whether the requesting caller is permitted to read this binding's source (`allow get` on `/flamingo:bindings/{name}`). */
+  readable?: boolean;
 }
 
 /** One finished run, for the database log: `code_execute` code, or one binding's instance. */
@@ -258,14 +259,8 @@ export class CodeRunner {
     const binding = bindings.find((b) => b.name === name);
     if (!binding) throw notInEnv(name);
     const inspected = await this.#env.runtime.inspect(await bindingModule(binding.definition.source));
-    // The source, if Security Rules let the caller read the binding's document (as the caller, not a binding).
-    const readable = await this.#env
-      .database({ ...auth, bindingId: null })
-      .get(`${RESERVED_BINDINGS_COLLECTION}/${name}`)
-      .then(
-        () => true,
-        () => false,
-      );
+    // Include source only when Security Rules let the caller read this binding (`allow get`).
+    const readable = binding.readable === true;
     return {
       ...bindingInfo(binding, inspected),
       ...("types" in inspected ? { types: inspected.types } : {}),

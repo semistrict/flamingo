@@ -8,7 +8,6 @@ import type {
   CreateDatabaseInput,
   DatabaseFolder,
   DatabaseMeta,
-  DatabaseRulesBundle,
   DatabaseSummary,
   DatabaseTemplateInfo,
   DatabaseTemplateInput,
@@ -65,10 +64,6 @@ export function createOrgNamespace(transport: FlamingoTransport) {
 export function createAdminNamespace(transport: FlamingoTransport) {
   return {
     rulesGet: (): Promise<ActiveRulesBundle> => transport.withDatabase((db) => db.admin().rulesGet()),
-    rulesPlan: (bundle: DatabaseRulesBundle) =>
-      transport.withDatabase((db) => db.admin().rulesPlan(bundle)),
-    rulesApply: (bundle: DatabaseRulesBundle, opts?: { idempotencyKey?: string }) =>
-      transport.withDatabase((db) => db.admin().rulesApply(bundle, opts)),
     rulesTest: (input: RulesTestInput) => transport.withDatabase((db) => db.admin().rulesTest(input)),
     securityAudit: (): Promise<SecurityAuditReport> =>
       transport.withDatabase((db) => db.admin().securityAudit()),

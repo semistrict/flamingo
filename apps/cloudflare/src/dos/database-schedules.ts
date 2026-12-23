@@ -1,13 +1,20 @@
 import type {
+  AuditActor,
   AuthContext,
   BindingSchedule,
+  BindingScheduleCreate,
   BindingScheduleCreateInput,
   BindingScheduleRun,
   BindingScheduleUpdateInput,
 } from "@flamingo/protocol";
 import { addMissingColumns } from "./sql-schema.ts";
 import { runDueSchedules, runScheduleNow } from "./schedules/execution.ts";
-import { createSchedule, deleteSchedule, updateSchedule } from "./schedules/mutations.ts";
+import {
+  createSchedule,
+  deleteSchedule,
+  reconcileSchedulesFromGitSync,
+  updateSchedule,
+} from "./schedules/mutations.ts";
 import { listScheduleRuns, listSchedules, purgeSchedulesSync } from "./schedules/queries.ts";
 import {
   DEFAULT_RUN_HISTORY_LIMIT,
@@ -92,5 +99,14 @@ export class DatabaseSchedulesStore {
 
   async runDueSchedules(nowMs = Date.now()): Promise<{ executed: number }> {
     return runDueSchedules(this.ctx, nowMs);
+  }
+
+  reconcileFromGitSync(
+    specs: readonly BindingScheduleCreate[],
+    actor: AuditActor,
+    isOrgAdmin: boolean,
+    nowIso: string,
+  ): { changed: boolean } {
+    return reconcileSchedulesFromGitSync(this.ctx, specs, actor, isOrgAdmin, nowIso);
   }
 }

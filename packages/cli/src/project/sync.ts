@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { prepareRulesBundle } from "@flamingo/core";
 import {
   FlamingoError,
   MAX_BATCH_OPS,
@@ -12,13 +13,11 @@ import {
   type InstalledBinding,
   type PageApi,
   type ProjectSeedDocument,
-  type RulesApplyResult,
-  type RulesPlanResult,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "../connection.ts";
+import { pushConfigFilesToGitMain } from "../git-deploy.ts";
 import { pushPagesDirectory, type PushPagesResult } from "../pages.ts";
-import { assertPlanValid } from "../rules.ts";
 import { loadProject, loadSeedDocuments } from "./load.ts";
 import {
   canonicalizeRules,
@@ -198,13 +197,13 @@ export async function syncProject(
 
     const changed = force || !(sameRules && sameIndexes && sameIndexedFields && sameFullText && sameVector);
     if (changed) {
-      // Validate server-side with rules_inspect(plan) before taking a checkpoint or mutating anything
-      const serverPlan = (await connection.call("rules_inspect", {
-        databaseId,
-        action: "plan",
-        bundle,
-      })) as RulesPlanResult;
-      assertPlanValid(serverPlan);
+      const prepared = prepareRulesBundle(bundle);
+      if (!prepared.ok) {
+        const lines = prepared.diagnostics.map((d) => (d.line ? `${d.message} (line ${d.line}, column ${d.column})` : d.message));
+        throw new FlamingoError("INVALID_RULES", `Rules are invalid:\n${lines.join("\n")}`, {
+          details: { diagnostics: prepared.diagnostics },
+        });
+      }
       plan.hasChanges = true;
     }
     plan.rules = { changed, bundle };
@@ -371,36 +370,56 @@ export async function syncProject(
 
   // 5. Apply in safe dependency order
   let appliedRulesVersion: number | undefined;
-  if (plan.rules?.changed) {
-    const res = (await connection.call("rules_manage", {
-      databaseId,
-      action: "apply",
-      bundle: plan.rules.bundle,
-    })) as RulesApplyResult;
-    appliedRulesVersion = res.version;
-  }
+  const hasGitConfigChanges = Boolean(
+    plan.rules?.changed ||
+      (plan.apis && (plan.apis.toInstall.length > 0 || plan.apis.removed.length > 0)) ||
+      (plan.bindings && (plan.bindings.installed.length > 0 || plan.bindings.removed.length > 0)),
+  );
+  if (hasGitConfigChanges) {
+    if (!options.gitUrl || !options.token) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Security Rules, outside APIs, and stored bindings are deployed via Git. Commit flamingo.rules, flamingo.jsonc, apis/*, and bindings/* and push to the database's Git remote.",
+      );
+    }
+    const gitFiles = new Map<string, string>();
+    if (plan.rules) {
+      gitFiles.set("flamingo.rules", plan.rules.bundle.rules);
+    } else if (project.rulesSource !== undefined) {
+      gitFiles.set("flamingo.rules", project.rulesSource);
+    }
+    const gitManifest: Record<string, unknown> = {};
+    if (plan.rules?.bundle.indexes.length) gitManifest.indexes = plan.rules.bundle.indexes;
+    if (plan.rules?.bundle.indexedFields.length) gitManifest.indexedFields = plan.rules.bundle.indexedFields;
+    if (plan.rules?.bundle.fullTextFields.length) gitManifest.fullTextFields = plan.rules.bundle.fullTextFields;
+    if (plan.rules?.bundle.vectorFields.length) gitManifest.vectorFields = plan.rules.bundle.vectorFields;
 
-  if (plan.apis) {
-    for (const item of plan.apis.toInstall) {
-      await connection.call("apis_manage", {
-        databaseId,
-        action: "install",
-        id: item.id,
-        api: item.api,
-      });
+    if (wantApis) {
+      for (const [id, spec] of Object.entries(project.apis)) {
+        gitFiles.set(`apis/${id}.jsonc`, JSON.stringify(spec, null, 2));
+      }
     }
-    for (const id of plan.apis.removed) {
-      await connection.call("apis_manage", { databaseId, action: "remove", id });
+    if (wantBindings && Object.keys(project.bindings).length > 0) {
+      const bindingsManifest: Record<string, { description: string; source: string }> = {};
+      for (const [name, binding] of Object.entries(project.bindings)) {
+        const relPath = `bindings/${name.toLowerCase()}.ts`;
+        gitFiles.set(relPath, binding.source);
+        bindingsManifest[name] = { description: binding.description, source: relPath };
+      }
+      gitManifest.bindings = bindingsManifest;
     }
-  }
-
-  // Bindings after APIs: a binding's fetch() reaches the outside APIs installed in flamingo:apis.
-  if (plan.bindings) {
-    for (const name of plan.bindings.installed) {
-      await connection.call("bindings_manage", { databaseId, action: "install", name, binding: project.bindings[name] });
+    if (Object.keys(gitManifest).length > 0) {
+      gitFiles.set("flamingo.jsonc", JSON.stringify(gitManifest, null, 2));
     }
-    for (const name of plan.bindings.removed) {
-      await connection.call("bindings_manage", { databaseId, action: "remove", name });
+    await pushConfigFilesToGitMain({
+      gitUrl: options.gitUrl,
+      token: options.token,
+      files: gitFiles,
+      fetch: options.fetch,
+    });
+    if (plan.rules?.changed) {
+      const refreshed = (await connection.call("rules_inspect", { databaseId, action: "get" })) as ActiveRulesBundle;
+      appliedRulesVersion = refreshed.version;
     }
   }
 

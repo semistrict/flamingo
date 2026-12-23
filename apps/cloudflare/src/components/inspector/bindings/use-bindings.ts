@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ConsoleBindingInfo,
-  ConsoleDatabaseBindingsResponse,
-} from "@/api/console-databases-api.ts";
-import { toastManager } from "@/components/ui/toast";
-import { consoleApiError } from "@/lib/api-error.ts";
+import type { ConsoleDatabaseBindingsResponse } from "@/api/console-databases-api.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
 export function useBindings({
@@ -19,11 +14,6 @@ export function useBindings({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ConsoleBindingInfo | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const deletingRef = useRef(false);
-  const activeDatabaseIdRef = useRef(databaseId);
-  activeDatabaseIdRef.current = databaseId;
   const requestAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
@@ -78,70 +68,12 @@ export function useBindings({
   useEffect(() => {
     setData(null);
     setSelectedName(null);
-    setDeleteTarget(null);
     void load();
     return () => {
       requestAbortRef.current?.abort();
       requestAbortRef.current = null;
     };
   }, [load]);
-
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteTarget || deletingRef.current) return;
-    const target = deleteTarget;
-    const targetDatabaseId = databaseId;
-    deletingRef.current = true;
-    setDeleting(true);
-    try {
-      const res = await fetch(
-        `/api/console/databases/${encodeURIComponent(targetDatabaseId)}/bindings/${encodeURIComponent(target.name)}`,
-        {
-          method: "DELETE",
-          headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
-        },
-      );
-      const body = await res.json().catch(() => ({}));
-      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
-      if (!res.ok) {
-        const apiErr = consoleApiError(body, res.status);
-        toastManager.add({
-          title: `Could not delete env.${target.name}`,
-          description: apiErr.hint ? `${apiErr.message} ${apiErr.hint}` : apiErr.message,
-          type: "error",
-        });
-        return;
-      }
-      const remaining = (data?.bindings ?? []).filter((b) => b.name !== target.name);
-      setDeleteTarget(null);
-      setData((prev) =>
-        prev ? { bindings: prev.bindings.filter((b) => b.name !== target.name) } : prev,
-      );
-      setSelectedName((cur) => (cur === target.name ? (remaining[0]?.name ?? null) : cur));
-      toastManager.add({
-        title: `Deleted env.${target.name}`,
-        description: `Removed flamingo:bindings/${target.name} from this database.`,
-        type: "success",
-      });
-      void load({ isRefresh: true });
-    } catch (err) {
-      if (activeDatabaseIdRef.current !== targetDatabaseId) return;
-      toastManager.add({
-        title: `Could not delete env.${target.name}`,
-        description: err instanceof Error ? err.message : "Network error while deleting binding.",
-        type: "error",
-      });
-    } finally {
-      deletingRef.current = false;
-      setDeleting(false);
-    }
-  }, [data, databaseId, deleteTarget, load, sessionId]);
-
-  const handleDeleteDialogOpenChange = useCallback(
-    (open: boolean) => {
-      if (!open && !deleting && !deletingRef.current) setDeleteTarget(null);
-    },
-    [deleting],
-  );
 
   return {
     data,
@@ -150,11 +82,6 @@ export function useBindings({
     loading,
     refreshing,
     error,
-    deleteTarget,
-    setDeleteTarget,
-    deleting,
     load,
-    handleConfirmDelete,
-    handleDeleteDialogOpenChange,
   };
 }

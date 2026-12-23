@@ -10,6 +10,7 @@ import {
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { holdAlarms, rejection } from "./encryption-helpers.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 async function bootstrapOracleDb(label: string) {
   const orgId = createId("org");
@@ -123,7 +124,7 @@ describe("Security Rules query allow/deny oracle elimination", () => {
   it("denies Mallory identically whether Bob's salary matches or not across where range, $startsWith, FTS search, subtree '*', and LiveQuery subscribe", async () => {
     const ctx = await bootstrapOracleDb("salaries");
 
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /public/{id} {
           allow read: if request.auth != null;
@@ -295,7 +296,7 @@ describe("Security Rules query allow/deny oracle elimination", () => {
   it("H1: denies subtree '*', subtree 'public', and group 'secrets' statically when only /public/{id} is allowed", async () => {
     const ctx = await bootstrapOracleDb("h1-span");
 
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /public/{id} {
           allow list: if true;

@@ -1,7 +1,5 @@
 import {
   isCommentsPath,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
   type AuthContext,
   type RecordEnvelope,
@@ -81,26 +79,6 @@ export async function emitRecordWriteActivity(
 ): Promise<void> {
   if (hydrated.roleSimulation) return;
   const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
-  if (collectionPath === RESERVED_APIS_COLLECTION) {
-    const apiId = record?.id ?? "api";
-    await deps.emitActivity(meta, hydrated, {
-      kind: op === "delete" ? "apis.remove" : "apis.install",
-      title: op === "delete" ? `Removed API "${apiId}"` : `Updated API "${apiId}"`,
-      href: `${dbHref}?collection=${encodeURIComponent(RESERVED_APIS_COLLECTION)}`,
-      details: { apiId, op },
-    });
-    return;
-  }
-  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-    const bindingId = record?.id ?? "binding";
-    await deps.emitActivity(meta, hydrated, {
-      kind: op === "delete" ? "bindings.remove" : "bindings.install",
-      title: op === "delete" ? `Removed binding "${bindingId}"` : `Updated binding "${bindingId}"`,
-      href: `${dbHref}?collection=${encodeURIComponent(RESERVED_BINDINGS_COLLECTION)}`,
-      details: { bindingId, op },
-    });
-    return;
-  }
   const actorKey = hydrated.actorAgent?.id ?? hydrated.uid ?? "system";
   const verb = op === "create" ? "Added" : op === "delete" ? "Deleted" : "Updated";
   const title =
@@ -204,78 +182,4 @@ export async function dispatchPostCommitEffects(
     }
   }
   await Promise.all(tasks);
-}
-
-export function recordReservedWriteAuditSync(
-  deps: Pick<DatabaseWritesDependencies, "meta" | "audit" | "actorFromAuth">,
-  auth: AuthContext,
-  collectionPath: string,
-  id: string,
-  data: Record<string, unknown>,
-  op: "create" | "update",
-  nowIso: string,
-): void {
-  // Skip noisy per-record audit logs while a copy fills this database.
-  if (deps.meta.get("import_token")) return;
-  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-    deps.audit.recordSync({
-      action: "bindings.install",
-      resourceType: "binding",
-      resourceId: id,
-      resourceName: id,
-      actor: deps.actorFromAuth(auth),
-      details: { op },
-      nowIso,
-    });
-  } else if (collectionPath === RESERVED_APIS_COLLECTION) {
-    const name = typeof data.name === "string" ? data.name : id;
-    const baseUrl = typeof data.baseUrl === "string" ? data.baseUrl : null;
-    const authType =
-      data.auth && typeof data.auth === "object" && typeof (data.auth as { type?: unknown }).type === "string"
-        ? (data.auth as { type: string }).type
-        : null;
-    deps.audit.recordSync({
-      action: "apis.install",
-      resourceType: "api",
-      resourceId: id,
-      resourceName: name,
-      actor: deps.actorFromAuth(auth),
-      details: {
-        op,
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(authType ? { authType } : {}),
-      },
-      nowIso,
-    });
-  }
-}
-
-export function recordReservedDeleteAuditSync(
-  deps: Pick<DatabaseWritesDependencies, "meta" | "audit" | "actorFromAuth">,
-  auth: AuthContext,
-  collectionPath: string,
-  id: string,
-  data: Record<string, unknown>,
-): void {
-  if (deps.meta.get("import_token")) return;
-  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-    deps.audit.recordSync({
-      action: "bindings.remove",
-      resourceType: "binding",
-      resourceId: id,
-      resourceName: id,
-      actor: deps.actorFromAuth(auth),
-      details: {},
-    });
-  } else if (collectionPath === RESERVED_APIS_COLLECTION) {
-    const name = typeof data.name === "string" ? data.name : id;
-    deps.audit.recordSync({
-      action: "apis.remove",
-      resourceType: "api",
-      resourceId: id,
-      resourceName: name,
-      actor: deps.actorFromAuth(auth),
-      details: {},
-    });
-  }
 }

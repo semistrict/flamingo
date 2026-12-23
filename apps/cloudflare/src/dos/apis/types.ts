@@ -1,8 +1,9 @@
-import type { AuthContext, RecordEnvelope, UsageMetric } from "@flamingo/protocol";
+import type { AuthContext, UsageMetric } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { ApiCallPlan, PageApiStore } from "../page-apis.ts";
+import type { SecretStore } from "../secret-store.ts";
 
 /** A one-time request for a person to enter a `$secret` value. */
 export interface SecretRequestInfo {
@@ -20,8 +21,9 @@ export interface DatabaseApisRuntimeMeta {
 }
 
 export interface DatabaseApisRuntimeDependencies {
-  /** Durable Object SQLite primitive only (never full ctx or DatabaseDO). */
+  /** Durable Object SQLite & transaction primitives only (never full ctx or DatabaseDO). */
   sql: SqlStorage;
+  transactionSync<T>(fn: () => T): T;
   /** Worker bindings for OrgDO connection inspection and shared OAuth accounts. */
   env: Env;
   /** Installed outside APIs and OAuth connection storage sub-store. */
@@ -41,26 +43,18 @@ export interface DatabaseApisRuntimeDependencies {
     | "oauthClient"
     | "deleteConnectionSync"
   >;
+  /** Encrypted secret storage for API credentials. */
+  secretStore: Pick<SecretStore, "seal" | "setFieldSync">;
   /** Database-scoped roles sub-store for owner checks on secret requests. */
   rolesStore: Pick<DatabaseRolesStore, "assertOwner">;
   /** Security Rules sub-store for `allow invoke` checks. */
   rulesStore: Pick<DatabaseRulesStore, "rules">;
-  /** Narrow DatabaseDO metadata, auth, quota, metering, and record callbacks. */
+  /** Narrow DatabaseDO metadata, auth, quota, and metering callbacks. */
   getMetaOrThrow(): DatabaseApisRuntimeMeta;
   assertOrg(auth: AuthContext): DatabaseApisRuntimeMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   ensureQuota(meta: DatabaseApisRuntimeMeta, neededOps: number): Promise<void>;
   chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
-  getRecordSync(docPath: string): RecordEnvelope | null;
-  updateRecord(
-    auth: AuthContext,
-    rawPath: string,
-    patch: Record<string, unknown>,
-    opts?: {
-      ifVersion?: number;
-      _inTransaction?: (current: RecordEnvelope) => void;
-    },
-  ): Promise<RecordEnvelope>;
 }
 
 export interface ApisRuntimeState {

@@ -15,7 +15,6 @@ import type {
   CreateDatabaseInput,
   CreateSessionInput,
   DatabaseCopyResult,
-  DatabaseRulesBundle,
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
@@ -25,8 +24,6 @@ import type {
   QueryResponse,
   ReadRecordAssetInput,
   ReadRecordAssetResult,
-  RulesApplyResult,
-  RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
   RecordEnvelope,
@@ -142,8 +139,6 @@ export interface CheckpointRecord {
  */
 export interface DatabaseAdminRpcApi {
   rulesGet(): Promise<ActiveRulesBundle>;
-  rulesPlan(bundle: DatabaseRulesBundle): Promise<RulesPlanResult>;
-  rulesApply(bundle: DatabaseRulesBundle, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult>;
   rulesTest(input: RulesTestInput): Promise<RulesTestResult>;
   securityAudit(): Promise<SecurityAuditReport>;
   /** This database's template settings, or `null` if it is not a template. */

@@ -59,6 +59,8 @@ export interface SyncProjectOptions {
   only?: readonly SyncSection[];
   env?: Record<string, string | undefined>;
   fetch?: typeof globalThis.fetch;
+  gitUrl?: string;
+  token?: string;
 }
 
 export interface SyncProjectResult {

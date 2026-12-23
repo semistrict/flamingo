@@ -8,6 +8,7 @@ export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandN
   "assets_write",
   "records_get",
   "inbox_read",
+  "roles_manage",
 ]);
 
 /**
@@ -17,10 +18,9 @@ export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandN
  */
 export const SHADOWED_ACTION_ALIASES: Readonly<Record<string, string>> = {
   "comments_manage:create": "comments post",
-  "bindings_manage:remove": "bindings delete",
   "rules_inspect:get": "rules status",
-  "rules_inspect:roles": "roles list",
-  "rules_manage:set_roles": "roles set",
+  "roles_manage:list": "roles list",
+  "roles_manage:set": "roles set",
 };
 
 export const SHADOWED_ACTIONS: ReadonlySet<string> = new Set(Object.keys(SHADOWED_ACTION_ALIASES));
@@ -51,19 +51,17 @@ export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "database_manage:folder_create": "Create a shared database folder",
   "database_manage:folder_rename": "Rename a shared database folder",
   "database_manage:folder_delete": "Delete a shared database folder (unfiles its databases)",
-  "rules_inspect:plan": "Validate draft Security Rules and index settings without applying",
   "rules_inspect:test": "Simulate a Security Rules check for a method and path",
   "rules_inspect:audit": "Audit active Security Rules for errors and overly broad access",
-  "rules_manage:apply": "Apply Security Rules and index settings to a database",
+  "roles_manage:list": "List database-scoped roles granted to principals",
+  "roles_manage:set": "Grant or replace database-scoped roles for a principal",
   "comments_manage:list": "List comment threads in flamingo:comments",
   "comments_manage:get": "Fetch a single comment thread",
   "comments_manage:reply": "Reply to an existing comment thread",
   "comments_manage:resolve": "Mark a comment thread as resolved",
   "comments_manage:reopen": "Reopen a resolved comment thread",
   "comments_manage:delete": "Delete a comment thread or reply",
-  "apis_manage:list": "List installed outside APIs in flamingo:apis",
-  "apis_manage:install": "Install or update an outside API declaration in flamingo:apis",
-  "apis_manage:remove": "Uninstall an outside API from flamingo:apis",
+  "apis_manage:list": "List deployed outside APIs and their connection status",
   "apis_manage:request_secret": "Mint a one-time link for a database owner to enter a secret",
   "connections_manage:create": "Create an organization API connection",
   "connections_manage:rotate": "Rotate an API connection's stored credential",
@@ -77,9 +75,8 @@ export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "connections_manage:disconnect": "Disconnect your personal OAuth account across all databases",
   "connections_manage:disconnect_here": "Disconnect your personal OAuth account for one database",
   "connections_manage:discover": "Discover OIDC/OAuth metadata for a custom API issuer",
-  "bindings_manage:list": "List installed stored bindings in flamingo:bindings",
+  "bindings_manage:list": "List deployed stored bindings",
   "bindings_manage:get": "Fetch a stored binding's definition and source",
-  "bindings_manage:install": "Install or replace a stored binding in flamingo:bindings",
   "view_edit:start": "Start a live text edit preview on a shared page element",
   "view_edit:set": "Replace the active shared edit draft with text",
   "view_edit:append": "Append text to the active shared edit draft",
@@ -123,13 +120,11 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "database_manage:folder_delete": fieldsSet("folderId"),
 
   "rules_inspect:get": fieldsSet("databaseId"),
-  "rules_inspect:plan": fieldsSet("databaseId", "bundle"),
   "rules_inspect:test": fieldsSet("databaseId", "method", "path", "rules", "auth", "resource", "requestData"),
   "rules_inspect:audit": fieldsSet("databaseId"),
-  "rules_inspect:roles": fieldsSet("databaseId"),
 
-  "rules_manage:apply": fieldsSet("databaseId", "bundle", "idempotencyKey"),
-  "rules_manage:set_roles": fieldsSet("databaseId", "principalId", "roles"),
+  "roles_manage:list": fieldsSet("databaseId"),
+  "roles_manage:set": fieldsSet("databaseId", "principalId", "roles"),
 
   "comments_manage:list": fieldsSet("databaseId", "route", "status", "mention", "limit"),
   "comments_manage:get": fieldsSet("databaseId", "threadId"),
@@ -140,8 +135,6 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "comments_manage:delete": fieldsSet("databaseId", "threadId", "replyId"),
 
   "apis_manage:list": fieldsSet("databaseId"),
-  "apis_manage:install": fieldsSet("databaseId", "id", "api"),
-  "apis_manage:remove": fieldsSet("databaseId", "id"),
   "apis_manage:request_secret": fieldsSet("databaseId", "path", "field", "label"),
 
   "connections_manage:create": fieldsSet("name", "registration", "secret", "preset", "authMode", "clientId"),
@@ -159,8 +152,6 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
 
   "bindings_manage:list": fieldsSet("databaseId"),
   "bindings_manage:get": fieldsSet("databaseId", "name"),
-  "bindings_manage:install": fieldsSet("databaseId", "name", "binding"),
-  "bindings_manage:remove": fieldsSet("databaseId", "name"),
 
   "view_edit:start": fieldsSet("databaseId", "name", "ref", "selector"),
   "view_edit:set": fieldsSet("databaseId", "name", "text", "stream"),
@@ -186,6 +177,7 @@ export const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   records: "Records",
   poll: "Realtime Watch",
   rules: "Security Rules & Indexes",
+  roles: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",
   connections: "Outside APIs & Secrets",

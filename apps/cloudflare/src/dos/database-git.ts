@@ -28,8 +28,16 @@ import {
   type UsageMetric,
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
+import type { DatabaseBindingsStore } from "./database-bindings.ts";
 import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
+import type { DatabaseRulesStore } from "./database-rules.ts";
+import type { DatabaseSchedulesStore } from "./database-schedules.ts";
+import {
+  isConfigBranchRef,
+  prepareGitConfigFromCommit,
+  type PreparedGitConfig,
+} from "./git-config-activation.ts";
 import {
   computeGitSiteSummary,
   DEPLOY_REF,
@@ -41,6 +49,7 @@ import {
   type GitSiteIndex,
   type ResolvedSitePage,
 } from "./git-site-serving.ts";
+import type { PageApiStore } from "./page-apis.ts";
 
 export type { DatabaseSiteSummary, ResolvedSitePage } from "./git-site-serving.ts";
 
@@ -104,6 +113,11 @@ export interface DatabaseGitDependencies {
   transactionSync<T>(fn: () => T): T;
   objects: Pick<DatabaseObjects, "store" | "ref" | "newGitObject">;
   audit: Pick<AuditLogStore, "recordSync">;
+  rulesStore: Pick<DatabaseRulesStore, "activateFromGitSync" | "invalidateCache">;
+  pageApis: Pick<PageApiStore, "syncFromGitSync">;
+  bindingsStore: Pick<DatabaseBindingsStore, "validateSource" | "syncFromGitSync">;
+  schedulesStore: Pick<DatabaseSchedulesStore, "reconcileFromGitSync">;
+  startIndexRebuildSync(): void;
   assertOrg(auth: AuthContext): DbMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
@@ -189,7 +203,40 @@ export class DatabaseGitStore {
     return { dbMeta, hydrated };
   }
 
-  #repoStore(): GitRepoStore {
+  #activatePreparedConfigSync(
+    prepared: PreparedGitConfig,
+    actor: AuditActor,
+    isOrgAdmin: boolean,
+    nowIso: string,
+  ): {
+    rulesChanged: boolean;
+    indexSignatureChanged: boolean;
+    apisChanged: boolean;
+    bindingsChanged: boolean;
+    schedulesChanged: boolean;
+  } {
+    const rulesRes = this.#deps.rulesStore.activateFromGitSync(prepared.rules, actor, nowIso);
+    const apisRes = this.#deps.pageApis.syncFromGitSync(prepared.apis, nowIso);
+    const bindingsRes = this.#deps.bindingsStore.syncFromGitSync(prepared.bindings, nowIso);
+    const schedulesRes =
+      prepared.schedules !== null
+        ? this.#deps.schedulesStore.reconcileFromGitSync(prepared.schedules, actor, isOrgAdmin, nowIso)
+        : { changed: false };
+    return {
+      rulesChanged: rulesRes.changed,
+      indexSignatureChanged: rulesRes.indexSignatureChanged,
+      apisChanged: apisRes.changed,
+      bindingsChanged: bindingsRes.changed,
+      schedulesChanged: schedulesRes.changed,
+    };
+  }
+
+  #repoStore(activation?: {
+    preparedByRef: ReadonlyMap<string, PreparedGitConfig>;
+    actor: AuditActor;
+    isOrgAdmin: boolean;
+    effect: { indexSignatureChanged: boolean; configActivated: boolean };
+  }): GitRepoStore {
     const deps = this.#deps;
     const getHeadSync = () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
     const setHeadSync = (ref: string) => this.#setGitMetaSync("head", ref);
@@ -327,73 +374,96 @@ export class DatabaseGitStore {
       },
       applyRefUpdates: async (commands: readonly GitRefUpdateCommand[], options?: { atomic?: boolean }) => {
         const now = new Date().toISOString();
-        return deps.transactionSync(() => {
-          const existingCount = Number(
-            deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
-          );
+        try {
+          return deps.transactionSync(() => {
+            const existingCount = Number(
+              deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
+            );
 
-          if (options?.atomic) {
+            if (options?.atomic) {
+              for (const cmd of commands) {
+                const current =
+                  deps.sql
+                    .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", cmd.refName)
+                    .toArray()[0]?.oid ?? ZERO_OID;
+                if (current !== cmd.oldOid) {
+                  return commands.map((c) => ({
+                    refName: c.refName,
+                    ok: false,
+                    error: "atomic push failed (stale ref; run git pull --rebase)",
+                  }));
+                }
+              }
+            }
+
+            const results: GitRefUpdateResult[] = [];
+            let firstCreatedBranch: string | null = null;
+            let configToActivate: PreparedGitConfig | null = null;
+
             for (const cmd of commands) {
               const current =
                 deps.sql
                   .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", cmd.refName)
                   .toArray()[0]?.oid ?? ZERO_OID;
               if (current !== cmd.oldOid) {
-                return commands.map((c) => ({
-                  refName: c.refName,
+                results.push({
+                  refName: cmd.refName,
                   ok: false,
-                  error: "atomic push failed (stale ref; run git pull --rebase)",
-                }));
+                  error: "stale ref (non-fast-forward; run git pull --rebase)",
+                });
+                continue;
+              }
+              if (cmd.newOid === ZERO_OID) {
+                deps.sql.exec("DELETE FROM _git_refs WHERE name = ?", cmd.refName);
+              } else {
+                deps.sql.exec(
+                  "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
+                  cmd.refName,
+                  cmd.newOid,
+                  now,
+                );
+                if (cmd.refName.startsWith("refs/heads/") && !firstCreatedBranch) {
+                  firstCreatedBranch = cmd.refName;
+                }
+                const prepared = activation?.preparedByRef.get(cmd.refName);
+                if (prepared && prepared.commitOid === cmd.newOid) {
+                  configToActivate = prepared;
+                }
+              }
+              results.push({ refName: cmd.refName, ok: true });
+            }
+
+            // If the repository was empty and the initial push created a branch other than `main`
+            // (e.g. `master`), point HEAD at that branch so subsequent clones check it out cleanly.
+            if (existingCount === 0 && firstCreatedBranch) {
+              const headTargetExists =
+                deps.sql
+                  .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", getHeadSync())
+                  .toArray().length > 0;
+              if (!headTargetExists) {
+                setHeadSync(firstCreatedBranch);
               }
             }
-          }
 
-          const results: GitRefUpdateResult[] = [];
-          let firstCreatedBranch: string | null = null;
-
-          for (const cmd of commands) {
-            const current =
-              deps.sql
-                .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", cmd.refName)
-                .toArray()[0]?.oid ?? ZERO_OID;
-            if (current !== cmd.oldOid) {
-              results.push({
-                refName: cmd.refName,
-                ok: false,
-                error: "stale ref (non-fast-forward; run git pull --rebase)",
-              });
-              continue;
-            }
-            if (cmd.newOid === ZERO_OID) {
-              deps.sql.exec("DELETE FROM _git_refs WHERE name = ?", cmd.refName);
-            } else {
-              deps.sql.exec(
-                "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
-                cmd.refName,
-                cmd.newOid,
+            if (activation && configToActivate) {
+              const outcome = this.#activatePreparedConfigSync(
+                configToActivate,
+                activation.actor,
+                activation.isOrgAdmin,
                 now,
               );
-              if (cmd.refName.startsWith("refs/heads/") && !firstCreatedBranch) {
-                firstCreatedBranch = cmd.refName;
+              if (outcome.indexSignatureChanged) {
+                activation.effect.indexSignatureChanged = true;
               }
+              activation.effect.configActivated = true;
             }
-            results.push({ refName: cmd.refName, ok: true });
-          }
 
-          // If the repository was empty and the initial push created a branch other than `main`
-          // (e.g. `master`), point HEAD at that branch so subsequent clones check it out cleanly.
-          if (existingCount === 0 && firstCreatedBranch) {
-            const headTargetExists =
-              deps.sql
-                .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", getHeadSync())
-                .toArray().length > 0;
-            if (!headTargetExists) {
-              setHeadSync(firstCreatedBranch);
-            }
-          }
-
-          return results;
-        });
+            return results;
+          });
+        } catch (err) {
+          deps.rulesStore.invalidateCache();
+          throw err;
+        }
       },
     };
   }
@@ -414,8 +484,54 @@ export class DatabaseGitStore {
 
   async gitReceivePack(auth: AuthContext, requestBody: Uint8Array): Promise<GitHttpReply> {
     const { dbMeta, hydrated } = this.#assertWriteAccess(auth, "push to this database's Git repository");
-    const repoStore = this.#repoStore();
-    const result = await handleGitReceivePack(repoStore, requestBody);
+    const actor = this.#deps.actorFromAuth(hydrated);
+    const isOrgAdmin = Boolean(hydrated.member?.roles.includes("admin"));
+    const existingRefCount = Number(
+      this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
+    );
+    const repoWasEmpty = existingRefCount === 0;
+    const headRefBefore = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const preparedByRef = new Map<string, PreparedGitConfig>();
+    const activationEffect = { indexSignatureChanged: false, configActivated: false };
+    let rejectedAny = false;
+
+    const repoStore = this.#repoStore({
+      preparedByRef,
+      actor,
+      isOrgAdmin,
+      effect: activationEffect,
+    });
+
+    const result = await handleGitReceivePack(repoStore, requestBody, {
+      validateRefUpdates: async (commands) => {
+        const errors = new Map<string, string>();
+        for (const cmd of commands) {
+          if (cmd.newOid === ZERO_OID) continue;
+          if (!isConfigBranchRef(cmd.refName, headRefBefore, repoWasEmpty)) continue;
+          try {
+            const prepared = await prepareGitConfigFromCommit(
+              {
+                readObject: (oid) => repoStore.readObject(oid),
+                validateBindingSource: (name, data) => this.#deps.bindingsStore.validateSource(name, data),
+              },
+              cmd.newOid,
+            );
+            preparedByRef.set(cmd.refName, prepared);
+          } catch (err) {
+            const flg = toFlamingoError(err);
+            errors.set(cmd.refName, flg.message);
+            rejectedAny = true;
+          }
+        }
+        return errors;
+      },
+    });
+
+    if (activationEffect.indexSignatureChanged) {
+      this.#deps.startIndexRebuildSync();
+    }
+
+    let shouldGc = rejectedAny;
     if (result.updatedRefs.length > 0) {
       this.#deps.transactionSync(() => {
         this.#deps.audit.recordSync({
@@ -423,7 +539,7 @@ export class DatabaseGitStore {
           resourceType: "git",
           resourceId: dbMeta.databaseId,
           resourceName: dbMeta.name,
-          actor: this.#deps.actorFromAuth(hydrated),
+          actor,
           details: {
             refs: result.updatedRefs.map((r) => ({
               ref: r.refName,
@@ -434,7 +550,6 @@ export class DatabaseGitStore {
         });
       });
 
-      let shouldGc = false;
       let siteRefTouched = false;
       const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
       for (const r of result.updatedRefs) {
@@ -450,15 +565,23 @@ export class DatabaseGitStore {
       if (siteRefTouched) {
         this.#siteIndexCache = null;
         await this.syncSiteSummaryToOrg(dbMeta);
-        this.#deps.broadcastInvalidation?.(["meta", "audit"]);
+        this.#deps.broadcastInvalidation?.(
+          activationEffect.configActivated
+            ? ["meta", "rules", "bindings", "schedules", "audit"]
+            : ["meta", "audit"],
+        );
       } else {
-        this.#deps.broadcastInvalidation?.(["audit"]);
+        this.#deps.broadcastInvalidation?.(
+          activationEffect.configActivated
+            ? ["meta", "rules", "bindings", "schedules", "audit"]
+            : ["audit"],
+        );
       }
-      if (shouldGc) {
-        await this.gcUnreferencedObjects().catch((err) => {
-          console.error("Opportunistic Git object GC failed:", err);
-        });
-      }
+    }
+    if (shouldGc) {
+      await this.gcUnreferencedObjects().catch((err) => {
+        console.error("Opportunistic Git object GC failed:", err);
+      });
     }
     return { contentType: result.contentType, body: result.body };
   }
@@ -765,9 +888,15 @@ export class DatabaseGitStore {
     files: ReadonlyMap<string, Uint8Array | string> | Readonly<Record<string, Uint8Array | string>>;
     message?: string;
     syncOrg?: boolean;
+    actor?: AuditActor;
+    isOrgAdmin?: boolean;
   }): Promise<{ commitOid: string; treeOid: string }> {
     const refName = input.ref ?? MAIN_REF;
     const { rootTreeOid, objects } = buildGitTreeFromFiles(input.files);
+    const existingRefCount = Number(
+      this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
+    );
+    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
     const existingRef = this.#deps.sql
       .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", refName)
       .toArray()[0]?.oid;
@@ -780,16 +909,53 @@ export class DatabaseGitStore {
     const repoStore = this.#repoStore();
     await repoStore.putObjects([...objects, commit]);
 
+    const shouldActivate = isConfigBranchRef(refName, headRef, existingRefCount === 0);
+    let prepared: PreparedGitConfig | null = null;
+    if (shouldActivate) {
+      try {
+        prepared = await prepareGitConfigFromCommit(
+          {
+            readObject: (oid) => repoStore.readObject(oid),
+            validateBindingSource: (name, data) => this.#deps.bindingsStore.validateSource(name, data),
+          },
+          commit.oid,
+        );
+      } catch (err) {
+        await this.gcUnreferencedObjects().catch(() => {});
+        throw err;
+      }
+    }
+
     const now = new Date().toISOString();
-    this.#deps.transactionSync(() => {
-      this.#deps.sql.exec(
-        "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
-        refName,
-        commit.oid,
-        now,
-      );
-    });
+    const actor: AuditActor = input.actor ?? { id: null, type: "system", source: "system" };
+    let indexSignatureChanged = false;
+    try {
+      this.#deps.transactionSync(() => {
+        this.#deps.sql.exec(
+          "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
+          refName,
+          commit.oid,
+          now,
+        );
+        if (prepared) {
+          const outcome = this.#activatePreparedConfigSync(
+            prepared,
+            actor,
+            Boolean(input.isOrgAdmin),
+            now,
+          );
+          indexSignatureChanged = outcome.indexSignatureChanged;
+        }
+      });
+    } catch (err) {
+      this.#deps.rulesStore.invalidateCache();
+      throw err;
+    }
     this.#siteIndexCache = null;
+
+    if (indexSignatureChanged) {
+      this.#deps.startIndexRebuildSync();
+    }
 
     if (input.syncOrg !== false) {
       const dbMeta = this.#deps.getMetaOrThrow();
@@ -798,26 +964,10 @@ export class DatabaseGitStore {
     return { commitOid: commit.oid, treeOid: rootTreeOid };
   }
 
-  /**
-   * Export the active hosted site tree (`refs/flamingo/deploy` or `refs/heads/main`) as a flat list
-   * of files for database template instantiation and cloning.
-   */
-  async exportSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null> {
-    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
-    const candidates = [DEPLOY_REF, MAIN_REF, ...(headRef !== MAIN_REF ? [headRef] : [])];
-    let activeRef: string | null = null;
-    let commitOid: string | null = null;
-    for (const ref of candidates) {
-      const row = this.#deps.sql
-        .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", ref)
-        .toArray()[0];
-      if (row && isValidOid(row.oid)) {
-        activeRef = ref;
-        commitOid = row.oid;
-        break;
-      }
-    }
-    if (!activeRef || !commitOid) return null;
+  async #exportRefTree(
+    refName: string,
+    commitOid: string,
+  ): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null> {
     const repoStore = this.#repoStore();
     const commitObj = await repoStore.readObject(commitOid);
     if (!commitObj || commitObj.type !== "commit") return null;
@@ -849,7 +999,26 @@ export class DatabaseGitStore {
       }
     }
     if (files.length === 0) return null;
-    return { ref: activeRef, files };
+    return { ref: refName, files };
+  }
+
+  /**
+   * Export the active Git repository trees (`refs/heads/main` / `HEAD` first for config activation,
+   * then `refs/flamingo/deploy` if present for compiled static assets) for database copying.
+   */
+  async exportSiteSnapshots(): Promise<Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }>> {
+    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const orderedRefs = [...new Set([MAIN_REF, ...(headRef !== MAIN_REF ? [headRef] : []), DEPLOY_REF])];
+    const snapshots: Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }> = [];
+    for (const ref of orderedRefs) {
+      const row = this.#deps.sql
+        .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", ref)
+        .toArray()[0];
+      if (!row || !isValidOid(row.oid)) continue;
+      const snap = await this.#exportRefTree(ref, row.oid);
+      if (snap) snapshots.push(snap);
+    }
+    return snapshots;
   }
 
   /** Delete any R2-backed Git objects before purging the database's SQLite rows. */

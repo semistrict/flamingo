@@ -28,7 +28,7 @@ describe("@flamingo/mcp", () => {
       "database_inspect",
       "database_manage",
       "rules_inspect",
-      "rules_manage",
+      "roles_manage",
       "records_get",
       "records_query",
       "records_watch",
@@ -66,7 +66,6 @@ describe("@flamingo/mcp", () => {
     expect(dbManager).toEqual([
       "database_manage",
       "apis_manage",
-      "bindings_manage",
       "docs_get",
     ]);
 

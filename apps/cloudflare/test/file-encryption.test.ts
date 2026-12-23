@@ -1,5 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "./env.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 import { describe, expect, it } from "vitest";
 import {
   doNames,
@@ -583,7 +584,7 @@ describe("file encryption", () => {
     const org = await setupOrg("plaintext-sqlite-encrypted-assets");
     const { databaseId, dbStub } = await org.createDatabase("mixed");
     const assetId = await proxyUpload(org, databaseId, "secret-notes.txt", "text/plain", `file ${CANARY}`);
-    await dbStub.rulesApply(org.owner, {
+    await applyTestRulesDo(dbStub, org.owner, {
       rules: "match /{doc=**} { allow read, write: if true; }",
       indexedFields: [{ match: "notes/{id}", fields: ["tag"] }],
       fullTextFields: [{ match: "notes/{id}", fields: ["body"] }],

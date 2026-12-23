@@ -176,7 +176,6 @@ describe("flamingo apis & connections CLI workflows", () => {
       ["connections rotate", "connections_manage"],
       ["connections grant", "connections_manage"],
       ["connections connect", "connections_connect"],
-      ["apis install", "apis_manage"],
       ["apis fetch", "apis_fetch"],
     ];
     for (const [cmdPath, toolName] of expectedServerCommands) {
@@ -192,7 +191,6 @@ describe("flamingo apis & connections CLI workflows", () => {
       "connections get",
       "apis list",
       "apis get",
-      "apis remove",
       "apis request-secret",
     ]) {
       expect(workflowPaths).toContain(expected);
@@ -338,136 +336,6 @@ describe("flamingo apis & connections CLI workflows", () => {
     });
   });
 
-  it("handles `apis remove <id>` DB-before-prompt ordering, confirmation, --force, and offline --dry-run", async () => {
-    const apisRemove = vi.fn<FlamingoBackend["apisRemove"]>(async (_auth, input) => ({
-      deleted: true,
-      path: `flamingo:apis/${input.id}`,
-    }));
-
-    // Invalid <id> fails offline BEFORE prompting or connecting.
-    const confirmSpy = vi.fn(async () => true);
-    const badId = await runTestCli(["apis", "remove", "bad/id", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(badId.code).toBe(1);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(badId.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(badId.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
-
-    // Missing --db MUST fail BEFORE prompting the user.
-    const missingDb = await runTestCli(["apis", "remove", "github", "--json-errors"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(missingDb.code).toBe(1);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(missingDb.transport).not.toHaveBeenCalled();
-
-    // Non-interactive without --force fails fast with canonical hint.
-    const blocked = await runTestCli(["apis", "remove", "github", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(blocked.code).toBe(1);
-    expect(blocked.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(blocked.stderr)).toMatchObject({
-      error: {
-        code: "INVALID_QUERY",
-        details: { command: "apis remove db_1 github", destructive: true },
-        hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
-      },
-    });
-
-    // Interactive decline aborts cleanly with zero network calls.
-    const prompts: string[] = [];
-    const declined = await runTestCli(["apis", "remove", "github", "--db", "db_1"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: async (prompt) => {
-        prompts.push(prompt);
-        return false;
-      },
-    });
-    expect(declined.code).toBe(1);
-    expect(prompts).toEqual(["Confirm apis remove db_1 github? [y/N]"]);
-    expect(declined.stderr).toContain("Aborted.");
-
-    // Interactive accept calls apis_manage remove.
-    const accepted = await runTestCli(["apis", "remove", "github", "--db", "db_1"], {
-      backend: { apisRemove },
-      isInteractive: true,
-      confirm: async (prompt) => {
-        prompts.push(prompt);
-        return true;
-      },
-    });
-    expect(accepted.code, accepted.stderr).toBe(0);
-    expect(apisRemove).toHaveBeenCalledTimes(1);
-    expect(apisRemove.mock.calls[0]![1]).toEqual({
-      databaseId: "db_1",
-      id: "github",
-    });
-    expect(JSON.parse(accepted.stdout)).toEqual({
-      deleted: true,
-      path: "flamingo:apis/github",
-    });
-
-    // --force bypasses interactive prompt and executes remove.
-    const forced = await runTestCli(["apis", "remove", "stripe", "--db", "db_1", "--force"], {
-      backend: { apisRemove },
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(forced.code, forced.stderr).toBe(0);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(apisRemove).toHaveBeenCalledTimes(2);
-    expect(apisRemove.mock.calls[1]![1]).toEqual({
-      databaseId: "db_1",
-      id: "stripe",
-    });
-
-    // --dry-run validates offline without prompting or connecting (with and without --db).
-    const dryWithDb = await runTestCli(["apis", "remove", "github", "--db", "db_1", "--dry-run"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(dryWithDb.code, dryWithDb.stderr).toBe(0);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(dryWithDb.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(dryWithDb.stdout)).toEqual({
-      command: "apis remove",
-      toolName: "apis_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        databaseId: "db_1",
-        action: "remove",
-        id: "github",
-      },
-    });
-
-    const dryNoDb = await runTestCli(["apis", "remove", "github", "--dry-run"], {
-      failOnConnect: true,
-      isInteractive: true,
-      confirm: confirmSpy,
-    });
-    expect(dryNoDb.code, dryNoDb.stderr).toBe(0);
-    expect(confirmSpy).not.toHaveBeenCalled();
-    expect(JSON.parse(dryNoDb.stdout)).toEqual({
-      command: "apis remove",
-      toolName: "apis_manage",
-      dryRun: true,
-      validated: true,
-      input: {
-        action: "remove",
-        id: "github",
-      },
-    });
-  });
-
   it("handles `apis request-secret <path> <field>` forwarding, optional --label, and offline --dry-run", async () => {
     const secretsRequest = vi.fn<FlamingoBackend["secretsRequest"]>(async (_auth, input) => ({
       id: "sreq_1",
@@ -593,11 +461,6 @@ describe("flamingo apis & connections CLI workflows", () => {
       ["apis", "get", "foo/bar", "--db", "db_1", "--json-errors"],
       ["apis", "get", "has space", "--db", "db_1", "--json-errors"],
       ["apis", "get", "a".repeat(129), "--db", "db_1", "--json-errors"],
-      // apis remove
-      ["apis", "remove", "   ", "--db", "db_1", "--json-errors"],
-      ["apis", "remove", "..", "--db", "db_1", "--json-errors"],
-      ["apis", "remove", "foo/bar", "--db", "db_1", "--json-errors"],
-      ["apis", "remove", "a".repeat(129), "--db", "db_1", "--json-errors"],
       // apis request-secret
       ["apis", "request-secret", "   ", "auth.clientSecret", "--db", "db_1", "--json-errors"],
       ["apis", "request-secret", "flamingo:apis", "auth.clientSecret", "--db", "db_1", "--json-errors"],

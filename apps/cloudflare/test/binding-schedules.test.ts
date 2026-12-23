@@ -19,6 +19,7 @@ import { buildScheduleRunnerSource } from "../src/dos/database-schedules.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -163,12 +164,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       expect(await missingBinding.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
 
       // Install a stored binding
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       // 5. Rejects <5m intervals, <5m cron, and invalid/forbidden method names
       const badBodies = [
@@ -280,12 +280,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       await db.createRecord(ownerAuth, "tasks", { status: "open", title: "Ship Wave 29B" }, { id: "t1" });
       await db.createRecord(ownerAuth, "tasks", { status: "open", title: "Verify tests" }, { id: "t2" });
       await db.createRecord(ownerAuth, "tasks", { status: "done", title: "Already done" }, { id: "t3" });
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       const createRes = await SELF.fetch(baseUrl, {
         method: "POST",
@@ -363,12 +362,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         await setupConsoleDatabase("failing-run");
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
 
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       const createRes = await SELF.fetch(baseUrl, {
         method: "POST",
@@ -419,12 +417,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
 
       await db.createRecord(ownerAuth, "tasks", { status: "open", title: "Task A" }, { id: "t1" });
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       // Create an active schedule and a paused schedule
       const activeRes = await SELF.fetch(baseUrl, {
@@ -523,12 +520,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         async then(): Promise<string> { return "nope"; }
         async fetch(): Promise<string> { return "nope"; }
       }`;
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Safety test binding.", source: bindingWithReservedNames },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Safety test binding.", source: bindingWithReservedNames },
+        },
+      });
 
       // Method verification rejects then, fetch, and non-existent methods
       for (const badMethod of ["then", "fetch", "doesNotExist"]) {
@@ -656,12 +652,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         await setupConsoleDatabase("autopause");
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
 
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       const failCreateRes = await SELF.fetch(baseUrl, {
         method: "POST",
@@ -787,12 +782,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
       await holdAlarms(db);
 
-      await db.createRecord(
-        creatorAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, creatorAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       // Org admin (NOT a direct DB owner) creates a schedule -> created_by_org_admin = 1
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
@@ -874,12 +868,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
         await setupConsoleDatabase("removed-member");
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
 
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       // Create two schedules owned by the direct DB owner
       const [resRemoved, resGuest] = await Promise.all([
@@ -979,12 +972,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       const memberUid = memberMe.user.id;
       const org = env.ORG_DO.getByName(doNames.org(dbMeta.orgId));
 
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       // Grant owner role to a team and add Maya Member to it
       const team = await org.createTeam({ name: "Platform", slug: "platform" });
@@ -1051,12 +1043,11 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       ).json<{ user: { id: string } }>();
       const ownerUid = ownerMe.user.id;
 
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
-        { id: "ROLLUPS" },
-      );
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE },
+        },
+      });
 
       const baseUrl = `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/schedules`;
       const createRes = await SELF.fetch(baseUrl, {

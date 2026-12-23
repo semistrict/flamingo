@@ -19,7 +19,6 @@ export {
 } from "./inspector/records.ts";
 
 export {
-  applyInspectorRules,
   createInspectorCheckpoint,
   rollbackInspectorCheckpoint,
   runInspectorAudit,

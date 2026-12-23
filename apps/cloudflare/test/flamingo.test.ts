@@ -25,7 +25,13 @@ import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieF
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
 import { BINDING_SOCKET_HEADER } from "../src/realtime-headers.ts";
 import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
-import { deployTestSiteDo, deployTestSiteHttp } from "./git-site-helper.ts";
+import {
+  applyTestRulesDo,
+  deployTestConfigDo,
+  deployTestSiteDo,
+  deployTestSiteHttp,
+  type DeployTestConfigInput,
+} from "./git-site-helper.ts";
 
 const SESSION_TASK_RULES = `function inSession(sessionId) {
   return request.auth != null
@@ -95,15 +101,37 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       ownerId: ownerUserId,
     });
 
+    const ownerAuth: AuthContext = {
+      orgId,
+      principalType: "user",
+      uid: ownerUserId,
+      issuer: null,
+      member: { id: `mem_${orgId}:${ownerUserId}`, roles: opts?.admin ? ["admin"] : ["member"], dbGrants: ["*"] },
+      dbRoles: ["owner"],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    };
+
     return {
       orgId,
       databaseId: dbMeta.id,
       ownerUserId,
       endUserId,
+      ownerAuth,
       ownerKey: ownerKey.apiKey,
       endUserKey: endUserKey.apiKey,
       agentCreds,
     };
+  }
+
+  async function pushConfig(
+    ctx: { orgId: string; databaseId: string; ownerAuth: AuthContext },
+    config: DeployTestConfigInput,
+  ) {
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+    return deployTestConfigDo(dbStub, ctx.ownerAuth, config);
   }
 
   it("requires database ownership and operation-specific scopes across /rpc", async () => {
@@ -132,13 +160,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       await denied(rpc(readOnly).renameDatabase({ databaseId, name: "unauthorized" }));
       await denied(reader().create("notes", {}, { id: "blocked" }));
       await denied(reader().batch([{ op: "create", collection: "notes", data: {} }]));
-      await denied(reader().admin().rulesApply({ rules: SESSION_TASK_RULES }));
       await denied(reader().admin().setRole(ctx.endUserId, ["owner"]));
       await denied(reader().admin().rollback("blocked"));
       expect(await reader().get("notes/blocked")).toBeNull();
       const rules = () => rpc(rulesReader).database(databaseId).admin();
       expect((await rules().rulesGet()).version).toBe(1);
-      await denied(rules().rulesApply({ rules: SESSION_TASK_RULES }));
       await denied(rules().setRole(ctx.endUserId, ["owner"]));
       await denied(rules().checkpoint());
       expect((await org.getDatabaseMeta(databaseId))?.name).toBe("app-rpc-authority");
@@ -203,18 +229,18 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
 
     try {
-      // 1. Database creator (owner) applies Security Rules via Cap'n Web pipelining
+      // 1. Database creator (owner) deploys Security Rules + indexedFields via Git
+      await pushConfig(ctx, {
+        rules: SESSION_TASK_RULES,
+        indexes: [],
+        indexedFields: [{ match: "sessions/{sessionId}/tasks/{taskId}", fields: ["status"] }],
+      });
       const ownerRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const admin = ownerRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
         .database(ctx.databaseId)
         .admin();
-      const applyRes = await admin.rulesApply({
-        rules: SESSION_TASK_RULES,
-        indexes: [],
-        indexedFields: [{ match: "sessions/{sessionId}/tasks/{taskId}", fields: ["status"] }],
-      });
-      expect(applyRes.version).toBe(2);
+      expect((await admin.rulesGet()).version).toBe(2);
 
       // End-user (not an owner) cannot acquire `db.admin()` capability!
       const userRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
@@ -321,21 +347,14 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const ownerTest = await adminRpc().rulesTest({ method: "delete", path: created.path });
       expect(ownerTest).toEqual({ allowed: true, bypass: "owner", evaluations: [], diagnostics: [] });
 
-      // 8. Invalid rules: rules_plan reports positioned diagnostics, rules_apply rejects with INVALID_RULES
+      // 8. Invalid rules: pushing invalid flamingo.rules rejects the Git push and preserves active rules
       const badRules = "match /things/{id} {\n  allow read: if nope;\n}";
-      const plan = await adminRpc().rulesPlan({ rules: badRules });
-      expect(plan).toEqual({
-        valid: false,
-        diagnostics: [{ message: "Unknown variable 'nope'", line: 2, column: 18 }],
-        indexCount: 0,
-        indexedFieldCount: 0,
-      });
-      await expect(adminRpc().rulesApply({ rules: badRules })).rejects.toThrow("INVALID_RULES");
+      await expect(pushConfig(ctx, { rules: badRules })).rejects.toThrow("Unknown variable 'nope'");
+      expect((await adminRpc().rulesGet()).version).toBe(2);
 
-      // 9. Flush usage outbox from DatabaseDO -> OrgDO and verify billing ledger
+      // 9. Flush any remaining usage outbox from DatabaseDO -> OrgDO and verify billing ledger
       const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
-      const flushed = await dbStub.flushUsageOutbox();
-      expect(flushed.flushed).toBeGreaterThan(0);
+      await dbStub.flushUsageOutbox();
 
       const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
       const report = await orgStub.getUsageReport({ databaseId: ctx.databaseId });
@@ -356,7 +375,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
           .database(ctx.databaseId);
-      await owner().admin().rulesApply({
+      await pushConfig(ctx, {
         rules: `match /notes/{noteId} {
   allow read: if resource.data.owner == request.auth.uid;
 }`,
@@ -450,7 +469,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
       // The (empty) database indexes `status` for search; then one match more than a query may read,
       // written in bulk exactly as indexing each document would have.
-      await owner().admin().rulesApply({
+      await pushConfig(ctx, {
         rules: DEFAULT_RULES_SOURCE,
         fullTextFields: [{ match: "orders/{orderId}", fields: ["status"] }],
       });
@@ -620,12 +639,13 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       };
 
       // Declaring the suggested index (plus a dotted path) backfills existing documents, in batches.
-      const plan = await owner().admin().rulesPlan({
-        rules: DEFAULT_RULES_SOURCE,
-        indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city", "$bad"] }],
-      });
-      expect(plan).toMatchObject({ valid: false, diagnostics: [{ message: "indexedFields.0.fields.2: '$bad' has a segment starting with '$'." }] });
-      await owner().admin().rulesApply({
+      await expect(
+        pushConfig(ctx, {
+          rules: DEFAULT_RULES_SOURCE,
+          indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city", "$bad"] }],
+        }),
+      ).rejects.toThrow("indexedFields.0.fields.2: '$bad' has a segment starting with '$'.");
+      await pushConfig(ctx, {
         rules: DEFAULT_RULES_SOURCE,
         indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city"] }],
       });
@@ -674,7 +694,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
           .database(ctx.databaseId);
-      await owner().admin().rulesApply({
+      await pushConfig(ctx, {
         rules: `match /rooms/{sessionId}/messages/{messageId} {
   allow read: if request.auth.token.flamingo.session != null
               && request.auth.token.flamingo.session.id == sessionId;
@@ -745,7 +765,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
           .database(ctx.databaseId);
-      await owner().admin().rulesApply({
+      await pushConfig(ctx, {
         rules: `match /posts/{postId} {
   allow list: if resource.data.public == true || request.query.limit <= 10;
 }`,
@@ -877,7 +897,7 @@ match /channels/{channelId}/threads/{threadId} {
 }
 `;
       const sourceDb = () => rpc(source.orgId, source.ownerKey).database(source.databaseId);
-      await sourceDb().admin().rulesApply({
+      await pushConfig(source, {
         rules: boardRules,
         indexedFields: [{ match: "channels/{channelId}/threads/{threadId}", fields: ["status"] }],
       });
@@ -1040,7 +1060,17 @@ match /channels/{channelId}/threads/{threadId} {
   allow read, create, update, delete: if request.auth.token.flamingo.org_member == true;
 }
 `;
-      await sourceDb().admin().rulesApply({ rules, indexedFields: [{ match: "channels/{channelId}", fields: ["notes"] }] });
+      await pushConfig(ctx, {
+        rules,
+        indexedFields: [{ match: "channels/{channelId}", fields: ["notes"] }],
+        apis: {
+          example: {
+            name: "Example",
+            hosts: ["api.example.com"],
+            auth: { type: "headers", headers: { Authorization: { $secret: "Bearer clone_secret_4242" } }, query: {} },
+          },
+        },
+      });
       const elsewhere = await org(ctx.ownerKey).createDatabase({ name: "elsewhere" });
       const gone = await org(ctx.ownerKey).createDatabase({ name: "gone" });
       await sourceDb().create(
@@ -1070,16 +1100,6 @@ match /channels/{channelId}/threads/{threadId} {
         headers: { Authorization: `Bearer ${ctx.ownerKey}` },
         files: { "app.js": "console.log('cloned');" },
       });
-
-      await sourceDb().create(
-        "flamingo:apis",
-        {
-          name: "Example",
-          hosts: ["api.example.com"],
-          auth: { type: "headers", headers: { Authorization: { $secret: "Bearer clone_secret_4242" } }, query: {} },
-        },
-        { id: "example" },
-      );
 
       const session = await sourceDb().createSession({ agentId: ctx.agentCreds.agentId, participants: [], metadata: {} });
       await org(ctx.ownerKey, session.id)
@@ -1122,7 +1142,12 @@ match /channels/{channelId}/threads/{threadId} {
       expect((await cloneDb().get("channels/dev/threads/t_2"))!.data.dependsOn).toEqual([{ $ref: "channels/dev/threads/t_1" }]);
       expect((await cloneDb().get("bulk/b_519"))!.data.n).toBe(519);
       // Secrets and signed identities are bound to the source: the clone has neither.
-      expect((await cloneDb().get("flamingo:apis/example"))!.data.auth).toEqual({
+      const cloneStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, clone.id));
+      const cloneApis = (await cloneStub.listInstalledApis(ctx.ownerAuth)) as unknown as Array<{
+        id: string;
+        data: Record<string, unknown>;
+      }>;
+      expect(cloneApis.find((a) => a.id === "example")?.data.auth).toEqual({
         type: "headers",
         headers: { Authorization: null },
         query: {},
@@ -1521,20 +1546,11 @@ match /channels/{channelId}/threads/{threadId} {
       });
 
     try {
-      // 1. `$secret` fields: encrypted on write, every read shows only a marker with a hint.
-      const settings = await db(ctx.ownerKey).create("settings", { apiKey: { $secret: "sk_live_abcd1234" }, plan: "pro" });
-      const marker = settings.data.apiKey as { $secret: true; hint: string; setAt: string };
-      expect(marker).toEqual({ $secret: true, hint: "…1234", setAt: expect.any(String) });
-      expect((await db(ctx.ownerKey).get(settings.path))!.data.apiKey).toEqual(marker);
-      expect(JSON.stringify((await db(ctx.ownerKey).query({ collection: "settings", collectionGroup: false, recursive: false, limit: 10, explain: false })).records)).not.toContain("sk_live");
-      // Writing a record back unchanged keeps the stored secret; a marker elsewhere is rejected.
-      const roundTrip = await db(ctx.ownerKey).update(settings.path, { ...settings.data, plan: "team" });
-      expect(roundTrip.data.apiKey).toEqual(marker);
-      await expect(db(ctx.ownerKey).update(settings.path, { other: { $secret: true } })).rejects.toThrow(
-        "No secret is stored at 'other'",
-      );
+      // 1. Seed a regular settings record (secrets are strictly on Git-deployed APIs).
+      const settings = await db(ctx.ownerKey).create("settings", { plan: "pro" });
 
-      // 2. Only database owners install APIs; documents are validated.
+      // 2. Only database owners deploy APIs via Git; manifests are validated and secrets are masked.
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
       const exampleApi = {
         name: "Example",
         hosts: ["api.example.com"],
@@ -1546,21 +1562,32 @@ match /channels/{channelId}/threads/{threadId} {
           query: { key: { $secret: "q_secret_7777" } },
         },
       };
-      await expect(db(ctx.endUserKey).create("flamingo:apis", exampleApi, { id: "example" })).rejects.toThrow(
-        "Only a database owner can install outside APIs (flamingo:apis).",
+      const endUserAuth: AuthContext = {
+        ...ctx.ownerAuth,
+        uid: ctx.endUserId,
+        member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: [],
+      };
+      await expect(deployTestConfigDo(dbStub, endUserAuth, { apis: { example: exampleApi } })).rejects.toThrow(
+        "FORBIDDEN_SCOPE",
       );
-      await expect(db(ctx.ownerKey).create("flamingo:apis", { auth: { type: "none" } }, { id: "bad" })).rejects.toThrow(
-        "Invalid flamingo:apis document: hosts:",
+      await expect(pushConfig(ctx, { apis: { bad: { auth: { type: "none" } } } })).rejects.toThrow(
+        /Invalid API 'bad'|hosts:/,
       );
-      const installed = await db(ctx.ownerKey).create("flamingo:apis", exampleApi, { id: "example" });
-      expect(installed.data.auth).toEqual({
+      await pushConfig(ctx, { apis: { example: exampleApi } });
+      const listedExample = (await dbStub.listInstalledApis(ctx.ownerAuth)) as unknown as Array<{
+        id: string;
+        data: Record<string, unknown>;
+      }>;
+      expect(listedExample.find((a) => a.id === "example")?.data.auth).toEqual({
         type: "headers",
         headers: { Authorization: { $secret: true, hint: "…9999", setAt: expect.any(String) } },
         query: { key: { $secret: true, hint: "…7777", setAt: expect.any(String) } },
       });
+      expect(JSON.stringify(listedExample)).not.toContain("ex_secret_9999");
       await expect(
-        db(ctx.ownerKey).create("flamingo:apis", { hosts: ["api.example.com"], auth: { type: "none" } }, { id: "dupe" }),
-      ).rejects.toThrow("Host 'api.example.com' is already served by outside API 'example'");
+        pushConfig(ctx, { apis: { dupe: { hosts: ["api.example.com"], auth: { type: "none" } } } }),
+      ).rejects.toThrow(/Host 'api\.example\.com' is already served by outside API '(example|dupe)'/);
 
       // 3. The proxy adds the credential, drops cookies and Flamingo auth, and strips Set-Cookie.
       const res = await proxy(ctx.ownerKey, "api.example.com/v1/items?x=1", {
@@ -1621,10 +1648,27 @@ match /channels/{channelId}/threads/{threadId} {
         db(readOnlyKey).createAssetIntent({ filename: "a.bin", mimeType: "application/octet-stream", sizeBytes: 2_000_000 }),
       ).rejects.toThrow("This token lacks the 'assets:write' scope.");
 
-      // Editing an API's hosts cannot carry its stored secrets to the new destination.
-      await expect(
-        db(ctx.ownerKey).update("flamingo:apis/example", { hosts: ["api.evil-example.com"] }),
-      ).rejects.toThrow("Changing the hosts or OAuth client of outside API 'example' requires entering its secrets again");
+      // Editing an API's hosts via Git clears its stored secrets so they can never be carried to the new destination.
+      await pushConfig(ctx, {
+        apis: {
+          example: {
+            ...exampleApi,
+            hosts: ["api.evil-example.com"],
+            auth: { type: "headers", headers: { Authorization: null }, query: { key: null } },
+          },
+        },
+      });
+      const afterHostChange = (await dbStub.listInstalledApis(ctx.ownerAuth)) as unknown as Array<{
+        id: string;
+        data: Record<string, unknown>;
+      }>;
+      expect(afterHostChange.find((a) => a.id === "example")?.data.auth).toEqual({
+        type: "headers",
+        headers: { Authorization: null },
+        query: { key: null },
+      });
+      // Restore original host + secrets for the rest of the test.
+      await pushConfig(ctx, { apis: { example: exampleApi } });
 
       // Allowlists, unknown hosts, and Flamingo errors (marked so the shell rejects instead of returning).
       const badPath = await proxy(ctx.ownerKey, "api.example.com/v2/items");
@@ -1645,21 +1689,28 @@ match /channels/{channelId}/threads/{threadId} {
       expect(denied.status).toBe(403);
       expect(await denied.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
       const active = await db(ctx.ownerKey).admin().rulesGet();
-      await db(ctx.ownerKey).admin().rulesApply({
+      await pushConfig(ctx, {
         rules: `${active.rules}\nmatch /flamingo:apis/{api} {\n  allow invoke: if request.auth != null;\n}\n`,
         indexes: active.indexes,
       });
       expect((await proxy(ctx.endUserKey, "api.example.com/v1/items")).status).toBe(200);
 
       // 5. OAuth: Flamingo runs the sign-in and keeps (and refreshes) the tokens.
-      await db(ctx.ownerKey).create(
-        "flamingo:apis",
-        {
-          hosts: ["api.github.com"],
-          auth: { type: "oauth2", preset: "github", scopes: ["repo", "read:user"], clientId: "Iv1.client", clientSecret: { $secret: "gh_client_secret" }, tokens: "viewer" },
+      await pushConfig(ctx, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            auth: {
+              type: "oauth2",
+              preset: "github",
+              scopes: ["repo", "read:user"],
+              clientId: "Iv1.client",
+              clientSecret: { $secret: "gh_client_secret" },
+              tokens: "viewer",
+            },
+          },
         },
-        { id: "github" },
-      );
+      });
       // Connecting stores credentials others may use: read-only tokens cannot.
       const readOnlyConnect = await SELF.fetch(`${base}/apis/github/connect`, {
         headers: { Authorization: `Bearer ${readOnlyKey}` },
@@ -1764,8 +1815,20 @@ match /channels/{channelId}/threads/{threadId} {
           headers: { Authorization: `Bearer ${ctx.ownerKey}`, Cookie: start.headers.get("Set-Cookie")!.split(";")[0]! },
         });
       };
-      await db(ctx.ownerKey).update("flamingo:apis/github", {
-        auth: { type: "oauth2", preset: "github", scopes: ["repo"], clientId: "Iv1.other", clientSecret: { $secret: "gh_other_secret" }, tokens: "viewer" },
+      await pushConfig(ctx, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            auth: {
+              type: "oauth2",
+              preset: "github",
+              scopes: ["repo"],
+              clientId: "Iv1.other",
+              clientSecret: { $secret: "gh_other_secret" },
+              tokens: "viewer",
+            },
+          },
+        },
       });
       expect((await proxy(ctx.ownerKey, "api.github.com/user")).status).toBe(409);
 
@@ -1796,7 +1859,6 @@ match /channels/{channelId}/threads/{threadId} {
 
       // 6. Pages (site capability) require a signed-in org member — even with `allow read, write, invoke: if true`!
       //    Signed-in org members still cannot write flamingo: collections or administer, even as owner.
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
       const anonSite = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
           orgId: ctx.orgId,
@@ -1804,7 +1866,7 @@ match /channels/{channelId}/threads/{threadId} {
         });
       // Unauthenticated callers are always rejected before rules run.
       await expect(anonSite().get(settings.path)).rejects.toThrow("UNAUTHENTICATED");
-      await db(ctx.ownerKey).admin().rulesApply({
+      await pushConfig(ctx, {
         rules: "match /{document=**} {\n  allow read, write, invoke: if true;\n}\n",
         indexes: [],
       });
@@ -1856,7 +1918,7 @@ match /channels/{channelId}/threads/{threadId} {
           orgId: ctx.orgId,
           databaseId: ctx.databaseId,
         });
-      expect((await site().get(settings.path))!.data.apiKey).toEqual(marker);
+      expect((await site().get(settings.path))!.data.plan).toEqual("pro");
       expect((await site().create("notes", { text: "from a page" })).data).toEqual({ text: "from a page" });
       await expect(site().create("flamingo:apis", { hosts: ["evil.com"] })).rejects.toThrow(
         "Pages and code_execute code cannot write to 'flamingo:apis'",
@@ -1890,19 +1952,7 @@ match /channels/{channelId}/threads/{threadId} {
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
       expect((await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`)).status).toBe(403);
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["*"] });
-      // Built-in documents cannot be changed by deleting another document they reference.
-      const doomed = await db(ctx.ownerKey).create("notes", { text: "delete me" });
-      await runInDurableObject(dbStub, async (_instance, state) => {
-        state.storage.sql.exec(
-          "INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
-          "flamingo:apis/example",
-          "owner",
-          doomed.path,
-          "cascade",
-        );
-      });
-      await site().delete(doomed.path);
-      expect(await db(ctx.ownerKey).get("flamingo:apis/example")).not.toBeNull();
+      // Built-in comment documents cannot use $onDelete 'cascade'.
       await expect(
         db(ctx.ownerKey).create("flamingo:comments", {
           route: "/",
@@ -1913,14 +1963,12 @@ match /channels/{channelId}/threads/{threadId} {
         }),
       ).rejects.toThrow("Documents in flamingo:comments cannot use $onDelete 'cascade' (field 'owner'); use 'none' or 'restrict'.");
 
-      // 7. Copies (templates and clones) never carry secrets; deleting an API deletes its secrets.
+      // 7. Copies (templates and clones) never carry secrets; removing an API in Git deletes its secrets.
       const page = (await dbStub.exportCopyPage(null)) as DatabaseCopyPage;
       expect(page.nextCursor).toBeNull();
-      const exampleCopy = page.records.find((r) => r.collection === "flamingo:apis" && r.id === "example")!;
-      expect((exampleCopy.data.auth as { headers: unknown }).headers).toEqual({ Authorization: null });
       expect(JSON.stringify(page)).not.toContain("ex_secret_9999");
 
-      await db(ctx.ownerKey).delete("flamingo:apis/example");
+      await pushConfig(ctx, { apis: { example: null } });
       await runInDurableObject(dbStub, async (_instance, state) => {
         const rows = state.storage.sql
           .exec<{ n: number }>("SELECT COUNT(*) AS n FROM _secrets WHERE record_path = ?", "flamingo:apis/example")
@@ -1940,15 +1988,11 @@ match /channels/{channelId}/threads/{threadId} {
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
     try {
-      const db = () =>
-        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
-          .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
-      await db().create(
-        "flamingo:apis",
-        { hosts: ["api.stripe.com"], auth: { type: "headers", headers: { Authorization: null } } },
-        { id: "stripe" },
-      );
+      await pushConfig(ctx, {
+        apis: {
+          stripe: { hosts: ["api.stripe.com"], auth: { type: "headers", headers: { Authorization: null } } },
+        },
+      });
       const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
       const request = await runInDurableObject(dbStub, async (instance) =>
         instance.createSecretRequest(
@@ -2005,10 +2049,14 @@ match /channels/{channelId}/threads/{threadId} {
       const saved = first.status === 200 ? first : second;
       expect(await saved.text()).toContain("<h1>Saved</h1>");
       const savedHint = first.status === 200 ? "…4242" : "…9999";
-      const record = await db().get("flamingo:apis/stripe");
-      expect(record!.data.auth).toEqual({
+      const installedApis = (await dbStub.listInstalledApis(ctx.ownerAuth)) as unknown as Array<{
+        id: string;
+        data: Record<string, unknown>;
+      }>;
+      expect(installedApis.find((a) => a.id === "stripe")?.data.auth).toEqual({
         type: "headers",
         headers: { Authorization: { $secret: true, hint: savedHint, setAt: expect.any(String) } },
+        query: {},
       });
 
       // One-time: the link cannot be reused.
@@ -2033,9 +2081,13 @@ match /channels/{channelId}/threads/{threadId} {
           { path: "flamingo:apis/stripe", field: "auth.headers.Authorization" },
         ),
       );
-      await db().update("flamingo:apis/stripe", {
-        hosts: ["api.other-payments.com"],
-        auth: { type: "headers", headers: { Authorization: null } },
+      await pushConfig(ctx, {
+        apis: {
+          stripe: {
+            hosts: ["api.other-payments.com"],
+            auth: { type: "headers", headers: { Authorization: null } },
+          },
+        },
       });
       const stale = await SELF.fetch(`https://flamingo.test/secrets/${ctx.orgId}/${ctx.databaseId}/${staleRequest.id}`, {
         method: "POST",
@@ -2143,7 +2195,7 @@ match /channels/{channelId}/threads/{threadId} {
     expect(htmlDocRes.headers.get("Content-Type")).toContain("text/html");
   });
 
-  it("lets agents install outside APIs over MCP (apis_install / apis_list / secrets_request / apis_fetch / apis_remove)", async () => {
+  it("lets agents inspect, request secrets for, and call Git-deployed outside APIs over MCP (apis_list / request_secret / apis_fetch)", async () => {
     const ctx = await bootstrapOrgAndDb("mcp-apis", { opsLimit: 100_000 });
     const orgStub = env.ORG_DO.getByName(doNames.org(ctx.orgId));
     const agent = await orgStub.registerAgent({ name: "installer-bot", kind: "coding", scopes: ["*"] });
@@ -2190,33 +2242,29 @@ match /channels/{channelId}/threads/{threadId} {
     try {
       const created = await mcp("database_manage", { action: "create", name: "weather-app" });
       const databaseId = created.body.id as string;
+      const weatherDbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, databaseId));
+      const agentAuth: AuthContext = {
+        orgId: ctx.orgId,
+        principalType: "agent",
+        uid: agent.agentId,
+        issuer: null,
+        member: { id: `mem_${ctx.orgId}:${agent.agentId}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        agent: { id: agent.agentId, kind: "coding", scopes: ["*"] },
+        session: null,
+        claims: {},
+        scopes: ["*"],
+      };
 
-      const install = await mcp("apis_manage", {
-        action: "install",
-        databaseId,
-        id: "weather",
-        api: {
-          name: "OpenWeather",
-          hosts: ["api.openweathermap.org"],
-          paths: ["/data/"],
-          methods: ["GET"],
-          auth: { type: "headers", headers: {}, query: { appid: null } },
-        },
-      });
-      expect(install).toEqual({
-        isError: false,
-        body: {
-          id: "weather",
-          path: "flamingo:apis/weather",
-          api: {
+      await deployTestConfigDo(weatherDbStub, agentAuth, {
+        apis: {
+          weather: {
             name: "OpenWeather",
             hosts: ["api.openweathermap.org"],
             paths: ["/data/"],
             methods: ["GET"],
             auth: { type: "headers", headers: {}, query: { appid: null } },
           },
-          unsetSecrets: ["auth.query.appid"],
-          next: "Call apis_manage({ action: 'request_secret', ... }) for each unset secret field (path 'flamingo:apis/weather').",
         },
       });
 
@@ -2237,13 +2285,8 @@ match /channels/{channelId}/threads/{threadId} {
       expect(unset.isError).toBe(true);
       expect(JSON.stringify(unset.body)).toContain("has no value for 'auth.query.appid'");
 
-      // Re-installing with a value the agent already holds replaces the document.
-      await mcp("apis_manage", {
-        action: "install",
-        databaseId,
-        id: "weather",
-        api: { hosts: ["api.openweathermap.org"], paths: ["/data/"], methods: ["GET"], auth: { type: "headers", headers: {}, query: { appid: { $secret: "owm_key_5150" } } } },
-      });
+      // Sealing the secret enables apis_fetch and masks the value in apis_manage(list).
+      await weatherDbStub.setApiSecret(agentAuth, "weather", "auth.query.appid", "owm_key_5150");
       const fetched = await mcp("apis_fetch", { databaseId, url: "https://api.openweathermap.org/data/2.5/weather?q=Lisbon" });
       expect(fetched.body).toMatchObject({ status: 200, body: '{"temp":21}', truncated: false });
       expect(upstream.at(-1)).toEqual({
@@ -2257,13 +2300,14 @@ match /channels/{channelId}/threads/{threadId} {
         apis: [
           {
             id: "weather",
+            name: "OpenWeather",
             hosts: ["api.openweathermap.org"],
             paths: ["/data/"],
             methods: ["GET"],
             auth: { type: "headers", headers: {}, query: { appid: { $secret: true, hint: "…5150", setAt: expect.any(String) } } },
             status: {
               id: "weather",
-              name: null,
+              name: "OpenWeather",
               hosts: ["api.openweathermap.org"],
               auth: "headers",
               tokens: null,
@@ -2277,7 +2321,7 @@ match /channels/{channelId}/threads/{threadId} {
         ],
       });
 
-      expect((await mcp("apis_manage", { action: "remove", databaseId, id: "weather" })).body).toEqual({ deleted: true, path: "flamingo:apis/weather" });
+      await deployTestConfigDo(weatherDbStub, agentAuth, { apis: { weather: null } });
       expect((await mcp("apis_manage", { action: "list", databaseId })).body.apis).toEqual([]);
 
       // MCP checks the caller's database grant on every database tool.
@@ -2635,7 +2679,7 @@ match /channels/{channelId}/threads/{threadId} {
           .database(ctx.databaseId);
 
       // Default rules: org members read everything; add writes for anyone acting inside a session.
-      await ownerDb().admin().rulesApply({
+      await pushConfig(ctx, {
         rules: `match /{document=**} {
   allow read: if request.auth.token.flamingo.org_member == true;
 }
@@ -3295,11 +3339,10 @@ match /approvals/{approvalId} {
       );
       // A user signed in to a different organization is denied with 403 ORG_MISMATCH, even if rules are `allow read: if true`.
       const otherOrgTarget = await bootstrapOrgAndDb("cross-org-site");
-      await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
-        .authenticate({ orgId: otherOrgTarget.orgId, token: otherOrgTarget.ownerKey })
-        .database(otherOrgTarget.databaseId)
-        .admin()
-        .rulesApply({ rules: "match /{document=**} {\n  allow read: if true;\n}\n", indexes: [] });
+      await pushConfig(otherOrgTarget, {
+        rules: "match /{document=**} {\n  allow read: if true;\n}\n",
+        indexes: [],
+      });
       await deployTestSiteHttp(SELF.fetch.bind(SELF), {
         origin: appOrigin,
         orgId: otherOrgTarget.orgId,
@@ -3605,10 +3648,10 @@ match /approvals/{approvalId} {
         });
 
       // `$dbRef` fields index by target database ID once declared.
-      await ownerOrg()
-        .database(ctx.databaseId)
-        .admin()
-        .rulesApply({ rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "workspaces/{workspaceId}", fields: ["analyticsDb"] }] });
+      await pushConfig(ctx, {
+        rules: DEFAULT_RULES_SOURCE,
+        indexedFields: [{ match: "workspaces/{workspaceId}", fields: ["analyticsDb"] }],
+      });
 
       // 1. Write record referencing db2 (whole DB + specific record path) -> auto-enriched with orgId, name, linkedAt
       const created = await ownerOrg()
@@ -4243,24 +4286,22 @@ match /approvals/{approvalId} {
         { id: "a_secret" },
       );
 
-      // 2. Opt in to fullTextFields & vectorFields via rulesApply -> automatically backfills existing records!
-      await ownerRpc()
-        .admin()
-        .rulesApply({
-          rules: `match /articles/{id} {
+      // 2. Opt in to fullTextFields & vectorFields via Git -> automatically backfills existing records!
+      await pushConfig(ctx, {
+        rules: `match /articles/{id} {
   allow read: if request.auth.token.flamingo.org_member == true
     && (resource.data.visibility == 'public' || resource.data.owner == request.auth.uid);
   allow write: if request.auth.token.flamingo.org_member == true;
 }`,
-          fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"] }],
-          vectorFields: [{
-            match: "articles/{id}",
-            fields: {
-              draftEmbedding: { dimensions: 4, metric: "cosine" },
-              embedding: { dimensions: 4, metric: "cosine" },
-            },
-          }],
-        });
+        fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"] }],
+        vectorFields: [{
+          match: "articles/{id}",
+          fields: {
+            draftEmbedding: { dimensions: 4, metric: "cosine" },
+            embedding: { dimensions: 4, metric: "cosine" },
+          },
+        }],
+      });
 
       // Rules are not filters: a search that also matches a_secret (its body mentions "token refresh") is rejected for the end-user
       // (Promise.resolve: capnweb RpcPromises are callable proxies, which `expect().rejects` would invoke)

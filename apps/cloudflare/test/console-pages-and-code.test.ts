@@ -2,10 +2,10 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
 import type { ConsoleDatabaseBindingsResponse } from "../src/api/console-databases-api.ts";
-import type { ConsoleBindingDeleteResponse } from "../src/api/console-databases/bindings-code.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -97,8 +97,8 @@ async function setupConsoleUsers(bouncerOrgId: string, prefix: string) {
   };
 }
 
-describe("Console Bindings Read-Only API & Uninstall", () => {
-  it("enforces authz, method checks (405 on PUT), removes code/execute (404), and supports GET/DELETE lifecycle", { timeout: 30_000 }, async () => {
+describe("Console Bindings Read-Only API (Git-managed)", () => {
+  it("enforces authz, method checks, removes code/execute and item write endpoints (404), and lists Git-deployed bindings", { timeout: 30_000 }, async () => {
     fakeBouncer.reset();
     const restore = fakeBouncer.install();
     try {
@@ -119,27 +119,25 @@ describe("Console Bindings Read-Only API & Uninstall", () => {
       });
       expect(removedExecuteRes.status).toBe(404);
 
-      // 2. 401 unauthenticated rejection on DELETE
-      const unauthDelete = await SELF.fetch(greeterUrl, {
-        method: "DELETE",
+      // 2. 401 unauthenticated rejection on GET /bindings
+      const unauthGet = await SELF.fetch(bindingsUrl, {
         headers: { Origin: APP_ORIGIN },
       });
-      expect(unauthDelete.status).toBe(401);
-      expect(unauthDelete.headers.get("Cache-Control")).toBe("no-store");
-      expect(await unauthDelete.json()).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
+      expect(unauthGet.status).toBe(401);
+      expect(unauthGet.headers.get("Cache-Control")).toBe("no-store");
+      expect(await unauthGet.json()).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
 
-      // 3. 403 non-owner rejections (member and guest) on DELETE
+      // 3. 403 non-owner rejections (member and guest) on GET /bindings
       for (const cookie of [memberCookie, guestCookie]) {
-        const forbiddenDelete = await SELF.fetch(greeterUrl, {
-          method: "DELETE",
+        const forbiddenGet = await SELF.fetch(bindingsUrl, {
           headers: sameOriginHeaders(cookie),
         });
-        expect(forbiddenDelete.status).toBe(403);
-        expect(forbiddenDelete.headers.get("Cache-Control")).toBe("no-store");
-        expect(await forbiddenDelete.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+        expect(forbiddenGet.status).toBe(403);
+        expect(forbiddenGet.headers.get("Cache-Control")).toBe("no-store");
+        expect(await forbiddenGet.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
       }
 
-      // 4. 405 METHOD_NOT_ALLOWED on unsupported methods (including removed PUT /bindings/:name)
+      // 4. 405 METHOD_NOT_ALLOWED on POST /bindings, and 404 on removed item endpoints
       const postBindings = await SELF.fetch(bindingsUrl, {
         method: "POST",
         headers: sameOriginHeaders(ownerCookie, true),
@@ -150,37 +148,18 @@ describe("Console Bindings Read-Only API & Uninstall", () => {
       expect(postBindings.headers.get("Cache-Control")).toBe("no-store");
       expect(await postBindings.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
 
-      const putBindingItem = await SELF.fetch(greeterUrl, {
-        method: "PUT",
-        headers: sameOriginHeaders(ownerCookie, true),
-        body: JSON.stringify({ description: "Greeter", source: MATH_BINDING_SOURCE }),
-      });
-      expect(putBindingItem.status).toBe(405);
-      expect(putBindingItem.headers.get("Allow")).toBe("DELETE");
-      expect(putBindingItem.headers.get("Cache-Control")).toBe("no-store");
-      expect(await putBindingItem.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
-
-      const getBindingItem = await SELF.fetch(`${bindingsUrl}/FOO`, {
-        method: "GET",
-        headers: sameOriginHeaders(ownerCookie),
-      });
-      expect(getBindingItem.status).toBe(405);
-      expect(getBindingItem.headers.get("Allow")).toBe("DELETE");
-      expect(getBindingItem.headers.get("Cache-Control")).toBe("no-store");
-      expect(await getBindingItem.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
-
-      // 5. 400 INVALID_QUERY on invalid binding names for DELETE (lowercase, DB, CALLER)
-      for (const badName of ["lowercase", "DB", "CALLER"]) {
-        const badNameDelete = await SELF.fetch(`${bindingsUrl}/${badName}`, {
-          method: "DELETE",
-          headers: sameOriginHeaders(ownerCookie),
+      for (const method of ["GET", "PUT", "DELETE"]) {
+        const itemRes = await SELF.fetch(greeterUrl, {
+          method,
+          headers: sameOriginHeaders(ownerCookie, method === "PUT"),
+          ...(method === "PUT"
+            ? { body: JSON.stringify({ description: "Greeter", source: MATH_BINDING_SOURCE }) }
+            : {}),
         });
-        expect(badNameDelete.status).toBe(400);
-        expect(badNameDelete.headers.get("Cache-Control")).toBe("no-store");
-        expect(await badNameDelete.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+        expect(itemRes.status).toBe(404);
       }
 
-      // 6. Seed a binding directly via DatabaseDO (as agents / CLI do) and inspect via GET /bindings
+      // 5. Deploy a binding via Git and inspect via GET /bindings
       const ownerAuth: AuthContext = {
         uid: ownerUid,
         orgId: dbMeta.orgId,
@@ -195,15 +174,14 @@ describe("Console Bindings Read-Only API & Uninstall", () => {
         personalSession: true,
       };
       const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        {
-          description: "Arithmetic helper binding.",
-          source: MATH_BINDING_SOURCE,
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          GREETER: {
+            description: "Arithmetic helper binding.",
+            source: MATH_BINDING_SOURCE,
+          },
         },
-        { id: "GREETER" },
-      );
+      });
 
       const listRes = await SELF.fetch(bindingsUrl, {
         headers: sameOriginHeaders(ownerCookie),
@@ -215,15 +193,10 @@ describe("Console Bindings Read-Only API & Uninstall", () => {
       expect(listPayload.bindings[0]!.methods).toEqual(["add"]);
       expect(listPayload.bindings[0]!.version).toBe(1);
 
-      // 7. 200 OK on DELETE /bindings/GREETER removing it, and GET /bindings no longer lists it
-      const deleteRes = await SELF.fetch(greeterUrl, {
-        method: "DELETE",
-        headers: sameOriginHeaders(ownerCookie),
+      // 6. Removing the binding in Git removes it from GET /bindings
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: { GREETER: null },
       });
-      expect(deleteRes.status).toBe(200);
-      expect(deleteRes.headers.get("Cache-Control")).toBe("no-store");
-      const deletedPayload = (await deleteRes.json()) as ConsoleBindingDeleteResponse;
-      expect(deletedPayload).toEqual({ deleted: true, name: "GREETER" });
 
       const listAfterDeleteRes = await SELF.fetch(bindingsUrl, {
         headers: sameOriginHeaders(ownerCookie),

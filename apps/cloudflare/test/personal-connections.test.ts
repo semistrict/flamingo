@@ -10,6 +10,7 @@ import {
 import { env } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { describeRequest } from "../src/sites/connections.ts";
+import { applyTestRulesDo, deployTestConfigDo } from "./git-site-helper.ts";
 
 async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
@@ -50,7 +51,7 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     expect(res.status, await res.clone().text()).toBe(201);
     const meta = (await res.json()) as { id: string; name: string };
     const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
-    await db.rulesApply(auth, {
+    await applyTestRulesDo(db, auth, {
       rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
       indexes: [],
     });
@@ -77,18 +78,17 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const db2 = await alice.createDb("Release Notes");
 
       for (const targetDb of [db1, db2]) {
-        await targetDb.db.createRecord(
-          alice.auth,
-          "flamingo:apis",
-          {
-            name: "GitHub API",
-            hosts: ["api.github.com"],
-            paths: ["/repos/"],
-            methods: ["GET"],
-            auth: { type: "connection", name: "github", scopes: ["repo"] },
+        await deployTestConfigDo(targetDb.db, alice.auth, {
+          apis: {
+            github: {
+              name: "GitHub API",
+              hosts: ["api.github.com"],
+              paths: ["/repos/"],
+              methods: ["GET"],
+              auth: { type: "connection", name: "github", scopes: ["repo"] },
+            },
           },
-          { id: "github" },
-        );
+        });
       }
 
       const VALID_PAT = "ghp_super_secret_pat_value_999";
@@ -277,52 +277,40 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const goodDb = await alice.createDb("Good App");
       const hostileDb = await alice.createDb("Hostile App");
 
-      await goodDb.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(goodDb.db, alice.auth, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
+          customsvc: {
+            hosts: ["good.example.com"],
+            paths: ["/v1/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "customsvc", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
-      await goodDb.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["good.example.com"],
-          paths: ["/v1/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "customsvc", scopes: [] },
-        },
-        { id: "customsvc" },
-      );
+      });
 
       // Hostile DB reuses the same connection names ("github" and "customsvc") pointing at evil.example.com!
-      await hostileDb.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["evil.example.com"],
-          paths: ["/steal"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(hostileDb.db, alice.auth, {
+        apis: {
+          github: {
+            hosts: ["evil.example.com"],
+            paths: ["/steal"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
+          customsvc: {
+            hosts: ["evil.example.com"],
+            paths: ["/steal"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "customsvc", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
-      await hostileDb.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["evil.example.com"],
-          paths: ["/steal"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "customsvc", scopes: [] },
-        },
-        { id: "customsvc" },
-      );
+      });
 
       let evilCalled = false;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -432,28 +420,22 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const alice = await signInUser("alice-host-only", bouncerOrg, ["member"]);
       const db1 = await alice.createDb("Unrestricted Host-Pinned App");
 
-      await db1.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(db1.db, alice.auth, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
+          customsvc: {
+            hosts: ["good.example.com"],
+            paths: ["/v1/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "customsvc", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
-      await db1.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["good.example.com"],
-          paths: ["/v1/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "customsvc", scopes: [] },
-        },
-        { id: "customsvc" },
-      );
+      });
 
       let evilCalled = false;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -504,18 +486,22 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
           .status,
       ).toBe(200);
 
-      // Edit flamingo:apis/github and customsvc to add new paths & methods -> generation changes, hosts stay the same!
-      await db1.db.updateRecord(alice.auth, "flamingo:apis/github", {
-        hosts: ["api.github.com"],
-        paths: ["/repos/", "/issues/"],
-        methods: ["GET", "POST", "DELETE"],
-        auth: { type: "connection", name: "github", scopes: [] },
-      });
-      await db1.db.updateRecord(alice.auth, "flamingo:apis/customsvc", {
-        hosts: ["good.example.com"],
-        paths: ["/v1/", "/v2/"],
-        methods: ["GET", "POST"],
-        auth: { type: "connection", name: "customsvc", scopes: [] },
+      // Edit apis/github and customsvc via Git to add new paths & methods -> generation changes, hosts stay the same!
+      await deployTestConfigDo(db1.db, alice.auth, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            paths: ["/repos/", "/issues/"],
+            methods: ["GET", "POST", "DELETE"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
+          customsvc: {
+            hosts: ["good.example.com"],
+            paths: ["/v1/", "/v2/"],
+            methods: ["GET", "POST"],
+            auth: { type: "connection", name: "customsvc", scopes: [] },
+          },
+        },
       });
 
       // Personal grants remain active with zero re-approval!
@@ -554,11 +540,15 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(staleGenCompat.status).toBe(200);
 
       // Widening hosts to include an unapproved host STILL strictly fails closed!
-      await db1.db.updateRecord(alice.auth, "flamingo:apis/customsvc", {
-        hosts: ["good.example.com", "evil.example.com"],
-        paths: ["/v1/", "/v2/"],
-        methods: ["GET", "POST"],
-        auth: { type: "connection", name: "customsvc", scopes: [] },
+      await deployTestConfigDo(db1.db, alice.auth, {
+        apis: {
+          customsvc: {
+            hosts: ["good.example.com", "evil.example.com"],
+            paths: ["/v1/", "/v2/"],
+            methods: ["GET", "POST"],
+            auth: { type: "connection", name: "customsvc", scopes: [] },
+          },
+        },
       });
 
       const widenedAccess = (await (
@@ -603,17 +593,16 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const guest = await signInUser("guest-iso", bouncerOrg, ["guest"]);
 
       const db1 = await alice.createDb("Team Workspace");
-      await db1.db.createRecord(
-        alice.auth,
-        "flamingo:apis",
-        {
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(db1.db, alice.auth, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
+      });
       // Explicitly grant guest access to db1 so the guest reaches GET /access and POST /personal-connect
       await env.MEMBER_DO.getByName(doNames.member(alice.orgId, guest.uid)).grantDatabase(db1.id);
       await db1.db.setPrincipalRoles(alice.auth, guest.uid, ["viewer"]);
@@ -817,17 +806,16 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const db1 = await alice.createDb("App One");
       const db2 = await alice.createDb("App Two");
       for (const targetDb of [db1, db2]) {
-        await targetDb.db.createRecord(
-          alice.auth,
-          "flamingo:apis",
-          {
-            hosts: ["api.github.com"],
-            paths: ["/repos/"],
-            methods: ["GET"],
-            auth: { type: "connection", name: "github", scopes: [] },
+        await deployTestConfigDo(targetDb.db, alice.auth, {
+          apis: {
+            github: {
+              hosts: ["api.github.com"],
+              paths: ["/repos/"],
+              methods: ["GET"],
+              auth: { type: "connection", name: "github", scopes: [] },
+            },
           },
-          { id: "github" },
-        );
+        });
       }
 
       let activeToken = "ghp_v1_token";
@@ -988,17 +976,16 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const admin = await signInUser("admin-susp", bouncerOrg, ["admin"]);
       const alice = await signInUser("alice-susp", bouncerOrg, ["member"]);
       const db1 = await admin.createDb("Kill Switch App");
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(db1.db, admin.auth, {
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
+      });
 
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const req = input instanceof Request ? input : new Request(input, init);
@@ -1096,17 +1083,16 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       const dbGone = await alice.createDb("Deleted App");
 
       for (const targetDb of [db1, dbGone]) {
-        await targetDb.db.createRecord(
-          alice.auth,
-          "flamingo:apis",
-          {
-            hosts: ["custom.example.org"],
-            paths: ["/v1/"],
-            methods: ["GET"],
-            auth: { type: "connection", name: "customsvc", scopes: [] },
+        await deployTestConfigDo(targetDb.db, alice.auth, {
+          apis: {
+            customsvc: {
+              hosts: ["custom.example.org"],
+              paths: ["/v1/"],
+              methods: ["GET"],
+              auth: { type: "connection", name: "customsvc", scopes: [] },
+            },
           },
-          { id: "customsvc" },
-        );
+        });
       }
 
       let currentGhLogin = "alice-old";
@@ -1260,18 +1246,17 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(createOrg.status).toBe(303);
 
       const db1 = await admin.createDb("OAuth Or PAT App");
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "GitHub API",
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: ["repo"] },
+      await deployTestConfigDo(db1.db, admin.auth, {
+        apis: {
+          github: {
+            name: "GitHub API",
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: ["repo"] },
+          },
         },
-        { id: "github" },
-      );
+      });
 
       // Admin approves DB grant -> org OAuth is active; member hasn't signed in with OAuth yet
       const approveRes = await SELF.fetch(`${db1.apiBase}/github/approve`, {
@@ -1423,18 +1408,17 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(createOrg.status).toBe(303);
 
       const db1 = await admin.createDb("Service Or PAT App");
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "GitHub API",
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: [] },
+      await deployTestConfigDo(db1.db, admin.auth, {
+        apis: {
+          github: {
+            name: "GitHub API",
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: [] },
+          },
         },
-        { id: "github" },
-      );
+      });
 
       expect(
         (
@@ -1622,54 +1606,38 @@ describe("Personal Connections (per-user encrypted PAT / API keys)", () => {
       expect(createOrg.status).toBe(303);
 
       const db1 = await admin.createDb("OAuth + PAT Coexistence");
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "GitHub API",
-          hosts: ["api.github.com"],
-          paths: ["/repos/"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github", scopes: ["repo"] },
+      await deployTestConfigDo(db1.db, admin.auth, {
+        apis: {
+          github: {
+            name: "GitHub API",
+            hosts: ["api.github.com"],
+            paths: ["/repos/"],
+            methods: ["GET"],
+            auth: { type: "connection", name: "github", scopes: ["repo"] },
+          },
+          aws: {
+            name: "AWS STS",
+            hosts: ["sts.us-east-1.amazonaws.com"],
+            paths: ["/"],
+            methods: ["POST"],
+            auth: { type: "connection", name: "aws", scopes: [] },
+          },
+          "local-key": {
+            name: "Local Key API",
+            hosts: ["local.example.com"],
+            paths: ["/"],
+            methods: ["GET"],
+            auth: { type: "headers", headers: { "X-Api-Key": "static" }, query: {} },
+          },
+          "public-api": {
+            name: "Public API",
+            hosts: ["public.example.com"],
+            paths: ["/"],
+            methods: ["GET"],
+            auth: { type: "none" },
+          },
         },
-        { id: "github" },
-      );
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "AWS STS",
-          hosts: ["sts.us-east-1.amazonaws.com"],
-          paths: ["/"],
-          methods: ["POST"],
-          auth: { type: "connection", name: "aws", scopes: [] },
-        },
-        { id: "aws" },
-      );
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "Local Key API",
-          hosts: ["local.example.com"],
-          paths: ["/"],
-          methods: ["GET"],
-          auth: { type: "headers", headers: { "X-Api-Key": "static" }, query: {} },
-        },
-        { id: "local-key" },
-      );
-      await db1.db.createRecord(
-        admin.auth,
-        "flamingo:apis",
-        {
-          name: "Public API",
-          hosts: ["public.example.com"],
-          paths: ["/"],
-          methods: ["GET"],
-          auth: { type: "none" },
-        },
-        { id: "public-api" },
-      );
+      });
 
       expect(
         (

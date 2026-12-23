@@ -1,16 +1,4 @@
-import { Loader2, Plus, Terminal } from "lucide-react";
 import type { ConsoleBindingInfo } from "@/api/console-databases-api.ts";
-import { CopyButton } from "@/components/copy-button";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TypeHealthIcon } from "./binding-detail-card";
@@ -62,75 +50,5 @@ export function BindingsLoadingSkeleton() {
         </CardContent>
       </Card>
     </div>
-  );
-}
-
-export function BindingsEmptyState({ onCreate }: { onCreate: () => void }) {
-  return (
-    <Card>
-      <CardContent className="flex flex-col items-start gap-3 py-4">
-        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <Terminal className="size-4 text-primary" />
-          <span>No stored bindings installed yet</span>
-        </div>
-        <p className="max-w-2xl text-sm text-muted-foreground">
-          Stored bindings live in <code className="font-mono text-xs">flamingo:bindings</code> and
-          run as trusted TypeScript classes exposed on{" "}
-          <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (
-          <code className="font-mono text-xs">code_execute</code>) and pages (
-          <code className="font-mono text-xs">db.env()</code>). Create one right here, sync local{" "}
-          <code className="font-mono text-xs">bindings/*.ts</code> files with the Flamingo CLI, or
-          install one via <code className="font-mono text-xs">bindings_manage</code>.
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" onClick={onCreate}>
-            <Plus className="size-3.5" />
-            <span>New binding</span>
-          </Button>
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5">
-            <code className="font-mono text-xs text-foreground">
-              npx @semistrict/flamingo push
-            </code>
-            <CopyButton value="npx @semistrict/flamingo push" label="Copy" />
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-export function DeleteBindingDialog({
-  target,
-  deleting,
-  onOpenChange,
-  onConfirm,
-}: {
-  target: ConsoleBindingInfo | null;
-  deleting: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog open={target !== null} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Delete env.{target?.name ?? ""}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            This permanently removes{" "}
-            <code className="font-mono text-xs">flamingo:bindings/{target?.name ?? ""}</code> from
-            this database. Agents and hosted pages calling{" "}
-            <code className="font-mono text-xs">env.{target?.name ?? ""}</code> will stop working
-            until it is reinstalled.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-          <Button type="button" variant="destructive" disabled={deleting} onClick={onConfirm}>
-            {deleting && <Loader2 className="size-3.5 animate-spin" />}
-            <span>Delete</span>
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }

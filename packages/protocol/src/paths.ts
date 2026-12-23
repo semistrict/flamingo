@@ -8,23 +8,11 @@ const DOC_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 /** Namespace reserved for Flamingo's built-in collections (`flamingo:<name>`). */
 export const RESERVED_NAMESPACE = "flamingo";
 
-/** Built-in collection of outside APIs (host -> credential mappings) that hosted pages may call. */
-export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
-
-/**
- * Built-in collection of stored bindings: each document is a module whose class becomes
- * `env.<NAME>` in `code_execute` code (and in other bindings): one instance per run, in an isolate
- * of its own, trusted to reach the database with no Security Rules.
- */
-export const RESERVED_BINDINGS_COLLECTION = `${RESERVED_NAMESPACE}:bindings`;
-
 /** Built-in collection of native hosted-page comment threads, replies, and reactions. */
 export const RESERVED_COMMENTS_COLLECTION = `${RESERVED_NAMESPACE}:comments`;
 
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
 ]);
 

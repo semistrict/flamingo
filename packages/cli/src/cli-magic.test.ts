@@ -200,7 +200,7 @@ describe("flamingo search & schema (offline)", () => {
     expect(rotateSchema.inputSchema.required ?? []).not.toContain("action");
 
     // Workflow command metadata
-    const wfSchema = await runTestCli(["schema", "rules", "push"], { failOnConnect: true });
+    const wfSchema = await runTestCli(["schema", "rules", "fmt"], { failOnConnect: true });
     expect(wfSchema.code).toBe(0);
     const wf = JSON.parse(wfSchema.stdout) as {
       command: string;
@@ -208,10 +208,10 @@ describe("flamingo search & schema (offline)", () => {
       positionals: Array<{ name: string }>;
       options: Array<{ name: string }>;
     };
-    expect(wf.command).toBe("rules push");
+    expect(wf.command).toBe("rules fmt");
     expect(wf.kind).toBe("workflow");
     expect(wf.positionals).toEqual([{ name: "rules" }]);
-    expect(wf.options.map((o) => o.name)).toContain("checkpoint");
+    expect(wf.options.map((o) => o.name)).toContain("ast");
 
     // --list prints compact summary of all commands
     const listRes = await runTestCli(["schema", "--list"], { failOnConnect: true });
@@ -486,13 +486,10 @@ describe("universal --dry-run & destructive guard", () => {
       "inbox mark-read",
       "inbox archive",
       "inbox notify",
-      "rules push",
       "roles set",
       "roles revoke",
       "records import",
       "org theme push",
-      "bindings push",
-      "bindings delete",
       "code run",
       "database create",
       "database clone",
@@ -506,7 +503,6 @@ describe("universal --dry-run & destructive guard", () => {
       "teams add-member",
       "teams remove-member",
       "teams delete",
-      "apis remove",
       "apis request-secret",
     ]);
 
@@ -560,10 +556,6 @@ describe("universal --dry-run & destructive guard", () => {
       {
         argv: ["connections", "disconnect-here", "--name", "github", "--db", "db_1", "--api", "gh"],
         expectedCommand: "connections disconnect-here",
-      },
-      {
-        argv: ["rules", "apply", "--db", "db_1", "--bundle", '{"rules":""}'],
-        expectedCommand: "rules apply",
       },
     ];
 

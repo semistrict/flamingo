@@ -3,8 +3,6 @@ import { resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { findCommand } from "@flamingo/commands";
 import {
-  BindingDefinitionSchema,
-  BindingNameSchema,
   CodeSourceSchema,
   DATABASE_BINDING_NAME,
   FlamingoError,
@@ -12,51 +10,10 @@ import {
   type EnvEntryDescription,
   type EnvEntryInfo,
 } from "@flamingo/protocol";
-import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 
 const CATEGORY = "Code & Bindings" as const;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-
-function parseBindingName(raw: string | undefined): string {
-  const value = typeof raw === "string" ? raw : "";
-  const parsed = BindingNameSchema.safeParse(value);
-  if (!parsed.success) {
-    const reason = parsed.error.issues[0]?.message ?? "Invalid binding name.";
-    throw new FlamingoError("INVALID_QUERY", `Invalid binding name '${value}': ${reason}`, {
-      details: {
-        field: "name",
-        value: raw,
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Use UPPER_SNAKE_CASE (e.g. TRACKER or ISSUE_QUEUE); 'DB' and 'CALLER' are reserved.",
-    });
-  }
-  return parsed.data;
-}
-
-function parseBindingDescription(raw: string | boolean | undefined, bindingName: string): string {
-  if (raw === undefined) {
-    return `Stored binding ${bindingName}`;
-  }
-  if (typeof raw !== "string") {
-    throw new FlamingoError("INVALID_QUERY", "--description must be a non-empty string.", {
-      details: { field: "description" },
-    });
-  }
-  const parsed = BindingDefinitionSchema.shape.description.safeParse(raw);
-  if (!parsed.success) {
-    const reason = parsed.error.issues[0]?.message ?? "must be 1..2000 characters";
-    throw new FlamingoError("INVALID_QUERY", `Invalid --description: ${reason}`, {
-      details: {
-        field: "description",
-        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
-      },
-      hint: "Pass a concise non-empty description (up to 2000 characters) via --description.",
-    });
-  }
-  return parsed.data;
-}
 
 function decodeStrictUtf8(bytes: Uint8Array, sourceLabel: string, field: string): string {
   try {
@@ -205,90 +162,14 @@ function formatBindingDeclaration(
 const bindingsListCommand: CliCommand = {
   path: ["bindings", "list"],
   category: CATEGORY,
-  summary: "List installed stored bindings in flamingo:bindings",
+  summary: "List deployed stored bindings",
   description:
-    "Shortcut for bindings_manage({ action: 'list' }). Lists every installed stored binding's name, description, version, and source.",
+    "Shortcut for bindings_manage({ action: 'list' }). Lists every deployed stored binding's name, description, version, and source.",
   async run(ctx) {
     const databaseId = await requireDatabaseId(ctx);
     const result = await (await ctx.connect()).call("bindings_manage", {
       databaseId,
       action: "list",
-    });
-    printJson(ctx.io, result);
-  },
-};
-
-const bindingsPushCommand: CliCommand = {
-  path: ["bindings", "push"],
-  category: CATEGORY,
-  summary: "Install or replace a stored binding from a local file (or - for stdin)",
-  supportsDryRun: true,
-  description:
-    "Shortcut for bindings_manage({ action: 'install', name, binding: { description, source } }). Reads <file> (or '-' for stdin) as non-empty UTF-8 TypeScript/JavaScript. Pass --dry-run to validate and preview offline.",
-  positionals: [{ name: "name" }, { name: "file" }],
-  options: {
-    description: {
-      type: "string",
-      valueName: "text",
-      description: "Optional description shown by code_describe (defaults to 'Stored binding <name>')",
-    },
-  },
-  async run(ctx, { positionals: [rawName, rawFile], options }) {
-    const name = parseBindingName(rawName);
-    const description = parseBindingDescription(options.description, name);
-    const rawSource =
-      rawFile?.trim() === "-"
-        ? await readUtf8Stdin("source")
-        : await readUtf8File(ctx, rawFile ?? "", "source");
-    const source = validateCodeSource(rawSource, "source", "Binding source");
-    const actionPayload = {
-      action: "install" as const,
-      name,
-      binding: {
-        description,
-        source,
-      },
-    };
-    if (options["dry-run"] === true) {
-      printSchemaDryRun(ctx, "bindings push", "bindings_manage", actionPayload);
-      return;
-    }
-    const databaseId = await requireDatabaseId(ctx);
-    const result = await (await ctx.connect()).call("bindings_manage", {
-      databaseId,
-      ...actionPayload,
-    });
-    printJson(ctx.io, result);
-  },
-};
-
-const bindingsDeleteCommand: CliCommand = {
-  path: ["bindings", "delete"],
-  category: CATEGORY,
-  summary: "Uninstall a stored binding from flamingo:bindings",
-  supportsDryRun: true,
-  description:
-    "Shortcut for bindings_manage({ action: 'remove', name }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
-  positionals: [{ name: "name" }],
-  async run(ctx, { positionals: [rawName], options }) {
-    const name = parseBindingName(rawName);
-    const actionPayload = {
-      action: "remove" as const,
-      name,
-    };
-    if (options["dry-run"] === true) {
-      printSchemaDryRun(ctx, "bindings delete", "bindings_manage", actionPayload);
-      return;
-    }
-    const databaseId = await requireDatabaseId(ctx);
-    const confirmed = await confirmDestructiveAction(ctx, `bindings delete ${name}`, {
-      force: options.force === true,
-      supportsDryRun: true,
-    });
-    if (!confirmed) return 1;
-    const result = await (await ctx.connect()).call("bindings_manage", {
-      databaseId,
-      ...actionPayload,
     });
     printJson(ctx.io, result);
   },
@@ -439,8 +320,6 @@ const codeTypesCommand: CliCommand = {
 
 export const CODE_BINDINGS_COMMANDS: readonly CliCommand[] = [
   bindingsListCommand,
-  bindingsPushCommand,
-  bindingsDeleteCommand,
   codeRunCommand,
   codeTypesCommand,
 ] as const;

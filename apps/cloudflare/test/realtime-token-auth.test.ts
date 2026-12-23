@@ -10,6 +10,7 @@ import { handleMessage } from "../src/dos/live-query/socket.ts";
 import type { LiveQueryContext, LiveSocketAttachment } from "../src/dos/live-query/types.ts";
 import { env } from "./env.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 async function bootstrapDatabase(label: string) {
   const orgId = createId("org");
@@ -60,7 +61,7 @@ async function bootstrapDatabase(label: string) {
     scopes: ["*"],
   };
 
-  await dbStub.rulesApply(ownerAuth, {
+  await applyTestRulesDo(dbStub, ownerAuth, {
     rules: "match /tasks/{id} { allow read, write: if request.auth != null; }",
   });
 

@@ -1,43 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
-import {
-  toFlamingoError,
-  type ActiveRulesBundle,
-  type DatabaseTemplateInfo,
-  type DatabaseTemplateInput,
-  type RulesDiagnostic,
-  type RulesTestInput,
-  type RulesTestResult,
-  type SecurityAuditReport,
+import type {
+  DatabaseTemplateInfo,
+  DatabaseTemplateInput,
+  RulesTestInput,
+  RulesTestResult,
+  SecurityAuditReport,
 } from "@flamingo/protocol";
 import { auditActorFromAuth } from "@/auth.ts";
 import { assertDatabaseOwner, setDatabaseTemplate } from "@/templates.ts";
 import { rollbackDatabase } from "../../rollback.ts";
 import { formatErr, requireInspectorContext } from "./context.ts";
-
-/** Publish new rules source, keeping the database's current index and search field settings. */
-export const applyInspectorRules = createServerFn({ method: "POST" })
-  .validator((input: { databaseId: string; rules: string }) => input)
-  .handler(
-    async ({
-      data,
-    }): Promise<
-      | { ok: true; rules: ActiveRulesBundle }
-      | { ok: false; error: string; diagnostics: RulesDiagnostic[] }
-    > => {
-      try {
-        const { auth, dbStub } = await requireInspectorContext(data.databaseId);
-        if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to update rules.", diagnostics: [] };
-        }
-        const rules = (await dbStub.rulesApplySource(auth, data.rules)) as unknown as ActiveRulesBundle;
-        return { ok: true, rules };
-      } catch (err) {
-        const { details } = toFlamingoError(err);
-        const diagnostics = Array.isArray(details.diagnostics) ? (details.diagnostics as RulesDiagnostic[]) : [];
-        return { ok: false, error: formatErr(err), diagnostics };
-      }
-    },
-  );
 
 /** Share this database as an organization template, edit its title/description, or stop sharing (`null`). */
 export const saveInspectorTemplate = createServerFn({ method: "POST" })

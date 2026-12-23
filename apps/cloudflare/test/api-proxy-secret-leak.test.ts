@@ -4,6 +4,7 @@ import { doNames, type AuthContext } from "@flamingo/protocol";
 import { handleApiRequest } from "../src/sites/apis.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 async function signInMember(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
@@ -127,34 +128,28 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
       const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
 
-      // Install a database-local flamingo:apis entry with query + header $secret credentials.
-      await db.createRecord(
-        owner.auth,
-        "flamingo:apis",
-        {
-          name: "Example API",
-          hosts: ["api.example.com"],
-          paths: ["/v1/"],
-          methods: ["GET"],
-          auth: {
-            type: "headers",
-            query: {
-              api_key: { $secret: querySecret },
-              alt_key: { $secret: specialQuerySecret },
-            },
-            headers: {
-              "X-Api-Secret": { $secret: headerSecret },
-              Authorization: { $secret: `Bearer ${bearerSecret}` },
+      // Deploy a database-local outside API with query + header $secret credentials and allow invoke rules.
+      await deployTestConfigDo(db, owner.auth, {
+        rules: `match /flamingo:apis/{api} {\n  allow invoke: if true;\n}\n`,
+        apis: {
+          example: {
+            name: "Example API",
+            hosts: ["api.example.com"],
+            paths: ["/v1/"],
+            methods: ["GET"],
+            auth: {
+              type: "headers",
+              query: {
+                api_key: { $secret: querySecret },
+                alt_key: { $secret: specialQuerySecret },
+              },
+              headers: {
+                "X-Api-Secret": { $secret: headerSecret },
+                Authorization: { $secret: `Bearer ${bearerSecret}` },
+              },
             },
           },
         },
-        { id: "example" },
-      );
-
-      // Allow non-owner members to invoke the API.
-      await db.rulesApply(owner.auth, {
-        rules: `match /flamingo:apis/{api} {\n  allow invoke: if true;\n}\n`,
-        indexes: [],
       });
 
       const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/api.example.com/v1/items`;
@@ -250,26 +245,25 @@ describe("Wave 32A (H1) — API proxy prevents write-only $secret response-heade
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
       const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
 
-      await db.createRecord(
-        owner.auth,
-        "flamingo:apis",
-        {
-          name: "Plain API",
-          hosts: ["plain.example.com"],
-          paths: ["/v1/"],
-          methods: ["GET"],
-          auth: {
-            type: "headers",
-            query: { format: "json" },
-            headers: {
-              Accept: "application/json",
-              "X-Api-Version": "2024-01-01",
-              Authorization: { $secret: `Bearer ${headerSecret}` },
+      await deployTestConfigDo(db, owner.auth, {
+        apis: {
+          plain: {
+            name: "Plain API",
+            hosts: ["plain.example.com"],
+            paths: ["/v1/"],
+            methods: ["GET"],
+            auth: {
+              type: "headers",
+              query: { format: "json" },
+              headers: {
+                Accept: "application/json",
+                "X-Api-Version": "2024-01-01",
+                Authorization: { $secret: `Bearer ${headerSecret}` },
+              },
             },
           },
         },
-        { id: "plain" },
-      );
+      });
 
       const proxyUrl = `${APP_ORIGIN}/v1/orgs/${encodeURIComponent(owner.orgId)}/dbs/${encodeURIComponent(dbMeta.id)}/apis/proxy/plain.example.com/v1/items`;
       const res = await SELF.fetch(proxyUrl, { headers: owner.headers });
@@ -315,21 +309,17 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
       const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
 
-      await db.createRecord(
-        owner.auth,
-        "flamingo:apis",
-        {
-          name: "Denied API",
-          hosts: ["denied.example.com"],
-          paths: ["/v1/"],
-          methods: ["POST"],
-          auth: { type: "none" },
-        },
-        { id: "denied-api" },
-      );
-      await db.rulesApply(owner.auth, {
+      await deployTestConfigDo(db, owner.auth, {
         rules: `match /flamingo:apis/{api} {\n  allow invoke: if false;\n}\n`,
-        indexes: [],
+        apis: {
+          "denied-api": {
+            name: "Denied API",
+            hosts: ["denied.example.com"],
+            paths: ["/v1/"],
+            methods: ["POST"],
+            auth: { type: "none" },
+          },
+        },
       });
 
       let bytesPulled = 0;
@@ -401,21 +391,17 @@ describe("Wave 34C (M3) — API proxy authorizes before body read and bounds req
       const dbMeta = (await createRes.json()) as { id: string; orgId: string };
       const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, dbMeta.id));
 
-      await db.createRecord(
-        owner.auth,
-        "flamingo:apis",
-        {
-          name: "Bounded API",
-          hosts: ["bounded.example.com"],
-          paths: ["/v1/"],
-          methods: ["POST"],
-          auth: { type: "none" },
-        },
-        { id: "bounded-api" },
-      );
-      await db.rulesApply(owner.auth, {
+      await deployTestConfigDo(db, owner.auth, {
         rules: `match /flamingo:apis/{api} {\n  allow invoke: if true;\n}\n`,
-        indexes: [],
+        apis: {
+          "bounded-api": {
+            name: "Bounded API",
+            hosts: ["bounded.example.com"],
+            paths: ["/v1/"],
+            methods: ["POST"],
+            auth: { type: "none" },
+          },
+        },
       });
 
       const proxyUrl = new URL(

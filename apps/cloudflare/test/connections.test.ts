@@ -5,6 +5,7 @@ import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { doNames, findProviderById, type AuthContext } from "@flamingo/protocol";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["member"]) {
   const id_token = fakeBouncer.signIdToken({
@@ -91,7 +92,7 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     const { db, grant } = await alice.createDatabase("dashboard");
     const host = "reports.example.com";
     const spec = { hosts: [host], paths: ["/reports"], methods: ["GET"], auth: { type: "connection", name: "finance" } };
-    await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "reports" });
+    await deployTestConfigDo(db, alice.auth, { apis: { reports: spec } });
     const legacy = await SELF.fetch(alice.base + "/connections", { headers: alice.headers, redirect: "manual" });
     expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/settings/connections");
     expect((await alice.dashboard()).requests).toMatchObject([{ name: "finance", title: "dashboard", registered: false }]);
@@ -116,7 +117,7 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     expect((await alice.manage({ action: "rotate", name: "finance", revision: (await current()).revision, secret: "Bearer second" })).status).toBe(303);
     expect((await plan()).headers.Authorization).toBe("Bearer second");
     expect(JSON.stringify(await current())).not.toContain("Bearer");
-    await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "another" });
+    await deployTestConfigDo(db, alice.auth, { apis: { another: spec } });
     await expect(plan()).rejects.toThrow("Multiple APIs");
     expect((await plan(undefined, "reports")).headers.Authorization).toBe("Bearer second");
     await expect(plan(undefined, "another")).rejects.toThrow("FORBIDDEN_SCOPE");
@@ -125,8 +126,8 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     await expect(plan(undefined, "reports")).rejects.toThrow("FORBIDDEN_SCOPE");
     await grant("finance", "reports", true);
     expect((await plan({ ...alice.auth, bindingId: "SERVER" }, "reports")).headers.Authorization).toBe("Bearer second");
-    await db.deleteRecord(alice.auth, "flamingo:apis/reports");
-    await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "reports" });
+    await deployTestConfigDo(db, alice.auth, { apis: { reports: null } });
+    await deployTestConfigDo(db, alice.auth, { apis: { reports: spec } });
     await expect(plan(undefined, "reports")).rejects.toThrow("FORBIDDEN_SCOPE");
     expect((await owner.dashboard()).requests.map(r => r.alias)).toContain("reports");
     expect((await owner.dashboard()).connections[0]?.grants[0]?.current).toBe(false);
@@ -153,10 +154,14 @@ it.each(["google", "custom"])("isolates %s OAuth tokens per database with separa
     expect((await maintainer.manage({ name, action: "create", host, ...settings, field: "client.apps.googleusercontent.com", secret: "client-secret" })).status).toBe(303);
     const setup = async (title: string) => {
       const site = await alice.createDatabase(title);
-      await site.db.createRecord(alice.auth, "flamingo:apis", {
-        hosts: [host], paths: ["/mcp/v1"], methods: ["POST"],
-        auth: { type: "connection", name, scopes: ["calendar.read"], tools: ["list_events"] },
-      }, { id: "events" });
+      await deployTestConfigDo(site.db, alice.auth, {
+        apis: {
+          events: {
+            hosts: [host], paths: ["/mcp/v1"], methods: ["POST"],
+            auth: { type: "connection", name, scopes: ["calendar.read"], tools: ["list_events"] },
+          },
+        },
+      });
       const consumer = await site.db.connectionRequest("events", alice.auth.orgId);
       const revision = (await maintainer.org.listConnections(maintainer.auth)).find(c => c.name === name)!.revision;
       await maintainer.org.changeConnection(maintainer.auth, name, revision, { action: "grant", consumer, automated: false });
@@ -305,9 +310,13 @@ it("manages connections through scoped user MCP calls without delegating persona
     }
     const { db } = await owner.createDatabase("Statements");
     const host = "billing.example.org";
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: [host], paths: ["/balance"], methods: ["GET"], auth: { type: "connection", name: "billing" },
-    }, { id: "balance" });
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        balance: {
+          hosts: [host], paths: ["/balance"], methods: ["GET"], auth: { type: "connection", name: "billing" },
+        },
+      },
+    });
     const [request] = (await inspect()).requests;
     expect(request?.title).toBe("Statements");
     const registration = { kind: "header", host, field: "X-Key" };
@@ -369,18 +378,19 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
     }));
     const create = () => manage("create", { preset: "github", authMode: "service", secret: "private-pat" });
     expect(await create()).toMatchObject({ status: "applied" });
-    const installed = await connectionTool(token, "apis_manage", {
-      action: "install", databaseId, id: "projects",
-      api: {
-        hosts: ["api.github.com"],
-        paths: ["/repos/"],
-        methods: ["GET"],
-        auth: { type: "connection", name: "repos", scopes: [] },
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        projects: {
+          hosts: ["api.github.com"],
+          paths: ["/repos/"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "repos", scopes: [] },
+        },
       },
     });
-    expect(installed).toMatchObject({
-      settingsUrl: APP_ORIGIN + "/settings/connections", next: expect.stringContaining("/settings/connections"),
-      api: { hosts: ["api.github.com"], paths: ["/repos/"], auth: { name: "repos", scopes: [] } },
+    const listedApis = await connectionTool(token, "apis_manage", { action: "list", databaseId });
+    expect(listedApis).toMatchObject({
+      apis: [expect.objectContaining({ id: "projects", hosts: ["api.github.com"] })],
     });
     await grant("repos", "projects");
     const revision = (await owner.dashboard()).connections[0]!.revision;
@@ -498,7 +508,7 @@ it.each([
       methods: [...methods],
       auth: { type: "connection" as const, name: preset, scopes: [...scopes] },
     };
-    await db.createRecord(owner.auth, "flamingo:apis", declaration, { id: "outside" });
+    await deployTestConfigDo(db, owner.auth, { apis: { outside: declaration } });
     await grant(preset, "outside");
     type SentRequest = Pick<Request, "headers" | "method" | "redirect"> & { text: string };
     const exchanges: SentRequest[] = [];
@@ -595,7 +605,7 @@ it.each([
       methods: ["POST"],
       auth: { type: "connection", name: preset, scopes: [] },
     };
-    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "service" });
+    await deployTestConfigDo(db, owner.auth, { apis: { service: spec } });
     await grant(preset, "service");
     const calls: Request[] = [];
     const fallback = globalThis.fetch;
@@ -648,7 +658,7 @@ it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE +
       methods: ["GET", "POST"],
       auth: { type: "connection", name: "cf-ops", scopes: [] },
     };
-    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "cf-ops" });
+    await deployTestConfigDo(db, owner.auth, { apis: { "cf-ops": spec } });
     await grant("cf-ops", "cf-ops", true);
 
     const calls: Request[] = [];
@@ -697,7 +707,7 @@ it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE +
       methods: ["GET"],
       auth: { type: "connection", name: "cf-user", scopes: ["workers_scripts:read"] },
     };
-    await db.createRecord(owner.auth, "flamingo:apis", oauthSpec, { id: "cf-user" });
+    await deployTestConfigDo(db, owner.auth, { apis: { "cf-user": oauthSpec } });
     await grant("cf-user", "cf-user");
     const params = await authorizeAccount(api + "/cf-user/connect", owner.headers);
     expect(params.get("code_challenge_method")).toBe("S256");
@@ -755,9 +765,13 @@ it("supports open-standards bearer, basic, multi-header, and custom probePath cr
       ["u", "svc-basic", "basic.example.org"],
       ["m", "svc-headers", "multi.example.org"],
     ] as const) {
-      await db.createRecord(owner.auth, "flamingo:apis", {
-        hosts: [host], paths: ["/"], methods: ["GET"], auth: { type: "connection", name },
-      }, { id: alias });
+      await deployTestConfigDo(db, owner.auth, {
+        apis: {
+          [alias]: {
+            hosts: [host], paths: ["/"], methods: ["GET"], auth: { type: "connection", name },
+          },
+        },
+      });
       await grant(name, alias, true);
     }
 
@@ -832,10 +846,14 @@ it("caches and auto-refreshes OAuth 2.0 client_credentials tokens in OrgDO for a
       secret: "m2m_secret_1",
     })).toMatchObject({ status: "applied" });
 
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["api.partner.example.org"], paths: ["/v1/"], methods: ["GET"],
-      auth: { type: "connection", name: "m2m-api", scopes: ["metrics:read"] },
-    }, { id: "partner" });
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        partner: {
+          hosts: ["api.partner.example.org"], paths: ["/v1/"], methods: ["GET"],
+          auth: { type: "connection", name: "m2m-api", scopes: ["metrics:read"] },
+        },
+      },
+    });
     await grant("m2m-api", "partner", true);
 
     let tokenCalls = 0;
@@ -1068,14 +1086,18 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     expect(conn2.awsOidc?.subject).not.toBe(conn1.awsOidc?.subject);
 
     // 3. Cross-partition and non-AWS SSRF database requests are rejected at grant time
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["s3.us-gov-west-1.amazonaws.com"], paths: ["/"], methods: ["GET"],
-      auth: { type: "connection", name: "aws-prod" },
-    }, { id: "bad-partition" });
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["evil.example.org"], paths: ["/"], methods: ["GET"],
-      auth: { type: "connection", name: "aws-prod" },
-    }, { id: "bad-ssrf" });
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        "bad-partition": {
+          hosts: ["s3.us-gov-west-1.amazonaws.com"], paths: ["/"], methods: ["GET"],
+          auth: { type: "connection", name: "aws-prod" },
+        },
+        "bad-ssrf": {
+          hosts: ["evil.example.org"], paths: ["/"], methods: ["GET"],
+          auth: { type: "connection", name: "aws-prod" },
+        },
+      },
+    });
     const badReqPartition = (await owner.dashboard()).requests.find(r => r.alias === "bad-partition")!;
     expect(await connectionTool(token, "connections_manage", {
       action: "grant", name: "aws-prod", revision: conn2.revision,
@@ -1088,12 +1110,16 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
 
     // Install & grant valid AWS service endpoints in the same partition (no per-connection service allowlist required)
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["s3.us-east-1.amazonaws.com", "my-ops-bucket.s3.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com"],
-      paths: ["/"],
-      methods: ["GET", "POST"],
-      auth: { type: "connection", name: "aws-prod" },
-    }, { id: "aws-ops" });
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        "aws-ops": {
+          hosts: ["s3.us-east-1.amazonaws.com", "my-ops-bucket.s3.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com"],
+          paths: ["/"],
+          methods: ["GET", "POST"],
+          auth: { type: "connection", name: "aws-prod" },
+        },
+      },
+    });
     await grant("aws-prod", "aws-ops", true);
 
     // Prepare JWKS verifier from Flamingo's own /.well-known/jwks.json
@@ -1286,10 +1312,14 @@ it("applies default 300s TTL when client_credentials omits expires_in and retrie
       secret: "retry_secret",
     })).toMatchObject({ status: "applied" });
 
-    await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["api.retry.example.org"], paths: ["/v1/"], methods: ["POST"],
-      auth: { type: "connection", name: "m2m-retry" },
-    }, { id: "retry-api" });
+    await deployTestConfigDo(db, owner.auth, {
+      apis: {
+        "retry-api": {
+          hosts: ["api.retry.example.org"], paths: ["/v1/"], methods: ["POST"],
+          auth: { type: "connection", name: "m2m-retry" },
+        },
+      },
+    });
     await grant("m2m-retry", "retry-api", true);
 
     let tokenMints = 0;

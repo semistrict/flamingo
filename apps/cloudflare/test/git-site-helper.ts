@@ -7,9 +7,19 @@ import {
   FLUSH_PKT,
   ZERO_OID,
 } from "@flamingo/core/git";
-import type { AuthContext, PageThemeMode } from "@flamingo/protocol";
+import {
+  isSecretWrite,
+  type AuthContext,
+  type BindingScheduleCreateInput,
+  type CompositeIndexSpec,
+  type DatabaseRulesBundle,
+  type FullTextFieldsSpec,
+  type IndexedFieldsSpec,
+  type PageThemeMode,
+  type VectorFieldsSpec,
+} from "@flamingo/protocol";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
-import { DEPLOY_MANIFEST_FILE, DEPLOY_REF, type GitDeployManifest } from "../src/dos/git-site-serving.ts";
+import { DEPLOY_MANIFEST_FILE, DEPLOY_REF, MAIN_REF, type GitDeployManifest } from "../src/dos/git-site-serving.ts";
 
 export type TestSiteFiles = Record<string, string | Uint8Array> | Map<string, string | Uint8Array>;
 
@@ -25,6 +35,27 @@ export interface DeployTestSiteOptions {
   };
   message?: string;
 }
+
+export interface DeployTestConfigInput {
+  rules?: string;
+  indexes?: DatabaseRulesBundle["indexes"];
+  indexedFields?: DatabaseRulesBundle["indexedFields"];
+  fullTextFields?: DatabaseRulesBundle["fullTextFields"];
+  vectorFields?: DatabaseRulesBundle["vectorFields"];
+  /** Map of API id -> manifest object (or `null` to delete when merging). Inline `{ $secret: "..." }` is stripped to `null` before committing and applied via `setApiSecret` when using DO helpers. */
+  apis?: Record<string, Record<string, unknown> | null>;
+  /** Map of binding name -> `{ description, source }` (or `null` to delete when merging). */
+  bindings?: Record<string, { description: string; source: string } | null>;
+  schedules?: BindingScheduleCreateInput[];
+  /** Extra raw files to add to the commit tree. */
+  files?: TestSiteFiles;
+  ref?: string;
+  message?: string;
+  /** When true (default for DO helpers), merges into the existing `refs/heads/main` tree. */
+  merge?: boolean;
+}
+
+const textDecoder = new TextDecoder();
 
 function normalizeFileMap(files: TestSiteFiles, manifest?: GitDeployManifest): Map<string, string | Uint8Array> {
   const map = new Map<string, string | Uint8Array>();
@@ -69,6 +100,145 @@ function buildReceivePackPayload(
   return { commitOid: commit.oid, treeOid: rootTreeOid, body };
 }
 
+function extractAndSanitizeApiSecrets(
+  value: unknown,
+  prefix = "",
+  collected: Array<{ field: string; plaintext: string }> = [],
+): { sanitized: unknown; secrets: Array<{ field: string; plaintext: string }> } {
+  if (isSecretWrite(value)) {
+    collected.push({ field: prefix, plaintext: value.$secret });
+    return { sanitized: null, secrets: collected };
+  }
+  if (Array.isArray(value)) {
+    return {
+      sanitized: value.map((item, i) => extractAndSanitizeApiSecrets(item, `${prefix}[${i}]`, collected).sanitized),
+      secrets: collected,
+    };
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      out[k] = extractAndSanitizeApiSecrets(v, next, collected).sanitized;
+    }
+    return { sanitized: out, secrets: collected };
+  }
+  return { sanitized: value, secrets: collected };
+}
+
+function bindingSourcePath(name: string): string {
+  return `bindings/${name.toLowerCase().replaceAll("_", "-")}.ts`;
+}
+
+function buildConfigTree(
+  config: DeployTestConfigInput,
+  baseFiles?: Map<string, string | Uint8Array>,
+): {
+  files: Map<string, string | Uint8Array>;
+  apiSecrets: Array<{ apiId: string; field: string; plaintext: string }>;
+} {
+  const files = new Map<string, string | Uint8Array>(baseFiles ?? []);
+  const apiSecrets: Array<{ apiId: string; field: string; plaintext: string }> = [];
+
+  let manifest: Record<string, unknown> = {};
+  const existingManifest = files.get("flamingo.jsonc") ?? files.get("flamingo.json");
+  if (existingManifest !== undefined) {
+    try {
+      const text = typeof existingManifest === "string" ? existingManifest : textDecoder.decode(existingManifest);
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        manifest = parsed as Record<string, unknown>;
+      }
+    } catch {
+      manifest = {};
+    }
+  }
+
+  if (config.rules !== undefined) {
+    files.set("flamingo.rules", config.rules);
+  }
+  if (config.indexes !== undefined) {
+    if (config.indexes.length > 0) manifest.indexes = config.indexes;
+    else delete manifest.indexes;
+  }
+  if (config.indexedFields !== undefined) {
+    if (config.indexedFields.length > 0) manifest.indexedFields = config.indexedFields;
+    else delete manifest.indexedFields;
+  }
+  if (config.fullTextFields !== undefined) {
+    if (config.fullTextFields.length > 0) manifest.fullTextFields = config.fullTextFields;
+    else delete manifest.fullTextFields;
+  }
+  if (config.vectorFields !== undefined) {
+    if (config.vectorFields.length > 0) manifest.vectorFields = config.vectorFields;
+    else delete manifest.vectorFields;
+  }
+
+  if (config.apis !== undefined) {
+    for (const [id, rawApi] of Object.entries(config.apis)) {
+      const jsoncPath = `apis/${id}.jsonc`;
+      const jsonPath = `apis/${id}.json`;
+      if (rawApi === null) {
+        files.delete(jsoncPath);
+        files.delete(jsonPath);
+        if (manifest.apis && typeof manifest.apis === "object" && !Array.isArray(manifest.apis)) {
+          delete (manifest.apis as Record<string, unknown>)[id];
+        }
+      } else {
+        const { sanitized, secrets } = extractAndSanitizeApiSecrets(rawApi);
+        for (const s of secrets) {
+          apiSecrets.push({ apiId: id, field: s.field, plaintext: s.plaintext });
+        }
+        files.delete(jsonPath);
+        files.set(jsoncPath, JSON.stringify(sanitized, null, 2));
+      }
+    }
+  }
+
+  if (config.bindings !== undefined) {
+    const bindingsMap: Record<string, { description: string; source: string }> =
+      manifest.bindings && typeof manifest.bindings === "object" && !Array.isArray(manifest.bindings)
+        ? { ...(manifest.bindings as Record<string, { description: string; source: string }>) }
+        : {};
+    for (const [name, spec] of Object.entries(config.bindings)) {
+      const relPath = bindingsMap[name]?.source ?? bindingSourcePath(name);
+      if (spec === null) {
+        delete bindingsMap[name];
+        files.delete(relPath);
+        files.delete(bindingSourcePath(name));
+      } else {
+        const targetPath = bindingSourcePath(name);
+        files.set(targetPath, spec.source);
+        bindingsMap[name] = { description: spec.description, source: targetPath };
+      }
+    }
+    if (Object.keys(bindingsMap).length > 0) manifest.bindings = bindingsMap;
+    else delete manifest.bindings;
+  }
+
+  if (config.schedules !== undefined) {
+    manifest.schedules = config.schedules;
+  }
+
+  if (Object.keys(manifest).length > 0) {
+    files.delete("flamingo.json");
+    files.set("flamingo.jsonc", JSON.stringify(manifest, null, 2));
+  } else {
+    files.delete("flamingo.jsonc");
+    files.delete("flamingo.json");
+  }
+
+  if (config.files) {
+    const entries = config.files instanceof Map ? [...config.files.entries()] : Object.entries(config.files);
+    for (const [rawKey, body] of entries) {
+      const clean = rawKey.replace(/^\/+/, "");
+      if (clean) files.set(clean, body);
+    }
+  }
+
+  return { files, apiSecrets };
+}
+
 /**
  * Push a static site tree directly to a database's Git repository (`refs/flamingo/deploy` by default)
  * over HTTP (`SELF.fetch`), replacing legacy `flamingo:pages` writes in integration tests.
@@ -93,7 +263,7 @@ export async function deployTestSiteHttp(
   if (!infoRes.ok) {
     throw new Error(`git info/refs failed (${infoRes.status}): ${await infoRes.text()}`);
   }
-  const infoText = new TextDecoder().decode(new Uint8Array(await infoRes.arrayBuffer()));
+  const infoText = textDecoder.decode(new Uint8Array(await infoRes.arrayBuffer()));
   const oldOid = parseRefOid(infoText, refName);
   const { commitOid, treeOid, body } = buildReceivePackPayload(params.files, oldOid, refName, params);
 
@@ -105,11 +275,37 @@ export async function deployTestSiteHttp(
     },
     body: new Uint8Array(body),
   });
-  const replyText = new TextDecoder().decode(new Uint8Array(await pushRes.arrayBuffer()));
+  const replyText = textDecoder.decode(new Uint8Array(await pushRes.arrayBuffer()));
   if (!pushRes.ok || !replyText.includes("unpack ok") || replyText.includes("ng ")) {
     throw new Error(`git-receive-pack failed (${pushRes.status}): ${replyText}`);
   }
   return { commitOid, treeOid, ref: refName };
+}
+
+/**
+ * Push declarative Git configuration (`flamingo.rules`, `flamingo.jsonc`, `apis/*`, `bindings/*`,
+ * `schedules`) to `refs/heads/main` over HTTP (`SELF.fetch`).
+ */
+export async function deployTestConfigHttp(
+  fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+  params: {
+    origin?: string;
+    orgId: string;
+    databaseId: string;
+    headers: Record<string, string>;
+  } & DeployTestConfigInput,
+): Promise<{ commitOid: string; treeOid: string; ref: string; apiSecrets: Array<{ apiId: string; field: string; plaintext: string }> }> {
+  const { files, apiSecrets } = buildConfigTree(params);
+  const result = await deployTestSiteHttp(fetchFn, {
+    origin: params.origin,
+    orgId: params.orgId,
+    databaseId: params.databaseId,
+    headers: params.headers,
+    ref: params.ref ?? MAIN_REF,
+    message: params.message ?? "Deploy test config",
+    files,
+  });
+  return { ...result, apiSecrets };
 }
 
 /**
@@ -123,13 +319,71 @@ export async function deployTestSiteDo(
 ): Promise<{ commitOid: string; treeOid: string; ref: string }> {
   const refName = options?.ref ?? DEPLOY_REF;
   const info = await dbStub.gitInfoRefs(auth, "git-receive-pack");
-  const infoText = new TextDecoder().decode(info.body);
+  const infoText = textDecoder.decode(info.body);
   const oldOid = parseRefOid(infoText, refName);
   const { commitOid, treeOid, body } = buildReceivePackPayload(files, oldOid, refName, options);
   const reply = await dbStub.gitReceivePack(auth, body);
-  const replyText = new TextDecoder().decode(reply.body);
+  const replyText = textDecoder.decode(reply.body);
   if (replyText.includes("ng ")) {
     throw new Error(`gitReceivePack failed: ${replyText}`);
   }
   return { commitOid, treeOid, ref: refName };
+}
+
+/**
+ * Push declarative Git configuration (`flamingo.rules`, `flamingo.jsonc`, `apis/*`, `bindings/*`,
+ * `schedules`) to `refs/heads/main` directly on a `DatabaseDO` stub.
+ *
+ * By default (`merge: true`), preserves existing files on `refs/heads/main` so incremental test
+ * setup calls (e.g. deploy rules, then add a binding, then add an API) compose cleanly. Any
+ * `{ $secret: "<plaintext>" }` fields in `apis` are stripped to `null` before committing and
+ * sealed into `_secrets` via `dbStub.setApiSecret(...)` right after the push succeeds.
+ */
+export async function deployTestConfigDo(
+  dbStub: DurableObjectStub<DatabaseDO>,
+  auth: AuthContext,
+  config: DeployTestConfigInput,
+): Promise<{ commitOid: string; treeOid: string; ref: string }> {
+  const refName = config.ref ?? MAIN_REF;
+  let baseFiles: Map<string, string | Uint8Array> | undefined;
+  if (config.merge !== false) {
+    const snapshots = await dbStub.exportGitSiteSnapshots();
+    const existing = snapshots.find((s) => s.ref === refName);
+    if (existing) {
+      baseFiles = new Map(existing.files.map((f) => [f.path, f.body]));
+    }
+  }
+  const { files, apiSecrets } = buildConfigTree(config, baseFiles);
+  const res = await deployTestSiteDo(dbStub, auth, files, {
+    ref: refName,
+    message: config.message ?? "Deploy test config",
+  });
+  for (const secret of apiSecrets) {
+    await dbStub.setApiSecret(auth, secret.apiId, secret.field, secret.plaintext);
+  }
+  return res;
+}
+
+/**
+ * Convenience wrapper for migrating `db.rulesApply(auth, bundle)` calls in tests to Git pushes
+ * on `refs/heads/main`.
+ */
+export async function applyTestRulesDo(
+  dbStub: DurableObjectStub<DatabaseDO>,
+  auth: AuthContext,
+  bundle: string | DatabaseRulesBundle,
+): Promise<{ version: number; commitOid: string }> {
+  const config: DeployTestConfigInput =
+    typeof bundle === "string"
+      ? { rules: bundle }
+      : {
+          rules: bundle.rules,
+          indexes: bundle.indexes ?? [],
+          indexedFields: bundle.indexedFields ?? [],
+          fullTextFields: bundle.fullTextFields ?? [],
+          vectorFields: bundle.vectorFields ?? [],
+        };
+  const { commitOid } = await deployTestConfigDo(dbStub, auth, config);
+  const active = await dbStub.rulesGet(auth);
+  return { version: active.version, commitOid };
 }

@@ -3,10 +3,7 @@ import { compileRules } from "@flamingo/core";
 import {
   createId,
   doNames,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   type AuthContext,
-  type QueryResponse,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { APP_ORIGIN } from "./fake-bouncer.ts";
@@ -165,30 +162,20 @@ describe("Built-in Day-1 Starter Gallery", () => {
       const summary = await backend.databaseSummary(owner, { databaseId: created.id });
       expect(summary.pages.length).toBe(starter.pages.length);
 
-      // 6. All declared outside APIs are installed in flamingo:apis.
+      // 6. All declared outside APIs are deployed from Git into _site_apis.
       if (starter.apis.length > 0) {
-        const apisRes = (await dbStub.queryRecords(owner, {
-          collection: RESERVED_APIS_COLLECTION,
-          collectionGroup: false,
-          recursive: false,
-          limit: 100,
-          explain: false,
-        })) as unknown as QueryResponse;
-        expect(apisRes.records.map((r) => r.id).sort()).toEqual(
+        const apisRes = (await backend.apisList(owner, { databaseId: created.id })) as {
+          apis: Array<{ id: string }>;
+        };
+        expect(apisRes.apis.map((r) => r.id).sort()).toEqual(
           starter.apis.map((a) => a.id).sort(),
         );
       }
 
-      // 7. All declared stored bindings are installed in flamingo:bindings and describe cleanly.
+      // 7. All declared stored bindings are deployed from Git into _site_bindings and describe cleanly.
       if (starter.bindings.length > 0) {
-        const bindingsRes = (await dbStub.queryRecords(owner, {
-          collection: RESERVED_BINDINGS_COLLECTION,
-          collectionGroup: false,
-          recursive: false,
-          limit: 100,
-          explain: false,
-        })) as unknown as QueryResponse;
-        expect(bindingsRes.records.map((r) => r.id).sort()).toEqual(
+        const bindingsRes = await backend.bindingsList(owner, { databaseId: created.id });
+        expect(bindingsRes.bindings.map((b) => b.name).sort()).toEqual(
           starter.bindings.map((b) => b.name).sort(),
         );
         const described = await backend.codeDescribe(owner, { databaseId: created.id });

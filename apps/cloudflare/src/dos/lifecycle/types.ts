@@ -11,6 +11,7 @@ import type {
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "../audit-log.ts";
 import type { DatabaseAssetsStore } from "../database-assets.ts";
+import type { DatabaseBindingsStore } from "../database-bindings.ts";
 import type { DatabaseCheckpointsStore } from "../database-checkpoints.ts";
 import type { DatabaseIndexes } from "../database-indexes.ts";
 import type { DatabaseKeyMaterial } from "../database-key-material.ts";
@@ -23,6 +24,7 @@ import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
 import type { IndexRebuild } from "../index-rebuild.ts";
 import type { QuotaUsageEvent } from "../org-quota.ts";
+import type { PageApiStore } from "../page-apis.ts";
 import type { RecordStore } from "../record-store.ts";
 import type { ScheduledTasks } from "../scheduled-tasks.ts";
 
@@ -218,6 +220,8 @@ export interface DatabaseLifecycleDependencies {
   assetsStore: Pick<DatabaseAssetsStore, "purgeAllAssets" | "listRecentAssetsSync" | "summarizeAssetsSync">;
   rolesStore: Pick<DatabaseRolesStore, "initializeSync" | "purgeSync" | "listRolesWithUpdatedAtSync">;
   rulesStore: Pick<DatabaseRulesStore, "initializeSync" | "purgeSync" | "invalidateCache" | "activeRulesBundle">;
+  pageApis: Pick<PageApiStore, "listIdsSync" | "purgeSync">;
+  bindingsStore: Pick<DatabaseBindingsStore, "purgeSync">;
   sessions: Pick<DatabaseSessionsStore, "upsertAgentSync" | "purgeSync" | "listAgentsSync" | "listRecentSessionsSync">;
   checkpoints: Pick<DatabaseCheckpointsStore, "purgeSync" | "listRecentCheckpointsSync">;
   gitStore: Pick<DatabaseGitStore, "purgeAllGitObjects" | "purgeSync" | "computeSiteSummary" | "listSitePages">;

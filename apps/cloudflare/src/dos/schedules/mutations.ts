@@ -5,14 +5,16 @@ import {
   MAX_SCHEDULES_PER_DATABASE,
   computeNextRunAt,
   parseInput,
+  type AuditActor,
   type AuthContext,
   type BindingSchedule,
+  type BindingScheduleCreate,
   type BindingScheduleCreateInput,
   type BindingScheduleUpdateInput,
 } from "@flamingo/protocol";
 import { getScheduleRowSync, syncNextAlarmSync } from "./queries.ts";
 import { assertBindingMethodExists } from "./runner.ts";
-import { generateSortableId, rowToSchedule, type ScheduleStoreContext } from "./types.ts";
+import { generateSortableId, rowToSchedule, type ScheduleRow, type ScheduleStoreContext } from "./types.ts";
 
 export async function createSchedule(
   ctx: ScheduleStoreContext,
@@ -247,4 +249,94 @@ export async function deleteSchedule(
 
   ctx.deps.broadcastInvalidation?.(["schedules", "audit"]);
   return { deleted: true, id: scheduleId };
+}
+
+/**
+ * Reconcile declarative cron schedules from `flamingo.jsonc` inside a Git push's `transactionSync()`.
+ * Matches existing schedules by `name` and preserves runtime state (`enabled`/paused, `next_run_at`,
+ * `consecutive_failures`, `last_*`, and `_binding_schedule_runs`).
+ */
+export function reconcileSchedulesFromGitSync(
+  ctx: ScheduleStoreContext,
+  specs: readonly BindingScheduleCreate[],
+  actor: AuditActor,
+  isOrgAdmin: boolean,
+  nowIso: string,
+): { changed: boolean } {
+  ctx.ensureColumnsSync();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const existingRows = ctx.deps.sql
+    .exec<ScheduleRow>("SELECT * FROM _binding_schedules")
+    .toArray();
+  const existingByName = new Map(existingRows.map((r) => [r.name, r]));
+  const nextNames = new Set(specs.map((s) => s.name));
+  let changed = false;
+
+  for (const prev of existingRows) {
+    if (!nextNames.has(prev.name)) {
+      ctx.deps.sql.exec("DELETE FROM _binding_schedule_runs WHERE schedule_id = ?", prev.id);
+      ctx.deps.sql.exec("DELETE FROM _binding_schedules WHERE id = ?", prev.id);
+      changed = true;
+    }
+  }
+
+  for (const spec of specs) {
+    const argsJson = JSON.stringify(spec.args);
+    const prev = existingByName.get(spec.name);
+    if (prev) {
+      const exprChanged = prev.schedule_expr !== spec.schedule;
+      const specChanged =
+        prev.binding_name !== spec.bindingName ||
+        prev.method !== spec.method ||
+        prev.args_json !== argsJson ||
+        exprChanged;
+      if (specChanged) {
+        const nextRunAt =
+          prev.enabled
+            ? exprChanged || prev.next_run_at === null
+              ? computeNextRunAt(spec.schedule, nowMs)
+              : Number(prev.next_run_at)
+            : null;
+        ctx.deps.sql.exec(
+          `UPDATE _binding_schedules
+           SET binding_name = ?, method = ?, args_json = ?, schedule_expr = ?, next_run_at = ?, updated_at = ?
+           WHERE id = ?`,
+          spec.bindingName,
+          spec.method,
+          argsJson,
+          spec.schedule,
+          nextRunAt,
+          nowIso,
+          prev.id,
+        );
+        changed = true;
+      }
+    } else {
+      const id = generateSortableId("sch", nowMs);
+      const nextRunAt = spec.enabled ? computeNextRunAt(spec.schedule, nowMs) : null;
+      ctx.deps.sql.exec(
+        `INSERT INTO _binding_schedules
+          (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_by, created_by_org_admin, consecutive_failures, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
+        id,
+        spec.name,
+        spec.bindingName,
+        spec.method,
+        argsJson,
+        spec.schedule,
+        spec.enabled ? 1 : 0,
+        nextRunAt,
+        actor.id,
+        isOrgAdmin ? 1 : 0,
+        nowIso,
+        nowIso,
+      );
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    syncNextAlarmSync(ctx);
+  }
+  return { changed };
 }

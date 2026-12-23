@@ -4,6 +4,7 @@ import { DEFAULT_QUERY_LIMIT, type QueryRequest, type QueryResponse, type Record
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { type DbStub, drainAlarms, dueTasks, holdAlarms, rejection, runAlarm, setupOrg } from "./encryption-helpers.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 /**
  * Index maintenance: a stale index (new field settings, a new index format, a database that
@@ -58,7 +59,7 @@ describe("index maintenance", () => {
     const org = await setupOrg("rebuild");
     const { dbStub } = await org.createDatabase("large");
     await seedOrders(dbStub, org.ownerId, 6000);
-    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }] });
+    await applyTestRulesDo(dbStub, org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }] });
 
     // Applying the rules rebuilt one batch, not the whole database: lookups stay off.
     const midway = await indexState(dbStub);
@@ -90,7 +91,7 @@ describe("index maintenance", () => {
   it("scans instead of trusting entries from an older index format, until an alarm rebuilds them", async () => {
     const org = await setupOrg("old-format");
     const { dbStub } = await org.createDatabase("orders");
-    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }] });
+    await applyTestRulesDo(dbStub, org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }] });
     await dbStub.createRecord(org.owner, "orders", { status: "rare" }, { id: "a" });
     await dbStub.createRecord(org.owner, "orders", { status: "common" }, { id: "b" });
     const rare = async () => {
@@ -113,7 +114,7 @@ describe("index maintenance", () => {
   it("never answers full-text or vector queries from a stale index", async () => {
     const org = await setupOrg("stale-search");
     const { dbStub } = await org.createDatabase("search");
-    await dbStub.rulesApply(org.owner, {
+    await applyTestRulesDo(dbStub, org.owner, {
       rules: DEFAULT_RULES_SOURCE,
       fullTextFields: [{ match: "notes/{noteId}", fields: ["text"] }],
       vectorFields: [{ match: "notes/{noteId}", fields: { embedding: { dimensions: 3, metric: "cosine" as const } } }],

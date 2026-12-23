@@ -564,9 +564,10 @@ describe("flamingo CLI: help and sign-in", () => {
     expect(overview.stdout).not.toContain("database manage");
 
     const group = await flamingo(["rules"]);
-    expect(group.stdout).toContain("rules push <rules>");
-    expect(group.stdout).toContain("rules plan");
-    expect(group.stdout).toContain("rules apply");
+    expect(group.stdout).toContain("rules status");
+    expect(group.stdout).toContain("rules test");
+    expect(group.stdout).toContain("rules audit");
+    expect(group.stdout).toContain("rules fmt <rules>");
     expect(group.stdout).not.toContain("rules inspect");
     expect(group.stdout).not.toContain("rules manage");
 
@@ -618,7 +619,7 @@ describe("flamingo CLI: help and sign-in", () => {
 });
 
 describe("flamingo CLI: rules files", () => {
-  it("converts rules between source text and JSON AST offline, and pushes either form", async () => {
+  it("parses rules source offline via `rules fmt` and `--ast`", async () => {
     const dir = await mkdtemp(join(tmpdir(), "flamingo-rules-"));
     try {
       const source = `// comments are preserved in the AST
@@ -630,45 +631,9 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
       const parsed = JSON.parse(ast.stdout) as { matches: Array<{ allows: unknown[] }> };
       expect(parsed.matches[0]!.allows).toHaveLength(1);
 
-      await writeFile(join(dir, "rules.json"), ast.stdout);
-      const fmt = await flamingo(["rules", "fmt", join(dir, "rules.json")]);
-      expect(fmt.stdout).toBe(`// comments are preserved in the AST
-match /tasks/{taskId} {
-  allow read: if request.auth != null;
-}`);
-
-      const current = {
-        version: 3,
-        rules: "",
-        ast: { functions: [], matches: [] },
-        indexes: [],
-        indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
-        fullTextFields: [],
-        vectorFields: [],
-      } as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>;
-      const applied: unknown[] = [];
-      const backend: Partial<FlamingoBackend> = {
-        rulesGet: async () => current,
-        rulesPlan: async () => ({ valid: true, diagnostics: [], indexCount: 0, indexedFieldCount: 1 }),
-        rulesApply: async (_auth, { bundle }) => {
-          applied.push(bundle);
-          return { version: 4 };
-        },
-      };
-
-      const dryRun = await flamingo(["rules", "push", join(dir, "flamingo.rules"), "--dry-run", "--db", "db_1"], backend);
-      expect(JSON.parse(dryRun.stdout)).toMatchObject({ applied: false, plan: { valid: true } });
-      expect(applied).toEqual([]);
-
-      for (const file of ["rules.json", "flamingo.rules"]) {
-        const res = await flamingo(["rules", "push", join(dir, file), "--db", "db_1"], backend);
-        expect(JSON.parse(res.stdout)).toMatchObject({ applied: true, version: 4 });
-      }
-      const indexes = { indexes: [], indexedFields: current.indexedFields, fullTextFields: [], vectorFields: [] };
-      expect(applied).toEqual([
-        { rules: parsed, ...indexes },
-        { rules: source, ...indexes },
-      ]);
+      const fmt = await flamingo(["rules", "fmt", join(dir, "flamingo.rules")]);
+      expect(fmt.code).toBe(0);
+      expect(fmt.stdout).toBe(source);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

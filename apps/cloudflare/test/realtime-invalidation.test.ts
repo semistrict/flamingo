@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   createId,
   doNames,
-  RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
   type AuthContext,
   type BindingSchedule,
@@ -12,7 +11,7 @@ import {
 import { PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { env } from "./env.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
-import { deployTestSiteDo } from "./git-site-helper.ts";
+import { applyTestRulesDo, deployTestConfigDo, deployTestSiteDo } from "./git-site-helper.ts";
 
 async function bootstrapDatabase(label: string) {
   const orgId = createId("org");
@@ -153,16 +152,15 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
       expect(pageFrame.areas).toEqual(expect.arrayContaining(["meta", "audit"]));
       expect(pageFrame.seq).toBeGreaterThanOrEqual(0);
 
-      // 2. Creating a stored binding pushes "bindings" + "meta"
-      await ctx.dbStub.createRecord(
-        ctx.ownerAuth,
-        RESERVED_BINDINGS_COLLECTION,
-        {
-          description: "Ping binding",
-          source: "export default class PING { async ping(): Promise<string> { return 'pong'; } }",
+      // 2. Deploying a stored binding via Git pushes "bindings" + "meta"
+      await deployTestConfigDo(ctx.dbStub, ctx.ownerAuth, {
+        bindings: {
+          PING: {
+            description: "Ping binding",
+            source: "export default class PING { async ping(): Promise<string> { return 'pong'; } }",
+          },
         },
-        { id: "PING" },
-      );
+      });
       const bindingFrame = await inspector.reader.nextInvalidation();
       expect(bindingFrame.areas).toEqual(expect.arrayContaining(["bindings", "meta"]));
 
@@ -209,15 +207,14 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
 
   it("pushes control-plane invalidations for roles, schedules, rules, checkpoints, rename, and external audit", async () => {
     const ctx = await bootstrapDatabase("invalidation-control-plane");
-    await ctx.dbStub.createRecord(
-      ctx.ownerAuth,
-      RESERVED_BINDINGS_COLLECTION,
-      {
-        description: "Worker binding",
-        source: "export default class JOBS { async tick(): Promise<boolean> { return true; } }",
+    await deployTestConfigDo(ctx.dbStub, ctx.ownerAuth, {
+      bindings: {
+        JOBS: {
+          description: "Worker binding",
+          source: "export default class JOBS { async tick(): Promise<boolean> { return true; } }",
+        },
       },
-      { id: "JOBS" },
-    );
+    });
 
     const inspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
 
@@ -250,7 +247,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
       expect(scheduleDeleteFrame.areas).toEqual(expect.arrayContaining(["schedules", "audit"]));
 
       // 5. rulesApply -> ["rules", "audit"]
-      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
         rules: "match /tasks/{id} { allow read: if request.auth != null; }",
       });
       const rulesFrame = await inspector.reader.nextInvalidation();
@@ -307,7 +304,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
         "index.html": "<h1>Site</h1>",
       });
       await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
-      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
         rules: "match /items/{id} { allow read: if request.auth != null; }",
       });
 
@@ -334,7 +331,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
   it("downgrades non-owner org members requesting ?mode=inspector to site mode (no invalidate frames, LiveQuery still works)", async () => {
     const ctx = await bootstrapDatabase("invalidation-non-owner");
     await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: "match /tasks/{id} { allow read: if request.auth != null; }",
     });
 
@@ -358,7 +355,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
       expect(ownerRecFrame.areas).toEqual(expect.arrayContaining(["records", "meta"]));
 
       // Control-plane mutations push invalidate ONLY to owner, never to non-owner
-      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
         rules: "match /tasks/{id} { allow read, write: if request.auth != null; }",
       });
       await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["viewer"]);
@@ -396,7 +393,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
       expect(adminRoleChange.areas).toEqual(expect.arrayContaining(["roles", "audit"]));
 
       // Subsequent control-plane and data mutations still reach admin, but NEVER reach the demoted user
-      await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
         rules: "match /items/{id} { allow read: if request.auth != null; }",
       });
       const adminRules = await adminInspector.reader.nextInvalidation();

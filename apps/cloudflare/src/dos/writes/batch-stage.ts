@@ -126,9 +126,6 @@ export function stageAndAuthorizeBatchSync(
       batchBefore,
       batchAfter,
     });
-    if (staged.op.op === "delete") {
-      deps.rulesStore.assertReservedDeleteAllowed(hydrated, staged.op.parsedDoc.collectionPath);
-    }
   }
 
   return { batchBefore, batchAfter, stagedOps };

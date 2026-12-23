@@ -124,3 +124,62 @@ export async function pushSiteDirectoryToGitDeploy(
     routes: collected.map((f) => f.route),
   };
 }
+
+export interface PushConfigToGitMainOptions {
+  gitUrl: string;
+  token: string;
+  files: ReadonlyMap<string, Uint8Array | string>;
+  ref?: string;
+  oldOid?: string;
+  message?: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+/**
+ * Push declarative database configuration files (`flamingo.rules`, `flamingo.jsonc`, `apis/*`,
+ * `bindings/*`) to `refs/heads/main` via Git Smart HTTP `git-receive-pack`.
+ */
+export async function pushConfigFilesToGitMain(
+  options: PushConfigToGitMainOptions,
+): Promise<{ ref: string; commitOid: string; treeOid: string; filesCount: number }> {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const refName = options.ref ?? "refs/heads/main";
+  const oldOid = options.oldOid ?? (await fetchCurrentRefOid(options.gitUrl, options.token, refName, fetchImpl));
+  const { rootTreeOid, objects } = buildGitTreeFromFiles(options.files);
+  const commit = createGitCommit({
+    tree: rootTreeOid,
+    parents: oldOid !== ZERO_OID ? [oldOid] : [],
+    message: options.message ?? "Sync database configuration",
+  });
+
+  const pack = buildPackfile([...objects, commit]);
+  const commandPkt = encodePktLine(`${oldOid} ${commit.oid} ${refName}\0report-status\n`);
+  const body = concatBytes([commandPkt, FLUSH_PKT, pack]);
+
+  const res = await fetchImpl(`${options.gitUrl}/git-receive-pack`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${options.token}`,
+      "Content-Type": "application/x-git-receive-pack-request",
+    },
+    body: body as BodyInit,
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new FlamingoError(
+      "INTERNAL_ERROR",
+      `Failed to push config to ${refName} (HTTP ${res.status}): ${errText}`,
+    );
+  }
+  const replyText = await res.text();
+  if (!replyText.includes("unpack ok") || !replyText.includes(`ok ${refName}`)) {
+    throw new FlamingoError("INVALID_QUERY", `Git config push to ${refName} was rejected: ${replyText}`);
+  }
+
+  return {
+    ref: refName,
+    commitOid: commit.oid,
+    treeOid: rootTreeOid,
+    filesCount: options.files.size,
+  };
+}

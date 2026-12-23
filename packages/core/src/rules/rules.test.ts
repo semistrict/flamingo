@@ -10,7 +10,7 @@ import {
   parseRules,
   parseRulesExpression,
   prepareRulesBundle,
-  printRules,
+  printExpr,
   runSecurityAudit,
   indexedFieldsFor,
   type AuthorizeInput,
@@ -223,26 +223,10 @@ match /notes/{noteId} {
     ]);
   });
 
-  it("round-trips source → JSON AST → source → identical AST", () => {
-    const original = parseRules(DEFAULT_RULES_SOURCE);
-    const tricky = parseRules(`function f(a, b) {
-  let c = a + b * 2;
-  return (a - b) * c > 0 ? !(a in [1, 2.5, 'x\\'y']) : {'k': [a, b]}['k'][0:1] == [a];
-}
-match /a/{b}/c-d/{rest=**} {
-  allow get: if f(1, 2) && request.time < timestamp.date(2030, 1, 1) + duration.value(1, 'd');
-  allow list: if resource.data.name.matches('^[a-z]+\\\\d$') && -(1 - 2) is int;
-  allow delete: if exists(/x/$(b)) == (true || false);
-  match /nested/{n} {
-    function g() { return n.size() > 0; }
-    allow read: if g();
-  }
-}`);
-    for (const ast of [original, tricky]) {
-      const json = JSON.parse(JSON.stringify(ast)) as RulesetAst;
-      const printed = printRules(json);
-      expect(stripPos(parseRules(printed))).toEqual(stripPos(ast));
-    }
+  it("prints standalone expressions with minimal parentheses via printExpr", () => {
+    const expr = parseRulesExpression("(a - b) * c > 0 ? !(a in [1, 2.5, 'x\\'y']) : {'k': [a, b]}['k'][0:1] == [a]") as RulesExpr;
+    const printed = printExpr(expr);
+    expect(stripPos(parseRulesExpression(printed))).toEqual(stripPos(expr));
   });
 
   it("parses standalone expressions with correct precedence", () => {
@@ -279,62 +263,27 @@ match /a/{b}/c-d/{rest=**} {
 /* ----------------------------- Bundles ----------------------------- */
 
 describe("rules bundles", () => {
-  it("accepts a JSON AST bundle and stores canonical source text", () => {
-    const ast: RulesetAst = {
-      functions: [],
-      matches: [
-        {
-          segments: [
-            { kind: "literal", value: "posts" },
-            { kind: "wildcard", name: "postId" },
-          ],
-          functions: [],
-          matches: [],
-          allows: [
-            {
-              methods: ["read"],
-              condition: {
-                kind: "binary",
-                op: "!=",
-                left: { kind: "member", object: { kind: "ident", name: "request" }, name: "auth" },
-                right: { kind: "null" },
-              },
-            },
-          ],
-        },
-      ],
-    };
-    const prepared = prepareRulesBundle({ rules: ast });
-    expect(prepared.ok && prepared.bundle.source).toBe(`match /posts/{postId} {
+  it("accepts Security Rules source text and compiles it", () => {
+    const source = `match /posts/{postId} {
   allow read: if request.auth != null;
 }
-`);
+`;
+    const prepared = prepareRulesBundle({ rules: source });
+    expect(prepared.ok && prepared.bundle.source).toBe(source);
   });
 
-  it("reports schema errors for malformed JSON ASTs and compile errors for bad source", () => {
-    expect(prepareRulesBundle({ rules: { matches: [{}] } })).toEqual({
+  it("rejects non-string rules input, oversized source, and compile errors", () => {
+    expect(prepareRulesBundle({ rules: { matches: [{}] } })).toMatchObject({
       ok: false,
-      diagnostics: [{ message: "rules: Invalid input" }],
+      diagnostics: [{ message: expect.stringContaining("expected string") }],
     });
     expect(prepareRulesBundle({ rules: "nope" })).toEqual({
       ok: false,
       diagnostics: [{ message: "Expected 'match' or 'function' but found 'nope'", line: 1, column: 1 }],
     });
-    // A JSON AST is held to the same size limit as source text (it is stored as its printed source).
-    const huge: RulesetAst = {
-      functions: [],
-      matches: [
-        {
-          segments: [{ kind: "literal", value: "big" }],
-          functions: [],
-          allows: [{ methods: ["read"], condition: { kind: "string", value: "x".repeat(300 * 1024) } }],
-          matches: [],
-        },
-      ],
-    };
-    expect(prepareRulesBundle({ rules: huge })).toEqual({
+    expect(prepareRulesBundle({ rules: `match /big/{id} { allow read: if '${"x".repeat(300 * 1024)}' != ''; }` })).toEqual({
       ok: false,
-      diagnostics: [{ message: "Rules source exceeds 262144 bytes" }],
+      diagnostics: [{ message: "rules: Rules source exceeds 262144 bytes" }],
     });
   });
 
@@ -447,9 +396,8 @@ describe("rules evaluation", () => {
     expect(allowed(rules, { method: "get", path: "crm:contacts/c1", auth: member("usr_bob"), resource: null })).toBe(false);
     expect(allowed(rules, { method: "list", path: "crm:contacts/c1", auth, resource: null })).toBe(true);
     expect(allowed(rules, { method: "get", path: "contacts/c1", auth, resource: null })).toBe(false);
-    const ast = parseRules("match /flamingo:pages/{pageId} { allow read; }");
-    expect(ast.matches[0]!.segments[0]).toEqual({ kind: "literal", value: "flamingo:pages" });
-    expect(printRules(ast)).toBe("match /flamingo:pages/{pageId} {\n  allow read;\n}\n");
+    const ast = parseRules("match /flamingo:apis/{apiId} { allow invoke; }");
+    expect(ast.matches[0]!.segments[0]).toEqual({ kind: "literal", value: "flamingo:apis" });
   });
 
   it("expands read/write into get, list, create, update, delete", () => {
@@ -1098,34 +1046,7 @@ describe("security audit", () => {
   });
 });
 
-describe("rules formatting comments & failing condition trace (#16592, #16590)", () => {
-  it("#16592: preserves leading, inline, and trailing comments through parseRules -> printRules", () => {
-    const src = [
-      "// Helper for org membership",
-      "function isOrgMember() {",
-      "  // Check flag",
-      "  let ok = request.auth != null; // inline let",
-      "  // Final check",
-      "  return ok && request.auth.token.flamingo.org_member == true; // inline return",
-      "}",
-      "",
-      "// Global read policy",
-      "match /{document=**} {",
-      "  // Everyone in the org may read",
-      "  allow read: if isOrgMember(); // inline allow",
-      "  // Trailing comment inside block",
-      "}",
-      "",
-      "// End of file comment",
-      "",
-    ].join("\n");
-
-    const formatted = printRules(parseRules(src));
-    expect(formatted).toBe(src);
-    // Formatting is idempotent
-    expect(printRules(parseRules(formatted))).toBe(formatted);
-  });
-
+describe("failing condition trace (#16590)", () => {
   it("#16590: trace mode reports which function or sub-condition made an allow line false", () => {
     const rules = rulesFor(`
       function isOrgMember() {

@@ -214,7 +214,10 @@ function setup(
   const usable = allowed ?? stored.map((b) => b.name);
   const runner = new CodeRunner({
     runtime,
-    listBindings: async () => stored.filter((b) => usable.includes(b.name)),
+    listBindings: async () =>
+      stored
+        .filter((b) => usable.includes(b.name))
+        .map((b) => ({ ...b, readable: db.readable(`flamingo:bindings/${b.name}`) })),
     prepareExecution: async (auth) => {
       prepared.push("execution");
       return { caller: codeCallerOf(auth), bindings: usable, allBindings: stored.map((b) => b.name) };

@@ -14,8 +14,6 @@ type RecordsRulesMethods = Pick<
   | "logsQuery"
   | "logsWatch"
   | "rulesGet"
-  | "rulesPlan"
-  | "rulesApply"
   | "rulesTest"
   | "rolesList"
   | "rolesSet"
@@ -37,11 +35,6 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
     logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
     logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
     rulesGet: (auth, input) => dbStub(auth, input.databaseId).rulesGet(auth),
-    rulesPlan: (auth, input) => dbStub(auth, input.databaseId).rulesPlan(auth, input.bundle),
-    rulesApply: (auth, input) =>
-      dbStub(auth, input.databaseId).rulesApply(auth, input.bundle, {
-        idempotencyKey: input.idempotencyKey,
-      }),
     rulesTest: (auth, { databaseId, ...input }) => dbStub(auth, databaseId).rulesTest(auth, input),
     rolesList: async (auth, input) => ({
       roles: await dbStub(auth, input.databaseId).listPrincipalRoles(auth),

@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   AssetTextEditSchema,
   BatchOperationSchema,
-  DatabaseRulesBundleSchema,
   DEFAULT_LIVE_QUERY_LIMIT,
   FullTextSearchSchema,
   LiveQueryEventTypeSchema,
@@ -22,25 +21,22 @@ import { databaseId, READ_ONLY, peekStringField, forwardIssues } from "./shared.
 export const DATA_RULES_ASSETS_COMMANDS = [
   defineCommand({
     name: "rules_inspect",
-    title: "Inspect, Validate, Test & Audit Security Rules",
+    title: "Inspect, Test & Audit Security Rules",
     description: [
-      "Read-only Security Rules, index, audit, and database role inspection (`rules:read`; choose `action`, default `'get'`):",
-      "`get` — read the active Security Rules (source + JSON AST), `indexes`, `indexedFields`, `fullTextFields`, and `vectorFields`;",
-      "`plan` — compile a proposed `bundle` without applying and return diagnostics with line/column;",
+      "Read-only Security Rules, index, and audit inspection (`rules:read`; choose `action`, default `'get'`). Security Rules and indexes are deployed via Git (`flamingo.rules` and `flamingo.jsonc`):",
+      "`get` — read the active Security Rules source, parsed AST, `indexes`, `indexedFields`, `fullTextFields`, and `vectorFields`;",
       "`test` — simulate `method` + `path` against active or draft `rules` with simulated `auth`, stored `resource`, and `requestData`;",
-      "`audit` — audit active rules for compile errors, overly broad writes, and empty rulesets;",
-      "`roles` — list all database-scoped roles (`request.auth.token.flamingo.roles`) granted to principals in this database.",
+      "`audit` — audit active rules for compile errors, overly broad writes, and empty rulesets.",
     ].join(" "),
     requiredScopes: ["rules:read"],
     input: z
       .object({
         databaseId,
         action: z
-          .enum(["get", "plan", "test", "audit", "roles"])
+          .enum(["get", "test", "audit"])
           .default("get")
           .describe("Rules inspection action (default 'get')."),
-        bundle: DatabaseRulesBundleSchema.optional().describe("For action='plan': proposed Security Rules and field settings bundle."),
-        method: RulesTestInputSchema.shape.method.optional().describe("For action='test': operation method (read/get/list/write/create/update/delete/invoke)."),
+        method: RulesTestInputSchema.shape.method.optional().describe("For action='test': operation method (get/list/create/update/delete/invoke)."),
         path: RulesTestInputSchema.shape.path.optional().describe("For action='test': document path, e.g. 'users/usr_1/notes/n1'."),
         rules: RulesTestInputSchema.shape.rules.describe("For action='test': optional draft rules source to test instead of active rules."),
         auth: RulesTestInputSchema.shape.auth.describe("For action='test': simulate a member with optional teams, teamLeads and isGuest (omitted = caller)."),
@@ -48,9 +44,6 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         requestData: RulesTestInputSchema.shape.requestData.describe("For action='test': incoming write data (request.resource.data)."),
       })
       .superRefine((input, ctx) => {
-        if (input.action === "plan" && input.bundle === undefined) {
-          ctx.addIssue({ code: "custom", path: ["bundle"], message: "bundle is required for action='plan'." });
-        }
         if (input.action === "test") {
           const parsed = RulesTestInputSchema.safeParse({
             method: input.method,
@@ -68,8 +61,6 @@ export const DATA_RULES_ASSETS_COMMANDS = [
       switch (input.action) {
         case "get":
           return backend.rulesGet(auth, { databaseId: input.databaseId });
-        case "plan":
-          return backend.rulesPlan(auth, { databaseId: input.databaseId, bundle: input.bundle! });
         case "test":
           return backend.rulesTest(auth, {
             databaseId: input.databaseId,
@@ -82,53 +73,49 @@ export const DATA_RULES_ASSETS_COMMANDS = [
           });
         case "audit":
           return backend.securityAudit(auth, { databaseId: input.databaseId });
-        case "roles":
-          return backend.rolesList(auth, { databaseId: input.databaseId });
       }
     },
   }),
 
   defineCommand({
-    name: "rules_manage",
-    title: "Apply Security Rules & Database Roles",
+    name: "roles_manage",
+    title: "Manage Database Roles",
     description: [
-      "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
-      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`); pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries bump the rules version);",
-      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...`, `agt_...`, `tm_...` or `team:<slug>`).",
-      "Tip: with shell access, use `npx @semistrict/flamingo pull` / `sync` (or `rules pull` / `rules push`) to edit `flamingo.rules` locally with validation and an automatic checkpoint.",
+      "Inspect or mutate database-scoped roles (`request.auth.token.flamingo.roles`):",
+      "`action: 'list'` (`rules:read`) — list all database-scoped roles granted to principals in this database;",
+      "`action: 'set'` (`rules:write`) — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...`, `agt_...`, `tm_...` or `team:<slug>`).",
     ].join(" "),
-    requiredScopes: ["rules:write"],
+    requiredScopes: [["rules:read", "rules:write"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "list") {
+        assertScopes(auth, "roles_manage", ["rules:read"]);
+      } else if (action === "set") {
+        assertScopes(auth, "roles_manage", ["rules:write"]);
+      }
+    },
     input: z
       .object({
         databaseId,
-        action: z.enum(["apply", "set_roles"]).describe("Rules or role write operation."),
-        bundle: DatabaseRulesBundleSchema.optional().describe("For action='apply': Security Rules and index settings bundle."),
-        idempotencyKey: z.string().min(1).optional().describe("For action='apply': idempotency key for safe retries."),
-        principalId: z.string().min(1).optional().describe("For action='set_roles': user, agent or team ID, or team:<slug> (e.g. team:engineering)."),
-        roles: z.array(z.string().min(1)).optional().describe("For action='set_roles': roles to assign (replaces existing; pass [] to clear)."),
+        action: z.enum(["list", "set"]).describe("Database role operation."),
+        principalId: z.string().min(1).optional().describe("For action='set': user, agent or team ID, or team:<slug> (e.g. team:engineering)."),
+        roles: z.array(z.string().min(1)).optional().describe("For action='set': roles to assign (replaces existing; pass [] to clear)."),
       })
       .superRefine((input, ctx) => {
-        if (input.action === "apply" && input.bundle === undefined) {
-          ctx.addIssue({ code: "custom", path: ["bundle"], message: "bundle is required for action='apply'." });
-        }
-        if (input.action === "set_roles") {
-          if (!input.principalId) ctx.addIssue({ code: "custom", path: ["principalId"], message: "principalId is required for action='set_roles'." });
-          if (input.roles === undefined) ctx.addIssue({ code: "custom", path: ["roles"], message: "roles is required for action='set_roles'." });
+        if (input.action === "set") {
+          if (!input.principalId) ctx.addIssue({ code: "custom", path: ["principalId"], message: "principalId is required for action='set'." });
+          if (input.roles === undefined) ctx.addIssue({ code: "custom", path: ["roles"], message: "roles is required for action='set'." });
         }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     run: (backend, auth, input): Promise<unknown> => {
-      if (input.action === "set_roles") {
-        return backend.rolesSet(auth, {
-          databaseId: input.databaseId,
-          principalId: input.principalId!,
-          roles: input.roles!,
-        });
+      if (input.action === "list") {
+        return backend.rolesList(auth, { databaseId: input.databaseId });
       }
-      return backend.rulesApply(auth, {
+      return backend.rolesSet(auth, {
         databaseId: input.databaseId,
-        bundle: input.bundle!,
-        ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+        principalId: input.principalId!,
+        roles: input.roles!,
       });
     },
   }),

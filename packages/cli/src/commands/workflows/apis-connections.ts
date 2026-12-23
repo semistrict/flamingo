@@ -3,9 +3,7 @@ import {
   ConnectionNameSchema,
   FlamingoError,
   isValidApiId,
-  parseDocumentPath,
 } from "@flamingo/protocol";
-import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 
 const CATEGORY = "Outside APIs & Secrets" as const;
@@ -46,14 +44,25 @@ function parseApiId(raw: string | undefined): string {
 }
 
 function parseSecretPath(raw: string | undefined): string {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  const trimmed = typeof raw === "string" ? raw.trim().replace(/^\/+|\/+$/g, "") : "";
   if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "Provide a non-empty document <path> (e.g. 'flamingo:apis/github').", {
+    throw new FlamingoError("INVALID_QUERY", "Provide a non-empty API path (e.g. 'flamingo:apis/github').", {
       details: { field: "path", value: raw },
-      hint: "Pass a document path with an even number of segments, e.g. 'flamingo:apis/github'.",
+      hint: "Pass an outside API path such as 'flamingo:apis/github'.",
     });
   }
-  return parseDocumentPath(trimmed).documentPath;
+  const match = /^flamingo:apis\/([^/]+)$/.exec(trimmed);
+  if (!match || !isValidApiId(match[1]!)) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid secret target path '${raw ?? ""}': expected 'flamingo:apis/<id>'.`,
+      {
+        details: { field: "path", value: raw },
+        hint: "Pass an installed outside API path such as 'flamingo:apis/github'.",
+      },
+    );
+  }
+  return `flamingo:apis/${match[1]!}`;
 }
 
 function parseSecretField(raw: string | undefined): string {
@@ -226,38 +235,6 @@ const apisGetCommand: CliCommand = {
   },
 };
 
-const apisRemoveCommand: CliCommand = {
-  path: ["apis", "remove"],
-  category: CATEGORY,
-  summary: "Uninstall an outside API from flamingo:apis (deleting its secrets and OAuth connections)",
-  supportsDryRun: true,
-  description:
-    "Shortcut for apis_manage({ action: 'remove', databaseId, id }). Requires confirmation (or --force in non-interactive mode); pass --dry-run to validate and preview offline.",
-  positionals: [{ name: "id" }],
-  async run(ctx, { positionals: [rawId], options }) {
-    const id = parseApiId(rawId);
-    const actionPayload = {
-      action: "remove" as const,
-      id,
-    };
-    if (options["dry-run"] === true) {
-      printApisDryRun(ctx, "apis remove", actionPayload);
-      return;
-    }
-    const databaseId = await requireDatabaseId(ctx);
-    const confirmed = await confirmDestructiveAction(ctx, `apis remove ${databaseId} ${id}`, {
-      force: options.force === true,
-      supportsDryRun: true,
-    });
-    if (!confirmed) return 1;
-    const result = await (await ctx.connect()).call("apis_manage", {
-      databaseId,
-      ...actionPayload,
-    });
-    printJson(ctx.io, result);
-  },
-};
-
 const apisRequestSecretCommand: CliCommand = {
   path: ["apis", "request-secret"],
   category: CATEGORY,
@@ -301,6 +278,5 @@ export const APIS_CONNECTIONS_COMMANDS: readonly CliCommand[] = [
   connectionsGetCommand,
   apisListCommand,
   apisGetCommand,
-  apisRemoveCommand,
   apisRequestSecretCommand,
 ] as const;

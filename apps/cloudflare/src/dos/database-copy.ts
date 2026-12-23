@@ -1,11 +1,9 @@
 import {
+  bindingSourceFile,
   FlamingoError,
   MAX_BATCH_OPS,
   MAX_TEMPLATE_DATA_BYTES,
   MAX_TEMPLATE_RECORDS,
-  parseBindingDefinition,
-  RESERVED_APIS_COLLECTION,
-  RESERVED_BINDINGS_COLLECTION,
   type AuditActor,
   type AuthContext,
   type BatchOperation,
@@ -31,11 +29,14 @@ import {
   extractDbRefs,
   isDatabaseOwner,
   mapDbRefs,
+  prepareRulesBundle,
   stripSecrets,
+  type PreparedRulesBundle,
 } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
 import type { DatabaseQueryRunner } from "./database-query-runner.ts";
+import { DEPLOY_REF } from "./git-site-serving.ts";
 import type { RecordStore } from "./record-store.ts";
 
 /**
@@ -107,14 +108,13 @@ export interface DatabaseCopyDependencies {
   queryRunner: Pick<DatabaseQueryRunner, "canReadAndListSync">;
   actorFromAuth(auth: AuthContext): AuditActor;
   loadRulesBundleSync(): DatabaseRulesBundle;
-  installRulesBundle(auth: AuthContext, bundle: DatabaseRulesBundle): Promise<unknown>;
-  rulesApply(auth: AuthContext, bundle: StarterImportPayload["rules"]): Promise<unknown>;
+  activateRulesFromGitSync(bundle: PreparedRulesBundle, actor: AuditActor, nowIso: string): unknown;
   openCopySource(
     orgId: string,
     databaseId: string,
   ): {
     exportCopyPage(cursor: string | null, reader: AuthContext | null): Promise<DatabaseCopyPage>;
-    exportGitSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null>;
+    exportGitSiteSnapshots(): Promise<Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }>>;
   };
   createRecord(
     auth: AuthContext,
@@ -128,6 +128,8 @@ export interface DatabaseCopyDependencies {
     files: ReadonlyMap<string, Uint8Array | string>;
     message?: string;
     syncOrg?: boolean;
+    actor?: AuditActor;
+    isOrgAdmin?: boolean;
   }): Promise<void>;
   syncSiteSummaryToOrg(meta: Pick<DatabaseCopyMeta, "orgId" | "databaseId">): Promise<void>;
 }
@@ -287,13 +289,45 @@ export class DatabaseCopyStore {
 
   private async copyFrom(auth: AuthContext, manifest: DatabaseCopyManifest): Promise<DatabaseCopyResult> {
     const meta = this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "fill this database with a copy");
+    const hydrated = this.deps.assertOwner(auth, "fill this database with a copy");
     if (this.deps.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
-    await this.deps.installRulesBundle(auth, manifest.bundle);
 
+    const actor = this.deps.actorFromAuth(hydrated);
+    const isOrgAdmin = Boolean(hydrated.member?.roles.includes("admin"));
     const source = this.deps.openCopySource(manifest.sourceOrgId, manifest.sourceDatabaseId);
+    const snapshots = await source.exportGitSiteSnapshots();
+    const configSnapshots = snapshots.filter((s) => s.ref !== DEPLOY_REF);
+    const deploySnapshots = snapshots.filter((s) => s.ref === DEPLOY_REF);
+
+    if (configSnapshots.length > 0) {
+      for (const snap of configSnapshots) {
+        const siteFiles = new Map<string, Uint8Array>();
+        for (const file of snap.files) siteFiles.set(file.path, file.body);
+        await this.deps.commitSiteFiles({
+          ref: snap.ref,
+          files: siteFiles,
+          message: "Copy site configuration",
+          syncOrg: false,
+          actor,
+          isOrgAdmin,
+        });
+      }
+    } else {
+      const prepared = prepareRulesBundle(manifest.bundle);
+      if (!prepared.ok) {
+        const summary = prepared.diagnostics.map((d) => d.message).join("; ");
+        throw new FlamingoError("INVALID_RULES", `Invalid rules bundle in copy manifest: ${summary}`, {
+          details: { diagnostics: prepared.diagnostics },
+        });
+      }
+      const nowIso = new Date().toISOString();
+      this.deps.transactionSync(() => {
+        this.deps.activateRulesFromGitSync(prepared.bundle, actor, nowIso);
+      });
+    }
+
     // References to the source itself now mean this copy (re-enriched on write).
     const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
       ref.$dbRef === manifest.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
@@ -325,16 +359,13 @@ export class DatabaseCopyStore {
       });
     }
     result.assets = copiedAssets.size;
-    const siteSnapshot = await source.exportGitSiteSnapshot();
-    if (siteSnapshot && siteSnapshot.files.length > 0) {
+    for (const snap of deploySnapshots) {
       const siteFiles = new Map<string, Uint8Array>();
-      for (const file of siteSnapshot.files) {
-        siteFiles.set(file.path, file.body);
-      }
+      for (const file of snap.files) siteFiles.set(file.path, file.body);
       await this.deps.commitSiteFiles({
-        ref: siteSnapshot.ref,
+        ref: snap.ref,
         files: siteFiles,
-        message: "Copy hosted site",
+        message: "Copy deployed site assets",
         syncOrg: false,
       });
     }
@@ -376,50 +407,40 @@ export class DatabaseCopyStore {
 
   private async fillStarter(auth: AuthContext, payload: StarterImportPayload): Promise<void> {
     const meta = this.deps.assertOrg(auth);
-    this.deps.assertOwner(auth, "fill this database with a starter");
+    const hydrated = this.deps.assertOwner(auth, "fill this database with a starter");
     if (this.deps.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a starter.");
     }
 
-    // 1. Apply Security Rules & index specs first so seeded documents are indexed on insert.
-    await this.deps.rulesApply(auth, payload.rules);
+    // 1. Commit starter Security Rules, index specs, APIs, bindings, and hosted site files to Git
+    //    (`refs/heads/main`) first so config activates before seeded documents are inserted.
+    const files = new Map<string, string>();
+    files.set("flamingo.rules", payload.rules.rules);
 
-    // 2. Seed initial documents in MAX_BATCH_OPS chunks.
-    if (payload.seed.length > 0) {
-      const operations: BatchOperation[] = payload.seed.map((doc) => ({
-        op: "create",
-        collection: doc.collection,
-        ...(doc.id ? { id: doc.id } : {}),
-        data: doc.data,
-      }));
-      for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-        await this.deps.batch(auth, operations.slice(i, i + MAX_BATCH_OPS));
-      }
-    }
+    const manifest: Record<string, unknown> = {};
+    if (payload.rules.indexes.length > 0) manifest.indexes = payload.rules.indexes;
+    if (payload.rules.indexedFields.length > 0) manifest.indexedFields = payload.rules.indexedFields;
+    if (payload.rules.fullTextFields.length > 0) manifest.fullTextFields = payload.rules.fullTextFields;
+    if (payload.rules.vectorFields.length > 0) manifest.vectorFields = payload.rules.vectorFields;
 
-    // 3. Install outside API declarations (`flamingo:apis`).
     for (const { id, api } of payload.apis) {
-      await this.deps.createRecord(auth, RESERVED_APIS_COLLECTION, api as unknown as Record<string, unknown>, {
-        id,
-        _quiet: true,
-      });
+      files.set(`apis/${id}.jsonc`, JSON.stringify(api, null, 2));
     }
 
-    // 4. Install stored bindings (`flamingo:bindings`).
-    for (const binding of payload.bindings) {
-      const data: Record<string, unknown> = parseBindingDefinition(binding.name, {
-        description: binding.description,
-        source: binding.source,
-      });
-      await this.deps.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
-        id: binding.name,
-        _quiet: true,
-      });
+    if (payload.bindings.length > 0) {
+      const bindingsManifest: Record<string, { description: string; source: string }> = {};
+      for (const binding of payload.bindings) {
+        const sourcePath = bindingSourceFile(binding.name);
+        files.set(sourcePath, binding.source);
+        bindingsManifest[binding.name] = {
+          description: binding.description,
+          source: sourcePath,
+        };
+      }
+      manifest.bindings = bindingsManifest;
     }
 
-    // 5. Commit starter hosted site files to Git (`refs/heads/main`) and sync `hasSite` & `siteRoute` to OrgDO.
     if (payload.pages.length > 0) {
-      const files = new Map<string, string>();
       const siteConfig: Record<string, unknown> = { dir: "pages" };
       for (const page of payload.pages) {
         const cleanRoute = page.route.replace(/^\/+/, "");
@@ -445,13 +466,35 @@ export class DatabaseCopyStore {
           siteConfig.spa = true;
         }
       }
-      if (Object.keys(siteConfig).length > 1) {
-        files.set("flamingo.jsonc", JSON.stringify({ site: siteConfig }, null, 2));
-      }
-      await this.deps.commitSiteFiles({ files, message: "Seed starter site", syncOrg: true });
-    } else {
-      await this.deps.syncSiteSummaryToOrg(meta);
+      manifest.site = siteConfig;
     }
+
+    if (Object.keys(manifest).length > 0) {
+      files.set("flamingo.jsonc", JSON.stringify(manifest, null, 2));
+    }
+
+    await this.deps.commitSiteFiles({
+      files,
+      message: "Seed starter site",
+      syncOrg: false,
+      actor: this.deps.actorFromAuth(hydrated),
+      isOrgAdmin: Boolean(hydrated.member?.roles.includes("admin")),
+    });
+
+    // 2. Seed initial documents in MAX_BATCH_OPS chunks.
+    if (payload.seed.length > 0) {
+      const operations: BatchOperation[] = payload.seed.map((doc) => ({
+        op: "create",
+        collection: doc.collection,
+        ...(doc.id ? { id: doc.id } : {}),
+        data: doc.data,
+      }));
+      for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
+        await this.deps.batch(auth, operations.slice(i, i + MAX_BATCH_OPS));
+      }
+    }
+
+    await this.deps.syncSiteSummaryToOrg(meta);
   }
 }
 

@@ -1,13 +1,18 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { createClient, type FlamingoClient } from "@flamingo/client";
 import type {
   ActiveRulesBundle,
   AssetIntentResponse,
   DatabaseRulesBundle,
   QueryResponse,
-  RulesApplyResult,
-  RulesPlanResult,
 } from "@flamingo/protocol";
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Talking to a running Flamingo Worker through its public interfaces only: the platform bootstrap
@@ -272,11 +277,34 @@ export function bundleOf(active: ActiveRulesBundle): DatabaseRulesBundle {
   };
 }
 
-/** Apply `bundle`, the way a client does: `rules_inspect(plan)` first (failing on its diagnostics), then `rules_manage(apply)`. */
-export async function planAndApply(org: Org, databaseId: string, bundle: DatabaseRulesBundle): Promise<RulesApplyResult> {
-  const plan = await org.mcp.call<RulesPlanResult>("rules_inspect", { databaseId, action: "plan", bundle });
-  if (!plan.valid) throw new Error(`rules_inspect(plan) reported: ${plan.diagnostics.map((d) => d.message).join("; ")}`);
-  return org.mcp.call<RulesApplyResult>("rules_manage", { databaseId, action: "apply", bundle });
+/** Deploy `bundle` (`flamingo.rules` + `flamingo.jsonc`) via Git push to `refs/heads/main`. */
+export async function planAndApply(org: Org, databaseId: string, bundle: DatabaseRulesBundle): Promise<ActiveRulesBundle> {
+  const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-git-"));
+  const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/dbs/${encodeURIComponent(databaseId)}/git`;
+  const authHeader = `http.extraHeader=Authorization: Bearer ${org.token}`;
+  const git = (args: string[]) => execFileAsync("git", ["-c", authHeader, ...args], { cwd: dir });
+  try {
+    await git(["init", "-b", "main"]);
+    await git(["config", "user.name", "E2E"]);
+    await git(["config", "user.email", "e2e@flamingo.test"]);
+    await git(["remote", "add", "origin", remoteUrl]);
+    await git(["fetch", "origin", "main"]).catch(() => {});
+    await git(["reset", "--hard", "FETCH_HEAD"]).catch(() => {});
+    await writeFile(join(dir, "flamingo.rules"), bundle.rules, "utf8");
+    const manifest: Record<string, unknown> = {
+      ...(bundle.indexes && bundle.indexes.length > 0 ? { indexes: bundle.indexes } : {}),
+      ...(bundle.indexedFields && bundle.indexedFields.length > 0 ? { indexedFields: bundle.indexedFields } : {}),
+      ...(bundle.fullTextFields && bundle.fullTextFields.length > 0 ? { fullTextFields: bundle.fullTextFields } : {}),
+      ...(bundle.vectorFields && bundle.vectorFields.length > 0 ? { vectorFields: bundle.vectorFields } : {}),
+    };
+    await writeFile(join(dir, "flamingo.jsonc"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    await git(["add", "flamingo.rules", "flamingo.jsonc"]);
+    await git(["commit", "--allow-empty", "-m", "Update rules and indexes"]);
+    await git(["push", "origin", "HEAD:refs/heads/main"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  return rulesGet(org, databaseId);
 }
 
 /** Apply the rules in force with `change` made to their field settings. */
@@ -284,7 +312,7 @@ export async function changeFieldSettings(
   org: Org,
   databaseId: string,
   change: (bundle: DatabaseRulesBundle) => DatabaseRulesBundle,
-): Promise<RulesApplyResult> {
+): Promise<ActiveRulesBundle> {
   return planAndApply(org, databaseId, change(bundleOf(await rulesGet(org, databaseId))));
 }
 

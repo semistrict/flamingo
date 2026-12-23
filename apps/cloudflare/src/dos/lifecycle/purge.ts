@@ -179,6 +179,8 @@ export async function purgeAllData(
         `);
         deps.rolesStore.purgeSync();
         deps.rulesStore.purgeSync();
+        deps.pageApis.purgeSync();
+        deps.bindingsStore.purgeSync();
         deps.sessions.purgeSync();
         deps.checkpoints.purgeSync();
         deps.gitStore.purgeSync();

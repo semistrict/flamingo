@@ -161,40 +161,6 @@ function makeMockBackend() {
       const db = getDb(input.databaseId);
       return db.rules;
     },
-    rulesPlan: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push("rules_plan");
-      if (db.planDiagnostics) return { valid: false, diagnostics: db.planDiagnostics, indexCount: 0, indexedFieldCount: 0 };
-      return {
-        valid: true,
-        diagnostics: [],
-        indexCount: input.bundle.indexes?.length ?? 0,
-        indexedFieldCount: input.bundle.indexedFields?.length ?? 0,
-      };
-    },
-    rulesApply: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push("rules_apply");
-      db.rules = {
-        ...db.rules,
-        version: db.rules.version + 1,
-        rules: typeof input.bundle.rules === "string" ? input.bundle.rules : db.rules.rules,
-        indexes: (input.bundle.indexes ?? []).map((idx) => ({
-          ...idx,
-          collectionGroup: Boolean(idx.collectionGroup),
-          fields: idx.fields.map((f) => ({ field: f.field, dir: f.dir ?? "asc" })),
-        })),
-        indexedFields: input.bundle.indexedFields ?? [],
-        fullTextFields: input.bundle.fullTextFields ?? [],
-        vectorFields: (input.bundle.vectorFields ?? []).map((v) => ({
-          match: v.match,
-          fields: Object.fromEntries(
-            Object.entries(v.fields).map(([k, spec]) => [k, { dimensions: spec.dimensions, metric: spec.metric ?? "cosine" }]),
-          ),
-        })),
-      };
-      return { version: db.rules.version };
-    },
     apisList: async (_auth, input) => {
       const db = getDb(input.databaseId);
       return {
@@ -202,54 +168,9 @@ function makeMockBackend() {
         apis: [...db.apis.entries()].map(([id, data]) => ({ id, ...data })),
       };
     },
-    apisInstall: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push(`apis_install:${input.id}`);
-      const existing = db.apis.get(input.id);
-      const transformSecrets = (val: unknown, prev: unknown): unknown => {
-        if (val && typeof val === "object" && !Array.isArray(val)) {
-          const obj = val as Record<string, unknown>;
-          if ("$secret" in obj && typeof obj.$secret === "string") {
-            return { $secret: true, hint: `…${obj.$secret.slice(-4)}`, setAt: "2026-01-01T00:00:00.000Z" };
-          }
-          if ("$secret" in obj && obj.$secret === true) {
-            if (!prev || typeof prev !== "object" || (prev as Record<string, unknown>).$secret !== true) {
-              throw new FlamingoError("INVALID_QUERY", "Tried to keep missing secret");
-            }
-            return prev;
-          }
-          const prevObj = prev && typeof prev === "object" ? (prev as Record<string, unknown>) : {};
-          return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, transformSecrets(v, prevObj[k])]));
-        }
-        return val;
-      };
-      const stored = transformSecrets(input.api, existing) as Record<string, unknown>;
-      db.apis.set(input.id, stored);
-      return { id: input.id, path: `flamingo:apis/${input.id}`, api: stored, unsetSecrets: [] };
-    },
-    apisRemove: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push(`apis_remove:${input.id}`);
-      db.apis.delete(input.id);
-      return { deleted: true, path: `flamingo:apis/${input.id}` };
-    },
     bindingsList: async (_auth, input) => ({
       bindings: [...getDb(input.databaseId).bindings.values()].sort((a, b) => a.name.localeCompare(b.name)),
     }),
-    bindingsInstall: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push(`bindings_install:${input.name}`);
-      const version = (db.bindings.get(input.name)?.version ?? 0) + 1;
-      const { description, source } = input.binding;
-      db.bindings.set(input.name, { name: input.name, description, source, version, updatedAt: "2026-01-01T00:00:00.000Z" });
-      return { name: input.name, path: `flamingo:bindings/${input.name}`, version };
-    },
-    bindingsRemove: async (_auth, input) => {
-      const db = getDb(input.databaseId);
-      db.calls.push(`bindings_remove:${input.name}`);
-      db.bindings.delete(input.name);
-      return { deleted: true, path: `flamingo:bindings/${input.name}` };
-    },
     templatesList: async () => [...dbs.values()].map((d) => d.template).filter(Boolean) as DatabaseTemplateInfo[],
     databaseTemplateSet: async (_auth, input) => {
       const db = getDb(input.databaseId);
@@ -463,25 +384,29 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(diffJson.pages.uploaded).toBe(4);
     expect(mock.dbs.get("db_live")!.checkpoints.length).toBe(0);
 
-    // 3. `flamingo sync` takes an automatic safety checkpoint and applies all sections
-    const sync1 = await run(["sync", projectDir, "--db", "db_live"], {
+    // 3. `flamingo sync` without a Git remote refuses declarative config mutation and directs users to Git push
+    const configBlocked = await run(["sync", projectDir, "--db", "db_live"], {
       transport: mock.transport,
       fetch: mock.mockFetch,
       env: { GH_SECRET: "super-secret-value-9999" },
     });
-    expect(sync1.code).toBe(0);
-    const sync1Json = JSON.parse(sync1.stdout) as {
+    expect(configBlocked.code).toBe(1);
+    expect(configBlocked.stderr).toContain("deployed via Git");
+
+    // 4. `flamingo sync --only pages` takes an automatic safety checkpoint and applies pages
+    const syncPages = await run(["sync", projectDir, "--db", "db_live", "--only", "pages"], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(syncPages.code, syncPages.stderr).toBe(0);
+    const syncPagesJson = JSON.parse(syncPages.stdout) as {
       hasChanges: boolean;
       checkpointId?: string;
-      rules: { applied: boolean; version: number };
-      apis: { installed: string[] };
       pages: { uploaded: number };
     };
-    expect(sync1Json.hasChanges).toBe(true);
-    expect(sync1Json.checkpointId).toBe("cp_1");
-    expect(sync1Json.rules.applied).toBe(true);
-    expect(sync1Json.apis.installed).toEqual(["github"]);
-    expect(sync1Json.pages.uploaded).toBe(4);
+    expect(syncPagesJson.hasChanges).toBe(true);
+    expect(syncPagesJson.checkpointId).toBe("cp_2");
+    expect(syncPagesJson.pages.uploaded).toBe(4);
 
     // Verify per-route override reached flamingo:pages
     const liveDb = mock.dbs.get("db_live")!;
@@ -489,45 +414,27 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(embedRec?.data.hideChrome).toBe(true);
     expect(embedRec?.data.theme).toBe("none");
 
-    // 4. Switch local API secret to `null` (Git-safe) and re-sync: live secret is preserved & no-op!
-    await writeFile(
-      join(projectDir, "apis", "github.jsonc"),
-      `{
-  "name": "GitHub",
-  "hosts": ["api.github.com"],
-  "auth": {
-    "type": "oauth2",
-    "preset": "github",
-    "clientId": "Iv1.abc",
-    "clientSecret": null,
-  },
-}
-`,
-    );
-
-    const sync2 = await run(["sync", projectDir, "--db", "db_live"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(sync2.code).toBe(0);
-    const sync2Json = JSON.parse(sync2.stdout) as {
-      hasChanges: boolean;
-      checkpointId?: string;
-      apis: { installed: string[]; unchanged: string[]; preservedSecrets: string[] };
-      pages: { uploaded: number; unchanged: number };
+    // Simulate Git-deployed rules + API (with masked secret hint) on live DB, then verify pull & diff
+    liveDb.rules = {
+      ...liveDb.rules,
+      version: 2,
+      rules: await readFile(join(projectDir, "flamingo.rules"), "utf8"),
+      indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
     };
-    expect(sync2Json.hasChanges).toBe(false);
-    expect(sync2Json.checkpointId).toBeUndefined();
-    expect(sync2Json.apis.installed).toEqual([]);
-    expect(sync2Json.apis.unchanged).toEqual(["github"]);
-    expect(sync2Json.apis.preservedSecrets).toContain("github.auth.clientSecret");
-    expect(sync2Json.pages.uploaded).toBe(0);
-    expect(sync2Json.pages.unchanged).toBe(4);
-
-    // Live secret is still intact with hint `…9999`
-    const storedAuth = (liveDb.apis.get("github")!.auth as { clientSecret: { $secret: true; hint: string } }).clientSecret;
-    expect(storedAuth.$secret).toBe(true);
-    expect(storedAuth.hint).toBe("…9999");
+    liveDb.apis.set("github", {
+      name: "GitHub",
+      hosts: ["api.github.com"],
+      paths: ["/"],
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+      auth: {
+        type: "oauth2",
+        preset: "github",
+        clientId: "Iv1.abc",
+        clientSecret: { $secret: true, hint: "…9999", setAt: "2026-01-01T00:00:00.000Z" },
+        scopes: [],
+        tokens: "viewer",
+      },
+    });
 
     // 5. `flamingo pull` into a brand-new directory reproduces the entire project and diffs cleanly!
     const pulledDir = join(tmpDir, "pulled-board");
@@ -555,7 +462,7 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(JSON.parse(diffPulled.stdout).hasChanges).toBe(false);
   });
 
-  it("supports `flamingo sync --create --seed` and `--prune`", async () => {
+  it("supports `flamingo sync --create --seed` for pages and seed documents", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "seeded-app");
     await mkdir(join(projectDir, "pages"), { recursive: true });
@@ -565,13 +472,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
   "schemaVersion": 1,
   "name": "seeded-app",
   "pages": { "dir": "pages", "spa": true },
-  "apis": {
-    "weather": {
-      "name": "Weather",
-      "hosts": ["api.open-meteo.com"],
-      "auth": { "type": "none" },
-    },
-  },
   "seed": "seed.jsonc",
 }
 `,
@@ -592,17 +492,15 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
       transport: mock.transport,
       fetch: mock.mockFetch,
     });
-    expect(createSync.code).toBe(0);
+    expect(createSync.code, createSync.stderr).toBe(0);
     const createdJson = JSON.parse(createSync.stdout) as {
       databaseId: string;
       createdDatabase: boolean;
       seed: { created: number; skipped: number };
-      apis: { installed: string[] };
     };
     expect(createdJson.createdDatabase).toBe(true);
     expect(createdJson.databaseId).toBe("db_created_1");
     expect(createdJson.seed).toEqual({ created: 1, skipped: 0, total: 1 });
-    expect(createdJson.apis.installed).toEqual(["weather"]);
 
     // .flamingo.json was bound automatically; re-running --seed skips existing doc
     const reseed = await run(["sync", "--seed"], {
@@ -612,29 +510,9 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     });
     expect(reseed.code).toBe(0);
     expect(JSON.parse(reseed.stdout).seed).toEqual({ created: 0, skipped: 1, total: 1 });
-
-    // Removing API from manifest and running `sync --prune` deletes it from live DB
-    await writeFile(
-      join(projectDir, "flamingo.jsonc"),
-      `{
-  "schemaVersion": 1,
-  "name": "seeded-app",
-  "pages": { "dir": "pages", "spa": true },
-  "apis": {},
-}
-`,
-    );
-    const pruned = await run(["sync", "--prune", "--force"], {
-      cwd: projectDir,
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(pruned.code).toBe(0);
-    expect(JSON.parse(pruned.stdout).apis.removed).toEqual(["weather"]);
-    expect(mock.dbs.get("db_created_1")!.apis.size).toBe(0);
   });
 
-  it("syncs, diffs, prunes and pulls stored bindings (TypeScript modules in bindings/)", async () => {
+  it("diffs and pulls stored bindings (TypeScript modules in bindings/)", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "tasks-app");
     await mkdir(join(projectDir, "bindings"), { recursive: true });
@@ -647,15 +525,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     const tasks = { description: "Tasks, as objects.", source: "bindings/tasks.ts" };
     await manifest({ TASK_LIST: tasks, NOTES: { description: "Notes.", source: "bindings/notes.js" } });
     const live = mock.dbs.get("db_live")!;
-    const sync = async (...args: string[]) => {
-      const res = await run(["sync", projectDir, "--db", "db_live", ...args], {
-        transport: mock.transport,
-        fetch: mock.mockFetch,
-        ...(args.includes("--prune") ? { isInteractive: true, confirm: async () => true } : {}),
-      });
-      expect(res.code, res.stderr).toBe(0);
-      return JSON.parse(res.stdout) as { hasChanges: boolean; bindings: { installed: string[]; unchanged: string[]; removed: string[] } };
-    };
 
     // `diff` plans both installs without touching the database.
     const diff = await run(["diff", projectDir, "--db", "db_live", "--exit-code"], { transport: mock.transport, fetch: mock.mockFetch });
@@ -663,21 +532,15 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(JSON.parse(diff.stdout).bindings).toEqual({ installed: ["NOTES", "TASK_LIST"], unchanged: [], removed: [] });
     expect(live.bindings.size).toBe(0);
 
-    // `sync` installs them with their files' contents; again, nothing changes.
-    expect((await sync()).bindings).toEqual({ installed: ["NOTES", "TASK_LIST"], unchanged: [], removed: [] });
-    expect(live.bindings.get("TASK_LIST")).toMatchObject({ description: "Tasks, as objects.", source: TASK_LIST_SOURCE });
-    expect(live.bindings.get("NOTES")).toMatchObject({ source: NOTES_SOURCE });
-    expect(await sync()).toMatchObject({ hasChanges: false, bindings: { installed: [], unchanged: ["NOTES", "TASK_LIST"] } });
+    // Populate live Git-deployed binding and verify `pull` reproduces it cleanly.
+    live.bindings.set("TASK_LIST", {
+      name: "TASK_LIST",
+      description: "Tasks, as objects.",
+      source: TASK_LIST_SOURCE.replace("[];", '["t1"];'),
+      version: 2,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
 
-    // Editing a module reinstalls only that binding; `--prune` removes the ones the manifest dropped.
-    await writeFile(join(projectDir, "bindings", "tasks.ts"), TASK_LIST_SOURCE.replace("[];", '["t1"];'));
-    expect((await sync()).bindings).toEqual({ installed: ["TASK_LIST"], unchanged: ["NOTES"], removed: [] });
-    await manifest({ TASK_LIST: tasks });
-    expect((await sync("--prune")).bindings).toEqual({ installed: [], unchanged: ["TASK_LIST"], removed: ["NOTES"] });
-    expect([...live.bindings.keys()]).toEqual(["TASK_LIST"]);
-
-    // `pull` writes each binding's module (as TypeScript, named like its binding in lowercase: TASK_LIST in task-list.ts) and
-    // names it in the manifest; the pulled project diffs clean.
     const pulledDir = join(tmpDir, "pulled-tasks");
     const pull = await run(["pull", pulledDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(pull.code).toBe(0);
@@ -696,66 +559,31 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(missing.stderr).toContain("Binding 'GONE' source file 'bindings/gone.js' not found");
   });
 
-  it("stops a sync whose rules `rules_plan` finds invalid, before any checkpoint or change", async () => {
+  it("stops a sync whose rules fail offline validation before any checkpoint or change", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "invalid-rules-app");
     await mkdir(projectDir, { recursive: true });
     await writeFile(join(projectDir, "flamingo.jsonc"), `{ "schemaVersion": 1, "name": "invalid-rules-app", "rules": "flamingo.rules" }\n`);
-    await writeFile(join(projectDir, "flamingo.rules"), "match /notes/{noteId} {\n  allow read: if true;\n}\n");
+    await writeFile(join(projectDir, "flamingo.rules"), "match /notes/{noteId} {\n  allow read: if @@@;\n}\n");
     const live = mock.dbs.get("db_live")!;
-    live.planDiagnostics = [{ message: "Unknown function 'nope'.", line: 2, column: 22 }];
 
     const blocked = await run(["sync", projectDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(blocked.code).toBe(1);
-    expect(blocked.stderr).toContain("Unknown function 'nope'. (line 2, column 22)");
-    expect(live.calls).toEqual(["rules_plan"]);
+    expect(blocked.stderr).toContain("INVALID_RULES");
     expect(live.checkpoints).toEqual([]);
   });
 
-  it("syncs, diffs idempotently, and pulls connection-backed APIs", async () => {
+  it("diffs and pulls connection-backed APIs", async () => {
     const mock = makeMockBackend();
-    const projectDir = join(tmpDir, "conn-app");
     const pullDir = join(tmpDir, "conn-pulled");
-    await mkdir(projectDir, { recursive: true });
-    await writeFile(
-      join(projectDir, "flamingo.jsonc"),
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          name: "conn-app",
-          apis: {
-            github: {
-              name: "GitHub",
-              hosts: ["api.github.com"],
-              paths: ["/"],
-              methods: ["GET"],
-              auth: { type: "connection", name: "github", scopes: ["repo"] },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-
-    const sync1 = await run(["sync", projectDir, "--db", "db_live"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
+    const live = mock.dbs.get("db_live")!;
+    live.apis.set("github", {
+      name: "GitHub",
+      hosts: ["api.github.com"],
+      paths: ["/"],
+      methods: ["GET"],
+      auth: { type: "connection", name: "github", scopes: ["repo"], tools: [] },
     });
-    expect(sync1.code).toBe(0);
-    expect(JSON.parse(sync1.stdout).apis.installed).toEqual(["github"]);
-
-    const stored = mock.dbs.get("db_live")!.apis.get("github") as Record<string, unknown>;
-    expect(stored.hosts).toEqual(["api.github.com"]);
-    expect(stored.auth).toEqual({ type: "connection", name: "github", scopes: ["repo"], tools: [] });
-
-    // Second diff should report zero changes
-    const diff = await run(["diff", projectDir, "--db", "db_live"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(diff.code).toBe(0);
-    expect(JSON.parse(diff.stdout).hasChanges).toBe(false);
 
     // Pull should reproduce the connection-backed API on disk
     const pull = await run(["pull", pullDir, "--db", "db_live"], {

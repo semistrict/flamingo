@@ -14,7 +14,7 @@ import { PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { rollbackDatabase } from "../src/rollback.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
 import { resolveViewerName } from "../src/sites/viewer.ts";
-import { deployTestSiteDo } from "./git-site-helper.ts";
+import { applyTestRulesDo, deployTestSiteDo } from "./git-site-helper.ts";
 
 async function bootstrapOrg(label: string, opts?: { opsLimit?: number }) {
   const orgId = createId("org");
@@ -193,7 +193,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16266: scopes idempotency keys per principal and prevents replay disclosure after access revocation", async () => {
     const ctx = await bootstrapOrg("idempotency");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /secrets/{docId} {
           allow get, update: if request.auth != null && resource.data.allowedUid == request.auth.uid;
@@ -258,7 +258,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
   it("preserves a verified guest restriction when refreshing an ordinary member on a socket", async () => {
     const { dbStub, ownerAuth, memberAuth, memberId } = await bootstrapOrg("live-guest");
     await dbStub.setPrincipalRoles(ownerAuth, memberId, ["reader"]);
-    await dbStub.rulesApply(ownerAuth, { rules: `
+    await applyTestRulesDo(dbStub, ownerAuth, { rules: `
       match /shared/{id} { allow read: if true; }
       match /internal/{id} { allow read: if !request.auth.token.flamingo.is_guest; }
     ` });
@@ -287,7 +287,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16270: revoking org admin role or database grant takes effect immediately on open LiveQuery sockets", async () => {
     const ctx = await bootstrapOrg("live-revoke");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /private/{id} {
           allow read, write: if false;
@@ -347,7 +347,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     }
 
     // Now allow public reads on /open, subscribe, then revoke member's dbGrants for this DB.
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /open/{id} {
           allow read: if request.auth != null;
@@ -378,7 +378,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16271: pauses LiveQuery delivery with TOKEN_EXPIRED on token expiry and resumes after op:auth refresh", async () => {
     const ctx = await bootstrapOrg("live-expiry");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /items/{id} {
           allow read: if request.auth != null;
@@ -511,7 +511,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16590: rulesTest simulates actorAgent and reports which function/condition failed", async () => {
     const ctx = await bootstrapOrg("rules-test-actor-agent");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         function isOrgMember() {
           return request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -579,7 +579,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     expect(listed.roles).toContainEqual({ principalId: ctx.memberId, roles: ["approver"] });
 
     // #16594: With enforceRules: true ("View as member"), an owner/admin no longer bypasses Security Rules.
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /prs/{prId} {
           allow read: if request.auth.token.flamingo.org_member == true;
@@ -653,7 +653,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16086: atomic batch getAfter()/existsAfter() sees later writes in the same batch and rolls back on failure", async () => {
     const ctx = await bootstrapOrg("batch-get-after");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /orders/{orderId} {
           allow read: if request.auth != null;
@@ -735,7 +735,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("uses the full live limit for snapshot and event authorization", async () => {
     const ctx = await bootstrapOrg("live-limit");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: "match /docs/{id} { allow list: if request.query.limit == 1000; }",
     });
     await ctx.dbStub.batch(ctx.ownerAuth, Array.from({ length: 100 }, (_, i) => ({
@@ -765,7 +765,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
   it("refills all 50 ordered slots through an index and requests resync for an over-budget scan", async () => {
     const ctx = await bootstrapOrg("live-refill");
     const { dbStub, ownerAuth } = ctx;
-    await dbStub.rulesApply(ownerAuth, {
+    await applyTestRulesDo(dbStub, ownerAuth, {
       rules: "match /messages/{id} { allow read: if exists(/members/$(request.auth.uid)); }",
       indexedFields: [{ match: "messages/{id}", fields: ["kind"] }],
     });
@@ -816,7 +816,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16267: related-record changes emit live leave/enter events when rules use exists()/get()", async () => {
     const ctx = await bootstrapOrg("live-related-membership");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /rooms/{roomId}/members/{uid} {
           allow read: if request.auth != null && request.auth.uid == uid;
@@ -911,7 +911,7 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
 
   it("#16601: nameless simulated agents have actor_agent.name == null & named == false, and page logs strip sandbox tokens", async () => {
     const ctx = await bootstrapOrg("papercuts-16601");
-    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+    await applyTestRulesDo(ctx.dbStub, ctx.ownerAuth, {
       rules: `
         match /runs/{runId} {
           allow create: if request.auth.token.flamingo.actor_agent != null

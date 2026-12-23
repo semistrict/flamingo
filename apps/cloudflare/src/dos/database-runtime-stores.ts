@@ -1,7 +1,5 @@
 import {
   doNames,
-  parseBindingDefinition,
-  RESERVED_BINDINGS_COLLECTION,
   type AuthContext,
   type RecordEnvelope,
   type UsageMetric,
@@ -179,45 +177,36 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
   });
 
   rulesStore = new DatabaseRulesStore({
-    ...storage,
+    sql: storage.sql,
     meta,
     indexRebuild: core.indexRebuild,
     audit: core.audit,
     getMetaSync: hooks.getMetaSync,
     ...authDeps,
     assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
-    actorFromAuth,
     getRecordSync,
-    checkIdempotencySync: (auth, key, requestHash) => core.idempotency.checkSync(auth, key, requestHash),
-    saveIdempotencySync: (auth, key, requestHash, response) =>
-      core.idempotency.saveSync(auth, key, requestHash, response),
-    startIndexRebuildSync: hooks.startIndexRebuildSync,
-    emitActivity: hooks.emitActivity,
-    broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
   const apisRuntime = new DatabaseApisRuntimeStore({
-    sql: storage.sql,
+    ...storage,
     env,
     pageApis: core.pageApis,
+    secretStore: core.secretStore,
     rolesStore,
     rulesStore,
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     ...quota,
-    getRecordSync,
-    updateRecord: (auth, rawPath, patch, opts) => writes.updateRecord(auth, rawPath, patch, opts),
   });
 
   const bindingsStore = new DatabaseBindingsStore({
+    sql: storage.sql,
     env,
-    records: core.records,
     rulesStore,
     logs: core.logs,
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     actorFromAuth,
-    getRecordSync,
     ...quota,
   });
 
@@ -229,16 +218,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     assertOrg: hooks.assertOrg,
     assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
     actorFromAuth,
-    hasStoredBindingSync: (bindingName) => {
-      const record = getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${bindingName}`);
-      if (!record) return false;
-      try {
-        parseBindingDefinition(record.id, record.data);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    hasStoredBindingSync: (bindingName) => bindingsStore.hasStoredBindingSync(bindingName),
     listCodeBindings: (auth) => bindingsStore.listCodeBindings(auth),
     scheduleBindingAlarmSync: hooks.scheduleBindingAlarmSync,
     emitActivity: hooks.emitActivity,
@@ -262,15 +242,12 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     env,
     meta,
     records: core.records,
-    secretStore: core.secretStore,
     assetsStore,
     indexes: core.indexes,
     changeLog: core.changeLog,
     liveQuery,
-    pageApis: core.pageApis,
     rulesStore,
     rolesStore,
-    bindingsStore,
     sessions,
     audit: core.audit,
     ...authDeps,

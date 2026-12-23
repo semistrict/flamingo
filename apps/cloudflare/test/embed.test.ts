@@ -22,6 +22,7 @@ import {
 } from "./embed-setup.ts";
 import { APP_ORIGIN } from "./fake-bouncer.ts";
 import { agentToken, callTool, fakeIssuer, TOKEN_AUDIENCE } from "./fake-issuer.ts";
+import { applyTestRulesDo, deployTestConfigDo } from "./git-site-helper.ts";
 
 let restore: () => void;
 let nth = 0;
@@ -266,7 +267,7 @@ describe("live queries of an embedded page", () => {
 
   it("go by the grant, and see the site's records change", async () => {
     const { reader, panel } = await setup();
-    await panel.db.rulesApply(panel.auth, {
+    await applyTestRulesDo(panel.db, panel.auth, {
       rules: `match /notes/{id} { allow read: if request.auth.token.flamingo.org_member == true; }`,
       indexes: [],
     });
@@ -288,7 +289,7 @@ describe("live queries of an embedded page", () => {
 
   it("go on with the next grant on the same socket, and stop at the end of the last one", async () => {
     const { reader, panel } = await setup();
-    await panel.db.rulesApply(panel.auth, {
+    await applyTestRulesDo(panel.db, panel.auth, {
       rules: `match /notes/{id} { allow read: if request.auth.token.flamingo.org_member == true; }`,
       indexes: [],
     });
@@ -344,13 +345,15 @@ match /unlisted/{id} {
     await db.createRecord({ ...auth, session }, "notes", { signed: { $identity: true } }, { id: "n2" });
     await db.createRecord(auth, "private", { text: "secret", file: await file("b.txt", "hidden") }, { id: "p1" });
     await db.createRecord(auth, "unlisted", { text: "only by id" }, { id: "u1" });
-    await db.createRecord(
-      auth,
-      "flamingo:apis",
-      { hosts: ["api.example.com"], auth: { type: "headers", headers: { Authorization: { $secret: "Bearer hush_4242" } }, query: {} } },
-      { id: "example" },
-    );
-    await db.rulesApply(auth, { rules: RULES, indexes: [] });
+    await deployTestConfigDo(db, auth, {
+      rules: RULES,
+      apis: {
+        example: {
+          hosts: ["api.example.com"],
+          auth: { type: "headers", headers: { Authorization: { $secret: "Bearer hush_4242" } }, query: {} },
+        },
+      },
+    });
     return base;
   }
 
@@ -445,7 +448,7 @@ match /unlisted/{id} {
     const { reader, panel } = await setupCopy();
     const credential = await embedCredential(reader);
     const site = { orgId: reader.orgId, databaseId: panel.id, credential };
-    await panel.db.rulesApply(panel.auth, { rules: "match /{path=**} { allow read: if false; }", indexes: [] });
+    await applyTestRulesDo(panel.db, panel.auth, { rules: "match /{path=**} { allow read: if false; }", indexes: [] });
     await expect(Promise.resolve(rpc().embeddedSite(site).clone({ name: "Fork", key: "k" }))).rejects.toThrow("RULE_DENIED");
 
     const outsider = await setup();

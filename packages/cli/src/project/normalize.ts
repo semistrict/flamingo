@@ -1,4 +1,3 @@
-import { parseRules, printRules } from "@flamingo/core";
 import {
   FlamingoError,
   isSecretEnvRef,
@@ -16,11 +15,7 @@ import {
 import type { LiveApiRecord } from "./types.ts";
 
 export function canonicalizeRules(source: string): string {
-  try {
-    return printRules(parseRules(source)).trim();
-  } catch {
-    return source.trim();
-  }
+  return source.replace(/\r\n/g, "\n").trim();
 }
 
 export function stableJson(value: unknown): string {

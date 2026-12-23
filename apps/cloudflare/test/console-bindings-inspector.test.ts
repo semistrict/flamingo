@@ -1,4 +1,4 @@
-import { runInDurableObject, SELF } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
 import {
@@ -8,6 +8,7 @@ import {
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+import { deployTestConfigDo } from "./git-site-helper.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -149,26 +150,18 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       };
       const db = env.DATABASE_DO.getByName(doNames.database(dbMeta.orgId, dbMeta.id));
 
-      await Promise.all([
-        db.createRecord(
-          ownerAuth,
-          "flamingo:bindings",
-          {
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: {
+          AWS_OPS: {
             description: "Reference AWS Ops binding.",
             source: CLEAN_BINDING_SOURCE,
           },
-          { id: "AWS_OPS" },
-        ),
-        db.createRecord(
-          ownerAuth,
-          "flamingo:bindings",
-          {
+          UNTYPED_HELPER: {
             description: "Helper binding without explicit return/param annotations.",
             source: UNTYPED_BINDING_SOURCE,
           },
-          { id: "UNTYPED_HELPER" },
-        ),
-      ]);
+        },
+      });
 
       // 4. Both database owner and org admin receive full binding metadata, extracted .d.ts, and warnings
       for (const cookie of [ownerCookie, adminCookie]) {
@@ -196,67 +189,19 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
         expect(untypedBinding.source).toBe(UNTYPED_BINDING_SOURCE);
       }
 
-      // 5. Broken binding resilience: a corrupted binding in storage yields inspectError without
-      //    failing the endpoint or disturbing sibling valid bindings.
-      await db.createRecord(
-        ownerAuth,
-        "flamingo:bindings",
-        {
-          description: "Binding that will later fail inspection.",
-          source: CLEAN_BINDING_SOURCE,
-        },
-        { id: "BROKEN_BINDING" },
-      );
-      const brokenSource = "export default class Broken { invalid(";
-      await runInDurableObject(db, (_instance, state) => {
-        state.storage.sql.exec(
-          "UPDATE _records SET data_json = ? WHERE path = ?",
-          JSON.stringify({
-            description: "Binding that will later fail inspection.",
-            source: brokenSource,
-          }),
-          "flamingo:bindings/BROKEN_BINDING",
-        );
-      });
-
-      const resilientRes = await SELF.fetch(bindingsUrl, {
-        headers: sameOriginHeaders(ownerCookie),
-      });
-      expect(resilientRes.status).toBe(200);
-      const resilientPayload = (await resilientRes.json()) as ConsoleDatabaseBindingsResponse;
-      expect(resilientPayload.bindings.map((b) => b.name)).toEqual([
-        "AWS_OPS",
-        "BROKEN_BINDING",
-        "UNTYPED_HELPER",
-      ]);
-
-      const intactAws = resilientPayload.bindings.find((b) => b.name === "AWS_OPS")!;
-      expect(intactAws.inspectError).toBeUndefined();
-      expect(intactAws.methods).toEqual(expect.arrayContaining(["listResources", "openLambda"]));
-
-      const broken = resilientPayload.bindings.find((b) => b.name === "BROKEN_BINDING")!;
-      expect(broken.methods).toEqual([]);
-      expect(broken.types).toBe("");
-      expect(broken.typeWarnings).toEqual([]);
-      expect(broken.source).toBe(brokenSource);
-      expect(broken.inspectError).toBeTruthy();
-
-      // 6. Console editor PUT endpoint is removed (405 Allow: DELETE), while DELETE remains available
-      const putRes = await SELF.fetch(`${bindingsUrl}/BROKEN_BINDING`, {
+      // 5. Bindings are strictly Git-managed: PUT and DELETE /bindings/:name are removed (404)
+      const putRes = await SELF.fetch(`${bindingsUrl}/AWS_OPS`, {
         method: "PUT",
         headers: sameOriginHeaders(ownerCookie, true),
         body: JSON.stringify({ description: "Edit blocked", source: CLEAN_BINDING_SOURCE }),
       });
-      expect(putRes.status).toBe(405);
-      expect(putRes.headers.get("Allow")).toBe("DELETE");
-      expect(await putRes.json()).toMatchObject({ error: { code: "METHOD_NOT_ALLOWED" } });
+      expect(putRes.status).toBe(404);
 
-      const deleteRes = await SELF.fetch(`${bindingsUrl}/BROKEN_BINDING`, {
+      const deleteRes = await SELF.fetch(`${bindingsUrl}/AWS_OPS`, {
         method: "DELETE",
         headers: sameOriginHeaders(ownerCookie),
       });
-      expect(deleteRes.status).toBe(200);
-      expect(await deleteRes.json()).toEqual({ deleted: true, name: "BROKEN_BINDING" });
+      expect(deleteRes.status).toBe(404);
     } finally {
       restore();
     }

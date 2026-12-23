@@ -13,6 +13,7 @@ import {
 import { DEFAULT_RULES_SOURCE, indexKeyFor } from "@flamingo/core";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { type DbStub, ORIGIN, rejection, setupOrg, statementsDuring } from "./encryption-helpers.ts";
+import { applyTestRulesDo } from "./git-site-helper.ts";
 
 /**
  * The scan byte budget: within the document limit, a query's candidates may hold at most
@@ -147,7 +148,7 @@ describe("scan byte budget", () => {
   it("bounds equality-index lookups, and answers INDEX_REBUILDING while a rebuilt index would narrow the scan", async () => {
     const org = await setupOrg("bytes-index");
     const { dbStub } = await org.createDatabase("large");
-    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "docs/{docId}", fields: ["status"] }] });
+    await applyTestRulesDo(dbStub, org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "docs/{docId}", fields: ["status"] }] });
     await seedLarge(dbStub, org.ownerId, "docs", OVER_BUDGET);
     // The bulk-written documents' entries, as writing them would have made them.
     await runInDurableObject(dbStub, (_instance, state) => {
@@ -185,7 +186,7 @@ describe("scan byte budget", () => {
   it("bounds the documents a full-text search loads, before ranking any", async () => {
     const org = await setupOrg("bytes-search");
     const { dbStub } = await org.createDatabase("large");
-    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [{ match: "docs/{docId}", fields: ["status"] }] });
+    await applyTestRulesDo(dbStub, org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [{ match: "docs/{docId}", fields: ["status"] }] });
     await seedLarge(dbStub, org.ownerId, "docs", OVER_BUDGET);
     await runInDurableObject(dbStub, (_i, state) => {
       for (let i = 0; i < OVER_BUDGET; i++) {
@@ -202,7 +203,7 @@ describe("scan byte budget", () => {
     const org = await setupOrg("bytes-vector");
     const { dbStub } = await org.createDatabase("vectors");
     const dimensions = 4096;
-    await dbStub.rulesApply(org.owner, {
+    await applyTestRulesDo(dbStub, org.owner, {
       rules: DEFAULT_RULES_SOURCE,
       vectorFields: [{ match: "docs/{docId}", fields: { embedding: { dimensions, metric: "cosine" } } }],
     });

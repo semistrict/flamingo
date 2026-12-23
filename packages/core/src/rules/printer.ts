@@ -1,85 +1,4 @@
-import {
-  formatMatchPath,
-  type RulesBinaryOp,
-  type RulesExpr,
-  type RulesFunctionDecl,
-  type RulesMatchBlock,
-  type RulesetAst,
-} from "@flamingo/protocol";
-
-/**
- * Print a JSON rules AST as canonical Security Rules source, preserving AST comments.
- * `parseRules(printRules(ast))` yields the same AST (modulo `pos`).
- */
-export function printRules(ast: RulesetAst): string {
-  const out: string[] = [];
-  printBody(out, 0, ast.functions, [], ast.matches, ast.trailingComments);
-  return `${out.join("\n")}\n`;
-}
-
-const INDENT = "  ";
-
-function pushComments(out: string[], pad: string, comments: readonly string[] | undefined): void {
-  if (!comments || comments.length === 0) return;
-  for (const comment of comments) {
-    const lines = comment.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      out.push(i === 0 ? `${pad}${line}` : `${pad}${line.trimStart()}`);
-    }
-  }
-}
-
-function withInline(line: string, inlineComment: string | undefined): string {
-  return inlineComment ? `${line} ${inlineComment}` : line;
-}
-
-function printBody(
-  out: string[],
-  depth: number,
-  functions: readonly RulesFunctionDecl[],
-  allows: RulesMatchBlock["allows"],
-  matches: readonly RulesMatchBlock[],
-  trailingComments?: readonly string[],
-): void {
-  const pad = INDENT.repeat(depth);
-  // Top-level declarations are separated by a blank line.
-  const separate = () => {
-    if (depth === 0 && out.length > 0) out.push("");
-  };
-  for (const fn of functions) {
-    separate();
-    pushComments(out, pad, fn.comments);
-    out.push(`${pad}function ${fn.name}(${fn.params.join(", ")}) {`);
-    for (const binding of fn.lets) {
-      pushComments(out, `${pad}${INDENT}`, binding.comments);
-      out.push(withInline(`${pad}${INDENT}let ${binding.name} = ${printExpr(binding.value)};`, binding.inlineComment));
-    }
-    pushComments(out, `${pad}${INDENT}`, fn.returnComments);
-    out.push(withInline(`${pad}${INDENT}return ${printExpr(fn.body)};`, fn.returnInlineComment));
-    pushComments(out, `${pad}${INDENT}`, fn.trailingComments);
-    out.push(`${pad}}`);
-  }
-  for (const allow of allows) {
-    pushComments(out, pad, allow.comments);
-    const methods = allow.methods.join(", ");
-    const stmt = allow.condition
-      ? `${pad}allow ${methods}: if ${printExpr(allow.condition)};`
-      : `${pad}allow ${methods};`;
-    out.push(withInline(stmt, allow.inlineComment));
-  }
-  for (const block of matches) {
-    separate();
-    pushComments(out, pad, block.comments);
-    out.push(`${pad}match ${formatMatchPath(block.segments)} {`);
-    printBody(out, depth + 1, block.functions, block.allows, block.matches, block.trailingComments);
-    out.push(`${pad}}`);
-  }
-  if (trailingComments && trailingComments.length > 0) {
-    separate();
-    pushComments(out, pad, trailingComments);
-  }
-}
+import type { RulesBinaryOp, RulesExpr } from "@flamingo/protocol";
 
 const PREC = {
   ternary: 1,
@@ -141,6 +60,7 @@ function printAt(expr: RulesExpr, min: number): string {
   return precOf(expr) < min ? `(${text})` : text;
 }
 
+/** Print a single Security Rules expression (used for `rules_test` condition traces). */
 export function printExpr(expr: RulesExpr): string {
   switch (expr.kind) {
     case "null":
