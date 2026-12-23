@@ -100,18 +100,18 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   INVALID_RULES: {
     status: 400,
     retryable: false,
-    defaultHint: "Fix the rules at each details.diagnostics line/column, re-validate with rules_inspect({ action: 'plan' }), then retry rules_manage({ action: 'apply' }).",
+    defaultHint: "Fix the rules in flamingo.rules at each details.diagnostics line/column and deploy via Git (`flamingo deploy` or `git push`).",
   },
   INDEX_REQUIRED: {
     status: 400,
     retryable: false,
-    defaultHint: "Apply details.requiredIndex via rules_inspect({ action: 'plan' }) and rules_manage({ action: 'apply' }), then re-run the query.",
+    defaultHint: "Add details.requiredIndex to `indexes` in flamingo.jsonc and deploy via Git (`flamingo deploy` or `git push`), then re-run the query.",
   },
   SCAN_LIMIT_EXCEEDED: {
     status: 400,
     retryable: false,
     defaultHint:
-      "Declare details.suggestedIndexedFields in the rules bundle's indexedFields (rules_inspect({ action: 'plan' }), then rules_manage({ action: 'apply' })), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
+      "Declare details.suggestedIndexedFields in flamingo.jsonc (`indexedFields`) and deploy via Git (`flamingo deploy` or `git push`), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
   },
   INDEX_REBUILDING: {
     status: 503,

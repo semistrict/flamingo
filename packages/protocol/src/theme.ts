@@ -9,7 +9,7 @@ export const MAX_ORG_THEME_GUIDELINES_CHARS = 4_000;
 export const MAX_ORG_THEME_GOOGLE_FONTS = 6;
 export const MAX_ORG_THEME_STYLESHEETS = 6;
 
-/** CSS variable names injected onto `:root` for every hosted site (`flamingo:pages`). */
+/** CSS variable names injected onto `:root` for every hosted site. */
 export const THEME_COLOR_TOKENS = {
   background: "--background",
   foreground: "--foreground",
@@ -234,11 +234,11 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
 };
 
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Supply an optional human-readable `title` on `flamingo:pages` documents: it sets the page `<title>`, auto-generates a unique changeable `slug` route (`/<slug>`) for non-root pages, and keeps all prior slugs redirecting with `308` when changed.";
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
-  "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
+  "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
   "Include the built-in zero-dependency UI kit in `<head>` (`<link rel=\"stylesheet\" href=\"/__flamingo/ui.css\" />` and `<script type=\"module\" src=\"/__flamingo/ui.js\"></script>`): use `<fl-select>` (with `<fl-option>`), `<fl-dialog>`, `<fl-menu>`, `<fl-popover>`, `<fl-tabs>`, `<fl-switch>`, `<fl-checkbox>`, `<fl-tooltip>`, `flToast`, `flConfirm`, and CSS classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-textarea`, `.fl-badge`, `.fl-table`, `.fl-kbd`, `.fl-skeleton`) instead of ugly native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS.",
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
   "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",
@@ -248,7 +248,7 @@ export const SITE_THEME_GUIDE = [
   "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
   "For tinted panels use --accent-surface, --warning-surface, --destructive-surface, --info-surface or --success-surface with their matching -foreground.",
   "A page may also be shown as a narrow side panel of another app, which then sets light/dark and the variables: rely on them, lay out for 320 to 480 px, and see 'Side Panels' in the hosted-sites guide for `site.host` and WebMCP tools (`document.modelContext.registerTool`).",
-  "Call `org_inspect({ section: 'theme' })` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
+  "Call `org_inspect({ section: 'theme' })` before building pages to check the org's appearance, custom overrides, and guidelines. Set `site.theme: 'none'` (or a per-route `theme: 'none'`) in `flamingo.jsonc` only for fully bespoke pages.",
 ].join(" ");
 
 const SAFE_RADIUS_RE = /^(?:0|(?:0?\.[0-9]+|[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|%))$/;

@@ -24,23 +24,6 @@ export const CONN_ACCESS_REQUESTS_TABLE_SQL = `
   );
 `;
 
-export function migrateLegacyConnectionGrantsSync(sql: SqlStorage): void {
-  const grantCols = new Set(
-    sql
-      .exec<{ name: string }>("PRAGMA table_info(_connection_grants)")
-      .toArray()
-      .map((c) => c.name),
-  );
-  if (grantCols.has("resources_json")) {
-    // Fail closed any legacy grant narrowed to specific resources so admins must re-approve under full-grant semantics.
-    sql.exec(
-      "DELETE FROM _connection_grants WHERE resources_json IS NOT NULL AND TRIM(resources_json) != '' AND TRIM(resources_json) != '[]'",
-    );
-    sql.exec("UPDATE _connection_grants SET resources_json = '[]'");
-  }
-  sql.exec("DROP TABLE IF EXISTS _conn_viewer_resources");
-}
-
 export interface OrgConnectionMetaRow {
   org_id: string;
   bouncer_org_id: string | null;

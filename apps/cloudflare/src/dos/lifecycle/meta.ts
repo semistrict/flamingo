@@ -1,5 +1,5 @@
 import { FlamingoError } from "@flamingo/protocol";
-import { STORAGE_LEASE_V2_META_KEY, type DbMeta } from "./types.ts";
+import type { DbMeta } from "./types.ts";
 
 export function getMetaValue(sql: SqlStorage, key: string): string | null {
   const row = sql
@@ -27,15 +27,6 @@ export function remainingOpsSync(
 
 /** Storage quota is cumulative across billing periods and never expires at `quota_resets_at`. */
 export function remainingStorageBytesSync(sql: SqlStorage): number {
-  if (getMetaValue(sql, STORAGE_LEASE_V2_META_KEY) !== "1") {
-    // One-time migration: pre-v2 databases may carry an untracked local balance up to 50 MiB
-    // that OrgDO never counted in `storage_leased_bytes`. Zero it once rather than spending or returning it.
-    if (getMetaValue(sql, "org_id")) {
-      setMetaValue(sql, "quota_storage_remaining", "0");
-      setMetaValue(sql, STORAGE_LEASE_V2_META_KEY, "1");
-    }
-    return 0;
-  }
   return Math.max(0, Number(getMetaValue(sql, "quota_storage_remaining") ?? "0"));
 }
 

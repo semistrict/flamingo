@@ -242,7 +242,7 @@ function buildConfigTree(
 
 /**
  * Push a static site tree directly to a database's Git repository (`refs/flamingo/deploy` by default)
- * over HTTP (`SELF.fetch`), replacing legacy `flamingo:pages` writes in integration tests.
+ * over HTTP (`SELF.fetch`) in integration tests.
  */
 export async function deployTestSiteHttp(
   fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,

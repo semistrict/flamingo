@@ -4,6 +4,7 @@ import { startEmbedHost, type EmbedHost } from "./embed-host.ts";
 import { FakeIssuer, type VouchedPerson } from "./fake-issuer.ts";
 import { errorOf, McpClient } from "./flamingo.ts";
 import { SIDE_PANEL_HTML } from "./side-panel.ts";
+import { deploySiteFiles } from "./site.ts";
 import { WorkerProcess } from "./worker-process.ts";
 
 /** Makes the panels. */
@@ -15,11 +16,13 @@ export const SAM: VouchedPerson = { sub: "gh:3", name: "Sam", org: { id: "gh_org
 
 export interface Panel {
   orgId: string;
-  databaseId: string;
+  siteId: string;
   /** Its normal address. */
   url: string;
-  /** The database, as Olive. */
+  /** The site's database, as Olive. */
   db: FlamingoClient;
+  /** Push a new `site/index.html` to this panel's Git repository as Olive. */
+  deployHtml(html: string): Promise<void>;
 }
 
 /** Flamingo, and an app of another site that shows Flamingo pages and vouches for its own users. */
@@ -27,7 +30,7 @@ export interface EmbedStack {
   issuer: FakeIssuer;
   flamingo: WorkerProcess;
   host: EmbedHost;
-  /** A new database, made and published to by Olive's agent, with `html` as its home page. */
+  /** A new site, made and deployed via Git by Olive's agent, with `html` as its home page. */
   createPanel(name: string, html?: string): Promise<Panel>;
   stop(): Promise<void>;
 }
@@ -63,12 +66,20 @@ export async function startEmbedStack({ dir, ports = {} }: {
     flamingo,
     host,
     async createPanel(name, html = SIDE_PANEL_HTML) {
-      const mcp = new McpClient(flamingo.url, await agentToken());
+      const token = await agentToken();
+      const mcp = new McpClient(flamingo.url, token);
       const orgId = issuer.organizationId(OLIVE.org.id);
-      const { id: databaseId } = await mcp.call<{ id: string }>("site_manage", { action: "create", name });
-      const db = createClient({ url: flamingo.url, orgId, siteId: databaseId, getToken: agentToken, cache: false });
-      await db.collection("flamingo:pages").create({ route: "/", title: name, body: html }, { id: "home" });
-      return { orgId, databaseId, url: `${flamingo.url}/sites/${orgId}/${databaseId}/`, db };
+      const { id: siteId } = await mcp.call<{ id: string }>("site_manage", { action: "create", name });
+      const db = createClient({ url: flamingo.url, orgId, siteId, getToken: agentToken, cache: false });
+      const deployHtml = async (nextHtml: string) => {
+        await deploySiteFiles({ baseUrl: flamingo.url, orgId, token: await agentToken() }, siteId, {
+          "site/index.html": nextHtml,
+        });
+      };
+      await deploySiteFiles({ baseUrl: flamingo.url, orgId, token }, siteId, {
+        "site/index.html": html,
+      });
+      return { orgId, siteId, url: `${flamingo.url}/sites/${orgId}/${siteId}/`, db, deployHtml };
     },
     async stop() {
       await Promise.all([flamingo.stop(), issuer.stop(), host.stop()]);

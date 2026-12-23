@@ -536,7 +536,7 @@ describe("flamingo rules & roles CLI workflows", () => {
     expect(prompts).toEqual(["Confirm roles revoke site_1 usr_alice? [y/N]"]);
     expect(declined.stderr).toContain("Aborted.");
 
-    // Interactive accept calls rules_manage set_roles with roles: [].
+    // Interactive accept calls roles_set with roles: [].
     const accepted = await runTestCli(["roles", "revoke", "usr_alice", "--site", "site_1"], {
       backend: { rolesSet },
       isInteractive: true,

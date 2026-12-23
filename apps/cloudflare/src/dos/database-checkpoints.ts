@@ -15,7 +15,6 @@ import { CHECKPOINT_PARTS_TABLE_SQL, CheckpointParts } from "./checkpoint-parts.
 import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseIndexes } from "./database-indexes.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
-import { STORAGE_LEASE_V2_META_KEY } from "./database-lifecycle.ts";
 import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
 import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
@@ -323,7 +322,6 @@ export class DatabaseCheckpointsStore {
       this.deps.sql.exec("DELETE FROM _meta WHERE k = ?", INHERITED_ACCESS_GEN_META_KEY);
       // Discard any stale pre-checkpoint local storage and ops leases so subsequent ops re-check OrgDO.
       this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', '0')");
-      this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, '1')", STORAGE_LEASE_V2_META_KEY);
       this.deps.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_ops_remaining', '0')");
       bumpAccessResyncSeqSync(this.deps.sql);
       this.recordRollbackSync(hydrated, rollback);

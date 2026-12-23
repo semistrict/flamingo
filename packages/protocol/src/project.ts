@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   ConnectionAuthSchema,
-  ConnectionNameSchema,
   OAuthPresetSchema,
   SITE_API_METHODS,
   RESERVED_PROXY_HEADERS,
@@ -32,9 +31,9 @@ export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
 export const DEFAULT_SITE_DIR = "site";
 export const DEFAULT_APIS_DIR = "apis";
-/** Where `flamingo pull` writes stored bindings' modules. */
+/** Directory containing stored bindings' modules in a site repository. */
 export const DEFAULT_BINDINGS_DIR = "bindings";
-/** Where `flamingo pull` writes binding `name`'s module: `ISSUE_QUEUE` → `bindings/issue-queue.ts`. */
+/** Path for binding `name`'s module: `ISSUE_QUEUE` → `bindings/issue-queue.ts`. */
 export function bindingSourceFile(name: string): string {
   return `${DEFAULT_BINDINGS_DIR}/${name.toLowerCase().replaceAll("_", "-")}.ts`;
 }
@@ -375,29 +374,6 @@ export const ProjectSeedFileSchema = z.union([
   }),
 ]);
 
-export const STARTER_CATEGORIES = ["team", "ops", "data", "agents"] as const;
-export const StarterCategorySchema = z.enum(STARTER_CATEGORIES);
-export type StarterCategory = z.infer<typeof StarterCategorySchema>;
-
-/** Optional starter gallery metadata declared in a built-in example's `flamingo.jsonc`. */
-export const ProjectStarterMetadataSchema = z
-  .object({
-    slug: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Must be a lowercase kebab-case slug (e.g. issue-tracker)."),
-    title: z.string().trim().min(1).max(120),
-    summary: z.string().trim().min(1).max(400),
-    category: StarterCategorySchema,
-    order: z.number().int().min(0).max(1000).optional(),
-    highlights: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
-    requiresConnections: z.array(ConnectionNameSchema).max(16).optional(),
-  })
-  .strict();
-export type ProjectStarterMetadata = z.infer<typeof ProjectStarterMetadataSchema>;
-
 export const SiteProjectManifestSchema = z
   .object({
     $schema: z.string().optional(),
@@ -405,8 +381,6 @@ export const SiteProjectManifestSchema = z
     /** Default site name used by `flamingo deploy --create`. */
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(2000).optional(),
-    /** Optional built-in starter gallery metadata (used to bundle interactive Day-1 starters). */
-    starter: ProjectStarterMetadataSchema.optional(),
     /** Relative path to the Security Rules file (default: `"flamingo.rules"` if present). */
     rules: z.string().min(1).optional(),
     indexes: z.array(CompositeIndexSpecSchema).optional(),

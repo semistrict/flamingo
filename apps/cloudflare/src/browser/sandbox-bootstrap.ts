@@ -66,7 +66,7 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * Runs synchronously in `<head>` of every sandboxed hosted page (`flamingo:pages`) before any
+ * Runs synchronously in `<head>` of every sandboxed hosted page before any
  * page scripts execute. Owns History API / `site.navigate` shimming, URL confinement,
  * synchronous `history.state` restoration, link interception, and console/error log forwarding.
  */

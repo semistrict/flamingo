@@ -530,67 +530,6 @@ describe("API access routes & per-database OAuth token isolation", () => {
     }
   });
 
-  it("fails closed legacy resource-narrowed grants and drops obsolete tables on DO startup", async () => {
-    const orgId = createId("org");
-    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
-    await orgStub.initOrg({ orgId, name: "Migration Org" });
-
-    await runInDurableObject(orgStub, (instance: object, state) => {
-      const sql = state.storage.sql;
-      sql.exec("ALTER TABLE _connection_grants ADD COLUMN resources_json TEXT NOT NULL DEFAULT '[]'");
-      sql.exec(
-        "CREATE TABLE _conn_viewer_resources (uid TEXT NOT NULL, db TEXT NOT NULL, alias TEXT NOT NULL, resources_json TEXT NOT NULL, PRIMARY KEY (uid, db, alias))",
-      );
-      sql.exec(
-        `INSERT INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json)
-         VALUES
-           ('db_narrowed', 'gh', 'github', 'gen1', 'gk_narrowed', 0, '{}', '[{"kind":"repo","id":"acme/app"}]'),
-           ('db_full', 'gh', 'github', 'gen2', 'gk_full', 0, '{}', '[]'),
-           ('db_ws', 'gh', 'github', 'gen3', 'gk_ws', 0, '{}', '  []  '),
-           ('db_empty', 'gh', 'github', 'gen4', 'gk_empty', 0, '{}', '')`,
-      );
-      const OrgClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
-      new OrgClass(state, env);
-    });
-
-    const remaining = await runInDurableObject(orgStub, (_instance, state) => ({
-      grants: state.storage.sql
-        .exec<{ db: string; resources_json: string }>("SELECT db, resources_json FROM _connection_grants ORDER BY db")
-        .toArray(),
-      viewerResourcesTable: state.storage.sql
-        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name = '_conn_viewer_resources'")
-        .toArray(),
-    }));
-    expect(remaining.grants).toEqual([
-      { db: "db_empty", resources_json: "[]" },
-      { db: "db_full", resources_json: "[]" },
-      { db: "db_ws", resources_json: "[]" },
-    ]);
-    expect(remaining.viewerResourcesTable).toEqual([]);
-
-    const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, "usr_legacy"));
-    await memberStub.upsertMember({ orgId, principalId: "usr_legacy", principalType: "user", roles: ["member"] });
-
-    await runInDurableObject(memberStub, (instance: object, state) => {
-      const sql = state.storage.sql;
-      sql.exec(
-        "CREATE TABLE _provider_accounts (app TEXT PRIMARY KEY, subject TEXT NOT NULL, label TEXT NOT NULL, tokens TEXT NOT NULL, revision TEXT NOT NULL)",
-      );
-      sql.exec(
-        "INSERT INTO _provider_accounts VALUES ('github', 'sub_1', 'octocat', '{}', 'rev_1')",
-      );
-      const MemberClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
-      new MemberClass(state, env);
-    });
-
-    const legacyAccountsTable = await runInDurableObject(memberStub, (_instance, state) =>
-      state.storage.sql
-        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name = '_provider_accounts'")
-        .toArray(),
-    );
-    expect(legacyAccountsTable).toEqual([]);
-  });
-
   it("keeps probe status/access consistent across multiple per-db tokens and prunes orphaned tokens on approve", async () => {
     const orgId = createId("org");
     const uid = "usr_probe_consistency";

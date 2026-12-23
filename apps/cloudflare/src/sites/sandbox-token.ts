@@ -5,7 +5,7 @@ import { sealJson, unsealJson } from "../sealed.ts";
 /**
  * Sandboxed pages have an opaque origin, so their requests for their own files (scripts,
  * styles, images) carry no cookies. The shell instead puts a sealed, expiring token in the
- * sandbox URL (`/sandbox/<token>/...`) that reads `flamingo:pages` as the viewer it was minted
+ * sandbox URL (`/sandbox/<token>/...`) that serves the site's Git-deployed files as the viewer it was minted
  * for, and nothing else. Each use re-checks that viewer's current membership (`currentSiteAuth`).
  */
 interface SandboxTokenPayload {

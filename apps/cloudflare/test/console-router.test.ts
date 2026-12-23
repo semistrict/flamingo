@@ -64,7 +64,7 @@ describe("Console path routing — pure helpers", () => {
   });
 
   it("recognizes canonical settings sections", () => {
-    expect(resolveSettingsSection("organization")).toBe("general");
+    expect(resolveSettingsSection("organization")).toBeNull();
     expect(isCanonicalSettingsSection("organization")).toBe(false);
     expect(isCanonicalSettingsSection("general")).toBe(true);
     for (const section of SETTINGS_SECTIONS) {
@@ -73,14 +73,13 @@ describe("Console path routing — pure helpers", () => {
     }
   });
 
-  it("scopes settings loaders so fast sections skip unrelated Bouncer and template fetches", () => {
+  it("scopes settings loaders so fast sections skip unrelated Bouncer fetches", () => {
     expect(settingsSectionLoaderPlan("connections")).toEqual({
       fetchBouncerOrgs: false,
       fetchOrgMembers: false,
       fetchOrgInvitations: false,
       fetchBouncerClients: false,
       fetchOrgTheme: false,
-      fetchTemplates: false,
     });
     expect(sectionNeedsServerData("connections")).toBe(false);
 
@@ -90,7 +89,6 @@ describe("Console path routing — pure helpers", () => {
       fetchOrgInvitations: false,
       fetchBouncerClients: false,
       fetchOrgTheme: true,
-      fetchTemplates: false,
     });
     expect(sectionNeedsServerData("appearance")).toBe(true);
 
@@ -100,7 +98,6 @@ describe("Console path routing — pure helpers", () => {
       fetchOrgInvitations: false,
       fetchBouncerClients: true,
       fetchOrgTheme: false,
-      fetchTemplates: false,
     });
     expect(sectionNeedsServerData("agents")).toBe(true);
 
@@ -110,12 +107,10 @@ describe("Console path routing — pure helpers", () => {
       fetchOrgInvitations: true,
       fetchBouncerClients: false,
       fetchOrgTheme: false,
-      fetchTemplates: false,
     });
 
     for (const fastSection of ["connect", "connections", "keys", "audit", "account"] as const) {
       expect(sectionNeedsServerData(fastSection)).toBe(false);
-      expect(settingsSectionLoaderPlan(fastSection).fetchTemplates).toBe(false);
     }
   });
 
@@ -183,13 +178,12 @@ describe("Console path routing — SSR routes and route-scoped Settings loaders"
         expect(await res.text()).toBe("Not Found");
       }
 
-      // 2. /console/settings/organization alias redirects to /console/settings/general
+      // 2. Removed /console/settings/organization alias returns 404
       const orgAliasRes = await SELF.fetch(`${APP_ORIGIN}/console/settings/organization?setup=1`, {
         headers,
         redirect: "manual",
       });
-      expect(orgAliasRes.status).toBe(307);
-      expect(orgAliasRes.headers.get("Location")).toBe("/console/settings/general?setup=1");
+      expect(orgAliasRes.status).toBe(404);
 
       // 3. Route-scoped Settings loaders: /console/settings/connections and /console/settings/appearance make ZERO Bouncer API calls!
       fakeBouncer.apiCalls.length = 0;

@@ -7,11 +7,10 @@ import {
   remainingStorageBytesSync,
   setMetaValue,
 } from "./meta.ts";
-import {
-  STORAGE_LEASE_V2_META_KEY,
-  type DatabaseLifecycleDependencies,
-  type InitializeDatabaseInput,
-  type LifecycleRuntimeState,
+import type {
+  DatabaseLifecycleDependencies,
+  InitializeDatabaseInput,
+  LifecycleRuntimeState,
 } from "./types.ts";
 
 export async function initializeDatabase(
@@ -35,7 +34,6 @@ export async function initializeDatabase(
     setMetaValue(deps.sql, "seq", "0");
     setMetaValue(deps.sql, "quota_ops_remaining", "0");
     setMetaValue(deps.sql, "quota_storage_remaining", "0");
-    setMetaValue(deps.sql, STORAGE_LEASE_V2_META_KEY, "1");
     setMetaValue(deps.sql, "quota_hard_limit", "1");
     setMetaValue(deps.sql, "quota_resets_at", now);
     setMetaValue(deps.sql, "rules_version", "1");

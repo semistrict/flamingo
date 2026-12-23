@@ -490,42 +490,6 @@ describe("end-to-end storage quota enforcement", () => {
     expect(smallUploads.every((u) => u.status === "staged_verified")).toBe(true);
   });
 
-  it("M-2: resets legacy untracked pre-v2 local storage lease before spending or purging", async () => {
-    const org = await setupCustomOrg("legacy-v2", {
-      hardLimit: true,
-      storageLimitBytes: 2 * MiB,
-    });
-    const { dbStub } = await org.createDatabase("legacy-db");
-
-    // Simulate a pre-Wave-36 database carrying an untracked 50 MiB local storage lease.
-    await runInDurableObject(dbStub, (_instance, state) => {
-      state.storage.sql.exec("DELETE FROM _meta WHERE k = 'storage_lease_v2'");
-      state.storage.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('quota_storage_remaining', ?)", String(50 * MiB));
-    });
-
-    // Must NOT spend the untracked 50 MiB balance — OrgDO only has a 2 MiB limit.
-    expect(
-      await rejection(
-        dbStub.createAssetIntent(org.owner, {
-          filename: "too-big.bin",
-          mimeType: "application/octet-stream",
-          sizeBytes: 3 * MiB,
-        }),
-      ),
-    ).toMatchObject({
-      code: "QUOTA_EXCEEDED",
-      details: { metric: "storage", scope: "org" },
-    });
-
-    const migrated = await runInDurableObject(dbStub, (_instance, state) => ({
-      v2: state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'storage_lease_v2'").toArray()[0]?.v ?? null,
-      remaining: Number(
-        state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v,
-      ),
-    }));
-    expect(migrated).toEqual({ v2: "1", remaining: 0 });
-  });
-
   it("M-3: delivers storage lease returns idempotently through the usage outbox", async () => {
     const partBytes = 5 * MiB;
     const org = await setupCustomOrg("idempotent-return", {
@@ -685,13 +649,12 @@ describe("end-to-end storage quota enforcement", () => {
     const cp = await dbStub.createCheckpoint(org.owner, "snap-1");
     await dbStub.rollbackToCheckpoint(org.owner, cp.checkpointId);
 
-    const afterRollback = await runInDurableObject(dbStub, (_instance, state) => ({
-      remaining: Number(
+    const afterRollback = await runInDurableObject(dbStub, (_instance, state) =>
+      Number(
         state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'quota_storage_remaining'").one().v,
       ),
-      v2: state.storage.sql.exec<{ v: string }>("SELECT v FROM _meta WHERE k = 'storage_lease_v2'").toArray()[0]?.v ?? null,
-    }));
-    expect(afterRollback).toEqual({ remaining: 0, v2: "1" });
+    );
+    expect(afterRollback).toBe(0);
   });
 
   it("H2(a): returns unused storage lease on checkpoint rollback and leaves OrgDO at 0 after delete", async () => {

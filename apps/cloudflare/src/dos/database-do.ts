@@ -104,7 +104,7 @@ const KEYLESS_ENTRIES = [
  * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<orgId>:<databaseId>`).
  * Hosts schemaless nested documents, opt-in equality indexing, Security Rules, opt-in FTS5 full-text &
  * Float32 vector indexing, database-scoped roles, first-class AgentSessions (0..N humans),
- * R2 Assets, `flamingo:pages` static site hosting, hibernating LiveQuery WebSockets,
+ * R2 Assets, Git-deployed static site hosting, hibernating LiveQuery WebSockets,
  * PITR bookmarks, and synchronous operation accounting with OrgDO quota leasing.
  */
 export class DatabaseDO extends FlamingoDurableObject {

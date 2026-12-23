@@ -144,12 +144,12 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
     const inspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
 
     try {
-      // 1. Deploying a hosted site via Git pushes "meta" + "audit"
+      // 1. Deploying a hosted site via Git pushes "site" + "meta" + "audit"
       await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
         "index.html": "<h1>Hello</h1>",
       });
       const pageFrame = await inspector.reader.nextInvalidation();
-      expect(pageFrame.areas).toEqual(expect.arrayContaining(["meta", "audit"]));
+      expect(pageFrame.areas).toEqual(expect.arrayContaining(["site", "meta", "audit"]));
       expect(pageFrame.seq).toBeGreaterThanOrEqual(0);
 
       // 2. Deploying a stored binding via Git pushes "bindings" + "meta"
@@ -407,6 +407,58 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
     } finally {
       adminInspector.ws.close();
       coOwnerInspector.ws.close();
+    }
+  });
+
+  it("pushes ONLY { op: 'invalidate', areas: ['site'] } to authenticated embed sockets (including pending-auth) on Git site deploys", async () => {
+    const ctx = await bootstrapDatabase("invalidation-embed");
+    const embed = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey, "?flamingo_embed=1");
+    const site = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.memberKey, "?mode=site");
+
+    // Also verify the pending-auth embed flow used by EmbeddedPage (no Authorization header on upgrade, then op:'auth')
+    const pendingRes = await SELF.fetch(
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/realtime?flamingo_embed=1`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(pendingRes.status).toBe(101);
+    const pendingWs = pendingRes.webSocket!;
+    pendingWs.accept();
+    const pendingReader = createWsReader(pendingWs);
+
+    try {
+      // Unauthenticated pending embed socket must NOT receive invalidations before op:'auth'
+      await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
+        "index.html": "<h1>Before auth</h1>",
+      });
+      await pendingReader.expectNoInvalidation(150);
+      expect((await embed.reader.nextInvalidation()).areas).toEqual(["site"]);
+
+      // Authenticate the pending embed socket
+      pendingWs.send(JSON.stringify({ op: "auth", token: ctx.memberKey }));
+      const authAck = await pendingReader.next();
+      expect(authAck).toMatchObject({ op: "auth_ok" });
+
+      // Non-site mutations (records, roles, rules) must NOT reach embed sockets
+      await ctx.dbStub.createRecord(ctx.ownerAuth, "tasks", { title: "Task 1" }, { id: "t1" });
+      await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
+      await embed.reader.expectNoInvalidation(150);
+      await pendingReader.expectNoInvalidation(150);
+
+      // Deploying a site via Git pushes ONLY ["site"] to both authenticated embed sockets (and never to mode=site)
+      await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
+        "index.html": "<h1>Updated embed site</h1>",
+      });
+      const siteFrame = await embed.reader.nextInvalidation();
+      expect(siteFrame.areas).toEqual(["site"]);
+      expect(siteFrame.seq).toBeGreaterThanOrEqual(0);
+      const pendingFrame = await pendingReader.nextInvalidation();
+      expect(pendingFrame.areas).toEqual(["site"]);
+      expect(pendingFrame.seq).toBeGreaterThanOrEqual(0);
+      await site.reader.expectNoInvalidation(150);
+    } finally {
+      embed.ws.close();
+      pendingWs.close();
+      site.ws.close();
     }
   });
 });

@@ -224,7 +224,7 @@ export function ConnectionsPanel({
     if (edit.action === "revoke") body.set("grant", edit.grant.grant_key);
     if (edit.action === "grant") {
       const { db, alias, generation } = edit.request;
-      body.set("db", db);
+      body.set("site", db);
       body.set("alias", alias);
       body.set("generation", generation);
     }

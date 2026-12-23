@@ -40,7 +40,7 @@ async function signIn(sub: string, bouncerOrgId = "org_connections", roles = ["m
       const { generation } = requests.find(r => r.alias === alias && r.db === id)!;
       const { revision } = connections.find(c => c.name === name)!;
       const body = new FormData();
-      for (const [key, value] of Object.entries({ uid, name, action: "grant", alias, generation, db: id, revision, automated: automated ? "yes" : "" })) {
+      for (const [key, value] of Object.entries({ uid, name, action: "grant", alias, generation, site: id, revision, automated: automated ? "yes" : "" })) {
         body.set(key, value);
       }
       const res = await SELF.fetch(base + "/connections", { method: "POST", headers: { ...headers, Accept: "application/json" }, body });
@@ -150,7 +150,7 @@ it.each(["google", "custom"])("isolates %s OAuth tokens per database with separa
     const settings: Record<string, string> = custom ? {
       kind: "oauth2", authorizeUrl: "https://" + host + "/auth", tokenUrl: "https://" + host + "/token",
       userInfoUrl: "https://" + host + "/me", subjectField: "account", labelField: "username",
-    } : { kind: "google" };
+    } : { kind: "oauth2", preset: "google" };
     expect((await maintainer.manage({ name, action: "create", host, ...settings, field: "client.apps.googleusercontent.com", secret: "client-secret" })).status).toBe(303);
     const setup = async (title: string) => {
       const site = await alice.createDatabase(title);

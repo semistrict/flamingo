@@ -1,6 +1,6 @@
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg } from "./support/flamingo.ts";
-import { signInToSite, siteUrl } from "./support/site.ts";
+import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
 import {
   createPiFlamingoAgent,
   fauxAssistantMessage,
@@ -11,15 +11,15 @@ import {
  * End-to-end test:
  * 1. Serves the real built Cloudflare Worker (`vite preview`) with 4 SQLite DOs + R2 (fixture `flamingo`).
  * 2. Exchanges Agent OAuth 2.1 `client_credentials` for `/mcp`.
- * 3. Runs a real `@earendil-works/pi-durable` durable agent that creates a Database,
- *    applies Security Rules, uploads an R2 JS app bundle via `assets_upload`, writes a live
- *    HTML + JS site into `flamingo:pages`, and seeds a task via MCP.
- * 4. Opens the hosted `/sites/:orgId/:databaseId/` URL in Playwright Chromium: the shell frames
+ * 3. Runs a real `@earendil-works/pi-durable` durable agent that creates a Site, deploys
+ *    `flamingo.rules`, `flamingo.jsonc`, `apis/*.jsonc`, and `site/` HTML + JS via Git, mints
+ *    one-time secret entry links via `apis_manage(request_secret)`, and seeds a task via MCP.
+ * 4. Opens the hosted `/sites/:orgId/:siteId/` URL in Playwright Chromium: the shell frames
  *    the site in a network-less sandbox, and the site renders the seeded task via `createSiteClient()`.
  * 5. Has the Pi Durable agent insert a second task via MCP while Chromium stays open,
  *    and verifies the live browser DOM updates in real time over WebSocket LiveQuery!
  */
-test("Pi Durable agent builds a hosted flamingo:pages app and streams live updates to Playwright", async ({
+test("Pi Durable agent builds a Git-deployed hosted app and streams live updates to Playwright", async ({
   page,
   baseURL,
 }) => {
@@ -32,7 +32,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
   // 3. Spin up real @earendil-works/pi-durable agent Harness connected to Flamingo /mcp
   const agent = await createPiFlamingoAgent({ baseUrl: url, oauthToken });
 
-  // Client-side JS bundle that Pi Durable will upload to R2 and serve from `flamingo:pages`
+  // Client-side JS bundle served from the site's Git repository (`site/app.js`)
   const appJsSource = `
 import { createSiteClient } from "/__flamingo/client.js";
 
@@ -89,7 +89,7 @@ db.collection("tasks").subscribe(
 );
 
 // Writes go through the bridge as the viewer: pages cannot write reserved flamingo: collections even as owner.
-db.collection("flamingo:pages")
+db.collection("flamingo:comments")
   .create({ route: "/nope", body: "blocked" })
   .then(() => "created", (err) => err.code)
   .then((result) => { document.getElementById("write").textContent = result; });
@@ -122,7 +122,6 @@ document.getElementById("hash").textContent = location.hash || "(none)";
 history.pushState({}, "", "./board?view=open");
 `.trim();
 
-  const appJsBase64 = Buffer.from(appJsSource, "utf8").toString("base64");
   const indexHtml = `<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8"><title>Flamingo Live Tasks</title></head>
@@ -143,47 +142,10 @@ history.pushState({}, "", "./board?view=open");
   </body>
 </html>`;
 
-  let databaseId = "";
-  let assetId = "";
-
-  try {
-    // 4. Pi Durable Turn 1: Provision DB, apply Security Rules, upload R2 asset, deploy flamingo:pages, seed task
-    const turn1 = await agent.submitTurn(
-      "Create a Flamingo database, deploy a live tasks web app to flamingo:pages, and seed an initial open task.",
-      [
-        // Step 1: site_manage(create)
-        fauxAssistantMessage(
-          [
-            fauxToolCall("flamingo_mcp", {
-              tool: "site_manage",
-              arguments: { action: "create", name: "pi-live-app" },
-            }),
-          ],
-          { stopReason: "toolUse" },
-        ),
-        // Step 2: dynamically inspect created databaseId -> rules_manage + apis_manage + assets_write
-        (ctx) => {
-          const lastToolMsg = [...ctx.messages].reverse().find((m) => m.role === "toolResult");
-          const textBlock = lastToolMsg?.content.find((c) => c.type === "text");
-          const created = JSON.parse(textBlock?.type === "text" ? textBlock.text : "{}") as {
-            id: string;
-          };
-          databaseId = created.id;
-          return fauxAssistantMessage(
-            [
-              fauxToolCall("flamingo_mcp", {
-                tool: "rules_manage",
-                arguments: {
-                  action: "apply",
-                  siteId: databaseId,
-                  bundle: {
-                    rules: `function isOrgMember() {
+  const rulesSource = `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 // Org-member hosted site and live task board; only editors write tasks.
-match /flamingo:pages/{pageId} {
-  allow read: if isOrgMember();
-}
 match /tasks/{taskId} {
   allow read: if isOrgMember();
   allow create, update: if isOrgMember() && 'editor' in request.auth.token.flamingo.roles;
@@ -191,123 +153,144 @@ match /tasks/{taskId} {
 // Org members' pages may call the installed echo API.
 match /flamingo:apis/{api} {
   allow invoke: if isOrgMember();
-}`,
-                    indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
-                    indexes: [],
-                  },
-                },
-              }),
-              fauxToolCall("flamingo_mcp", {
-                tool: "apis_manage",
-                arguments: {
-                  action: "install",
-                  siteId: databaseId,
-                  id: "echo",
-                  api: {
-                    hosts: ["postman-echo.com"],
-                    paths: ["/get"],
-                    methods: ["GET"],
-                    auth: { type: "headers", headers: { "X-Api-Key": { $secret: "e2e-key-4242" } } },
-                  },
-                },
-              }),
-              fauxToolCall("flamingo_mcp", {
-                tool: "apis_manage",
-                arguments: {
-                  action: "install",
-                  siteId: databaseId,
-                  id: "gh",
-                  api: {
-                    hosts: ["api.github.com"],
-                    auth: { type: "oauth2", preset: "github", clientId: "Iv1.e2e", clientSecret: { $secret: "e2e-gh-secret-1234" }, scopes: ["repo"], tokens: "installer" },
-                  },
-                },
-              }),
-              fauxToolCall("flamingo_mcp", {
-                tool: "assets_write",
-                arguments: {
-                  action: "upload",
-                  siteId: databaseId,
-                  filename: "app.js",
-                  mimeType: "application/javascript; charset=utf-8",
-                  contentBase64: appJsBase64,
-                },
-              }),
-            ],
-            { stopReason: "toolUse" },
-          );
+}`;
+
+  const submitSecret = async (secretUrl: string, value: string): Promise<void> => {
+    const form = new FormData();
+    form.set("value", value);
+    const res = await fetch(secretUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${org.token}`,
+        Origin: url,
+      },
+      body: form,
+    });
+    expect(res.status, await res.text()).toBe(200);
+  };
+
+  let siteId = "";
+
+  try {
+    // 4a. Pi Durable Turn 1: Provision site via MCP
+    const turn1 = await agent.submitTurn("Create a Flamingo site for the live tasks app.", [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("flamingo_mcp", {
+            tool: "site_manage",
+            arguments: { action: "create", name: "pi-live-app" },
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Created site."),
+    ]);
+    expect(turn1.status).toBe("done");
+    siteId = (turn1.toolOutputs[0]?.result as { id: string }).id;
+    expect(siteId.startsWith("site_")).toBe(true);
+
+    // 4b. Deploy Security Rules, index config, outside API manifests, and site HTML/JS atomically via Git
+    await deploySiteFiles(org, siteId, {
+      "flamingo.rules": rulesSource,
+      "flamingo.jsonc": JSON.stringify(
+        {
+          indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
+          site: { spa: true },
         },
-        // Step 3: dynamically read uploaded assetId -> write flamingo:pages + seed task via records_mutate
-        (ctx) => {
-          const toolResults = ctx.messages.filter((m) => m.role === "toolResult");
-          for (const tr of toolResults) {
-            const tb = tr.content.find((c) => c.type === "text");
-            if (tb?.type === "text" && tb.text.includes("assetId")) {
-              assetId = (JSON.parse(tb.text) as { assetId: string }).assetId;
-            }
-          }
-          return fauxAssistantMessage(
-            [
-              fauxToolCall("flamingo_mcp", {
-                tool: "records_mutate",
-                arguments: {
-                  siteId: databaseId,
-                  idempotencyKey: "deploy-site-v1",
-                  operations: [
-                    {
-                      op: "create",
-                      collection: "flamingo:pages",
-                      id: "pg_index",
-                      data: {
-                        route: "/",
-                        contentType: "text/html; charset=utf-8",
-                        body: indexHtml,
-                        spaFallback: true,
-                      },
-                    },
-                    {
-                      op: "create",
-                      collection: "flamingo:pages",
-                      id: "pg_app_js",
-                      data: {
-                        route: "/app.js",
-                        contentType: "application/javascript; charset=utf-8",
-                        asset: { $asset: assetId },
-                      },
-                    },
-                    {
-                      op: "create",
-                      collection: "tasks",
-                      id: "task_1",
-                      data: { title: "Ship Flamingo", status: "open" },
-                    },
-                  ],
-                },
-              }),
-            ],
-            { stopReason: "toolUse" },
-          );
+        null,
+        2,
+      ),
+      "apis/echo.jsonc": JSON.stringify(
+        {
+          hosts: ["postman-echo.com"],
+          paths: ["/get"],
+          methods: ["GET"],
+          auth: { type: "headers", headers: { "X-Api-Key": null } },
         },
-        // Step 4: done
-        fauxAssistantMessage("Deployed Flamingo live tasks site and seeded initial task."),
+        null,
+        2,
+      ),
+      "apis/gh.jsonc": JSON.stringify(
+        {
+          hosts: ["api.github.com"],
+          auth: {
+            type: "oauth2",
+            preset: "github",
+            clientId: "Iv1.e2e",
+            clientSecret: null,
+            scopes: ["repo"],
+            tokens: "installer",
+          },
+        },
+        null,
+        2,
+      ),
+      "site/index.html": indexHtml,
+      "site/app.js": appJsSource,
+    });
+
+    // 4c. Pi Durable Turn 2: Request runtime API secrets and seed initial open task via MCP
+    const turnSetup = await agent.submitTurn(
+      "Mint secret links for the echo and GitHub APIs, and seed an initial open task.",
+      [
+        fauxAssistantMessage(
+          [
+            fauxToolCall("flamingo_mcp", {
+              tool: "apis_manage",
+              arguments: {
+                action: "request_secret",
+                siteId,
+                path: "flamingo:apis/echo",
+                field: "auth.headers.X-Api-Key",
+              },
+            }),
+            fauxToolCall("flamingo_mcp", {
+              tool: "apis_manage",
+              arguments: {
+                action: "request_secret",
+                siteId,
+                path: "flamingo:apis/gh",
+                field: "auth.clientSecret",
+              },
+            }),
+            fauxToolCall("flamingo_mcp", {
+              tool: "records_mutate",
+              arguments: {
+                siteId,
+                idempotencyKey: "deploy-site-v1",
+                operations: [
+                  {
+                    op: "create",
+                    collection: "tasks",
+                    id: "task_1",
+                    data: { title: "Ship Flamingo", status: "open" },
+                  },
+                ],
+              },
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Requested secrets and seeded initial task."),
       ],
     );
-
-    expect(turn1.status).toBe("done");
-    expect(databaseId.startsWith("site_")).toBe(true);
-    expect(assetId.startsWith("ast_")).toBe(true);
+    expect(turnSetup.status).toBe("done");
+    const echoSecretUrl = (turnSetup.toolOutputs[0]?.result as { url: string }).url;
+    const ghSecretUrl = (turnSetup.toolOutputs[1]?.result as { url: string }).url;
+    await submitSecret(echoSecretUrl, "e2e-key-4242");
+    await submitSecret(ghSecretUrl, "e2e-gh-secret-1234");
 
     // 5a. Unauthenticated requests to the hosted site are always rejected (even with permissive rules).
-    const unauthRes = await fetch(siteUrl(org, databaseId));
+    const unauthRes = await fetch(siteUrl(org, siteId));
     expect(unauthRes.status).toBe(401);
 
-    // 5b. A single-DB org-member site cookie, so Playwright opens the hosted `flamingo:pages` site
+    // 5b. A single-site org-member cookie, so Playwright opens the hosted site
     //     as a signed-in non-admin org member (real Bouncer login is covered in Worker integration tests).
-    await signInToSite(page, org, databaseId, 60_000);
+    await signInToSite(page, org, siteId, 60_000);
 
-    // 5c. Playwright opens the hosted `flamingo:pages` site in real headless Chromium: Flamingo's
+    // 5c. Playwright opens the Git-deployed hosted site in real headless Chromium: Flamingo's
     //     shell frames the site in a sandbox, and the page reaches its database through the shell.
-    await page.goto(siteUrl(org, databaseId));
+    await page.goto(siteUrl(org, siteId));
     const site = page.frameLocator("#flamingo-site");
     await expect(site.locator("h1")).toHaveText("Flamingo Live Tasks");
     await expect(site.locator("#status")).toHaveText("connected");
@@ -317,11 +300,11 @@ match /flamingo:apis/{api} {
     await expect(site.locator("#write")).toHaveText("FORBIDDEN_SCOPE");
     await expect(site.locator("#api")).toHaveText("200 page e2e-key-4242");
     await expect(site.locator("#api-denied")).toHaveText("NOT_FOUND");
-    await expect(page).toHaveURL(siteUrl(org, databaseId, "/board?view=open"));
+    await expect(page).toHaveURL(siteUrl(org, siteId, "/board?view=open"));
     await expect(page).toHaveTitle("Flamingo Live Tasks");
 
     // Deep links keep their fragment (client-side routes): the shell passes it to the page.
-    await page.goto(siteUrl(org, databaseId, "/board#done"));
+    await page.goto(siteUrl(org, siteId, "/board#done"));
     await expect(site.locator("#hash")).toHaveText("#done");
 
     // Links out of the site go through the shell, which asks the viewer first.
@@ -339,14 +322,14 @@ match /flamingo:apis/{api} {
     await signIn.close();
     await expect(site.locator("#connected")).toHaveText("connected: false");
 
-    // 6. While browser stays open, Pi Durable executes Turn 2 to add a live task via MCP!
+    // 6. While browser stays open, Pi Durable executes Turn 3 to add a live task via MCP!
     const turn2 = await agent.submitTurn("Add a live task called 'Built by Pi Durable'.", [
       fauxAssistantMessage(
         [
           fauxToolCall("flamingo_mcp", {
             tool: "records_mutate",
             arguments: {
-              siteId: databaseId,
+              siteId,
               idempotencyKey: "add-live-task-2",
               operations: [
                 {
@@ -371,26 +354,10 @@ match /flamingo:apis/{api} {
       "Built by Pi Durable",
     ]);
 
-    // 8. Agent patches app.js in place via `assets_write(edit)` and Chromium sees the updated status label
-    const turnEdit = await agent.submitTurn("Update connected label in app.js.", [
-      fauxAssistantMessage(
-        [
-          fauxToolCall("flamingo_mcp", {
-            tool: "assets_write",
-            arguments: {
-              action: "edit",
-              siteId: databaseId,
-              path: "flamingo:pages/pg_app_js",
-              field: "asset",
-              edits: [{ target: `'connected'`, replacement: `'live-patched'` }],
-            },
-          }),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("Patched app.js in place."),
-    ]);
-    expect(turnEdit.status).toBe("done");
+    // 8. Push a patched `site/app.js` via Git and Chromium sees the updated status label
+    await deploySiteFiles(org, siteId, {
+      "site/app.js": appJsSource.replace(`'connected'`, `'live-patched'`),
+    });
     await page.reload();
     await expect(site.locator("#status")).toHaveText("live-patched");
     await expect(site.locator("#tasks li")).toContainText([
@@ -404,7 +371,7 @@ match /flamingo:apis/{api} {
         [
           fauxToolCall("flamingo_mcp", {
             tool: "org_inspect",
-            arguments: { section: "usage", siteId: databaseId },
+            arguments: { section: "usage", siteId },
           }),
         ],
         { stopReason: "toolUse" },

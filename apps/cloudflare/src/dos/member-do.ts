@@ -84,10 +84,6 @@ export class MemberDO extends FlamingoDurableObject {
           PERSONAL_CONNECTION_TABLES +
           WORKSPACE_TABLES_SQL,
       );
-      ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
-      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_sessions");
-      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_tabs");
-      ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_pending_disposals");
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _member_meta (
           member_id TEXT PRIMARY KEY,

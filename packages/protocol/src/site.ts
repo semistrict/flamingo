@@ -13,7 +13,7 @@ import type {
 import type { ViewAction, ViewResult } from "./views.ts";
 
 /**
- * Hosted pages (`flamingo:pages`) run in a sandboxed iframe with no network access and no
+ * Hosted site pages run in a sandboxed iframe with no network access and no
  * cookies. A trusted Flamingo shell page frames them and is their only channel out: it hands
  * the page a `MessagePort` speaking Cap'n Web RPC to a {@link SiteBridgeApi}, which acts as the
  * person viewing the page, within this one database.

@@ -301,7 +301,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(provider.discoveryState()).toBeUndefined();
   });
 
-  it("#16593: CLI exposes roles list and roles set (covering rules_inspect:roles and rules_manage:set_roles)", async () => {
+  it("#16593: CLI exposes roles list and roles set (covering rules_inspect:roles and roles_set)", async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 

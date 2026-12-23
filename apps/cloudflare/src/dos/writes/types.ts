@@ -45,7 +45,7 @@ export interface CreateRecordOptions {
   id?: string;
   idempotencyKey?: string;
   clientMutationId?: string;
-  /** Suppress noisy per-record inbox activity emission (used during bulk copy/starter imports). */
+  /** Suppress noisy per-record inbox activity emission (used during bulk copy/seed imports). */
   _quiet?: boolean;
   /** The document is a copy (`importCopy`): the `$dbRef`s it carries are kept even where their target database is gone. */
   _copy?: boolean;

@@ -1,18 +1,10 @@
 // Flamingo database project manifest (JSONC — comments and trailing commas are supported).
 // Bootstrap a brand-new Polls database with:
-//   npx @semistrict/flamingo sync examples/polls --create --seed
+//   npx @semistrict/flamingo deploy examples/polls --create --seed
 {
   "schemaVersion": 1,
   "name": "polls",
   "description": "Polls whose ballots nobody can read: the polls and ballots collections are locked shut by Security Rules, and a page and agents reach them only through the POLLS stored binding, the same objects for both.",
-  "starter": {
-    "slug": "polls",
-    "title": "Secret-Ballot Polls",
-    "summary": "Real-time team polls where ballots stay locked behind Security Rules and both pages and agents vote through the POLLS binding.",
-    "category": "team",
-    "order": 20,
-    "highlights": ["Push live updates (zero polling)", "Secret ballots via POLLS binding", "Strict Security Rules"],
-  },
   "rules": "flamingo.rules",
   // POLLS.list() finds the caller's own ballots by voter.
   "indexedFields": [{ "match": "ballots/{ballot}", "fields": ["voter", "poll"] }],

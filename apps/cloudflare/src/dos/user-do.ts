@@ -48,8 +48,6 @@ export class UserDO extends FlamingoDurableObject {
           org_id TEXT PRIMARY KEY,
           joined_at TEXT NOT NULL
         );
-        -- Browser sessions now live in Bouncer's sealed session cookie.
-        DROP TABLE IF EXISTS _browser_sessions;
       `);
     });
   }

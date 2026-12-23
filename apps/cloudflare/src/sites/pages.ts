@@ -40,7 +40,7 @@ async function extractPreloadedCookies(preloadedSession: Promise<BrowserSession>
 }
 
 /**
- * Hosted sites (`flamingo:pages`):
+ * Git-deployed hosted sites:
  * - `https://<orgSlug>.<SITE_SUBDOMAIN_BASE>/<appSlug>/<route>`: clean org-subdomain shell.
  * - `/s/<orgSlug>/<appSlug>/<route>`: zero-config short-path shell (localhost & self-hosted).
  * - `/sites/<orgId>/<databaseId>/<route>`: permanent canonical immutable shell fallback.

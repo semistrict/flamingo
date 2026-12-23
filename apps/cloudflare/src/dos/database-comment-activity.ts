@@ -204,7 +204,7 @@ function authorizedStakeholdersSync(
  * - Thread transitioned into resolved → `comment.resolve` to active stakeholders.
  * - Emoji reactions, deletes, and non-resolve edits are ignored so they never spam Inbox.
  *
- * Every recipient must be an active database stakeholder allowed to read the target `flamingo:pages` route.
+ * Every recipient must be an active database stakeholder allowed to access the target site route.
  * Synchronous DO state reads run before the first `await` so callers can schedule fanout in `ctx.waitUntil`.
  * Fire-and-forget safe: delivery errors are settled and never fail a comment write.
  */

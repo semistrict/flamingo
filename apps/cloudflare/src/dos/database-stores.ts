@@ -216,7 +216,7 @@ export function createDatabaseStores(input: {
         siteUpdatedAt: summary.siteUpdatedAt,
         siteRevision: summary.siteRevision,
       }),
-    broadcastInvalidation: (areas) => runtime.liveQuery.broadcastInvalidation(areas as never),
+    broadcastInvalidation: (areas) => runtime.liveQuery.broadcastInvalidation(areas),
   });
 
   const checkpoints = new DatabaseCheckpointsStore({

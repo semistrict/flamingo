@@ -154,7 +154,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for `rules_manage({ action: 'apply' })`; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields can be added to `indexedFields` in `flamingo.jsonc` and deployed via `flamingo deploy`; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
     requiredScopes: ["data:read"],
     input: z.object({
       siteId,

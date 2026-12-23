@@ -32,37 +32,17 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 
 | Spec | What it proves |
 | :--- | :--- |
-| `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
+| `flamingo.spec.ts` | An agent creates a site over `/mcp`, deploys rules, APIs and HTML/JS via Git, mints secret links, and streams live updates to Chromium; the docs site |
 | `device-login.spec.ts` | `login --device` on a Worker without Bouncer: the CLI waits, a browser elsewhere approves with an API key, then the session works and `logout` ends it |
 | `embed.spec.ts` | Hosted pages as another site's side panels: an app that vouches for its viewers, access renewed and lost while a page is open, the app's look, WebMCP tools, prompts, copies, reload on push, outsiders and signed-out viewers |
 | `views.spec.ts` | Single-use links, concurrent shared tabs, scroll and selection reads, transient highlighting, ARIA refs, live text previews, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
-| `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
+| `bindings.spec.ts` | A Git-deployed hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
 | `code.spec.ts` | `code_execute` code's `env.DB` is the caller's database, as a page's is: it writes and reads as the agent, `flamingo:` writes are refused as `FlamingoError`s the code can catch (or that fail the run with Flamingo's own code), and a read-only token reads but cannot write |
-| `examples.spec.ts` | `examples/polls` and `examples/issue-tracker`, installed with the real CLI (`npx @semistrict/flamingo sync --seed`), used through their pages, which write only through their bindings (`db.env()`): voting, changing a vote, opening and closing polls; filing (a minted identifier), editing, moving, commenting on and deleting issues, and the binding's refusal to let a non-lead close someone else's issue |
-| `encrypted-by-default.spec.ts` | A new database is encrypted under the platform key; reads, indexed equality queries and scans work |
+| `examples.spec.ts` | `examples/polls`, `examples/issue-tracker`, `examples/charts`, and `examples/workspace-calendar`, deployed with the real CLI (`npx @semistrict/flamingo deploy --create` + `seed`), used through their pages and bindings (`db.env()`) |
+| `presence-collab.spec.ts` | Live multiplayer cursors, cursor chat, reactions, focus highlights, follow mode, and SDK `db.presence()` |
+| `site-history.spec.ts` | Real browser Back/Forward history, URL state, multi-page links, and URL confinement in hosted sites |
+| `ui-kit-colors.spec.ts` | UI kit `color-mix` neutral tint preservation across light and dark themes |
 | `scan-limit.spec.ts` | `SCAN_LIMIT_EXCEEDED` with its documented `details`; the suggested `indexedFields` makes the query answer |
-| `full-text-search.spec.ts` | Only `unencrypted: true` entries are accepted and searchable; uncovered searches fail with `INVALID_QUERY` |
+| `full-text-search.spec.ts` | Full-text search indexes declared `fullTextFields` via Git-deployed `flamingo.jsonc` |
 | `files.spec.ts` | Single-`PUT` and multipart uploads (a real > 32 MiB file), `Range` downloads, abort, `@flamingo/client` uploads |
-| `customer-managed-key.spec.ts` | A customer KMS key (fake STS/KMS over HTTP) wraps and rewraps databases; revocation and recovery; removal |
-| `upgrade.spec.ts` | A database populated by the last version that stored plaintext re-encrypts itself (alarm-driven, across a Worker crash) and keeps working |
-
-## The upgrade test
-
-`upgrade.spec.ts` builds the last version that stored plaintext in a temporary `git worktree` (installs and builds
-it there: a few minutes), populates a database through that Worker, then serves this checkout's
-build over the same state directory.
-
-- `FLAMINGO_E2E_OLD_REF`: the old version (default: the last commit that stored data in plaintext,
-  `LAST_PLAINTEXT_COMMIT` in `src/support/old-version.ts`).
-- `FLAMINGO_E2E_KEEP_OLD_BUILD=1`: keep the worktree and its build, and reuse it on the next run for
-  the same commit.
-
-## The customer-managed key test
-
-`customer-managed-key.spec.ts` serves `@flamingo/fake-aws` (`tests/fake-aws`, shared with the
-Worker unit tests) over HTTP. The Worker, built in `e2e` mode, sends its STS and KMS requests there
-(`AWS_ENDPOINT_OVERRIDE`, read only in `apps/cloudflare/src/aws-endpoint.ts`, compiled out of every
-other build). STS verifies each token against the JWKS the Worker publishes, as AWS does. Instead
-of waiting out the 5-minute key revalidation window, the test restarts the Worker, which drops
-every key held in memory.

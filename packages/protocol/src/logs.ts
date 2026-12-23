@@ -5,7 +5,7 @@ import type { AuditActor } from "./types.ts";
  * Database logs: what happened while people and agents used a database, kept by the database
  * for its owners (and their agents) to follow and debug.
  *
- * - `page`: console output, uncaught errors and unhandled rejections of `flamingo:pages` as
+ * - `site`: console output, uncaught errors and unhandled rejections of hosted pages as
  *   viewers use the site.
  * - `request`: calls against the database that failed (rule denials, invalid queries, quota,
  *   version conflicts, …), from MCP, RPC, HTTP and pages alike.

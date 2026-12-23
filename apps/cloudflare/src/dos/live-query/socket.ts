@@ -1,5 +1,6 @@
 import {
   createId,
+  EMBED_PARAMETER,
   FlamingoError,
   toFlamingoError,
   type AuthContext,
@@ -90,7 +91,7 @@ async function handlePendingAuthFrame(
     const latest = (ws.deserializeAttachment() as LiveSocketAttachment | null) ?? attachment;
     const nextAttachment: LiveSocketAttachment = {
       ...latest,
-      mode: "site",
+      mode: latest.mode === "embed" ? "embed" : "site",
       pendingAuth: false,
       authExpiredNotified: false,
       grantRevokedNotified: false,
@@ -163,6 +164,7 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
     const socketId = createId("key");
     const url = new URL(request.url);
     const enforceRules = url.searchParams.get("enforceRules") === "1";
+    const isEmbed = url.searchParams.has(EMBED_PARAMETER);
     const defaultSessionId =
       request.headers.get("X-Flamingo-Session") ?? url.searchParams.get("sessionId") ?? undefined;
 
@@ -173,7 +175,7 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
       orgId: meta.orgId,
       connectedAt: now,
       origin: url.origin,
-      mode: "site",
+      mode: isEmbed ? "embed" : "site",
       pendingAuth: true,
       authDeadlineMs: now + PENDING_AUTH_TIMEOUT_MS,
       ...(enforceRules ? { enforceRules: true } : {}),
@@ -225,7 +227,7 @@ export async function handleFetch(ctx: LiveQueryContext, request: Request): Prom
     !preAuth.roleSimulation &&
     !preAuth.temporary &&
     !preAuth.enforceRules;
-  let mode: LiveSocketMode = "site";
+  let mode: LiveSocketMode = !bindingSocket && url.searchParams.has(EMBED_PARAMETER) ? "embed" : "site";
   if (wantInspector) {
     try {
       if (isDatabaseOwner(ctx.deps.hydrateAuth(preAuth))) {

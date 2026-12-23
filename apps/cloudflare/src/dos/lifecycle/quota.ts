@@ -16,7 +16,6 @@ import {
 import {
   DEFAULT_LEASE_OPS,
   STORAGE_LEASE_CHUNK_BYTES,
-  STORAGE_LEASE_V2_META_KEY,
   type DatabaseLifecycleDependencies,
   type DbMeta,
   type InFlightStorageLeaseRefresh,
@@ -30,7 +29,6 @@ function applyQuotaLeaseSync(sql: SqlStorage, lease: QuotaLease): void {
   const curStorage = remainingStorageBytesSync(sql);
   setMetaValue(sql, "quota_ops_remaining", String(curOps + lease.grantedOps));
   setMetaValue(sql, "quota_storage_remaining", String(curStorage + lease.grantedStorageBytes));
-  setMetaValue(sql, STORAGE_LEASE_V2_META_KEY, "1");
   setMetaValue(sql, "quota_hard_limit", lease.hardLimit ? "1" : "0");
   setMetaValue(sql, "quota_resets_at", lease.resetsAt);
 }
@@ -229,7 +227,6 @@ export async function reserveStorageQuota(
 export function discardStorageLeaseSync(deps: DatabaseLifecycleDependencies): number {
   const previous = remainingStorageBytesSync(deps.sql);
   setMetaValue(deps.sql, "quota_storage_remaining", "0");
-  setMetaValue(deps.sql, STORAGE_LEASE_V2_META_KEY, "1");
   if (previous > 0) {
     recordStorageLeaseReturnSync(deps, previous);
   }
@@ -277,7 +274,6 @@ export async function beginRestoreRollback(
     const totalReturn = localRemaining + state.pendingReservedBytes;
     state.pendingReservedBytes = 0;
     setMetaValue(deps.sql, "quota_storage_remaining", "0");
-    setMetaValue(deps.sql, STORAGE_LEASE_V2_META_KEY, "1");
     if (totalReturn > 0) {
       recordStorageLeaseReturnSync(deps, totalReturn);
     }

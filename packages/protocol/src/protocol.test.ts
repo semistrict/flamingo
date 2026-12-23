@@ -325,20 +325,11 @@ describe("@flamingo/protocol", () => {
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 
-  it("validates optional starter metadata and explicit aws_oidc connection APIs in flamingo.jsonc manifests", () => {
+  it("validates explicit aws_oidc connection APIs and rejects removed starter metadata in flamingo.jsonc manifests", () => {
     const manifest = SiteProjectManifestSchema.parse(
       parseJsonc(`{
         "schemaVersion": 1,
         "name": "aws-ops",
-        "starter": {
-          "slug": "aws-ops",
-          "title": "Keyless AWS Ops Dashboard",
-          "summary": "CloudWatch, Cost Explorer, Lambda, S3, and EC2 over keyless OIDC.",
-          "category": "ops",
-          "order": 35,
-          "highlights": ["Keyless AWS OIDC", "Live snapshots"],
-          "requiresConnections": ["aws"],
-        },
         "apis": {
           "aws": {
             "hosts": [
@@ -353,31 +344,13 @@ describe("@flamingo/protocol", () => {
         },
       }`),
     );
-    expect(manifest.starter).toEqual({
-      slug: "aws-ops",
-      title: "Keyless AWS Ops Dashboard",
-      summary: "CloudWatch, Cost Explorer, Lambda, S3, and EC2 over keyless OIDC.",
-      category: "ops",
-      order: 35,
-      highlights: ["Keyless AWS OIDC", "Live snapshots"],
-      requiresConnections: ["aws"],
-    });
     expect(typeof manifest.apis === "object" && manifest.apis !== null && "aws" in manifest.apis).toBe(true);
 
-    // Backwards compatibility: manifests without `starter` remain valid.
-    expect(SiteProjectManifestSchema.parse({ schemaVersion: 1, name: "legacy" }).starter).toBeUndefined();
-
-    // Reject invalid starter slugs and categories.
+    // Reject removed `starter` key under strict manifest schema.
     expect(
       SiteProjectManifestSchema.safeParse({
         schemaVersion: 1,
-        starter: { slug: "Bad_Slug", title: "X", summary: "Y", category: "ops" },
-      }).success,
-    ).toBe(false);
-    expect(
-      SiteProjectManifestSchema.safeParse({
-        schemaVersion: 1,
-        starter: { slug: "ok-slug", title: "X", summary: "Y", category: "unknown" },
+        starter: { slug: "ok-slug", title: "X", summary: "Y", category: "ops" },
       }).success,
     ).toBe(false);
   });

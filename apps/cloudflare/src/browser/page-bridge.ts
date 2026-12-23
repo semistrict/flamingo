@@ -1,6 +1,6 @@
 /**
  * `/__flamingo/page-bridge.js`: generic, zero-auth Flamingo Page Bridge injected into sandboxed
- * `flamingo:pages` HTML for shared views and built-in Shell Comments.
+ * hosted site HTML for shared views and built-in Shell Comments.
  *
  * Exposes a Cap'n Web `PageBridgeRpcApi` over a dedicated `MessagePort` to the trusted Shell:
  *  - Notion-style text selection action toolbar (Comment)

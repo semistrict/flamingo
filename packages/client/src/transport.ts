@@ -13,6 +13,7 @@ import {
   type LiveQuerySubscribeFrame,
   type OrgRpcApi,
   type PresenceServerFrame,
+  type SiteChangeArea,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
 import { validateLiveQueryOptions } from "./query-eval.ts";
@@ -112,6 +113,12 @@ interface ActivePresenceRoom {
   handshakeErrorNotified: boolean;
 }
 
+interface ActiveInvalidationListener {
+  onInvalidate: (areas: SiteChangeArea[], seq: number) => void;
+  onError?: (error: Extract<LiveQueryServerFrame, { op: "error" }>) => void;
+  handshakeErrorNotified: boolean;
+}
+
 /**
  * Multiplexes all live-query subscriptions and presence rooms for one `HttpTransport` over a
  * single WebSocket, automatically reconnecting with exponential backoff and gapless `afterSeq` catch-up.
@@ -119,6 +126,7 @@ interface ActivePresenceRoom {
 class SharedRealtimeSocket {
   private readonly subs = new Map<string, ActiveRealtimeSub>();
   private readonly rooms = new Map<string, Set<ActivePresenceRoom>>();
+  private readonly invalidationListeners = new Set<ActiveInvalidationListener>();
   private ws: WebSocket | null = null;
   private authReady = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -172,7 +180,28 @@ class SharedRealtimeSocket {
       if (this.ws && this.ws.readyState === this.ws.OPEN) {
         this.ws.send(JSON.stringify({ op: "unsubscribe", subId: frame.subId }));
       }
-      if (this.subs.size === 0 && this.rooms.size === 0) {
+      if (!this.hasActiveConsumers()) {
+        this.teardown();
+      }
+    };
+  }
+
+  onInvalidate(
+    listener: (areas: SiteChangeArea[], seq: number) => void,
+    onError?: (error: Extract<LiveQueryServerFrame, { op: "error" }>) => void,
+  ): () => void {
+    const entry: ActiveInvalidationListener = {
+      onInvalidate: listener,
+      onError,
+      handshakeErrorNotified: false,
+    };
+    this.invalidationListeners.add(entry);
+    if (!this.ws && !this.reconnectTimer) {
+      this.open();
+    }
+    return () => {
+      if (!this.invalidationListeners.delete(entry)) return;
+      if (!this.hasActiveConsumers()) {
         this.teardown();
       }
     };
@@ -247,7 +276,7 @@ class SharedRealtimeSocket {
             }
           }
         }
-        if (this.subs.size === 0 && this.rooms.size === 0) {
+        if (!this.hasActiveConsumers()) {
           this.teardown();
         }
       },
@@ -267,7 +296,7 @@ class SharedRealtimeSocket {
   }
 
   private hasActiveConsumers(): boolean {
-    return this.subs.size > 0 || this.rooms.size > 0;
+    return this.subs.size > 0 || this.rooms.size > 0 || this.invalidationListeners.size > 0;
   }
 
   private resume(ws: WebSocket, replacing = false): void {
@@ -336,11 +365,14 @@ class SharedRealtimeSocket {
   private failAuth(error: Extract<LiveQueryServerFrame, { op: "error" }>): void {
     const active = [...this.subs.values()];
     const activeRooms = [...this.rooms.values()].flatMap((set) => [...set]);
+    const activeInvalidators = [...this.invalidationListeners];
     this.subs.clear();
     this.rooms.clear();
+    this.invalidationListeners.clear();
     this.teardown();
     for (const sub of active) sub.onFrame({ ...error, subId: sub.frame.subId });
     for (const room of activeRooms) room.onFrame({ ...error, room: room.room });
+    for (const entry of activeInvalidators) entry.onError?.(error);
   }
 
   private async refreshToken(ws: WebSocket): Promise<void> {
@@ -395,6 +427,7 @@ class SharedRealtimeSocket {
       for (const entries of this.rooms.values()) {
         for (const entry of entries) entry.handshakeErrorNotified = false;
       }
+      for (const entry of this.invalidationListeners) entry.handshakeErrorNotified = false;
       let token: string | null | undefined;
       try {
         token = await this.getToken?.();
@@ -456,6 +489,12 @@ class SharedRealtimeSocket {
         return;
       }
       if (parsed.op === "pong" || parsed.op === "presence") return;
+      if (parsed.op === "invalidate") {
+        for (const entry of [...this.invalidationListeners]) {
+          entry.onInvalidate(parsed.areas, parsed.seq);
+        }
+        return;
+      }
       if (
         parsed.op === "presence_snapshot" ||
         parsed.op === "presence_peer_joined" ||
@@ -534,6 +573,9 @@ class SharedRealtimeSocket {
         for (const entries of [...this.rooms.values()]) {
           for (const entry of [...entries]) entry.onFrame(parsed);
         }
+        for (const entry of [...this.invalidationListeners]) {
+          entry.onError?.(parsed);
+        }
       }
     });
 
@@ -568,6 +610,16 @@ class SharedRealtimeSocket {
                 hint: "Check network connectivity, server URL, and authentication credentials.",
               });
             }
+          }
+          for (const entry of [...this.invalidationListeners]) {
+            if (entry.handshakeErrorNotified) continue;
+            entry.handshakeErrorNotified = true;
+            entry.onError?.({
+              op: "error",
+              code: "UPSTREAM_UNAVAILABLE",
+              message,
+              hint: "Check network connectivity, server URL, and authentication credentials.",
+            });
           }
         }
       }
@@ -759,5 +811,12 @@ export class HttpTransport implements FlamingoTransport {
     onFrame: (frame: PresenceServerFrame) => void,
   ): PresenceRoomHandle {
     return this.ensureRealtime().joinPresence(room, opts, onFrame);
+  }
+
+  onInvalidate(
+    listener: (areas: SiteChangeArea[], seq: number) => void,
+    onError?: (error: Extract<LiveQueryServerFrame, { op: "error" }>) => void,
+  ): () => void {
+    return this.ensureRealtime().onInvalidate(listener, onError);
   }
 }

@@ -531,7 +531,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
   });
 
-  it("guards destructive connections_manage, rules_manage, site_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
+  it("guards destructive connections_manage, site_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
     const blockedServerCalls: Array<{ argv: string[]; expectedCommand: string }> = [
       {
         argv: ["connections", "rotate", "--name", "github", "--revision", "rev_1"],
@@ -773,7 +773,7 @@ describe("universal --dry-run & destructive guard", () => {
 
     // Non-object string `query` (e.g. `assets read --query needle`) is preserved.
     const assetsDry = await runTestCli(
-      ["assets", "read", "--site", "site_1", "--path", "flamingo:pages/home", "--query", "needle", "--dry-run"],
+      ["assets", "read", "--site", "site_1", "--path", "docs/home", "--query", "needle", "--dry-run"],
       { failOnConnect: true },
     );
     expect(assetsDry.code, assetsDry.stderr).toBe(0);

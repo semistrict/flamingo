@@ -347,11 +347,9 @@ function formChange(form: FormData, uid: string) {
   if (value("revision")) input.revision = value("revision");
   if (action === "rotate") input.secret = formSecret(form, value);
   if (action === "create") {
-    // Older forms used the OAuth preset itself as the credential kind.
-    const legacy = findProviderById(value("kind"));
-    const preset = value("preset") || (legacy && value("kind"));
+    const preset = value("preset");
     const provider = preset ? findProviderById(preset) : undefined;
-    const mode = (!legacy && value("kind")) || value("authMode") || (provider?.awsOidc ? "aws_oidc" : provider?.oauth ? "oauth2" : "header");
+    const mode = value("kind") || value("authMode") || (provider?.awsOidc ? "aws_oidc" : provider?.oauth ? "oauth2" : "header");
     const kind = mode === "service" ? "header" : mode === "oauth" ? "oauth2" : mode;
     if (kind !== "aws_oidc") input.secret = formSecret(form, value);
     const service = kind === "header" ? provider?.service : undefined;
@@ -414,7 +412,7 @@ function formChange(form: FormData, uid: string) {
   }
   if (action === "maintainers") input.members = value("members").split(/[\s,]+/).filter(Boolean);
   if (action === "grant") Object.assign(input, {
-    siteId: value("db") || value("site"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
+    siteId: value("site"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
   });
   if (action === "revoke") input.grant = value("grant");
   const parsed = ConnectionChangeSchema.safeParse(input);

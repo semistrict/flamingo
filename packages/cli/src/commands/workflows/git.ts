@@ -276,7 +276,6 @@ const deployCommand: CliCommand = {
     "no-push": { type: "boolean", description: "Skip pushing Git source to the site remote before deploying static output" },
     "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc before deploying" },
     seed: { type: "boolean", description: "Also insert missing records from seed.jsonc / seed.json" },
-    "no-lint": { type: "boolean", description: "Accepted for compatibility (validation still runs on manifest/rules)" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;

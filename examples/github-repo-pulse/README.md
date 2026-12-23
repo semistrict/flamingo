@@ -5,7 +5,7 @@ Track open pull requests, triage issues, and releases for any GitHub repository 
 ## Quickstart
 
 ```sh
-npx @semistrict/flamingo sync examples/github-repo-pulse --create --seed
+npx @semistrict/flamingo deploy examples/github-repo-pulse --create --seed
 ```
 
 1. **Explore immediately on Day 1:** The dashboard opens with a realistic sample snapshot (`acme/edge-runtime`) so your team can inspect the layout right away.
@@ -14,7 +14,7 @@ npx @semistrict/flamingo sync examples/github-repo-pulse --create --seed
 
 ## Project Files
 
-- **`flamingo.jsonc`**: Built-in starter metadata (`slug: "github-repo-pulse"`), Security Rules, hosted site config, inline `apis.github` declaration (`api.github.com` with `repo` and `read:user` scopes), and Day-1 seed data.
+- **`flamingo.jsonc`**: Site manifest configuring Security Rules, hosted site routes, inline `apis.github` declaration (`api.github.com` with `repo` and `read:user` scopes), and Day-1 seed data.
 - **`flamingo.rules`**: Signed-in organization members can read snapshots and invoke `flamingo:apis/github`; database owners and organization admins can write snapshots.
 - **`seed.jsonc`**: Realistic Day-1 sample PRs, issues, and releases.
 - **`pages/index.html` + `pages/app.js`**: Theme-inheriting dashboard built on `/__flamingo/ui.css`, `/__flamingo/ui.js`, and `site.apis.open("github")`.

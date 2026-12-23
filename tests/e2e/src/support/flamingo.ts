@@ -69,8 +69,8 @@ export interface Org {
   mcp: McpClient;
   /** `/mcp` as the same agent with a token narrowed to `scopes` (e.g. `["data:read"]`). */
   mcpWithScopes(scopes: string[]): Promise<McpClient>;
-  /** `@flamingo/client` for one of the organization's databases, as the admin agent. */
-  client(databaseId: string): FlamingoClient;
+  /** `@flamingo/client` for one of the organization's sites, as the admin agent. */
+  client(siteId: string): FlamingoClient;
 }
 
 /** A new organization with an owner and an admin agent (scopes `*`), and the agent's access token. */
@@ -215,10 +215,13 @@ export async function retryWhile<T>(retryableCode: string, call: () => Promise<T
 }
 
 /** A new site (the creating agent is its owner); returns its id. */
-export async function createDatabase(org: Org, name: string): Promise<string> {
+export async function createSite(org: Org, name: string): Promise<string> {
   const created = await org.mcp.call<{ id: string }>("site_manage", { action: "create", name });
   return created.id;
 }
+
+/** Alias for {@link createSite}. */
+export const createDatabase = createSite;
 
 /** Records in `collection`, as `{ id, data }`, in batches of 100 (`records_mutate`'s maximum), `concurrency` batches at once. */
 export async function writeRecords(
@@ -373,8 +376,8 @@ export function uploadIntent(org: Org, siteId: string, filename: string, mimeTyp
 }
 
 /** Upload a file of at most one part through its intent's single Worker-signed `PUT`. */
-export async function uploadThroughIntent(org: Org, databaseId: string, filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const intent = await uploadIntent(org, databaseId, filename, mimeType, bytes.byteLength);
+export async function uploadThroughIntent(org: Org, siteId: string, filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const intent = await uploadIntent(org, siteId, filename, mimeType, bytes.byteLength);
   if (!intent.uploadUrl) throw new Error(`Expected a single-PUT intent for ${bytes.byteLength} bytes: ${JSON.stringify(intent)}`);
   const put = await fetch(intent.uploadUrl, { method: "PUT", headers: intent.uploadHeaders, body: bytes });
   if (!put.ok) throw await errorOf(put);

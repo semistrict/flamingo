@@ -53,7 +53,6 @@ import {
 export {
   IDLE_OPS_LEASE_RETURN_MS,
   META_TABLE_SQL,
-  STORAGE_LEASE_V2_META_KEY,
   USAGE_FLUSH_BATCH,
   USAGE_OUTBOX_TABLE_SQL,
   type DatabaseInspectorOverview,

@@ -345,7 +345,7 @@ match /secrets/{secretId} {
       const emu = await startEmulator({ dataDir, port: 0, upstream: viteUrl });
       handles.push(emu);
 
-      // Even with zero pages synced to `flamingo:pages`, the shell serves the upstream dev app!
+      // Even with zero deployed site files, the shell serves the upstream dev app!
       const shellRes = await fetch(emu.siteUrl);
       expect(shellRes.status).toBe(200);
       const shellHtml = await shellRes.text();

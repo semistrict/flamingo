@@ -25,6 +25,7 @@ import {
   toFlamingoError,
   type AuditActor,
   type AuthContext,
+  type SiteChangeArea,
   type UsageMetric,
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
@@ -138,7 +139,7 @@ export interface DatabaseGitDependencies {
     dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
     summary: DatabaseSiteSummary,
   ): Promise<void>;
-  broadcastInvalidation?(areas: string[]): void;
+  broadcastInvalidation?(areas: readonly SiteChangeArea[]): void;
 }
 
 type GitObjectRow = {
@@ -677,8 +678,8 @@ export class DatabaseGitStore {
         await this.syncSiteSummaryToOrg(dbMeta);
         this.#deps.broadcastInvalidation?.(
           activationEffect.configActivated
-            ? ["meta", "rules", "bindings", "schedules", "audit"]
-            : ["meta", "audit"],
+            ? ["site", "meta", "rules", "bindings", "schedules", "audit"]
+            : ["site", "meta", "audit"],
         );
       } else {
         this.#deps.broadcastInvalidation?.(
@@ -905,8 +906,8 @@ export class DatabaseGitStore {
   }
 
   /**
-   * Commit a flat map of files directly into this database's Git repository (used by starter
-   * imports and internal site seeding). Stores blobs/trees/commit via the normal quota-checked
+   * Commit a flat map of files directly into this database's Git repository (used for
+   * internal site seeding and database copies). Stores blobs/trees/commit via the normal quota-checked
    * Git object store, advances `ref` (default `refs/heads/main`), and refreshes the OrgDO summary.
    */
   async commitSiteFiles(input: {

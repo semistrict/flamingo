@@ -1,20 +1,22 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { cp, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, type FrameLocator, type Page } from "@playwright/test";
 import { test } from "./support/fixtures.ts";
-import { bootstrapOrg, createDatabase, type Org } from "./support/flamingo.ts";
+import { bootstrapOrg, type Org } from "./support/flamingo.ts";
 import { signInToSite, siteUrl } from "./support/site.ts";
 
 /**
- * The examples as users get them: installed with the real CLI (`flamingo sync <dir> --seed`), then
- * used through their hosted pages in Chromium. The interactive forms exercise stored bindings and the charts
- * exercise CSV import, subscriptions and the outside API bridge.
+ * The examples as users get them: deployed with the real CLI (`flamingo deploy --create` +
+ * `flamingo seed`), then used through their hosted pages in Chromium. The interactive forms
+ * exercise stored bindings and the charts exercise CSV import, subscriptions and the outside API
+ * bridge.
  */
 
+const execFileAsync = promisify(execFile);
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const CLI = join(REPO, "packages/cli/src/bin.ts");
 
@@ -33,56 +35,80 @@ async function snapshot(dir: string): Promise<string[]> {
   return files.sort();
 }
 
-/** A new database with `example` (a directory under examples/) synced into it by the CLI, seed included. */
+/** A new site with `example` (a directory under examples/) deployed via Git by the CLI, seed included. */
 async function installExample(org: Org, example: string, seed = true): Promise<string> {
   const dir = join(REPO, "examples", example);
-  const databaseId = await createDatabase(org, example);
   const before = await snapshot(dir);
-  // A home of its own: nothing of whoever runs the tests (a `flamingo login`, defaults) applies.
-  const home = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
+  // A temp home and standalone Git copy so nothing of whoever runs the tests or the monorepo applies.
+  const workRoot = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
+  const home = join(workRoot, "home");
+  const projectDir = join(workRoot, example);
+  const cliEnv = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    FLAMINGO_URL: org.baseUrl,
+    FLAMINGO_TOKEN: org.token,
+    FLAMINGO_ORG_ID: org.orgId,
+  };
+  let siteId = "";
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--site", databaseId, ...(seed ? ["--seed"] : [])], {
-      env: {
-        ...process.env,
-        HOME: home,
-        XDG_CONFIG_HOME: join(home, ".config"),
-        FLAMINGO_URL: org.baseUrl,
-        FLAMINGO_TOKEN: org.token,
-        FLAMINGO_ORG_ID: org.orgId,
-      },
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    expect(JSON.parse(stdout)).toMatchObject({ siteId: databaseId });
+    await cp(dir, projectDir, { recursive: true });
+    const git = (args: string[]) => execFileAsync("git", args, { cwd: projectDir });
+    await git(["init", "-b", "main"]);
+    await git(["config", "user.name", "E2E"]);
+    await git(["config", "user.email", "e2e@flamingo.test"]);
+    await git(["add", "-A"]);
+    await git(["commit", "-m", `Initial ${example} commit`]);
+
+    const { stdout: deployOut } = await execFileAsync(
+      process.execPath,
+      [CLI, "deploy", projectDir, "--create", "--name", example],
+      { env: cliEnv, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const deployed = JSON.parse(deployOut) as { deployed: boolean; siteId: string };
+    expect(deployed).toMatchObject({ deployed: true });
+    expect(deployed.siteId.startsWith("site_")).toBe(true);
+    siteId = deployed.siteId;
+
+    if (seed) {
+      const { stdout: seedOut } = await execFileAsync(
+        process.execPath,
+        [CLI, "seed", projectDir, "--site", siteId],
+        { env: cliEnv, maxBuffer: 16 * 1024 * 1024 },
+      );
+      expect(JSON.parse(seedOut)).toMatchObject({ siteId });
+    }
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(workRoot, { recursive: true, force: true });
   }
-  // Syncing reads the project; it never writes into it.
+  // Deploying from a copy never writes into examples/.
   expect(await snapshot(dir)).toEqual(before);
-  return databaseId;
+  return siteId;
 }
 
 /**
  * Open the example's site as the organization's admin, viewing as a member (Security Rules apply),
  * and collect what the page and its shell log as errors (none are expected).
  */
-async function openSite(page: Page, org: Org, databaseId: string): Promise<{ site: FrameLocator; errors: string[] }> {
+async function openSite(page: Page, org: Org, siteId: string): Promise<{ site: FrameLocator; errors: string[] }> {
   const errors: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
   page.on("pageerror", (error) => errors.push(error.message));
-  await signInToSite(page, org, databaseId, 5 * 60_000);
-  await page.goto(siteUrl(org, databaseId, "/?viewAs=member"));
+  await signInToSite(page, org, siteId, 5 * 60_000);
+  await page.goto(siteUrl(org, siteId, "/?viewAs=member"));
   return { site: page.frameLocator("#flamingo-site"), errors };
 }
 
-test("examples/polls: synced by the CLI, its page opens, votes, changes a vote and closes polls only through POLLS", async ({
+test("examples/polls: deployed by the CLI, its page opens, votes, changes a vote and closes polls only through POLLS", async ({
   page,
   flamingo,
 }) => {
   const org = await bootstrapOrg(flamingo.url, "Polls example");
-  const databaseId = await installExample(org, "polls");
-  const { site, errors } = await openSite(page, org, databaseId);
+  const siteId = await installExample(org, "polls");
+  const { site, errors } = await openSite(page, org, siteId);
 
   // The seeded polls, listed by POLLS.list() (the collections themselves are shut).
   const offsite = site.locator("article", { has: site.getByRole("heading", { name: "Where should the team offsite be?" }) });
@@ -123,7 +149,7 @@ test("examples/polls: synced by the CLI, its page opens, votes, changes a vote a
 
   // An agent sees the same totals through the same binding.
   const run = await org.mcp.call<{ result: unknown }>("code_execute", {
-    databaseId,
+    siteId,
     code: `export default (env) => env.POLLS.poll("offsite").results()`,
   });
   expect(errors).toEqual([]);
@@ -138,20 +164,20 @@ test("examples/polls: synced by the CLI, its page opens, votes, changes a vote a
   });
 
   // The agent votes too: the open page shows it at once, pushed by POLLS (no reload, no polling).
-  await org.mcp.call("code_execute", { siteId: databaseId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
+  await org.mcp.call("code_execute", { siteId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
   await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("1 · 50%");
   await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 50%");
   await expect(offsite).toContainText("you voted Lisbon");
   expect(errors).toEqual([]);
 });
 
-test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, comments on and deletes issues through TRACKER", async ({
+test("examples/issue-tracker: deployed by the CLI, its page files, edits, moves, comments on and deletes issues through TRACKER", async ({
   page,
   flamingo,
 }) => {
   const org = await bootstrapOrg(flamingo.url, "Issue tracker example");
-  const databaseId = await installExample(org, "issue-tracker");
-  const { site, errors } = await openSite(page, org, databaseId);
+  const siteId = await installExample(org, "issue-tracker");
+  const { site, errors } = await openSite(page, org, siteId);
 
   // The seeded issues, live.
   const row = (identifier: string) => site.locator(".issue-row", { has: site.locator(".issue-id", { hasText: identifier }) });
@@ -199,7 +225,7 @@ test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, c
   await expect(row("ENG-110")).toHaveCount(0);
   await expect(drawer).toHaveCount(0);
   const comments = await org.mcp.call<{ records: unknown[] }>("records_query", {
-    databaseId,
+    siteId,
     collection: "comments",
     collectionGroup: true,
   });
@@ -207,7 +233,7 @@ test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, c
 
   // What the page did, an agent sees through the same binding.
   const run = await org.mcp.call<{ result: unknown }>("code_execute", {
-    databaseId,
+    siteId,
     code: `export default async (env) => (await env.TRACKER.search("Page files through TRACKER")).length`,
   });
   expect(run.result).toBe(0);
@@ -216,15 +242,15 @@ test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, c
 
 test("examples/charts: CSV import updates the open site and the public feed uses the API bridge", async ({ page, flamingo }) => {
   const org = await bootstrapOrg(flamingo.url, "Chart examples");
-  const databaseId = await installExample(org, "charts", false);
+  const siteId = await installExample(org, "charts", false);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 390, height: 820 });
-  const { site, errors } = await openSite(page, org, databaseId);
+  const { site, errors } = await openSite(page, org, siteId);
   await expect(site.getByRole("status")).toContainText("Import sales.csv");
   const importSales = async () => {
-    const { stdout } = await promisify(execFile)(process.execPath, [
+    const { stdout } = await execFileAsync(process.execPath, [
       CLI, "records", "import", join(REPO, "examples/charts/sales.csv"),
-      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", databaseId,
+      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", siteId,
     ], {
       env: { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId },
     });
@@ -267,10 +293,10 @@ test("examples/charts: CSV import updates the open site and the public feed uses
 
 test("examples/workspace-calendar: explains setup and renders a read-only agenda on mobile", async ({ page, flamingo }) => {
   const org = await bootstrapOrg(flamingo.url, "Calendar example");
-  const databaseId = await installExample(org, "workspace-calendar", false);
+  const siteId = await installExample(org, "workspace-calendar", false);
   await page.setViewportSize({ width: 390, height: 820 });
-  const { site, errors } = await openSite(page, org, databaseId);
-  await expect(site.getByText(/A maintainer needs to approve/)).not.toContainText(databaseId);
+  const { site, errors } = await openSite(page, org, siteId);
+  await expect(site.getByText(/A maintainer needs to approve/)).not.toContainText(siteId);
   await site.getByRole("button", { name: "Set up Google Calendar" }).click();
   await expect(page.locator("flamingo-access-modal")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();

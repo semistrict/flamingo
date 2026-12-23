@@ -491,9 +491,12 @@ export function classifyChangeAreas(changes: readonly LiveQueryChange[]): SiteCh
 }
 
 /**
- * Push a control-plane `{ op: "invalidate", areas, seq }` frame ONLY to authenticated
- * console/inspector sockets (`mode === "inspector"`). Hosted-site viewers (`mode === "site"`),
- * shared views, guests, simulations, and expired/revoked sockets never receive these frames.
+ * Push a control-plane `{ op: "invalidate", areas, seq }` frame to authenticated
+ * console/inspector sockets (`mode === "inspector"`). When `"site"` is invalidated,
+ * authenticated non-expired embedded-page sockets (`mode === "embed"`) receive only
+ * `{ op: "invalidate", areas: ["site"], seq }` so they can reload on deploy.
+ * Hosted-site viewers (`mode === "site"`), shared views, guests, simulations, and
+ * expired/revoked sockets never receive control-plane frames.
  */
 export function broadcastInvalidationNow(
   ctx: LiveQueryContext,
@@ -513,28 +516,43 @@ export function broadcastInvalidationNow(
     areas: uniqueAreas,
     seq: currentSeq,
   } satisfies LiveQueryServerFrame);
+  const sitePayload = uniqueAreas.includes("site")
+    ? JSON.stringify({
+        op: "invalidate",
+        areas: ["site"],
+        seq: currentSeq,
+      } satisfies LiveQueryServerFrame)
+    : null;
   const nowMs = Date.now();
 
   for (const ws of liveSockets) {
     if (typeof ws.readyState === "number" && ws.readyState !== 1) continue;
     const att = ws.deserializeAttachment() as LiveSocketAttachment | null;
-    if (!att || att.pendingAuth || att.mode !== "inspector" || att.view) continue;
+    if (!att || att.pendingAuth || att.view) continue;
     if (att.authExpiredNotified || att.grantRevokedNotified) continue;
     const raw = ctx.auth.socketAuth(att);
     if (!raw) continue;
-    if (raw.isGuest || raw.member?.isGuest || raw.roleSimulation || raw.temporary || raw.enforceRules) continue;
     if (isAuthExpired(raw, nowMs)) continue;
-    let hydrated: AuthContext;
-    try {
-      hydrated = ctx.deps.hydrateAuth(raw);
-    } catch {
-      continue;
-    }
-    if (!isDatabaseOwner(hydrated)) continue;
-    try {
-      ws.send(payload);
-    } catch {
-      // Dead/closing socket must never interrupt broadcasts to other sockets.
+    if (att.mode === "inspector") {
+      if (raw.isGuest || raw.member?.isGuest || raw.roleSimulation || raw.temporary || raw.enforceRules) continue;
+      let hydrated: AuthContext;
+      try {
+        hydrated = ctx.deps.hydrateAuth(raw);
+      } catch {
+        continue;
+      }
+      if (!isDatabaseOwner(hydrated)) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        // Dead/closing socket must never interrupt broadcasts to other sockets.
+      }
+    } else if (att.mode === "embed" && sitePayload) {
+      try {
+        ws.send(sitePayload);
+      } catch {
+        // Dead/closing socket must never interrupt broadcasts to other sockets.
+      }
     }
   }
 }

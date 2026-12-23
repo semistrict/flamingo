@@ -3625,7 +3625,7 @@ match /approvals/{approvalId} {
   it("supports atomic partial find/replace edits and text search on R2-backed $asset values", async () => {
     const ctx = await bootstrapOrgAndDb("asset-edit");
 
-    // 1. Upload a JS asset (<1 MiB) and bind it to flamingo:pages/pg_app
+    // 1. Upload a JS asset (<1 MiB) and bind it to a record
     const uploadRes = await SELF.fetch(
       `https://flamingo.test/v1/orgs/${ctx.orgId}/sites/${ctx.databaseId}/assets/upload?filename=app.js`,
       {

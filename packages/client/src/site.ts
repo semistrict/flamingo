@@ -138,7 +138,7 @@ class BridgeCacheStorage implements FlamingoCacheStorage {
 }
 
 /**
- * Hosted pages (`flamingo:pages`) run in a sandbox without network access; their shell page is
+ * Hosted site pages run in a sandbox without network access; their shell page is
  * their only way out. This transport speaks Cap'n Web RPC to the shell over a `MessagePort`;
  * the shell acts as the person viewing the page, within this one database.
  */

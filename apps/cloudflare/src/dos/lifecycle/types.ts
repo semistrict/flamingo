@@ -52,8 +52,6 @@ export const USAGE_FLUSH_INTERVAL_MS = 60_000;
 export const IDLE_OPS_LEASE_RETURN_MS = 5 * 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 export const USAGE_FLUSH_BATCH = 500;
-/** `_meta` marker set once pre-v2 untracked `quota_storage_remaining` balances have been cleared. */
-export const STORAGE_LEASE_V2_META_KEY = "storage_lease_v2";
 
 export interface ReturnUnusedOpsLeaseOptions {
   now?: number;

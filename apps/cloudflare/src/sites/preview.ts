@@ -604,7 +604,7 @@ async function runPreviewActions(frame: Frame, actions: readonly SitePreviewActi
 }
 
 /**
- * Render a saved `flamingo:pages` route or inline HTML in the configured browser backend
+ * Render a deployed site route or inline HTML in the configured browser backend
  * (`env.BROWSER`, `env.BROWSER_CDP`, or `env.BROWSER_CDP_URL`), returning a PNG screenshot
  * plus layout and console/error diagnostics.
  */

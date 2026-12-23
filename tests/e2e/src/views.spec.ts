@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "./support/fixtures.ts";
-import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
-import { signInToSite } from "./support/site.ts";
+import { bootstrapOrg, createSite } from "./support/flamingo.ts";
+import { deploySiteFiles, signInToSite } from "./support/site.ts";
 import { REPO_DIR } from "./support/worker-process.ts";
 
 test("single-use links connect only the intended tab and isolate views until stop or session close", async ({
@@ -14,7 +14,7 @@ test("single-use links connect only the intended tab and isolate views until sto
     action: "set_theme",
     theme: { appearance: "dark", guidelines: "Keep the background visible.", colors: { popover: "#152536" } },
   });
-  const databaseId = await createDatabase(org, "Shared view walkthrough");
+  const siteId = await createSite(org, "Shared view walkthrough");
   const body = `<!doctype html><html><head><title>Details</title></head><body>
     <h1>Welcome</h1>
     <button id="add" onclick="this.textContent=Number(this.textContent)+1">0</button>
@@ -23,16 +23,14 @@ test("single-use links connect only the intended tab and isolate views until sto
     <h2 id="costs">Costs</h2><p id="line">Projected annual total</p>
     <div contenteditable="true" id="edit">Private draft</div><div style="height:1500px"></div>
   </body></html>`;
-  await org.mcp.call("records_mutate", {
-    siteId: databaseId,
-    operations: ["/details", "/other"].map((route) => ({
-      op: "create", collection: "flamingo:pages", data: { route, contentType: "text/html", body },
-    })),
+  await deploySiteFiles(org, siteId, {
+    "site/details.html": body,
+    "site/other.html": body,
   });
   const inThread = (thread: string) => async (...args: string[]) => {
     const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
       env: { FLAMINGO_CONFIG_DIR: stateRoot, FLAMINGO_TOKEN: org.token, FLAMINGO_URL: org.baseUrl,
-        FLAMINGO_SITE_ID: databaseId, T3CODE_THREAD_ID: thread },
+        FLAMINGO_SITE_ID: siteId, T3CODE_THREAD_ID: thread },
     });
     return args.includes("--tree") ? stdout.trimEnd() : JSON.parse(stdout);
   };
@@ -41,7 +39,7 @@ test("single-use links connect only the intended tab and isolate views until sto
   const session = await cli("session", "start", "--name", "Budget review");
   expect(session.pageAuthoring).toMatchObject({ appearance: "dark", guidelines: "Keep the background visible." });
   const link = await cli("view", "open", "--route", "/details", "--name", "Left", "--print");
-  await signInToSite(page, org, databaseId);
+  await signInToSite(page, org, siteId);
   const otherRoute = new URL(link.url);
   otherRoute.pathname = otherRoute.pathname.replace(/details$/, "other");
   await page.goto(otherRoute.href);
@@ -80,15 +78,9 @@ test("single-use links connect only the intended tab and isolate views until sto
   await expect(comment).toBeHidden();
   await site.locator("h1").click();
   await site.locator("body").evaluate(() => window.scrollTo(0, 0));
-  // The second view must work even when Comments (and eager page-bridge injection) are disabled on the page.
-  const detailsPages = await org.mcp.call<{ records: Array<{ path: string }> }>("records_query", {
-    databaseId,
-    collection: "flamingo:pages",
-    where: { route: "/details" },
-  });
-  await org.mcp.call("records_mutate", {
-    siteId: databaseId,
-    operations: [{ op: "update", path: detailsPages.records[0]!.path, data: { comments: false } }],
+  // The second view must work even when Comments (and eager page-bridge injection) are disabled on the site.
+  await deploySiteFiles(org, siteId, {
+    "flamingo.jsonc": JSON.stringify({ site: { comments: false } }, null, 2),
   });
   const second = await page.context().newPage();
   await second.goto(link.url);

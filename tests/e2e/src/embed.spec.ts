@@ -162,7 +162,7 @@ test("an open panel follows its files, once per push, and stays where it was", a
   await expect(site(page).locator("h1")).toHaveText("Version 1");
   await expect.poll(async () => (await read(page, "tools")).map((tool) => tool.name)).toEqual(["version_1"]);
 
-  for (const version of [2, 3, 4]) await panel.db.collection("flamingo:pages").update("home", { body: html(version) });
+  for (const version of [2, 3, 4]) await panel.deployHtml(html(version));
   await expect(site(page).locator("h1")).toHaveText("Version 4");
   await expect.poll(async () => (await read(page, "tools")).map((tool) => tool.name)).toEqual(["version_4"]);
   // One reload, by the page's frame alone: the app never saw it leave.
@@ -256,7 +256,7 @@ test("a panel is closed to outsiders and to whoever is not signed in to the app,
 
 test("the same page opened on its own has nobody around it, and works", async ({ page, context, stack }) => {
   const panel = await stack.createPanel("Alone");
-  await signInToSite(page, { ...panel, baseUrl: stack.flamingo.url, ownerUserId: stack.issuer.userId(OLIVE) }, panel.databaseId);
+  await signInToSite(page, { ...panel, baseUrl: stack.flamingo.url, ownerUserId: stack.issuer.userId(OLIVE) }, panel.siteId);
   await page.goto(panel.url);
   const alone = page.frameLocator("iframe").first();
   await expect(alone.locator("#context")).toHaveText("On its own");

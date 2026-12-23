@@ -126,7 +126,7 @@ function isShellHistoryState(value: unknown): value is ShellHistoryState {
 }
 
 /**
- * Shell-owned real browser history controller for hosted sites (`flamingo:pages`).
+ * Shell-owned real browser history controller for hosted sites.
  * Same-document SPA transitions push/replace entries tagged with `currentDocId` and dispatch
  * `flamingo:popstate` to the iframe with zero reload; cross-document transitions assign/adopt
  * document IDs and swap the `<iframe>` element via `replaceFrame` so iframe joint history stays clean.

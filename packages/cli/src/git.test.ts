@@ -154,7 +154,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
 
     // Untracked `.flamingo.jsonc` is ignored by the dirty-tree check, and `--dry-run` on an existing DB runs `pages.build` before previewing.
     await writeFile(join(devA, ".flamingo.jsonc"), `// local project link\n${JSON.stringify({ site: emu.siteId })}\n`, "utf8");
-    const dryRunRes = await execCli(["deploy", "--dry-run", "--no-lint"], { cwd: devA, env: baseEnv });
+    const dryRunRes = await execCli(["deploy", "--dry-run"], { cwd: devA, env: baseEnv });
     expect(dryRunRes.code, dryRunRes.stderr).toBe(0);
     const dryRunJson = JSON.parse(dryRunRes.stdout) as { dryRun: boolean; commit: string; siteId: string };
     expect(dryRunJson.dryRun).toBe(true);
@@ -164,8 +164,8 @@ describe("flamingo git-credential, clone, and deploy", () => {
     await rm(join(devA, ".flamingo.jsonc"));
     await rm(join(devA, "dist"), { recursive: true, force: true });
 
-    // Clean deploy succeeds: pushes Git source, runs pages.build -> dist/, syncs pages, records commit SHA.
-    const deploy1 = await execCli(["deploy", "--no-lint"], { cwd: devA, env: baseEnv });
+    // Clean deploy succeeds: pushes Git source, runs site.build -> dist/, deploys site, records commit SHA.
+    const deploy1 = await execCli(["deploy"], { cwd: devA, env: baseEnv });
     expect(deploy1.code, deploy1.stderr).toBe(0);
     const deploy1Json = JSON.parse(deploy1.stdout) as {
       deployed: boolean;
@@ -208,7 +208,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     await gitOk(["add", "src/message.txt"], devB);
     await gitOk(["commit", "-m", "v2 from dev B"], devB);
     const v2Sha = await gitOk(["rev-parse", "HEAD"], devB);
-    const deploy2 = await execCli(["deploy", "--no-lint"], { cwd: devB, env: baseEnv });
+    const deploy2 = await execCli(["deploy"], { cwd: devB, env: baseEnv });
     expect(deploy2.code, deploy2.stderr).toBe(0);
     expect((JSON.parse(deploy2.stdout) as { commit: string }).commit).toBe(v2Sha);
 
@@ -217,7 +217,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     await writeFile(join(devA, "src/message.txt"), "Stale edit from Dev A", "utf8");
     await gitOk(["add", "src/message.txt"], devA);
     await gitOk(["commit", "-m", "stale edit"], devA);
-    const staleDeploy = await execCli(["deploy", "--no-lint", "-q", "--json-errors"], { cwd: devA, env: baseEnv });
+    const staleDeploy = await execCli(["deploy", "-q", "--json-errors"], { cwd: devA, env: baseEnv });
     expect(staleDeploy.code).toBe(1);
     const errEnvelope = JSON.parse(staleDeploy.stderr) as { error: { code: string } };
     expect(errEnvelope.error.code).toBe("VERSION_CONFLICT");

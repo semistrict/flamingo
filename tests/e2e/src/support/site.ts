@@ -9,9 +9,9 @@ import { E2E_SECRETS, type Org } from "./flamingo.ts";
 const execFileAsync = promisify(execFile);
 
 /**
- * Open a database's hosted site (`/sites/:orgId/:databaseId/`) as a signed-in organization member,
- * with a single-database site preview cookie sealed under the Worker's `SESSION_SECRET` (real
- * Bouncer sign-in is covered by the Worker's integration tests).
+ * Open a site (`/sites/:orgId/:siteId/`) as a signed-in organization member, with a single-site
+ * preview cookie sealed under the Worker's `SESSION_SECRET` (real Bouncer sign-in is covered by
+ * the Worker's integration tests).
  */
 
 async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<string> {
@@ -24,11 +24,11 @@ async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<
   return `${b64u(iv)}.${b64u(new Uint8Array(ct))}`;
 }
 
-/** Give `page` a site preview cookie for one database of `org`, as its owner (or an explicit org member). */
+/** Give `page` a site preview cookie for one site of `org`, as its owner (or an explicit org member). */
 export async function signInToSite(
   page: Page,
   org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">,
-  databaseId: string,
+  siteId: string,
   ttlMs = 5 * 60_000,
   viewer?: { uid?: string; name?: string; principalType?: "user" | "agent" },
 ): Promise<void> {
@@ -38,7 +38,8 @@ export async function signInToSite(
   const token = await sealSitePreviewCookie(E2E_SECRETS.SESSION_SECRET, {
     v: 1,
     orgId: org.orgId,
-    databaseId,
+    // `apps/cloudflare/src/sites/preview-token.ts` validates the cookie field name `databaseId`.
+    databaseId: siteId,
     hideChrome: false,
     exp: Date.now() + ttlMs,
     auth: {
@@ -59,13 +60,17 @@ export async function signInToSite(
   ]);
 }
 
-export function siteUrl(org: Org, siteId: string, route = "/"): string {
+export function siteUrl(org: Pick<Org, "baseUrl" | "orgId">, siteId: string, route = "/"): string {
   return `${org.baseUrl}/sites/${org.orgId}/${siteId}${route}`;
 }
 
-/** Deploy hosted site files via Git push to `refs/heads/main` (under `site/`). */
+/**
+ * Deploy hosted site files and/or declarative config (`flamingo.rules`, `flamingo.jsonc`,
+ * `bindings/*.ts`, `apis/*.jsonc`, `site/...`) via Git push to `refs/heads/main`.
+ * Fetches `origin/main` first so subsequent calls overlay changes on top of prior commits.
+ */
 export async function deploySiteFiles(
-  org: Org,
+  org: Pick<Org, "baseUrl" | "orgId" | "token">,
   siteId: string,
   files: Record<string, string>,
 ): Promise<void> {

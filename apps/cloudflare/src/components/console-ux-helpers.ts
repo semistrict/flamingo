@@ -265,13 +265,11 @@ export function isCanonicalSettingsSection(value: string | undefined | null): va
 }
 
 /**
- * Map a settings section slug or legacy `?tab=` value to its canonical path section.
- * Accepts `"organization"` as a legacy alias for `"general"`.
+ * Map a settings section slug to its canonical path section.
  */
 export function resolveSettingsSection(raw: string | undefined | null): SettingsSection | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
-  if (trimmed === "organization") return "general";
   return isCanonicalSettingsSection(trimmed) ? trimmed : null;
 }
 
@@ -281,13 +279,12 @@ export interface SettingsSectionLoaderPlan {
   fetchOrgInvitations: boolean;
   fetchBouncerClients: boolean;
   fetchOrgTheme: boolean;
-  fetchTemplates: false;
 }
 
 /**
  * Route-scoped loader plan for each Settings section so fast sections like
  * `/console/settings/connections` and `/console/settings/appearance` skip unrelated Bouncer
- * management calls and Settings never fetches unused templates.
+ * management calls.
  */
 export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSectionLoaderPlan {
   switch (section) {
@@ -298,7 +295,6 @@ export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSec
         fetchOrgInvitations: true,
         fetchBouncerClients: false,
         fetchOrgTheme: false,
-        fetchTemplates: false,
       };
     case "agents":
       return {
@@ -307,7 +303,6 @@ export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSec
         fetchOrgInvitations: false,
         fetchBouncerClients: true,
         fetchOrgTheme: false,
-        fetchTemplates: false,
       };
     case "appearance":
       return {
@@ -316,7 +311,6 @@ export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSec
         fetchOrgInvitations: false,
         fetchBouncerClients: false,
         fetchOrgTheme: true,
-        fetchTemplates: false,
       };
     case "connect":
     case "connections":
@@ -329,7 +323,6 @@ export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSec
         fetchOrgInvitations: false,
         fetchBouncerClients: false,
         fetchOrgTheme: false,
-        fetchTemplates: false,
       };
   }
 }

@@ -75,9 +75,12 @@ describe("org theme UI kit discovery", () => {
     }
   });
 
-  it("recommends optional page title and changeable slug with 308 redirects in SITE_AUTHORING_HINT", () => {
-    for (const token of ["title", "<title>", "slug", "/<slug>", "308", "flamingo:pages"]) {
+  it("guides Git-deployed hosted sites without legacy flamingo:pages references", () => {
+    for (const token of ["flamingo.jsonc", "flamingo.rules", "flamingo deploy"]) {
       expect(SITE_AUTHORING_HINT).toContain(token);
     }
+    expect(SITE_AUTHORING_HINT).not.toContain("flamingo:pages");
+    expect(SITE_THEME_GUIDE).not.toContain("flamingo:pages");
+    expect(SITE_THEME_GUIDE).toContain("flamingo.jsonc");
   });
 });

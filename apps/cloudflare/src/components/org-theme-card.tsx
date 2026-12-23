@@ -185,7 +185,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
           </Badge>
         </div>
         <CardDescription>
-          Every <code className="font-mono text-xs">flamingo:pages</code> site in{" "}
+          Every hosted site in{" "}
           <strong className="text-foreground">{orgName}</strong> automatically inherits these{" "}
           <code className="font-mono text-xs">:root</code> CSS variables and base styles. Choose{" "}
           <strong className="text-foreground">System</strong> to define separate Dark &amp; Light

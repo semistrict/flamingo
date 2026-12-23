@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./support/fixtures.ts";
-import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
-import { signInToSite, siteUrl } from "./support/site.ts";
+import { bootstrapOrg, createSite } from "./support/flamingo.ts";
+import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
 
 /**
  * A page and an agent use the same stored binding, as the same objects: the page through
@@ -49,9 +49,6 @@ export default class Polls {
 
 const RULES = `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-match /flamingo:pages/{pageId} {
-  allow read: if isOrgMember();
 }
 match /flamingo:bindings/POLLS {
   allow invoke: if isOrgMember();
@@ -105,31 +102,30 @@ test("a page and an agent use the same binding: db.env() through the shell, a cl
   flamingo,
 }) => {
   const org = await bootstrapOrg(flamingo.url, "Bindings E2E");
-  const databaseId = await createDatabase(org, "polls");
-  await org.mcp.call("rules_manage", { action: "apply", siteId: databaseId, bundle: { rules: RULES, indexes: [] } });
-  await org.mcp.call("bindings_manage", {
-    action: "install",
-    siteId: databaseId,
-    name: "POLLS",
-    binding: { description: "Polls: vote once each; nobody reads the ballots.", source: POLLS },
-  });
-  await org.mcp.call("records_mutate", {
-    siteId: databaseId,
-    operations: [
-      { op: "create", collection: "flamingo:pages", id: "pg_index", data: { route: "/", contentType: "text/html; charset=utf-8", body: INDEX_HTML } },
+  const siteId = await createSite(org, "polls");
+  await deploySiteFiles(org, siteId, {
+    "flamingo.rules": RULES,
+    "flamingo.jsonc": JSON.stringify(
       {
-        op: "create",
-        collection: "flamingo:pages",
-        id: "pg_app_js",
-        data: { route: "/app.js", contentType: "application/javascript; charset=utf-8", body: APP_JS },
+        bindings: {
+          POLLS: {
+            description: "Polls: vote once each; nobody reads the ballots.",
+            source: "bindings/polls.ts",
+          },
+        },
       },
-    ],
+      null,
+      2,
+    ),
+    "bindings/polls.ts": POLLS,
+    "site/index.html": INDEX_HTML,
+    "site/app.js": APP_JS,
   });
 
   // The page, as its viewer (the organization's admin, viewing as a member: Security Rules apply to
   // them): env holds the viewer, the database as them, and POLLS.
-  await signInToSite(page, org, databaseId, 60_000);
-  await page.goto(siteUrl(org, databaseId, "/?viewAs=member"));
+  await signInToSite(page, org, siteId, 60_000);
+  await page.goto(siteUrl(org, siteId, "/?viewAs=member"));
   const site = page.frameLocator("#flamingo-site");
   await expect(site.locator("#status")).toHaveText("ready");
   await expect(site.locator("#caller")).toHaveText("user");
@@ -142,12 +138,12 @@ test("a page and an agent use the same binding: db.env() through the shell, a cl
   await expect(site.locator("#result")).toHaveText("already voted");
 
   // As themselves (an admin, whom rules never stop), the same env.DB reads the ballots.
-  await page.goto(siteUrl(org, databaseId, "/?viewAs=owner"));
+  await page.goto(siteUrl(org, siteId, "/?viewAs=owner"));
   await expect(site.locator("#status")).toHaveText("ready");
   await expect(site.locator("#direct")).toHaveText("read");
 
   // The agent, with a token: the same binding over its client's own WebSocket…
-  const env = await org.client(databaseId).env<{ POLLS: any }>();
+  const env = await org.client(siteId).env<{ POLLS: any }>();
   try {
     expect(env.CALLER.principalType).toBe("agent");
     expect(await env.POLLS.poll("p1").vote("no")).toEqual({ yes: 1, no: 1 });
@@ -156,7 +152,7 @@ test("a page and an agent use the same binding: db.env() through the shell, a cl
   }
   // …and from its code: the same objects, the votes the page and the client cast.
   const run = await org.mcp.call<{ result: unknown }>("code_execute", {
-    databaseId,
+    siteId,
     code: `export default (env) => env.POLLS.poll("p1").results()`,
   });
   expect(run.result).toEqual({ yes: 1, no: 1 });

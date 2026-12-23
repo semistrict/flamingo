@@ -9,7 +9,6 @@ import {
 } from "./connections.ts";
 import {
   CONN_ACCESS_REQUESTS_TABLE_SQL,
-  migrateLegacyConnectionGrantsSync,
   OrgConnectionsFacade,
   type ApproveConnectionGrantResult,
   type RequestConnectionAccessInput,
@@ -282,7 +281,6 @@ export class OrgDO extends FlamingoDurableObject {
           ...SITE_COLUMN_MIGRATIONS,
           ...OAUTH_COLUMN_MIGRATIONS,
         ]);
-        migrateLegacyConnectionGrantsSync(this.ctx.storage.sql);
         this.slugs.backfillMissingSync();
       });
       if (this.teams.hasPendingSync()) await this.lifecycle.scheduleAlarm(Date.now() + 30_000);

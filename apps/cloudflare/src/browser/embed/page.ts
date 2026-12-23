@@ -5,7 +5,6 @@ import {
   SITE_SUGGEST_PROMPT_MESSAGE,
   SITE_TOOL_RESULT_MESSAGE,
   SITE_TOOLS_MESSAGE,
-  type LiveQueryServerFrame,
   type SiteHostMessage,
 } from "@flamingo/protocol";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "../../sites/shell-config.ts";
@@ -22,7 +21,7 @@ import type { HostChannel } from "./host-channel.ts";
 import { EmbedHistory } from "./history.ts";
 import type { ToolRelay } from "./tool-relay.ts";
 
-/** A push writes a site's files one by one: reload once they stop changing, or after the longest wait. */
+/** Debounce rapid pushes before reloading the embedded page. */
 const PAGES_QUIET_MS = 750;
 const PAGES_LONGEST_WAIT_MS = 5_000;
 
@@ -166,19 +165,18 @@ export class EmbeddedPage {
     this.#frame.replaceFrame(this.#sandboxUrl(this.#history.route), this.#history.getPageState());
   }
 
-  /** Watch the site's own files, unless that is already so. */
+  /** Watch for deployed site updates so the embedded page reloads automatically. */
   followPages(): void {
-    this.#unfollowPages ??= this.#http.subscribe(
-      {
-        op: "subscribe",
-        subId: "flamingo-embed-pages",
-        collection: "flamingo:pages",
-        collectionGroup: false,
-        recursive: false,
-        limit: 1,
-        includeInitial: false,
+    this.#unfollowPages ??= this.#http.onInvalidate(
+      (areas) => {
+        if (areas.includes("site")) this.#onSiteChanged();
       },
-      (frame) => this.#onPagesFrame(frame),
+      (error) => {
+        if (error.code === "UPSTREAM_UNAVAILABLE") return;
+        this.#unfollowPages?.();
+        this.#unfollowPages = null;
+        this.#deps.onRefused();
+      },
     );
   }
 
@@ -193,22 +191,14 @@ export class EmbeddedPage {
     return `${this.#config.sandboxBase}${path}${search}${hash}`;
   }
 
-  #onPagesFrame(frame: LiveQueryServerFrame): void {
-    if (frame.op === "event" || frame.op === "overflow") {
-      const now = Date.now();
-      this.#changedAt ??= now;
-      clearTimeout(this.#quiet);
-      this.#quiet = setTimeout(() => {
-        this.#changedAt = null;
-        this.#deps.onOutdated();
-      }, Math.min(PAGES_QUIET_MS, Math.max(0, this.#changedAt + PAGES_LONGEST_WAIT_MS - now)));
-    } else if (frame.op === "error" && frame.code !== "UPSTREAM_UNAVAILABLE") {
-      this.#unfollowPages?.();
-      // Whoever may not read the site's files does without live reloads.
-      if (frame.code === "RULE_DENIED") return;
-      this.#unfollowPages = null;
-      this.#deps.onRefused();
-    }
+  #onSiteChanged(): void {
+    const now = Date.now();
+    this.#changedAt ??= now;
+    clearTimeout(this.#quiet);
+    this.#quiet = setTimeout(() => {
+      this.#changedAt = null;
+      this.#deps.onOutdated();
+    }, Math.min(PAGES_QUIET_MS, Math.max(0, this.#changedAt + PAGES_LONGEST_WAIT_MS - now)));
   }
 }
 

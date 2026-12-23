@@ -1,18 +1,10 @@
 // Flamingo database project manifest (JSONC — comments and trailing commas are supported).
 // Bootstrap a brand-new Explainer Doc database with:
-//   npx @semistrict/flamingo sync examples/explainer-doc --create --seed
+//   npx @semistrict/flamingo deploy examples/explainer-doc --create --seed
 {
   "schemaVersion": 1,
   "name": "explainer-doc",
   "description": "Mostly-static technical architecture explainer with Mermaid diagrams and lightweight live status, checklist, sign-offs, and Q&A.",
-  "starter": {
-    "slug": "explainer-doc",
-    "title": "Living Architecture RFC",
-    "summary": "Interactive architecture explainer with Mermaid diagrams plus real-time rollout checklist, reviewer sign-offs, and team Q&A.",
-    "category": "data",
-    "order": 60,
-    "highlights": ["Mermaid architecture diagrams", "Live checklist & sign-offs", "Zero-build HTML + UI kit"],
-  },
   "rules": "flamingo.rules",
   "indexes": [],
   "site": {

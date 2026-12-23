@@ -1,5 +1,5 @@
 // Initial workspace seed for the Issue Tracker example.
-// Applied when running: npx @semistrict/flamingo sync examples/issue-tracker --create --seed
+// Applied when running: npx @semistrict/flamingo deploy examples/issue-tracker --create --seed
 {
   "documents": [
     // Teams
@@ -182,7 +182,7 @@
         "identifier": "ENG-106",
         "number": 106,
         "teamId": "eng",
-        "title": "Support zero-config .jsx / .tsx transpilation in flamingo sync",
+        "title": "Support zero-config .jsx / .tsx transpilation in flamingo deploy",
         "description": "Optional transform on push/serve so teams wanting Solid or Preact JSX don't need a local bundler or htm tagged templates.",
         "status": "backlog",
         "priority": 3,

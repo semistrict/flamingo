@@ -137,14 +137,12 @@ export function readConnectionRow(sql: SqlStorage, name: string): StoredConnecti
     "SELECT * FROM _connections WHERE name = ?", name,
   ).toArray()[0];
   if (!row) return null;
-  // Legacy rows stored the registration directly. New instances fence off personal
-  // accounts and OIDC subjects from earlier connections that used the same name.
-  const stored = JSON.parse(row.registration);
+  const stored = JSON.parse(row.registration) as { registration: unknown; instance?: string };
   const instance: string | undefined = stored.instance;
   const connection: Connection = {
     name,
     ...(instance ? { instanceId: instance } : {}),
-    registration: registrationFrom(stored.registration ?? stored),
+    registration: registrationFrom(stored.registration),
     maintainers: JSON.parse(row.maintainers),
     suspended: !!row.suspended,
     revision: row.revision,

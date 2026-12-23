@@ -333,7 +333,7 @@ export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: In
   const bytes = reason === "bytes";
   const remedies = suggestion
     ? [
-        `add ${JSON.stringify(suggestion)} to the rules bundle's indexedFields (rules_inspect({ action: 'plan' }), then rules_manage({ action: 'apply' })) so the equality filter is index-served`,
+        `add ${JSON.stringify(suggestion)} to \`indexedFields\` in flamingo.jsonc and deploy via Git (\`flamingo deploy\`) so the equality filter is index-served`,
         ...(bytes ? ["query a narrower (sub)collection", MOVE_TO_FILES] : []),
       ]
     : scope.kind === "subtree"
@@ -344,7 +344,7 @@ export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: In
       : [
           indexable
             ? `add an equality filter on an indexed field (${indexable})`
-            : "declare an indexed field for this collection in the rules bundle's indexedFields (rules_inspect({ action: 'plan' }), then rules_manage({ action: 'apply' })) and filter on it by equality",
+            : "declare an indexed field for this collection in flamingo.jsonc (`indexedFields`), deploy via Git (`flamingo deploy`), and filter on it by equality",
           "query a narrower (sub)collection",
           ...(bytes ? [MOVE_TO_FILES] : []),
         ];
