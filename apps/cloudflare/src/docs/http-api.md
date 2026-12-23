@@ -23,7 +23,7 @@ Response (`201 Created`):
   "expires_in": 3600,
   "expires_at": "2026-12-08T22:00:00.000Z",
   "claim_url": "https://bouncer.semistrict.com/claim?token=3H8W2N5X9C4P",
-  "org_id": "tnt_...",
+  "org_id": "org_...",
   "temporary": true,
   "next": "Use 'Authorization: Bearer 7K3M9P2Q4R8V' with POST https://flamingo.semistrict.com/v1/commands/<command> ..."
 }

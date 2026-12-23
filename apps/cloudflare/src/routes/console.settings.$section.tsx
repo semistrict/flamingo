@@ -13,7 +13,7 @@ const SECTION_LABELS = new Map<ConsoleSettingsSectionId, string>(
   SETTINGS_TABS.map((t) => [t.id, t.label]),
 );
 
-export const Route = createFileRoute("/settings/$section")({
+export const Route = createFileRoute("/console/settings/$section")({
   beforeLoad: ({ params, location }) => {
     const resolved = resolveConsoleSettingsSection(params.section);
     if (!resolved) {
@@ -23,7 +23,7 @@ export const Route = createFileRoute("/settings/$section")({
       const qs = location.searchStr ? (location.searchStr.startsWith("?") ? location.searchStr : `?${location.searchStr}`) : "";
       const hash = location.hash ? `#${location.hash}` : "";
       throw redirect({
-        href: `/settings/${resolved}${qs}${hash}`,
+        href: `/console/settings/${resolved}${qs}${hash}`,
         replace: true,
       });
     }

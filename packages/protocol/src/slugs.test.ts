@@ -26,8 +26,21 @@ describe("slug primitives", () => {
     expect(isValidSlug(hyphenAtBoundary)).toBe(true);
   });
 
-  it("allows generic company and team words like alpha and beta", () => {
-    for (const word of ["alpha", "beta", "acme", "gamma", "portal", "tracker"]) {
+  it("allows generic company, team, and retired Console top-level words", () => {
+    for (const word of [
+      "alpha",
+      "beta",
+      "acme",
+      "gamma",
+      "portal",
+      "tracker",
+      "settings",
+      "templates",
+      "inbox",
+      "databases",
+      "folders",
+      "starred",
+    ]) {
       expect(RESERVED_SUBDOMAINS.has(word)).toBe(false);
       expect(isReservedSubdomain(word)).toBe(false);
       expect(isValidSlug(word)).toBe(true);
@@ -43,6 +56,8 @@ describe("slug primitives", () => {
       "auth",
       "cdn",
       "docs",
+      "device",
+      "privacy",
       "mail",
       "status",
       "admin",
@@ -66,7 +81,6 @@ describe("slug primitives", () => {
       "s",
       "v1",
       "sandbox",
-      "settings",
       "secrets",
       "xn--bcher-kva",
     ];

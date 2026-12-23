@@ -61,7 +61,7 @@ export function ImpersonationBanner({
           action="/auth/impersonate/stop"
           onSubmit={() => setExiting(true)}
         >
-          <input type="hidden" name="return_to" value="/" />
+          <input type="hidden" name="return_to" value="/console" />
           <Button
             type="submit"
             size="xs"
@@ -97,7 +97,7 @@ export function ConsoleHeader({
       <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-5">
         <div className="flex min-w-0 items-center gap-2">
           <Link
-            to="/"
+            to="/console"
             className="flex shrink-0 items-center gap-2 text-base font-bold tracking-tight text-foreground transition-colors hover:text-primary"
           >
             <span className="text-lg" aria-hidden="true">
@@ -109,7 +109,7 @@ export function ConsoleHeader({
             /
           </span>
           <Link
-            to="/settings/$section"
+            to="/console/settings/$section"
             params={{ section: "general" }}
             title="Organization settings"
             className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
@@ -128,7 +128,7 @@ export function ConsoleHeader({
           <Button
             variant={active === "inbox" ? "secondary" : "ghost"}
             size="sm"
-            render={<Link to="/inbox" />}
+            render={<Link to="/console/inbox" />}
             title={unreadInboxCount > 0 ? `Inbox (${unreadInboxCount} unread)` : "Inbox"}
           >
             <Inbox className="size-4 sm:size-3.5" />
@@ -146,7 +146,7 @@ export function ConsoleHeader({
           <Button
             variant={active === "settings" ? "secondary" : "ghost"}
             size="sm"
-            render={<Link to="/settings" />}
+            render={<Link to="/console/settings" />}
           >
             <Settings className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">Settings</span>

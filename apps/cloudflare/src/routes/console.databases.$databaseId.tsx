@@ -16,7 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-export const Route = createFileRoute("/databases/$databaseId")({
+export const Route = createFileRoute("/console/databases/$databaseId")({
   validateSearch: validateInspectorSearch,
   loader: ({ params, location }) => {
     const col = new URLSearchParams(location.searchStr).get("collection")?.trim() || undefined;
@@ -83,7 +83,7 @@ function DatabaseInspectorLayoutRoute() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Button variant="outline" render={<Link to="/" />}>
+            <Button variant="outline" render={<Link to="/console" />}>
               <ArrowLeft className="size-4" />
               <span>Back to Console</span>
             </Button>

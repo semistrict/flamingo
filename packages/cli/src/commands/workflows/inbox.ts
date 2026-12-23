@@ -182,7 +182,7 @@ function parseOptionalHref(raw: string | boolean | undefined): string | undefine
   if (!trimmed || trimmed.length > MAX_INBOX_HREF_LENGTH || sanitizeInboxHref(trimmed) === null) {
     throw new FlamingoError("INVALID_QUERY", "--href must be a relative path starting with '/' (not '//' or '/\\').", {
       details: { field: "href", value: raw, max: MAX_INBOX_HREF_LENGTH },
-      hint: "Pass an in-app path such as '/databases/db_1' or '/inbox'.",
+      hint: "Pass an in-app path such as '/console/databases/db_1' or '/console/inbox'.",
     });
   }
   return trimmed;

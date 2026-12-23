@@ -68,10 +68,10 @@ describe("@flamingo/protocol", () => {
     const secret = "0123456789abcdef0123456789abcdef";
     const key = formatApiKey(orgId, keyId, secret);
     expect(parseApiKey(key)).toEqual({ orgId, keyId, secret, raw: key });
-    // Org ids derived from Bouncer identities keep their original `tnt_` prefix.
-    const derivedOrgId = "tnt_0123456789abcdef0123";
+    const derivedOrgId = "org_0123456789abcdef0123";
     const derivedKey = formatApiKey(derivedOrgId, keyId, secret);
     expect(parseApiKey(derivedKey)).toEqual({ orgId: derivedOrgId, keyId, secret, raw: derivedKey });
+    expect(parseApiKey(formatApiKey("tnt_0123456789abcdef0123", keyId, secret))).toBeNull();
     expect(parseApiKey("invalid")).toBeNull();
   });
 
@@ -770,7 +770,9 @@ describe("connection providers", () => {
     expect(sanitizeInboxHref("/sites/org_1/db_1/pricing#fl-comment=rec_1")).toBe(
       "/sites/org_1/db_1/pricing#fl-comment=rec_1",
     );
-    expect(sanitizeInboxHref("/databases/db_1?tab=records")).toBe("/databases/db_1?tab=records");
+    expect(sanitizeInboxHref("/console/databases/db_1?tab=records")).toBe(
+      "/console/databases/db_1?tab=records",
+    );
 
     for (const bad of [
       "//evil.example",

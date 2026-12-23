@@ -197,9 +197,9 @@ export function toggleDatabaseFilter(
 }
 
 export const WORKSPACE_VIEW_PATHS = {
-  databases: "/",
-  inbox: "/inbox",
-  starred: "/starred",
+  databases: "/console",
+  inbox: "/console/inbox",
+  starred: "/console/starred",
 } as const;
 
 export type WorkspaceViewId = keyof typeof WORKSPACE_VIEW_PATHS;
@@ -286,7 +286,7 @@ export interface SettingsSectionLoaderPlan {
 
 /**
  * Route-scoped loader plan for each Settings section so fast sections like
- * `/settings/connections` and `/settings/appearance` skip unrelated Bouncer
+ * `/console/settings/connections` and `/console/settings/appearance` skip unrelated Bouncer
  * management calls and Settings never fetches unused templates.
  */
 export function settingsSectionLoaderPlan(section: SettingsSection): SettingsSectionLoaderPlan {

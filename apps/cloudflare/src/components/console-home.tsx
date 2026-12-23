@@ -227,7 +227,7 @@ export function ConsoleHome({
         filters: nextFilters.filter((f) => f !== "unfiled"),
       });
       void navigate({
-        to: "/folders/$folderId",
+        to: "/console/folders/$folderId",
         params: { folderId: next.folderId },
         search: folderSearch,
         replace,
@@ -385,7 +385,7 @@ export function ConsoleHome({
     setReferenceNowMs,
     onSelect: setSelection,
     onOpenDatabase: (databaseId) =>
-      void navigate({ to: "/databases/$databaseId", params: { databaseId } }),
+      void navigate({ to: "/console/databases/$databaseId", params: { databaseId } }),
   });
 
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
@@ -548,7 +548,7 @@ export function ConsoleHome({
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4 text-xs text-muted-foreground">
                 <span>MCP, CLI setup, agents, API keys, and organization settings live in Settings.</span>
                 <Link
-                  to="/settings"
+                  to="/console/settings"
                   className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:text-primary"
                 >
                   <span>Open Settings</span>

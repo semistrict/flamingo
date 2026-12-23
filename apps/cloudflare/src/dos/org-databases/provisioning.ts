@@ -135,7 +135,7 @@ export async function provisionDatabase(
       kind: "database.create",
       title: `${createSummary} "${input.name}"`,
       body: finalFolderRow ? `Folder: ${finalFolderRow.name}` : null,
-      href: `/databases/${encodeURIComponent(dbId)}`,
+      href: `/console/databases/${encodeURIComponent(dbId)}`,
       actor: resolvedActor,
       recipientUserIds: [input.ownerId],
       touchOrg: false,

@@ -363,7 +363,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Pag
       else await route(next, true);
     }));
     const setup = makeBtn("Open Connections in Settings", hasPersonal ? "secondary" : "primary", () => {
-      window.open(safeUrl(ctx.setupUrl || "/settings/connections", true) ?? new URL("/settings/connections", location.origin).href, "_blank", "noopener");
+      window.open(safeUrl(ctx.setupUrl || "/console/settings/connections", true) ?? new URL("/console/settings/connections", location.origin).href, "_blank", "noopener");
       statusEl.replaceChildren(el("div", "callout", "Opened Settings → Connections in a new tab. Return here and click Retry once saved."));
     });
     footerEl.append(cancel, retry, setup);

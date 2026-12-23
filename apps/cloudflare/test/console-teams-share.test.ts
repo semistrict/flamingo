@@ -202,9 +202,9 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       });
       expect(guestCreateDenied.status).toBe(403);
 
-      // SSR route /settings/teams renders 200 and loads members only for teams (not /settings/connections)
+      // SSR route /console/settings/teams renders 200 and loads members only for teams (not /console/settings/connections)
       fakeBouncer.apiCalls.length = 0;
-      const teamsPageRes = await SELF.fetch(`${APP_ORIGIN}/settings/teams`, {
+      const teamsPageRes = await SELF.fetch(`${APP_ORIGIN}/console/settings/teams`, {
         headers: { Cookie: adminCookie },
       });
       expect(teamsPageRes.status).toBe(200);
@@ -212,7 +212,7 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
       expect(fakeBouncer.apiCalls.some((c) => c.path.includes("/clients"))).toBe(false);
 
       fakeBouncer.apiCalls.length = 0;
-      const connPageRes = await SELF.fetch(`${APP_ORIGIN}/settings/connections`, {
+      const connPageRes = await SELF.fetch(`${APP_ORIGIN}/console/settings/connections`, {
         headers: { Cookie: adminCookie },
       });
       expect(connPageRes.status).toBe(200);

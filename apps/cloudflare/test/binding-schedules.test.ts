@@ -403,7 +403,7 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       );
       expect(failureNotif).toBeTruthy();
       expect(failureNotif!.body).toContain("upstream billing timeout");
-      expect(failureNotif!.href).toBe(`/databases/${encodeURIComponent(dbMeta.id)}/bindings`);
+      expect(failureNotif!.href).toBe(`/console/databases/${encodeURIComponent(dbMeta.id)}/bindings`);
     } finally {
       restore();
     }

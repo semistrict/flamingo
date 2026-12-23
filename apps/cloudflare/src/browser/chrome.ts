@@ -73,13 +73,13 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
 
   const left = el("div", "left");
   const brand = el("a", "brand");
-  brand.href = "/";
+  brand.href = "/console";
   brand.title = "Back to Flamingo Console";
   brand.setAttribute("aria-label", brand.title);
   appendNodes(brand, el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
 
   const dbPill = el("a", "db-pill");
-  dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
+  dbPill.href = `/console/databases/${encodeURIComponent(opts.databaseId)}`;
   dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;
   appendNodes(dbPill, el("span", "db-pill-text", opts.databaseName));
 

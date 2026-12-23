@@ -74,7 +74,7 @@ import { normalizeSubdomainBase } from "../lib/site-url.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
-import { addMissingColumns, renameTable } from "./sql-schema.ts";
+import { addMissingColumns } from "./sql-schema.ts";
 import { AuditLogStore, ORG_AUDIT_SQL } from "./audit-log.ts";
 import {
   OrgEventHub,
@@ -95,7 +95,7 @@ export type {
 };
 
 /**
- * Per-Org SQLite Durable Object (`tnt:<orgId>`).
+ * Per-Org SQLite Durable Object (`org:<orgId>`).
  * Owns database catalog, registered Agents, prefix-routed API keys, OAuth 2.1 tokens,
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
@@ -172,7 +172,7 @@ export class OrgDO extends FlamingoDurableObject {
           databaseName: input.databaseName,
           kind: "database.move",
           title: input.summary,
-          href: `/databases/${encodeURIComponent(input.databaseId)}`,
+          href: `/console/databases/${encodeURIComponent(input.databaseId)}`,
           actor: input.actor,
           recipientUserIds: [input.ownerId],
           touchOrg: false,
@@ -269,8 +269,6 @@ export class OrgDO extends FlamingoDurableObject {
         ctx.storage.sql.exec(FOLDER_TABLES_SQL);
         ctx.storage.sql.exec(QUOTA_TABLES_SQL);
         ctx.storage.sql.exec(OAUTH_TABLES_SQL);
-        // Organizations were first called tenants; storage written then is renamed once.
-        const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
           ${ORG_META_TABLE_SQL}
           ${DATABASES_TABLES_SQL}
@@ -285,21 +283,11 @@ export class OrgDO extends FlamingoDurableObject {
           ...OAUTH_COLUMN_MIGRATIONS,
         ]);
         migrateLegacyConnectionGrantsSync(this.ctx.storage.sql);
-        if (renamedFromTenant) this.migrateTenantNamedDataSync();
         this.slugs.backfillMissingSync();
       });
       if (this.teams.hasPendingSync()) await this.lifecycle.scheduleAlarm(Date.now() + 30_000);
       if (this.folders.hasPendingInheritedRoleSync()) await this.lifecycle.scheduleAlarm(Date.now());
     });
-  }
-
-  /**
-   * Rewrite values stored under tenant-era names: the `tenant:read` scope held by credentials and
-   * the `__tenant__` usage bucket. Runs once, together with the `_tenant_meta` rename.
-   */
-  private migrateTenantNamedDataSync(): void {
-    this.oauth.migrateTenantScopesSync();
-    this.quotas.migrateTenantRollupBucketSync();
   }
 
   /** Called inside the transaction reading or changing the current month's counters. */

@@ -1,7 +1,7 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 
-/** Valid database Console Inspector route tabs (matches `/databases/$databaseId/$tab`). */
+/** Valid database Console Inspector route tabs (matches `/console/databases/$databaseId/$tab`). */
 export const INSPECTOR_TABS = [
   "records",
   "comments",
@@ -160,7 +160,7 @@ const openCommand: CliCommand = {
   options: {
     console: {
       type: "boolean",
-      description: "Open the Flamingo Console Inspector (/databases/<id>) instead of the hosted site",
+      description: "Open the Flamingo Console Inspector (/console/databases/<id>) instead of the hosted site",
     },
     tab: {
       type: "string",
@@ -205,8 +205,8 @@ const openCommand: CliCommand = {
     let finalUrl: URL;
     if (isConsole) {
       const path = rawTab
-        ? `/databases/${encodeURIComponent(databaseId)}/${encodeURIComponent(rawTab)}`
-        : `/databases/${encodeURIComponent(databaseId)}`;
+        ? `/console/databases/${encodeURIComponent(databaseId)}/${encodeURIComponent(rawTab)}`
+        : `/console/databases/${encodeURIComponent(databaseId)}`;
       finalUrl = new URL(path, serverOrigin);
     } else {
       const connection = await ctx.connect();

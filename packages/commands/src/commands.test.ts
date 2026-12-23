@@ -208,8 +208,8 @@ describe("@flamingo/commands", () => {
   it("enforces per-action scopes on consolidated commands before input validation", async () => {
     const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
     const backend = stubBackend({
-      orgOverview: async () => ({ orgId: "tnt_1" }) as never,
-      usageReport: async () => ({ orgId: "tnt_1" }) as never,
+      orgOverview: async () => ({ orgId: "org_1" }) as never,
+      usageReport: async () => ({ orgId: "org_1" }) as never,
       assetsUpload: async () => ({ assetId: "ast_1" }) as never,
       assetsEdit: async () => ({ version: 2 }) as never,
       apisList: async () => ({ apis: [] }) as never,
@@ -220,11 +220,11 @@ describe("@flamingo/commands", () => {
 
     // org_inspect: overview requires org:read, usage requires billing:read
     const orgInspect = commandNamed("org_inspect");
-    expect(await runCommand(orgInspect, backend, testAuth(["org:read"]), {})).toEqual({ orgId: "tnt_1" });
+    expect(await runCommand(orgInspect, backend, testAuth(["org:read"]), {})).toEqual({ orgId: "org_1" });
     expect(await refusal(runCommand(orgInspect, backend, testAuth(["org:read"]), { section: "usage" }))).toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
-    expect(await runCommand(orgInspect, backend, testAuth(["billing:read"]), { section: "usage" })).toEqual({ orgId: "tnt_1" });
+    expect(await runCommand(orgInspect, backend, testAuth(["billing:read"]), { section: "usage" })).toEqual({ orgId: "org_1" });
     expect(await refusal(runCommand(orgInspect, backend, testAuth(["billing:read"]), { section: "overview" }))).toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
@@ -418,7 +418,7 @@ describe("@flamingo/commands", () => {
     expect(manage.safeParse({ action: "notify", title: "Review PR" }).success).toBe(true);
     expect(manage.safeParse({ action: "notify", title: "Bad link", href: "https://evil.example" }).success).toBe(false);
     expect(manage.safeParse({ action: "notify", title: "Bad link", href: "//evil.example" }).success).toBe(false);
-    expect(manage.safeParse({ action: "notify", title: "Good link", href: "/databases/db_1?tab=rules" }).success).toBe(true);
+    expect(manage.safeParse({ action: "notify", title: "Good link", href: "/console/databases/db_1?tab=rules" }).success).toBe(true);
     expect(manage.safeParse({ action: "notify" }).success).toBe(false);
     expect(manage.safeParse({ action: "star" }).success).toBe(false);
     expect(manage.safeParse({ action: "star", databaseId: "db_1" }).success).toBe(true);

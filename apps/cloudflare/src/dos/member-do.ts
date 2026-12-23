@@ -37,7 +37,7 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
-import { addMissingColumns, renameColumn } from "./sql-schema.ts";
+import { addMissingColumns } from "./sql-schema.ts";
 
 export interface MemberRecord {
   memberId: string;
@@ -88,8 +88,6 @@ export class MemberDO extends FlamingoDurableObject {
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_sessions");
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_tabs");
       ctx.storage.sql.exec("DROP TABLE IF EXISTS _preview_browser_pending_disposals");
-      // The member's org was first stored as `tenant_id`.
-      renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _member_meta (
           member_id TEXT PRIMARY KEY,

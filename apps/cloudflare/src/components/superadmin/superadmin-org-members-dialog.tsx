@@ -102,7 +102,7 @@ export function OrgMembersDialog({
                                 href={bouncerImpersonateHref({
                                   sub: m.user_sub,
                                   organizationId: org.id,
-                                  returnTo: "/",
+                                  returnTo: "/console",
                                 })}
                               />
                             }
@@ -117,7 +117,7 @@ export function OrgMembersDialog({
                               <a
                                 href={bouncerImpersonateHref({
                                   sub: m.user_sub,
-                                  returnTo: "/",
+                                  returnTo: "/console",
                                 })}
                               />
                             }

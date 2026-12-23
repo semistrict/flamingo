@@ -36,7 +36,7 @@ function DocsSlugPage() {
           </CardHeader>
           <CardContent className="flex gap-2">
             <Button render={<Link to="/docs" />}>Browse All Docs</Button>
-            <Button variant="outline" render={<Link to="/" />}>
+            <Button variant="outline" render={<Link to="/console" />}>
               Back to Console
             </Button>
           </CardContent>

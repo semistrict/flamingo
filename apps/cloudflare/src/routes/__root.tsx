@@ -90,7 +90,7 @@ function NotFoundComponent() {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex items-center gap-2">
-          <Button render={<Link to="/" />}>Back to Console</Button>
+          <Button render={<Link to="/console" />}>Back to Console</Button>
           <Button variant="outline" render={<Link to="/docs" />}>
             Browse Docs
           </Button>

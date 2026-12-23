@@ -174,11 +174,6 @@ export class OrgQuotaStore {
     );
   }
 
-  /** One-time migration from legacy `__tenant__` rollup bucket to `__org__`. */
-  migrateTenantRollupBucketSync(): void {
-    this.deps.sql.exec("UPDATE _usage_rollups SET database_id = '__org__' WHERE database_id = '__tenant__'");
-  }
-
   /**
    * Grant an op/storage quota lease to an active DatabaseDO so it can deduct
    * synchronously inside transactionSync() with zero per-request cross-DO latency.

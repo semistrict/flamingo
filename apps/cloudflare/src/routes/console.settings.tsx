@@ -14,7 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-export const Route = createFileRoute("/settings")({
+export const Route = createFileRoute("/console/settings")({
   loader: () => getSettingsBaseState(),
   head: () => ({
     meta: [{ title: "Settings — Flamingo Console" }],

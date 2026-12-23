@@ -156,11 +156,11 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     };
     const fakeEnv = { DATABASE_DO: { getByName: () => fakeStub } } as unknown as typeof env;
     const auth: AuthContext = {
-      orgId: "tnt_test",
+      orgId: "org_test",
       principalType: "user",
       uid: "usr_owner",
       issuer: null,
-      member: { id: "mem_tnt_test:usr_owner", roles: ["admin"], dbGrants: ["*"] },
+      member: { id: "mem_org_test:usr_owner", roles: ["admin"], dbGrants: ["*"] },
       dbRoles: ["owner"],
       agent: null,
       session: null,

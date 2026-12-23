@@ -91,7 +91,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
               <FileText className="size-3.5" />
               <span>llms.txt</span>
             </Button>
-            <Button variant="outline" size="sm" render={<Link to="/" />}>
+            <Button variant="outline" size="sm" render={<Link to="/console" />}>
               <ArrowLeft className="size-3.5" />
               <span>Console</span>
             </Button>

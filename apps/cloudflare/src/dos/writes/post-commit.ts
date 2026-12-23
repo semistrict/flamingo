@@ -78,7 +78,7 @@ export async function emitRecordWriteActivity(
   count = 1,
 ): Promise<void> {
   if (hydrated.roleSimulation) return;
-  const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
+  const dbHref = `/console/databases/${encodeURIComponent(meta.databaseId)}`;
   const actorKey = hydrated.actorAgent?.id ?? hydrated.uid ?? "system";
   const verb = op === "create" ? "Added" : op === "delete" ? "Deleted" : "Updated";
   const title =

@@ -181,7 +181,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         body: input.body ?? null,
         href:
           input.href ??
-          (input.databaseId ? `/databases/${encodeURIComponent(input.databaseId)}` : null),
+          (input.databaseId ? `/console/databases/${encodeURIComponent(input.databaseId)}` : null),
         actor: auditActorFromAuth(auth, source),
         dedupeKey: input.dedupeKey ?? null,
         markRead: false,

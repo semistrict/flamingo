@@ -158,7 +158,7 @@ class FakeBouncer {
    * Sign in through Flamingo's `/auth/login` and `/auth/callback`, with `tokens` (at least an
    * `id_token`) as Bouncer's token response; returns the session cookie pair.
    */
-  async signIn(tokens: Record<string, unknown>, returnTo = "/"): Promise<string> {
+  async signIn(tokens: Record<string, unknown>, returnTo = "/console"): Promise<string> {
     this.userTokens = { access_token: "bnc_access", refresh_token: `rt_${crypto.randomUUID()}`, ...tokens };
     const login = await SELF.fetch(`${APP_ORIGIN}/auth/login?return_to=${encodeURIComponent(returnTo)}`, {
       redirect: "manual",

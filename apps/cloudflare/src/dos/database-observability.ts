@@ -252,7 +252,7 @@ export class DatabaseObservabilityStore {
       kind: input.kind,
       title: input.title,
       body: input.body ?? null,
-      href: input.href ?? `/databases/${encodeURIComponent(meta.databaseId)}`,
+      href: input.href ?? `/console/databases/${encodeURIComponent(meta.databaseId)}`,
       actor,
       details: input.details,
       recipientUserIds: this.deps.rolesStore.listStakeholderUserIdsSync(auth),

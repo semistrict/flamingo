@@ -161,7 +161,7 @@ export async function provisionBouncerTemporaryAccount(
       scope,
       ...(opts?.workspaceName ? { workspaceName: opts.workspaceName } : {}),
       ...(opts?.agentName ? { agentName: opts.agentName } : {}),
-      returnUri: `${resolvedOrigin}/`,
+      returnUri: `${resolvedOrigin}/console`,
       tokenFormat: "short",
     }),
   );

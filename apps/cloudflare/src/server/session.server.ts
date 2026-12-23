@@ -39,7 +39,7 @@ export function readServerFnSession(request: Request, env: Env): Promise<Flaming
 /**
  * Resolve `AuthContext` from a verified `FlamingoSession` inside a server function.
  * Deduplicated per `Request` (matching `session.orgId` and `session.userId`) so parent and child
- * SSR loaders (e.g. `/settings` + `/settings/$section`) share one `MemberDO`/`OrgDO` roundtrip.
+ * SSR loaders (e.g. `/console/settings` + `/console/settings/$section`) share one `MemberDO`/`OrgDO` roundtrip.
  */
 export function resolveServerFnAuth(
   request: Request,

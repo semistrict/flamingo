@@ -118,11 +118,11 @@ describe("watch: bindings push changes to their callers instead of being polled"
 
 describe("Wave 34C (M4) — watch.close() during reconnect does not leak sockets or hang", () => {
   const dummyAuth: AuthContext = {
-    orgId: "tnt_m4",
+    orgId: "org_m4",
     principalType: "user",
     uid: "usr_m4",
     issuer: null,
-    member: { id: "mem_tnt_m4:usr_m4", roles: ["member"], dbGrants: ["*"] },
+    member: { id: "mem_org_m4:usr_m4", roles: ["member"], dbGrants: ["*"] },
     dbRoles: [],
     agent: null,
     session: null,

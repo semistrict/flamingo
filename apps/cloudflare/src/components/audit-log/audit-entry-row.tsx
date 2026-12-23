@@ -33,7 +33,7 @@ export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
         <div className="flex min-w-0 flex-col">
           {canLinkDb ? (
             <Link
-              to="/databases/$databaseId"
+              to="/console/databases/$databaseId"
               params={{ databaseId: entry.resourceId }}
               className="truncate text-xs font-medium text-foreground hover:text-primary"
             >

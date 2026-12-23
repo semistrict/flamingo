@@ -1,6 +1,5 @@
 import { createFileRoute, Link, Outlet, useLocation, useMatch, useParams } from "@tanstack/react-router";
 import { getHomeState } from "@/server/console-fns.ts";
-import { LandingView } from "@/components/landing-view";
 import { ConsoleHome, type ActiveSelection } from "@/components/console-home";
 import {
   buildLoginReturnUrl,
@@ -18,17 +17,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-export const Route = createFileRoute("/_console")({
+export const Route = createFileRoute("/console/_workspace")({
   validateSearch: validateWorkspaceSearch,
   loader: () => getHomeState(),
-  head: ({ loaderData }) => ({
-    meta: [
-      {
-        title: loaderData?.session
-          ? "Flamingo Console"
-          : "Flamingo — Agent-Native Backend-as-a-Service",
-      },
-    ],
+  head: () => ({
+    meta: [{ title: "Flamingo Console" }],
   }),
   component: ConsoleWorkspaceLayout,
 });
@@ -38,13 +31,10 @@ function ConsoleWorkspaceLayout() {
   const search = Route.useSearch();
   const location = useLocation();
   const params = useParams({ strict: false }) as { folderId?: string };
-  const inboxMatch = useMatch({ from: "/_console/inbox", shouldThrow: false });
+  const inboxMatch = useMatch({ from: "/console/_workspace/inbox", shouldThrow: false });
   const initialInbox = inboxMatch?.loaderData ?? null;
 
   if (!data.session || !data.overview) {
-    if (location.pathname === "/") {
-      return <LandingView origin={data.origin} bouncerIssuer={data.bouncerIssuer} />;
-    }
     const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr);
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4">

@@ -8,7 +8,6 @@ import {
 } from "./device-code-store.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
-import { renameTable } from "./sql-schema.ts";
 
 export interface UserProfile {
   userId: string;
@@ -35,8 +34,6 @@ export class UserDO extends FlamingoDurableObject {
     super(ctx, bindings);
     this.deviceCode = new DeviceCodeStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
-      // The orgs a user belongs to were first stored as `_tenant_links(tenant_id)`.
-      renameTable(this.ctx.storage.sql, "_tenant_links", "_org_links", [["tenant_id", "org_id"]]);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _user_meta (
           user_id TEXT PRIMARY KEY,

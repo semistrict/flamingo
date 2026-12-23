@@ -622,8 +622,8 @@ describe("createPageMenuPopover", () => {
     expect(onToggleViewAsMember).toHaveBeenCalledTimes(1);
 
     const links = popover.findAll((node) => node.tagName === "A");
-    expect(links.some((l) => l.href === "/settings/connections" && l.target === "_blank" && l.rel === "noopener")).toBe(true);
-    expect(links.some((l) => l.href === "/databases/db_1" && l.collectText().includes("Inspect database"))).toBe(true);
+    expect(links.some((l) => l.href === "/console/settings/connections" && l.target === "_blank" && l.rel === "noopener")).toBe(true);
+    expect(links.some((l) => l.href === "/console/databases/db_1" && l.collectText().includes("Inspect database"))).toBe(true);
 
     // Escape closes menu and restores focus to trigger.
     doc.dispatch("keydown", { key: "Escape" });

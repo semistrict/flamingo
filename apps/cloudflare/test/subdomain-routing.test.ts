@@ -126,11 +126,8 @@ describe("slug primitives (@flamingo/protocol)", () => {
       "sandbox",
       "s",
       "v1",
-      "settings",
-      "templates",
-      "inbox",
-      "databases",
-      "folders",
+      "device",
+      "privacy",
       "secrets",
       "xn--bcher-kva",
     ];
@@ -140,6 +137,10 @@ describe("slug primitives (@flamingo/protocol)", () => {
       const safe = slugifyName(name);
       expect(isValidSlug(safe), `expected slugifyName('${name}') -> '${safe}' to be valid`).toBe(true);
       expect(isReservedSubdomain(safe)).toBe(false);
+    }
+    for (const retired of ["settings", "templates", "inbox", "databases", "folders", "starred"]) {
+      expect(isReservedSubdomain(retired), `expected '${retired}' not to be reserved`).toBe(false);
+      expect(isValidSlug(retired), `expected '${retired}' to be allowed`).toBe(true);
     }
   });
 
@@ -163,7 +164,7 @@ describe("slug primitives (@flamingo/protocol)", () => {
 
 describe("formatSiteUrl, subdomain host parser, and cookie domain safety", () => {
   it("formats subdomain, short-path, and canonical fallback URLs", () => {
-    const ids = { orgId: "tnt_abc123", databaseId: "db_01MA3G2N7B0CBY2BMBSY5ZJ111" };
+    const ids = { orgId: "org_abc123", databaseId: "db_01MA3G2N7B0CBY2BMBSY5ZJ111" };
 
     // 1. Subdomain mode when SITE_SUBDOMAIN_BASE and both slugs are present
     expect(
@@ -201,14 +202,14 @@ describe("formatSiteUrl, subdomain host parser, and cookie domain safety", () =>
         { SITE_SUBDOMAIN_BASE: "flamingo.semistrict.com", PUBLIC_ORIGIN: "https://flamingo.semistrict.com" },
         { ...ids, orgSlug: "acme" },
       ),
-    ).toBe("https://flamingo.semistrict.com/sites/tnt_abc123/db_01MA3G2N7B0CBY2BMBSY5ZJ111/");
+    ).toBe("https://flamingo.semistrict.com/sites/org_abc123/db_01MA3G2N7B0CBY2BMBSY5ZJ111/");
 
     expect(
       formatSiteUrl(
         { SITE_SUBDOMAIN_BASE: "flamingo.semistrict.com", PUBLIC_ORIGIN: "https://flamingo.semistrict.com" },
         { ...ids, orgSlug: "www", dbSlug: "tracker" },
       ),
-    ).toBe("https://flamingo.semistrict.com/sites/tnt_abc123/db_01MA3G2N7B0CBY2BMBSY5ZJ111/");
+    ).toBe("https://flamingo.semistrict.com/sites/org_abc123/db_01MA3G2N7B0CBY2BMBSY5ZJ111/");
   });
 
   it("validates subdomain bases and rejects localhost, IPs, and public suffixes", () => {
@@ -293,12 +294,12 @@ describe("parseSiteRoute (pure host + path router)", () => {
       siteBase: "/s/acme/tracker",
     });
 
-    expect(parseSiteRoute(new URL("https://flamingo.test/sites/tnt_1/db_2/hello"), "flamingo.test")).toEqual({
+    expect(parseSiteRoute(new URL("https://flamingo.test/sites/org_1/db_2/hello"), "flamingo.test")).toEqual({
       kind: "canonical",
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_2",
       route: "hello",
-      siteBase: "/sites/tnt_1/db_2",
+      siteBase: "/sites/org_1/db_2",
     });
 
     expect(parseSiteRoute(new URL("https://acme.flamingo.test/sandbox/tok_123/app.js"), "flamingo.test")).toEqual({
@@ -310,8 +311,8 @@ describe("parseSiteRoute (pure host + path router)", () => {
     // Ignores reserved subdomains, reserved system routes, and static filenames
     expect(parseSiteRoute(new URL("https://www.flamingo.test/tracker/"), "flamingo.test")).toBeNull();
     expect(parseSiteRoute(new URL("https://api.flamingo.test/tracker/"), "flamingo.test")).toBeNull();
-    expect(parseSiteRoute(new URL("https://acme.flamingo.test/v1/orgs/tnt_1/dbs/db_1/realtime"), "flamingo.test")).toBeNull();
-    expect(parseSiteRoute(new URL("https://acme.flamingo.test/secrets/tnt_1/db_1/tok"), "flamingo.test")).toBeNull();
+    expect(parseSiteRoute(new URL("https://acme.flamingo.test/v1/orgs/org_1/dbs/db_1/realtime"), "flamingo.test")).toBeNull();
+    expect(parseSiteRoute(new URL("https://acme.flamingo.test/secrets/org_1/db_1/tok"), "flamingo.test")).toBeNull();
     expect(parseSiteRoute(new URL("https://acme.flamingo.test/rpc"), "flamingo.test")).toBeNull();
     expect(parseSiteRoute(new URL("https://acme.flamingo.test/favicon.ico"), "flamingo.test")).toBeNull();
     expect(parseSiteRoute(new URL("https://flamingo.test/s/www/tracker/"), "flamingo.test")).toBeNull();
@@ -560,7 +561,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
   it("uses an isolate-wide org-slug snapshot to prevent unknown-slug Bouncer listing amplification (M3)", async () => {
     let now = 1_000_000;
     let calls = 0;
-    let catalog = [{ slug: "acme", flamingoOrgId: "tnt_acme123" }];
+    let catalog = [{ slug: "acme", flamingoOrgId: "org_acme123" }];
     const listOrgs = async () => {
       calls++;
       return catalog;
@@ -572,13 +573,13 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       resolveOrgIdBySlug(env, "rand-unknown-2", "https://flamingo.test", { listOrgs, now: () => now }),
       resolveOrgIdBySlug(env, "acme", "https://flamingo.test", { listOrgs, now: () => now }),
     ]);
-    expect(concurrentMisses).toEqual([null, null, "tnt_acme123"]);
+    expect(concurrentMisses).toEqual([null, null, "org_acme123"]);
     expect(calls).toBe(1);
 
     // Warm snapshot hit does not call listOrgs again
     now += 10_000;
     expect(await resolveOrgIdBySlug(env, "acme", "https://flamingo.test", { listOrgs, now: () => now })).toBe(
-      "tnt_acme123",
+      "org_acme123",
     );
     expect(calls).toBe(1);
 
@@ -591,12 +592,12 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
 
     // Once the 60s relist interval elapses, a miss triggers ONE refresh and discovers newly created orgs
     catalog = [
-      { slug: "acme", flamingoOrgId: "tnt_acme123" },
-      { slug: "newco", flamingoOrgId: "tnt_newco789" },
+      { slug: "acme", flamingoOrgId: "org_acme123" },
+      { slug: "newco", flamingoOrgId: "org_newco789" },
     ];
     now += 60_000;
     expect(await resolveOrgIdBySlug(env, "newco", "https://flamingo.test", { listOrgs, now: () => now })).toBe(
-      "tnt_newco789",
+      "org_newco789",
     );
     expect(calls).toBe(2);
 
@@ -606,11 +607,11 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     const failOnce = async () => {
       transientCalls++;
       if (transientCalls === 1) throw new Error("upstream 503");
-      return [{ slug: "recovered", flamingoOrgId: "tnt_rec456" }];
+      return [{ slug: "recovered", flamingoOrgId: "org_rec456" }];
     };
     expect(await resolveOrgIdBySlug(env, "recovered", "https://flamingo.test", { listOrgs: failOnce, now: () => now })).toBeNull();
     expect(await resolveOrgIdBySlug(env, "recovered", "https://flamingo.test", { listOrgs: failOnce, now: () => now })).toBe(
-      "tnt_rec456",
+      "org_rec456",
     );
     expect(transientCalls).toBe(2);
   });
@@ -619,7 +620,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     const bouncerOrgId = `org_sub_${crypto.randomUUID().slice(0, 8)}`;
     const bouncerSub = `usr_sub_${crypto.randomUUID().slice(0, 8)}`;
     const refreshToken = `rt_sub_${crypto.randomUUID()}`;
-    const orgId = `tnt_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
+    const orgId = `org_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
     const userId = await deriveUserId(BOUNCER_ISSUER, bouncerSub);
 
     const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
@@ -786,7 +787,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
 
   it("updates slugs via PATCH /api/console/databases/:id with owner/admin auth and serves the new short URL immediately", async () => {
     const bouncerOrgId = `org_slug_patch_${crypto.randomUUID().slice(0, 8)}`;
-    const orgId = `tnt_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
+    const orgId = `org_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
     const ownerSub = `usr_owner_${crypto.randomUUID().slice(0, 8)}`;
     const adminSub = `usr_admin_${crypto.randomUUID().slice(0, 8)}`;
     const memberSub = `usr_member_${crypto.randomUUID().slice(0, 8)}`;
@@ -1378,7 +1379,7 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     } as unknown as ExecutionContext;
 
     let listOrgsCalls = 0;
-    let catalog = [{ slug: "team", flamingoOrgId: "tnt_team_edge_1" }];
+    let catalog = [{ slug: "team", flamingoOrgId: "org_team_edge_1" }];
     const listOrgs = async () => {
       listOrgsCalls++;
       return catalog;
@@ -1389,13 +1390,13 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     // 1. Cold isolate miss populates both isolate cache and colo edge cache (via waitUntil).
     expect(
       await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
-    ).toBe("tnt_team_edge_1");
+    ).toBe("org_team_edge_1");
     await Promise.all(waitUntilPromises.splice(0));
     expect(listOrgsCalls).toBe(1);
     expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]!.cacheControl).toBe("public, max-age=300");
-    expect(putCalls[0]!.body).toBe("tnt_team_edge_1");
+    expect(putCalls[0]!.body).toBe("org_team_edge_1");
     const cachedUrl = new URL(putCalls[0]!.url);
     expect(cachedUrl.searchParams.get("issuer")).toBe(BOUNCER_ISSUER);
     expect(cachedUrl.searchParams.get("slug")).toBe("team");
@@ -1412,25 +1413,25 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     const matchesBeforeSibling = matchCalls.length;
     expect(
       await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
-    ).toBe("tnt_team_edge_1");
+    ).toBe("org_team_edge_1");
     expect(listOrgsCalls).toBe(1);
     expect(matchCalls.length).toBe(matchesBeforeSibling + 1);
 
     // 4. Subsequent hit in the same sibling isolate is served from isolate primed cache (0 extra edgeCache.match calls!).
     expect(
       await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
-    ).toBe("tnt_team_edge_1");
+    ).toBe("org_team_edge_1");
     expect(listOrgsCalls).toBe(1);
     expect(matchCalls.length).toBe(matchesBeforeSibling + 1);
 
     // 5. Evicting from edge cache + clearing isolate memory forces a fresh listOrgs resolution.
-    catalog = [{ slug: "team", flamingoOrgId: "tnt_team_edge_2" }];
+    catalog = [{ slug: "team", flamingoOrgId: "org_team_edge_2" }];
     await evictOrgSlugEdgeCache(cacheEnv, "team", edgeCache);
     clearOrgSlugCache();
     expect(deleteCalls).toHaveLength(1);
     expect(
       await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
-    ).toBe("tnt_team_edge_2");
+    ).toBe("org_team_edge_2");
     await Promise.all(waitUntilPromises.splice(0));
     expect(listOrgsCalls).toBe(2);
   });
@@ -1464,8 +1465,8 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     await evictOrgSlugEdgeCache(cacheEnv, "old-slug", edgeCache);
 
     // 3. Stale listing now resolves with the pre-rename slug map.
-    deferred.resolve([{ slug: "old-slug", flamingoOrgId: "tnt_renamed_org_1" }]);
-    expect(await firstLookup).toBe("tnt_renamed_org_1");
+    deferred.resolve([{ slug: "old-slug", flamingoOrgId: "org_renamed_org_1" }]);
+    expect(await firstLookup).toBe("org_renamed_org_1");
     await Promise.all(waitUntilPromises.splice(0));
 
     // Stale result must NOT repopulate edgeCache with "old-slug".
@@ -1477,13 +1478,41 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     const resolvedNew = await resolveOrgIdBySlug(cacheEnv, "new-slug", "https://flamingo.test", {
       listOrgs: async () => {
         freshListCalls++;
-        return [{ slug: "new-slug", flamingoOrgId: "tnt_renamed_org_1" }];
+        return [{ slug: "new-slug", flamingoOrgId: "org_renamed_org_1" }];
       },
       edgeCache,
       ctx,
     });
     await Promise.all(waitUntilPromises.splice(0));
     expect(freshListCalls).toBe(1);
-    expect(resolvedNew).toBe("tnt_renamed_org_1");
+    expect(resolvedNew).toBe("org_renamed_org_1");
+  });
+
+  it("redirects /console and /console/* on org subdomains to apex origin and 404s non-site apex routes", async () => {
+    const { handleSsrGate } = await import("../src/ssr-gate.ts");
+    const subEnv = {
+      PUBLIC_ORIGIN: "https://flamingo.test",
+      SITE_SUBDOMAIN_BASE: "flamingo.test",
+    };
+
+    const rootConsoleRes = handleSsrGate(new Request("https://acme.flamingo.test/console"), subEnv);
+    expect(rootConsoleRes?.status).toBe(302);
+    expect(rootConsoleRes?.headers.get("Location")).toBe("https://flamingo.test/console");
+
+    const deepConsoleRes = handleSsrGate(
+      new Request("https://acme.flamingo.test/console/settings/connections?setup=github"),
+      subEnv,
+    );
+    expect(deepConsoleRes?.status).toBe(302);
+    expect(deepConsoleRes?.headers.get("Location")).toBe(
+      "https://flamingo.test/console/settings/connections?setup=github",
+    );
+
+    const subApexRootRes = handleSsrGate(new Request("https://acme.flamingo.test/"), subEnv);
+    expect(subApexRootRes?.status).toBe(404);
+
+    // Apex allowlisted routes pass through (return null) while unmatched routes return 404.
+    expect(handleSsrGate(new Request("https://flamingo.test/console"), subEnv)).toBeNull();
+    expect(handleSsrGate(new Request("https://flamingo.test/settings"), subEnv)?.status).toBe(404);
   });
 });

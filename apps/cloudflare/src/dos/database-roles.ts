@@ -444,7 +444,7 @@ export class DatabaseRolesStore {
       kind: "role.set",
       title: cleanRoles.length > 0 ? `Granted ${cleanRoles.join(", ")} role` : "Removed database roles",
       body: `Principal: ${principalId}`,
-      href: `/databases/${encodeURIComponent(meta.databaseId)}/internals`,
+      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/internals`,
       details: { principalId, roles: cleanRoles },
       forceUnreadForUserIds: isTeam || principalId === ORG_MEMBERS_PRINCIPAL_ID ? [] : [principalId],
       nowIso: now,

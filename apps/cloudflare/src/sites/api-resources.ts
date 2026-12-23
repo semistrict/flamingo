@@ -249,8 +249,8 @@ async function buildAccessState(
 
   const connectUrl = authType === "oauth2" ? `${base}/${encodeURIComponent(inspected.id)}/connect` : null;
   const setupUrl = providerEntry
-    ? `/settings/connections?setup=${encodeURIComponent(providerEntry.id)}`
-    : "/settings/connections";
+    ? `/console/settings/connections?setup=${encodeURIComponent(providerEntry.id)}`
+    : "/console/settings/connections";
   const requestedScopes =
     inspected.api.auth.type === "connection" || inspected.api.auth.type === "oauth2"
       ? inspected.api.auth.scopes

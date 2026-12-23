@@ -12,9 +12,8 @@ export async function deriveUserId(issuer: string, subject: string): Promise<str
 
 /**
  * The organization of an issuer's workspace (`org|<id>`; Bouncer also has `personal|<sub>` and
- * `agent|<sub>`). The `tnt_` prefix dates from when organizations were called tenants; it stays because the
- * id names the org's stored data, so a new prefix would start every organization over empty.
+ * `agent|<sub>`).
  */
 export async function deriveOrgId(issuer: string, workspace: string): Promise<string> {
-  return `tnt_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
+  return `org_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
 }

@@ -18,7 +18,7 @@ const DEVICE_LOGIN_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
  */
 const REFRESH_RETRY_MS = 60_000;
 
-const REFRESH_TOKEN_RE = /^flgr_((?:org|tnt)_[A-Za-z0-9]+)_(dvl_[A-Za-z0-9]+)_([a-f0-9]{32})[a-f0-9]{32}$/;
+const REFRESH_TOKEN_RE = /^flgr_(org_[A-Za-z0-9]+)_(dvl_[A-Za-z0-9]+)_([a-f0-9]{32})[a-f0-9]{32}$/;
 
 type DeviceLoginRow = {
   id: string;

@@ -133,7 +133,7 @@ export async function handleConsoleInboxRequest(request: Request, env: Env, url:
       body: input.body ?? null,
       href:
         input.href ??
-        (input.databaseId ? `/databases/${encodeURIComponent(input.databaseId)}` : null),
+        (input.databaseId ? `/console/databases/${encodeURIComponent(input.databaseId)}` : null),
       actor: auditActorFromSession(session),
       dedupeKey: input.dedupeKey ?? null,
       markRead: false,

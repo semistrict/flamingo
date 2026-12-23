@@ -176,7 +176,7 @@ describe("flamingo CLI: server commands", () => {
   it("takes the whole input as --input JSON, with bound action and options overriding its fields", async () => {
     const folderCreate = vi.fn<FlamingoBackend["folderCreate"]>(async (_auth, input) => ({
       id: "fld_9",
-      orgId: "tnt_1",
+      orgId: "org_1",
       name: input.name,
       createdAt: "2026-12-05T00:00:00.000Z",
     }));

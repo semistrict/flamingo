@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { getSettingsSectionState } from "@/server/console-fns.ts";
 import { ConsoleSettingsSection } from "@/components/console-settings";
 
-export const Route = createFileRoute("/settings/")({
+export const Route = createFileRoute("/console/settings/")({
   loader: () => getSettingsSectionState({ data: { section: "general" } }),
   component: SettingsIndexRoute,
 });

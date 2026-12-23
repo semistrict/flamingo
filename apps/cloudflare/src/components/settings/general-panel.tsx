@@ -311,7 +311,7 @@ export function GeneralPanel({
         <CardContent>
           <Button
             variant="outline"
-            render={<Link to="/settings/$section" params={{ section: "connections" }} />}
+            render={<Link to="/console/settings/$section" params={{ section: "connections" }} />}
           >
             Manage API connections
           </Button>

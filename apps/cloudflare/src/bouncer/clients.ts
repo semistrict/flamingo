@@ -19,7 +19,7 @@ export async function listBouncerClients(
     return {
       clients: all.filter((c) => {
         if (c.org_id) return false;
-        const ownerOrg = c.metadata?.flamingo_org_id ?? c.metadata?.flamingo_tenant_id;
+        const ownerOrg = c.metadata?.flamingo_org_id;
         return !ownerOrg || ownerOrg === session.orgId;
       }),
     };

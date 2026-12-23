@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
+import { appendResponseHeader, getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import {
   doNames,
   type InboxFilter,
@@ -9,9 +9,11 @@ import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
 import {
   getBouncerClient,
   getBouncerIssuerUrl,
+  isBouncerConfigured,
   type FlamingoImpersonation,
   type FlamingoSession,
 } from "@/bouncer.ts";
+import { resolveAppOrigin } from "@/bouncer/client.ts";
 import {
   isCanonicalSettingsSection,
   resolveSettingsSection,
@@ -91,6 +93,49 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
   };
 }
 
+export interface LandingPageState {
+  origin: string;
+  bouncerIssuer: string;
+  signedIn: boolean;
+}
+
+/**
+ * Lightweight landing loader for `/`: returns immediately with zero DO or Bouncer calls when
+ * no session cookie is present; verifies an active session so signed-in browsers redirect to `/console`.
+ */
+export const getLandingState = createServerFn({ method: "GET" }).handler(
+  async (): Promise<LandingPageState> => {
+    const env = serverFnEnv();
+    const request = getRequest();
+    const url = new URL(request.url);
+    const origin = url.origin;
+    const bouncerIssuer = getBouncerIssuerUrl(env);
+
+    if (env.EMULATOR?.readSession) {
+      setResponseHeader("Cache-Control", "no-store");
+      const { session } = await env.EMULATOR.readSession(request);
+      return { origin, bouncerIssuer, signedIn: Boolean(session) };
+    }
+
+    const cookieHeader = request.headers.get("cookie") ?? "";
+    if (!cookieHeader.includes("bouncer_session=") || !isBouncerConfigured(env)) {
+      return { origin, bouncerIssuer, signedIn: false };
+    }
+
+    setResponseHeader("Cache-Control", "no-store");
+    try {
+      const { user, setCookie } = await getBouncerClient(
+        env,
+        resolveAppOrigin(env, request),
+      ).getSession(request, { refresh: true });
+      if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
+      return { origin, bouncerIssuer, signedIn: Boolean(user) };
+    } catch {
+      return { origin, bouncerIssuer, signedIn: false };
+    }
+  },
+);
+
 export interface HomePageState {
   origin: string;
   bouncerIssuer: string;
@@ -98,7 +143,7 @@ export interface HomePageState {
   overview: ConsoleOverview | null;
 }
 
-/** Lean home loader: local Workers RPC only (no Bouncer management calls on `/`). */
+/** Lean home loader: local Workers RPC only (no Bouncer management calls on `/console`). */
 export const getHomeState = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomePageState> => {
     const env = serverFnEnv();
@@ -221,8 +266,8 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
 
 /**
  * Route-scoped Settings section loader: fetches ONLY the backend resources required
- * by the active section so fast routes like `/settings/connections` and
- * `/settings/appearance` avoid unrelated Bouncer management calls.
+ * by the active section so fast routes like `/console/settings/connections` and
+ * `/console/settings/appearance` avoid unrelated Bouncer management calls.
  */
 export const getSettingsSectionState = createServerFn({ method: "GET" })
   .validator((input: { section: ConsoleSettingsSection }) => {

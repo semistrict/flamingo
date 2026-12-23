@@ -264,7 +264,7 @@ export interface ResolveSlugOptions {
 }
 
 /**
- * Resolve `<orgSlug>` to its Flamingo `orgId` (`tnt_...`) without any global registry DO:
+ * Resolve `<orgSlug>` to its Flamingo `orgId` (`org_...`) without any global registry DO:
  * checks isolate-memory primed entries and snapshot first, then the colo-wide edge cache
  * (`caches.default`, positive hits only, 5m TTL) so cold sibling isolates avoid paying a
  * Bouncer org listing, and falls back to one coalesced Bouncer org-slug snapshot per issuer.

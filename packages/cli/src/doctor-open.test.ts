@@ -668,7 +668,7 @@ describe("flamingo open", () => {
     );
     expect(withTab.code).toBe(0);
     expect(JSON.parse(withTab.stdout)).toEqual({
-      url: `${SERVER_URL}/databases/db_app/comments`,
+      url: `${SERVER_URL}/console/databases/db_app/comments`,
       databaseId: "db_app",
       target: "console",
       opened: false,
@@ -680,7 +680,7 @@ describe("flamingo open", () => {
     });
     expect(implied.code).toBe(0);
     expect(JSON.parse(implied.stdout)).toEqual({
-      url: `${SERVER_URL}/databases/db_app/logs`,
+      url: `${SERVER_URL}/console/databases/db_app/logs`,
       databaseId: "db_app",
       target: "console",
       opened: false,
@@ -692,7 +692,7 @@ describe("flamingo open", () => {
     });
     expect(base.code).toBe(0);
     expect(JSON.parse(base.stdout)).toEqual({
-      url: `${SERVER_URL}/databases/db_app`,
+      url: `${SERVER_URL}/console/databases/db_app`,
       databaseId: "db_app",
       target: "console",
       opened: false,

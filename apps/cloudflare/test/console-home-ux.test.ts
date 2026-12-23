@@ -147,7 +147,7 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
   it("supports combinable filter chips (Has site, Created by me, New 24h, Unfiled) and URL search state", () => {
     const folder: DatabaseFolder = {
       id: "fld_ops",
-      orgId: "tnt_test",
+      orgId: "org_test",
       name: "Ops",
       createdAt: "2026-12-01T00:00:00.000Z",
     };
@@ -253,9 +253,9 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       "1 of 4 databases · Has site + Created by me · sorted by recently edited",
     );
 
-    expect(databaseSitePath("tnt_1", "db_1", "/index.html", null)).toBe("/sites/tnt_1/db_1/");
-    expect(databaseSitePath("tnt_1", "db_1", "/foo/index.html", null)).toBe("/sites/tnt_1/db_1/foo/");
-    expect(databaseSitePath("tnt_1", "db_1", "/index.html", "https://acme.test/s/acme/app/")).toBe(
+    expect(databaseSitePath("org_1", "db_1", "/index.html", null)).toBe("/sites/org_1/db_1/");
+    expect(databaseSitePath("org_1", "db_1", "/foo/index.html", null)).toBe("/sites/org_1/db_1/foo/");
+    expect(databaseSitePath("org_1", "db_1", "/index.html", "https://acme.test/s/acme/app/")).toBe(
       "https://acme.test/s/acme/app/",
     );
   });
@@ -302,8 +302,8 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
         expect(res.status, retiredPath).toBe(404);
       }
 
-      // `/` renders 200 directly with Databases header (not "Sites") and hides stale `unfiled` badge when no folders exist
-      const homeRes = await SELF.fetch(`${APP_ORIGIN}/?filter=unfiled`, { headers });
+      // `/console` renders 200 directly with Databases header (not "Sites") and hides stale `unfiled` badge when no folders exist
+      const homeRes = await SELF.fetch(`${APP_ORIGIN}/console?filter=unfiled`, { headers });
       expect(homeRes.status).toBe(200);
       const html = await homeRes.text();
       expect(html).toContain("Databases");
@@ -319,28 +319,28 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
       const folder = (await folderRes.json()) as { id: string };
 
       const filteredHomeRes = await SELF.fetch(
-        `${APP_ORIGIN}/?sort=edited&filter=site,unfiled`,
+        `${APP_ORIGIN}/console?sort=edited&filter=site,unfiled`,
         { headers },
       );
       expect(filteredHomeRes.status).toBe(200);
       const filteredHtml = await filteredHomeRes.text();
-      expect(filteredHtml).toContain(`/?sort=edited&amp;filter=site%2Cunfiled`);
-      expect(filteredHtml).toContain(`/folders/${folder.id}?sort=edited&amp;filter=site`);
+      expect(filteredHtml).toContain(`/console?sort=edited&amp;filter=site%2Cunfiled`);
+      expect(filteredHtml).toContain(`/console/folders/${folder.id}?sort=edited&amp;filter=site`);
 
-      // `/starred?filter=site` never renders stale filter empty-state copy or Clear filters button (L6)
-      const starredRes = await SELF.fetch(`${APP_ORIGIN}/starred?filter=site`, { headers });
+      // `/console/starred?filter=site` never renders stale filter empty-state copy or Clear filters button (L6)
+      const starredRes = await SELF.fetch(`${APP_ORIGIN}/console/starred?filter=site`, { headers });
       expect(starredRes.status).toBe(200);
       const starredHtml = await starredRes.text();
       expect(starredHtml).not.toContain("match the selected filters");
       expect(starredHtml).not.toContain("Clear filters");
 
-      // `/settings/connections` places `← Databases` + `Settings` inside the left `<aside>` above the section nav
-      const settingsRes = await SELF.fetch(`${APP_ORIGIN}/settings/connections`, { headers });
+      // `/console/settings/connections` places `← Databases` + `Settings` inside the left `<aside>` above the section nav
+      const settingsRes = await SELF.fetch(`${APP_ORIGIN}/console/settings/connections`, { headers });
       expect(settingsRes.status).toBe(200);
       const settingsHtml = await settingsRes.text();
       expect(settingsHtml).toMatch(/<aside[^>]*>[\s\S]*Databases[\s\S]*<h1[^>]*>Settings<\/h1>[\s\S]*aria-label="Settings sections"[\s\S]*<\/aside>/);
 
-      // `/inbox` preloads initial events via SSR so first paint renders real events with ZERO "Loading inbox…" spinner
+      // `/console/inbox` preloads initial events via SSR so first paint renders real events with ZERO "Loading inbox…" spinner
       const createRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
         method: "POST",
         headers: { ...headers, Origin: APP_ORIGIN, "Content-Type": "application/json" },
@@ -358,7 +358,7 @@ describe("Console Home UX — collapsed sidebar views, Recently Opened default, 
         markRead: false,
       });
 
-      const inboxRes = await SELF.fetch(`${APP_ORIGIN}/inbox`, { headers });
+      const inboxRes = await SELF.fetch(`${APP_ORIGIN}/console/inbox`, { headers });
       expect(inboxRes.status).toBe(200);
       const inboxHtml = await inboxRes.text();
       expect(inboxHtml).toContain("SSR Preloaded Mention Event");

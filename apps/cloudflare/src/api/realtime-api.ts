@@ -11,7 +11,7 @@ import { apiSession } from "./shared.ts";
 const REALTIME_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/realtime",
 });
-const REALTIME_ORG_ID_RE = /^(?:org|tnt)_[A-Za-z0-9_-]{1,80}$/;
+const REALTIME_ORG_ID_RE = /^org_[A-Za-z0-9_-]{1,80}$/;
 const REALTIME_DB_ID_RE = /^db_[A-Za-z0-9_-]{1,80}$/;
 
 export async function handleRealtimeRequest(request: Request, env: Env, url: URL): Promise<Response | null> {

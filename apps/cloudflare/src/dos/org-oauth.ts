@@ -14,7 +14,6 @@ import {
   getOAuthClientPublicInfoSync,
   getOidcProviders,
   listOidcProviderSummariesSync,
-  migrateTenantScopesSync,
   pruneExpiredSync,
   registerOAuthClient,
   type OAuthClientPublicInfo,
@@ -61,11 +60,6 @@ export {
  */
 export class OrgOAuthStore {
   constructor(private readonly deps: OrgOAuthDependencies) {}
-
-  /** Normalize tenant-era scope names in credential and OAuth client tables during migration. */
-  migrateTenantScopesSync(): void {
-    migrateTenantScopesSync(this.deps);
-  }
 
   /** Prune expired OAuth tokens, device logins and single-use PKCE authorization codes. */
   pruneExpiredSync(now: number): void {

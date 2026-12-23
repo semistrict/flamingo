@@ -188,7 +188,7 @@ export function FieldValueRenderer({
     if (typeof obj.$dbRef === "string") {
       return (
         <Link
-          to="/databases/$databaseId"
+          to="/console/databases/$databaseId"
           params={{ databaseId: obj.$dbRef }}
           className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2.5 py-0.5 font-mono text-[11px] text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-200"
         >

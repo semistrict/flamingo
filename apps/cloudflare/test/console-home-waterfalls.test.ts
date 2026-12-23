@@ -391,7 +391,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
         Response.json({ object: "list", data: [] }),
       );
 
-      const sessionReq = new Request(`${APP_ORIGIN}/settings/general`, {
+      const sessionReq = new Request(`${APP_ORIGIN}/console/settings/general`, {
         headers: { Cookie: cookie },
       });
       const { session } = await readBouncerSession(sessionReq, realEnv, { refresh: false });
@@ -400,7 +400,7 @@ describe("Wave 39A — Console Home & Settings single-RTT overview loader", () =
       // Set org defaultDbAccess to "editor" in OrgDO
       await realEnv.ORG_DO.getByName(doNames.org(session!.orgId)).setDefaultDbAccess("editor");
 
-      const res = await SELF.fetch(`${APP_ORIGIN}/settings/general`, {
+      const res = await SELF.fetch(`${APP_ORIGIN}/console/settings/general`, {
         headers: { Cookie: cookie },
       });
       expect(res.status).toBe(200);

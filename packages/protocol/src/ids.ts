@@ -104,7 +104,7 @@ export interface ParsedApiKey {
 
 /**
  * Format prefix-routed API keys: `flg_<orgId>_<keyId>_<secret>`.
- * Because `orgId` (`org_...`, or `tnt_...` when derived from a Bouncer identity) and `keyId` (`key_...`) themselves contain an underscore,
+ * Because `orgId` (`org_...`) and `keyId` (`key_...`) themselves contain an underscore,
  * we parse them deterministically by prefix markers.
  */
 export function formatApiKey(orgId: string, keyId: string, secret: string): string {
@@ -113,7 +113,7 @@ export function formatApiKey(orgId: string, keyId: string, secret: string): stri
 
 export function parseApiKey(raw: string): ParsedApiKey | null {
   if (!raw.startsWith("flg_")) return null;
-  const match = /^flg_((?:org|tnt)_[A-Za-z0-9]+)_(key_[A-Za-z0-9]+)_([a-fA-F0-9]{16,128})$/.exec(raw);
+  const match = /^flg_(org_[A-Za-z0-9]+)_(key_[A-Za-z0-9]+)_([a-fA-F0-9]{16,128})$/.exec(raw);
   if (!match) return null;
   return {
     orgId: match[1]!,
@@ -125,11 +125,9 @@ export function parseApiKey(raw: string): ParsedApiKey | null {
 
 /**
  * Deterministic Durable Object name helpers matching docs/architecture.md.
- * `org()` keeps the `tnt:` prefix the org Durable Object was first named under (as `TenantDO`):
- * the name selects the stored instance, so changing it would orphan every organization's data.
  */
 export const doNames = {
-  org: (orgId: string) => `tnt:${orgId}`,
+  org: (orgId: string) => `org:${orgId}`,
   user: (userId: string) => `usr:${userId}`,
   member: (orgId: string, principalId: string) => `mem:${orgId}:${principalId}`,
   database: (orgId: string, databaseId: string) => `db:${orgId}:${databaseId}`,

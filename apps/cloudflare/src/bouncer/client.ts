@@ -152,6 +152,8 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   let client = clientCache.get(cacheKey);
   if (!client) {
     const webOptions: NonNullable<BouncerClientConfig["web"]> = {
+      afterLoginPath: "/console",
+      afterLogoutPath: "/",
       ...(cookieDomain ? { cookieDomain } : {}),
       // Private apps cannot serve RFC 9728 protected-resource metadata.
       ...(!effectivePrivate
@@ -180,7 +182,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       impersonationSupported: true,
       // CLIs sign in with device login or temporary accounts under Flamingo's origin (docs/auth-and-sessions.md).
       nativeClients: true,
-      deviceReturnUris: [`${resolvedOrigin}/`],
+      deviceReturnUris: [`${resolvedOrigin}/console`, `${resolvedOrigin}/`],
       ...(temporaryAccounts
         ? {
             temporaryAccounts: true,

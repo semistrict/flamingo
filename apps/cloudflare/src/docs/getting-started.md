@@ -60,7 +60,7 @@ Your agent uses Flamingo's MCP tools (`database_manage`, `rules_inspect`, `rules
 
 ### 4. Inspect & Collaborate Live
 - **Hosted App:** Open `/sites/<orgId>/<databaseId>/` (accessible only to signed-in members of your organization).
-- **Database Inspector:** Open `/databases/<databaseId>` to watch records stream in live, edit and simulate Security Rules in the **Security Rules** tab, search/patch text assets, and capture or restore checkpoints.
+- **Database Inspector:** Open `/console/databases/<databaseId>` to watch records stream in live, edit and simulate Security Rules in the **Security Rules** tab, search/patch text assets, and capture or restore checkpoints.
 
 ---
 
@@ -68,7 +68,7 @@ Your agent uses Flamingo's MCP tools (`database_manage`, `rules_inspect`, `rules
 
 If you're running a headless or scheduled agent outside an interactive coding harness:
 
-1. Open **Settings → Agents** in the Flamingo Console (`/settings/agents`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
+1. Open **Settings → Agents** in the Flamingo Console (`/console/settings/agents`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
 2. Exchange its client credentials at `POST /oauth/token` for an OAuth 2.1 bearer token.
 3. Connect over `/mcp` or install `@flamingo/client`:
 

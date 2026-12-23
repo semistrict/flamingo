@@ -102,7 +102,7 @@ describe("organization teams", () => {
     await dbStub.setPrincipalRoles(owner, userId, []);
     const inbox = () => member.queryInbox({ filter: "all" });
     const revoked = await inbox();
-    expect(revoked.events[0]).toMatchObject({ kind: "role.set", href: `/databases/${databaseId}/internals` });
+    expect(revoked.events[0]).toMatchObject({ kind: "role.set", href: `/console/databases/${databaseId}/internals` });
     await dbStub.createRecord(owner, "private", { title: "after" });
     expect((await inbox()).events).toEqual(revoked.events);
   });

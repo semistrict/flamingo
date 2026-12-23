@@ -17,7 +17,7 @@ export function resolveRouteContext(
   pathname: string,
   currentDatabaseId?: string,
 ): PaletteRouteContext {
-  const match = /^\/databases\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
+  const match = /^\/console\/databases\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
   let routeDbId: string | undefined;
   if (match?.[1]) {
     try {
@@ -66,7 +66,7 @@ export function buildPaletteItems({
           active: routeContext.activeTab === jump.tab,
           onSelect: () => {
             void navigate({
-              to: "/databases/$databaseId/$tab",
+              to: "/console/databases/$databaseId/$tab",
               params: { databaseId: targetDbId, tab: jump.tab },
             });
           },
@@ -104,7 +104,7 @@ export function buildPaletteItems({
           );
           return;
         }
-        void navigate({ to: "/databases/$databaseId", params: { databaseId: db.id } });
+        void navigate({ to: "/console/databases/$databaseId", params: { databaseId: db.id } });
       },
     };
   });

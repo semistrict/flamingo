@@ -51,7 +51,7 @@ export function ConnectionsPanel({
 }) {
   const routeOverview = useMatches({
     select: (matches) =>
-      (matches.find((m) => m.routeId === "/settings")?.loaderData as SettingsBaseState | undefined)
+      (matches.find((m) => m.routeId === "/console/settings")?.loaderData as SettingsBaseState | undefined)
         ?.overview ?? null,
   });
   const overview = overviewProp ?? routeOverview;

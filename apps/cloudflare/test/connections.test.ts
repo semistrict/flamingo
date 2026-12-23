@@ -94,7 +94,7 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     const spec = { hosts: [host], paths: ["/reports"], methods: ["GET"], auth: { type: "connection", name: "finance" } };
     await deployTestConfigDo(db, alice.auth, { apis: { reports: spec } });
     const legacy = await SELF.fetch(alice.base + "/connections", { headers: alice.headers, redirect: "manual" });
-    expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/settings/connections");
+    expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/console/settings/connections");
     expect((await alice.dashboard()).requests).toMatchObject([{ name: "finance", title: "dashboard", registered: false }]);
     expect((await owner.dashboard()).requests).toEqual([]);
     const created = await owner.manage({ action: "create", name: "finance", host, kind: "header", field: "Authorization", secret: "Bearer first" });
@@ -324,7 +324,7 @@ it("manages connections through scoped user MCP calls without delegating persona
     expect(pending.status).toBe("awaiting_secret");
     const url = new URL(pending.url);
     const browser = await SELF.fetch(url.href, { headers: owner.headers, redirect: "manual" });
-    expect(browser.headers.get("Location")).toContain("/settings/connections#draft=");
+    expect(browser.headers.get("Location")).toContain("/console/settings/connections#draft=");
     const readDraft = (headers: typeof owner.headers) => SELF.fetch(url.href, { headers: { ...headers, Accept: "application/json" } });
     expect((await readDraft(other.headers)).status).toBe(403);
     expect(await (await readDraft(owner.headers)).json()).toEqual({ name: "billing", action: "create", registration });

@@ -88,8 +88,6 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   sql.exec(OBJECT_TABLES_SQL);
   sql.exec(UPLOAD_TABLES_SQL);
   sql.exec(GIT_TABLES_SQL);
-  // The org this database belongs to was first stored as `tenant_id`.
-  sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
   // Existing databases backfill direct grants on first activation, off the request path.
   if (deps.getMetaValue("org_id") && !deps.getMetaValue("role_catalog")) {
     deps.transactionSync(() => {

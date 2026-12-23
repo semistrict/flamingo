@@ -81,19 +81,19 @@ describe("$secret write planning", () => {
 
 describe("$secret encryption", () => {
   it("round-trips, and fails when moved to another field or database", async () => {
-    const key = await deriveSecretsKey("master", "tnt_1", "db_1");
+    const key = await deriveSecretsKey("master", "org_1", "db_1");
     const aad = secretFieldAad("flamingo:apis/gh", "auth.clientSecret");
     const sealed = await encryptSecret(key, aad, "s3cret");
     expect(await decryptSecret(key, aad, sealed)).toBe("s3cret");
     await expect(decryptSecret(key, secretFieldAad("flamingo:apis/gh", "auth.other"), sealed)).rejects.toThrow();
-    const otherDbKey = await deriveSecretsKey("master", "tnt_1", "db_2");
+    const otherDbKey = await deriveSecretsKey("master", "org_1", "db_2");
     await expect(decryptSecret(otherDbKey, aad, sealed)).rejects.toThrow();
   });
 });
 
 describe("invoke rules", () => {
   const auth = (uid: string | null): AuthContext => ({
-    orgId: "tnt_1",
+    orgId: "org_1",
     principalType: "user",
     uid,
     issuer: null,

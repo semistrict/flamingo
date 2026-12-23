@@ -16,11 +16,11 @@ export function stubBackend(methods: Partial<FlamingoBackend>): FlamingoBackend 
 /** An agent credential with the given scopes, owner of every database. */
 export function testAuth(scopes: string[] = ["*"]): AuthContext {
   return {
-    orgId: "tnt_1",
+    orgId: "org_1",
     principalType: "agent",
     uid: "agt_1",
     issuer: null,
-    member: { id: "mem_tnt_1:agt_1", roles: ["admin"], dbGrants: ["*"] },
+    member: { id: "mem_org_1:agt_1", roles: ["admin"], dbGrants: ["*"] },
     dbRoles: ["owner"],
     agent: { id: "agt_1", kind: "coding", scopes },
     session: null,

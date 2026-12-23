@@ -8,7 +8,7 @@ import type { LocalWebSocket, LocalWebSocketRequestResponsePair } from "./websoc
  * Node.js `node:sqlite` implementation of Cloudflare's `SqlStorage`, `DurableObjectStorage`,
  * `DurableObjectState`, and `DurableObjectNamespace`.
  *
- * Each Durable Object instance maps deterministically by name (`tnt:<orgId>`, `usr:<userId>`,
+ * Each Durable Object instance maps deterministically by name (`org:<orgId>`, `usr:<userId>`,
  * `mem:<orgId>:<uid>`, `db:<orgId>:<dbId>`) to a persistent SQLite file inside `<dataDir>/do/`.
  */
 

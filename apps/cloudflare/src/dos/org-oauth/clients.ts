@@ -12,22 +12,6 @@ import type {
   RegisterOAuthClientResult,
 } from "./types.ts";
 
-/** Normalize tenant-era scope names in credential and OAuth client tables during migration. */
-export function migrateTenantScopesSync(deps: OrgOAuthDependencies): void {
-  const { sql } = deps;
-  for (const table of ["_agents", "_api_keys", "_oauth_tokens", "_oauth_auth_codes"]) {
-    const rows = sql.exec<{ rowid: number; scopes_json: string }>(`SELECT rowid, scopes_json FROM ${table}`).toArray();
-    for (const row of rows) {
-      const scopes = JSON.stringify(normalizeScopes(JSON.parse(row.scopes_json) as string[]));
-      if (scopes !== row.scopes_json) sql.exec(`UPDATE ${table} SET scopes_json = ? WHERE rowid = ?`, scopes, row.rowid);
-    }
-  }
-  for (const client of sql.exec<{ client_id: string; scope: string }>("SELECT client_id, scope FROM _oauth_clients").toArray()) {
-    const scope = normalizeScopes(client.scope.split(" ").filter(Boolean)).join(" ");
-    if (scope !== client.scope) sql.exec("UPDATE _oauth_clients SET scope = ? WHERE client_id = ?", scope, client.client_id);
-  }
-}
-
 /** Prune expired OAuth tokens, device logins and single-use PKCE authorization codes. */
 export function pruneExpiredSync(deps: OrgOAuthDependencies, now: number): void {
   deps.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);

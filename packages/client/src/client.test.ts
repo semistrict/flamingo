@@ -111,7 +111,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     try {
       const db = createClient({
         url: "https://api.flamingo.dev",
-        orgId: "tnt_1",
+        orgId: "org_1",
         databaseId: "db_1",
         getToken: () => "token_abc",
         fetch: mockFetch,
@@ -154,7 +154,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     vi.stubGlobal("fetch", mockFetch);
     const db = createClient({
       url: "https://api.flamingo.dev",
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_1",
       getToken: () => "token_abc",
       fetch: mockFetch,

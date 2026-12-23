@@ -296,7 +296,7 @@ export function DatabaseInspector({
 
   function handleTabChange(tab: InspectorTab) {
     void navigate({
-      to: "/databases/$databaseId/$tab",
+      to: "/console/databases/$databaseId/$tab",
       params: { databaseId: db.id, tab },
       search: selectedCollection ? { collection: selectedCollection } : {},
       replace: false,
@@ -598,7 +598,7 @@ export function DatabaseInspector({
       />
       <InspectorDeleteDbDialog
         open={deleteDbOpen} databaseId={db.id} databaseName={db.name} sessionId={overview.sessionId}
-        onClose={() => setDeleteDbOpen(false)} onBusyChange={setDeletingDb} onDeleted={() => void navigate({ to: "/" })}
+        onClose={() => setDeleteDbOpen(false)} onBusyChange={setDeletingDb} onDeleted={() => void navigate({ to: "/console" })}
       />
     </div>
   );

@@ -19,7 +19,7 @@ function makeEvent(seq: number, overrides: Partial<InboxEvent> = {}): InboxEvent
     databaseName: "Primary DB",
     title: `Event ${seq}`,
     body: null,
-    href: `/databases/db_1?tab=rules`,
+    href: `/console/databases/db_1?tab=rules`,
     actor: null,
     details: {},
     repeatCount: 1,
@@ -134,18 +134,18 @@ describe("Console UX fixes — pure helpers", () => {
 
   it("preserves full deep-link query params in login redirect URLs", () => {
     expect(
-      buildLoginReturnUrl("/databases/db_123", "?tab=rules&collection=users/u_1/posts"),
+      buildLoginReturnUrl("/console/databases/db_123", "?tab=rules&collection=users/u_1/posts"),
     ).toBe(
-      `/auth/login?return_to=${encodeURIComponent("/databases/db_123?tab=rules&collection=users/u_1/posts")}`,
+      `/auth/login?return_to=${encodeURIComponent("/console/databases/db_123?tab=rules&collection=users/u_1/posts")}`,
     );
-    expect(buildLoginReturnUrl("/settings", "?tab=appearance")).toBe(
-      `/auth/login?return_to=${encodeURIComponent("/settings?tab=appearance")}`,
+    expect(buildLoginReturnUrl("/console/settings", "?tab=appearance")).toBe(
+      `/auth/login?return_to=${encodeURIComponent("/console/settings?tab=appearance")}`,
     );
-    expect(buildLoginReturnUrl("/settings", "", { tab: "agents" })).toBe(
-      `/auth/login?return_to=${encodeURIComponent("/settings?tab=agents")}`,
+    expect(buildLoginReturnUrl("/console/settings", "", { tab: "agents" })).toBe(
+      `/auth/login?return_to=${encodeURIComponent("/console/settings?tab=agents")}`,
     );
-    expect(buildLoginReturnUrl("/settings", "")).toBe(
-      `/auth/login?return_to=${encodeURIComponent("/settings")}`,
+    expect(buildLoginReturnUrl("/console/settings", "")).toBe(
+      `/auth/login?return_to=${encodeURIComponent("/console/settings")}`,
     );
   });
 });

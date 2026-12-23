@@ -389,7 +389,7 @@ export class OrgConnectionsFacade {
           databaseName: dbTitle,
           title,
           body,
-          href: "/settings/connections",
+          href: "/console/settings/connections",
           actor,
           details: {
             apiId: input.apiId,

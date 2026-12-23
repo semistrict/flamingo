@@ -117,7 +117,7 @@ describe("the grant for an app's word", () => {
     expect(await res.json()).toEqual({ grant: expect.any(String), expiresIn: 900, uid: reader.uid });
 
     const elsewhere = await person("gh:stranger", `gh_org_new_${nth}`);
-    for (const organization of [reader.orgId, "tnt_00000000000000000000", "acme", 7, null]) {
+    for (const organization of [reader.orgId, "org_00000000000000000000", "acme", 7, null]) {
       const refused = await requestGrant(elsewhere, { organization });
       expect(refused.status).toBe(403);
       expect(await refused.json()).toMatchObject({ error: { code: "ORG_MISMATCH" } });

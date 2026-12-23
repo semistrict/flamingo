@@ -115,7 +115,7 @@ Check `site.apis.list()` (or `site.apis.open(name).status()`) to inspect `provid
 
 ### In-Place Access Flow (`requestAccess`)
 
-Hosted pages should never send users away to `/settings/connections` just to connect or approve an API. Instead, call `site.apis.open(name).requestAccess({ reason })` from a click handler:
+Hosted pages should never send users away to `/console/settings/connections` just to connect or approve an API. Instead, call `site.apis.open(name).requestAccess({ reason })` from a click handler:
 
 ```ts
 const github = site.apis.open("github");

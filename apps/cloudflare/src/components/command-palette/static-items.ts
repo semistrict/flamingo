@@ -89,7 +89,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Recently opened and all databases in this workspace",
       keywords: "home databases sites workspace overview recently opened all",
       icon: Database,
-      onSelect: () => void navigate({ to: "/" }),
+      onSelect: () => void navigate({ to: "/console" }),
     },
     {
       id: "view:starred",
@@ -98,7 +98,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Your pinned databases",
       keywords: "starred favorites pinned",
       icon: Star,
-      onSelect: () => void navigate({ to: "/starred" }),
+      onSelect: () => void navigate({ to: "/console/starred" }),
     },
     {
       id: "view:edited",
@@ -107,7 +107,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Databases sorted by most recent edit",
       keywords: "recently edited modified changes sort",
       icon: PenLine,
-      onSelect: () => void navigate({ to: "/", search: { sort: "edited" } }),
+      onSelect: () => void navigate({ to: "/console", search: { sort: "edited" } }),
     },
     {
       id: "view:has-site",
@@ -116,7 +116,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Filter databases that have a live hosted site",
       keywords: "sites hosted pages live web filter",
       icon: Globe,
-      onSelect: () => void navigate({ to: "/", search: { filter: "site" } }),
+      onSelect: () => void navigate({ to: "/console", search: { filter: "site" } }),
     },
     {
       id: "view:mine",
@@ -125,7 +125,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Filter databases created by you",
       keywords: "mine created by me owner filter",
       icon: User,
-      onSelect: () => void navigate({ to: "/", search: { filter: "mine" } }),
+      onSelect: () => void navigate({ to: "/console", search: { filter: "mine" } }),
     },
     {
       id: "view:recent",
@@ -134,7 +134,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Filter databases created in the last 24 hours",
       keywords: "recent new 24h created filter",
       icon: Clock,
-      onSelect: () => void navigate({ to: "/", search: { filter: "recent" } }),
+      onSelect: () => void navigate({ to: "/console", search: { filter: "recent" } }),
     },
     {
       id: "view:inbox",
@@ -143,7 +143,7 @@ export function buildViewItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Activity updates and notifications",
       keywords: "inbox notifications activity unread",
       icon: Inbox,
-      onSelect: () => void navigate({ to: "/inbox" }),
+      onSelect: () => void navigate({ to: "/console/inbox" }),
     },
     {
       id: "view:docs",
@@ -166,7 +166,7 @@ export function buildSettingsItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Organization profile, members, and invitations",
       keywords: "settings general organization members org",
       icon: Building2,
-      onSelect: () => void navigate({ to: "/settings/$section", params: { section: "general" } }),
+      onSelect: () => void navigate({ to: "/console/settings/$section", params: { section: "general" } }),
     },
     {
       id: "settings:appearance",
@@ -176,7 +176,7 @@ export function buildSettingsItems(navigate: NavigateFn): PaletteItem[] {
       keywords: "settings appearance theme styling colors fonts",
       icon: Palette,
       onSelect: () =>
-        void navigate({ to: "/settings/$section", params: { section: "appearance" } }),
+        void navigate({ to: "/console/settings/$section", params: { section: "appearance" } }),
     },
     {
       id: "settings:connections",
@@ -186,7 +186,7 @@ export function buildSettingsItems(navigate: NavigateFn): PaletteItem[] {
       keywords: "settings connections oauth apis external",
       icon: Plug,
       onSelect: () =>
-        void navigate({ to: "/settings/$section", params: { section: "connections" } }),
+        void navigate({ to: "/console/settings/$section", params: { section: "connections" } }),
     },
     {
       id: "settings:agents",
@@ -195,7 +195,7 @@ export function buildSettingsItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Manage AI agent clients and access tokens",
       keywords: "settings agents mcp oauth clients",
       icon: Bot,
-      onSelect: () => void navigate({ to: "/settings/$section", params: { section: "agents" } }),
+      onSelect: () => void navigate({ to: "/console/settings/$section", params: { section: "agents" } }),
     },
     {
       id: "settings:keys",
@@ -204,7 +204,7 @@ export function buildSettingsItems(navigate: NavigateFn): PaletteItem[] {
       subtitle: "Personal and service API keys",
       keywords: "settings api keys tokens credentials",
       icon: KeyRound,
-      onSelect: () => void navigate({ to: "/settings/$section", params: { section: "keys" } }),
+      onSelect: () => void navigate({ to: "/console/settings/$section", params: { section: "keys" } }),
     },
   ];
 }
@@ -242,7 +242,7 @@ export function buildActionItems({
         } catch {
           // Ignore storage errors.
         }
-        void navigate({ to: "/" });
+        void navigate({ to: "/console" });
       },
     },
     ...appearanceActions.map((mode) => ({

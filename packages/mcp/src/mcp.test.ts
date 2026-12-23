@@ -222,7 +222,7 @@ describe("@flamingo/mcp", () => {
       hasTouch: false,
       title: "Team Board",
       route: "/",
-      siteUrl: "https://flamingo.test/sites/tnt_1/db_1/",
+      siteUrl: "https://flamingo.test/sites/org_1/db_1/",
       status: 200,
       colorScheme: "dark",
       as: "caller",

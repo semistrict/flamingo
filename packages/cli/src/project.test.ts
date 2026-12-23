@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 
 const AUTH = {
-  orgId: "tnt_proj",
+  orgId: "org_proj",
   principalType: "user" as const,
   uid: "usr_owner",
   issuer: null,

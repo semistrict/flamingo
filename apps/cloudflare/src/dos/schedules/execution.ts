@@ -67,7 +67,7 @@ async function notifyScheduleIssue(
       kind: "notification",
       title,
       body: bodyText.slice(0, MAX_INBOX_BODY_LENGTH),
-      href: `/databases/${encodeURIComponent(meta.databaseId)}/bindings`,
+      href: `/console/databases/${encodeURIComponent(meta.databaseId)}/bindings`,
       details: {
         scheduleId: row.id,
         bindingName: row.binding_name,

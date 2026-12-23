@@ -2871,17 +2871,24 @@ match /approvals/{approvalId} {
       expect(rotated.clientSecret).toBe("bcs_secret_rotated_2");
       expect(rotated.accessToken).toBe(agentAtJwt);
 
-      // 7d. Home page renders the Databases console, and /settings/agents renders Bouncer OAuth clients & Mint Token
-      const homeRes = await SELF.fetch(`${appOrigin}/`, {
+      // 7d. Console renders the Databases console, and /console/settings/agents renders Bouncer OAuth clients & Mint Token
+      const rootRedirectRes = await SELF.fetch(`${appOrigin}/`, {
+        headers: { Cookie: sessionCookie },
+        redirect: "manual",
+      });
+      expect([302, 307]).toContain(rootRedirectRes.status);
+      expect(rootRedirectRes.headers.get("Location")).toBe("/console");
+
+      const homeRes = await SELF.fetch(`${appOrigin}/console`, {
         headers: { Cookie: sessionCookie },
       });
       expect(homeRes.status).toBe(200);
       const homeHtml = await homeRes.text();
       expect(homeHtml).toContain("Flamingo Console");
       expect(homeHtml).toContain("bouncer-db");
-      expect(homeHtml).toContain("/settings");
+      expect(homeHtml).toContain("/console/settings");
 
-      const settingsRes = await SELF.fetch(`${appOrigin}/settings/agents`, {
+      const settingsRes = await SELF.fetch(`${appOrigin}/console/settings/agents`, {
         headers: { Cookie: sessionCookie },
       });
       expect(settingsRes.status).toBe(200);
@@ -2890,7 +2897,7 @@ match /approvals/{approvalId} {
       expect(settingsHtml).toContain("Mint Token");
 
       // 7d-2. Database Inspector SSR route renders database metadata & owner tabs for signed-in owner
-      const inspectorRes = await SELF.fetch(`${appOrigin}/databases/${createdDb.id}`, {
+      const inspectorRes = await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}`, {
         headers: { Cookie: sessionCookie },
       });
       expect(inspectorRes.status).toBe(200);
@@ -2907,7 +2914,7 @@ match /approvals/{approvalId} {
           .database(createdDb.id);
       await ownerDb().create("channels/dev/threads", { title: "Nested thread" }, { id: "t_1" });
       const channelsHtml = await (
-        await SELF.fetch(`${appOrigin}/databases/${createdDb.id}?collection=channels`, {
+        await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}?collection=channels`, {
           headers: { Cookie: sessionCookie },
         })
       ).text();
@@ -2916,7 +2923,7 @@ match /approvals/{approvalId} {
       expect(channelsHtml).toContain("holds subcollections");
       const threadsHtml = await (
         await SELF.fetch(
-          `${appOrigin}/databases/${createdDb.id}?collection=${encodeURIComponent("channels/dev/threads")}`,
+          `${appOrigin}/console/databases/${createdDb.id}?collection=${encodeURIComponent("channels/dev/threads")}`,
           { headers: { Cookie: sessionCookie } },
         )
       ).text();
@@ -2993,7 +3000,7 @@ match /approvals/{approvalId} {
       ).rejects.toThrow("ORG_MISMATCH");
 
       // Unauthenticated inspector request prompts for Bouncer login without leaking DB data
-      const unauthInspectorRes = await SELF.fetch(`${appOrigin}/databases/${createdDb.id}`);
+      const unauthInspectorRes = await SELF.fetch(`${appOrigin}/console/databases/${createdDb.id}`);
       expect(unauthInspectorRes.status).toBe(200);
       const unauthInspectorHtml = await unauthInspectorRes.text();
       expect(unauthInspectorHtml).toContain("Sign in to inspect database");
@@ -3327,7 +3334,7 @@ match /approvals/{approvalId} {
           .database(ctx.databaseId)
           .create("workspaces", {
             title: "CrossOrg",
-            analyticsDb: { $dbRef: db2.id, orgId: "tnt_other" },
+            analyticsDb: { $dbRef: db2.id, orgId: "org_other" },
           }),
       ).rejects.toThrow("ORG_MISMATCH");
 
@@ -4179,7 +4186,7 @@ match /approvals/{approvalId} {
         request_name: true,
         request_username: true,
         native_clients: true,
-        device_return_uris: [`${APP_ORIGIN}/`],
+        device_return_uris: [`${APP_ORIGIN}/console`, `${APP_ORIGIN}/`],
         impersonation_supported: true,
         temporary_accounts: true,
         temporary_token_format: "short",
@@ -4335,7 +4342,7 @@ match /approvals/{approvalId} {
         domains: ["langchain.dev"],
         auto_join_domains: true,
       });
-      expect(listData.orgs[0]!.flamingoOrgId).toMatch(/^tnt_[0-9a-f]{20}$/);
+      expect(listData.orgs[0]!.flamingoOrgId).toMatch(/^org_[0-9a-f]{20}$/);
 
       // Superadmin creates and updates org auto-join domains via superadmin API.
       const createRes = await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs`, {
@@ -6599,7 +6606,7 @@ match /approvals/{approvalId} {
       expect(prov.token_type).toBe("Bearer");
       expect(prov.expires_in).toBe(3600);
       expect(prov.temporary).toBe(true);
-      expect(prov.org_id.startsWith("tnt_")).toBe(true);
+      expect(prov.org_id.startsWith("org_")).toBe(true);
       expect(new URL(prov.claim_url).searchParams.get("token")).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
       expect(prov.next).toContain("/v1/commands/");
 

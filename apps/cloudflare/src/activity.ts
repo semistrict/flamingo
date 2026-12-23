@@ -168,7 +168,7 @@ export async function reportDatabaseActivity(
           databaseName: input.databaseName,
           title: input.title,
           body: input.body ?? null,
-          href: input.href ?? `/databases/${encodeURIComponent(input.databaseId)}`,
+          href: input.href ?? `/console/databases/${encodeURIComponent(input.databaseId)}`,
           actor: input.actor,
           details: input.details ?? {},
           dedupeKey: input.dedupeKey ?? null,

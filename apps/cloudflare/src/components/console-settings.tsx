@@ -184,7 +184,7 @@ export function ConsoleSettingsShell({
             <aside className="space-y-4 md:sticky md:top-20">
               <div className="space-y-1 md:px-1">
                 <Link
-                  to="/"
+                  to="/console"
                   className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
                 >
                   <ArrowLeft className="size-3.5" />
@@ -202,7 +202,7 @@ export function ConsoleSettingsShell({
                   return (
                     <Link
                       key={id}
-                      to="/settings/$section"
+                      to="/console/settings/$section"
                       params={{ section: id }}
                       className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
                         isActive

@@ -98,7 +98,8 @@ export async function serveShell(
       return new Response(null, { status: 302, headers: redirectHeaders });
     }
     if (flg.code === "ORG_MISMATCH" && acceptsHtml) {
-      const consoleHref = site.isSubdomain && url.origin !== primaryOrigin ? `${primaryOrigin}/` : "/";
+      const consoleHref =
+        site.isSubdomain && url.origin !== primaryOrigin ? `${primaryOrigin}/console` : "/console";
       const res = htmlPage({
         title: "Organization access required",
         status: flg.status,

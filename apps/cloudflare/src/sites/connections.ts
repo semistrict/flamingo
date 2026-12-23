@@ -426,7 +426,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
   const match = /^\/v1\/orgs\/([^/]+)\/connections$/.exec(url.pathname);
   if (!match) return null;
   const json = request.headers.get("Accept")?.includes("application/json");
-  const settings = new URL("/settings/connections", url);
+  const settings = new URL("/console/settings/connections", url);
   try {
     const orgId = decodeURIComponent(match[1]!);
     const { session, sessionMismatch } = await readBouncerSession(request, env, {
@@ -440,7 +440,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
       return Response.redirect(login.href, 302);
     }
     if (!json && request.method === "GET") {
-      if (session.orgId !== orgId) settings.pathname = "/settings/general";
+      if (session.orgId !== orgId) settings.pathname = "/console/settings/general";
       else if (url.searchParams.has("draft")) {
         settings.hash = "draft=" + encodeURIComponent(url.searchParams.get("draft")!);
       } else if (url.searchParams.has("connect")) {

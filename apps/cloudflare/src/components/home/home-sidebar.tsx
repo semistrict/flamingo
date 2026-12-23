@@ -93,7 +93,7 @@ export function HomeMobileNav({
   return (
     <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden">
       <Link
-        to="/inbox"
+        to="/console/inbox"
         search={filterSearch}
         className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
           isSelectedMagic("inbox")
@@ -135,7 +135,7 @@ export function HomeMobileNav({
         return (
           <Link
             key={folder.id}
-            to="/folders/$folderId"
+            to="/console/folders/$folderId"
             params={{ folderId: folder.id }}
             search={folderSearch}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
@@ -216,7 +216,7 @@ export function HomeSidebar({
         {/* Inbox */}
         <div className="space-y-1">
           <Link
-            to="/inbox"
+            to="/console/inbox"
             search={filterSearch}
             className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
               isSelectedMagic("inbox")
@@ -298,7 +298,7 @@ export function HomeSidebar({
                     className="group flex items-center rounded-lg text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
                   >
                     <Link
-                      to="/databases/$databaseId"
+                      to="/console/databases/$databaseId"
                       params={{ databaseId: db.id }}
                       className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
                     >
@@ -375,7 +375,7 @@ export function HomeSidebar({
                     }`}
                   >
                     <Link
-                      to="/folders/$folderId"
+                      to="/console/folders/$folderId"
                       params={{ folderId: folder.id }}
                       search={folderSearch}
                       className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm"
@@ -447,7 +447,7 @@ export function HomeSidebar({
         {/* Activity / Audit Log Link */}
         <div className="border-t border-border/60 pt-4">
           <Link
-            to="/settings/$section"
+            to="/console/settings/$section"
             params={{ section: "audit" }}
             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
           >

@@ -41,7 +41,7 @@ describe("ids", () => {
 
   // Issuers work out organization ids too: this is part of the contract (docs/auth-and-sessions.md).
   it("follow from the issuer's address and its own ids", async () => {
-    expect(await deriveOrgId("https://d7.semistrict.com", "org|gh_org_42")).toBe("tnt_720a7b4e152f8ed98f18");
+    expect(await deriveOrgId("https://d7.semistrict.com", "org|gh_org_42")).toBe("org_720a7b4e152f8ed98f18");
     expect(await deriveUserId("https://d7.semistrict.com", "gh:123")).toBe("usr_881ff47b00f8dac05655c4fe");
   });
 });
@@ -229,7 +229,7 @@ describe("an agent with an assertion", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     const token = (await res.json()) as Record<string, unknown>;
     expect(token).toEqual({
-      access_token: expect.stringMatching(/^flgo_tnt_/),
+      access_token: expect.stringMatching(/^flgo_org_/),
       token_type: "Bearer",
       expires_in: 900,
       scope: expect.stringContaining("data:write"),

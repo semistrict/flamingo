@@ -11,11 +11,11 @@ import { CliOAuthProvider } from "./auth/oauth-provider.ts";
 import { CredentialStore } from "./auth/credential-store.ts";
 
 const TEST_AUTH: AuthContext = {
-  orgId: "tnt_cli",
+  orgId: "org_cli",
   principalType: "user",
   uid: "usr_cli",
   issuer: null,
-  member: { id: "mem_tnt_cli:usr_cli", roles: ["admin"], dbGrants: ["*"] },
+  member: { id: "mem_org_cli:usr_cli", roles: ["admin"], dbGrants: ["*"] },
   dbRoles: ["owner"],
   agent: null,
   session: null,
@@ -31,7 +31,7 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
         if (prop === "databaseCreate") {
           return {
             id: "db_created",
-            orgId: "tnt_cli",
+            orgId: "org_cli",
             name: (input as { name?: string }).name ?? "app",
             ownerId: "usr_cli",
             createdAt: "2026-12-06T00:00:00.000Z",
@@ -116,7 +116,7 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
           };
         }
         if (prop === "recordsQuery") return { records: [], nextCursor: null };
-        if (prop === "orgOverview") return { orgId: "tnt_cli", databases: [], folders: [] };
+        if (prop === "orgOverview") return { orgId: "org_cli", databases: [], folders: [] };
         return {};
       };
     },

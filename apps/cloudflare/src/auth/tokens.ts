@@ -5,7 +5,7 @@ import { parseApiKey } from "@flamingo/protocol";
 export const ML_DSA_65_ALG = "ML-DSA-65";
 
 export function extractOrgFromOAuthToken(token: string): string | null {
-  const match = /^flgo_((?:org|tnt)_[A-Za-z0-9]+)_[a-fA-F0-9]{16,128}$/.exec(token);
+  const match = /^flgo_(org_[A-Za-z0-9]+)_[a-fA-F0-9]{16,128}$/.exec(token);
   return match ? match[1]! : null;
 }
 

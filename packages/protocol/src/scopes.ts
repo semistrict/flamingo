@@ -26,10 +26,7 @@ export const FLAMINGO_MCP_SCOPES = [
 /** Scopes reserved for organization admins. */
 export const FLAMINGO_ADMIN_SCOPES = ["org:manage"] as const;
 
-/** Earlier names of current scopes, still carried by credentials issued before the rename. */
-const RENAMED_SCOPES: Readonly<Record<string, string>> = { "tenant:read": "org:read" };
-
-/** `scopes` with every renamed scope replaced by its current name (deduplicated, order kept). */
+/** Deduplicate `scopes` while preserving order. */
 export function normalizeScopes(scopes: readonly string[]): string[] {
-  return [...new Set(scopes.map((scope) => RENAMED_SCOPES[scope] ?? scope))];
+  return [...new Set(scopes)];
 }

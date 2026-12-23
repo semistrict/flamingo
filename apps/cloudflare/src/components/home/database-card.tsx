@@ -135,7 +135,7 @@ export function DatabaseCard({
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <Link
-              to="/databases/$databaseId"
+              to="/console/databases/$databaseId"
               params={{ databaseId: db.id }}
               className="truncate text-sm font-semibold text-foreground transition-colors hover:text-primary sm:text-base"
             >
@@ -143,7 +143,7 @@ export function DatabaseCard({
             </Link>
             {showFolderBadge && dbFolder && (
               <Link
-                to="/folders/$folderId"
+                to="/console/folders/$folderId"
                 params={{ folderId: dbFolder.id }}
                 search={folderSearch}
                 className="inline-flex max-w-[116px] shrink-0 items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
@@ -276,7 +276,7 @@ export function DatabaseCard({
               size="sm"
               variant="secondary"
               className="h-8 rounded-lg px-2.5"
-              render={<Link to="/databases/$databaseId" params={{ databaseId: db.id }} />}
+              render={<Link to="/console/databases/$databaseId" params={{ databaseId: db.id }} />}
             >
               <span>Open</span>
               <ArrowRight className="hidden size-3.5 @[240px]:inline" />

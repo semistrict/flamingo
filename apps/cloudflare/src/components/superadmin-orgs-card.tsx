@@ -170,7 +170,7 @@ export function SuperadminOrgsCard() {
             <Button
               size="xs"
               variant="outline"
-              render={<a href={bouncerImpersonateHref({ returnTo: "/" })} />}
+              render={<a href={bouncerImpersonateHref({ returnTo: "/console" })} />}
             >
               <UserCheck className="size-3" />
               <span>Pick User on Bouncer</span>

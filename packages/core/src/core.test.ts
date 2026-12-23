@@ -35,7 +35,6 @@ import {
   timingSafeEqualStrings,
   verifySealedIdentity,
 } from "./index.ts";
-import { fromBase64Url, toBase64Url, utf8Bytes } from "./encoding.ts";
 
 const makeRecord = (overrides: Partial<RecordEnvelope> = {}): RecordEnvelope => ({
   id: "rec_1",
@@ -112,7 +111,7 @@ describe("@flamingo/core", () => {
     const rec = makeRecord({
       data: {
         refField: { $ref: "users/a" },
-        dbRefField: { $dbRef: "db_1", orgId: "tnt_1", name: "Main" },
+        dbRefField: { $dbRef: "db_1", orgId: "org_1", name: "Main" },
         tsField: { $ts: "2026-01-01T00:00:00.000001Z" },
         badTsField: { $ts: "not-a-date" },
       },
@@ -215,7 +214,7 @@ describe("@flamingo/core", () => {
   });
 
   it("names objects by organization, database, file and data key, and computes Web Crypto hashes", async () => {
-    expect(buildAssetObjectKey("tnt_1", "db_1", "ast_1", "dk_1")).toBe("orgs/tnt_1/dbs/db_1/assets/ast_1.dk_1");
+    expect(buildAssetObjectKey("org_1", "db_1", "ast_1", "dk_1")).toBe("orgs/org_1/dbs/db_1/assets/ast_1.dk_1");
 
     expect(await sha256Hex("hello")).toBe(
       "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
@@ -229,7 +228,7 @@ describe("@flamingo/core", () => {
     const sessionKeys = await generateEd25519Keypair();
 
     const identity = await mintSealedIdentity({
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -246,7 +245,7 @@ describe("@flamingo/core", () => {
     // Valid verification on exact recordPath + fieldPath
     const ok = await verifySealedIdentity({
       identity,
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -259,7 +258,7 @@ describe("@flamingo/core", () => {
     const tampered = { ...identity, agentId: "agt_evil" };
     const tamperedCheck = await verifySealedIdentity({
       identity: tampered,
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -271,7 +270,7 @@ describe("@flamingo/core", () => {
     // Transplanted to another recordPath -> rejected (AAD + Ed25519 binding)
     const transplanted = await verifySealedIdentity({
       identity,
-      orgId: "tnt_1",
+      orgId: "org_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_OTHER",
       fieldPath: "approvedBy",
@@ -292,55 +291,6 @@ describe("@flamingo/core", () => {
     ).rejects.toThrow("Invalid or forged $identity");
   });
 
-  it("verifies $identity fields sealed before organizations were renamed from tenants", async () => {
-    const sealKey = await generateAes256SealKey();
-    const sessionKeys = await generateEd25519Keypair();
-    const scope = { orgId: "tnt_1", databaseId: "db_1", recordPath: "tasks/rec_1", fieldPath: "approvedBy" };
-    const current = await mintSealedIdentity({
-      ...scope,
-      sessionId: "ses_1",
-      agentId: "agt_1",
-      actorId: "agt_1",
-      actorType: "agent",
-      participants: [],
-      keyId: "ses_1",
-      signingPrivateKeyJwk: sessionKeys.privateKeyJwk,
-      sealKeyJwk: sealKey,
-    });
-
-    // Re-seal the same payload as earlier versions wrote it: the org under `tenantId`.
-    const aadStr = `${scope.orgId}|${scope.databaseId}|${scope.recordPath}|${scope.fieldPath}`;
-    const aesKey = await crypto.subtle.importKey("jwk", sealKey, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
-    const [, ivText, ctText] = current.sealed.split(".");
-    const iv = fromBase64Url(ivText!);
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, additionalData: utf8Bytes(aadStr) },
-      aesKey,
-      fromBase64Url(ctText!),
-    );
-    const { orgId, ...rest } = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
-    const legacyCiphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: utf8Bytes(aadStr) },
-      aesKey,
-      utf8Bytes(JSON.stringify({ ...rest, tenantId: orgId })),
-    );
-    const sealed = `v1.${ivText}.${toBase64Url(new Uint8Array(legacyCiphertext))}`;
-    const signingKey = await crypto.subtle.importKey("jwk", sessionKeys.privateKeyJwk, { name: "Ed25519" }, false, ["sign"]);
-    const sig = await crypto.subtle.sign({ name: "Ed25519" }, signingKey, utf8Bytes(`${current.$identity}|${sealed}|${aadStr}`));
-    const legacy = { ...current, sealed, sig: toBase64Url(new Uint8Array(sig)) };
-
-    const verified = await verifySealedIdentity({
-      identity: legacy,
-      ...scope,
-      sealKeyJwk: sealKey,
-      resolvePublicKey: () => sessionKeys.publicKeyJwk,
-    });
-    expect(verified).toMatchObject({ valid: true, payload: { orgId: "tnt_1" } });
-    expect(
-      (await verifySealedIdentity({ identity: legacy, ...scope, orgId: "tnt_2", sealKeyJwk: sealKey, resolvePublicKey: () => sessionKeys.publicKeyJwk })).valid,
-    ).toBe(false);
-  });
-
   it("enriches, indexes, and queries $dbRef cross-database references", async () => {
     const raw = {
       title: "Project Directory",
@@ -359,7 +309,7 @@ describe("@flamingo/core", () => {
     const enriched = await processDbRefsForWrite(
       raw,
       async (ref) => ({
-        orgId: "tnt_1",
+        orgId: "org_1",
         databaseId: ref.targetDatabaseId,
         name: ref.targetDatabaseId === "db_proj1" ? "Project Alpha" : "Project Beta",
       }),
@@ -367,13 +317,13 @@ describe("@flamingo/core", () => {
     );
     expect(enriched.projectDb).toEqual({
       $dbRef: "db_proj1",
-      orgId: "tnt_1",
+      orgId: "org_1",
       name: "Project Alpha",
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
     expect(enriched.linkedRecord).toEqual({
       $dbRef: "db_proj1",
-      orgId: "tnt_1",
+      orgId: "org_1",
       name: "Project Alpha",
       path: "tasks/rec_1",
       linkedAt: "2026-12-05T03:00:00.000Z",

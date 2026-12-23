@@ -138,12 +138,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
     const restore = fakeBouncer.install();
     try {
       const { cookie, created } = await seedInspectorDatabase("usr_w34_default", "org_w34_default");
-      const session = await sessionFromCookie(cookie, `/databases/${created.id}`);
+      const session = await sessionFromCookie(cookie, `/console/databases/${created.id}`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const state = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
         session,
         databaseId: created.id,
       });
@@ -162,7 +162,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       });
 
       // End-to-end SSR HTTP route renders the expected first collection and record
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/databases/${created.id}`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}`, {
         headers: { Cookie: cookie },
       });
       expect(ssrRes.status).toBe(200);
@@ -179,12 +179,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
     const restore = fakeBouncer.install();
     try {
       const { cookie, created } = await seedInspectorDatabase("usr_w34_explicit", "org_w34_explicit");
-      const session = await sessionFromCookie(cookie, `/databases/${created.id}?collection=items`);
+      const session = await sessionFromCookie(cookie, `/console/databases/${created.id}?collection=items`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const state = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/databases/${created.id}?collection=items`),
+        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}?collection=items`),
         session,
         databaseId: created.id,
         collection: "items",
@@ -202,7 +202,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
         queryRecords: 0,
       });
 
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/databases/${created.id}?collection=items`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}?collection=items`, {
         headers: { Cookie: cookie },
       });
       expect(ssrRes.status).toBe(200);
@@ -227,12 +227,12 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
           permissions: [],
         }),
       });
-      const guestSession = await sessionFromCookie(guestCookie, `/databases/${created.id}`);
+      const guestSession = await sessionFromCookie(guestCookie, `/console/databases/${created.id}`);
       const { spiedEnv, counts } = wrapDatabaseDoSpy(realEnv);
 
       const deniedState = await loadInspectorState({
         env: spiedEnv,
-        url: new URL(`${APP_ORIGIN}/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
         session: guestSession,
         databaseId: created.id,
       });
@@ -249,7 +249,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       expect(deniedState.error).toMatch(/Guests need an explicit grant/i);
 
       // SSR route fails closed with error card and leaks no record/collection data
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/databases/${created.id}`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/databases/${created.id}`, {
         headers: { Cookie: guestCookie },
       });
       expect(ssrRes.status).toBe(200);
@@ -263,7 +263,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       const { spiedEnv: grantedEnv, counts: grantedCounts } = wrapDatabaseDoSpy(realEnv);
       const allowedState = await loadInspectorState({
         env: grantedEnv,
-        url: new URL(`${APP_ORIGIN}/databases/${created.id}`),
+        url: new URL(`${APP_ORIGIN}/console/databases/${created.id}`),
         session: guestSession,
         databaseId: created.id,
       });
@@ -299,7 +299,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           permissions: ["db:manage"],
         }),
       });
-      const session = await sessionFromCookie(cookie, "/settings/appearance");
+      const session = await sessionFromCookie(cookie, "/console/settings/appearance");
 
       const memberGate = Promise.withResolvers<{
         id: string;
@@ -326,7 +326,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
         ORG_DO: proxyNamespace(realEnv.ORG_DO, { memberTeams, getOrgTheme }) as unknown as Env["ORG_DO"],
       };
 
-      const url = new URL(`${APP_ORIGIN}/settings/appearance`);
+      const url = new URL(`${APP_ORIGIN}/console/settings/appearance`);
       const req = new Request(url, { headers: { Cookie: cookie } });
       const pending = loadSettingsSectionState({
         request: req,
@@ -371,7 +371,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           permissions: ["db:manage"],
         }),
       });
-      const session = await sessionFromCookie(cookie, "/settings/general");
+      const session = await sessionFromCookie(cookie, "/console/settings/general");
       fakeBouncer.onApi("GET", "/api/v1/orgs", () =>
         Response.json({
           object: "list",
@@ -407,7 +407,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
         ORG_DO: proxyNamespace(realEnv.ORG_DO, { memberTeams }) as unknown as Env["ORG_DO"],
       };
 
-      const url = new URL(`${APP_ORIGIN}/settings/general`);
+      const url = new URL(`${APP_ORIGIN}/console/settings/general`);
       const req = new Request(url, { headers: { Cookie: cookie } });
       const pending = loadSettingsSectionState({
         request: req,
@@ -453,7 +453,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           permissions: ["db:manage"],
         }),
       });
-      const session = await sessionFromCookie(cookie, "/settings/teams");
+      const session = await sessionFromCookie(cookie, "/console/settings/teams");
       fakeBouncer.onApi("GET", "/api/v1/orgs/org_w34_settings_teams/members", () =>
         Response.json({ object: "list", data: [] }),
       );
@@ -486,7 +486,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
         ORG_DO: proxyNamespace(realEnv.ORG_DO, { memberTeams, listTeams }) as unknown as Env["ORG_DO"],
       };
 
-      const url = new URL(`${APP_ORIGIN}/settings/teams`);
+      const url = new URL(`${APP_ORIGIN}/console/settings/teams`);
       const req = new Request(url, { headers: { Cookie: cookie } });
       const pending = loadSettingsSectionState({
         request: req,
@@ -531,7 +531,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           permissions: [],
         }),
       });
-      const staleSession = await sessionFromCookie(staleMemberCookie, "/settings/general");
+      const staleSession = await sessionFromCookie(staleMemberCookie, "/console/settings/general");
       fakeBouncer.onApi("GET", "/api/v1/orgs", () =>
         Response.json({
           object: "list",
@@ -590,7 +590,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       };
 
       for (const section of ["appearance", "general", "teams"] as const) {
-        const url = new URL(`${APP_ORIGIN}/settings/${section}`);
+        const url = new URL(`${APP_ORIGIN}/console/settings/${section}`);
         const req = new Request(url, { headers: { Cookie: staleMemberCookie } });
         const state = await loadSettingsSectionState({
           request: req,
@@ -624,7 +624,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
           permissions: [],
         }),
       });
-      const knownGuestSession = await sessionFromCookie(knownGuestCookie, "/settings/general");
+      const knownGuestSession = await sessionFromCookie(knownGuestCookie, "/console/settings/general");
       getMemberContext.mockClear();
       memberTeams.mockClear();
       getOrgTheme.mockClear();
@@ -632,7 +632,7 @@ describe("Wave 34A — Settings section parallelization & guest fail-closed", ()
       fakeBouncer.apiCalls.length = 0;
 
       for (const section of ["appearance", "general", "teams"] as const) {
-        const url = new URL(`${APP_ORIGIN}/settings/${section}`);
+        const url = new URL(`${APP_ORIGIN}/console/settings/${section}`);
         const req = new Request(url, { headers: { Cookie: knownGuestCookie } });
         const state = await loadSettingsSectionState({
           request: req,

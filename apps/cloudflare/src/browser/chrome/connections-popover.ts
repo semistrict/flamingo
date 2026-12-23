@@ -134,7 +134,7 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 
 function createSettingsLink(label: string): HTMLAnchorElement {
   const link = el("a", "conn-settings-link", label);
-  link.href = "/settings/connections";
+  link.href = "/console/settings/connections";
   link.target = "_blank";
   link.rel = "noopener";
   return link;
@@ -428,7 +428,7 @@ export function createPageMenuPopover(opts: PageMenuPopoverOptions): PageMenuPop
     });
 
     const inspectLink = el("a", "menu-link-row");
-    inspectLink.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
+    inspectLink.href = `/console/databases/${encodeURIComponent(opts.databaseId)}`;
     appendNodes(
       inspectLink,
       el("span", "menu-link-label", "Inspect database"),

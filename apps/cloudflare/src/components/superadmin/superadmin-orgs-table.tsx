@@ -95,7 +95,7 @@ export function SuperadminOrgsTable({
                       <a
                         href={bouncerImpersonateHref({
                           organizationId: org.id,
-                          returnTo: "/",
+                          returnTo: "/console",
                         })}
                       />
                     }

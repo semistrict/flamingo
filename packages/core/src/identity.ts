@@ -27,10 +27,8 @@ export interface SealedIdentityPayload {
   nonce: string;
 }
 
-/** Parse a sealed payload; ones sealed before the org rename name their org `tenantId`. */
 function readSealedPayload(json: string): SealedIdentityPayload {
-  const { tenantId, ...payload } = JSON.parse(json) as SealedIdentityPayload & { tenantId?: string };
-  return { ...payload, orgId: payload.orgId ?? tenantId };
+  return JSON.parse(json) as SealedIdentityPayload;
 }
 
 function buildAadString(

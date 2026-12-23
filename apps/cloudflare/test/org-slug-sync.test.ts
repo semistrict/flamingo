@@ -39,7 +39,7 @@ describe("Nice site URLs — root /index.html normalization", () => {
   it("normalizes /index.html and index.html root siteRoute to a crisp trailing slash", () => {
     const base = {
       origin: "https://flamingo.semistrict.com",
-      orgId: "tnt_abc",
+      orgId: "org_abc",
       orgSlug: "acme",
       databaseId: "db_123",
       databaseSlug: "tracker",
@@ -78,7 +78,7 @@ describe("Nice site URLs — root /index.html normalization", () => {
           PUBLIC_ORIGIN: "https://flamingo.semistrict.com",
         },
         {
-          orgId: "tnt_abc",
+          orgId: "org_abc",
           orgSlug: "acme",
           databaseId: "db_123",
           dbSlug: "tracker",
