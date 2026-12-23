@@ -93,8 +93,8 @@ For large text files stored as `$asset` values (such as JS bundles, HTML, CSS, M
 
 ```ts
 const slice = await db.readAssetText({
-  path: "flamingo:pages/pg_app",
-  field: "asset",
+  path: "docs/handbook",
+  field: "file",
   query: "Welcome",
   startLine: 1,
   endLine: 80,
@@ -105,8 +105,8 @@ const slice = await db.readAssetText({
 
 ```ts
 const result = await db.editAsset({
-  path: "flamingo:pages/pg_app",
-  field: "asset",
+  path: "docs/handbook",
+  field: "file",
   edits: [
     { target: "const title = 'Draft';", replacement: "const title = 'Live';" },
     { target: "TODO", replacement: "DONE", replaceAll: true },

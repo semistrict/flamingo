@@ -31,20 +31,22 @@ Client / Agent (HTTP, WebSocket, or /mcp)
   │
   ▼
 Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /sites/*)
-  ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> database -> admin/CRUD)
+  ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> site -> admin/CRUD)
   ├── /mcp: OAuth 2.1-only Streamable HTTP MCP server
-  ├── /sites/:orgId/:databaseId/*: Hosted site shell (holds the viewer's session) framing `flamingo:pages` in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
-  ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools, prompts and `clone` over the app's MessagePort (`packages/protocol/src/embed.ts`)
-  ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client}.js browser bundles
-  ├── /v1/orgs/:org/dbs/:d/apis/*: Outside API proxy (`flamingo:apis`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
+  ├── /console/*: Flamingo Console UI (/console, /console/sites/:siteId/:tab, /console/inbox, /console/starred, /console/settings/*)
+  ├── /v1/orgs/:org/sites/:site/git/*: Built-in per-site Git Smart HTTP repository (activates flamingo.rules, indexes, apis/*.jsonc, bindings/*.ts, schedules on push; serves static files from refs/flamingo/deploy or refs/heads/main)
+  ├── /sites/:orgId/:siteId/*: Hosted site shell (holds the viewer's session) framing Git-deployed static files in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its site's database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
+  ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools and prompts over the app's MessagePort (`packages/protocol/src/embed.ts`)
+  ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client,ui}.js browser bundles
+  ├── /v1/orgs/:org/sites/:site/apis/*: Outside API proxy (`apis/*.jsonc`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
   ├── Verifies OAuth 2.1 tokens (`flgo_<orgId>_...`), API keys (`flg_<orgId>_...`), or OIDC/JWKS JWTs (`jose`)
   ├── Resolves membership via Workers RPC -> MemberDO.getByName("mem:<orgId>:<principalId>")
-  └── Routes database calls via Workers RPC -> DatabaseDO.getByName("db:<orgId>:<databaseId>")
+  └── Routes site/database calls via Workers RPC -> DatabaseDO.getByName("site:<orgId>:<siteId>")
 ```
 
 ### Defense-in-Depth Isolation
 - Every `DatabaseDO` stamps its owning `org_id` and `database_id` into `_meta` at creation and rejects any RPC whose verified caller `orgId` differs (`ORG_MISMATCH`).
-- Every new R2 object key is prefixed `orgs/{orgId}/dbs/{databaseId}/assets/{assetId}` (suffixed `.{keyId}` when stored under a customer key derived from data key `keyId`; each asset's key is stored in `_assets`, so objects written before the org rename keep their `tenants/...` keys).
+- Every new R2 object key is prefixed `orgs/{orgId}/sites/{siteId}/assets/{assetId}` (suffixed `.{keyId}` when stored under a customer key derived from data key `keyId`; each asset's key is stored in `_assets`).
 
 ## Resource ID Prefixes
 
@@ -52,11 +54,11 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 
 | Prefix | Entity | Prefix | Entity |
 | :--- | :--- | :--- | :--- |
-| `org_`, `tnt_` | Org (`tnt_` when derived from a Bouncer workspace) | `agt_` | First-class Agent |
-| `db_` | Database | `ses_` | First-class Agent Session |
+| `org_` | Org | `agt_` | First-class Agent |
+| `site_` | Site | `ses_` | First-class Agent Session |
 | `usr_` | Global User | `ast_` | Asset |
 | `mem_` | Org Member | `chk_` | PITR Checkpoint Bookmark |
-| `dk_` | Database data key (`_keys`) | | |
+| `dk_` | Site data key (`_keys`) | | |
 
 ## Durable Object Operational Rules
 
@@ -69,7 +71,7 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
    - Index rebuilds, re-encryption of data stored in plaintext before every database encrypted its data, re-sealing legacy secrets
 
    No task is lost by failing: a due task is claimed (moved to a retry time with exponential backoff) before it runs, removed only after it succeeds (and only if it was not scheduled again meanwhile), and a failure is recorded on its row and never stops the other due tasks. Tasks continue unfinished work by scheduling themselves again. (`OrgDO` drives billing export and key rewraps from its own alarm.)
-4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`; `RESTORE_WINDOW_MS` (`packages/protocol/src/restore-window.ts`) is that window, and a checkpoint older than it is refused. Agents can call `database_manage({ action: "checkpoint" })` before risky rules changes or bulk mutations and `database_manage({ action: "rollback" })` to restore a bookmark. Every entrypoint rolls back through `rollbackDatabase` (`apps/cloudflare/src/rollback.ts`): `rollbackToCheckpoint` arms the restore (`onNextSessionRestoreBookmark`) and answers; the next entry into that session restarts the object (`ctx.abort()` in the entry hook, as the platform documents after arming a restore), so the old session neither serves nor accepts writes the restore would discard; then `recordRestoredRollback` records the `checkpoint.rollback` audit entry in the restored session (one written before the restart would be restored away), retried with a fresh stub. Object storage is not rolled back and need not be: no object a restorable checkpoint's records can reference is deleted (orphaned files are kept for the whole restore window; see [assets](assets.md#reference-counting--orphan-garbage-collection)).
+4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`; `RESTORE_WINDOW_MS` (`packages/protocol/src/restore-window.ts`) is that window, and a checkpoint older than it is refused. Agents can call `site_manage({ action: "checkpoint" })` before bulk mutations and `site_manage({ action: "rollback" })` to restore a bookmark. Every entrypoint rolls back through `rollbackDatabase` (`apps/cloudflare/src/rollback.ts`): `rollbackToCheckpoint` arms the restore (`onNextSessionRestoreBookmark`) and answers; the next entry into that session restarts the object (`ctx.abort()` in the entry hook, as the platform documents after arming a restore), so the old session neither serves nor accepts writes the restore would discard; then `recordRestoredRollback` records the `checkpoint.rollback` audit entry in the restored session (one written before the restart would be restored away), retried with a fresh stub. Object storage is not rolled back and need not be: no object a restorable checkpoint's records can reference is deleted (orphaned files are kept for the whole restore window; see [assets](assets.md#reference-counting--orphan-garbage-collection)).
 5. **10 GB Storage Limit Behavior:** On `SQLITE_FULL`, `DatabaseDO` rejects new writes with `STORAGE_LIMIT_EXCEEDED` (`507`) while allowing `GET`, `LIST`, `DELETE`, and asset/record GC to reclaim space.
 
 ## Key Hierarchy

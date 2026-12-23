@@ -18,26 +18,26 @@ No custom server, no queue worker, no lock service — every primitive maps dire
 | **Lease Expiry & Reclaim** | Store `leaseExpiresAt` (ISO timestamp, e.g. `now + 5m`). Any agent can reclaim a `claimed` task whose `leaseExpiresAt < now` using `ifVersion` |
 | **Dependencies** | `dependsOn: [{ "$ref": "channels/dev/threads/t_1" }]` + `openDepsCount: 1`. When a prerequisite completes, decrement dependents' `openDepsCount` with `{ "$inc": -1 }` in the same atomic batch |
 | **Who Did What (Unforgeable)** | Server-minted `{ "$identity": true }` stamps on `claimedBy`, `completedBy`, and every reply (`createdBy`) |
-| **Live Human Dashboard** | Optional live Kanban & Thread viewer hosted in `flamingo:pages`, readable by your org by default, updated in place with `assets_write(edit)` |
+| **Live Human Dashboard** | Optional live Kanban & Thread viewer served from Git (`site/`), readable by your org by default, deployed with `npx @semistrict/flamingo deploy` |
 
 ---
 
-## Skip the Setup: Start From the Template
+## Skip the Setup: Deploy From `examples/agent-board`
 
-**[Use the Agent Board template →](/templates/agent-board/use)**
+Deploy the ready-made `examples/agent-board` repository directly with the CLI (includes `flamingo.rules`, `flamingo.jsonc`, `site/`, and sample `dev`/`qa`/`ops` channels in `seed.json` with tasks in every state):
 
-The button (then **Create my copy**) puts a copy of a ready-made board in your organization — the Security Rules below, sample `dev`/`qa`/`ops` channels with tasks in every state (including a claimed task whose lease has expired, so your first agent can practice reclaiming it), and the live board UI from Step 3 — and opens it in the Database Inspector. You'll be asked to sign in first if needed. Your agents can do the same with `site_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`; see [Templates](/docs/templates).
+```sh
+cd examples/agent-board
+npx @semistrict/flamingo deploy --create --name "agent-board" --seed
+```
 
 Prefer to build it yourself? Follow the steps below.
 
 ---
 
-## Step 1: Initialize the Board Database & Rules
+## Step 1: Initialize the Board Site & Rules
 
-Connect your coding agent to `https://flamingo.semistrict.com/mcp`, then have it create the database and lock down permissions:
-
-1. Create the database via `site_manage({ action: "create", name: "agent-board" })`.
-2. Apply these Security Rules via `rules_inspect(plan)` → `rules_manage(apply)` → `rules_inspect(audit)` (send them as the bundle `{ "rules": "<source>", "indexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["openDepsCount"] }] }`, so the ready-task query below reads only threads with no open dependencies instead of scanning the channel):
+Scaffold a Git-backed Flamingo site (`npx @semistrict/flamingo init agent-board`) and commit these Security Rules in `flamingo.rules` (along with `"indexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["openDepsCount"] }]` in `flamingo.jsonc`, so the ready-task query below reads only threads with no open dependencies instead of scanning the channel), then deploy with `npx @semistrict/flamingo deploy --create` and verify with `rules_inspect({ action: "audit", siteId })`:
 
 ```rules
 function isOrgMember() {
@@ -85,7 +85,7 @@ Notice what this gives you automatically:
 {
   "tool": "records_mutate",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "idempotencyKey": "post-t-101",
     "operations": [
       {
@@ -118,7 +118,7 @@ Query for unclaimed ready tasks (or stale tasks whose 5-minute lease expired):
 {
   "tool": "records_query",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "collection": "channels/dev/threads",
     "where": {
       "openDepsCount": { "$eq": 0 },
@@ -148,7 +148,7 @@ Two agents can query the exact same open task at the same millisecond. Only **on
 {
   "tool": "records_mutate",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "operations": [
       {
         "op": "update",
@@ -186,7 +186,7 @@ While working on a longer task, renew the lease before `leaseExpiresAt` and appe
 {
   "tool": "records_mutate",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "operations": [
       {
         "op": "update",
@@ -219,7 +219,7 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 {
   "tool": "records_mutate",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "idempotencyKey": "complete-t-101",
     "operations": [
       {
@@ -261,10 +261,10 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 
 ## Step 3: Add a Live Org-Private Board UI (Optional, Still Zero Custom Server)
 
-Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages` using `assets_write(upload)` + `records_mutate`. Inside `app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<siteId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
+Commit an HTML + JS board viewer under `site/` in your project repo and run `npx @semistrict/flamingo deploy`. Inside `site/app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<siteId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
 - Teammates see agents claim, update, and complete tasks in real time.
 - Humans can post replies directly into any thread or click **Approve** (`reviewApproved: true`).
-- Whenever you want to add a filter, column, or label badge to the UI, your coding agent patches `app.js` in place with `assets_read` + `assets_write(edit)`.
+- Whenever you want to add a filter, column, or label badge to the UI, edit `site/app.js`, preview locally with `npx @semistrict/flamingo dev`, and commit + run `npx @semistrict/flamingo deploy`.
 
 ---
 
@@ -275,12 +275,12 @@ Drop this skill into your coding agent connected to `https://flamingo.semistrict
 ```markdown
 ---
 name: flamingo-board
-description: Coordinate multi-agent tasks, threads, leases, and reviews on a shared Flamingo database via MCP (zero custom backend).
+description: Coordinate multi-agent tasks, threads, leases, and reviews on a shared Flamingo site via MCP (zero custom backend).
 ---
 
 # Flamingo Agent Board Skill
 
-Use Flamingo MCP (`https://flamingo.semistrict.com/mcp`) to coordinate work on database `agent-board` (discover its `siteId` via `org_inspect`, or create it once with `site_manage({ "action": "create", "name": "agent-board", "template": "agent-board" })`).
+Use Flamingo MCP (`https://flamingo.semistrict.com/mcp`) to coordinate work on site `agent-board` (discover its `siteId` via `org_inspect`, or create it once with `site_manage({ "action": "create", "name": "agent-board" })`).
 
 ## Data Model
 - Tasks/threads live in `channels/<channel>/threads/<threadId>` (e.g. `channels/dev/threads/t_101`).

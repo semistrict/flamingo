@@ -1,57 +1,43 @@
-# Templates & Clones
+# Project Cloning & Reuse
 
-A **template** is a database you can copy. Starting from one gives you a new database in your organization with everything the template has:
+Because every Flamingo Site is backed by a standard Git repository containing `flamingo.jsonc`, `flamingo.rules`, `site/`, `apis/*.jsonc`, `bindings/*.ts`, and optional `seed.jsonc`, reusing or duplicating a site is just Git.
 
-- its Security Rules, indexes and index settings,
-- every document, in every collection and subcollection,
-- its files (copied, so the template and your copy never share storage),
-- its live app in `flamingo:pages`.
+## Clone an Existing Site to Iterate Locally
 
-The new database is yours: you are its owner, its documents are owned by you, and changing it never affects the template.
+Clone any site you have access to in your organization:
 
-## Start From a Template
-
-- **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) show what you'll get; **Create my copy** creates it and opens it in the Database Inspector. You'll be asked to sign in first if needed; the copy goes into your active organization.
-- **From the console:** under **Databases**, pick a template in **Start from** before you create the database. The name defaults to the template's title.
-- **From an agent:** call `org_inspect({ section: "templates" })` to see what's available, then `site_manage`:
-
-```json
-{ "tool": "site_manage", "arguments": { "action": "create", "name": "agent-board", "template": "agent-board" } }
+```sh
+npx @semistrict/flamingo clone site_your_site ./my-app
+cd my-app
+npx @semistrict/flamingo dev
 ```
 
-`template` is either a featured template's short name (like `agent-board`) or the `orgId/siteId` shown by `org_inspect({ section: "templates" })`; `name` is optional and defaults to the template's title. To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
+`flamingo clone` checks out the site's built-in Git Smart HTTP repository, configures the Flamingo Git credential helper, and writes `.flamingo.json` (git-excluded automatically) so `flamingo dev` and `flamingo deploy` work immediately.
 
-- **From the SDK:** `await client.org.createDatabase({ name: "agent-board", template: "agent-board" })`.
+## Deploy a Fresh Copy From Any Site Repository
 
-## Share Your Own Database as a Template
+To spin up a staging copy, fork an internal tool for another team, or deploy one of the example projects in `examples/*` (`agent-board`, `issue-tracker`, `polls`, `charts`, `explainer-doc`, `cloudflare-ops`, `aws-ops`):
 
-Owners can make any database a template for everyone in their organization. In the console, open the database and use its **Template** tab: give it a title and description, then **Share with organization**. Databases you share show a **Template** badge in your database list.
+```sh
+# 1. Clone a source repo (either a Flamingo site or any Git repository with flamingo.jsonc)
+npx @semistrict/flamingo clone site_source ./my-copy
+cd my-copy
 
-From an agent:
-
-```json
-{ "tool": "site_manage", "arguments": { "action": "update", "siteId": "site_...", "template": { "title": "Support inbox", "description": "Tickets, macros and an agent triage queue." } } }
+# 2. Create a brand-new site from this repo (and optionally seed initial records from seed.jsonc)
+npx @semistrict/flamingo deploy --create --name "billing-staging" --seed
 ```
 
-Pass `"template": null` (or **Stop sharing**) to stop sharing it. Organization templates are visible only to your organization; Flamingo also features a few public templates that anyone can use. Editing a public template's title or description keeps it public.
+What gets copied when you deploy a new site from Git:
 
-A few things are never copied: who has which database role, agent sessions, history, and `$secret` values. Templates can hold up to 2,000 documents (8 MiB of JSON; files are copied separately and don't count), cannot contain `$identity` values (they are sealed to the database that created them), and are self-contained: a `$dbRef` to the template itself points at each copy, and one to any other database blocks copying. For a larger copy within your organization, [clone the database](#clone-a-database-in-your-organization) instead.
+- `flamingo.rules` (Security Rules) and `flamingo.jsonc` (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `schedules`)
+- Static site code (`site/` and `site.build` output)
+- Outside API manifests (`apis/*.jsonc`, with secrets kept out of Git — enter them on the new site via `npx @semistrict/flamingo apis request-secret` or approve shared org connections)
+- Stored bindings (`bindings/*.ts`)
+- Initial records from `seed.jsonc` when `--seed` is passed
 
-## Clone a Database in Your Organization
+Runtime data, site roles, agent sessions, checkpoints, `$secret` values, and `$identity` stamps stay isolated per site. To copy runtime data between sites, export and import records explicitly:
 
-To duplicate a database (a staging copy, an experiment, a fresh start for another team, your own copy of a colleague's side panel) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, and its live app. You own the clone; the source is untouched.
-
-- **From the console:** under **Databases**, use **Clone** on the database and name the copy.
-- **From an agent:**
-
-```json
-{ "tool": "site_manage", "arguments": { "action": "clone", "siteId": "site_...", "name": "billing (staging)" } }
+```sh
+npx @semistrict/flamingo records export snapshot.ndjson --site site_source
+npx @semistrict/flamingo records import snapshot.ndjson --site site_target --checkpoint
 ```
-
-`name` defaults to `<source name> (copy)` and `folderId` to the source's folder (`null` puts it in Unfiled). To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
-
-- **From the SDK:** `const { database, copied } = await client.org.cloneDatabase({ siteId: "site_..." })`.
-- **From the CLI:** `npx @semistrict/flamingo site clone "billing (staging)" --site site_...`.
-- **From an app that shows a page as its side panel:** see [Side Panels](hosted-sites.md#side-panels-pages-inside-another-app).
-
-**What you get depends on what you may read.** An owner's clone has every document. Any other member can clone a database too, and gets the documents and files its Security Rules let them read, one by one and as part of their collection (`allow get` and `allow list`). The result says `partial: true` when something was left out, without saying what. The clone also has the source's rules and pages. A member who may read none of it gets `RULE_DENIED`. The source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `apis_manage({ action: "request_secret" })`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

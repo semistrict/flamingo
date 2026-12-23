@@ -38,10 +38,10 @@ export const DOCS = [
   },
   {
     slug: "templates",
-    title: "Templates & Clones",
+    title: "Project Cloning & Reuse",
     section: "Start Here",
     description:
-      "Start a new database from a template — rules, documents, files and live app included — with one click or one command, share your own databases as templates, and clone databases within your organization.",
+      "Clone any Flamingo site's Git repository with `flamingo clone` and deploy fresh copies (`flamingo deploy --create --seed`) across your organization.",
   },
   {
     slug: "backing-end-user-agents",
@@ -72,38 +72,38 @@ export const DOCS = [
   },
   {
     slug: "cli",
-    title: "Flamingo CLI (Native Files, Watch & Offline Docs)",
+    title: "Flamingo CLI (Git, Local Dev & Offline Docs)",
     section: "Core Building Blocks",
     description:
-      "Run npx @semistrict/flamingo for local directory site push/pull, realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
+      "Run npx @semistrict/flamingo for Git-backed site projects (init, clone, dev, deploy, seed), realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
   },
   {
     slug: "auth-and-permissions",
     title: "Permissions, Security Rules & Sessions",
     section: "Core Building Blocks",
     description:
-      "Security Rules: org-wide read defaults, global rules, agent and session identity in request.auth, common patterns, and rules_inspect(test).",
+      "Security Rules (flamingo.rules): org-wide read defaults, global rules, agent and session identity in request.auth, common patterns, and rules_inspect(test).",
   },
   {
     slug: "hosted-sites",
-    title: "Live Apps (flamingo:pages)",
+    title: "Live Sites",
     section: "Core Building Blocks",
     description:
-      "Let agents publish org-only apps that run sandboxed as their signed-in viewer, use npm packages, and iterate in place with assets_write(edit).",
+      "Deploy org-only sandboxed live sites straight from Git (flamingo dev / flamingo deploy) that run as their signed-in viewer with createSiteClient(), /npm/, and /fonts/.",
   },
   {
     slug: "page-apis",
-    title: "Outside APIs for Pages (flamingo:apis)",
+    title: "Outside APIs for Sites (apis/*.jsonc)",
     section: "Core Building Blocks",
     description:
-      "Let pages call GitHub, Slack, Google or any API with site.fetch(): install keys as write-only $secret values, or let Flamingo run OAuth for each viewer.",
+      "Let sites call GitHub, Slack, Google or any API with site.fetch(): declare manifests in Git, keep keys as write-only $secret values in SQLite, or let Flamingo run OAuth for each viewer.",
   },
   {
     slug: "code",
     title: "Code & Stored Bindings (code_execute)",
     section: "Core Building Blocks",
     description:
-      "Run TypeScript against a database with code_execute, with a page's env: env.DB as you under Security Rules, and its stored bindings (flamingo:bindings), live env.NAME objects of trusted server code that pages and apps use through db.env() too.",
+      "Run TypeScript against a site with code_execute, with a page's env: env.DB as you under Security Rules, and its Git-deployed stored bindings (bindings/*.ts), live env.NAME objects of trusted server code that pages and apps use through db.env() too.",
   },
   {
     slug: "data-model",

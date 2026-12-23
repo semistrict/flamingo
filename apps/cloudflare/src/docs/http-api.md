@@ -1,6 +1,6 @@
 # Pure-`curl` HTTP API & Temporary Access
 
-You can use **100% of Flamingo** — creating real databases, writing and querying records, configuring Security Rules, uploading and patching assets, publishing and previewing live web apps (`flamingo:pages`), installing outside APIs, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no CLI** and **no MCP client**.
+You can use Flamingo's command API — creating sites, writing and querying records, testing and auditing Security Rules, uploading and patching record assets, previewing live sites, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no CLI** and **no MCP client**. Site code and configuration (`site/`, `flamingo.rules`, `flamingo.jsonc`, `apis/*.jsonc`, `bindings/*.ts`) deploy via standard Git Smart HTTP (`git push` or `npx @semistrict/flamingo deploy`).
 
 ---
 
@@ -30,8 +30,8 @@ Response (`201 Created`):
 ```
 
 - **Short 12-character Crockford Base32 token (`access_token`)**: stored server-side on Bouncer (60 bits of entropy, case-insensitive, hyphens optional, `I`/`L`→`1`, `O`→`0`), so agents can reliably carry it across shell commands without truncating or corrupting characters.
-- **Short Claim URL (`claim_url`)**: share this single-use link with a human before `expires_at` so they can sign in and claim the exact same workspace (`org_id`, databases, data, and live sites) permanently with zero migration.
-- **Temporary workspace bounds**: up to 5 databases, 10,000 ops, and 50 MiB storage while unclaimed; automatically upgraded to full limits when claimed, or automatically purged after expiration if unclaimed.
+- **Short Claim URL (`claim_url`)**: share this single-use link with a human before `expires_at` so they can sign in and claim the exact same workspace (`org_id`, sites, data, and Git repos) permanently with zero migration.
+- **Temporary workspace bounds**: up to 5 sites, 10,000 ops, and 50 MiB storage while unclaimed; automatically upgraded to full limits when claimed, or automatically purged after expiration if unclaimed.
 
 ---
 
@@ -55,7 +55,7 @@ curl -s 'https://flamingo.semistrict.com/v1/commands?schemas=1'
 ## 3. Run Any Command (`POST /v1/commands/<name>`)
 
 Pass `Authorization: Bearer <token>` and a JSON body matching `GET /v1/commands/<name>` (commands with no required fields accept an empty body). Optional headers:
-- `X-Flamingo-Agent-Name`: display name recorded in database/org audit logs.
+- `X-Flamingo-Agent-Name`: display name recorded in site/org audit logs.
 - `X-Flamingo-Session`: active `AgentSession` ID.
 
 ### Inspect your workspace & quotas
@@ -71,7 +71,7 @@ curl -s https://flamingo.semistrict.com/auth/me \
   -H "Authorization: Bearer $TOK"
 ```
 
-### Create a real database
+### Create a site
 
 ```bash
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_manage \
@@ -83,96 +83,104 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_manage \
 ### Write, update (`ifVersion`), query, and watch records
 
 ```bash
-DB="site_..."
+SITE="site_..."
 
 # Create records atomically
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"tasks\",\"data\":{\"title\":\"Launch API\",\"status\":\"open\"}}]}"
+  -d "{\"siteId\":\"$SITE\",\"operations\":[{\"op\":\"create\",\"collection\":\"tasks\",\"data\":{\"title\":\"Launch API\",\"status\":\"open\"}}]}"
 
 # Query records
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_query \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"collection\":\"tasks\",\"where\":{\"status\":\"open\"}}"
+  -d "{\"siteId\":\"$SITE\",\"collection\":\"tasks\",\"where\":{\"status\":\"open\"}}"
 
 # Long-poll for live changes (no WebSocket required)
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_watch \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"collection\":\"tasks\",\"timeoutMs\":10000}"
+  -d "{\"siteId\":\"$SITE\",\"collection\":\"tasks\",\"timeoutMs\":10000}"
 ```
 
-### Manage Security Rules (plan, apply, audit, test)
+### Inspect, test & audit Security Rules
+
+Security Rules (`flamingo.rules`) and index specs (`flamingo.jsonc`) are deployed via Git push. You can inspect active rules, simulate draft rules, and audit permissions over HTTP at any time:
 
 ```bash
-# Inspect current rules
+# Inspect active rules & index config
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"action\":\"get\"}"
+  -d "{\"siteId\":\"$SITE\",\"action\":\"get\"}"
 
-# Apply updated Security Rules
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_manage \
+# Simulate a draft rule against a path before committing & pushing
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"action\":\"apply\",\"bundle\":{\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}}"
+  -d "{\"siteId\":\"$SITE\",\"action\":\"test\",\"method\":\"create\",\"path\":\"tasks/t_1\",\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}"
+
+# Audit active rules
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
+  -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' \
+  -d "{\"siteId\":\"$SITE\",\"action\":\"audit\"}"
 ```
 
-### Sync a full project or hosted site with the CLI
+### Deploy site code, rules, APIs & bindings via Git
 
-When you have shell access and want normal filesystem editing (recursive grep, line-by-line reads, search-and-replace, local builds, binary assets, Git), use `npx @semistrict/flamingo pull` and `npx @semistrict/flamingo sync` (or `pages pull` / `pages push`):
+Every site exposes a standard Git Smart HTTP endpoint at `/v1/orgs/$ORG/sites/$SITE/git` (discoverable via `site_inspect({ siteId, section: "git" })`):
 
 ```bash
-# 1. Download (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/)
-npx @semistrict/flamingo pull ./my-app --site "$DB"
+# 1. Clone an existing site repo (or `npx @semistrict/flamingo init my-app` for a new one)
+npx @semistrict/flamingo clone "$SITE" ./my-app
 
-# 2. Edit locally with your normal file/grep/replace tools
+# 2. Develop locally against the exact SQLite emulator
+npx @semistrict/flamingo dev ./my-app
 
-# 3. Validate, auto-checkpoint, and sync back (or `diff` to preview, `--prune` to delete removed files)
-npx @semistrict/flamingo sync ./my-app
+# 3. Commit and push Git source + static output (activates rules, indexes, APIs, bindings & schedules atomically)
+git -C ./my-app add -A && git -C ./my-app commit -m "Update site"
+npx @semistrict/flamingo deploy ./my-app
 ```
 
-### Upload text/binary assets & publish a live web app (`flamingo:pages`)
+You can also push directly with plain `git push` using HTTP Basic auth (`username=flamingo`, `password=$TOK`).
+
+### Preview live sites or draft HTML (`site_preview`)
 
 ```bash
-# Upload UTF-8 HTML/JS/CSS/JSON directly (no base64 needed!)
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
-  -H "Authorization: Bearer $TOK" \
-  -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"action\":\"upload\",\"filename\":\"index.html\",\"mimeType\":\"text/html\",\"contentText\":\"<!doctype html><html><body><h1>Live on Flamingo</h1></body></html>\"}"
-
-# Bind the uploaded assetId to a flamingo:pages route
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
-  -H "Authorization: Bearer $TOK" \
-  -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"operations\":[{\"op\":\"create\",\"collection\":\"flamingo:pages\",\"id\":\"home\",\"data\":{\"route\":\"/\",\"contentType\":\"text/html\",\"asset\":{\"\$asset\":\"ast_...\"}}}]}"
-
-# Patch an existing text asset in place without re-uploading the whole file
-curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
-  -H "Authorization: Bearer $TOK" \
-  -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"action\":\"edit\",\"path\":\"flamingo:pages/home\",\"edits\":[{\"target\":\"Live on Flamingo\",\"replacement\":\"Live from pure curl\"}]}"
-
-# Render & visually inspect your live app (JSON metadata + base64 PNG, or raw PNG with Accept: image/png)
+# Render & visually inspect your live site (JSON metadata + base64 PNG, or raw PNG with Accept: image/png)
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_preview \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$DB\",\"route\":\"/\"}"
+  -d "{\"siteId\":\"$SITE\",\"route\":\"/\"}"
 
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_preview \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
   -H 'Accept: image/png' \
-  -d "{\"siteId\":\"$DB\",\"route\":\"/\"}" -o preview.png
+  -d "{\"siteId\":\"$SITE\",\"route\":\"/\"}" -o preview.png
 ```
 
-### Binary uploads (`<1 MiB` or up to 5 GiB)
+### Upload & patch record assets (`<1 MiB` or up to 5 GiB)
 
-- **Under 1 MiB (single step):**
+- **Inline UTF-8 text (`<1 MiB`) via command:**
   ```bash
-  curl -s -X POST "https://flamingo.semistrict.com/v1/orgs/$ORG/sites/$DB/assets/upload?filename=logo.png" \
+  curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
+    -H "Authorization: Bearer $TOK" \
+    -H 'Content-Type: application/json' \
+    -d "{\"siteId\":\"$SITE\",\"action\":\"upload\",\"filename\":\"notes.md\",\"mimeType\":\"text/markdown\",\"contentText\":\"# Release Notes\\n\"}"
+  ```
+- **Patch a record's text `$asset` in place:**
+  ```bash
+  curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
+    -H "Authorization: Bearer $TOK" \
+    -H 'Content-Type: application/json' \
+    -d "{\"siteId\":\"$SITE\",\"action\":\"edit\",\"path\":\"docs/release\",\"field\":\"file\",\"edits\":[{\"target\":\"Release Notes\",\"replacement\":\"v1.0 Release Notes\"}]}"
+  ```
+- **Binary under 1 MiB (single step):**
+  ```bash
+  curl -s -X POST "https://flamingo.semistrict.com/v1/orgs/$ORG/sites/$SITE/assets/upload?filename=logo.png" \
     -H "Authorization: Bearer $TOK" \
     -H 'Content-Type: image/png' \
     --data-binary @logo.png

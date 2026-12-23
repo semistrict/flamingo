@@ -1,18 +1,18 @@
 # Auth, Permissions & Security Rules
 
-Flamingo uses **Security Rules** — a small, declarative language of `match` blocks and `allow` conditions — to control every read, write, query, hosted site request, and realtime event. Identity details (agents, sessions, roles) are available to your rules under a `flamingo` namespace.
+Flamingo uses **Security Rules** — a small, declarative language of `match` blocks and `allow` conditions committed in `flamingo.rules` — to control every read, write, query, API/binding invocation, and realtime event in a site's database. Identity details (agents, sessions, roles) are available to your rules under a `flamingo` namespace.
 
 ## Principals & Roles
 
-Every request must come from a signed-in member of the database's organization, running as one of three principal types:
+Every request must come from a signed-in member of the site's organization, running as one of three principal types:
 
 - **`user` (`usr_...`):** Human authenticated via Bouncer / OIDC or a user API key belonging to the organization.
 - **`agent` (`agt_...`):** Registered AI agent belonging to the organization, authenticating via OAuth 2.1 (required on `/mcp`) or an API key.
 - **`service`:** Full-access service principal belonging to the organization.
 
-Unauthenticated callers and users outside the organization are always rejected before Security Rules run — nothing in a database (documents, hosted sites, realtime streams, or outside APIs) can be made accessible without a signed-in member of the organization.
+Unauthenticated callers and users outside the organization are always rejected before Security Rules run — nothing in a site (hosted pages, documents, realtime streams, or outside APIs) can be made accessible without a signed-in member of the organization.
 
-Callers may hold **organization roles** and **database-scoped roles** (`owner`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a database automatically becomes its `owner`; organization `admin`s act as owners of every database in their organization.
+Callers may hold **organization roles** and **site-scoped roles** (`owner`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a site automatically becomes its `owner`; organization `admin`s act as owners of every site in their organization.
 
 ### Agent Sessions (`ses_...`)
 
@@ -22,12 +22,11 @@ An `AgentSession` models a collaborative context with an agent and **`0..N` huma
 
 ## Default Rules
 
-Every new database starts with these rules:
+Every new site starts with these rules:
 
 ```rules
-// Every member of this database's organization can read every document,
-// including the hosted site under /flamingo:pages.
-// Writes need no rule: the database's owners bypass Security Rules,
+// Every member of this site's organization can read every document.
+// Writes need no rule: the site's owners bypass Security Rules,
 // and everyone else is denied.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -36,14 +35,14 @@ match /{document=**} {
 
 These are good defaults for most apps:
 
-- **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- **Only the database's owners can write**, along with organization admins and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owners installed, and rules govern direct access from outside.
+- **Everyone in your organization can read everything** — every collection at any depth. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
+- **Only the site's owners can write**, along with organization admins and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owners deployed via Git, and rules govern direct access from outside.
 
 ---
 
 ## Global Rules: Start Broad, Add What Differs
 
-A top-level `match /{document=**}` is a **global rule**: it applies to every document in every collection, at any depth, including the hosted site. Functions declared at the top level can be used in every `match`.
+A top-level `match /{document=**}` is a **global rule**: it applies to every document in every collection, at any depth. Functions declared at the top level can be used in every `match`.
 
 The easiest way to write rules is to keep the global read rule and add only what differs — usually write rules for the collections your team or agents edit (see the **Example** below). Two things to keep in mind:
 
@@ -54,9 +53,9 @@ The easiest way to write rules is to keep the global read rule and add only what
 
 ## How Rules Work
 
-- A rules file is a list of top-level `function` and `match` blocks. Match paths are relative to the database: `match /users/{userId}` covers the `users` collection, and `match /crm:contacts/{contactId}` covers a namespaced collection.
+- A `flamingo.rules` file is a list of top-level `function` and `match` blocks. Match paths are relative to the site's database: `match /users/{userId}` covers the `users` collection, and `match /crm:contacts/{contactId}` covers a namespaced collection.
 - A request is allowed if **any** matching `allow` statement evaluates to `true`; everything else is denied.
-- `read` covers `get` and `list`; `write` covers `create`, `update`, and `delete`. You can also allow each one separately. `invoke` (calling an [outside API](page-apis.md) installed in `flamingo:apis`) is separate: `read` and `write` never grant it.
+- `read` covers `get` and `list`; `write` covers `create`, `update`, and `delete`. You can also allow each one separately. `invoke` (calling an [outside API](page-apis.md) declared in `apis/*.jsonc` or a [stored binding](code.md) in `bindings/*.ts`) is separate: `read` and `write` never grant it.
 - **Matches do not cascade:** `match /tasks/{taskId}` does not cover `tasks/t1/comments/c1`. Nest another `match`, use a recursive wildcard, or rely on the global rule.
 - `{name}` matches one path segment. `{name=**}` matches any number of segments: `match /users/{userId}/{document=**}` covers a user's whole subtree, and `match /{path=**}/comments/{commentId}` covers every `comments` subcollection (needed for collection-group queries).
 - Write helper `function`s (with `let` bindings), and read other documents with `get()` / `exists()` using database-relative paths such as `get(/projects/$(projectId)).data.members` or `exists(/admins/$(request.auth.uid))` (up to 10 per request).
@@ -75,9 +74,9 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified claims from your identity provider or OAuth token |
 | `request.auth.token.flamingo.principal_type` | `'user'`, `'agent'`, or `'service'` |
-| `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the database's organization (`org_id`) |
-| `request.auth.token.flamingo.roles` | The caller's organization and database roles, e.g. `['editor']` |
-| `request.auth.token.flamingo.is_owner` | `true` when the caller acts as the database's owner: an `owner`, an organization `admin`, or a `service` principal |
+| `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the site's organization (`org_id`) |
+| `request.auth.token.flamingo.roles` | The caller's organization and site roles, e.g. `['editor']` |
+| `request.auth.token.flamingo.is_owner` | `true` when the caller acts as the site's owner: an `owner`, an organization `admin`, or a `service` principal |
 | `request.auth.token.flamingo.display_name` | Caller's verified display name (`claims.name`, `preferred_username`, or `email`), or `null` |
 | `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes, name, handle, named }` for headless `agent` principals |
 | `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |
@@ -150,11 +149,14 @@ match /mod:notes/{noteId} {
 
 ---
 
-## Editing, Testing & Auditing Rules
+## Authoring, Testing & Auditing Rules
 
-- **Inspector → Security Rules:** Edit the rules source with live error checking, view the JSON form, simulate requests in the **Rules Playground**, and run the security audit.
-- **CLI:** `npx @semistrict/flamingo rules pull` writes `flamingo.rules` and `flamingo.indexes.json`; `npx @semistrict/flamingo rules push <file> --dry-run` validates; `npx @semistrict/flamingo rules push <file> [--indexes <file>] [--checkpoint]` applies; `npx @semistrict/flamingo rules fmt <file>` reformats offline (`--ast` for JSON AST). `npx @semistrict/flamingo rules test <method> <path>` and `npx @semistrict/flamingo rules audit` simulate and audit rules directly.
-- **MCP:** `rules_inspect(get)` → `rules_inspect(plan)` → `rules_inspect(test)` → `rules_manage(apply)` → `rules_inspect(audit)`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
-- **`rules_inspect(test)`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself or as any organization user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
+Security Rules (`flamingo.rules`) and index specs (`flamingo.jsonc`) live in Git and activate atomically on push (invalid rules reject the push with `INVALID_RULES` and line/column diagnostics):
+
+- **Local dev & Git deploy:** Edit `flamingo.rules` in your cloned site repo, test live against multiple emulated users with `npx @semistrict/flamingo dev`, format offline with `npx @semistrict/flamingo rules fmt flamingo.rules` (`--ast` for JSON AST), and commit + run `npx @semistrict/flamingo deploy` (or `git push`).
+- **Inspector → Security Rules (`/console/sites/:siteId/rules`):** Inspect active rules and JSON AST, simulate requests in the **Rules Playground**, manage site roles, and run the security audit.
+- **CLI:** `npx @semistrict/flamingo rules status` inspects active rules; `npx @semistrict/flamingo rules test <method> <path> [--rules flamingo.rules]` simulates active or draft rules; `npx @semistrict/flamingo rules audit` checks active rules (exits `1` on fail); `npx @semistrict/flamingo roles <list|set|revoke>` manages site-scoped roles.
+- **MCP:** `rules_inspect({ action: "get" })`, `rules_inspect({ action: "test", ... })`, `rules_inspect({ action: "audit" })`, and `roles_manage({ action: "list" | "set", ... })`.
+- **`rules_inspect(test)`:** Simulate a `method` and document `path` against your active rules or a draft `rules` string, as yourself or as any organization user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
 - **`RULE_DENIED` errors** list each evaluated `allow` statement with its line and result, so you can see exactly why a request was denied.
 - **`rules_inspect(audit)`:** Flags rules that fail to compile, unconditional writes, writes gated only on `request.auth != null`, and rules that allow nothing.

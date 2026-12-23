@@ -14,7 +14,7 @@
 	}
 }
 
-# DevTools proxy for `pages_preview`, reachable only from the `edge` network (never published).
+# DevTools proxy for `site_preview`, reachable only from the `edge` network (never published).
 # Chromium's DevTools port listens on loopback and rejects a Host header that is not an IP address
 # or localhost, so Caddy, sharing the browser's network namespace, sends it one it accepts.
 :9224 {

@@ -78,7 +78,7 @@ const meRes = await fetch(`${BASE_URL}/auth/me`).then((r) => r.json());
 assert.equal(meRes.authenticated, false);
 console.log("1. PASS SSR `/` & `/auth/me`");
 
-// 2. Bootstrap org & create DB + record
+// 2. Bootstrap org & create site + record
 const boot = await fetch(`${BASE_URL}/_admin/bootstrap`, {
   method: "POST",
   headers: {
@@ -92,17 +92,17 @@ const boot = await fetch(`${BASE_URL}/_admin/bootstrap`, {
 });
 
 const auth = { token: boot.ownerApiKey, orgId: boot.orgId };
-const db = await rpcCall((root) => root.authenticate(auth).createDatabase({ name: "cluster-smoke" }));
+const site = await rpcCall((root) => root.authenticate(auth).createSite({ name: "cluster-smoke" }));
 const rec = await rpcCall((root) =>
-  root.authenticate(auth).database(db.id).create("tasks", { title: "Initial task", done: false }),
+  root.authenticate(auth).site(site.id).create("tasks", { title: "Initial task", done: false }),
 );
 assert.equal(rec.data.title, "Initial task");
-console.log(`2. PASS Org (${boot.orgId}) + DB (${db.id}) + record (${rec.id})`);
+console.log(`2. PASS Org (${boot.orgId}) + Site (${site.id}) + record (${rec.id})`);
 
 // 3. Asset upload + repeated downloads (hits both nodes behind round-robin proxy)
 const payload = "hello from clustered workerd R2!";
 const uploaded = await fetch(
-  `${BASE_URL}/v1/orgs/${boot.orgId}/dbs/${db.id}/assets/upload?filename=hello.txt`,
+  `${BASE_URL}/v1/orgs/${boot.orgId}/sites/${site.id}/assets/upload?filename=hello.txt`,
   {
     method: "POST",
     headers: { Authorization: `Bearer ${boot.ownerApiKey}`, "Content-Type": "text/plain" },
@@ -112,7 +112,7 @@ const uploaded = await fetch(
 assert.ok(uploaded.assetId, "Asset upload should return assetId");
 
 const updated = await rpcCall((root) =>
-  root.authenticate(auth).database(db.id).update(rec.path, { attachment: { $asset: uploaded.assetId } }),
+  root.authenticate(auth).site(site.id).update(rec.path, { attachment: { $asset: uploaded.assetId } }),
 );
 for (let i = 0; i < 4; i++) {
   const text = await fetch(updated.data.attachment.url).then((r) => r.text());
@@ -121,7 +121,7 @@ for (let i = 0; i < 4; i++) {
 console.log(`3. PASS Shared R2 asset (${uploaded.assetId}) verified across 4 round-robin reads`);
 
 // 4. LiveQuery WebSocket real-time push
-const wsUrl = `${BASE_URL.replace(/^http/, "ws")}/v1/orgs/${boot.orgId}/dbs/${db.id}/realtime?token=${encodeURIComponent(boot.ownerApiKey)}`;
+const wsUrl = `${BASE_URL.replace(/^http/, "ws")}/v1/orgs/${boot.orgId}/sites/${site.id}/realtime?token=${encodeURIComponent(boot.ownerApiKey)}`;
 const ws = new WebSocket(wsUrl);
 try {
   await new Promise((resolve, reject) => {
@@ -145,7 +145,7 @@ try {
   });
 
   await rpcCall((root) =>
-    root.authenticate(auth).database(db.id).create("tasks", { title: "Live cluster push", done: false }),
+    root.authenticate(auth).site(site.id).create("tasks", { title: "Live cluster push", done: false }),
   );
   const ev = await liveEvent;
   assert.equal(ev.event, "create");
@@ -155,10 +155,10 @@ try {
 }
 
 // 5. Checkpoint & rollback
-const cp = await rpcCall((root) => root.authenticate(auth).database(db.id).admin().checkpoint("pre-failover"));
-await rpcCall((root) => root.authenticate(auth).database(db.id).update(rec.path, { title: "Temporary edit" }));
-await rpcCall((root) => root.authenticate(auth).database(db.id).admin().rollback(cp.checkpointId));
-const restored = await rpcCall((root) => root.authenticate(auth).database(db.id).get(rec.path));
+const cp = await rpcCall((root) => root.authenticate(auth).site(site.id).admin().checkpoint("pre-failover"));
+await rpcCall((root) => root.authenticate(auth).site(site.id).update(rec.path, { title: "Temporary edit" }));
+await rpcCall((root) => root.authenticate(auth).site(site.id).admin().rollback(cp.checkpointId));
+const restored = await rpcCall((root) => root.authenticate(auth).site(site.id).get(rec.path));
 assert.equal(restored.data.title, "Initial task");
 console.log(`5. PASS Checkpoint (${cp.checkpointId}) & rollback restored record state`);
 
@@ -170,13 +170,13 @@ if (!SKIP_FAILOVER) {
     // Allow Caddy's 2s health check to mark the node down if it hasn't already.
     await new Promise((r) => setTimeout(r, 2500));
 
-    const afterStop = await rpcCall((root) => root.authenticate(auth).database(db.id).get(rec.path));
+    const afterStop = await rpcCall((root) => root.authenticate(auth).site(site.id).get(rec.path));
     assert.equal(afterStop.data.title, "Initial task");
     const assetAfterStop = await fetch(afterStop.data.attachment.url).then((r) => r.text());
     assert.equal(assetAfterStop, payload);
 
     const writtenAfterStop = await rpcCall((root) =>
-      root.authenticate(auth).database(db.id).create("tasks", { title: "Written on survivor node", done: true }),
+      root.authenticate(auth).site(site.id).create("tasks", { title: "Written on survivor node", done: true }),
     );
     assert.equal(writtenAfterStop.data.title, "Written on survivor node");
     console.log(`6. PASS Failover verified: read prior record + asset, wrote ${writtenAfterStop.id} on the surviving node`);

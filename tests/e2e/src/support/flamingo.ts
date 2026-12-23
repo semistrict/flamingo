@@ -266,7 +266,7 @@ export function rulesGet(org: Org, siteId: string): Promise<ActiveRulesBundle> {
   return org.mcp.call<ActiveRulesBundle>("rules_inspect", { siteId, action: "get" });
 }
 
-/** The bundle a client sends back to `rules_inspect(plan)` / `rules_manage(apply)` for the rules in force. */
+/** The active rules & index bundle shape returned by `rules_inspect(get)`. */
 export function bundleOf(active: ActiveRulesBundle): SiteRulesBundle {
   return {
     rules: active.rules,

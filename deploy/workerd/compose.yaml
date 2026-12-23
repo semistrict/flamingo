@@ -128,7 +128,7 @@ services:
     networks:
       - edge
 
-  # Headless Chromium for `pages_preview`, started only with the `preview` profile (see
+  # Headless Chromium for `site_preview`, started only with the `preview` profile (see
   # .env.example). It shares `proxy`'s network namespace, so `http://localhost:8787` inside the
   # browser is Caddy, and it is on `edge` only: it cannot reach the object store. Its DevTools
   # port listens on that namespace's loopback alone; Flamingo reaches it through Caddy's :9224,

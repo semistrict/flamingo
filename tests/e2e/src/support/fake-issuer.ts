@@ -40,7 +40,7 @@ export class FakeIssuer {
 
   /** Flamingo's id for one of this issuer's organizations: both sides work it out for themselves. */
   organizationId(id: string): string {
-    return `tnt_${this.#digest(`org|${id}`).slice(0, 20)}`;
+    return `org_${this.#digest(`org|${id}`).slice(0, 20)}`;
   }
 
   /** Flamingo's id for one of this issuer's users. */

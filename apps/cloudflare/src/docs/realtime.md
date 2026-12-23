@@ -118,7 +118,7 @@ Agents connected over `/mcp` (where long-lived WebSockets are not available) can
 {
   "tool": "records_watch",
   "arguments": {
-    "siteId": "db_board",
+    "siteId": "site_board",
     "collection": "channels/dev",
     "recursive": true,
     "timeoutMs": 20000,

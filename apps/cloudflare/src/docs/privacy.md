@@ -13,11 +13,11 @@ Flamingo delegates human sign-in to [Bouncer](https://bouncer.semistrict.com) (p
 
 When you or your agents use Flamingo, we store the content you explicitly create or upload:
 
-- Database documents, schemas, indexes, Security Rules, audit logs, and database console/request logs.
-- Binary and text assets and hosted `flamingo:pages` files.
-- Encrypted `$secret` credentials and outside-API OAuth tokens configured in `flamingo:apis` (sealed with authenticated encryption).
+- Site database documents, indexes, Security Rules, Git repositories, audit logs, and site console/request logs.
+- Binary and text assets (`$asset` files) and Git-deployed hosted site files.
+- Encrypted `$secret` credentials and outside-API OAuth tokens configured for `apis/*.jsonc` (sealed with authenticated encryption).
 
-`$asset` files, hosted page files, and site previews are encrypted at rest with a separate key for each file. Database documents, indexes, logs, change history, and checkpoints are stored in plain text.
+`$asset` files and site previews are encrypted at rest with a separate key for each file. Database documents, indexes, logs, change history, and checkpoints are stored in plain text.
 
 ## 3. Operator (Superadmin) Access & Impersonation
 
@@ -29,8 +29,8 @@ Flamingo is operated by its service superadmin (the Bouncer superadmin). **Pleas
 
 ## 4. Sandboxed Hosted Sites & Third-Party APIs
 
-- Hosted pages under `flamingo:pages` run in an opaque-origin, network-less sandbox and access your database strictly as the signed-in viewer.
-- If an organization installs an outside API (`flamingo:apis`), requests you trigger are proxied by Flamingo to that third-party service according to the API's configuration.
+- Hosted sites served from Git run in an opaque-origin, network-less sandbox and access your site's database strictly as the signed-in viewer.
+- If a site declares an outside API (`apis/*.jsonc`), requests you trigger are proxied by Flamingo to that third-party service according to the API's configuration.
 
 ## 5. Retention & Deletion
 

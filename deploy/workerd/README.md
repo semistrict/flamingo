@@ -142,7 +142,7 @@ no public tunnel and no Bouncer of your own is needed.
 
 ### Page previews
 
-`pages_preview` needs a headless browser, which is off by default. To use the bundled one, set both
+`site_preview` needs a headless browser, which is off by default. To use the bundled one, set both
 in `.env` and run `docker compose up -d`:
 
 ```bash

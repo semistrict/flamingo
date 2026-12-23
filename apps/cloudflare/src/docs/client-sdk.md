@@ -18,28 +18,28 @@ import { createClient } from "@flamingo/client";
 const db = createClient({
   url: "https://flamingo.semistrict.com",
   orgId: "org_your_org",
-  siteId: "db_your_database",
+  siteId: "site_your_site",
   getToken: () => process.env.FLAMINGO_TOKEN!,
   sessionId: "ses_optional", // optional AgentSession binding
   cacheScope: "usr_alice", // optional viewer key to enable browser IndexedDB cache hydration
 });
 ```
 
-### Site Client (Inside `flamingo:pages`)
+### Site Client (Inside a Hosted Site)
 
-Hosted pages run sandboxed, without network access or cookies; they reach their database through Flamingo's shell, as the person viewing the page. Import the SDK from Flamingo and call `createSiteClient()` (no IDs or tokens):
+Hosted pages run sandboxed, without network access or cookies; they reach their site's database through Flamingo's shell, as the person viewing the page. Import the SDK from Flamingo and call `createSiteClient()` (no IDs or tokens):
 
 ```ts
 import { createSiteClient } from "/__flamingo/client.js";
 
-const { db, site } = await createSiteClient();
+const { db, site } = await createSiteClient(); // site.db === db
 
-site.info; // { orgId, siteId, databaseName, viewer }
+site.info; // { orgId, siteId, siteName, viewer }
 site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 
-// Outside APIs installed in flamingo:apis (see Outside APIs for Pages)
+// Outside APIs declared in apis/*.jsonc (see Outside APIs for Sites)
 const res = await site.fetch("https://api.github.com/user");
 await site.apis.list(); // [{ id, name, hosts, auth, tokens, connected, connectUrl }]
 await site.apis.connect("github"); // from a click handler: OAuth sign-in popup
@@ -49,7 +49,7 @@ await site.apis.disconnect("github");
 await site.download(csvText, "tasks.csv", "text/csv");
 await site.open("https://github.com/org/repo/pull/42"); // shows Flamingo confirm dialog for off-site URLs
 
-// The app this page is a side panel of, if any (see Live Apps: Side Panels)
+// The app this page is a side panel of, if any (see Live Sites: Side Panels)
 site.host.embedded; // false when opened on its own; everything below then does nothing
 site.host.context; // { threadId, title } | null
 site.host.suggestPrompt("Finish the checklist", { label: "Finish it" }); // from a click handler
@@ -95,7 +95,7 @@ const allNotes = db.collectionGroup("notes");
 ## Queries, Batches & Operators
 
 ```ts
-import { op, ref, dbRef } from "@flamingo/client";
+import { op, ref, siteRef } from "@flamingo/client";
 
 // Query with filters, ordering, and cursor pagination (default limit 25, max 100)
 const res = await tasks.query({
@@ -114,7 +114,7 @@ await db.batch([
     status: "open",
     votes: 0,
     project: ref("projects/prj_1", { onDelete: "cascade" }),
-    linkedAnalytics: dbRef("db_analytics", { path: "reports/weekly" }),
+    linkedAnalytics: siteRef("site_analytics", { path: "reports/weekly" }),
   }),
   tasks.opUpdate("tsk_1", {
     votes: op.inc(1),
@@ -166,33 +166,31 @@ await db.collection("docs").create({
   file: Asset.fromFile(file),
 });
 
-// Inspect & atomically patch text assets without re-uploading the full file
+// Inspect & atomically patch text assets attached to records without re-uploading the full file
 const preview = await db.readAssetText({
-  path: "flamingo:pages/pg_app",
-  field: "asset",
+  path: "docs/handbook",
+  field: "file",
   query: "API_URL",
   startLine: 1,
   endLine: 50,
 });
 
 await db.editAsset({
-  path: "flamingo:pages/pg_app",
-  field: "asset",
+  path: "docs/handbook",
+  field: "file",
   edits: [{ target: "Old Heading", replacement: "New Heading" }],
 });
 ```
 
-## Database Admin API
+## Site Admin API
 
-Database owners (and organization admins) can manage Security Rules, roles, checkpoints, and audits via `db.admin()`:
+Site owners (and organization admins) can inspect Security Rules, manage roles, capture checkpoints, and read logs via `db.admin` (rules and indexes are deployed via Git):
 
 ```ts
-const admin = db.admin();
-const { rules, ast, version, ...indexSettings } = await admin.rulesGet(); // rules = Security Rules source
-const plan = await admin.rulesPlan({ ...indexSettings, rules: newRulesSource });
-if (plan.valid) await admin.rulesApply({ ...indexSettings, rules: newRulesSource });
-const check = await admin.rulesTest({ method: "get", path: "tasks/t1", auth: { uid: "usr_member" } }); // as another org member
-const audit = await admin.securityAudit();
-const chk = await admin.checkpoint("before-migration");
-await admin.rollback(chk.checkpointId);
+const { rules, ast, version, ...indexSettings } = await db.admin.rulesGet();
+const check = await db.admin.rulesTest({ method: "get", path: "tasks/t1", auth: { uid: "usr_member" } });
+const audit = await db.admin.securityAudit();
+await db.admin.setRole("usr_member", ["editor"]);
+const chk = await db.admin.checkpoint("before-migration");
+await db.admin.rollback(chk.checkpointId);
 ```

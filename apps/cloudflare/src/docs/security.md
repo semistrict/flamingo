@@ -41,7 +41,7 @@ Each credential resolves to one identity: the principal (a `user`, an `agent` or
 | OAuth 2.1 token | `/mcp` (required), `/rpc`, WebSockets | Interactive agents sign in with PKCE; headless agents use client credentials, with exactly the scopes they were registered with ([MCP](mcp.md)). |
 | API key | `/rpc`, HTTP | `flg_<orgId>_<keyId>_<secret>`. Rejected on `/mcp`. |
 
-- **Scopes cap what a token can do at all**, whatever the rules say: `data:read`, `data:write`, `rules:write`, `db:create`, `assets:write` and so on. A token without `data:write` writes nothing, even where rules allow it.
+- **Scopes cap what a token can do at all**, whatever the rules say: `data:read`, `data:write`, `rules:read`, `rules:write`, `site:manage`, `assets:write`, and so on. A token without `data:write` writes nothing, even where rules allow it.
 - **Roles come from two places.** Organization roles come from the member's record; database roles (`owner`, or your own, such as `editor`) are granted per database. Whoever creates a database becomes its `owner`, and organization admins act as owners of every database in their organization.
 - **Agents are first-class.** Rules see a headless agent as `request.auth.token.flamingo.agent`, and a coding agent acting for a person as `actor_agent`, so they can treat an agent differently from the person behind it.
 
@@ -53,21 +53,21 @@ One rules source per database, written as top-level `function` and `match` block
 - **Errors deny.** A condition that fails, such as reading a missing field, denies. Evaluation is bounded: 1,000 expressions, 10 document lookups, call depth 20.
 - **Queries are checked whole.** If any matching document fails `allow list`, the query fails with `RULE_DENIED`. Results are never silently filtered.
 - **Live queries re-check every event,** per subscriber. A document that stops passing arrives as `leave`.
-- **`invoke` is its own method.** `read` and `write` never grant it. It gates [outside APIs](page-apis.md) (`flamingo:apis`) and bindings (`flamingo:bindings`).
+- **`invoke` is its own method.** `read` and `write` never grant it. It gates [outside APIs](page-apis.md) (`apis/*.jsonc`, matched as `/flamingo:apis/{api}`) and stored bindings (`bindings/*.ts`, matched as `/flamingo:bindings/{name}`).
 - **Who bypasses rules:** owners, organization admins, service principals, and bindings. Each still has to be a signed-in member of the organization.
 
 Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags unconditional writes and rules that allow nothing.
 
 ## Bindings: Trusted, Like a Service Key
 
-A binding is a TypeScript class stored in `flamingo:bindings`. Agent code, pages and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
+A binding is a TypeScript class committed in `bindings/*.ts` and declared in `flamingo.jsonc`. Agent code, pages, and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
 
-- **Only owners install bindings.** Each is a document, so it is versioned and checkpointed, and installs and removals go in the audit log.
-- **`allow invoke` decides who gets `env.NAME`.** By default that's owners only.
+- **Only site owners deploy bindings via Git.** Every push is versioned in Git and recorded in the audit log.
+- **`allow invoke` decides who gets `env.NAME`.** By default that's site owners only.
 - **`this.env.DB` runs with no rules,** but as the caller: the audit log and metering still name them.
 - **A binding acts with its own scopes.** Using one needs only `data:read`, but the binding can write: a caller whose token can't write can still change data through a binding that does.
 - **Callers reach only public methods,** and everything on the prototype of the objects a binding returns. They never reach its fields, `#private` members, methods starting with `_`, or `this.env`.
-- **A binding's `fetch()` reaches only installed APIs** in `flamingo:apis`, with Flamingo adding the credential. Anything else fails.
+- **A binding's `fetch()` reaches only deployed outside APIs** (`apis/*.jsonc`), with Flamingo adding the credential. Anything else fails.
 
 Lock a collection in rules, and bindings become the only way in, for every client:
 
@@ -92,7 +92,7 @@ Flamingo runs code from agents, owners, and pages separately from the database.
 | :--- | :--- | :--- | :--- |
 | Agent code (`code_execute`) | A fresh sandbox per run, with no outbound network, a CPU limit and a 60 s deadline | What a page reaches: its database as the caller (`env.DB`), and the bindings `allow invoke` admits | The network, writes to `flamingo:` collections, administration |
 | Binding | A separate sandbox: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
-| Hosted page (`flamingo:pages`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; installed APIs through `site.fetch()` | Cookies, the network, other databases, writes to `flamingo:` collections, administration |
+| Hosted page (Git-deployed `site/`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; deployed APIs through `site.fetch()` | Cookies, the network, other sites, writes to `flamingo:` collections, administration |
 See [Live Apps](hosted-sites.md) for the page sandbox in detail.
 
 ## What Only Flamingo Sets

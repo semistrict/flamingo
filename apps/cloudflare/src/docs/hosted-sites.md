@@ -1,135 +1,138 @@
-# Agent-Built Live Apps (`flamingo:pages`)
+# Agent-Built Live Sites
 
-Every Flamingo database doubles as a live web app host through its built-in `flamingo:pages` collection:
+Every Flamingo **Site** (`site_...`) has a built-in Git repository, a sandboxed live web app served directly from Git (`refs/flamingo/deploy` or `refs/heads/main`), and an isolated reactive document database (`site.db` / `env.DB`):
 
 ```text
 https://<org>.<base>/<app>/               # Org subdomain (when SITE_SUBDOMAIN_BASE is set)
 https://<host>/s/<org>/<app>/             # Zero-config short path (automatic fallback)
-https://<host>/sites/<orgId>/<siteId>/ # Immutable canonical URL (never breaks)
+https://<host>/sites/<orgId>/<siteId>/    # Immutable canonical URL (never breaks)
 ```
 
-This lets a **stock agent with zero external hosting setup** ship an interactive dashboard, approval queue, internal tool, or customer portal right next to the data it operates on.
+This lets a **stock agent or developer with zero external hosting setup** ship an interactive dashboard, approval queue, internal tool, or customer portal right next to the data it operates on.
 
-## Site URLs, Editable Slugs & Built-in Starters
+## Site URLs & Editable Slugs
 
-Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links stay short for people and permanent for scripts:
+Flamingo resolves every hosted site across a **3-tier URL hierarchy** so links stay short for people and permanent for scripts:
 
-1. **Org subdomain (`https://<org>.<base>/<app>/`):** Used automatically whenever the deployment sets `SITE_SUBDOMAIN_BASE` (for example `https://acme.flamingo.semistrict.com/issue-tracker/`) and both the organization and database have valid slugs.
+1. **Org subdomain (`https://<org>.<base>/<app>/`):** Used automatically whenever the deployment sets `SITE_SUBDOMAIN_BASE` (for example `https://acme.flamingo.semistrict.com/issue-tracker/`) and both the organization and site have valid slugs.
 2. **Short path fallback (`https://<host>/s/<org>/<app>/`):** Works out of the box with zero wildcard DNS/TLS setup (including `localhost` and self-hosted `workerd` instances where `SITE_SUBDOMAIN_BASE` is unset).
-3. **Immutable canonical URL (`https://<host>/sites/<orgId>/<siteId>/`):** Always reachable by opaque IDs, even if an organization or database slug is later renamed.
+3. **Immutable canonical URL (`https://<host>/sites/<orgId>/<siteId>/`):** Always reachable by opaque IDs, even if an organization or site slug is later renamed.
 
-- **Editable app slugs:** Every database receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Database Inspector** (Console), via MCP (`site_manage({ action: "update", siteId, slug: "my-app" })`), or from the CLI:
+- **Editable site slugs:** Every site receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Site Inspector** (`/console/sites/:siteId`), via MCP (`site_manage({ action: "update", siteId, slug: "my-app" })`), or from the CLI:
 
   ```sh
   npx @semistrict/flamingo site set-slug my-app --site <siteId>
   ```
 
-- **Launch Day-1 starters from the terminal:** Browse all built-in interactive starter apps offline (zero network or credentials required) and launch any of them into a live database and hosted site in one command:
-
-  ```sh
-  npx @semistrict/flamingo starters list [--category team|ops|data|agents] [--json]
-  npx @semistrict/flamingo starters launch issue-tracker --name "Team Tracker"
-  npx @semistrict/flamingo starters launch aws-ops --dry-run
-  ```
-
-### Page Titles, Slugs & Permanent Redirects
-
-Give HTML pages in `flamingo:pages` an optional human-readable **`title`** (recommended for every page, either directly on the `flamingo:pages` record or under `pages.routes.<route>.title` in `flamingo.jsonc`):
-
-- **Sets `<title>` and readable page routes:** `title` sets the rendered page `<title>` and shell title. On non-root pages, omitting `route` (or supplying `title`) auto-generates a unique, DNS-safe **`slug`** and serves the page at `/<slug>` — so multi-page apps and agent-published docs get clean URLs without manually inventing paths.
-- **Changeable slugs with permanent redirects:** Both **page slugs** (`slug` on a `flamingo:pages` record) and **database slugs** (`site_manage({ action: "update", siteId, slug })`) can be renamed anytime. Flamingo records every prior slug and automatically responds with **`308 Permanent Redirect`** to the current slug (preserving subpaths and query strings), so bookmarks and shared links never break.
+- **Permanent redirects on slug changes:** Flamingo records every prior site slug and automatically responds with **`308 Permanent Redirect`** to the current slug (preserving subpaths and query strings), so bookmarks and shared links never break.
 
 ## How a Site Runs
 
 A site's own code never runs with your Flamingo account. Opening a site URL loads a small Flamingo **shell** page, which frames your site in a **sandbox**:
 
 - The sandboxed page has no cookies and no network access of its own: `fetch()`, `XMLHttpRequest`, and WebSockets are blocked, and `localStorage` / `document.cookie` are unavailable.
-- It reaches its database only through the shell, with `createSiteClient()`. The shell acts **as the person viewing the page**, within this one database: the database's Security Rules decide what each viewer may read and write.
-- A page cannot administer its database (rules, roles, checkpoints) or change the `flamingo:` collections, even when its viewer is the database owner.
+- It reaches its database only through the shell, with `createSiteClient()`. The shell acts **as the person viewing the page**, within this one site: the site's Security Rules decide what each viewer may read and write.
+- A page cannot administer its site (rules, roles, checkpoints) or write the reserved `flamingo:` collections, even when its viewer is the site owner.
 - Only signed-in members of the site's organization can open the site or call its database. Unauthenticated visitors are redirected to `/auth/login`, and visitors signed in to another organization are denied.
 
-So publishing a site never hands your session to its code, and a page from one database cannot touch your other databases.
+So publishing a site never hands your session to its code, and a page from one site cannot touch your other sites.
 
 ## Accessible to Your Organization Only
 
-Every hosted site, database document, realtime stream, and installed API requires a signed-in member of the database's organization:
+Every hosted site, database document, realtime stream, and installed API requires a signed-in member of the site's organization:
 
 - Unauthenticated browsers opening a site URL are redirected to `/auth/login` and returned to the app once signed in.
 - Users signed in to a different organization are denied before Security Rules run.
-- `flamingo:pages` is covered by your database's default global rule, so every member of your organization can view the app, and only database owners can publish or edit pages (they bypass rules).
 - Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default; `public` caching is never permitted).
 
-See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how to restrict access further within your organization.
+See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how to restrict data access further within your organization.
 
 ### The `flamingo:` Namespace
 
-`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, [`flamingo:apis`](page-apis.md) for outside APIs, and [`flamingo:bindings`](code.md) for stored bindings). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
+The reserved `flamingo:` namespace holds:
+- **`flamingo:comments`**: the only reserved runtime data collection, storing built-in hosted-page comment threads, replies, and reactions.
+- **`flamingo:apis/<id>`** and **`flamingo:bindings/<NAME>`**: Git-deployed outside APIs (`apis/*.jsonc`) and stored bindings (`bindings/*.ts`), referenced in Security Rules (`allow invoke`).
 
-## How an Agent Publishes & Iterates on a Site
+Writing to any other `flamingo:` collection, or nesting a built-in collection, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
 
-### 1. Publish Initial Pages
+## How to Build, Run Locally & Deploy a Site
 
-Each document in `flamingo:pages` maps a `route` to either inline text (`body`) or an uploaded file (`asset: { "$asset": "ast_..." }`):
+### 1. Scaffold or Clone a Git-Backed Site Project
 
-```ts
-import { Asset } from "@flamingo/client";
+All site code and configuration live in Git. Create a new project or clone an existing site:
 
-// Inline HTML shell
-await db.collection("flamingo:pages").create({
-  route: "/",
-  title: "Team Queue",
-  contentType: "text/html; charset=utf-8",
-  body: `<!doctype html>
-<html>
-  <head><meta charset="utf-8" /><title>Team Queue</title></head>
-  <body>
-    <div id="app">Loading…</div>
-    <script type="module" src="./app.js"></script>
-  </body>
-</html>`,
-  spaFallback: true,
-});
+```sh
+# New Git-backed site (creates flamingo.jsonc, flamingo.rules, site/index.html, and runs git init)
+npx @semistrict/flamingo init my-app
+cd my-app
 
-// Asset-backed JS bundle
-await db.collection("flamingo:pages").create({
-  route: "/app.js",
-  contentType: "application/javascript; charset=utf-8",
-  asset: Asset.fromBytes(jsBytes, "app.js", "application/javascript; charset=utf-8"),
-});
+# Or clone an existing live site
+npx @semistrict/flamingo clone site_your_site ./my-app
 ```
 
-Over MCP, a stock agent does the exact same thing with `assets_write({ action: "upload" })` + `records_mutate` on `flamingo:pages` — zero custom build or deploy scripts required.
+Configure site serving options under `"site"` in `flamingo.jsonc`:
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "name": "team-queue",
+  "rules": "flamingo.rules",
+  "site": {
+    "dir": "site",           // static output directory (default "site")
+    // "build": "pnpm build", // optional build step run before deploy
+    "spa": true,             // fall back to /index.html for unmatched client routes
+    "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
+    "theme": "inherit",      // "inherit" | "flamingo" | "none"
+    "cacheControl": "private, no-store",
+  },
+}
+```
 
 Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
 
-### 2. Patch Live Code Surgically with `assets_write(edit)`
+### 2. Iterate Locally with `npx @semistrict/flamingo dev`
 
-Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs to regenerate or re-upload the entire file to make a small change:
+Start the local SQLite emulator in your project directory:
 
-1. Call `assets_read` with `query` or `startLine`/`endLine` to inspect the relevant lines.
-2. Call `assets_write` with `action: "edit"` and exact `{ target, replacement }` edits.
-3. The live site serves the updated asset on the next load.
+```sh
+npx @semistrict/flamingo dev
+# Or proxy a Vite/framework dev server for HMR:
+npx @semistrict/flamingo dev --upstream http://localhost:5173
+```
 
-### 3. Visually Preview & Interactively Test Before Sharing (`site_preview` & `browser_*`)
+`flamingo dev` serves `site/` straight from disk, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
 
-Agents can inspect how a page renders and interactively test workflows — without leaving MCP:
+### 3. Deploy Atomically from Git (`npx @semistrict/flamingo deploy`)
 
-- **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before saving, or `{ html }` for standalone HTML.
-- **Interactive Playwright-style browser automation (`browser_*`):** Call `browser_navigate({ siteId, route: "/" })` to start a persistent headless browser session and get a structured ARIA accessibility snapshot with `[ref=eN]` element references. Follow up with `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_press_key`, `browser_mouse_*_xy`, `browser_wait_for`, `browser_evaluate`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, and `browser_close`.
-- **Test as another user or role (database owners only):** By default, preview and `browser_*` tools interact as the logged-in user. Database owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to `browser_navigate` or `site_preview` — or switch mid-session with `browser_set_role({ roles: ["viewer"] })` and reset with `browser_set_role({ roles: null })` — to verify Security Rules and viewer UI as a regular end user.
+Commit your changes and deploy:
 
-From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo site preview --site site_... --route / --out preview.png` (and `--device mobile`) or `npx @semistrict/flamingo browser take-screenshot --out shot.png`. For fast automated self-verification and CI checks, run `npx @semistrict/flamingo site check --site site_...` (or `--all` across every hosted site in your organization; also aliased as `pages check`) — it runs `site_preview` and error-level `logs_read`, prints `{ ok, checked, failures }`, and exits non-zero if any site reports `pageErrors`, `consoleErrors`, `failedRequests`, or recent error logs. After publishing changes with `npx @semistrict/flamingo pages push`, open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors alongside those desktop/mobile preview checks.
+```sh
+git add -A && git commit -m "Build team queue"
+npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
+```
 
-Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_read` (or `npx @semistrict/flamingo logs -f`) when something breaks for a viewer.
+`deploy` pushes your Git source to the site's built-in Git Smart HTTP repository (atomically activating `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts`, and schedules), runs `site.build` if configured, and pushes compiled static assets to `refs/flamingo/deploy`. Plain `git push` works too when serving straight from `refs/heads/main`.
 
-### 4. Connect to the Database Inside the App
+### 4. Visually Preview & Verify Before Sharing (`site_preview`)
+
+Inspect how a deployed route or inline draft HTML renders in headless Chromium — without leaving MCP or the CLI:
+
+- **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before committing, or `{ html }` for standalone HTML.
+- **Test as another user or role (site owners only):** By default, `site_preview` renders as the logged-in user. Site owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to verify Security Rules and viewer UI as a regular end user.
+- **Automated health check (`site check`):** Run `npx @semistrict/flamingo site check --site site_...` (or `--all` across every site in your organization) to run `site_preview` and error-level `logs_read`, print `{ ok, checked, failures }`, and exit non-zero on runtime errors.
+
+From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo site preview --site site_... --route / --out preview.png` (and `--device mobile`). After deploying, also open the live `siteUrl` (`npx @semistrict/flamingo open`) in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors.
+
+Once people use the site, its console output and uncaught errors are recorded in the site's [log](/docs/logs) along with failed requests: check `logs_read` (or `npx @semistrict/flamingo logs -f`) when something breaks for a viewer.
+
+### 5. Connect to the Site's Database Inside the App
 
 Import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.
 
 ```ts
 import { createSiteClient } from "/__flamingo/client.js";
 
-const { db, site } = await createSiteClient();
+const { db, site } = await createSiteClient(); // site.db === db
 
 site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
@@ -147,12 +150,13 @@ openTasks.subscribe(({ records, status, truncated, hasPending }) => render(recor
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 ```
 
-`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions accept an integer `limit` in `1..1000` (default `50`). When `state.truncated` is true, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`. Paginated queries accept `1..100` records per page (default `25`).
+`db` (also accessible as `site.db`) is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this site's database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions accept an integer `limit` in `1..1000` (default `50`). When `state.truncated` is true, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`. Paginated queries accept `1..100` records per page (default `25`).
 
 - **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (see `examples/explainer-doc`).
 - **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see `examples/issue-tracker`).
+- **Bundled apps (React, Vite, Svelte, etc.):** Set `site.build` and `site.dir` (e.g. `"dist"`) in `flamingo.jsonc` and use `flamingo dev --upstream http://localhost:5173` during development.
 
-### 5. Use npm Packages
+### 6. Use npm Packages
 
 Pages cannot reach other hosts, so Flamingo serves npm packages from its own origin under `/npm/`, using the same paths as the jsDelivr npm CDN:
 
@@ -175,7 +179,7 @@ Pin exact versions: pinned URLs are cached for a long time. Import maps work too
 </script>
 ```
 
-### 6. Use Google Fonts
+### 7. Use Google Fonts
 
 Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed link Google Fonts gives you and replace `https://fonts.googleapis.com` with `/fonts` (the `preconnect` links are not needed):
 
@@ -188,7 +192,7 @@ Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed
 
 The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
 
-### 7. Built-in UI Kit (`/__flamingo/ui.css` + `/__flamingo/ui.js`)
+### 8. Built-in UI Kit (`/__flamingo/ui.css` + `/__flamingo/ui.js`)
 
 Flamingo serves a zero-dependency, theme-integrated UI kit right from its own origin so pages get polished controls, Top Layer overlays, and clean layouts with zero build step and zero hand-rolled component CSS:
 
@@ -204,7 +208,7 @@ Every component and CSS primitive reads Flamingo's injected `:root` theme variab
   - **Controls:** `.fl-btn` (`.fl-btn-primary`, `.fl-btn-secondary`, `.fl-btn-ghost`, `.fl-btn-destructive`, `.fl-btn-sm`, `.fl-btn-lg`, `.fl-btn-icon`), `.fl-input` (`.fl-input-sm`), `.fl-textarea`, `.fl-label`, `.fl-field` (`.fl-field-hint`, `.fl-field-error`).
   - **Display:** `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
 - **Interactive Top Layer Custom Elements (`/__flamingo/ui.js`):**
-  - `<fl-select value="..." placeholder="..." name="..." size="sm|md" disabled>` with `<fl-option value="...">Label</fl-option>` — native Top Layer `popover="auto"` dropdown (never clipped by `overflow: hidden`), viewport-aware collision flipping, full WAI-ARIA + keyboard navigation + typeahead, form-associated, dispatches standard `input` and `change` events. Works directly with `browser_select_option`.
+  - `<fl-select value="..." placeholder="..." name="..." size="sm|md" disabled>` with `<fl-option value="...">Label</fl-option>` — native Top Layer `popover="auto"` dropdown (never clipped by `overflow: hidden`), viewport-aware collision flipping, full WAI-ARIA + keyboard navigation + typeahead, form-associated, dispatches standard `input` and `change` events.
   - `<fl-menu>` (`slot="trigger"`, `<fl-menu-item variant="destructive" shortcut="⌘D">`, `<fl-separator>`) — Top Layer action menu with keyboard navigation.
   - `<fl-dialog open>` (wraps native `<dialog>.showModal()`, slots `title`, `description`, body, `footer`) — Top Layer modal dialog.
   - `<fl-popover side="bottom|top|left|right" align="start|center|end">` (`slot="trigger"` + content) — anchored floating panel.
@@ -215,28 +219,28 @@ Every component and CSS primitive reads Flamingo's injected `:root` theme variab
   - `flToast({ title, description, variant: "default" | "success" | "warning" | "error", duration })` — Top Layer toast stack.
   - `await flConfirm({ title, description, confirmText, cancelText, destructive })` — themed confirmation modal replacing `window.confirm()`.
 
-### 8. Consistent Styling & Organization Themes
+### 9. Consistent Styling & Organization Themes
 
-Every HTML page in `flamingo:pages` automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
+Every hosted HTML page automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
 
 - **Default across orgs:** If an organization has not customized its theme, Flamingo injects its native styling (matching the Flamingo Console).
-- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in **Settings → Appearance** in the Flamingo Console, via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
-- **Page styling & layout recommendations (for agents & templates):**
+- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in **Settings → Appearance** (`/console/settings/appearance`), via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
+- **Page styling & layout recommendations (for agents & apps):**
   - **Transparent page background:** Leave `html`, `body`, and outer page wrappers with no background color (transparent) and avoid wrapping the whole page in an outer card or border. The injected base sheet and any org `stylesheets`/`customCss` already provide the canvas, text color, and typography — keeping outer elements transparent lets custom org backgrounds (gradients, patterns, textures, and dark/light modes) shine through cleanly.
   - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--accent-surface`, `--warning-surface`, `--destructive-surface`, `--success-surface`, `--info-surface`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_inspect({ section: "theme" })` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
   - **Style inner surfaces consistently:** When an inner card, panel, or callout genuinely needs its own background, use semantic surface tokens (`var(--card)` / `var(--card-foreground)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.
   - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `site_preview` full-page captures and mobile scrolling.
-- **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
+- **Per-site opt-out:** Set `"site": { "theme": "none" }` in `flamingo.jsonc` to skip theme injection for a fully bespoke app, or `"theme": "flamingo"` to pin a site to native Flamingo defaults.
 
-### 9. Call Outside APIs
+### 10. Call Outside APIs
 
-Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
+Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()` (or `site.apis.open(name).fetch()`). A site owner declares each API in `apis/<id>.jsonc` (or `flamingo.jsonc`) and deploys via Git; credentials stay in SQLite `_secrets` or the org's Connections Hub, which pages never see. See [Outside APIs for Sites](page-apis.md).
 
 ```ts
 const res = await site.fetch("https://api.github.com/user/repos");
 ```
 
-### 10. URL State, Routing & Browser Back/Forward History
+### 11. URL State, Routing & Browser Back/Forward History
 
 Hosted pages share real browser Back/Forward history managed by the Flamingo shell — without leaving the sandbox or breaking relative assets:
 
@@ -257,34 +261,23 @@ function renderRoute(loc = site.location) {
 site.onNavigate(renderRoute);
 renderRoute();
 
-// Push SPA URL state with real Back/Forward + reload persistence (set spaFallback: true on "/")
+// Push SPA URL state with real Back/Forward + reload persistence (set site.spa: true in flamingo.jsonc)
 site.navigate("/tasks/42?filter=open#notes", { state: { from: "list" } });
 // Or replace the current entry without adding a history step
 site.navigate("?filter=closed", { replace: true });
 ```
 
-### 11. Automatic HTML Linting & Validation
-
-Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_write(edit)`, or synced via `npx @semistrict/flamingo sync` / `npx @semistrict/flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
-
-- **Default:** Rejects invalid HTML with `INVALID_QUERY` and exact `line:column` diagnostics before committing.
-- **Override:** Pass `ignoreHtmlErrors: true` (on `records_mutate`, `assets_write(edit)`, or SDK `create`/`update`/`batch`) or `--no-lint` in the CLI (or `"pages": { "lint": false }` in `flamingo.jsonc`) to push anyway.
-
-## Page Fields Reference
+## Site Manifest (`site` in `flamingo.jsonc`) Reference
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `route` | `string` | Route served under `/sites/:orgId/:siteId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). Optional on non-root pages with `title` (auto-defaults to `"/<slug>"`). |
-| `title` | `string` | Optional human-readable page title (recommended for HTML pages). Sets `<title>` and auto-generates a unique changeable `slug` on non-root pages. |
-| `slug` | `string` | Optional lowercase DNS-safe slug for non-root pages (`/<slug>`). Changeable anytime; all prior slugs redirect permanently (`308`). |
-| `contentType` | `string` | HTTP `Content-Type` header. |
-| `body` | `string` | Inline response body for small HTML/CSS/JS files. |
-| `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_write(edit)`). |
-| `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
+| `dir` | `string` | Local directory of static files to serve and deploy (default `"site"`). |
+| `build` | `string` | Optional shell command run before `deploy` (and `dev` without `--upstream`) to generate `site.dir`. |
+| `spa` | `boolean` | When `true`, serves `/index.html` for unmatched client-side routes. |
+| `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
+| `theme` | `"inherit" \| "flamingo" \| "none"` | Theme injection mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
-| `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence, comments) above HTML pages. |
-| `comments` | `boolean` | Set `false` to disable built-in Comments on this HTML page (enabled by default whenever `hideChrome` is not `true`). |
-| `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
+| `ignore` | `string[]` | Optional glob patterns excluded from static deploys. |
 
 ## Built-In Comments (`flamingo:comments`)
 
@@ -294,13 +287,13 @@ Hosted pages come with **native built-in Comments** rendered directly inside the
 - **Mutual distrust:** Comment data lives in the reserved `flamingo:comments` collection (`flamingo:comments/{threadId}`, `.../replies/{replyId}`, `.../reactions/{uid}`) governed by Flamingo's built-in Security Rules:
   - Hosted page scripts (`createSiteClient()`) cannot write to `flamingo:comments` (or any `flamingo:*` collection).
   - Only the trusted Flamingo Shell Comments surface (`request.auth.token.flamingo.surface == "comments"`) OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
-  - Org members can read threads; authors and database owners can edit/delete their comments; any authorized writer can resolve/reopen threads and toggle their own per-user reaction (`reactions/{uid}`).
+  - Org members can read threads; authors and site owners can edit/delete their comments; any authorized writer can resolve/reopen threads and toggle their own per-user reaction (`reactions/{uid}`).
 - **Agent & CLI interoperability (`comments_manage`):** Use the first-class `comments_manage` MCP tool (or `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`) to list open/resolved threads (filter by `route`, `status`, or `@mention`), inspect a thread with replies and aggregated reactions, post new threads or replies, resolve/reopen, or delete threads and replies in one call — `author` and `resolvedBy` are stamped automatically by Flamingo. Pass `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when writing as a named agent, or use `records_watch` (`collection: "flamingo:comments"`, `recursive: true`) to long-poll for new mentions in real time.
-- **Opt-out:** Set `comments: false` (or `hideChrome: true`) on a `flamingo:pages` document to turn off the Comments UI for that page.
+- **Opt-out:** Set `"site": { "hideChrome": true }` in `flamingo.jsonc` to hide the Flamingo top bar and Comments UI.
 
 ## Side Panels: Pages Inside Another App
 
-An app can show a hosted page next to its own content, for example as a side panel of a conversation with an agent. The page is the same page, at the same address with `?flamingo_embed=1`: no Flamingo top bar or comments, a transparent background, and the app's light or dark look. Everything on this page still applies, and a page written for a panel also works opened on its own.
+An app can show a hosted site next to its own content, for example as a side panel of a conversation with an agent. The page is the same page, at the same address with `?flamingo_embed=1`: no Flamingo top bar or comments, a transparent background, and the app's light or dark look. Everything on this page still applies, and a page written for a panel also works opened on its own.
 
 What changes for the page is that somebody is around it, and an agent may be working with whoever looks at it:
 
@@ -330,11 +323,10 @@ What changes for the page is that somebody is around it, and an agent may be wor
 - **`site.host`** is the app around the page. `embedded` says whether there is one; `context` is `{ threadId, title }` (`null` outside an app); `appearance` is `"dark"` or `"light"` (`null` outside); `onChange(listener)` reports changes and returns a function that stops it; `suggestPrompt(text, { label })` offers up to 8,000 characters of text and returns whether it was passed on. A suggestion is never sent by itself, so call it from a click. Outside an app all of it is there and does nothing.
 - **`context` comes from the app, not from Flamingo.** Use it to label things. Never decide what someone may do by it: `site.viewer` and Security Rules do that.
 - **Tools** follow WebMCP: `document.modelContext.registerTool({ name, description, inputSchema, annotations, execute })` (also on `navigator.modelContext`). It returns `{ unregister() }` and takes `{ signal }` to go with an `AbortSignal`. Up to 64 tools; arguments and results are JSON of at most 1 MiB. What `execute` returns is the result, and what it throws is the error the agent reads. A call that takes over a minute fails. Tools act as the person looking at the page, under Security Rules. Set `annotations: { readOnlyHint: true }` on tools that change nothing.
-- **Prefer data to tools.** An agent with access to the database can already read and write its records over MCP, whether or not anyone has the page open. Register a tool for what only the open page can do, or to spare the agent from learning your schema.
-- **Who may use it:** with the default Security Rules, colleagues see the panel and only the database's owners change it, so show others a page they can read, without inputs that fail. To take input from several people, allow it in the rules; each record's `createdBy` / `updatedBy`, stamped by Flamingo, says whose it is.
+- **Prefer data to tools.** An agent with access to the site can already read and write its records over MCP, whether or not anyone has the page open. Register a tool for what only the open page can do, or to spare the agent from learning your schema.
+- **Who may use it:** with the default Security Rules, colleagues see the panel and only the site's owners change it, so show others a page they can read, without inputs that fail. To take input from several people, allow it in `flamingo.rules`; each record's `createdBy` / `updatedBy`, stamped by Flamingo, says whose it is.
 - **Panels are narrow:** often 320 to 480 px. Lay out in one column, let the page scroll, and don't use `position: fixed` bars. Leave the background unset, and take colors from the theme's CSS variables, which carry the app's values here.
-- **Changes appear by themselves:** an open panel reloads, where it was, about a second after its `flamingo:pages` files stop changing. Keep what must survive that in the database or in the URL.
-- **Copies:** copying a conversation can copy its panel. The copy is a new database of whoever asked for it, with what they may read: see [Clone a Database](templates.md#clone-a-database-in-your-organization).
+- **Changes appear by themselves:** an open panel reloads, where it was, shortly after a new Git deploy finishes. Keep what must survive that in the database or in the URL.
 
 **No sign-in:** the app tells Flamingo who is looking, so a panel never asks anyone to sign in to Flamingo. That works for apps the Flamingo deployment trusts, and for organizations that come from those apps; a page of any other organization shows that the viewer has no access. The app never holds a key to the page, and the browser's own Flamingo session is not used. When someone signs out of the app or leaves the organization there, their panels close within about 20 minutes. Because these viewers have no Flamingo sign-in, a page in a panel can't have them connect accounts to [outside APIs](page-apis.md) or enter secrets (`site.apis.connect()` rejects with `FORBIDDEN_SCOPE`); stored bindings and APIs with the organization's own credential work.
 
@@ -342,10 +334,10 @@ What changes for the page is that somebody is around it, and an agent may be wor
 
 ## Browser Details
 
-- **Address bar & history:** client-side routing (`history.pushState`/`replaceState`, `site.navigate`, hash changes, root-relative `<a href="/...">`) and the page title are backed by real shell-owned browser history, so Back/Forward, reloads, and deep links work (set `spaFallback: true` on your HTML entry page).
+- **Address bar & history:** client-side routing (`history.pushState`/`replaceState`, `site.navigate`, hash changes, root-relative `<a href="/...">`) and the page title are backed by real shell-owned browser history, so Back/Forward, reloads, and deep links work (set `"spa": true` under `"site"` in `flamingo.jsonc`).
 - **Allowed in pages:** inline and module scripts, `eval`, WebAssembly, forms with JavaScript submit handlers, `alert`/`confirm`, and links between the site's own pages.
 - **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Call `site.open(url)` (or click `http://` / `https://` links to other sites) to show a Flamingo prompt with the full URL, opening in a new tab only when the viewer clicks **Open**. Non-HTTP schemes such as `mailto:` and `tel:` are not opened by the shell prompt and remain blocked by the sandbox. Save files with `site.download(data, filename)`.
 - **Not available in pages:** network requests (use the database and `site.fetch()`), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.
 - **Framing:** only Flamingo frames a page at its normal address. Other apps show it [as a side panel](#side-panels-pages-inside-another-app).
-- **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or database ends their access to the site immediately.
+- **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or site ends their access immediately.
 - **Security headers:** the shell and the page are each served with a strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and a no-leak `Referrer-Policy`.

@@ -151,7 +151,7 @@ export function searchEmbeddedDocs(query: string, limit = 15): DocSearchHit[] {
 
 const FLAMINGO_MAIN_SKILL = `---
 name: flamingo
-description: Build and operate databases, Security Rules, live hosted apps (flamingo:pages), outside APIs (flamingo:apis), binary assets, and realtime subscriptions using npx @semistrict/flamingo.
+description: Build and operate Flamingo sites (built-in Git repo + sandboxed live app + isolated database), Security Rules, outside APIs (apis/*.jsonc), stored bindings (bindings/*.ts), binary assets, and realtime subscriptions using npx @semistrict/flamingo.
 ---
 
 # Flamingo Agent Skill
@@ -177,7 +177,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 ## 2. Data Model, Atomic Ops & Optimistic Concurrency
 
 - Nested paths alternate \`collection/docId/subcollection/subDocId\` (e.g. \`channels/dev/threads/t_101/replies/r_1\`).
-- Namespaced collections like \`crm:contacts\` are allowed; \`flamingo:\` is reserved (\`flamingo:pages\`, \`flamingo:apis\`, \`flamingo:bindings\`).
+- Namespaced collections like \`crm:contacts\` are allowed; \`flamingo:\` is reserved (\`flamingo:comments\` for runtime comments; \`flamingo:apis/<id>\` and \`flamingo:bindings/<NAME>\` for \`allow invoke\` rules).
 - Ergonomic single-record commands (JSON inline, \`@file\`, or \`-\` for stdin):
   - \`npx @semistrict/flamingo records get <path>\`
   - \`npx @semistrict/flamingo records create <collection> '<json>' [--id <id>]\`
@@ -204,13 +204,12 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 - Owners bypass rules; everyone else's writes are denied until allowed.
 - Rules are OR-ed and can ONLY grant access. To make one collection more private, narrow the global rule (e.g. \`&& document[0] != 'private'\`) and add a narrower \`match\`.
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
-- Local rules workflow:
-  - \`npx @semistrict/flamingo rules pull\` (writes \`flamingo.rules\` + \`flamingo.indexes.json\`)
-  - \`npx @semistrict/flamingo rules fmt flamingo.rules [--ast]\` (offline)
-  - \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_inspect(plan)\`)
-  - \`npx @semistrict/flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
-  - \`npx @semistrict/flamingo rules test <method> <path> [--auth '<json>'] [--resource '<json>']\` (simulate any caller/auth/resource)
+- Local rules workflow (rules and indexes live in Git and activate atomically on \`deploy\` / \`git push\`):
+  - \`npx @semistrict/flamingo rules fmt flamingo.rules [--ast]\` (offline canonical format)
+  - \`npx @semistrict/flamingo rules status\` (inspect active rules & index config)
+  - \`npx @semistrict/flamingo rules test <method> <path> [--rules flamingo.rules] [--auth '<json>'] [--resource '<json>']\` (simulate any caller/auth/resource)
   - \`npx @semistrict/flamingo rules audit\` (exits \`1\` if audit fails)
+  - \`npx @semistrict/flamingo roles <list|set|revoke>\` (manage site-scoped roles)
 
 ## 4. Git-Backed Site Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps
 
@@ -232,10 +231,10 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (with \`--site\` to run inside that site's sandbox, or standalone without \`--site\`)
-- **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_write(edit)\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_write(edit)\` / SDK).
+- **Local dev & Git deploy:** Edit \`site/\`, \`flamingo.rules\`, \`flamingo.jsonc\`, \`apis/*.jsonc\`, and \`bindings/*.ts\` locally, test against the SQLite emulator with \`npx @semistrict/flamingo dev\`, and commit + run \`npx @semistrict/flamingo deploy\` to push and activate atomically.
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
-  - Connect to the database as the current viewer with zero config:
+  - Connect to the site's database as the current viewer with zero config:
     \`import { createSiteClient } from "/__flamingo/client.js";\`
     \`const { db, site } = await createSiteClient();\`
   - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
@@ -244,16 +243,15 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
   - Side panels: an app can show the page next to an agent's conversation (\`?flamingo_embed=1\`). Keep state in the database, lay out for 320-480 px, leave the background unset, register tools with \`document.modelContext.registerTool({ name, description, inputSchema, execute })\`, and offer prompts from a click with \`site.host.suggestPrompt(text, { label })\` (all harmless when opened normally). See "Side Panels" in \`npx @semistrict/flamingo docs hosted-sites\`.
-  - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
-  - For small edits to an existing \`$asset\` page without pulling the whole site, use \`npx @semistrict/flamingo assets read\` + \`npx @semistrict/flamingo assets edit\`.
+  - Every site, API, and database requires a signed-in member of the organization (non-members are always denied before Security Rules run).
 
-## 5. Outside APIs for Pages (\`flamingo:apis\`) & Secrets
+## 5. Outside APIs (\`apis/*.jsonc\`) & Secrets
 
 - Pages reach external APIs via \`site.fetch("https://api.github.com/...")\` — Flamingo injects credentials server-side; pages never see keys or tokens.
-- Install an API with \`npx @semistrict/flamingo apis install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
-- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis install\`, then call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <fieldPath>\` and give the one-time URL to a database owner.
-- Allow non-owner viewers to invoke an API with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
-- Test an installed API from the CLI: \`npx @semistrict/flamingo apis fetch --url https://...\`.
+- Declare each API in \`apis/<id>.jsonc\` (or under \`"apis"\` in \`flamingo.jsonc\`) with \`auth.type: "none" | "connection" | "headers" | "oauth2"\`, commit, and run \`npx @semistrict/flamingo deploy\`.
+- **Never commit secrets to Git or ask for secrets in chat:** set site-local secret fields to \`null\` in \`apis/<id>.jsonc\`, deploy, then call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <fieldPath>\` and give the one-time URL to a site owner.
+- Allow non-owner viewers to invoke an API in \`flamingo.rules\` with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
+- Inspect or test deployed APIs from the CLI: \`npx @semistrict/flamingo apis list\` and \`npx @semistrict/flamingo apis fetch --url https://...\`.
 
 ## 6. Realtime Watch & Agent Long-Polling (\`npx @semistrict/flamingo watch\`)
 
@@ -293,7 +291,7 @@ function extractAgentBoardSkill(): string {
 
 const HOSTED_SITES_SKILL = `---
 name: flamingo-hosted-sites
-description: Build, publish, pull, and iterate on sandboxed live web apps in Flamingo (flamingo:pages) and connect them to outside APIs (flamingo:apis).
+description: Build, run locally, and deploy sandboxed live sites in Flamingo via Git (init/clone/dev/deploy) and connect them to outside APIs (apis/*.jsonc).
 ---
 
 # Flamingo Hosted Sites & Outside APIs Skill
@@ -333,10 +331,10 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Use fluid responsive widths across desktop and mobile (~390px). Give inner boxes that need their own background semantic tokens (\`var(--card)\`, \`var(--muted)\`, \`var(--popover)\`), \`1px solid var(--border)\`, \`16px\` padding, and \`var(--radius)\` corners.
 - Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).
 
-## Outside APIs (\`flamingo:apis\`)
-- Install API: \`npx @semistrict/flamingo apis install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
-- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>\`.
-- Allow non-owners to invoke: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
+## Outside APIs (\`apis/*.jsonc\`)
+- Declare each API in \`apis/<id>.jsonc\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`), commit, and run \`npx @semistrict/flamingo deploy\`.
+- Never commit secrets or ask users to paste secrets into chat: leave site-local secret fields \`null\`, deploy, and call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>\`.
+- Allow non-owners to invoke in \`flamingo.rules\`: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
 - Call from a page: \`const res = await site.fetch("https://api.example.com/...");\`.
 - For viewer OAuth APIs: check \`await site.apis.list()\` and call \`await site.apis.connect("<id>")\` inside a click handler.
 
@@ -345,27 +343,27 @@ For full reference, run \`npx @semistrict/flamingo docs hosted-sites\` and \`npx
 
 const SECURITY_RULES_SKILL = `---
 name: flamingo-security-rules
-description: Author, format, test, apply, and audit Flamingo Security Rules and indexes safely using the Flamingo CLI.
+description: Author, format, test, deploy via Git, and audit Flamingo Security Rules and indexes safely using the Flamingo CLI.
 ---
 
 # Flamingo Security Rules Skill
 
 ## Rules Semantics
-- Top-level \`function\` and \`match\` blocks with database-relative paths (\`match /tasks/{taskId}\`, \`match /{document=**}\`).
-- Default rule on new databases: org members read everything; owners write (they bypass rules); everyone else cannot write.
+- Top-level \`function\` and \`match\` blocks with database-relative paths (\`match /tasks/{taskId}\`, \`match /{document=**}\`) in \`flamingo.rules\`.
+- Default rule on new sites: org members read everything; site owners write (they bypass rules); everyone else cannot write.
 - Rules are OR-ed and can ONLY grant access. Narrow the global rule (\`&& document[0] != 'secret'\`) to restrict a collection.
 - **Rules are not filters:** queries and live subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`.
 - Identity lives at \`request.auth.uid\` and \`request.auth.token.flamingo\` (\`principal_type\`, \`org_member\`, \`roles\`, \`agent\`, \`session\`).
 - Unforgeable doc metadata lives at \`resource.flamingo\` (\`owner_id\`, \`session_id\`, \`version\`, \`create_time\`, \`update_time\`).
 - Lock specific fields on update: \`!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved'])\`.
-- Outside API invocation uses a separate \`allow invoke:\` method on \`match /flamingo:apis/{api}\`.
+- Outside API and stored binding invocation uses a separate \`allow invoke:\` method on \`match /flamingo:apis/{api}\` and \`match /flamingo:bindings/<NAME>\`.
 
-## Safe CLI Workflow
-1. \`npx @semistrict/flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
+## Safe Git & CLI Workflow
+1. Edit \`flamingo.rules\` (and \`indexedFields\`/\`fullTextFields\`/\`vectorFields\` in \`flamingo.jsonc\`) in your cloned site repo.
 2. \`npx @semistrict/flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
-3. \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
-4. \`npx @semistrict/flamingo rules test <method> <path> [--auth '<json>']\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
-5. \`npx @semistrict/flamingo rules push flamingo.rules --checkpoint\` — capture a checkpoint and apply atomically.
+3. \`npx @semistrict/flamingo dev\` — test live locally against isolated \`@owner\`, \`@member\`, and \`@viewer\` sessions.
+4. \`npx @semistrict/flamingo rules test <method> <path> [--rules flamingo.rules] [--auth '<json>']\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
+5. \`git add flamingo.rules flamingo.jsonc && git commit -m "Update rules" && npx @semistrict/flamingo deploy\` — activate atomically on Git push.
 6. \`npx @semistrict/flamingo rules audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 
 For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.
@@ -407,7 +405,7 @@ export const EMBEDDED_SKILLS: readonly EmbeddedSkill[] = [
   {
     name: "flamingo",
     title: "Complete Flamingo CLI & Platform Skill",
-    description: "Everything an agent needs: CLI workflows, data model, Security Rules, flamingo:pages, flamingo:apis, realtime watch, assets, and error recovery.",
+    description: "Everything an agent needs: Git-backed site workflows (init/clone/dev/deploy), data model, Security Rules, outside APIs, realtime watch, assets, and error recovery.",
     markdown: FLAMINGO_MAIN_SKILL,
   },
   {
@@ -418,8 +416,8 @@ export const EMBEDDED_SKILLS: readonly EmbeddedSkill[] = [
   },
   {
     name: "hosted-sites",
-    title: "Hosted Sites (flamingo:pages) & Outside APIs Skill",
-    description: "Publish/pull sandboxed live apps with createSiteClient(), /npm/, /fonts/, site.fetch(), and write-only $secrets.",
+    title: "Hosted Sites & Outside APIs Skill",
+    description: "Build, run locally (flamingo dev), and deploy sandboxed live sites via Git with createSiteClient(), /npm/, /fonts/, site.fetch(), and write-only $secrets.",
     markdown: HOSTED_SITES_SKILL,
   },
   {

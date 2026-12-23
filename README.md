@@ -21,10 +21,17 @@ Flamingo is a shared backend for apps and agents with real-time documents, file 
   [security.md](apps/cloudflare/src/docs/security.md) and [privacy.md](apps/cloudflare/src/docs/privacy.md)).
 - **Assets.** Uploads and downloads through Worker-signed URLs (in parts above 32 MiB), small
   proxy uploads, atomic find/replace text edits, and ref-counted garbage collection.
-- **Hosted pages.** Every database has a `flamingo:pages` collection served as a live site.
-  Pages run in an opaque-origin, network-less sandbox and reach data only as the viewer, through
-  `createSiteClient()`. Outside APIs go through `flamingo:apis` with write-only `$secret`
-  credentials and Flamingo-run OAuth.
+- **Site-first & Git-backed.** Every Flamingo **Site** (`site_...`) has a built-in Git Smart HTTP
+  repository, a sandboxed live app served directly from Git (`refs/flamingo/deploy` or
+  `refs/heads/main`), and an isolated reactive document database (`site.db` / `env.DB`). Pages run
+  in an opaque-origin, network-less sandbox and reach data only as the viewer, through
+  `createSiteClient()`. Security Rules (`flamingo.rules`), indexes, outside APIs (`apis/*.jsonc`),
+  stored bindings (`bindings/*.ts`), and schedules live in Git and activate atomically on push;
+  runtime secrets stay in SQLite (`_secrets`) with write-only `$secret` credentials and
+  Flamingo-run OAuth.
+- **Local dev emulator (`flamingo dev`).** `@flamingo/emulator` runs the exact Worker & Durable
+  Object runtime locally on `node:sqlite` + local disk R2, serving static files from disk (or
+  proxying `--upstream` for HMR) with isolated multi-user testing.
 - **Self-healing errors.** Every HTTP and MCP failure returns `{ code, message, details, hint }`
   (see [docs/errors.md](docs/errors.md)).
 
@@ -101,8 +108,9 @@ second node with live failover, and running the image without Compose.
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
-| `packages/cli` | `@flamingo/cli` | MCP client and local project tools published as `@semistrict/flamingo` |
-| `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
+| `packages/emulator` | `@flamingo/emulator` | Local SQLite (`node:sqlite`) + disk R2 runtime powering `flamingo dev` |
+| `packages/cli` | `@flamingo/cli` | MCP client, local emulator (`dev`), and Git-backed site tools (`init`, `clone`, `deploy`) published as `@semistrict/flamingo` |
+| `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), built-in Git Smart HTTP, `/console/*` UI, `/mcp` |
 | `deploy/workerd` | — | Self-hosting on `workerd` with Docker Compose: image, entrypoint, `init.sh`, cluster overlay |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
 | `examples/*` | — | Sources of the templates and example apps (Agent Board, issue tracker, polls, and more) |

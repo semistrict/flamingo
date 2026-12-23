@@ -6,12 +6,12 @@
 
 ### Direct Client (`createClient`)
 ```ts
-import { createClient, Asset, op, ref } from '@flamingo/client';
+import { createClient, Asset, op, ref, siteRef } from '@flamingo/client';
 
 const db = createClient({
   url: 'https://api.flamingo.dev',
-  orgId: 'tnt_01J9X...',
-  databaseId: 'db_01J9X...',
+  orgId: 'org_01J9X...',
+  siteId: 'site_01J9X...',
   // Provide an async token getter (OIDC JWT, OAuth 2.1 access token, or agent key)
   getToken: async () => authProvider.getAccessToken(),
   // Optional: bind all requests & LiveQuery to a first-class AgentSession
@@ -19,15 +19,15 @@ const db = createClient({
 });
 ```
 
-### Hosted Site Client (`createSiteClient` for `flamingo:pages`)
-Pages served from a database's `flamingo:pages` collection run in a sandboxed iframe with no network access and no cookies. Flamingo's shell page frames them and is their only channel out: `createSiteClient()` performs a `postMessage` handshake, receives a `MessagePort`, and speaks Cap'n Web RPC to the shell's `SiteBridge`, which acts as the signed-in org-member viewer within this one database (`root.site()`: data plane only, no admin, no `flamingo:` writes; unauthenticated and cross-org callers are rejected).
+### Hosted Site Client (`createSiteClient`)
+Pages served from a site's Git repository (`refs/flamingo/deploy` or `refs/heads/main`) run in a sandboxed iframe with no network access and no cookies. Flamingo's shell page frames them and is their only channel out: `createSiteClient()` performs a `postMessage` handshake, receives a `MessagePort`, and speaks Cap'n Web RPC to the shell's `SiteBridge`, which acts as the signed-in org-member viewer within this one site (`root.site()`: data plane only, no admin, no `flamingo:` writes; unauthenticated and cross-org callers are rejected).
 ```ts
 import { createSiteClient } from '/__flamingo/client.js';
 
-const { db, site } = await createSiteClient();
+const { db, site } = await createSiteClient();      // site.db === db
 site.viewer;                                       // { uid, name, principalType }
 site.host.embedded;                                // shown inside another app? (context, appearance, suggestPrompt, onChange)
-await site.fetch('https://api.github.com/user');   // outside API installed in flamingo:apis
+await site.fetch('https://api.github.com/user');   // outside API declared in apis/*.jsonc
 await site.apis.connect('github');                 // Flamingo-run OAuth: the shell opens the popup
 await site.download(csv, 'tasks.csv', 'text/csv');  // pages cannot start downloads themselves
 ```
@@ -88,7 +88,7 @@ const created = await tasks.create(
     // SDK handles intent -> direct R2 PUT (or <1MB proxy) -> record commit automatically
     specFile: Asset.fromFile(file),
     parentGoal: ref('goals/rec_01J8A', { onDelete: 'cascade' }),
-    analyticsDb: dbRef('db_01J9Z', { path: 'reports/q4' }),
+    analyticsSite: siteRef('site_01J9Z', { path: 'reports/q4' }),
   },
   { idempotencyKey: 'create-q4-chart-task' }
 );
@@ -181,7 +181,7 @@ unsub();
 
 ## Stored Bindings (`db.env()`)
 
-`db.env()` gives you the database's `env`, as you, over one connection (Cap'n Web: a hosted page's shell bridge, or a WebSocket of its own for `createClient()`): `env.CALLER` (who you are), `env.DB` (the database as you, Security Rules enforced) and each stored binding (`flamingo:bindings`) that `allow invoke` admits you to, by name. A binding is a live object: call its methods, and those of the objects they return, directly; calls on a result you have not awaited are pipelined. See [code.md](../apps/cloudflare/src/docs/code.md#pages-and-clients-dbenv).
+`db.env()` gives you the site's `env`, as you, over one connection (Cap'n Web: a hosted page's shell bridge, or a WebSocket of its own for `createClient()`): `env.CALLER` (who you are), `env.DB` (the database as you, Security Rules enforced) and each Git-deployed stored binding (`bindings/*.ts`) that `allow invoke` admits you to, by name. A binding is a live object: call its methods, and those of the objects they return, directly; calls on a result you have not awaited are pipelined. See [code.md](../apps/cloudflare/src/docs/code.md#pages-and-clients-dbenv).
 
 ```ts
 const env = await db.env<{ TRACKER: Tracker }>();     // types: the declarations code_describe shows

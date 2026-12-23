@@ -4,7 +4,7 @@ set -euo pipefail
 # Runtime launcher for self-hosted Flamingo on workerd (single-node or clustered).
 # Checks the node's secrets, generates a Cap'n Proto config using `fromEnvironment` bindings so secrets are
 # never written to disk, keeps outbound `internet` restricted to public addresses,
-# optionally binds an explicit `external` capability for `BROWSER_CDP` (`pages_preview`),
+# optionally binds an explicit `external` capability for `BROWSER_CDP` (`site_preview`),
 # and execs `workerd serve` as PID 1 so SIGTERM cleanly drains & hands off Durable Objects.
 
 # --- Secrets -----------------------------------------------------------------------------------
@@ -145,8 +145,8 @@ for var_name in "${ENV_VARS[@]}"; do
   fi
 done
 
-# Optional explicit external-service binding for CDP browser (`pages_preview`).
-# This keeps `internet` restricted to public addresses while allowing `pages_preview`
+# Optional explicit external-service binding for CDP browser (`site_preview`).
+# This keeps `internet` restricted to public addresses while allowing `site_preview`
 # to reach a private-network Chromium sidecar (e.g. `proxy:9224`) or host `agent-browser`.
 CDP_SERVICE=""
 CDP_BINDING=""

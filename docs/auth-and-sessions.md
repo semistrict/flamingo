@@ -8,14 +8,14 @@ Every request resolves to a normalized `AuthContext`:
 
 ```ts
 interface AuthContext {
-  orgId: string;            // org workspace ID (`org_...` or `tnt_...`)
+  orgId: string;            // org workspace ID (`org_...`)
   principalType: 'user' | 'agent' | 'service';
   uid: string | null;          // usr_... (human) | agt_... (agent) | key_... (service)
   issuer: string | null;       // external OIDC issuer for human users
   member: {
     id: string;                // mem_<orgId>:<uid>
     roles: string[];           // from MemberDO merged with mapped OIDC role claims
-    dbGrants: string[];        // ["*"] or specific db_... IDs
+    siteGrants: string[];      // ["*"] or specific site_... IDs
   } | null;
   dbRoles: string[];           // database-scoped roles (`owner`, custom)
   agent: {
@@ -37,8 +37,8 @@ interface AuthContext {
 ### 1. Delegated Human Users (`UserDO` + `MemberDO`)
 - Each `OrgDO` configures one or more OIDC/JWKS providers (`{ issuer, jwksUri, audience, claimMap }`) — compatible with Bouncer or any standards-compliant OIDC issuer / custom JWTs.
 - The Edge Worker verifies JWTs with `jose` (Web Crypto, JWKS cached with `kid` rotation) and maps `(issuer, sub)` to the global `UserDO` (`usr_...`), then fetches org roles/grants from `MemberDO`.
-- Whoever creates a `Database` automatically receives the database-scoped `owner` role in `_db_roles` inside that `DatabaseDO`. Org `admin`s act as owners of every database in their organization.
-- **Browser sign-in (Bouncer):** `@bouncer/client`'s web layer serves `GET /auth/login` (`return_to`, `organization_id`, `prompt=login`), `/auth/callback`, `GET|POST /auth/logout`, `GET /auth/session`, and `POST /auth/switch-org` (`organization_id`). The session lives in the `__Host-bouncer_session` cookie, sealed with keys derived from `BOUNCER_ORIGIN_SEED` (rotating the seed signs everyone out). Flamingo derives `usr_`/`tnt_` ids from it and provisions the `OrgDO`/`UserDO`/`MemberDO` on first sight. Refresh tokens are single use, so only responses that carry the refreshed cookie (page loads, server functions, `/auth/me`) refresh a session; API calls and `/rpc` read it as is. A failed sign-in lands on `return_to?bouncer_error=<code>`.
+- Whoever creates a `Site` automatically receives the site-scoped `owner` role in `_db_roles` inside that `DatabaseDO`. Org `admin`s act as owners of every site in their organization.
+- **Browser sign-in (Bouncer):** `@bouncer/client`'s web layer serves `GET /auth/login` (`return_to`, `organization_id`, `prompt=login`), `/auth/callback`, `GET|POST /auth/logout`, `GET /auth/session`, and `POST /auth/switch-org` (`organization_id`). The session lives in the `__Host-bouncer_session` cookie, sealed with keys derived from `BOUNCER_ORIGIN_SEED` (rotating the seed signs everyone out). Flamingo derives `usr_`/`org_` ids from it and provisions the `OrgDO`/`UserDO`/`MemberDO` on first sight. Refresh tokens are single use, so only responses that carry the refreshed cookie (page loads, server functions, `/auth/me`) refresh a session; API calls and `/rpc` read it as is. A failed sign-in lands on `return_to?bouncer_error=<code>`.
 - **Device login (`flamingo login --device`):** RFC 8628 for a CLI whose user's browser is on another machine. Flamingo is the authorization server, and approving takes any signed-in session, so it does not depend on how the site signs people in.
   - `POST /oauth/device_authorization` (client `flamingo-cli`) opens a login under an 8-letter user code, held by a `UserDO` instance of its own (`dev:<userCode>`) because its organization is unknown until someone approves. The object erases itself when the login is redeemed, or after 15 minutes. The device code (`flgd_<userCode>_<secret>`) is stored hashed.
   - A person types the code on `/device` and approves (`POST /oauth/device/approve`), signed in to the browser or with an API key or OIDC ID token. Agents, OAuth access tokens, impersonated users and temporary workspaces cannot approve. The device gets the requested scopes the approver holds (`org:manage` only for org admins, never `*` or `connections:manage`).
@@ -51,7 +51,7 @@ interface AuthContext {
 ### 2. First-Class Agents (`agt_...`)
 - Registered inside `OrgDO` and assigned a `MemberDO` (`mem:<orgId>:<agt_id>`).
 - Authenticate via OAuth 2.1 tokens (required on `/mcp`; also valid on `/rpc` and WebSockets) or prefix-routed API keys (`flg_<orgId>_<keyId>_<secret>`).
-- Carry explicit roles, database grants, scopes (`db:create`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `billing:read`), and per-agent quota caps.
+- Carry explicit roles, site grants, scopes (`site:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `billing:read`), and per-agent quota caps.
 
 ### 3. First-Class Agent Sessions (`ses_...`)
 An `AgentSession` represents a stateful execution or collaboration context owned by a `DatabaseDO` (stored in `_sessions/<ses_id>`) with **zero or more human participants**:
@@ -62,7 +62,7 @@ An `AgentSession` represents a stateful execution or collaboration context owned
 | **Copilot** | `["usr_alice"]` (1 human) | Interactive coding or assistant session |
 | **Multiplayer** | `["usr_alice", "usr_bob"]` (N humans) | Shared workspace where multiple humans & agents collaborate over LiveQuery |
 
-- Requests may bind a session via `X-Flamingo-Session: ses_...`, Cap'n Web `database(dbId, { sessionId })`, or OAuth token `ses` claim.
+- Requests may bind a session via `X-Flamingo-Session: ses_...`, Cap'n Web `site(siteId, { sessionId })`, or OAuth token `ses` claim.
 - `DatabaseDO` verifies the caller is either the session's `agentId` or listed in `session.participants` before populating `auth.session`.
 - Adding/removing human participants mutates `_sessions/<ses_id>` atomically and triggers LiveQuery re-evaluation for subscribed clients.
 - **Unforgeable `$identity` Tokens & Provenance (`createdBy` / `updatedBy`):** Every record automatically receives server-minted, unforgeable `createdBy` (immutable) and `updatedBy` identity stamps. Within an active `AgentSession`, writers may also stamp arbitrary `$identity` fields via `{ "$identity": true }` (`op.identity()`). Each stamp is AES-256-GCM sealed (per-DB key, AAD bound to `orgId|databaseId|recordPath|fieldPath`) + Ed25519 signed (per-session keypair), refreshes live session `participants` on read, and rejects forged, modified, or transplanted tokens with `IDENTITY_FORGERY` (`403`).
@@ -127,7 +127,7 @@ An app can vouch for its own users, who then see and make Flamingo pages without
 
 | | Formula | For the issuer `https://d7.semistrict.com` |
 | :--- | :--- | :--- |
-| Organization | `tnt_` + first 20 hex digits of SHA-256(`<iss>\|org\|<org.id>`) | `gh_org_42` → `tnt_720a7b4e152f8ed98f18` |
+| Organization | `org_` + first 20 hex digits of SHA-256(`<iss>\|org\|<org.id>`) | `gh_org_42` → `org_720a7b4e152f8ed98f18` |
 | User | `usr_` + first 24 hex digits of SHA-256(`<iss>\|<sub>`) | `gh:123` → `usr_881ff47b00f8dac05655c4fe` |
 
 **Agents** exchange theirs for an access token (RFC 7523): `POST /oauth/token`, form-encoded, `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=...`. The answer is an opaque bearer token for `/mcp`, acting as the user, with the default MCP scopes (never `org:manage` or `connections:manage`), for 15 minutes and without a refresh token: the next assertion is one.
@@ -140,14 +140,14 @@ An app can vouch for its own users, who then see and make Flamingo pages without
 
 ## Authorization Model (Security Rules)
 
-Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.
+Every site stores one active rules source deployed via Git (`flamingo.rules`: top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, API/binding invocation, and LiveQuery push via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Author rules in `flamingo.rules`, test with `flamingo dev` / `rules_inspect({ action: "test" })`, and deploy via `flamingo deploy` / `git push`.
 
 ### Language & Semantics
 
 - **Structure:** top-level `function` declarations and `match` blocks; nothing else. There is no header or wrapper: match paths are database-relative (`match /users/{userId}`).
 - **OR semantics:** a request is allowed when **any** `allow` statement in **any** matching `match` block evaluates to `true`. Everything else is denied.
 - **No cascading:** `match /users/{userId}` does not cover `users/u1/notes/n1`; nest a `match` or use a recursive wildcard. A top-level `match /{document=**}` is a **global rule** covering every document (see below).
-- **Namespaced collections:** a collection segment may be `namespace:name` (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`). The reserved `flamingo:pages` hosted site is matched as `/flamingo:pages/{pageId}`.
+- **Namespaced collections:** a collection segment may be `namespace:name` (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`). Reserved `flamingo:` paths cover `flamingo:comments/{commentId}`, `flamingo:apis/{api}`, and `flamingo:bindings/{name}`.
 - **Wildcards:** `{name}` binds one segment. `{name=**}` binds zero or more segments as a `path`, may appear mid-path (`match /{path=**}/comments/{id}` for collection-group queries), at most one per `match`.
 - **Methods:** `read` = `get` + `list`; `write` = `create` + `update` + `delete`.
 - **Functions** with `let` bindings; `get()`, `exists()`, `getAfter()`, `existsAfter()` take database-relative document paths — `get(/rooms/$(roomId)).data.members`, `exists(/admins/$(request.auth.uid))` — at most 10 distinct documents per request (a query's documents share one budget; reading the same document again is free). A non-document path (odd segment count) is an evaluation error: `'/admins' is not a document path (/collection/docId/...)`.
@@ -175,16 +175,15 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 
 ### Privileged Bypass
 
-Callers holding `owner` (database `_db_roles`) or `admin` (org `MemberDO`) and service principals **bypass rules** (trusted server access). Whoever creates a database is its owner, so the creator can always read, write, and edit pages.
+Callers holding `owner` (site `_db_roles`) or `admin` (org `MemberDO`) and service principals **bypass rules** (trusted server access). Whoever creates a site is its owner, so the creator can always read, write, and deploy via Git.
 
 ### Default Rules
 
-Every new database starts with (`DEFAULT_RULES_SOURCE` in `packages/core/src/rules/defaults.ts`):
+Every new site starts with (`DEFAULT_RULES_SOURCE` in `packages/core/src/rules/defaults.ts`):
 
 ```rules
-// Every member of this database's organization can read every document,
-// including the hosted site under /flamingo:pages.
-// Writes need no rule: the database's owners bypass Security Rules,
+// Every member of this site's organization can read every document.
+// Writes need no rule: the site's owners bypass Security Rules,
 // and everyone else is denied.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -193,14 +192,14 @@ match /{document=**} {
 
 Good defaults for most apps:
 
-- Every organization member reads every document — all collections at any depth, including the `flamingo:pages` hosted site. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- Writes need no rule: the database's owners, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
-- Hosted pages act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default).
-- Outside APIs (`flamingo:apis`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }`. `read`/`write` never grant it; owners bypass as usual.
+- Every organization member reads every document — all collections at any depth. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
+- Writes need no rule: the site's owners, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
+- Hosted sites act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default).
+- Outside APIs (`apis/*.jsonc`) and stored bindings (`bindings/*.ts`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }` and `match /flamingo:bindings/<NAME> { allow invoke: if ...; }`. `read`/`write` never grant it; owners bypass as usual.
 
 ### Global Rules: Start Broad, Add What Differs
 
-A top-level `match /{document=**}` applies to every document in every collection at any depth (including `flamingo:pages`), and top-level `function`s are visible in every `match`. The recommended shape is to keep the global read rule and add only what differs — usually write rules for the collections people and agents edit:
+A top-level `match /{document=**}` applies to every document in every collection at any depth, and top-level `function`s are visible in every `match`. The recommended shape is to keep the global read rule and add only what differs — usually write rules for the collections people and agents edit:
 
 ```rules
 function isOrgMember() {
@@ -309,9 +308,8 @@ match /audit/{entryId} {
 - `indexedFields` opts fields into equality indexes (nothing is indexed otherwise): `[{ "match": "tasks/{taskId}", "fields": ["status"] }]`; see [data-model.md](data-model.md).
 - `fullTextFields` opts string fields into full-text search (see [data-model.md](data-model.md)).
 - `rules_inspect({ action: "get" })` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`.
-- `rules_inspect({ action: "plan" })` validates a bundle without applying it: `{ valid, diagnostics: [{ message, line, column }], indexCount, indexedFieldCount }`.
-- `rules_manage({ action: "apply" })` with invalid rules fails with `INVALID_RULES` (`400`, `details.diagnostics`).
-- CLI: `npx @semistrict/flamingo rules pull [--out flamingo.rules] [--indexes flamingo.indexes.json]`, `npx @semistrict/flamingo rules push <rules> [--indexes file] [--dry-run] [--checkpoint]` (`<rules>` is source, or a JSON AST if it ends in `.json`; without `--indexes` the current indexes are kept), `npx @semistrict/flamingo rules fmt <rules> --ast`, and `npx @semistrict/flamingo rules fmt <rules>` (offline).
+- Invalid `flamingo.rules` or index specs in `flamingo.jsonc` reject the Git push (`INVALID_RULES`, `details.diagnostics`) before activation.
+- CLI: `npx @semistrict/flamingo rules fmt flamingo.rules [--ast]` (offline), `npx @semistrict/flamingo rules status`, `npx @semistrict/flamingo rules test <method> <path> [--rules flamingo.rules]`, `npx @semistrict/flamingo rules audit`, and `npx @semistrict/flamingo deploy` (or `git push`) to deploy rules and indexes atomically.
 
 ---
 
@@ -336,9 +334,9 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 | `PATCH /v1/superadmin/bouncer/orgs/:orgId` | Update any Bouncer organization (`{ name?, slug?, domains?, auto_join_domains? }`) |
 | `GET /v1/superadmin/bouncer/orgs/:orgId/members` | List members of any Bouncer organization (pairwise `user_sub` + Flamingo `displayName`) |
 | `GET /auth/impersonate` / `POST /auth/impersonate/stop` | Bouncer-native admin impersonation (`impersonation_supported: true` in `bouncer.json`): re-authenticates & confirms at Bouncer, issues RFC 8693 `act` tokens, and stops/revokes via `/auth/impersonate/stop` |
-| `GET /v1/superadmin/orgs/:orgId/databases` | Databases of any organization |
-| `PUT` / `DELETE /v1/superadmin/orgs/:orgId/databases/:databaseId/template` | Publish a database as a template (`{ title, description, visibility: "org" \| "public" }`) or unpublish it. Public templates can be promoted under slugs with the `FEATURED_TEMPLATES` var (`{ "<slug>": "<orgId>/<databaseId>" }`), which powers one-click `GET /templates/<slug>/use` links. |
-| `POST /v1/superadmin/orgs/:orgId/databases/:databaseId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |
+| `GET /v1/superadmin/sites` | Sites across all organizations |
+| `GET /v1/superadmin/orgs/:orgId/sites` | Sites of any organization |
+| `POST /v1/superadmin/orgs/:orgId/sites/:siteId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |
 
 ## Agent Verification Tools (No Silent Failures)
 

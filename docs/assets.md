@@ -5,10 +5,10 @@ Flamingo models binary files as **first-class document fields** (`{ "$asset": "a
 ## Object Key Layout
 
 ```
-orgs/{orgId}/dbs/{databaseId}/assets/{assetId}.{keyId}    a file, under a key derived from data key {keyId}
-site-previews/{orgId}/{databaseId}.{keyId}.png            the console's screenshot of the database's site
-orgs/{orgId}/dbs/{databaseId}/assets/{assetId}            legacy: stored without a key, before every database encrypted its data
-site-previews/{orgId}/{databaseId}.png                    legacy, likewise
+orgs/{orgId}/sites/{siteId}/assets/{assetId}.{keyId}      a file, under a key derived from data key {keyId}
+site-previews/{orgId}/{siteId}.{keyId}.png                the console's screenshot of the site
+orgs/{orgId}/sites/{siteId}/assets/{assetId}              legacy: stored without a key, before every site encrypted its files
+site-previews/{orgId}/{siteId}.png                        legacy, likewise
 ```
 
 Every file has its own object: nothing is shared between files, so no upload can stand in for another file's bytes.
@@ -43,7 +43,7 @@ Every file is limited to **5 GiB** (`MAX_ASSET_BYTES`, `packages/protocol/src/li
 ### Mode A: Two-Phase Upload (Default)
 Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. The Worker streams the bytes into R2 (never through `DatabaseDO` memory), under the object's key.
 
-1. **Create Upload Intent:** `POST /v1/orgs/:org/dbs/:db/assets/intents`
+1. **Create Upload Intent:** `POST /v1/orgs/:org/sites/:site/assets/intents`
    ```json
    {
      "filename": "report.pdf",
@@ -106,7 +106,7 @@ A file larger than one part (`UPLOAD_PART_BYTES`, 32 MiB, `apps/cloudflare/src/a
 ### Mode B: Single-Step Proxy Upload (Small Artifacts `< 1 MiB`)
 Designed for runtime agents and MCP tool workflows uploading small artifacts (JSON outputs, screenshots, patches) in one round-trip:
 
-- `POST /v1/orgs/:org/dbs/:db/assets/upload` (raw bytes or `multipart/form-data`, max **1,048,576 bytes**; larger payloads fail with `ASSET_TOO_LARGE` and hint Mode A).
+- `POST /v1/orgs/:org/sites/:site/assets/upload` (raw bytes or `multipart/form-data`, max **1,048,576 bytes**; larger payloads fail with `ASSET_TOO_LARGE` and hint Mode A).
 - The Worker hands the bytes to `DatabaseDO.uploadSmallAsset`, which stores the object under its key, records the verified staging row, and returns `{ assetId, status: "staged_verified", sizeBytes, sha256 }` ready to bind to any record. The inline MCP upload (`assets_write({ action: "upload", contentBase64 })`) and partial text edits (`assets_write({ action: "edit" })`) write through the same path.
 
 ## Automatic Download URL Expansion on Read
@@ -142,4 +142,4 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 
   **It claims what it deletes.** One `transactionSync()` decides, at that moment, which files are still collectable (at most 500 per run), removes their rows and queues their objects in `_object_deletes` (an unfinished multipart upload's object through its `aborting` upload row instead, which aborts the storage upload before deleting the object). Only then is storage touched, from the durable queue (`AssetStore.abortMultipartUpload`, `AssetStore.delete`; neither needs a key), along with what re-encryption queued (its grace period passed) and aborts still to succeed. A record referencing a file while GC waits on storage makes it `committed` again, so it is not claimed and keeps its bytes; a write referencing a file GC has already claimed is refused (`ASSET_NOT_UPLOADED`), so no record ever names a deleted file.
 
-**Rollbacks find their files.** A rollback (`database_manage({ action: "rollback" })`) restores the database's SQLite state as it was at the checkpoint, `_assets` rows included, but not object storage, and it reaches back the restore window at most (an older checkpoint is refused: `INVALID_QUERY`, `details.reason: "checkpoint_expired"`). Every object a record of a restorable checkpoint can reference is kept for that long (the invariant and how each deletion keeps to it are stated in `apps/cloudflare/src/dos/database-objects.ts`): an orphaned file keeps its row and object for the whole window after its last reference went, so rolling back to a checkpoint from when a record still referenced it brings back the reference and a file that is still there. Files never committed to a record (expired intents, aborted uploads) are not restorable content and go when they expire. Objects that re-encryption replaces are named only by checkpoints that cannot be restored (see [encryption](../apps/cloudflare/src/docs/encryption.md)). Should a restored record still reference a file whose object is gone (e.g. deleted from the bucket by hand), downloads of it answer `NOT_FOUND`, and a hosted page backed by it answers `NOT_FOUND` with a hint to publish it again, never an internal error.
+**Rollbacks find their files.** A rollback (`site_manage({ action: "rollback" })`) restores the database's SQLite state as it was at the checkpoint, `_assets` rows included, but not object storage, and it reaches back the restore window at most (an older checkpoint is refused: `INVALID_QUERY`, `details.reason: "checkpoint_expired"`). Every object a record of a restorable checkpoint can reference is kept for that long (the invariant and how each deletion keeps to it are stated in `apps/cloudflare/src/dos/database-objects.ts`): an orphaned file keeps its row and object for the whole window after its last reference went, so rolling back to a checkpoint from when a record still referenced it brings back the reference and a file that is still there. Files never committed to a record (expired intents, aborted uploads) are not restorable content and go when they expire. Should a restored record still reference a file whose object is gone (e.g. deleted from the bucket by hand), downloads of it answer `NOT_FOUND`, never an internal error.

@@ -99,15 +99,19 @@ Let your agent propose risky actions (sending emails, issuing refunds, deploying
 
 ## 4. White-Label Live UI Hosting (Optional)
 
-If you don't want to host a separate frontend for your end users, publish your app directly into `flamingo:pages` and set **`hideChrome: true`** on your HTML page document:
+If you don't want to host a separate frontend for your end users, commit your app under `site/` and set **`hideChrome: true`** under `"site"` in `flamingo.jsonc`, then deploy with `npx @semistrict/flamingo deploy`:
 
-```json
+```jsonc
+// flamingo.jsonc
 {
-  "route": "/",
-  "contentType": "text/html; charset=utf-8",
-  "hideChrome": true,
-  "spaFallback": true,
-  "asset": { "$asset": "ast_index_html" }
+  "schemaVersion": 1,
+  "name": "customer-portal",
+  "rules": "flamingo.rules",
+  "site": {
+    "dir": "site",
+    "spa": true,
+    "hideChrome": true
+  }
 }
 ```
 
@@ -119,6 +123,6 @@ With `hideChrome: true`, Flamingo does **not** show its top bar — end users on
 
 When deploying an agent for end users:
 
-1. Register a dedicated runtime agent in **Settings → Agents** in the Flamingo Console with only the scopes it needs (e.g. `data:read`, `data:write`, `sessions:write` — omit `rules:write` and `db:delete` so the agent can never weaken its own guardrails!).
-2. Grant it a custom database role (like `agent_worker`) instead of `owner`, so your Security Rules apply to it strictly (owners bypass rules).
+1. Register a dedicated runtime agent in **Settings → Agents** (`/console/settings/agents`) with only the scopes it needs (e.g. `data:read`, `data:write`, `sessions:write` — omit `site:manage` and `rules:write` so the agent can never weaken its own guardrails!).
+2. Grant it a custom site role (like `agent_worker`) instead of `owner`, so your Security Rules apply to it strictly (owners bypass rules).
 3. Run `rules_inspect(audit)` and `rules_inspect(test)` (simulating both an end user and the runtime agent) before launching.

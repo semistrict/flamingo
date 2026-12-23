@@ -26,7 +26,7 @@ A collection segment may carry a namespace: `namespace:name`, e.g. `crm:contacts
 
 Namespaces keep collections from different features or agents apart, and the same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in field settings such as `indexedFields` (`crm:contacts/{contactId}`).
 
-The `flamingo:` namespace is reserved for Flamingo's built-in top-level collections: `flamingo:pages`, the [hosted site](hosted-sites.md), `flamingo:apis`, the [outside APIs pages may call](page-apis.md), and `flamingo:bindings`, the [stored bindings](code.md) exposed as `env.<NAME>` in `code_execute` and `db.env()`. Any other `flamingo:` collection, or a nested built-in collection, fails with `INVALID_QUERY`.
+The `flamingo:` namespace is reserved for Flamingo's built-in system paths: `flamingo:comments` (the only reserved runtime data collection, storing built-in hosted-page comments), plus `flamingo:apis/<id>` ([outside APIs](page-apis.md)) and `flamingo:bindings/<NAME>` ([stored bindings](code.md)) which are deployed via Git and referenced in Security Rules (`allow invoke`). Writing to any other `flamingo:` collection, or nesting a built-in collection, fails with `INVALID_QUERY`.
 
 ## Record Envelope
 
@@ -63,7 +63,7 @@ Every stored document is returned wrapped in a standard envelope:
 | :--- | :--- |
 | `{ "$asset": "ast_..." }` | Reference to an uploaded binary or text file; automatically expanded with a signed download URL on read. |
 | `{ "$ref": "projects/prj_1", "$onDelete": "cascade" \| "restrict" \| "nullify" \| "none" }` | Typed reference to another document in the same database with referential delete behavior. |
-| `{ "$dbRef": "site_...", "path": "reports/q4" }` | Reference to another database (or a document inside it) within the same organization. Automatically enriched with `name` and `linkedAt`. |
+| `{ "$siteRef": "site_...", "path": "reports/q4" }` | Reference to another site (or a document inside its database) within the same organization. Automatically enriched with `name` and `linkedAt`. |
 | `{ "$ts": "2026-12-05T01:00:00.000Z" }` | ISO-8601 timestamp value (produced by `op.serverTimestamp()`). |
 | `{ "$actor": "caller" }` | Unforgeable server-stamped caller summary, resolved before Security Rules run into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }`. |
 | `{ "$identity": "idn_..." }` | Server-minted, cryptographically verified actor provenance stamp (produced by `op.identity()`). |
@@ -144,11 +144,12 @@ const tree = await db.queryTree("channels/dev", {
 
 A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score), **holding at most 16 MiB** as stored (`MAX_QUERY_SCAN_BYTES`: their bodies, plus the vectors a vector search scores). One that needs more fails with `SCAN_LIMIT_EXCEEDED` before reading any of them, instead of returning partial results. A single document of the largest size (1 MiB) always fits; many large documents may not, so keep large values in files (`$asset` fields) rather than in documents you query in bulk. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
 
-Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_manage({ action: "apply" })` (existing documents are backfilled in the background, in batches; a small database is done when `rules_manage` returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in `flamingo.jsonc` and deploy via Git (`flamingo deploy` / `git push`; existing documents are backfilled in the background, in batches; a small database is done when the push returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
 
-```json
+```jsonc
+// flamingo.jsonc
 {
-  "rules": "match /tasks/{taskId} { allow read: if request.auth.token.flamingo.org_member == true; }",
+  "rules": "flamingo.rules",
   "indexedFields": [
     { "match": "tasks/{taskId}", "fields": ["status", "address.city"] }
   ]
@@ -159,7 +160,7 @@ Without an index, the candidates are every document in the queried collection (o
 - An equality filter on a declared field (`status: "open"` or `status: { $eq: "open" }`, at the top level or inside `$and`) then reads only the matching documents. Equality on `id` always reads just that document.
 - The index must cover **every** document the query could match: `tasks/{taskId}` serves queries on `tasks`, and `users/{userId}/notes/{noteId}` serves every user's `notes`. Collection-group queries are served only by `{document=**}`; recursive subtree queries are never index-served.
 - Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes.
-- `rules_inspect(plan)` rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
+- Git push validation rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
 
 `explain: true` returns `{ indexUsed, rowsScanned, scanLimit, bytesScanned, scanLimitBytes, rulesChecked, opsCharged }`. When a query hits a limit, its error says which (`reason`: `documents` or `bytes`) and how to fix it:
 
@@ -178,15 +179,16 @@ Without an index, the candidates are every document in the queried collection (o
 }
 ```
 
-Add `suggestedIndexedFields` to your bundle's `indexedFields` and re-apply it; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection. Over the byte limit (`"reason": "bytes"`), the same fixes apply, or move large values out of the documents into files.
+Add `suggestedIndexedFields` to `indexedFields` in `flamingo.jsonc` and deploy via Git; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection. Over the byte limit (`"reason": "bytes"`), the same fixes apply, or move large values out of the documents into files.
 
 ## Opt-In Full-Text & Vector Search
 
-Equality indexes are declared with `indexedFields` (above). You can also opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_manage({ action: "apply" })` (existing records are backfilled automatically):
+Equality indexes are declared with `indexedFields` (above). You can also opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in `flamingo.jsonc` and deploy via Git (existing records are backfilled automatically):
 
-```json
+```jsonc
+// flamingo.jsonc
 {
-  "rules": "match /channels/{channelId}/threads/{threadId} { allow read, write: if request.auth.token.flamingo.org_member == true; }",
+  "rules": "flamingo.rules",
   "fullTextFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"] }
   ],
@@ -233,4 +235,4 @@ const similar = await db.collectionGroup("threads").query({
 ## Batches & Idempotency
 
 - Execute up to **100** `create`, `update`, and `delete` operations atomically in a single `batch()` call.
-- Pass an `idempotencyKey` on `create`, `update`, `delete`, `batch`, or `rulesApply` so retries safely replay the original result without duplicating writes.
+- Pass an `idempotencyKey` on `create`, `update`, `delete`, or `batch` so retries safely replay the original result without duplicating writes.

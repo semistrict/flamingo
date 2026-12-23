@@ -41,14 +41,14 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target; or a full-text `search` naming fields no `fullTextFields` entry declares (the hint says what to add) |
 | `INDEX_REQUIRED` | 400 | No | Reserved for queries that need a composite index (`details.requiredIndex`); not currently returned |
-| `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents (`details.reason: "documents"`), or documents holding more than 16 MiB (`details.reason: "bytes"`). Add `details.suggestedIndexedFields` to the rules bundle's `indexedFields` (`rules_inspect(plan)` → `rules_manage(apply)`), filter by equality on one of `details.indexableFields`, or query a narrower subcollection; for `bytes`, you can also move large values out of the documents into files |
+| `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents (`details.reason: "documents"`), or documents holding more than 16 MiB (`details.reason: "bytes"`). Add `details.suggestedIndexedFields` to `indexedFields` in `flamingo.jsonc` and deploy via Git, filter by equality on one of `details.indexableFields`, or query a narrower subcollection; for `bytes`, you can also move large values out of the documents into files |
 | `INDEX_REBUILDING` | 503 | Yes | The database is rebuilding its indexes (after you changed `indexedFields`, `fullTextFields`, or `vectorFields`), and this query cannot be answered completely until it finishes: a full-text search, or an equality query over a scan limit (5,000 documents or 16 MiB) that the new index will serve. Retry with backoff, usually within seconds to minutes |
 | `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
 | `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
 | `QUOTA_EXCEEDED` | 429 | Yes | Organization operation or storage quota exhausted |
 | `RATE_LIMITED` | 429 | Yes | Temporary request rate limit hit; retry with exponential backoff |
 | `SUBSCRIPTION_OVERFLOW` | 429 | Yes | LiveQuery skipped updates (rate limit or compacted `afterSeq` backlog); resync with `includeInitial: true` |
-| `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
+| `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`apis/*.jsonc`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
 | `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, the npm CDN, or Google Fonts could not be reached |
 | `CODE_ERROR` | 422 | No | [`code_execute` code or a stored binding](code.md) threw (or could not run); `details: { binding?, method?, error, stack, logs? }`. Fix the code or its arguments; check `env` with `code_describe` |
 | `CODE_TIMEOUT` | 504 | Yes | Code ran out of time (60 s per run or binding call) or CPU (30 s); `details: { binding?, timeoutMs }`. Do less per run |
@@ -61,7 +61,7 @@ Flamingo tracks usage per organization, database, principal, and session across:
 - `rt.event`, `rt.conn_sec` (realtime events and connection seconds)
 - `asset.ingress_bytes`, `asset.storage_byte_hours`, `asset.egress_ops`
 - `mcp.tool_call`
-- `api.call` (requests to outside APIs installed in `flamingo:apis`)
+- `api.call` (requests to outside APIs declared in `apis/*.jsonc`)
 - `code.execute` (`code_execute` runs) and `binding.open` (stored binding instances a run starts)
 
 Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `org_inspect({ section: "usage" })` over MCP.

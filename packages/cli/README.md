@@ -4,8 +4,11 @@ Run the CLI with Node.js 22 or newer. No global install is needed.
 
 ```sh
 npx @semistrict/flamingo --help
+npx @semistrict/flamingo init my-app
+cd my-app
+npx @semistrict/flamingo dev           # local SQLite emulator + live site from disk
 npx @semistrict/flamingo login --server https://flamingo.semistrict.com
-npx @semistrict/flamingo org inspect
+npx @semistrict/flamingo deploy --create
 ```
 
 `login` always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to your user config so subsequent commands use it automatically.

@@ -1,6 +1,6 @@
-# Outside APIs & Connections Hub (`flamingo:apis`)
+# Outside APIs & Connections Hub (`apis/*.jsonc`)
 
-Hosted pages ([`flamingo:pages`](hosted-sites.md)) cannot reach the network themselves. To let a page call GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic, Cloudflare, AWS, or your own HTTPS service, a database owner **installs** the API in the database's `flamingo:apis` collection. Pages then call it with `site.apis.open(name).fetch()` (or `site.fetch()`), and Flamingo forwards each request with the credential added. **Pages never see API keys, client secrets, or tokens.**
+Hosted pages ([Live Sites](hosted-sites.md)) cannot reach the network themselves. To let a site call GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic, Cloudflare, AWS, or your own HTTPS service, a site owner **declares** the API in Git (`apis/<id>.jsonc` or inline under `"apis"` in `flamingo.jsonc`) and deploys via `flamingo deploy` / `git push`. Pages then call it with `site.apis.open(name).fetch()` (or `site.fetch()`), and Flamingo forwards each request with the credential added. **Pages never see API keys, client secrets, or tokens.**
 
 ```ts
 import { createSiteClient } from "/__flamingo/client.js";
@@ -65,24 +65,17 @@ For an endpoint that needs no credential (such as a public dataset like USGS), u
 For shared OAuth clients, service keys, and keyless AWS OIDC roles across databases:
 
 1. **A maintainer registers the connection once** in **Settings → Connections** or via `connections_manage`. Choose a preset (or `custom`), auth mode (`oauth2`, `service`, or `aws_oidc`), and connection name. For OAuth, register the displayed redirect URI with the provider and supply the Client ID and Client Secret. Use **Maintainers** to delegate approval and rotation to other org members.
-2. **A database owner declares the API explicitly** via `apis_manage` (or in `flamingo.jsonc` / `apis/*.jsonc`):
+2. **A site owner declares the API explicitly in Git** (`apis/<id>.jsonc` or under `"apis"` in `flamingo.jsonc`) and deploys via `flamingo deploy` / `git push`:
 
-```json
+```jsonc
+// apis/github.jsonc
 {
-  "tool": "apis_manage",
-  "arguments": {
-    "siteId": "db_your_database",
-    "action": "install",
-    "id": "github",
-    "api": {
-      "name": "GitHub",
-      "hosts": ["api.github.com"],
-      "auth": {
-        "type": "connection",
-        "name": "github",
-        "scopes": ["repo", "read:user"]
-      }
-    }
+  "name": "GitHub",
+  "hosts": ["api.github.com"],
+  "auth": {
+    "type": "connection",
+    "name": "github",
+    "scopes": ["repo", "read:user"]
   }
 }
 ```
@@ -192,13 +185,13 @@ secret-tool get openai-key | npx @semistrict/flamingo connections create \
 npx @semistrict/flamingo connections test --name github
 ```
 
-3. **Install the API declaration** on a database:
+3. **Declare the API in Git (`apis/github.jsonc`) and deploy:**
 
 ```sh
-npx @semistrict/flamingo apis install \
-  --site "$DB" \
-  --id github \
-  --api '{"name":"GitHub","hosts":["api.github.com"],"auth":{"type":"connection","name":"github","scopes":["repo","read:user"]}}'
+# apis/github.jsonc:
+# {"name":"GitHub","hosts":["api.github.com"],"auth":{"type":"connection","name":"github","scopes":["repo","read:user"]}}
+git add apis/github.jsonc && git commit -m "Add GitHub API"
+npx @semistrict/flamingo deploy
 ```
 
 4. **Inspect and approve the pending grant** (each request in `connections inspect` includes a ready-to-review `approval` payload pinned to the current `revision` and `generation`; add `--automated` only when granting service-key or `aws_oidc` access to agents or stored bindings):
@@ -208,7 +201,7 @@ npx @semistrict/flamingo connections inspect
 npx @semistrict/flamingo connections grant \
   --name github \
   --revision "$REV" \
-  --database-id "$DB" \
+  --site "$SITE" \
   --api github \
   --generation "$GEN"
 ```
@@ -216,7 +209,7 @@ npx @semistrict/flamingo connections grant \
 5. **Connect personal OAuth accounts** (for OAuth connections):
 
 ```sh
-npx @semistrict/flamingo connections connect --site "$DB" --api github
+npx @semistrict/flamingo connections connect --site "$SITE" --api github
 ```
 
 6. **Full lifecycle actions** (all mutating operations take `--name` and the latest `--revision` from `connections inspect`):
@@ -230,9 +223,9 @@ npx @semistrict/flamingo connections connect --site "$DB" --api github
 
 For **Custom API** registrations (`preset: "custom"` or omitted), pass `--registration` with `kind: "header"`, `"bearer"`, `"basic"`, `"headers"`, or `"query"`, or `kind: "oauth2"` with `clientId`, `authorizeUrl`, and `tokenUrl` on the exact HTTPS API or issuer origin (use `connections_manage({ action: "discover", issuer })` to inspect OIDC/OAuth metadata).
 
-## Database-Local API Credentials
+## Site-Local API Credentials
 
-Database-local API documents continue to work for single-database setups. Only database owners can install, change, or remove APIs; agents use `apis_manage({ action: "install", ... })`.
+Site-local API manifests (`apis/<id>.jsonc`) continue to work for single-site setups. Commit the manifest with secret fields set to `null` (never commit plaintext secrets to Git), deploy via `flamingo deploy` / `git push`, and populate the runtime secret into SQLite `_secrets` via `apis_manage({ action: "request_secret", ... })` (or `npx @semistrict/flamingo apis request-secret`):
 
 ```json
 {
@@ -312,15 +305,15 @@ Writing the marker back unchanged keeps the stored value, so updating other fiel
 
 ### Letting a Person Type the Secret
 
-An agent should not handle secrets it does not already hold. Instead it calls `apis_manage({ action: "request_secret", ... })` and gives the returned one-time link to a database owner, who types the value into a Flamingo page:
+An agent should not handle secrets it does not already hold — and secrets never go into Git. Instead, declare the secret field as `null` in `apis/<id>.jsonc`, deploy via Git, and call `apis_manage({ action: "request_secret", ... })` to give a site owner a one-time link to enter the secret into SQLite `_secrets`:
 
-1. `apis_manage({ action: "install", ... })` with the secret field set to `null`.
-2. `apis_manage({ action: "request_secret", siteId, path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
+1. Commit `apis/stripe.jsonc` with `"Authorization": null` and run `npx @semistrict/flamingo deploy`.
+2. Call `apis_manage({ action: "request_secret", siteId, path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` (or `npx @semistrict/flamingo apis request-secret flamingo:apis/stripe auth.headers.Authorization`) — returns a link valid for one hour.
 3. The owner opens the link (signed in) and saves the value; `apis_manage({ action: "list", siteId })` then shows `{ "$secret": true }`. Each link works once.
 
 ## Who Can Call an API
 
-By default only database owners can call an installed API. Allow others with the `invoke` method in Security Rules:
+By default only site owners can call a deployed API. Allow others with the `invoke` method in `flamingo.rules`:
 
 ```rules
 match /flamingo:apis/{api} {
@@ -328,13 +321,13 @@ match /flamingo:apis/{api} {
 }
 ```
 
-`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. To allow some APIs and not others, name each in the path (`match /flamingo:apis/weather { ... }`). Rules see the API document as `resource`, with secrets as markers.
+`invoke` is separate from `read` and `write`: readers of the site's database do not automatically get to spend your API credentials. To allow some APIs and not others, name each in the path (`match /flamingo:apis/weather { ... }`). Rules see the API manifest as `resource`, with secrets as markers.
 
 ## Agents, Stored Bindings, and Servers
 
-Agents, stored bindings, and HTTP clients can call installed APIs too:
+Agents, stored bindings, and HTTP clients can call deployed APIs too:
 
-- **Stored bindings (`flamingo:bindings`):** call native `fetch(url, { headers: { "X-Flamingo-Api": "<apiId>" } })` directly (requires `automated: true` on the org connection grant for service-key and `aws_oidc` connections).
+- **Stored bindings (`bindings/*.ts`):** call native `fetch(url, { headers: { "X-Flamingo-Api": "<apiId>" } })` directly (requires `automated: true` on the org connection grant for service-key and `aws_oidc` connections).
 - **MCP:** `apis_fetch({ siteId, url, api, method, headers, body })`.
 - **HTTP:** `ANY /v1/orgs/:orgId/sites/:siteId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope; pass `X-Flamingo-Api` when multiple APIs share a host).
 
@@ -343,13 +336,11 @@ Agents, stored bindings, and HTTP clients can call installed APIs too:
 | Tool | Purpose |
 | :--- | :--- |
 | `connections_catalog` | Browse provider presets, hosts, auth modes, and setup links. |
-| `connections_inspect` | List org connections, pending database requests, grants, linked accounts, and members. |
+| `connections_inspect` | List org connections, pending site requests, grants, linked accounts, and members. |
 | `connections_manage` | `create`, `discover`, `test`, `rotate`, `delete`, `maintainers`, `grant`, `revoke`, `suspend`, `resume`, `disconnect`, `disconnect_here`. |
-| `connections_connect` | Mint a browser link for personal OAuth consent on an installed connection. |
-| `apis_manage` (`action: "install"`) | Install or replace an API with an explicit `api` object (`hosts`, optional `paths`/`methods`, `auth`). |
-| `apis_manage` (`action: "list"`) | Installed APIs (secrets as markers) and whether each OAuth API is connected for you. |
-| `apis_manage` (`action: "remove"`) | Uninstall an API, deleting its secrets and every OAuth connection. |
-| `apis_fetch` | Call an installed API as yourself. |
-| `apis_manage` (`action: "request_secret"`) | One-time link for a person to type a secret into a document field. |
+| `connections_connect` | Mint a browser link for personal OAuth consent on a deployed connection. |
+| `apis_manage` (`action: "list"`) | Inspect Git-deployed APIs (secrets as markers) and whether each OAuth API is connected for you. |
+| `apis_manage` (`action: "request_secret"`) | Mint a one-time 1-hour link for a site owner to type a secret into SQLite `_secrets` for an API field. |
+| `apis_fetch` | Call a deployed API as yourself. |
 
 Each call through an API counts one `api.call` operation.
