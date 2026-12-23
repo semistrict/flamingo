@@ -4,7 +4,7 @@ import { FlamingoError } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { isSameOriginRequest, jsonError } from "./http.ts";
 import { checkWorkerDeploymentSecrets } from "./lib/startup-secrets.ts";
-import { handleBouncerRequest } from "./bouncer.ts";
+import { handleSignInRequest } from "./sign-in/index.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { handleMcpRequest } from "./mcp-handler.ts";
 import { handleCommandApiRequest } from "./command-api.ts";
@@ -58,7 +58,7 @@ export async function handleWorkerApiRequest(
     }
 
     const accountResponse =
-      (await handleBouncerRequest(request, env)) ??
+      (await handleSignInRequest(request, env)) ??
       (await handleWorkloadIdentityRequest(request, env, url)) ??
       (await handleAuthRequest(request, env, url)) ??
       (await handleSuperadminRequest(request, env, url));

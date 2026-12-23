@@ -18,5 +18,5 @@ export const Route = createFileRoute("/")({
 
 function LandingRoute() {
   const data = Route.useLoaderData();
-  return <LandingView origin={data.origin} bouncerIssuer={data.bouncerIssuer} />;
+  return <LandingView origin={data.origin} signIn={data.signIn} />;
 }

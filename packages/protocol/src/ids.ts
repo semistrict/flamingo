@@ -141,4 +141,6 @@ export const doNames = {
   site: (orgId: string, siteId: string) => `site:${orgId}:${siteId}`,
   /** A pending device login, kept by a `UserDO` of its own until it is redeemed or expires. */
   deviceCode: (userCode: string) => `dev:${userCode}`,
+  /** An organization URL slug (`slug:<orgSlug>`), kept by a `UserDO` of its own for zero-registry lookup. */
+  orgSlug: (slug: string) => `slug:${slug}`,
 } as const;

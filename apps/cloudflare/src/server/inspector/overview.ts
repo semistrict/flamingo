@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
+import { getPublicSignInInfo } from "@/sign-in/index.ts";
 import { serverFnEnv } from "../env.server.ts";
 import {
   EMPTY_RECORDS_PAGE,
@@ -17,13 +18,15 @@ export const getInspectorState = createServerFn({ method: "GET" })
     const request = getRequest();
     const url = new URL(request.url);
     setResponseHeader("Cache-Control", "no-store");
+    const env = serverFnEnv();
+    const signIn = getPublicSignInInfo(env);
     try {
-      const env = serverFnEnv();
       const session = await readServerFnSession(request, env);
       if (!session) {
         return {
           authenticated: false,
           origin: url.origin,
+          signIn,
           session: null,
           overview: null,
           selectedCollection: null,
@@ -43,6 +46,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
       return {
         authenticated: true,
         origin: url.origin,
+        signIn,
         session: null,
         overview: null,
         selectedCollection: null,
@@ -70,7 +74,7 @@ export const listCollectionRecords = createServerFn({ method: "GET" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to query records." };
+          return { ok: false, error: "Sign in to query records." };
         }
         return {
           ok: true,

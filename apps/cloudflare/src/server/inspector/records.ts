@@ -53,7 +53,7 @@ export const createInspectorRecord = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to create records." };
+          return { ok: false, error: "Sign in to create records." };
         }
         const parsed = parseJsonObject(data.dataJson);
         if (!parsed.ok) return parsed;
@@ -81,7 +81,7 @@ export const updateInspectorRecord = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to update records." };
+          return { ok: false, error: "Sign in to update records." };
         }
         const parsed = parseJsonObject(data.dataJson);
         if (!parsed.ok) return parsed;
@@ -104,7 +104,7 @@ export const deleteInspectorRecord = createServerFn({ method: "POST" })
     try {
       const { auth, dbStub } = await requireInspectorContext(data.databaseId);
       if (!auth || !dbStub) {
-        return { ok: false, error: "Sign in with Bouncer to delete records." };
+        return { ok: false, error: "Sign in to delete records." };
       }
       await dbStub.deleteRecord(auth, data.path);
       return { ok: true };
@@ -132,7 +132,7 @@ export const readInspectorAssetText = createServerFn({ method: "GET" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to inspect text assets." };
+          return { ok: false, error: "Sign in to inspect text assets." };
         }
         const asset = (await dbStub.readRecordAssetText(auth, {
           path: data.path,
@@ -178,7 +178,7 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to edit assets." };
+          return { ok: false, error: "Sign in to edit assets." };
         }
         const res = (await dbStub.editRecordAsset(auth, {
           path: data.path,

@@ -1,0 +1,482 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DEVICE_CODE_GRANT_TYPE,
+  doNames,
+  FLAMINGO_CLI_CLIENT_ID,
+  type DeviceAuthorizationResponse,
+  type DeviceLoginTokenResponse,
+} from "@flamingo/protocol";
+import type { Env } from "../src/env.ts";
+import { deriveOrgId, deriveUserId } from "../src/identity-ids.ts";
+import { clearOidcDiscoveryCache, clearOidcProvisionCache, getPublicSignInInfo } from "../src/sign-in/index.ts";
+import { clearOrgSlugCache } from "../src/sites/routing.ts";
+import { handleWorkerApiRequest } from "../src/worker-api.ts";
+import { env } from "./env.ts";
+import { APP_ORIGIN } from "./fake-bouncer.ts";
+import { deployTestSiteHttp } from "./git-site-helper.ts";
+import {
+  fakeOidc,
+  OIDC_CLI_CLIENT_ID,
+  OIDC_CLIENT_ID,
+  OIDC_ISSUER,
+  oidcSessionCookieFrom,
+} from "./fake-oidc.ts";
+
+const EXECUTION_CONTEXT = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+
+function makeOidcEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    ...env,
+    // Zero BOUNCER_* variables configured.
+    BOUNCER_ORIGIN_SEED: undefined,
+    BOUNCER_ISSUER: undefined,
+    BOUNCER_ORGS: undefined,
+    BOUNCER_WAITLIST: undefined,
+    BOUNCER_TEMPORARY_ACCOUNTS: undefined,
+    PUBLIC_ORIGIN: APP_ORIGIN,
+    SITE_SUBDOMAIN_BASE: "flamingo.test",
+    SIGN_IN_PROVIDER: "oidc",
+    OIDC_NAME: "LangSmith",
+    OIDC_ISSUER,
+    OIDC_CLIENT_ID,
+    OIDC_CLI_CLIENT_ID,
+    OIDC_MCP_CLIENT_IDS: "*",
+    OIDC_MCP_SCOPES: "openid offline_access",
+    OIDC_CLAIMS: JSON.stringify({
+      idToken: { orgId: "ls_org_id", orgName: "ls_org_name" },
+      accessToken: { orgId: "organization_id" },
+    }),
+    ...overrides,
+  } as Env;
+}
+
+async function send(oidcEnv: Env, pathOrUrl: string, init?: RequestInit): Promise<Response> {
+  const url = pathOrUrl.startsWith("http") ? pathOrUrl : `${APP_ORIGIN}${pathOrUrl}`;
+  const res = await handleWorkerApiRequest(new Request(url, init), oidcEnv, EXECUTION_CONTEXT);
+  return res ?? new Response("Not Found", { status: 404 });
+}
+
+async function browserSignIn(oidcEnv: Env, returnTo = "/console"): Promise<{ cookie: string; callbackRes: Response }> {
+  const loginRes = await send(oidcEnv, `/auth/login?return_to=${encodeURIComponent(returnTo)}`);
+  expect(loginRes.status).toBe(302);
+  const authUrl = new URL(loginRes.headers.get("Location")!);
+  expect(authUrl.origin).toBe(OIDC_ISSUER);
+  expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(authUrl.searchParams.get("client_id")).toBe(OIDC_CLIENT_ID);
+
+  const txCookie = loginRes.headers.getSetCookie()[0]!.split(";")[0]!;
+  const state = authUrl.searchParams.get("state")!;
+  const code = fakeOidc.issueAuthCode(authUrl);
+
+  const callbackRes = await send(
+    oidcEnv,
+    `/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+    { headers: { Cookie: txCookie } },
+  );
+  const cookie = oidcSessionCookieFrom(callbackRes);
+  if (!cookie) {
+    throw new Error(`OIDC browser sign-in failed: ${callbackRes.status} ${await callbackRes.text()}`);
+  }
+  return { cookie, callbackRes };
+}
+
+describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
+  let restoreFetch: () => void;
+
+  beforeEach(() => {
+    fakeOidc.reset();
+    clearOidcDiscoveryCache();
+    clearOidcProvisionCache();
+    clearOrgSlugCache();
+    restoreFetch = fakeOidc.install();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreFetch();
+  });
+
+  it("advertises provider metadata, flamingo_client_id, scopes, and capabilities without Bouncer", async () => {
+    const oidcEnv = makeOidcEnv();
+    const info = getPublicSignInInfo(oidcEnv);
+    expect(info).toEqual({
+      id: "oidc",
+      name: "LangSmith",
+      issuer: OIDC_ISSUER,
+      configured: true,
+      capabilities: {
+        manageOrgs: false,
+        manageClients: false,
+        temporaryAccounts: false,
+        impersonation: false,
+      },
+    });
+
+    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const res = await send(oidcEnv, path);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        resource: `${APP_ORIGIN}/mcp`,
+        authorization_servers: [OIDC_ISSUER],
+        bearer_methods_supported: ["header"],
+        scopes_supported: ["openid", "offline_access"],
+        flamingo_client_id: OIDC_CLI_CLIENT_ID,
+      });
+    }
+
+    // Bouncer-only management endpoints fail clearly with 403 FORBIDDEN_SCOPE (never 500 BOUNCER_ORIGIN_SEED).
+    const { cookie } = await browserSignIn(oidcEnv);
+    for (const [method, path, body] of [
+      ["POST", "/api/console/orgs", JSON.stringify({ name: "Other" })],
+      ["POST", "/api/console/agents", JSON.stringify({ name: "bot" })],
+      ["POST", "/auth/temporary", "{}"],
+      ["POST", "/auth/switch-org", JSON.stringify({ organization_id: "x" })],
+    ] as const) {
+      const res = await send(oidcEnv, path, {
+        method,
+        headers: {
+          Cookie: cookie,
+          Origin: APP_ORIGIN,
+          "Content-Type": "application/json",
+        },
+        body,
+      });
+      expect(res.status, `${method} ${path}`).toBe(403);
+      const envelope = (await res.json()) as { error: { code: string } };
+      expect(envelope.error.code).toBe("FORBIDDEN_SCOPE");
+    }
+  });
+
+  it("completes browser sign-in with PKCE, preserves deterministic IDs, refreshes, and logs out", async () => {
+    const oidcEnv = makeOidcEnv();
+    const expectedUid = await deriveUserId(OIDC_ISSUER, "ls_user_1");
+    const expectedOrgId = await deriveOrgId(OIDC_ISSUER, "org|ls_org_acme");
+
+    const { cookie, callbackRes } = await browserSignIn(oidcEnv, "/console/sites");
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get("Location")).toBe("/console/sites");
+
+    // /auth/me resolves the provisioned identity and org.
+    const meRes = await send(oidcEnv, "/auth/me", { headers: { Cookie: cookie } });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as {
+      authenticated: boolean;
+      user: { id: string; bouncerSub: string; issuer: string; name: string; orgName: string; roles: string[] };
+      org: { orgId: string; name: string; orgSlug: string | null };
+    };
+    expect(me.authenticated).toBe(true);
+    expect(me.user.id).toBe(expectedUid);
+    expect(me.user.bouncerSub).toBe("ls_user_1");
+    expect(me.user.issuer).toBe(OIDC_ISSUER);
+    expect(me.user.name).toBe("Ada Lovelace");
+    expect(me.org.orgId).toBe(expectedOrgId);
+    expect(me.org.name).toBe("Acme Engineering");
+    expect(me.org.orgSlug).toBe("acme-engineering");
+
+    // Advancing past the 5-minute refresh threshold rotates the session cookie.
+    vi.useFakeTimers({ now: Date.now() + 56 * 60 * 1000, toFake: ["Date"] });
+    const sessionRes = await send(oidcEnv, "/auth/session", { headers: { Cookie: cookie } });
+    expect(sessionRes.status).toBe(200);
+    const refreshedCookie = oidcSessionCookieFrom(sessionRes);
+    expect(refreshedCookie).not.toBeNull();
+    expect(refreshedCookie).not.toBe(cookie);
+    expect(fakeOidc.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token")).toHaveLength(1);
+
+    // Logout clears the session cookie.
+    const logoutRes = await send(oidcEnv, "/auth/logout", { headers: { Cookie: refreshedCookie! } });
+    expect(logoutRes.status).toBe(302);
+    expect(logoutRes.headers.get("Location")).toBe("/");
+    expect(logoutRes.headers.getSetCookie().some((c) => c.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("renders a dedicated error page on failed sign-in instead of redirecting to return_to?error=...", async () => {
+    const oidcEnv = makeOidcEnv({ OIDC_ALLOWED_ORGS: "ls_org_allowed_only" });
+
+    // Provider error on callback renders a dedicated 400 error page (never 302 to return_to).
+    const loginRes = await send(oidcEnv, "/auth/login?return_to=/s/acme-engineering/app/");
+    const txCookie = loginRes.headers.getSetCookie()[0]!.split(";")[0]!;
+    const providerErrRes = await send(
+      oidcEnv,
+      "/auth/callback?error=access_denied&error_description=User+cancelled",
+      { headers: { Cookie: txCookie } },
+    );
+    expect(providerErrRes.status).toBe(400);
+    expect(providerErrRes.headers.get("Location")).toBeNull();
+    expect(providerErrRes.headers.get("Content-Type")).toContain("text/html");
+    const errHtml = await providerErrRes.text();
+    expect(errHtml).toContain("Sign-in failed");
+    expect(errHtml).toContain("User cancelled");
+    expect(errHtml).toContain("prompt=login");
+
+    // Org not in OIDC_ALLOWED_ORGS renders a dedicated 403 error page (no redirect loop).
+    const loginRes2 = await send(oidcEnv, "/auth/login?return_to=/console");
+    const authUrl2 = new URL(loginRes2.headers.get("Location")!);
+    const txCookie2 = loginRes2.headers.getSetCookie()[0]!.split(";")[0]!;
+    const code2 = fakeOidc.issueAuthCode(authUrl2);
+    const deniedOrgRes = await send(
+      oidcEnv,
+      `/auth/callback?code=${encodeURIComponent(code2)}&state=${encodeURIComponent(authUrl2.searchParams.get("state")!)}`,
+      { headers: { Cookie: txCookie2 } },
+    );
+    expect(deniedOrgRes.status).toBe(403);
+    expect(deniedOrgRes.headers.get("Location")).toBeNull();
+    expect(await deniedOrgRes.text()).toContain("not authorized");
+  });
+
+  it("authenticates /mcp bearer JWTs with per-token claim mapping, allowlists, and preserves browser displayName", async () => {
+    const oidcEnv = makeOidcEnv({
+      OIDC_ALLOWED_ORGS: "ls_org_acme",
+      OIDC_MCP_CLIENT_IDS: OIDC_CLI_CLIENT_ID,
+    });
+    const expectedUid = await deriveUserId(OIDC_ISSUER, "ls_user_1");
+    const expectedOrgId = await deriveOrgId(OIDC_ISSUER, "org|ls_org_acme");
+
+    // 1. Browser sign-in stores "Ada Lovelace" in UserDO.
+    await browserSignIn(oidcEnv);
+    const beforeUser = await env.USER_DO.getByName(doNames.user(expectedUid)).getUser();
+    expect(beforeUser?.displayName).toBe("Ada Lovelace");
+
+    // 2. Access token has `organization_id` (different claim from ID token's `ls_org_id`) and NO `name`.
+    const validToken = await fakeOidc.signAccessToken({
+      sub: "ls_user_1",
+      organization_id: "ls_org_acme",
+      azp: OIDC_CLI_CLIENT_ID,
+    });
+    const mcpRes = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${validToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(mcpRes.status).toBe(200);
+
+    // Display name stored during browser sign-in MUST NOT be erased by the nameless access token.
+    const afterUser = await env.USER_DO.getByName(doNames.user(expectedUid)).getUser();
+    expect(afterUser?.displayName).toBe("Ada Lovelace");
+
+    // /auth/me with bearer resolves the exact same orgId and userId.
+    const meRes = await send(oidcEnv, "/auth/me", {
+      headers: { Authorization: `Bearer ${validToken}` },
+    });
+    expect(meRes.status).toBe(200);
+    expect(((await meRes.json()) as { org: { orgId: string } }).org.orgId).toBe(expectedOrgId);
+
+    // 3. Disallowed client_id / azp is rejected.
+    const wrongClientToken = await fakeOidc.signAccessToken({
+      sub: "ls_user_1",
+      organization_id: "ls_org_acme",
+      azp: "other-untrusted-client",
+    });
+    const wrongClientRes = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${wrongClientToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(wrongClientRes.status).toBe(401);
+
+    // 4. Disallowed org is rejected.
+    const wrongOrgToken = await fakeOidc.signAccessToken({
+      sub: "ls_user_1",
+      organization_id: "ls_org_other",
+      azp: OIDC_CLI_CLIENT_ID,
+    });
+    const wrongOrgRes = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${wrongOrgToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(wrongOrgRes.status).toBe(403);
+
+    // 5. Wrong audience is rejected on /mcp.
+    const wrongAudToken = await fakeOidc.signAccessToken({
+      sub: "ls_user_1",
+      organization_id: "ls_org_acme",
+      azp: OIDC_CLI_CLIENT_ID,
+      aud: "https://other.example/mcp",
+    });
+    const wrongAudRes = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${wrongAudToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(wrongAudRes.status).toBe(401);
+  });
+
+  it("redirects signed-out visitors to /auth/login and serves /s/<org>/<app> and subdomain sites without Bouncer", async () => {
+    const oidcEnv = makeOidcEnv();
+    const { cookie } = await browserSignIn(oidcEnv);
+    const orgId = await deriveOrgId(OIDC_ISSUER, "org|ls_org_acme");
+    const uid = await deriveUserId(OIDC_ISSUER, "ls_user_1");
+
+    const site = await env.ORG_DO.getByName(doNames.org(orgId)).createDatabase({
+      name: "Status Board",
+      ownerId: uid,
+      slug: "status-board",
+    });
+
+    // Deploy a simple hosted page via Git helper using an API key for this org.
+    const { apiKey } = await env.ORG_DO.getByName(doNames.org(orgId)).issueApiKey({
+      principalId: uid,
+      principalType: "user",
+      scopes: ["*"],
+    });
+    await deployTestSiteHttp(
+      (input, init) => send(oidcEnv, typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
+      {
+        origin: APP_ORIGIN,
+        orgId,
+        databaseId: site.id,
+        headers: { Authorization: `Bearer ${apiKey}` },
+        files: { "index.html": "<!doctype html><h1>Hello from OIDC site</h1>" },
+      },
+    );
+
+    // Signed-out HTML visitors at ALL site addresses are redirected to /auth/login?return_to=...
+    for (const targetUrl of [
+      `${APP_ORIGIN}/sites/${orgId}/${site.id}/`,
+      `${APP_ORIGIN}/s/acme-engineering/status-board/`,
+      "https://acme-engineering.flamingo.test/status-board/",
+    ]) {
+      const signedOut = await send(oidcEnv, targetUrl, {
+        headers: { Accept: "text/html" },
+      });
+      expect(signedOut.status, targetUrl).toBe(302);
+      const location = new URL(signedOut.headers.get("Location")!);
+      expect(location.origin).toBe(APP_ORIGIN);
+      expect(location.pathname).toBe("/auth/login");
+      expect(location.searchParams.get("return_to")).toBeTruthy();
+    }
+
+    // Signed-in visitor gets 200 HTML shell at /s/<org>/<app>/ AND subdomain without any Bouncer config!
+    clearOrgSlugCache();
+    const shortRes = await send(oidcEnv, "/s/acme-engineering/status-board/", {
+      headers: { Cookie: cookie, Accept: "text/html" },
+    });
+    expect(shortRes.status).toBe(200);
+    expect(await shortRes.text()).toContain("sandbox");
+
+    const subRes = await send(oidcEnv, "https://acme-engineering.flamingo.test/status-board/", {
+      headers: { Cookie: cookie, Accept: "text/html" },
+    });
+    expect(subRes.status).toBe(200);
+  });
+
+  it("revalidates device logins with the OIDC provider, serializes concurrent refreshes, tolerates outages, and ends login on revocation", async () => {
+    const oidcEnv = makeOidcEnv();
+    const { cookie } = await browserSignIn(oidcEnv);
+
+    // 1. Start device login and approve with the OIDC browser session.
+    const startRes = await send(oidcEnv, "/oauth/device_authorization", {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: FLAMINGO_CLI_CLIENT_ID,
+        scope: "org:read data:read data:write",
+        device_name: "Laptop CLI",
+      }),
+    });
+    expect(startRes.status).toBe(200);
+    const device = (await startRes.json()) as DeviceAuthorizationResponse;
+
+    const approveRes = await send(oidcEnv, "/oauth/device/approve", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: APP_ORIGIN },
+      body: new URLSearchParams({ user_code: device.user_code }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    const redeemRes = await send(oidcEnv, "/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: DEVICE_CODE_GRANT_TYPE,
+        client_id: FLAMINGO_CLI_CLIENT_ID,
+        device_code: device.device_code,
+      }),
+    });
+    expect(redeemRes.status).toBe(200);
+    const firstTokens = (await redeemRes.json()) as DeviceLoginTokenResponse;
+
+    const refresh = (refreshToken: string) =>
+      send(oidcEnv, "/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          refresh_token: refreshToken,
+        }),
+      });
+
+    // 2. Concurrent refreshes of the same device login MUST run one at a time so the rotating
+    //    provider never sees a reused upstream refresh token.
+    fakeOidc.refreshDelayMs = 40;
+    const [r1, r2] = await Promise.all([refresh(firstTokens.refresh_token), refresh(firstTokens.refresh_token)]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(fakeOidc.refreshReuseViolations).toBe(0);
+    const tokensAfterConcurrent = (await r2.json()) as DeviceLoginTokenResponse;
+    fakeOidc.refreshDelayMs = 0;
+
+    // 3. Unreachable provider (HTTP 503 or network error) fails the refresh (502 UPSTREAM_UNAVAILABLE)
+    //    WITHOUT ending the device login.
+    fakeOidc.unreachableMode = "http503";
+    const outageRes = await refresh(tokensAfterConcurrent.refresh_token);
+    expect(outageRes.status).toBe(502);
+    expect(((await outageRes.json()) as { error: { code: string } }).error.code).toBe("UPSTREAM_UNAVAILABLE");
+
+    fakeOidc.unreachableMode = "network";
+    const netOutageRes = await refresh(tokensAfterConcurrent.refresh_token);
+    expect(netOutageRes.status).toBe(502);
+    expect(((await netOutageRes.json()) as { error: { code: string } }).error.code).toBe("UPSTREAM_UNAVAILABLE");
+
+    // Once the provider recovers, the exact same refresh token still works!
+    fakeOidc.unreachableMode = null;
+    const recoveredRes = await refresh(tokensAfterConcurrent.refresh_token);
+    expect(recoveredRes.status).toBe(200);
+    const recoveredTokens = (await recoveredRes.json()) as DeviceLoginTokenResponse;
+
+    // Access token works on /mcp before revocation.
+    const mcpBefore = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${recoveredTokens.access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(mcpBefore.status).toBe(200);
+
+    // 4. User loses access at the provider -> next refresh fails with invalid_grant AND ends the login.
+    fakeOidc.revokeSubject("ls_user_1");
+    const revokedRes = await refresh(recoveredTokens.refresh_token);
+    expect(revokedRes.status).toBe(401);
+    const revokedBody = (await revokedRes.json()) as { error: { details: { oauthError?: string } } };
+    expect(revokedBody.error.details.oauthError).toBe("invalid_grant");
+
+    // Previously minted flgo_ access token is now revoked as well.
+    const mcpAfter = await send(oidcEnv, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${recoveredTokens.access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(mcpAfter.status).toBe(401);
+  });
+});

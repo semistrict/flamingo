@@ -131,7 +131,7 @@ only by you, git-ignored) and fills in the secrets:
 
 ### Signing in
 
-Instances authenticate against hosted Bouncer (`https://bouncer.semistrict.com`) as private apps:
+By default, instances authenticate against hosted Bouncer (`https://bouncer.semistrict.com`) as private apps:
 no public tunnel and no Bouncer of your own is needed.
 
 - Any origin other than `https://` on port 443 registers itself with Bouncer on first sign-in. For
@@ -139,6 +139,31 @@ no public tunnel and no Bouncer of your own is needed.
   `BOUNCER_PRIVATE_APP=true`.
 - A private app appears on Bouncer's consent screen as an "Unverified app" at your origin, and does
   not serve RFC 9728 protected-resource metadata for third-party MCP clients.
+
+#### Running with your own OIDC provider (without Bouncer)
+
+Set `SIGN_IN_PROVIDER=oidc` and your provider's `OIDC_*` variables in `.env` (no `BOUNCER_*`
+variables or `BOUNCER_ORIGIN_SEED` needed):
+
+```bash
+SIGN_IN_PROVIDER=oidc
+OIDC_NAME=Acme SSO
+OIDC_ISSUER=https://idp.example.com
+OIDC_CLIENT_ID=flamingo-web
+OIDC_CLIENT_SECRET=...            # optional; omit for public PKCE clients
+OIDC_ALLOWED_ORGS=org_123         # optional allowlist of provider org IDs
+OIDC_MCP_CLIENT_IDS=*             # clients whose /mcp JWTs are accepted
+OIDC_CLI_CLIENT_ID=flamingo-cli   # published as flamingo_client_id for `flamingo login`
+OIDC_MCP_SCOPES="openid offline_access"
+OIDC_CLAIMS='{"idToken":{"orgId":"ls_org_id","orgName":"ls_org_name"},"accessToken":{"orgId":"organization_id"}}'
+```
+
+If the issuer runs on a private address or uses a private CA, also set:
+
+```bash
+WORKERD_INTERNET_ALLOW=public,private
+WORKERD_TRUSTED_CA_FILES=/etc/ssl/certs/custom-ca.pem
+```
 
 ### Page previews
 

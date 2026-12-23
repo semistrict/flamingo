@@ -3,12 +3,21 @@ import type { Env } from "../env.ts";
 import { bearerTokenFrom, jsonError } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
-import { BouncerSessionError, provisionBouncerTemporaryAccount, readBouncerSession } from "../bouncer.ts";
+import { provisionBouncerTemporaryAccount } from "../bouncer.ts";
+import { getSignInProvider, readSignInSession, SignInSessionError } from "../sign-in/index.ts";
 
 export async function handleAuthRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === "/auth/temporary") {
     if (request.method !== "POST") {
       return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+    }
+    const provider = getSignInProvider(env);
+    if (!provider.capabilities.temporaryAccounts) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Temporary workspaces are not enabled on this Flamingo deployment.",
+        { hint: "Sign in at /auth/login or use an OAuth 2.1 access token." },
+      );
     }
     const rawText = (await request.text()).trim();
     let body: Record<string, unknown> = {};
@@ -91,13 +100,13 @@ export async function handleAuthRequest(request: Request, env: Env, url: URL): P
       );
     }
     const headers = new Headers({ "Cache-Control": "no-store" });
-    let session: Awaited<ReturnType<typeof readBouncerSession>>["session"];
+    let session: Awaited<ReturnType<typeof readSignInSession>>["session"];
     try {
-      const result = await readBouncerSession(request, env, { refresh: true });
+      const result = await readSignInSession(request, env, { refresh: true });
       session = result.session;
       for (const cookie of result.setCookie) headers.append("Set-Cookie", cookie);
     } catch (err) {
-      if (err instanceof BouncerSessionError) {
+      if (err instanceof SignInSessionError) {
         for (const cookie of err.setCookie) headers.append("Set-Cookie", cookie);
         return jsonError(err.cause, headers);
       }

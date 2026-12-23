@@ -10,13 +10,22 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+import type { PublicSignInInfo } from "@/server/console-fns.ts";
+
 interface LandingViewProps {
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
 }
 
-export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
+export function LandingView({ origin, signIn }: LandingViewProps) {
   const [signingIn, setSigningIn] = useState(false);
+  const providerLabel = signIn.name;
+  const idpDescription =
+    signIn.id === "bouncer"
+      ? "Sign in to your organization with a link sent to your email."
+      : signIn.configured
+        ? `Sign in to your organization with ${providerLabel}.`
+        : "Sign in with an API key, device login, or your organization's OIDC provider.";
 
   return (
     <div className="min-h-screen">
@@ -41,27 +50,29 @@ export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
               <FileText className="size-4" />
               <span>llms.txt</span>
             </Button>
-            <Button
-              disabled={signingIn}
-              render={
-                <a
-                  href="/auth/login"
-                  onClick={() => setSigningIn(true)}
-                />
-              }
-            >
-              {signingIn ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Redirecting to Bouncer…</span>
-                </>
-              ) : (
-                <>
-                  <span>Sign in with Bouncer</span>
-                  <ArrowRight className="size-4" />
-                </>
-              )}
-            </Button>
+            {signIn.configured && (
+              <Button
+                disabled={signingIn}
+                render={
+                  <a
+                    href="/auth/login"
+                    onClick={() => setSigningIn(true)}
+                  />
+                }
+              >
+                {signingIn ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>{`Redirecting to ${providerLabel}…`}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{`Sign in with ${providerLabel}`}</span>
+                    <ArrowRight className="size-4" />
+                  </>
+                )}
+              </Button>
+            )}
           </div>
         </header>
 
@@ -75,28 +86,30 @@ export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
               Set Security Rules to control what each person and agent can read or change.
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              <Button
-                size="lg"
-                disabled={signingIn}
-                render={
-                  <a
-                    href="/auth/login"
-                    onClick={() => setSigningIn(true)}
-                  />
-                }
-              >
-                {signingIn ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Redirecting to Bouncer…</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Sign in with Bouncer</span>
-                    <ArrowRight className="size-4" />
-                  </>
-                )}
-              </Button>
+              {signIn.configured && (
+                <Button
+                  size="lg"
+                  disabled={signingIn}
+                  render={
+                    <a
+                      href="/auth/login"
+                      onClick={() => setSigningIn(true)}
+                    />
+                  }
+                >
+                  {signingIn ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" />
+                      <span>{`Redirecting to ${providerLabel}…`}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{`Sign in with ${providerLabel}`}</span>
+                      <ArrowRight className="size-4" />
+                    </>
+                  )}
+                </Button>
+              )}
               <Button size="lg" variant="outline" render={<Link to="/docs" />}>
                 <BookOpen className="size-4" />
                 <span>Read Docs</span>
@@ -144,12 +157,12 @@ Docs  : ${origin}/docs (${origin}/llms.txt)`}
                 Identity Provider
               </CardTitle>
               <CardDescription>
-                Sign in to your organization with a link sent to your email.
+                {idpDescription}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <pre className="overflow-x-auto rounded-lg border border-border bg-background/85 p-3 font-mono text-xs leading-6 text-foreground/90">
-{`Issuer   : ${bouncerIssuer}
+{`Issuer   : ${signIn.issuer || "(not configured)"}
 Audience : ${origin}
 Login    : ${origin}/auth/login`}
               </pre>

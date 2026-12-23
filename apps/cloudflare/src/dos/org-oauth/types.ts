@@ -1,4 +1,5 @@
 import type { AuditActor, PrincipalType } from "@flamingo/protocol";
+import type { SignInEnvOverrides } from "../../sign-in/types.ts";
 import type { AuditEntryInput } from "../audit-log.ts";
 
 export const OAUTH_TABLES_SQL = `
@@ -46,6 +47,7 @@ export const OAUTH_TABLES_SQL = `
     family_hash TEXT,
     refresh_hash TEXT NOT NULL,
     previous_refresh_hash TEXT,
+    upstream_grant TEXT,
     refreshed_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     created_at TEXT NOT NULL
@@ -85,6 +87,7 @@ export const OAUTH_TABLES_SQL = `
 export const OAUTH_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
   ["_oauth_tokens", "device_login_id", "TEXT"],
   ["_device_logins", "family_hash", "TEXT"],
+  ["_device_logins", "upstream_grant", "TEXT"],
   // Tokens given for a trusted issuer's assertion: who said so, and what it said of the user.
   ["_oauth_tokens", "issuer", "TEXT"],
   ["_oauth_tokens", "claims_json", "TEXT"],
@@ -125,6 +128,15 @@ export interface OrgOAuthDependencies {
     dbGrants: string[];
     opsQuotaLimit: number | null;
   }): Promise<unknown>;
+  /**
+   * Optional upstream provider revalidation hook for device logins carrying a sealed upstream grant.
+   * Returns the next sealed grant to store, `null` when the user has lost access, or throws
+   * `UPSTREAM_UNAVAILABLE` when the provider cannot be reached (failing refresh without ending login).
+   */
+  revalidateDeviceLoginGrant?(
+    sealedGrant: string,
+    envOverrides?: SignInEnvOverrides,
+  ): Promise<string | null>;
 }
 
 export interface OAuthTokenResponse {
@@ -229,4 +241,5 @@ export interface CreateDeviceLoginInput {
   userName: string | null;
   deviceName: string;
   scopes: string[];
+  upstreamGrant?: string | null;
 }

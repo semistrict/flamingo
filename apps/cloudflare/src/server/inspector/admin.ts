@@ -15,7 +15,7 @@ export const testInspectorRules = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to test rules." };
+          return { ok: false, error: "Sign in to test rules." };
         }
         const result = (await dbStub.rulesTest(auth, data.test)) as unknown as RulesTestResult;
         return { ok: true, result };
@@ -34,7 +34,7 @@ export const runInspectorAudit = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to run security audit." };
+          return { ok: false, error: "Sign in to run security audit." };
         }
         const report = (await dbStub.securityAudit(auth)) as unknown as SecurityAuditReport;
         return { ok: true, report };
@@ -64,7 +64,7 @@ export const createInspectorCheckpoint = createServerFn({ method: "POST" })
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to create a checkpoint." };
+          return { ok: false, error: "Sign in to create a checkpoint." };
         }
         const chk = (await dbStub.createCheckpoint(auth, data.label?.trim() || undefined)) as unknown as {
           checkpointId: string;
@@ -85,7 +85,7 @@ export const rollbackInspectorCheckpoint = createServerFn({ method: "POST" })
     try {
       const { env, auth } = await requireInspectorContext(data.databaseId);
       if (!auth) {
-        return { ok: false, error: "Sign in with Bouncer to restore a checkpoint." };
+        return { ok: false, error: "Sign in to restore a checkpoint." };
       }
       const res = await rollbackDatabase(env, auth, data.databaseId, data.checkpointId);
       return { ok: true, bookmark: res.bookmark };

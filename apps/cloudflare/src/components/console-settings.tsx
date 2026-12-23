@@ -27,6 +27,7 @@ import type {
   ConsoleOverview,
   ConsoleSettingsSection as ConsoleSettingsSectionId,
   PublicSessionUser,
+  PublicSignInInfo,
   SettingsSectionState,
 } from "@/server/console-fns.ts";
 import { ConnectionsPanel } from "./connections-panel";
@@ -66,7 +67,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
 
 interface SettingsShellContextValue {
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
   session: PublicSessionUser;
   initialOverview: ConsoleOverview;
   trackRequest: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -87,7 +88,7 @@ function useSettingsShell(): SettingsShellContextValue {
 interface ConsoleSettingsShellProps {
   activeTab: SettingsTab;
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
   session: PublicSessionUser;
   initialOverview: ConsoleOverview;
   children: ReactNode;
@@ -96,7 +97,7 @@ interface ConsoleSettingsShellProps {
 export function ConsoleSettingsShell({
   activeTab,
   origin,
-  bouncerIssuer,
+  signIn,
   session,
   initialOverview,
   children,
@@ -150,17 +151,24 @@ export function ConsoleSettingsShell({
   }, []);
 
   const isBusy = activeRequests > 0 || signingOut;
+  const visibleTabs = useMemo(
+    () =>
+      SETTINGS_TABS.filter((tab) =>
+        tab.id === "agents" ? signIn.capabilities.manageClients : true,
+      ),
+    [signIn.capabilities.manageClients],
+  );
   const ctxValue = useMemo<SettingsShellContextValue>(
     () => ({
       origin,
-      bouncerIssuer,
+      signIn,
       session,
       initialOverview,
       trackRequest,
       signingOut,
       setSigningOut,
     }),
-    [origin, bouncerIssuer, session, initialOverview, trackRequest, signingOut],
+    [origin, signIn, session, initialOverview, trackRequest, signingOut],
   );
 
   return (
@@ -197,7 +205,7 @@ export function ConsoleSettingsShell({
                 aria-label="Settings sections"
                 className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
               >
-                {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+                {visibleTabs.map(({ id, label, icon: Icon }) => {
                   const isActive = effectiveTab === id;
                   return (
                     <Link
@@ -235,7 +243,7 @@ export function ConsoleSettingsSection({
   activeTab,
   sectionData,
 }: ConsoleSettingsSectionProps) {
-  const { origin, bouncerIssuer, session, initialOverview, trackRequest, signingOut, setSigningOut } =
+  const { origin, signIn, session, initialOverview, trackRequest, signingOut, setSigningOut } =
     useSettingsShell();
 
   const [orgTheme, setOrgTheme] = useState<ResolvedOrgTheme | null>(sectionData.orgTheme);
@@ -271,12 +279,13 @@ export function ConsoleSettingsSection({
         />
       )}
       {activeTab === "connect" && (
-        <ConnectMcpPanel origin={origin} bouncerIssuer={bouncerIssuer} />
+        <ConnectMcpPanel origin={origin} issuer={signIn.issuer} />
       )}
       {activeTab === "general" && (
         <GeneralPanel
           orgName={orgName}
           session={session}
+          canManageOrgs={signIn.capabilities.manageOrgs}
           initialOrgs={sectionData.bouncerOrgs}
           initialMembers={sectionData.orgMembers}
           initialInvitations={sectionData.orgInvitations}
@@ -292,7 +301,7 @@ export function ConsoleSettingsSection({
           onThemeChange={setOrgTheme}
         />
       )}
-      {activeTab === "agents" && (
+      {activeTab === "agents" && signIn.capabilities.manageClients && (
         <AgentsPanel
           sessionId={session.sessionId}
           initialAgents={sectionData.bouncerClients}
@@ -308,6 +317,7 @@ export function ConsoleSettingsSection({
         <AccountUsagePanel
           overview={initialOverview}
           session={session}
+          providerName={signIn.name}
           quotaPct={quotaPct}
           signingOut={signingOut}
           onSignOut={() => setSigningOut(true)}

@@ -18,7 +18,10 @@ export type SealPurpose =
   | "asset-download"
   | "asset-upload"
   | "asset-upload-part"
-  | "asset-multipart";
+  | "asset-multipart"
+  | "oidc-tx"
+  | "oidc-session"
+  | "device-grant";
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
 

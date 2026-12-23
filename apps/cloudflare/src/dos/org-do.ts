@@ -68,7 +68,8 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { reportDatabaseActivity } from "../activity.ts";
-import { checkBouncerOrgExists, isBouncerConfigured, listBouncerOrgMembersAsApp } from "../bouncer.ts";
+import { checkBouncerOrgExists, listBouncerOrgMembersAsApp } from "../bouncer.ts";
+import { getSignInProvider, type SignInEnvOverrides } from "../sign-in/index.ts";
 import { normalizeSubdomainBase } from "../lib/site-url.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
@@ -132,7 +133,7 @@ export class OrgDO extends FlamingoDurableObject {
         this.folders.enqueueAllDatabasesInheritedRoleSyncSync(nowMs),
       dispatchInheritedRoleSync: (enqueuedCount) =>
         this.folders.dispatchInheritedRoleSync(enqueuedCount),
-      hasBouncerOriginSeed: () => isBouncerConfigured(this.env),
+      hasBouncerOriginSeed: () => getSignInProvider(this.env).capabilities.temporaryAccounts,
       checkBouncerOrgExists: (origin, bouncerOrgId) => checkBouncerOrgExists(this.env, origin, bouncerOrgId),
     });
     this.teams = new OrgTeamStore(ctx.storage.sql, {
@@ -192,6 +193,12 @@ export class OrgDO extends FlamingoDurableObject {
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       upsertAgentMember: (input) =>
         this.env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId)).upsertMember(input),
+      revalidateDeviceLoginGrant: async (sealedGrant, envOverrides) => {
+        const effectiveEnv = envOverrides ? { ...this.env, ...envOverrides } : this.env;
+        const provider = getSignInProvider(effectiveEnv);
+        if (!provider.revalidateGrant) return sealedGrant;
+        return provider.revalidateGrant(sealedGrant, effectiveEnv);
+      },
     });
     this.theme = new OrgThemeStore({
       sql: ctx.storage.sql,
@@ -215,7 +222,10 @@ export class OrgDO extends FlamingoDurableObject {
       resolveWorkloadIssuer: (appOrigin, requestOrigin) => canonicalWorkloadIssuer(this.env, appOrigin, requestOrigin),
       publicOrigin: () => this.env.PUBLIC_ORIGIN,
       getMember: (orgId, uid) => this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMember(),
-      listBouncerOrgMembers: (origin, bouncerOrgId) => listBouncerOrgMembersAsApp(this.env, origin, bouncerOrgId),
+      listBouncerOrgMembers: (origin, bouncerOrgId) =>
+        getSignInProvider(this.env).capabilities.manageOrgs
+          ? listBouncerOrgMembersAsApp(this.env, origin, bouncerOrgId)
+          : Promise.resolve({ members: [] }),
       appendMemberInboxEvent: (orgId, uid, event) =>
         this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).appendInboxEvent(event),
     });
@@ -882,8 +892,11 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   /** Exchange a device login's refresh token for new tokens; reusing an old one ends the login. */
-  async refreshDeviceLogin(refreshToken: string): Promise<DeviceLoginTokenResponse> {
-    return this.oauth.refreshDeviceLogin(refreshToken);
+  async refreshDeviceLogin(
+    refreshToken: string,
+    envOverrides?: SignInEnvOverrides,
+  ): Promise<DeviceLoginTokenResponse> {
+    return this.oauth.refreshDeviceLogin(refreshToken, envOverrides);
   }
 
   /** Sign a device out, given its refresh token. */

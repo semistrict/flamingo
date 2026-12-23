@@ -11,7 +11,8 @@ import {
 import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant, currentMembership, databaseRoles, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
-import { BouncerSessionError, readBouncerSession, type BrowserSession, type FlamingoSession } from "../bouncer.ts";
+import type { BrowserSession, FlamingoSession } from "../bouncer.ts";
+import { readSignInSession, SignInSessionError } from "../sign-in/index.ts";
 import { resolveEmbedAuth } from "../embed/grants.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { assertDatabaseOwner } from "../templates.ts";
@@ -126,9 +127,9 @@ export async function resolveSiteViewer(
   let setCookie: string[] = [];
   if (sameOrigin) {
     try {
-      ({ session, setCookie } = await (options.preloadedSession ?? readBouncerSession(request, env, options)));
+      ({ session, setCookie } = await (options.preloadedSession ?? readSignInSession(request, env, options)));
     } catch (err) {
-      if (err instanceof BouncerSessionError && err.setCookie.length > 0) {
+      if (err instanceof SignInSessionError && err.setCookie.length > 0) {
         throw new SiteViewerAuthError(toFlamingoError(err.cause), err.setCookie);
       }
       throw err;

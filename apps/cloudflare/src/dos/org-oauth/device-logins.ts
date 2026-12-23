@@ -6,6 +6,7 @@ import {
   type DeviceLoginTokenResponse,
 } from "@flamingo/protocol";
 import { sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
+import type { SignInEnvOverrides } from "../../sign-in/types.ts";
 import { pruneExpiredSync } from "./clients.ts";
 import { mintAccessToken } from "./tokens.ts";
 import type { CreateDeviceLoginInput, OrgOAuthDependencies } from "./types.ts";
@@ -30,6 +31,8 @@ type DeviceLoginRow = {
   family_hash: string | null;
   refresh_hash: string;
   previous_refresh_hash: string | null;
+  /** Optional sealed upstream grant (e.g. OIDC refresh token) rechecked on every refresh. */
+  upstream_grant: string | null;
   refreshed_at: number;
   expires_at: number;
 };
@@ -51,6 +54,30 @@ export function invalidRefreshTokenError(): FlamingoError {
   });
 }
 
+/** Serialize concurrent refreshes of the same device login so rotating upstream refresh tokens are never reused. */
+async function withLoginLock<T>(
+  locks: Map<string, Promise<unknown>>,
+  loginId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = locks.get(loginId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const next = prev.catch(() => {}).then(() => gate);
+  locks.set(loginId, next);
+  try {
+    await prev.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (locks.get(loginId) === next) {
+      locks.delete(loginId);
+    }
+  }
+}
+
 /** Sign a device in as the user who approved it, and return its first tokens. */
 export async function createDeviceLogin(
   deps: OrgOAuthDependencies,
@@ -70,8 +97,8 @@ export async function createDeviceLogin(
     pruneExpiredSync(deps, now);
     deps.sql.exec(
       `INSERT INTO _device_logins
-         (id, user_id, user_name, device_name, scopes_json, family_hash, refresh_hash, refreshed_at, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, user_name, device_name, scopes_json, family_hash, refresh_hash, upstream_grant, refreshed_at, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.userId,
       input.userName,
@@ -79,6 +106,7 @@ export async function createDeviceLogin(
       JSON.stringify(input.scopes),
       familyHash,
       refresh.hash,
+      input.upstreamGrant ?? null,
       now,
       now + DEVICE_LOGIN_LIFETIME_MS,
       new Date(now).toISOString(),
@@ -95,54 +123,102 @@ export async function createDeviceLogin(
   return { ...access.response, refresh_token: refresh.token };
 }
 
-/** Exchange a refresh token for new tokens. Each works once; reusing an old one ends the login. */
+/**
+ * Exchange a refresh token for new tokens. Each works once; reusing an old one ends the login.
+ * When the device login carries a sealed upstream grant, refreshes run strictly one at a time per
+ * login and recheck the upstream provider before issuing new Flamingo tokens.
+ */
 export async function refreshDeviceLogin(
   deps: OrgOAuthDependencies,
   refreshToken: string,
+  locks: Map<string, Promise<unknown>>,
+  envOverrides?: SignInEnvOverrides,
 ): Promise<DeviceLoginTokenResponse> {
   const orgId = deps.getOrgId();
   const parsed = parseRefreshToken(refreshToken);
-  const presented = parsed ? deviceLoginSync(deps, parsed.loginId) : undefined;
-  if (!parsed || !presented) throw invalidRefreshTokenError();
+  if (!parsed) throw invalidRefreshTokenError();
 
-  const [hash, familyHash, next, access] = await Promise.all([
-    sha256Hex(refreshToken),
-    sha256Hex(parsed.family),
-    mintRefreshToken(orgId, presented.id, parsed.family),
-    mintAccessToken(deps, {
-      principalId: presented.user_id,
-      principalType: "user",
-      scopes: JSON.parse(presented.scopes_json) as string[],
-      deviceLoginId: presented.id,
-    }),
-  ]);
-  const refreshed = deps.transactionSync(() => {
-    // Read again: another refresh or a sign-out may have run while hashing.
-    const login = deviceLoginSync(deps, presented.id);
-    if (!login) return false;
-    const now = Date.now();
-    const retry = hash === login.previous_refresh_hash && now - login.refreshed_at <= REFRESH_RETRY_MS;
-    if (hash !== login.refresh_hash && !retry) {
+  return withLoginLock(locks, parsed.loginId, async () => {
+    const presented = deviceLoginSync(deps, parsed.loginId);
+    if (!presented) throw invalidRefreshTokenError();
+
+    const [hash, familyHash] = await Promise.all([
+      sha256Hex(refreshToken),
+      sha256Hex(parsed.family),
+    ]);
+
+    const current = deviceLoginSync(deps, presented.id);
+    if (!current) throw invalidRefreshTokenError();
+
+    const checkNow = Date.now();
+    const isRetry =
+      hash === current.previous_refresh_hash && checkNow - current.refreshed_at <= REFRESH_RETRY_MS;
+    if (hash !== current.refresh_hash && !isRetry) {
       // Only a token this login once had shows that two parties hold it.
-      if (familyHash === login.family_hash) endDeviceLoginSync(deps, login);
-      return false;
+      if (familyHash === current.family_hash) {
+        deps.transactionSync(() => {
+          const latest = deviceLoginSync(deps, current.id);
+          if (latest) endDeviceLoginSync(deps, latest);
+        });
+      }
+      throw invalidRefreshTokenError();
     }
-    pruneExpiredSync(deps, now);
-    deps.sql.exec(
-      "UPDATE _device_logins SET family_hash = ?, refresh_hash = ?, previous_refresh_hash = ?, refreshed_at = ? WHERE id = ?",
-      familyHash,
-      next.hash,
-      hash,
-      // A retry does not extend the time in which the old token works.
-      retry ? login.refreshed_at : now,
-      login.id,
-    );
-    access.storeSync();
-    return true;
+
+    let nextUpstreamGrant = current.upstream_grant;
+    if (current.upstream_grant && deps.revalidateDeviceLoginGrant) {
+      // Throws UPSTREAM_UNAVAILABLE if the provider is unreachable (leaving the login intact).
+      // Returns null when the user has lost access at the provider (ending the login below).
+      const revalidated = await deps.revalidateDeviceLoginGrant(current.upstream_grant, envOverrides);
+      if (revalidated === null) {
+        deps.transactionSync(() => {
+          const latest = deviceLoginSync(deps, current.id);
+          if (latest) endDeviceLoginSync(deps, latest);
+        });
+        throw invalidRefreshTokenError();
+      }
+      nextUpstreamGrant = revalidated;
+    }
+
+    const [next, access] = await Promise.all([
+      mintRefreshToken(orgId, current.id, parsed.family),
+      mintAccessToken(deps, {
+        principalId: current.user_id,
+        principalType: "user",
+        scopes: JSON.parse(current.scopes_json) as string[],
+        deviceLoginId: current.id,
+      }),
+    ]);
+
+    const refreshed = deps.transactionSync(() => {
+      // Read again: revokeDeviceLogin may have run while awaiting upstream revalidation.
+      const login = deviceLoginSync(deps, current.id);
+      if (!login) return false;
+      const now = Date.now();
+      const retry = hash === login.previous_refresh_hash && now - login.refreshed_at <= REFRESH_RETRY_MS;
+      if (hash !== login.refresh_hash && !retry) {
+        if (familyHash === login.family_hash) endDeviceLoginSync(deps, login);
+        return false;
+      }
+      pruneExpiredSync(deps, now);
+      deps.sql.exec(
+        `UPDATE _device_logins
+           SET family_hash = ?, refresh_hash = ?, previous_refresh_hash = ?, upstream_grant = ?, refreshed_at = ?
+         WHERE id = ?`,
+        familyHash,
+        next.hash,
+        hash,
+        nextUpstreamGrant,
+        // A retry does not extend the time in which the old token works.
+        retry ? login.refreshed_at : now,
+        login.id,
+      );
+      access.storeSync();
+      return true;
+    });
+    // Thrown outside the transaction, which would otherwise undo ending the login.
+    if (!refreshed) throw invalidRefreshTokenError();
+    return { ...access.response, refresh_token: next.token };
   });
-  // Thrown outside the transaction, which would otherwise undo ending the login.
-  if (!refreshed) throw invalidRefreshTokenError();
-  return { ...access.response, refresh_token: next.token };
 }
 
 /** Sign a device out, given its refresh token. Unknown and outdated tokens are ignored (RFC 7009). */

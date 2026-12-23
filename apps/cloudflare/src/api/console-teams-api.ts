@@ -14,6 +14,7 @@ import {
   resolveAuthFromBouncerSession,
 } from "../auth.ts";
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { getSignInProvider } from "../sign-in/index.ts";
 import { requireApiSession } from "./shared.ts";
 
 export interface ResolvedOrgMember {
@@ -38,13 +39,15 @@ const CONSOLE_TEAM_RE = /^\/api\/console\/teams\/([^/]+)$/;
 const CONSOLE_TEAM_MEMBERS_RE = /^\/api\/console\/teams\/([^/]+)\/members$/;
 const CONSOLE_TEAM_MEMBER_RE = /^\/api\/console\/teams\/([^/]+)\/members\/([^/]+)$/;
 
-/** Resolve organization members from Bouncer + Flamingo UserDO profiles in parallel. */
+/** Resolve organization members from the sign-in provider (when supported) + Flamingo UserDO profiles. */
 export async function resolveOrgMembersForSession(
   env: Env,
   origin: string,
   session: FlamingoSession,
 ): Promise<ResolvedOrgMember[]> {
-  const { members: rawMembers } = await listBouncerOrgMembers(env, origin, session);
+  const rawMembers = getSignInProvider(env).capabilities.manageOrgs
+    ? (await listBouncerOrgMembers(env, origin, session)).members
+    : [];
   const resolved = await Promise.all(
     rawMembers.map(async (m): Promise<ResolvedOrgMember | null> => {
       if (!m.user_sub) return null;

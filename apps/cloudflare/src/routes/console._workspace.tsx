@@ -45,11 +45,11 @@ function ConsoleWorkspaceLayout() {
               <span>Sign in required</span>
             </CardTitle>
             <CardDescription>
-              Sign in with Bouncer to view your workspace, inbox, and sites.
+              {`Sign in with ${data.signIn.name} to view your workspace, inbox, and sites.`}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button render={<a href={loginHref} />}>Sign in with Bouncer</Button>
+            <Button render={<a href={loginHref} />}>{`Sign in with ${data.signIn.name}`}</Button>
             <Button variant="outline" render={<Link to="/" />}>
               Back to Home
             </Button>

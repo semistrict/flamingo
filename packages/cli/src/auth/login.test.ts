@@ -12,13 +12,14 @@ import { login } from "./login.ts";
 import { CliOAuthProvider } from "./oauth-provider.ts";
 
 /** A protected resource (`/mcp`) and its OAuth 2.1 authorization server, as small as the flow needs. */
-async function startFakeServer() {
+async function startFakeServer(options?: { flamingoClientId?: string; scopesSupported?: string[] }) {
   const codes = new Map<string, { challenge: string; redirectUri: string }>();
   const challenges = new Map<string, { salt: string; difficulty: number; clientId: string }>();
   let activeRefreshToken = "rt_1";
   let refreshCount = 0;
   const calls = {
     register: 0,
+    authorize: [] as Record<string, string>[],
     token: [] as Record<string, string>[],
     temporaryChallenge: [] as Record<string, unknown>[],
     temporaryProvision: [] as Record<string, unknown>[],
@@ -45,7 +46,12 @@ async function startFakeServer() {
       res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 
     if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
-      return json(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["data:read"] });
+      return json(200, {
+        resource: `${origin}/mcp`,
+        authorization_servers: [origin],
+        scopes_supported: options?.scopesSupported ?? ["data:read"],
+        ...(options?.flamingoClientId ? { flamingo_client_id: options.flamingoClientId } : {}),
+      });
     }
     if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/openid-configuration") {
       return json(200, {
@@ -107,6 +113,7 @@ async function startFakeServer() {
       return json(201, { ...JSON.parse(await readBody(req)), client_id: `clt_${calls.register}` });
     }
     if (url.pathname === "/authorize") {
+      calls.authorize.push(Object.fromEntries(url.searchParams.entries()));
       // The user approves: redirect back with a code bound to the PKCE challenge.
       const code = `code_${codes.size + 1}`;
       const redirectUri = url.searchParams.get("redirect_uri")!;
@@ -569,6 +576,41 @@ describe("flamingo login", () => {
       expect(raw.servers[`https://srv-${i}.example/mcp`]).toMatchObject({
         tokens: { access_token: `tok_${i}` },
       });
+    }
+  });
+
+  it("uses pre-registered flamingo_client_id and scopes_supported from protected-resource metadata without registering", async () => {
+    const preRegistered = await startFakeServer({
+      flamingoClientId: "langsmith-cli-public",
+      scopesSupported: ["openid", "offline_access", "profile"],
+    });
+    try {
+      const store = new CredentialStore(dir);
+      await login({ mcpUrl: preRegistered.mcpUrl, store, showAuthorizationUrl: approveInBrowser });
+
+      expect(preRegistered.calls.register).toBe(0);
+      expect(preRegistered.calls.authorize).toHaveLength(1);
+      expect(preRegistered.calls.authorize[0]).toMatchObject({
+        client_id: "langsmith-cli-public",
+        scope: "openid offline_access profile",
+      });
+      expect(preRegistered.calls.token).toHaveLength(1);
+      expect(preRegistered.calls.token[0]).toMatchObject({
+        grant_type: "authorization_code",
+        client_id: "langsmith-cli-public",
+      });
+      expect((await store.get(preRegistered.mcpUrl)).client?.client_id).toBe("langsmith-cli-public");
+
+      // Refresh uses the same pre-registered client_id without registering.
+      const resolver = nativeTokenResolver({ mcpUrl: preRegistered.mcpUrl, token: undefined, store });
+      expect(await resolver({ refresh: true })).toBe("flgo_refreshed_1");
+      expect(preRegistered.calls.register).toBe(0);
+      expect(preRegistered.calls.token[1]).toMatchObject({
+        grant_type: "refresh_token",
+        client_id: "langsmith-cli-public",
+      });
+    } finally {
+      await preRegistered.close();
     }
   });
 });

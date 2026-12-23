@@ -1,5 +1,5 @@
 import type { ActiveRulesBundle, SiteAgentInfo } from "@flamingo/protocol";
-import type { PublicSessionUser } from "../console-fns.ts";
+import type { PublicSessionUser, PublicSignInInfo } from "../console-fns.ts";
 import type { InspectorRecordsPage } from "../inspector-query.ts";
 
 export interface InspectorOverviewDto {
@@ -83,6 +83,7 @@ export interface InspectorOverviewDto {
 export interface InspectorPageData {
   authenticated: boolean;
   origin: string;
+  signIn: PublicSignInInfo;
   session: PublicSessionUser | null;
   overview: InspectorOverviewDto | null;
   selectedCollection: string | null;

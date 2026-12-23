@@ -57,7 +57,30 @@ require_secret() {
 
 require_secret SESSION_SECRET
 require_secret SECRETS_KEY
-require_secret BOUNCER_ORIGIN_SEED
+
+SIGN_IN_PROVIDER_RAW="$(printf '%s' "${SIGN_IN_PROVIDER:-}" | tr '[:upper:]' '[:lower:]')"
+if [[ "$SIGN_IN_PROVIDER_RAW" == "oidc" || ( -z "$SIGN_IN_PROVIDER_RAW" && -n "${OIDC_ISSUER:-}" && -z "${BOUNCER_ORIGIN_SEED:-}" ) ]]; then
+  EFFECTIVE_SIGN_IN="oidc"
+elif [[ "$SIGN_IN_PROVIDER_RAW" == "none" ]]; then
+  EFFECTIVE_SIGN_IN="none"
+else
+  EFFECTIVE_SIGN_IN="bouncer"
+fi
+
+if [[ "$EFFECTIVE_SIGN_IN" == "bouncer" ]]; then
+  require_secret BOUNCER_ORIGIN_SEED
+elif [[ "$EFFECTIVE_SIGN_IN" == "oidc" ]]; then
+  if [[ -z "${OIDC_ISSUER:-}" ]]; then
+    SECRET_PROBLEMS+=("OIDC_ISSUER is not set (required when SIGN_IN_PROVIDER=oidc)")
+  fi
+  if [[ -z "${OIDC_CLIENT_ID:-}" ]]; then
+    SECRET_PROBLEMS+=("OIDC_CLIENT_ID is not set (required when SIGN_IN_PROVIDER=oidc)")
+  fi
+  check_secret BOUNCER_ORIGIN_SEED "${BOUNCER_ORIGIN_SEED:-}"
+else
+  check_secret BOUNCER_ORIGIN_SEED "${BOUNCER_ORIGIN_SEED:-}"
+fi
+
 if [[ -n "${BOUNCER_ORIGIN_SEED:-}" && ! "$BOUNCER_ORIGIN_SEED" =~ ^bqs_[A-Za-z0-9_-]{43}$ ]]; then
   SECRET_PROBLEMS+=("BOUNCER_ORIGIN_SEED is not an ML-DSA-65 origin seed ('bqs_' and 43 base64url characters)")
 fi
@@ -123,6 +146,18 @@ ENV_VARS=(
   SESSION_COOKIE_DOMAIN
   SESSION_SECRET
   SECRETS_KEY
+  SIGN_IN_PROVIDER
+  OIDC_NAME
+  OIDC_ISSUER
+  OIDC_CLIENT_ID
+  OIDC_CLIENT_SECRET
+  OIDC_SCOPES
+  OIDC_ALLOWED_ORGS
+  OIDC_MCP_CLIENT_IDS
+  OIDC_CLI_CLIENT_ID
+  OIDC_MCP_SCOPES
+  OIDC_CLAIMS
+  OIDC_DEFAULT_ROLES
   BOUNCER_ORIGIN_SEED
   BOUNCER_ISSUER
   BOUNCER_ORGS
@@ -164,12 +199,49 @@ if [[ -n "${BROWSER_CDP_URL:-}" ]]; then
   CDP_BINDING="    (name = \"BROWSER_CDP\", service = \"browser-cdp\"),"
 fi
 
+# Outbound internet allowlist & optional custom CA certificates (for private OIDC issuers / internal services).
+INTERNET_ALLOW_LIST=()
+if [[ -n "${WORKERD_INTERNET_ALLOW:-}" ]]; then
+  IFS=',' read -r -a RAW_ALLOW <<< "$WORKERD_INTERNET_ALLOW"
+  for entry in "${RAW_ALLOW[@]}"; do
+    trimmed="$(printf '%s' "$entry" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [[ -n "$trimmed" ]] && INTERNET_ALLOW_LIST+=("$(capnp_str "$trimmed")")
+  done
+fi
+if (( ${#INTERNET_ALLOW_LIST[@]} == 0 )); then
+  INTERNET_ALLOW_LIST=("\"public\"")
+fi
+INTERNET_ALLOW="$(IFS=', '; printf '%s' "${INTERNET_ALLOW_LIST[*]}")"
+
+TRUSTED_CERTS_LIST=()
+if [[ -n "${WORKERD_TRUSTED_CA_FILES:-}" ]]; then
+  IFS=',' read -r -a RAW_CA_FILES <<< "$WORKERD_TRUSTED_CA_FILES"
+  for ca_file in "${RAW_CA_FILES[@]}"; do
+    trimmed="$(printf '%s' "$ca_file" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [[ -n "$trimmed" ]] || continue
+    if [[ ! -r "$trimmed" ]]; then
+      echo "flamingo: WORKERD_TRUSTED_CA_FILES entry '$trimmed' is not readable" >&2
+      exit 1
+    fi
+    TRUSTED_CERTS_LIST+=("$(jq -Rs . < "$trimmed")")
+  done
+fi
+if [[ -n "${WORKERD_TRUSTED_CA_CERT:-}" ]]; then
+  TRUSTED_CERTS_LIST+=("$(capnp_str "$WORKERD_TRUSTED_CA_CERT")")
+fi
+
+INTERNET_TLS_OPTIONS="trustBrowserCas = true"
+if (( ${#TRUSTED_CERTS_LIST[@]} > 0 )); then
+  TRUSTED_CERTS_JOINED="$(IFS=', '; printf '%s' "${TRUSTED_CERTS_LIST[*]}")"
+  INTERNET_TLS_OPTIONS+=", trustedCertificates = [${TRUSTED_CERTS_JOINED}]"
+fi
+
 cat > "$CONFIG_PATH" <<EOF
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
   services = [
-    (name = "internet", network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))),
+    (name = "internet", network = (allow = [${INTERNET_ALLOW}], tlsOptions = (${INTERNET_TLS_OPTIONS}))),
     (name = "do-storage", disk = (path = $(capnp_str "$DATA_DIR/do"), writable = true)),
     (name = "r2-local", disk = (path = $(capnp_str "$DATA_DIR/r2"), writable = true)),
     (name = "assets-blobs", bucket = (path = "r2", localDisk = "r2-local")),

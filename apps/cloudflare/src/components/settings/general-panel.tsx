@@ -61,6 +61,7 @@ function switchOrganization(organizationId: string): Promise<Response> {
 export interface GeneralPanelProps {
   orgName: string;
   session: PublicSessionUser;
+  canManageOrgs?: boolean;
   initialOrgs: BouncerOrgItem[];
   initialMembers: BouncerOrgMemberItem[];
   initialInvitations: BouncerOrgInvitationItem[];
@@ -71,6 +72,7 @@ export interface GeneralPanelProps {
 export function GeneralPanel({
   orgName,
   session,
+  canManageOrgs = true,
   initialOrgs,
   initialMembers,
   initialInvitations,
@@ -318,155 +320,159 @@ export function GeneralPanel({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Building2 className="size-4 text-primary" />
-            Organizations
-          </CardTitle>
-          <CardDescription>
-            Switch active workspace or create a new shared organization via Bouncer.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <form onSubmit={handleCreateOrg} className="flex flex-wrap items-center gap-2.5">
-            <Input
-              value={newOrgName}
-              onChange={(e) => setNewOrgName(e.target.value)}
-              placeholder="New org name (e.g. Acme Engineering)"
-              required
-              disabled={creatingOrg}
-              className="w-full sm:max-w-xs"
-            />
-            <Button type="submit" disabled={creatingOrg}>
-              {creatingOrg ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Creating…</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="size-4" />
-                  <span>Create Organization</span>
-                </>
-              )}
-            </Button>
-          </form>
+      {canManageOrgs && (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Building2 className="size-4 text-primary" />
+                Organizations
+              </CardTitle>
+              <CardDescription>
+                Switch active workspace or create a new shared organization via Bouncer.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <form onSubmit={handleCreateOrg} className="flex flex-wrap items-center gap-2.5">
+                <Input
+                  value={newOrgName}
+                  onChange={(e) => setNewOrgName(e.target.value)}
+                  placeholder="New org name (e.g. Acme Engineering)"
+                  required
+                  disabled={creatingOrg}
+                  className="w-full sm:max-w-xs"
+                />
+                <Button type="submit" disabled={creatingOrg}>
+                  {creatingOrg ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" />
+                      <span>Creating…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="size-4" />
+                      <span>Create Organization</span>
+                    </>
+                  )}
+                </Button>
+              </form>
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Organization</TableHead>
-                <TableHead>Roles</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {orgs.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground">
-                    You&apos;re in a personal workspace. Create an organization above to invite
-                    coworkers and share sites.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                orgs.map((org) => {
-                  const isCurrent = org.id === session.bouncerOrgId;
-                  const isSwitching = switchingOrgId === org.id;
-                  return (
-                    <TableRow key={org.id}>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-foreground">{org.name}</span>
-                          {org.auto_domain_org && (
-                            <Badge variant="outline" className="text-[10px]">
-                              Auto-domain
-                            </Badge>
-                          )}
-                        </div>
-                        <code className="font-mono text-xs text-muted-foreground">{org.id}</code>
-                        {org.domains.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {org.domains.map((domain) => (
-                              <Badge
-                                key={domain}
-                                variant={org.auto_join_domains ? "success" : "secondary"}
-                                className="font-mono text-[10px]"
-                              >
-                                @{domain}
-                              </Badge>
-                            ))}
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {org.roles.map((r) => (
-                            <Badge key={r} variant="secondary" className="font-mono text-[10px]">
-                              {r}
-                            </Badge>
-                          ))}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={isCurrent ? "success" : "outline"}>
-                          {isCurrent ? "Active" : org.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isCurrent ? (
-                            <span className="text-xs text-muted-foreground">Current</span>
-                          ) : (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={switchingOrgId !== null}
-                              onClick={() => handleSwitchOrg(org.id)}
-                            >
-                              {isSwitching ? (
-                                <Loader2 className="size-3 animate-spin" />
-                              ) : (
-                                <ArrowLeftRight className="size-3" />
-                              )}
-                              <span>Switch</span>
-                            </Button>
-                          )}
-                          {(org.roles.includes("admin") || session.superadmin) && (
-                            <OrgRenameButton
-                              orgId={org.id}
-                              currentName={org.name}
-                              sessionId={session.sessionId}
-                              onRenamed={(nextName) =>
-                                setOrgs((prev) =>
-                                  prev.map((o) =>
-                                    o.id === org.id ? { ...o, name: nextName } : o,
-                                  ),
-                                )
-                              }
-                            />
-                          )}
-                        </div>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Organization</TableHead>
+                    <TableHead>Roles</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {orgs.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={4} className="text-muted-foreground">
+                        You&apos;re in a personal workspace. Create an organization above to invite
+                        coworkers and share sites.
                       </TableCell>
                     </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                  ) : (
+                    orgs.map((org) => {
+                      const isCurrent = org.id === session.bouncerOrgId;
+                      const isSwitching = switchingOrgId === org.id;
+                      return (
+                        <TableRow key={org.id}>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-foreground">{org.name}</span>
+                              {org.auto_domain_org && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  Auto-domain
+                                </Badge>
+                              )}
+                            </div>
+                            <code className="font-mono text-xs text-muted-foreground">{org.id}</code>
+                            {org.domains.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {org.domains.map((domain) => (
+                                  <Badge
+                                    key={domain}
+                                    variant={org.auto_join_domains ? "success" : "secondary"}
+                                    className="font-mono text-[10px]"
+                                  >
+                                    @{domain}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              {org.roles.map((r) => (
+                                <Badge key={r} variant="secondary" className="font-mono text-[10px]">
+                                  {r}
+                                </Badge>
+                              ))}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={isCurrent ? "success" : "outline"}>
+                              {isCurrent ? "Active" : org.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isCurrent ? (
+                                <span className="text-xs text-muted-foreground">Current</span>
+                              ) : (
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={switchingOrgId !== null}
+                                  onClick={() => handleSwitchOrg(org.id)}
+                                >
+                                  {isSwitching ? (
+                                    <Loader2 className="size-3 animate-spin" />
+                                  ) : (
+                                    <ArrowLeftRight className="size-3" />
+                                  )}
+                                  <span>Switch</span>
+                                </Button>
+                              )}
+                              {(org.roles.includes("admin") || session.superadmin) && (
+                                <OrgRenameButton
+                                  orgId={org.id}
+                                  currentName={org.name}
+                                  sessionId={session.sessionId}
+                                  onRenamed={(nextName) =>
+                                    setOrgs((prev) =>
+                                      prev.map((o) =>
+                                        o.id === org.id ? { ...o, name: nextName } : o,
+                                      ),
+                                    )
+                                  }
+                                />
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
 
-      <OrgMembersPanel
-        orgName={orgName}
-        session={session}
-        initialMembers={initialMembers}
-        initialInvitations={initialInvitations}
-        trackRequest={trackRequest}
-      />
+          <OrgMembersPanel
+            orgName={orgName}
+            session={session}
+            initialMembers={initialMembers}
+            initialInvitations={initialInvitations}
+            trackRequest={trackRequest}
+          />
 
-      {session.superadmin && <SuperadminOrgsCard />}
+          {session.superadmin && <SuperadminOrgsCard />}
+        </>
+      )}
     </>
   );
 }

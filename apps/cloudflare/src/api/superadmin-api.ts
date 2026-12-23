@@ -14,7 +14,18 @@ import {
   verifyBouncerAccessToken,
   verifyBouncerIdToken,
 } from "../bouncer.ts";
+import { getSignInProvider } from "../sign-in/index.ts";
 import { requireApiSession, parseBouncerOrgCreateInput, parseBouncerOrgUpdateInput } from "./shared.ts";
+
+function requireBouncerSuperadminCapability(env: Env): void {
+  const provider = getSignInProvider(env);
+  if (!provider.capabilities.manageOrgs) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Bouncer superadmin organization management is not available when signing in with ${provider.name}.`,
+    );
+  }
+}
 
 const SUPERADMIN_BOUNCER_ORG_RE = /^\/v1\/superadmin\/bouncer\/orgs\/([^/]+)$/;
 const SUPERADMIN_BOUNCER_ORG_MEMBERS_RE = /^\/v1\/superadmin\/bouncer\/orgs\/([^/]+)\/members$/;
@@ -211,6 +222,7 @@ export async function handleBootstrapRequest(request: Request, env: Env, url: UR
  * browser session. Returns the caller's id.
  */
 async function requireSuperadmin(request: Request, env: Env, origin: string): Promise<{ userId: string }> {
+  requireBouncerSuperadminCapability(env);
   const bearer = bearerTokenFrom(request);
   if (bearer) {
     const claims = isBouncerAccessToken(bearer, getBouncerIssuerUrl(env))

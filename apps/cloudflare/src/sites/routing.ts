@@ -1,6 +1,7 @@
 import { doNames, isValidSiteId, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { getBouncerIssuerUrl, isBouncerConfigured, listAllBouncerOrgs } from "../bouncer.ts";
+import { listAllBouncerOrgs } from "../bouncer.ts";
+import { getSignInIssuerUrl, getSignInProvider } from "../sign-in/index.ts";
 import { parseSubdomainHost } from "../lib/site-url.ts";
 
 const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
@@ -207,26 +208,26 @@ function remainingEdgeCacheTtlMs(response: Response): number {
 
 /** Prime an isolate-memory `orgSlug -> orgId` override (useful for tests or immediately after org creation). */
 export function primeOrgSlugCache(
-  env: Pick<Env, "BOUNCER_ISSUER">,
+  env: Partial<Env>,
   orgSlug: string,
   orgId: string | null,
   ttlMs = orgId ? POSITIVE_TTL_MS : MIN_RELIST_INTERVAL_MS,
 ): void {
   const normalized = orgSlug.trim().toLowerCase();
   if (!isValidSlug(normalized)) return;
-  setPrimedOrgSlug(getBouncerIssuerUrl(env as Env), normalized, orgId, Date.now() + ttlMs);
+  setPrimedOrgSlug(getSignInIssuerUrl(env as Env), normalized, orgId, Date.now() + ttlMs);
 }
 
 /** Evict a single org slug from isolate memory and the colo-wide edge cache (`caches.default`). */
 export async function evictOrgSlugEdgeCache(
-  env: Pick<Env, "BOUNCER_ISSUER">,
+  env: Partial<Env>,
   orgSlug: string,
   edgeCache?: Cache | null,
 ): Promise<void> {
   const normalized = orgSlug.trim().toLowerCase();
   if (!isValidSlug(normalized)) return;
   orgSlugCacheGeneration += 1;
-  const issuer = getBouncerIssuerUrl(env as Env);
+  const issuer = getSignInIssuerUrl(env as Env);
   primedOrgSlugs.delete(primedKey(issuer, normalized));
   orgSlugSnapshots.get(issuer)?.slugs.delete(normalized);
   for (const key of inFlightSnapshots.keys()) {
@@ -278,7 +279,8 @@ export async function resolveOrgIdBySlug(
   if (!isValidSlug(orgSlug)) return null;
 
   const now = options?.now ? options.now() : Date.now();
-  const issuer = getBouncerIssuerUrl(env);
+  const provider = getSignInProvider(env);
+  const issuer = provider.issuer;
 
   const primed = primedOrgSlugs.get(primedKey(issuer, orgSlug));
   if (primed && primed.expiresAt > now) {
@@ -313,11 +315,39 @@ export async function resolveOrgIdBySlug(
         }
       }
     } catch {
-      // Fall through to Bouncer org listing when edge cache is unavailable.
+      // Fall through to provider lookup when edge cache is unavailable.
     }
   }
 
-  if (!options?.listOrgs && !isBouncerConfigured(env)) {
+  if (!options?.listOrgs && provider.resolveOrgSlug) {
+    const gen = orgSlugCacheGeneration;
+    try {
+      const resolvedOrgId = await provider.resolveOrgSlug(orgSlug, primaryOrigin, env);
+      if (resolvedOrgId && gen === orgSlugCacheGeneration) {
+        setPrimedOrgSlug(issuer, orgSlug, resolvedOrgId, now + POSITIVE_TTL_MS);
+        if (edgeCache) {
+          const cacheRes = new Response(resolvedOrgId, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+            },
+          });
+          const writePromise = edgeCache.put(orgSlugEdgeCacheKey(issuer, orgSlug), cacheRes).catch(() => {});
+          if (options?.ctx) {
+            options.ctx.waitUntil(writePromise);
+          } else {
+            void writePromise;
+          }
+        }
+      }
+      return resolvedOrgId;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!options?.listOrgs && !provider.configured) {
     return null;
   }
 

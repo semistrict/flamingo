@@ -1,63 +1,35 @@
 import { doNames, FlamingoError, type AuthContext } from "@flamingo/protocol";
-import {
-  syncBouncerAccessTokenToDos,
-  syncBouncerIdentityToDos,
-  verifyBouncerAccessToken,
-  verifyBouncerIdToken,
-  type FlamingoSession,
-} from "../bouncer.ts";
+import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
+import type { VerifiedIdentity } from "../sign-in/types.ts";
 import { buildAuthFromVerified, type ResolveAuthOptions } from "./context.ts";
 
-export async function resolveBouncerAccessTokenAuth(
+export async function resolveVerifiedSignInIdentity(
   env: Env,
-  token: string,
-  bouncerIssuer: string,
+  verified: VerifiedIdentity,
   opts: ResolveAuthOptions,
 ): Promise<AuthContext> {
-  const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
-  const resolvedOrigin = opts.origin || (expectedResource ? new URL(expectedResource).origin : undefined);
-  let claims;
-  try {
-    claims = await verifyBouncerAccessToken(env, token, expectedResource);
-  } catch (err) {
-    // Non-/mcp endpoints also accept Bouncer tokens minted directly for Flamingo's origin
-    // audience (e.g. direct `POST /oauth/temporary` without an explicit RFC 8707 `resource`).
-    if (
-      !opts.requireOAuthOnly &&
-      !opts.resource &&
-      resolvedOrigin &&
-      expectedResource !== resolvedOrigin &&
-      err instanceof FlamingoError &&
-      err.code === "UNAUTHENTICATED"
-    ) {
-      claims = await verifyBouncerAccessToken(env, token, resolvedOrigin);
-    } else {
-      throw err;
-    }
-  }
-  const synced = await syncBouncerAccessTokenToDos(env, claims, resolvedOrigin);
-  if (opts.orgId && opts.orgId !== synced.orgId) {
+  if (opts.orgId && opts.orgId !== verified.orgId) {
     throw new FlamingoError(
       "ORG_MISMATCH",
-      "Your Bouncer access token belongs to a different organization/workspace.",
+      "Your access token belongs to a different organization/workspace.",
     );
   }
   return buildAuthFromVerified(env, {
-    orgId: synced.orgId,
-    principalId: synced.principalId,
-    principalType: synced.principalType,
-    issuer: bouncerIssuer,
-    scopes: synced.scopes,
-    agentKind: synced.agentKind,
-    extraRoles: synced.roles,
+    orgId: verified.orgId,
+    principalId: verified.principalId,
+    principalType: verified.principalType,
+    issuer: verified.issuer,
+    scopes: verified.scopes,
+    agentKind: verified.agentKind,
+    extraRoles: verified.roles,
     databaseId: opts.databaseId,
     sessionId: opts.sessionId,
     skipDatabaseRoles: opts.skipDatabaseRoles,
-    claims,
+    claims: verified.claims,
     agentHint: opts.agentHint,
-    temporary: synced.temporary,
-    temporaryExpiresAt: synced.temporaryExpiresAt !== null ? synced.temporaryExpiresAt * 1000 : null,
+    temporary: verified.temporary,
+    temporaryExpiresAt: verified.temporaryExpiresAt ?? null,
   });
 }
 
@@ -118,42 +90,6 @@ export async function resolveApiKeyAuth(
   });
 }
 
-export async function resolveBouncerIdTokenAuth(
-  env: Env,
-  token: string,
-  bouncerIssuer: string,
-  opts: ResolveAuthOptions,
-): Promise<AuthContext> {
-  if (!opts.origin) {
-    throw new FlamingoError(
-      "UNAUTHENTICATED",
-      "Request origin is required to verify Bouncer ID token audience.",
-    );
-  }
-  const claims = await verifyBouncerIdToken(env, token, opts.origin);
-  const synced = await syncBouncerIdentityToDos(env, claims, opts.origin);
-  if (opts.orgId && opts.orgId !== synced.orgId) {
-    throw new FlamingoError(
-      "ORG_MISMATCH",
-      "Your Bouncer ID token belongs to a different organization/workspace.",
-    );
-  }
-  return buildAuthFromVerified(env, {
-    orgId: synced.orgId,
-    principalId: synced.userId,
-    principalType: "user",
-    issuer: bouncerIssuer,
-    scopes: ["*"],
-    extraRoles: synced.roles,
-    databaseId: opts.databaseId,
-    sessionId: opts.sessionId,
-    skipDatabaseRoles: opts.skipDatabaseRoles,
-    claims,
-    temporary: synced.temporary,
-    temporaryExpiresAt: synced.temporaryExpiresAt !== null ? synced.temporaryExpiresAt * 1000 : null,
-  });
-}
-
 export async function resolveAuthFromBouncerSession(
   env: Env,
   session: FlamingoSession,
@@ -162,9 +98,9 @@ export async function resolveAuthFromBouncerSession(
   if (opts?.orgId && opts.orgId !== session.orgId) {
     throw new FlamingoError(
       "ORG_MISMATCH",
-      "Your active Bouncer organization does not match this workspace.",
+      "Your active organization does not match this workspace.",
       {
-        hint: "Sign in with Bouncer and choose the organization that owns this database.",
+        hint: "Sign in with the organization that owns this site.",
       },
     );
   }

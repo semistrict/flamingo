@@ -21,6 +21,7 @@ import type { FlamingoSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
+import { extractSignInEnvOverrides, getSignInProvider } from "../sign-in/index.ts";
 import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
 
 /**
@@ -138,7 +139,20 @@ async function approveDeviceLogin(
   }
   const userName =
     authDisplayName(auth) ?? (await env.USER_DO.getByName(doNames.user(uid)).getUser())?.displayName ?? null;
-  if (!(await code.approveDeviceCode({ orgId: auth.orgId, userId: uid, userName, scopes }))) {
+  const provider = getSignInProvider(env);
+  const upstreamGrant =
+    !token && provider.extractDeviceLoginGrant
+      ? await provider.extractDeviceLoginGrant(request, env)
+      : null;
+  if (
+    !(await code.approveDeviceCode({
+      orgId: auth.orgId,
+      userId: uid,
+      userName,
+      scopes,
+      ...(upstreamGrant ? { upstreamGrant } : {}),
+    }))
+  ) {
     throw unknownUserCodeError();
   }
   return { deviceName: pending.deviceName };
@@ -209,7 +223,8 @@ async function refreshTokens(env: Env, refreshToken: string): Promise<DeviceLogi
   const orgId = parseRefreshToken(refreshToken)?.orgId;
   if (!orgId) throw invalidRefreshTokenError();
   try {
-    return await env.ORG_DO.getByName(doNames.org(orgId)).refreshDeviceLogin(refreshToken);
+    const envOverrides = extractSignInEnvOverrides(env);
+    return await env.ORG_DO.getByName(doNames.org(orgId)).refreshDeviceLogin(refreshToken, envOverrides);
   } catch (err) {
     // The organization itself is gone.
     throw toFlamingoError(err).code === "NOT_FOUND" ? invalidRefreshTokenError() : err;

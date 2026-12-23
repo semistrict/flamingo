@@ -6,6 +6,7 @@ import {
   type OpenDeviceCodeInput,
   type PendingDeviceCode,
 } from "./device-code-store.ts";
+import { OrgSlugLookupStore } from "./org-slug-lookup-store.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 
@@ -29,10 +30,12 @@ export interface UserProfile {
  */
 export class UserDO extends FlamingoDurableObject {
   private readonly deviceCode: DeviceCodeStore;
+  private readonly orgSlug: OrgSlugLookupStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
     this.deviceCode = new DeviceCodeStore(ctx.storage);
+    this.orgSlug = new OrgSlugLookupStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _user_meta (
@@ -193,6 +196,20 @@ export class UserDO extends FlamingoDurableObject {
   /** Only device codes set an alarm: theirs is the code's expiry. */
   async alarm(): Promise<void> {
     await this.deviceCode.expire();
+  }
+
+  /* ----------------------------- Organization slug lookup (`slug:<orgSlug>` instances) ----------------------------- */
+
+  async resolveOrgSlug(): Promise<string | null> {
+    return this.orgSlug.resolve();
+  }
+
+  async claimOrgSlug(orgId: string): Promise<boolean> {
+    return this.orgSlug.claim(orgId);
+  }
+
+  async releaseOrgSlug(orgId: string): Promise<boolean> {
+    return this.orgSlug.release(orgId);
   }
 }
 

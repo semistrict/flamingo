@@ -87,8 +87,7 @@ function OAuthAuthorizePage() {
                 <div className="flex items-center gap-1.5 font-medium text-foreground">
                   <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Signed in via Bouncer as{" "}
-                    {data.session.name ?? data.session.username ?? data.session.bouncerSub}
+                    {`Signed in via ${data.signIn.name} as ${data.session.name ?? data.session.username ?? data.session.bouncerSub}`}
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
@@ -107,10 +106,10 @@ function OAuthAuthorizePage() {
                 {submitting ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    <span>Redirecting to Bouncer…</span>
+                    <span>{`Redirecting to ${data.signIn.name}…`}</span>
                   </>
                 ) : (
-                  <span>Sign in with Bouncer to Approve</span>
+                  <span>{`Sign in with ${data.signIn.name} to Approve`}</span>
                 )}
               </Button>
             )}

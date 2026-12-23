@@ -38,11 +38,11 @@ function SettingsLayoutRoute() {
               <span>Sign in required</span>
             </CardTitle>
             <CardDescription>
-              Sign in with Bouncer to manage organization, agent, and API key settings.
+              {`Sign in with ${data.signIn.name} to manage organization, agent, and API key settings.`}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button render={<a href={loginHref} />}>Sign in with Bouncer</Button>
+            <Button render={<a href={loginHref} />}>{`Sign in with ${data.signIn.name}`}</Button>
             <Button variant="outline" render={<Link to="/" />}>
               Back to Home
             </Button>
@@ -58,7 +58,7 @@ function SettingsLayoutRoute() {
     <ConsoleSettingsShell
       activeTab={activeSection}
       origin={data.origin}
-      bouncerIssuer={data.bouncerIssuer}
+      signIn={data.signIn}
       session={data.session}
       initialOverview={data.overview}
     >

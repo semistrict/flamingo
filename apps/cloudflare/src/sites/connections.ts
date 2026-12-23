@@ -4,7 +4,8 @@ import {
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
 import { getAwsCallerIdentity } from "@flamingo/core";
-import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { getSignInIssuerUrl, getSignInProvider, readSignInSession } from "../sign-in/index.ts";
 import { assertDatabaseGrant, databaseRoles, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
 import { accountUser, denied, isAwsOidc, isClientCredentials, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
@@ -23,6 +24,9 @@ export async function memberLabel(env: Env, id: string) {
 }
 
 async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSession, "bouncerOrgId" | "bouncerSub" | "issuer" | "temporary">) {
+  if (!getSignInProvider(env).capabilities.manageOrgs) {
+    return [];
+  }
   const { members, error } = await listBouncerOrgMembers(env, origin, session);
   if (error) denied("Unable to load members. Check your organization permissions and try again.");
   const options = await Promise.all(members.map(async (m) => {
@@ -115,7 +119,8 @@ async function openDraft(env: Env, auth: AuthContext, token: string) {
 
 function commandUser(env: Env, auth: AuthContext, personal = false) {
   requireFlamingoSignIn(env, auth, "Connecting outside accounts");
-  if (auth.issuer !== getBouncerIssuerUrl(env) || auth.temporary || !auth.scopes.includes("connections:manage")) {
+  const signInIssuer = getSignInIssuerUrl(env);
+  if (!signInIssuer || auth.issuer !== signInIssuer || auth.temporary || !auth.scopes.includes("connections:manage")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "Connection management requires explicit user authorization.", {
       hint: "Sign in with flamingo login --connections or request connections:manage through OAuth.",
     });
@@ -427,7 +432,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
   const settings = new URL("/console/settings/connections", url);
   try {
     const orgId = decodeURIComponent(match[1]!);
-    const { session, sessionMismatch } = await readBouncerSession(request, env, {
+    const { session, sessionMismatch } = await readSignInSession(request, env, {
       refresh: false, expectSessionId: request.headers.get("X-Flamingo-Session-Id")?.trim() || undefined,
     });
     if (sessionMismatch) denied("Your session changed. Refresh Settings to continue.");

@@ -6,14 +6,12 @@ import {
   type InboxQueryResponse,
 } from "@flamingo/protocol";
 import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
+import type { FlamingoImpersonation, FlamingoSession } from "@/bouncer.ts";
 import {
-  getBouncerClient,
-  getBouncerIssuerUrl,
-  isBouncerConfigured,
-  type FlamingoImpersonation,
-  type FlamingoSession,
-} from "@/bouncer.ts";
-import { resolveAppOrigin } from "@/bouncer/client.ts";
+  getPublicSignInInfo,
+  getSignInProvider,
+  type PublicSignInInfo,
+} from "@/sign-in/index.ts";
 import {
   isCanonicalSettingsSection,
   resolveSettingsSection,
@@ -41,6 +39,7 @@ export {
   type ConsoleDatabaseItem,
   type ConsoleOverview,
   type ConsoleSettingsSection,
+  type PublicSignInInfo,
   type ResolvedOrgMember,
   type SettingsSectionState,
 };
@@ -95,12 +94,12 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
 
 export interface LandingPageState {
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
   signedIn: boolean;
 }
 
 /**
- * Lightweight landing loader for `/`: returns immediately with zero DO or Bouncer calls when
+ * Lightweight landing loader for `/`: returns immediately with zero DO or provider calls when
  * no session cookie is present; verifies an active session so signed-in browsers redirect to `/console`.
  */
 export const getLandingState = createServerFn({ method: "GET" }).handler(
@@ -109,46 +108,44 @@ export const getLandingState = createServerFn({ method: "GET" }).handler(
     const request = getRequest();
     const url = new URL(request.url);
     const origin = url.origin;
-    const bouncerIssuer = getBouncerIssuerUrl(env);
+    const provider = getSignInProvider(env);
+    const signIn = getPublicSignInInfo(env);
 
     if (env.EMULATOR?.readSession) {
       setResponseHeader("Cache-Control", "no-store");
       const { session } = await env.EMULATOR.readSession(request);
-      return { origin, bouncerIssuer, signedIn: Boolean(session) };
+      return { origin, signIn, signedIn: Boolean(session) };
     }
 
-    const cookieHeader = request.headers.get("cookie") ?? "";
-    if (!cookieHeader.includes("bouncer_session=") || !isBouncerConfigured(env)) {
-      return { origin, bouncerIssuer, signedIn: false };
+    if (!provider.configured || !provider.hasSessionCookie(request)) {
+      return { origin, signIn, signedIn: false };
     }
 
     setResponseHeader("Cache-Control", "no-store");
     try {
-      const { user, setCookie } = await getBouncerClient(
-        env,
-        resolveAppOrigin(env, request),
-      ).getSession(request, { refresh: true });
+      const { session, setCookie } = await provider.readSession(request, env, { refresh: true });
       if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
-      return { origin, bouncerIssuer, signedIn: Boolean(user) };
+      return { origin, signIn, signedIn: Boolean(session) };
     } catch {
-      return { origin, bouncerIssuer, signedIn: false };
+      return { origin, signIn, signedIn: false };
     }
   },
 );
 
 export interface HomePageState {
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
   session: PublicSessionUser | null;
   overview: ConsoleOverview | null;
 }
 
-/** Lean home loader: local Workers RPC only (no Bouncer management calls on `/console`). */
+/** Lean home loader: local Workers RPC only (no provider management calls on `/console`). */
 export const getHomeState = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomePageState> => {
     const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
+    const signIn = getPublicSignInInfo(env);
 
     setResponseHeader("Cache-Control", "no-store");
 
@@ -156,7 +153,7 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
     if (!session) {
       return {
         origin: url.origin,
-        bouncerIssuer: getBouncerIssuerUrl(env),
+        signIn,
         session: null,
         overview: null,
       };
@@ -180,7 +177,7 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
 
     return {
       origin: url.origin,
-      bouncerIssuer: getBouncerIssuerUrl(env),
+      signIn,
       session: toPublicSessionUser(session),
       overview,
     };
@@ -212,13 +209,13 @@ export const getInitialInboxState = createServerFn({ method: "GET" }).handler(
 
 export interface SettingsBaseState {
   origin: string;
-  bouncerIssuer: string;
+  signIn: PublicSignInInfo;
   session: PublicSessionUser | null;
   overview: ConsoleOverview | null;
 }
 
 /**
- * Shared Settings layout loader: local Workers RPC only (no Bouncer management calls
+ * Shared Settings layout loader: local Workers RPC only (no provider management calls
  * and no unused template listing). Section-specific data is loaded per route below.
  */
 export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
@@ -226,6 +223,7 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
     const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
+    const signIn = getPublicSignInInfo(env);
 
     setResponseHeader("Cache-Control", "no-store");
 
@@ -233,7 +231,7 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
     if (!session) {
       return {
         origin: url.origin,
-        bouncerIssuer: getBouncerIssuerUrl(env),
+        signIn,
         session: null,
         overview: null,
       };
@@ -257,7 +255,7 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
 
     return {
       origin: url.origin,
-      bouncerIssuer: getBouncerIssuerUrl(env),
+      signIn,
       session: toPublicSessionUser(session),
       overview,
     };
@@ -312,17 +310,14 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
  */
 export const getOptionalSessionId = createServerFn({ method: "GET" }).handler(
   async (): Promise<string | null> => {
+    const env = serverFnEnv();
     const request = getRequest();
-    const cookieHeader = request.headers.get("cookie") ?? "";
-    if (!cookieHeader.includes("bouncer_session=")) return null;
+    const provider = getSignInProvider(env);
+    if (!provider.configured || !provider.hasSessionCookie(request)) return null;
     setResponseHeader("Cache-Control", "no-store");
     try {
-      const env = serverFnEnv();
-      const { user, sessionId } = await getBouncerClient(
-        env,
-        new URL(request.url).origin,
-      ).getSession(request, { refresh: false });
-      return user ? (sessionId ?? null) : null;
+      const { session } = await provider.readSession(request, env, { refresh: false });
+      return session?.sessionId ?? null;
     } catch {
       return null;
     }

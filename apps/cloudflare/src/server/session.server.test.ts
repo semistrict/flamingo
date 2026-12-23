@@ -2,11 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "@/env.ts";
 import type { FlamingoSession } from "@/bouncer.ts";
 
-const readBouncerSessionMock = vi.fn();
+const readSignInSessionMock = vi.fn();
 const appendResponseHeaderMock = vi.fn();
 
-vi.mock("@/bouncer.ts", () => ({
-  readBouncerSession: (...args: unknown[]) => readBouncerSessionMock(...args),
+vi.mock("@/sign-in/index.ts", () => ({
+  readSignInSession: (...args: unknown[]) => readSignInSessionMock(...args),
+  SignInSessionError: class SignInSessionError extends Error {
+    setCookie: string[];
+    constructor(cause: unknown, setCookie: string[]) {
+      super(String(cause));
+      this.setCookie = setCookie;
+    }
+  },
 }));
 
 vi.mock("@tanstack/react-start/server", () => ({
@@ -39,13 +46,13 @@ describe("readServerFnSession per-request deduplication", () => {
   const env = {} as Env;
 
   beforeEach(() => {
-    readBouncerSessionMock.mockReset();
+    readSignInSessionMock.mockReset();
     appendResponseHeaderMock.mockReset();
   });
 
   it("shares a single verification across concurrent and sequential calls for the same Request", async () => {
     let resolvePending!: (val: { session: FlamingoSession | null; setCookie: string[] }) => void;
-    readBouncerSessionMock.mockImplementationOnce(
+    readSignInSessionMock.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolvePending = resolve;
@@ -56,7 +63,7 @@ describe("readServerFnSession per-request deduplication", () => {
     const first = readServerFnSession(req, env);
     const second = readServerFnSession(req, env);
 
-    expect(readBouncerSessionMock).toHaveBeenCalledTimes(1);
+    expect(readSignInSessionMock).toHaveBeenCalledTimes(1);
 
     const expected = makeSession("usr_1");
     resolvePending({ session: expected, setCookie: ["bouncer_session=refreshed; Path=/"] });
@@ -70,14 +77,14 @@ describe("readServerFnSession per-request deduplication", () => {
     // Subsequent sequential call on the exact same Request still reuses the cached promise
     const res3 = await readServerFnSession(req, env);
     expect(res3).toBe(expected);
-    expect(readBouncerSessionMock).toHaveBeenCalledTimes(1);
+    expect(readSignInSessionMock).toHaveBeenCalledTimes(1);
     expect(appendResponseHeaderMock).toHaveBeenCalledTimes(1);
   });
 
   it("invokes readBouncerSession independently for distinct Request objects", async () => {
     const s1 = makeSession("usr_a");
     const s2 = makeSession("usr_b");
-    readBouncerSessionMock
+    readSignInSessionMock
       .mockResolvedValueOnce({ session: s1, setCookie: [] })
       .mockResolvedValueOnce({ session: s2, setCookie: [] });
 
@@ -91,12 +98,12 @@ describe("readServerFnSession per-request deduplication", () => {
 
     expect(res1).toBe(s1);
     expect(res2).toBe(s2);
-    expect(readBouncerSessionMock).toHaveBeenCalledTimes(2);
+    expect(readSignInSessionMock).toHaveBeenCalledTimes(2);
   });
 
   it("clears the cache entry if verification rejects so a later call can retry", async () => {
     const recovered = makeSession("usr_retry");
-    readBouncerSessionMock
+    readSignInSessionMock
       .mockRejectedValueOnce(new Error("transient network error"))
       .mockResolvedValueOnce({ session: recovered, setCookie: [] });
 
@@ -105,7 +112,7 @@ describe("readServerFnSession per-request deduplication", () => {
 
     const res = await readServerFnSession(req, env);
     expect(res).toBe(recovered);
-    expect(readBouncerSessionMock).toHaveBeenCalledTimes(2);
+    expect(readSignInSessionMock).toHaveBeenCalledTimes(2);
   });
 });
 

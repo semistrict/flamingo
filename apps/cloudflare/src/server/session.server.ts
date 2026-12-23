@@ -2,8 +2,8 @@ import { appendResponseHeader } from "@tanstack/react-start/server";
 import type { AuthContext } from "@flamingo/protocol";
 import { resolveAuthFromBouncerSession } from "../auth.ts";
 import type { Env } from "@/env.ts";
-import { readBouncerSession, type FlamingoSession } from "@/bouncer.ts";
-import { BouncerSessionError } from "../bouncer/sessions.ts";
+import type { FlamingoSession } from "@/bouncer.ts";
+import { readSignInSession, SignInSessionError } from "@/sign-in/index.ts";
 
 const sessionCache = new WeakMap<Request, Promise<FlamingoSession | null>>();
 const authCache = new WeakMap<
@@ -21,11 +21,11 @@ export function readServerFnSession(request: Request, env: Env): Promise<Flaming
   if (cached) return cached;
   const pending = (async () => {
     try {
-      const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
+      const { session, setCookie } = await readSignInSession(request, env, { refresh: true });
       if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
       return session;
     } catch (err) {
-      if (err instanceof BouncerSessionError && err.setCookie.length > 0) {
+      if (err instanceof SignInSessionError && err.setCookie.length > 0) {
         appendResponseHeader("Set-Cookie", err.setCookie);
       }
       sessionCache.delete(request);

@@ -1,11 +1,11 @@
 import { FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import {
-  readBouncerSession,
-  type BouncerOrgCreateInput,
-  type BouncerOrgUpdateInput,
-  type FlamingoSession,
+import type {
+  BouncerOrgCreateInput,
+  BouncerOrgUpdateInput,
+  FlamingoSession,
 } from "../bouncer.ts";
+import { readSignInSession } from "../sign-in/index.ts";
 
 /**
  * The signed-in browser user for an API call, read without refreshing: these responses do not
@@ -13,7 +13,7 @@ import {
  */
 function readApiSession(request: Request, env: Env) {
   const expectSessionId = request.headers.get("X-Flamingo-Session-Id")?.trim() || undefined;
-  return readBouncerSession(request, env, { refresh: false, expectSessionId });
+  return readSignInSession(request, env, { refresh: false, expectSessionId });
 }
 
 export async function apiSession(request: Request, env: Env): Promise<FlamingoSession | null> {
@@ -32,7 +32,7 @@ export async function requireApiSession(request: Request, env: Env, action: stri
         { hint: "Reload the page and try again." },
       );
     }
-    throw new FlamingoError("UNAUTHENTICATED", `Sign in with Bouncer to ${action}.`, {
+    throw new FlamingoError("UNAUTHENTICATED", `Sign in to ${action}.`, {
       hint: "Sign in at /auth/login, or reload the page to renew your session.",
     });
   }

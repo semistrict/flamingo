@@ -6,6 +6,8 @@ export interface DeviceApproval {
   userId: string;
   userName: string | null;
   scopes: string[];
+  /** Optional sealed upstream grant (e.g. OIDC refresh token) revalidated on every device refresh. */
+  upstreamGrant?: string | null;
 }
 
 export interface OpenDeviceCodeInput {

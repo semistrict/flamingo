@@ -79,34 +79,104 @@ export interface LoginOptions {
   store: CredentialStore;
   /** Show the user the authorization URL. */
   showAuthorizationUrl(url: URL): void;
+  /** Custom fetch implementation (defaults to globalThis.fetch). */
+  fetch?: typeof globalThis.fetch;
+}
+
+interface ProtectedResourceMetadata {
+  resource?: string;
+  authorization_servers?: string[];
+  scopes_supported?: unknown;
+  flamingo_client_id?: unknown;
+}
+
+async function fetchProtectedResourceMetadata(
+  mcpUrl: string,
+  fetchImpl: typeof globalThis.fetch,
+): Promise<ProtectedResourceMetadata | null> {
+  const parsed = new URL(mcpUrl);
+  const origin = parsed.origin;
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  const candidates = [
+    ...(pathname ? [`${origin}/.well-known/oauth-protected-resource${pathname}`] : []),
+    `${origin}/.well-known/oauth-protected-resource`,
+  ];
+  for (const url of candidates) {
+    try {
+      const res = await fetchImpl(url, { headers: { Accept: "application/json" } });
+      if (!res.ok) continue;
+      const body = (await res.json().catch(() => null)) as ProtectedResourceMetadata | null;
+      if (body && typeof body === "object") return body;
+    } catch {
+      // Ignore discovery fetch errors here; `@modelcontextprotocol/client`'s auth() handles errors.
+    }
+  }
+  return null;
+}
+
+function resolvePreRegisteredScopes(metadata: ProtectedResourceMetadata, connections?: boolean): string {
+  const rawScopes = Array.isArray(metadata.scopes_supported)
+    ? metadata.scopes_supported
+        .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        .map((s) => s.trim())
+    : [];
+  if (rawScopes.length === 0) return "openid offline_access";
+  const filtered = connections ? rawScopes : rawScopes.filter((s) => s !== "connections:manage");
+  return (filtered.length > 0 ? filtered : rawScopes).join(" ");
 }
 
 /**
  * Sign in with OAuth 2.1 (authorization code + PKCE): discover the authorization server from
- * the MCP endpoint's protected resource metadata, register the CLI as a client if needed, have
- * the user approve in their browser, and store the tokens.
+ * the MCP endpoint's protected resource metadata, use its pre-registered `flamingo_client_id`
+ * when published or register the CLI as a client otherwise, have the user approve in their
+ * browser, and store the tokens.
  */
 export async function login(options: LoginOptions): Promise<void> {
   return options.store.withLock((store) => loginLocked({ ...options, store }));
 }
 
-async function loginLocked({ mcpUrl, store, showAuthorizationUrl, connections }: LoginOptions): Promise<void> {
-  const stored = await store.get(mcpUrl);
+async function loginLocked({ mcpUrl, store, showAuthorizationUrl, connections, fetch: fetchOpt }: LoginOptions): Promise<void> {
+  const fetchImpl = fetchOpt ?? globalThis.fetch;
+  const [stored, metadata] = await Promise.all([
+    store.get(mcpUrl),
+    fetchProtectedResourceMetadata(mcpUrl, fetchImpl),
+  ]);
+  const preRegisteredClientId =
+    typeof metadata?.flamingo_client_id === "string" && metadata.flamingo_client_id.trim()
+      ? metadata.flamingo_client_id.trim()
+      : null;
+
   const registered = registeredRedirectUrl(stored.client);
   const callback = await startLoopbackCallback(registered ? Number(new URL(registered).port) : undefined);
   try {
-    // Re-register if the callback port or explicitly delegated scopes changed.
-    const hadManagement = stored.client && "scope" in stored.client && stored.client.scope?.split(" ").includes("connections:manage");
-    if (registered !== callback.redirectUrl || Boolean(hadManagement) !== Boolean(connections)) await store.update(mcpUrl, () => ({}));
-    else await store.update(mcpUrl, ({ client }) => ({ client }));
+    let scope: string;
+    if (preRegisteredClientId) {
+      // Pre-registered public client published by the server: skip dynamic client registration
+      // and request the scopes advertised in protected-resource metadata.
+      const issuer = metadata?.authorization_servers?.[0]?.trim().replace(/\/+$/, "");
+      await store.update(mcpUrl, () => ({
+        client: {
+          client_id: preRegisteredClientId,
+          redirect_uris: [callback.redirectUrl],
+          ...(issuer ? { issuer } : {}),
+        },
+      }));
+      scope = resolvePreRegisteredScopes(metadata!, connections);
+    } else {
+      // Re-register if the callback port or explicitly delegated scopes changed.
+      const hadManagement = stored.client && "scope" in stored.client && stored.client.scope?.split(" ").includes("connections:manage");
+      if (registered !== callback.redirectUrl || Boolean(hadManagement) !== Boolean(connections)) await store.update(mcpUrl, () => ({}));
+      else await store.update(mcpUrl, ({ client }) => ({ client }));
+      scope = ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES,
+        ...(connections ? ["connections:manage"] : [])].join(" ");
+    }
 
     const provider = await CliOAuthProvider.load(store, mcpUrl, {
       redirectUrl: callback.redirectUrl,
       openAuthorizationUrl: showAuthorizationUrl,
     });
-    const scope = ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES,
-      ...(connections ? ["connections:manage"] : [])].join(" ");
-    if ((await auth(provider, { serverUrl: mcpUrl, scope })) === "AUTHORIZED") return;
+    const authOpts = fetchOpt ? { fetchFn: fetchOpt } : {};
+    if ((await auth(provider, { serverUrl: mcpUrl, scope, ...authOpts })) === "AUTHORIZED") return;
 
     const params = await callback.received;
     const error = params.get("error");
@@ -117,7 +187,7 @@ async function loginLocked({ mcpUrl, store, showAuthorizationUrl, connections }:
     if (!code || params.get("state") !== provider.expectedState) {
       throw new FlamingoError("UNAUTHENTICATED", "Sign-in failed: the authorization response does not match this login.");
     }
-    await auth(provider, { serverUrl: mcpUrl, scope, authorizationCode: code, iss: params.get("iss") ?? undefined });
+    await auth(provider, { serverUrl: mcpUrl, scope, authorizationCode: code, iss: params.get("iss") ?? undefined, ...authOpts });
   } finally {
     callback.close();
   }
@@ -148,11 +218,6 @@ export interface TemporaryLoginResult {
   issuer: string;
   clientId: string;
   expiresIn: number;
-}
-
-interface ProtectedResourceMetadata {
-  resource?: string;
-  authorization_servers?: string[];
 }
 
 interface WellKnownBouncerDocument {

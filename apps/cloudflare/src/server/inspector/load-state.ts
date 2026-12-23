@@ -4,6 +4,7 @@ import type { FlamingoSession } from "../../bouncer.ts";
 import type { DatabaseInspectorOverview } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../../lib/site-url.ts";
+import { getPublicSignInInfo } from "../../sign-in/index.ts";
 import type { PublicSessionUser } from "../console-fns.ts";
 import {
   EMPTY_RECORDS_PAGE,
@@ -110,6 +111,7 @@ export async function loadInspectorState(input: {
     return {
       authenticated: true,
       origin: url.origin,
+      signIn: getPublicSignInInfo(env),
       session: toInspectorSessionUser(session),
       overview: {
         database: {
@@ -149,6 +151,7 @@ export async function loadInspectorState(input: {
     return {
       authenticated: true,
       origin: url.origin,
+      signIn: getPublicSignInInfo(env),
       session: null,
       overview: null,
       selectedCollection: null,

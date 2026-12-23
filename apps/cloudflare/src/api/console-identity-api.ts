@@ -18,7 +18,23 @@ import {
   rotateAndMintBouncerAgentToken,
   updateBouncerOrg,
 } from "../bouncer.ts";
+import { getSignInProvider } from "../sign-in/index.ts";
 import { requireApiSession, parseBouncerOrgCreateInput, parseBouncerOrgUpdateInput } from "./shared.ts";
+
+function requireProviderCapability(
+  env: Env,
+  capability: "manageOrgs" | "manageClients",
+  what: string,
+): void {
+  const provider = getSignInProvider(env);
+  if (!provider.capabilities[capability]) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `${what} is not supported when signing in with ${provider.name}.`,
+      { hint: `Manage this directly in ${provider.name}.` },
+    );
+  }
+}
 
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
@@ -48,6 +64,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
   }
 
   if (url.pathname === "/api/console/agents" && request.method === "POST") {
+    requireProviderCapability(env, "manageClients", "OAuth agent client management");
     const session = await requireApiSession(request, env, "register an agent");
     assertNotImpersonating(session, "register an agent");
     const body = (await request.json()) as {
@@ -95,6 +112,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   const agentTokenMatch = CONSOLE_AGENT_TOKEN_RE.exec(url.pathname);
   if (agentTokenMatch && request.method === "POST") {
+    requireProviderCapability(env, "manageClients", "OAuth agent client management");
     const session = await requireApiSession(request, env, "mint agent tokens");
     assertNotImpersonating(session, "mint agent tokens");
     const clientId = decodeURIComponent(agentTokenMatch[1]!);
@@ -147,6 +165,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   const agentDeleteMatch = CONSOLE_AGENT_DELETE_RE.exec(url.pathname);
   if (agentDeleteMatch && request.method === "DELETE") {
+    requireProviderCapability(env, "manageClients", "OAuth agent client management");
     const session = await requireApiSession(request, env, "revoke agent clients");
     const clientId = decodeURIComponent(agentDeleteMatch[1]!);
     const deleted = await deleteBouncerAgentClient(env, url.origin, session, clientId);
@@ -156,6 +175,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
   // Console Organization management (Bouncer Orgs + instant org switching + coworker invites)
   // Switching organizations is Bouncer's `POST /auth/switch-org` (handleBouncerRequest).
   if (url.pathname === "/api/console/orgs" && request.method === "POST") {
+    requireProviderCapability(env, "manageOrgs", "Organization management");
     const session = await requireApiSession(request, env, "create an organization");
     assertNotImpersonating(session, "create an organization");
     const input = parseBouncerOrgCreateInput(await request.json().catch(() => null));
@@ -171,6 +191,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   const consoleOrgMatch = CONSOLE_ORG_RE.exec(url.pathname);
   if (consoleOrgMatch && request.method === "PATCH") {
+    requireProviderCapability(env, "manageOrgs", "Organization management");
     const session = await requireApiSession(request, env, "update an organization");
     const orgId = decodeURIComponent(consoleOrgMatch[1]!);
     if (session.impersonating && orgId !== session.bouncerOrgId) {
@@ -191,6 +212,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
   }
 
   if (url.pathname === "/api/console/orgs/invitations" && request.method === "POST") {
+    requireProviderCapability(env, "manageOrgs", "Organization invitations");
     const session = await requireApiSession(request, env, "invite members");
     assertNotImpersonating(session, "invite members");
     const body = (await request.json()) as { email?: string; role?: string };
@@ -207,6 +229,7 @@ export async function handleConsoleIdentityRequest(request: Request, env: Env, u
 
   const inviteDeleteMatch = CONSOLE_INVITE_DELETE_RE.exec(url.pathname);
   if (inviteDeleteMatch && request.method === "DELETE") {
+    requireProviderCapability(env, "manageOrgs", "Organization invitations");
     const session = await requireApiSession(request, env, "revoke invitations");
     const invitationId = decodeURIComponent(inviteDeleteMatch[1]!);
     const revoked = await revokeBouncerOrgInvitation(env, url.origin, session, invitationId);

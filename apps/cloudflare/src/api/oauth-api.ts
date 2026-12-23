@@ -1,7 +1,7 @@
 import { doNames, FLAMINGO_MCP_SCOPES, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
-import { isBouncerConfigured } from "../bouncer.ts";
+import { getSignInProvider } from "../sign-in/index.ts";
 import { validateOAuthRedirectUri } from "../dos/org-oauth/clients.ts";
 import { DEVICE_LOGIN_METADATA, handleDeviceLoginRequest, redeemDeviceLoginGrant } from "./device-login-api.ts";
 import { readOAuthParams, resolveApprover } from "./oauth-shared.ts";
@@ -41,9 +41,10 @@ export async function handleOAuthRequest(request: Request, env: Env, url: URL): 
     const orgId = body.org_id ?? url.searchParams.get("org_id");
     if (!orgId) {
       // Clients live in one organization's OrgDO: there is no org-less client registry.
+      const provider = getSignInProvider(env);
       throw new FlamingoError("INVALID_QUERY", "org_id is required for OAuth client registration.", {
-        hint: isBouncerConfigured(env)
-          ? "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its org_id)."
+        hint: provider.configured
+          ? `MCP clients should register with ${provider.name}, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its org_id).`
           : "Pass the org_id of the organization the client is for. To sign in the Flamingo CLI, run: npx @semistrict/flamingo login --device",
       });
     }

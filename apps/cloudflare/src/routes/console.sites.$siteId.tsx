@@ -54,12 +54,12 @@ function SiteInspectorLayoutRoute() {
               <span>🦩</span> Sign in to inspect site
             </CardTitle>
             <CardDescription>
-              Sign in with Bouncer to browse collections, records, security rules, and checkpoints
-              for <code className="font-mono text-xs">{siteId}</code>.
+              {`Sign in with ${data.signIn.name} to browse collections, records, security rules, and checkpoints for `}
+              <code className="font-mono text-xs">{siteId}</code>.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center gap-2">
-            <Button render={<a href={loginHref} />}>Sign in with Bouncer</Button>
+            <Button render={<a href={loginHref} />}>{`Sign in with ${data.signIn.name}`}</Button>
             <Button variant="outline" render={<Link to="/" />}>
               Back
             </Button>

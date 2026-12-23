@@ -74,6 +74,33 @@ export interface Env {
   // Optional platform bootstrap secret for creating orgs
   PLATFORM_ADMIN_SECRET?: string;
 
+  // Sign-in provider selection ("bouncer" | "oidc" | "none"; auto-detected when omitted)
+  SIGN_IN_PROVIDER?: string;
+
+  // Generic OIDC Identity Provider (used when SIGN_IN_PROVIDER=oidc or OIDC_ISSUER is set without Bouncer)
+  /** Display name shown in the Console and sign-in buttons (e.g. "LangSmith"). */
+  OIDC_NAME?: string;
+  /** OIDC issuer URL (e.g. "https://idp.example.com"). */
+  OIDC_ISSUER?: string;
+  /** OAuth 2.1 / OIDC client ID for browser sign-in (authorization code + PKCE). */
+  OIDC_CLIENT_ID?: string;
+  /** Optional OAuth client secret for confidential browser clients (omit for public PKCE clients). */
+  OIDC_CLIENT_SECRET?: string;
+  /** Optional scopes requested during browser sign-in (default: "openid profile email offline_access"). */
+  OIDC_SCOPES?: string;
+  /** Optional comma-separated allowlist of provider organization IDs. */
+  OIDC_ALLOWED_ORGS?: string;
+  /** Comma-separated client IDs whose /mcp access tokens are accepted, or "*" for any client from the issuer. */
+  OIDC_MCP_CLIENT_IDS?: string;
+  /** Pre-registered OAuth client ID published as `flamingo_client_id` for `flamingo login`. */
+  OIDC_CLI_CLIENT_ID?: string;
+  /** Optional space- or comma-separated scopes published as `scopes_supported` in protected resource metadata. */
+  OIDC_MCP_SCOPES?: string;
+  /** Optional JSON mapping claim names per token type: `{"idToken":{...},"accessToken":{...}}`. */
+  OIDC_CLAIMS?: string;
+  /** Optional comma-separated default roles granted to signed-in org members when the token omits a roles claim. */
+  OIDC_DEFAULT_ROLES?: string;
+
   // Bouncer OIDC Identity Provider (https://bouncer.semistrict.com)
   BOUNCER_ISSUER?: string;
   BOUNCER_ORGS?: string;

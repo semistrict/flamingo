@@ -1,8 +1,9 @@
-import { BouncerSessionError, readBouncerSession, type BrowserSession } from "../bouncer.ts";
+import type { BrowserSession } from "../bouncer.ts";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "../http.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
+import { getSignInProvider, readSignInSession, SignInSessionError } from "../sign-in/index.ts";
 import { sitePreviewCookieFrom } from "./preview-token.ts";
 import { isEmbedRequest, serveEmbedDocument } from "../embed/document.ts";
 import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "./routing.ts";
@@ -13,16 +14,15 @@ export { injectSandboxBootstrap, renderShell } from "./pages/html.ts";
 export { escapeHtml, jsonForScript } from "./pages/shared.ts";
 
 /**
- * Only start speculative `readBouncerSession(..., { refresh: true })` in parallel with slug route
+ * Only start speculative `readSignInSession(..., { refresh: true })` in parallel with slug route
  * resolution when the request is same-origin, has no Bearer token or site preview cookie, and
- * actually carries a Bouncer session cookie — so unauthenticated bots, curl, and HEAD probes make
- * zero extra Bouncer calls and cross-site requests never touch cookie sessions.
+ * actually carries a session cookie for the active sign-in provider — so unauthenticated bots,
+ * curl, and HEAD probes make zero extra provider calls and cross-site requests never touch cookie sessions.
  */
-function shouldPreloadBouncerSession(request: Request, url: URL): boolean {
+function shouldPreloadSession(request: Request, env: Env, url: URL): boolean {
   if (!isSameOriginRequest(request, url)) return false;
   if (bearerTokenFrom(request)) return false;
-  const cookieHeader = request.headers.get("Cookie");
-  if (!cookieHeader || !cookieHeader.includes("bouncer_session=")) return false;
+  if (!getSignInProvider(env).hasSessionCookie(request)) return false;
   try {
     if (sitePreviewCookieFrom(request)) return false;
   } catch {
@@ -35,7 +35,7 @@ async function extractPreloadedCookies(preloadedSession: Promise<BrowserSession>
   try {
     return (await preloadedSession).setCookie;
   } catch (err) {
-    return err instanceof BouncerSessionError ? err.setCookie : [];
+    return err instanceof SignInSessionError ? err.setCookie : [];
   }
 }
 
@@ -89,8 +89,8 @@ export async function handleSitePageRequest(
     );
   } else {
     const primaryOrigin = resolvePrimaryOrigin(env, url);
-    const preloadedSession: Promise<BrowserSession> | undefined = shouldPreloadBouncerSession(request, url)
-      ? readBouncerSession(request, env, { refresh: true })
+    const preloadedSession: Promise<BrowserSession> | undefined = shouldPreloadSession(request, env, url)
+      ? readSignInSession(request, env, { refresh: true })
       : undefined;
     // Prevent unhandled rejection if route resolution completes or throws after a session error.
     preloadedSession?.catch(() => {});

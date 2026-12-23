@@ -1,4 +1,5 @@
 import type { DeviceLoginTokenResponse, OidcProviderConfig } from "@flamingo/protocol";
+import type { SignInEnvOverrides } from "../sign-in/types.ts";
 import {
   issueApiKey,
   listAgentSummariesSync,
@@ -59,6 +60,8 @@ export {
  * `_oauth_auth_codes`, `_oauth_tokens`, `_device_logins`, `_oidc_providers`).
  */
 export class OrgOAuthStore {
+  private readonly deviceRefreshLocks = new Map<string, Promise<unknown>>();
+
   constructor(private readonly deps: OrgOAuthDependencies) {}
 
   /** Prune expired OAuth tokens, device logins and single-use PKCE authorization codes. */
@@ -132,8 +135,11 @@ export class OrgOAuthStore {
   }
 
   /** Exchange a device login's refresh token for new tokens. */
-  async refreshDeviceLogin(refreshToken: string): Promise<DeviceLoginTokenResponse> {
-    return refreshDeviceLogin(this.deps, refreshToken);
+  async refreshDeviceLogin(
+    refreshToken: string,
+    envOverrides?: SignInEnvOverrides,
+  ): Promise<DeviceLoginTokenResponse> {
+    return refreshDeviceLogin(this.deps, refreshToken, this.deviceRefreshLocks, envOverrides);
   }
 
   /** Sign a device out, given its refresh token. */

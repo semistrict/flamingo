@@ -25,6 +25,7 @@ import {
   type SettingsSection,
 } from "../components/console-ux-helpers.ts";
 import type { Env } from "../env.ts";
+import { getSignInProvider } from "../sign-in/index.ts";
 
 export type ConsoleSettingsSection = SettingsSection | "teams";
 
@@ -121,6 +122,7 @@ export async function loadSettingsSectionState(input: {
     return { ...emptySettingsSectionState(section), isGuest: true };
   }
 
+  const { capabilities } = getSignInProvider(env);
   const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
   const [auth, rawOrgTheme, bouncerClientsRes, bouncerOrgsRes, orgMembersRes, orgInvitesRes] =
     await Promise.all([
@@ -128,14 +130,16 @@ export async function loadSettingsSectionState(input: {
       plan.fetchOrgTheme
         ? (orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>)
         : Promise.resolve(null),
-      plan.fetchBouncerClients
+      plan.fetchBouncerClients && capabilities.manageClients
         ? listBouncerClients(env, url.origin, session)
         : Promise.resolve(null),
-      plan.fetchBouncerOrgs ? listBouncerOrgs(env, url.origin, session) : Promise.resolve(null),
-      plan.fetchOrgMembers
+      plan.fetchBouncerOrgs && capabilities.manageOrgs
+        ? listBouncerOrgs(env, url.origin, session)
+        : Promise.resolve(null),
+      plan.fetchOrgMembers && capabilities.manageOrgs
         ? listBouncerOrgMembers(env, url.origin, session)
         : Promise.resolve(null),
-      plan.fetchOrgInvitations
+      plan.fetchOrgInvitations && capabilities.manageOrgs
         ? listBouncerOrgInvitations(env, url.origin, session)
         : Promise.resolve(null),
     ]);

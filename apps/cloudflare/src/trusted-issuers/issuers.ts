@@ -1,6 +1,6 @@
 import type { AuthContext } from "@flamingo/protocol";
 import { FlamingoError } from "@flamingo/protocol";
-import { getBouncerIssuerUrl } from "../bouncer.ts";
+import { getSignInIssuerUrl } from "../sign-in/index.ts";
 import type { Env } from "../env.ts";
 
 /**
@@ -16,12 +16,12 @@ const parsed = new Map<string, ReadonlySet<string>>();
 
 export function trustedIssuers(env: Env): ReadonlySet<string> {
   const raw = env.TRUSTED_ISSUERS ?? "";
-  const bouncer = getBouncerIssuerUrl(env);
-  const key = `${raw}\n${bouncer}`;
+  const signInIssuer = getSignInIssuerUrl(env);
+  const key = `${raw}\n${signInIssuer}`;
   let issuers = parsed.get(key);
   if (!issuers) {
     const entries = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
-    const usable = entries.filter((entry) => isUsableIssuer(entry) && entry !== bouncer);
+    const usable = entries.filter((entry) => isUsableIssuer(entry) && entry !== signInIssuer);
     for (const entry of entries) {
       if (!usable.includes(entry)) console.error(`TRUSTED_ISSUERS: ignoring '${entry}': not an https origin of its own.`);
     }

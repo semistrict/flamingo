@@ -281,8 +281,8 @@ export async function provisionBouncerIdentity(
       userId: identity.userId,
       issuer: identity.issuer,
       externalSub: identity.bouncerSub,
-      // During impersonation, preserve any displayName already stored on the target's UserDO.
-      ...(identity.impersonating && identity.name === null ? {} : { displayName: identity.name }),
+      // Preserve any displayName already stored on UserDO when a token (or impersonation) omits it.
+      ...(identity.name !== null ? { displayName: identity.name } : {}),
     }),
     userStub.linkOrg(identity.orgId),
     env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({

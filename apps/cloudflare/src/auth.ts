@@ -3,21 +3,16 @@ import {
   parseApiKey,
   type AuthContext,
 } from "@flamingo/protocol";
-import { getBouncerIssuerUrl } from "./bouncer.ts";
 import type { Env } from "./env.ts";
+import { getSignInProvider } from "./sign-in/index.ts";
 import type { ResolveAuthOptions } from "./auth/context.ts";
 import {
   resolveApiKeyAuth,
-  resolveBouncerAccessTokenAuth,
-  resolveBouncerIdTokenAuth,
   resolveFlamingoOAuthAuth,
+  resolveVerifiedSignInIdentity,
 } from "./auth/credentials.ts";
 import { resolveExternalOidcAuth } from "./auth/oidc.ts";
-import {
-  extractOrgFromOAuthToken,
-  isBouncerAccessToken,
-  isJwtFromIssuer,
-} from "./auth/tokens.ts";
+import { extractOrgFromOAuthToken } from "./auth/tokens.ts";
 
 export {
   extractOrgFromOAuthToken,
@@ -64,11 +59,16 @@ export async function resolveAuthContext(
     throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
   }
 
-  // 1a. Bouncer OAuth 2.1 access token (RFC 8707 resource-bound): opaque (`bat_...` or 12-char
-  //     Crockford Base32 short token, introspected) or an ML-DSA-65 `at+jwt` (verified offline).
-  const bouncerIssuer = getBouncerIssuerUrl(env);
-  if (isBouncerAccessToken(token, bouncerIssuer)) {
-    return resolveBouncerAccessTokenAuth(env, token, bouncerIssuer, opts);
+  const provider = getSignInProvider(env);
+
+  // 1a. Active sign-in provider OAuth 2.1 access token (Bouncer bat_/at+jwt or configured OIDC JWT)
+  const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
+  const verifiedAccess = await provider.verifyAccessToken(token, expectedResource, env, {
+    origin: opts.origin,
+    requireOAuthOnly: opts.requireOAuthOnly,
+  });
+  if (verifiedAccess) {
+    return resolveVerifiedSignInIdentity(env, verifiedAccess, opts);
   }
 
   // 1b. Flamingo-native OAuth 2.1 access token (`flgo_<orgId>_<secret>`)
@@ -80,9 +80,9 @@ export async function resolveAuthContext(
   if (opts.requireOAuthOnly) {
     throw new FlamingoError(
       "UNAUTHENTICATED",
-      "The /mcp endpoint requires an OAuth 2.1 access token (Bouncer at+jwt or Flamingo OAuth token).",
+      "The /mcp endpoint requires an OAuth 2.1 access token.",
       {
-        hint: "Authenticate via Bouncer OAuth 2.1 (discoverable at /.well-known/oauth-protected-resource/mcp) and pass Authorization: Bearer <access_token>.",
+        hint: "Authenticate via OAuth 2.1 (discoverable at /.well-known/oauth-protected-resource/mcp) and pass Authorization: Bearer <access_token>.",
       },
     );
   }
@@ -93,9 +93,12 @@ export async function resolveAuthContext(
     return resolveApiKeyAuth(env, parsedKey, opts);
   }
 
-  // 3. First-party Bouncer OIDC ID token (https://bouncer.semistrict.com, ML-DSA-65 AKP JWKS)
-  if (token.split(".").length === 3 && isJwtFromIssuer(token, bouncerIssuer)) {
-    return resolveBouncerIdTokenAuth(env, token, bouncerIssuer, opts);
+  // 3. First-party sign-in provider OIDC ID token
+  if (provider.verifyIdToken) {
+    const verifiedId = await provider.verifyIdToken(token, opts.origin ?? "", env);
+    if (verifiedId) {
+      return resolveVerifiedSignInIdentity(env, verifiedId, opts);
+    }
   }
 
   // 4. Delegated external OIDC/JWKS JWT (any standards-compliant issuer or custom JWT)

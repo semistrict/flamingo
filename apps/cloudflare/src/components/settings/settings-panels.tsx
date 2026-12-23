@@ -14,10 +14,10 @@ import {
 
 export function ConnectMcpPanel({
   origin,
-  bouncerIssuer,
+  issuer,
 }: {
   origin: string;
-  bouncerIssuer: string;
+  issuer: string;
 }) {
   return (
     <>
@@ -48,10 +48,12 @@ export function ConnectMcpPanel({
             <div className="break-all">
               RPC URL: <code className="font-mono text-foreground">{origin}/rpc</code>
             </div>
-            <div className="break-words">
-              OAuth 2.1 Issuer:{" "}
-              <code className="font-mono break-all text-foreground">{bouncerIssuer}</code>
-            </div>
+            {issuer && (
+              <div className="break-words">
+                OAuth 2.1 Issuer:{" "}
+                <code className="font-mono break-all text-foreground">{issuer}</code>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -95,12 +97,14 @@ npx @semistrict/flamingo skill`}
 export function AccountUsagePanel({
   overview,
   session,
+  providerName = "Identity Provider",
   quotaPct,
   signingOut,
   onSignOut,
 }: {
   overview: ConsoleOverview;
   session: PublicSessionUser;
+  providerName?: string;
   quotaPct: number;
   signingOut: boolean;
   onSignOut: () => void;
@@ -156,10 +160,10 @@ export function AccountUsagePanel({
           </div>
           {session.bouncerOrgId && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span>Bouncer Org ID:</span>
+              <span>{providerName} Org ID:</span>
               <CopyableId
                 value={session.bouncerOrgId}
-                label="Bouncer org ID"
+                label={`${providerName} org ID`}
                 className="text-foreground"
               />
             </div>
@@ -169,10 +173,10 @@ export function AccountUsagePanel({
             <CopyableId value={session.userId} label="user ID" className="text-foreground" />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span>Bouncer Sub:</span>
+            <span>{providerName} Subject:</span>
             <CopyableId
               value={session.bouncerSub}
-              label="Bouncer sub"
+              label={`${providerName} subject`}
               className="text-foreground"
             />
           </div>

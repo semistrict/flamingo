@@ -7,12 +7,13 @@ import {
   type SiteThemeMode,
 } from "@flamingo/protocol";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
-import { BouncerSessionError, type BrowserSession } from "../../bouncer.ts";
+import type { BrowserSession } from "../../bouncer.ts";
 import type { Env } from "../../env.ts";
 import { htmlPage } from "../../html-page.ts";
 import { jsonError } from "../../http.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
 import { formatSiteUrl, resolvePrimaryOrigin, resolveSessionCookieDomain } from "../../lib/site-url.ts";
+import { isSignInConfigured, SignInSessionError } from "../../sign-in/index.ts";
 import type { ResolvedSiteTarget } from "../routing.ts";
 import { mintSandboxToken } from "../sandbox-token.ts";
 import { shellCsp } from "../security.ts";
@@ -62,15 +63,15 @@ export async function serveShell(
     );
   } catch (err) {
     const setCookie =
-      err instanceof SiteViewerAuthError || err instanceof BouncerSessionError ? err.setCookie : [];
+      err instanceof SiteViewerAuthError || err instanceof SignInSessionError ? err.setCookie : [];
     const flg =
       err instanceof SiteViewerAuthError
         ? err.error
-        : err instanceof BouncerSessionError
+        : err instanceof SignInSessionError
           ? toFlamingoError(err.cause)
           : toFlamingoError(err);
     const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
-    if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
+    if (flg.code === "UNAUTHENTICATED" && acceptsHtml && isSignInConfigured(env)) {
       const loginUrl = new URL("/auth/login", primaryOrigin);
       const primaryCookieDomain = resolveSessionCookieDomain(env, new URL(primaryOrigin));
       const canReturnToSubdomain = Boolean(
