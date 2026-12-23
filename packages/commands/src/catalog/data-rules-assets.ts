@@ -282,7 +282,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "assets_write",
     title: "Upload or Edit Asset",
     description: [
-      "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
+      "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`). Use `$asset` fields on records for videos, audio, PDFs, large images, and user uploads (never commit large media/binaries to Git — Git rejects blobs over 2 MiB); expanded `$asset.url` links (`/v1/assets/get/...`) are same-origin (`'self'`) and stream directly in `<video>`, `<audio>`, and `<img>` inside sandboxed pages with full HTTP Range (`206`) support up to 5 GiB.",
       "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
       "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`).",
     ].join(" "),

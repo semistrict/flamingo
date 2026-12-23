@@ -29,11 +29,35 @@ const TYPE_TO_CODE: Record<GitObjectType, number> = {
   tag: OBJ_TAG,
 };
 
+/** Maximum size of a single Git blob object (2 MiB). Larger media/binaries belong in `$asset` fields. */
+export const MAX_GIT_BLOB_BYTES = 2 * 1024 * 1024;
+
+export function formatGitBlobSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} bytes`;
+}
+
+export function gitBlobTooLargeMessage(
+  sizeBytes: number,
+  maxBlobBytes = MAX_GIT_BLOB_BYTES,
+  filePath?: string,
+): string {
+  const subject = filePath ? `Git file '${filePath}'` : "Git blob";
+  return (
+    `${subject} is ${formatGitBlobSize(sizeBytes)}, exceeding the ${formatGitBlobSize(maxBlobBytes)} per-file Git limit. ` +
+    "Store videos, audio, PDFs, and large binaries as `$asset` fields on records (`npx @semistrict/flamingo assets put`, `assets_write`, or `Asset.fromFile()`) instead of Git: " +
+    "expanded `$asset.url` links (`/v1/assets/get/...`) are same-origin (`'self'`) and stream directly in `<video>`, `<audio>`, and `<img>` with HTTP Range support up to 5 GiB."
+  );
+}
+
 export interface ParsePackfileOptions {
   /** Maximum number of objects allowed in one packfile (default: 50,000). */
   maxObjects?: number;
   /** Maximum total inflated bytes across all objects in one packfile (default: 128 MiB). */
   maxTotalBytes?: number;
+  /** Maximum inflated size of any single Git blob object (default: 2 MiB). */
+  maxBlobBytes?: number;
   /** Lookup callback for `REF_DELTA` base objects already present in the repository (thin packs). */
   resolveExternalBase?: (oid: string) => Promise<GitObject | null> | GitObject | null;
 }
@@ -166,6 +190,7 @@ export async function parsePackfile(
 ): Promise<GitObject[]> {
   const maxObjects = options.maxObjects ?? 50_000;
   const maxTotalBytes = options.maxTotalBytes ?? 128 * 1024 * 1024;
+  const maxBlobBytes = options.maxBlobBytes ?? MAX_GIT_BLOB_BYTES;
 
   if (packBytes.byteLength < 32) {
     throw new Error("Invalid Git packfile: shorter than minimum 32-byte header + trailer.");
@@ -246,6 +271,10 @@ export async function parsePackfile(
       offset += 20;
     } else if (!(typeCode in CODE_TO_TYPE)) {
       throw new Error(`Invalid Git packfile object type code ${typeCode}.`);
+    }
+
+    if (typeCode === OBJ_BLOB && expectedSize > maxBlobBytes) {
+      throw new Error(gitBlobTooLargeMessage(expectedSize, maxBlobBytes));
     }
 
     const remainingBytes = maxTotalBytes - totalInflatedBytes;
@@ -337,7 +366,22 @@ export async function parsePackfile(
       }
 
       const remainingBytes = Math.max(0, maxTotalBytes - totalInflatedBytes);
-      const content = applyGitDelta(base.content, entry.data, { maxOutputBytes: remainingBytes });
+      const deltaMaxBytes = base.type === "blob" ? Math.min(remainingBytes, maxBlobBytes) : remainingBytes;
+      let content: Uint8Array;
+      try {
+        content = applyGitDelta(base.content, entry.data, { maxOutputBytes: deltaMaxBytes });
+      } catch (err) {
+        if (base.type === "blob" && err instanceof Error && err.message.includes("exceeds limit")) {
+          const declaredTarget = readVarintSize(entry.data, readVarintSize(entry.data, 0).nextOffset).value;
+          if (declaredTarget > maxBlobBytes) {
+            throw new Error(gitBlobTooLargeMessage(declaredTarget, maxBlobBytes));
+          }
+        }
+        throw err;
+      }
+      if (base.type === "blob" && content.byteLength > maxBlobBytes) {
+        throw new Error(gitBlobTooLargeMessage(content.byteLength, maxBlobBytes));
+      }
       totalInflatedBytes += content.byteLength;
       if (totalInflatedBytes > maxTotalBytes) {
         throw new Error(`Git packfile exceeds maximum total size of ${maxTotalBytes} bytes after delta expansion.`);

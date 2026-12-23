@@ -2,6 +2,8 @@
 
 Flamingo models binary and text files as first-class document fields (`{ "$asset": "ast_..." }`). Files inherit the access control of the records that reference them and are automatically cleaned up once no record references them.
 
+**When to use `$asset` vs. Git:** Put videos, audio, PDFs, large images, datasets, and user uploads in `$asset` fields — never commit them to the site's Git repository (Git enforces a **2 MiB per-file limit** and is meant for source code, HTML/CSS/JS, config, and small static UI assets). Because expanded `$asset.url` download links are served on Flamingo's own origin (`/v1/assets/get/...`), they are allowed directly by the hosted-site sandbox CSP (`img-src 'self'`, `media-src 'self'`) and work out of the box in `<video src>`, `<audio src>`, and `<img src>` with full HTTP `Range` (`206`) scrubbing up to **5 GiB**.
+
 ## Uploading Assets
 
 ### 1. From `@flamingo/client`

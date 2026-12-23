@@ -262,6 +262,11 @@ describe("@flamingo/core git protocol & packfile", () => {
       /declared size 4096 exceeds remaining limit/i,
     );
 
+    // Per-blob limit rejects oversized media/binary blobs with self-healing $asset guidance.
+    await expect(parsePackfile(bigPack, { maxBlobBytes: 1024 })).rejects.toThrow(
+      /per-file Git limit.*\$asset/i,
+    );
+
     // Delta target size exceeding maxOutputBytes must fail before allocating the target buffer.
     const hugeTargetDelta = new Uint8Array([
       0, // src = 0

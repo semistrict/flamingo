@@ -7,6 +7,8 @@ import {
   createGitCommit,
   encodePktLine,
   FLUSH_PKT,
+  gitBlobTooLargeMessage,
+  MAX_GIT_BLOB_BYTES,
   ZERO_OID,
 } from "@flamingo/core/git";
 import { FlamingoError, type SiteThemeMode } from "@flamingo/protocol";
@@ -49,11 +51,18 @@ export async function collectSiteFiles(
       if (entry.isDirectory()) {
         await walk(fullPath);
       } else if (entry.isFile()) {
+        const bytes = new Uint8Array(await readFile(fullPath));
+        if (bytes.byteLength > MAX_GIT_BLOB_BYTES) {
+          throw new FlamingoError("INVALID_QUERY", gitBlobTooLargeMessage(bytes.byteLength, MAX_GIT_BLOB_BYTES, rel), {
+            details: { path: rel, sizeBytes: bytes.byteLength, maxBlobBytes: MAX_GIT_BLOB_BYTES },
+            hint: "Upload large media/binaries with `npx @semistrict/flamingo assets put` (or `assets_write` / `Asset.fromFile()`) and attach `{ \"$asset\": \"ast_...\" }` to a record, then render the expanded `url` in `<video>`, `<audio>`, or `<img>`.",
+          });
+        }
         const mime = inferMime(entry.name);
         results.push({
           route: `/${rel}`,
           absPath: fullPath,
-          bytes: new Uint8Array(await readFile(fullPath)),
+          bytes,
           contentType: mime.type,
           isText: mime.text,
         });

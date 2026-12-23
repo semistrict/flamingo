@@ -224,5 +224,26 @@ describe("flamingo git-credential, clone, and deploy", () => {
 
     // Live site must STILL be Dev B's Version 2 (untouched by Dev A's failed deploy!).
     expect(await fetchLiveSiteHtml()).toContain("Version 2 from Dev B");
+
+    // 7. Committing a >2 MiB media file fails early in `flamingo deploy` with $asset guidance.
+    const bigDir = await makeDir("flamingo-big-media-");
+    await mkdir(join(bigDir, "site"), { recursive: true });
+    await writeFile(join(bigDir, "flamingo.jsonc"), JSON.stringify({ schemaVersion: 1, name: "big-media", site: { dir: "site" } }));
+    await writeFile(join(bigDir, "site/index.html"), "<!doctype html><h1>Media</h1>");
+    await writeFile(join(bigDir, "site/demo.mp4"), Buffer.alloc(2 * 1024 * 1024 + 128, 0x42));
+    await gitOk(["init", "-b", "main"], bigDir);
+    await gitOk(["add", "-A"], bigDir);
+    await gitOk(["commit", "-m", "add large video"], bigDir);
+
+    const bigDeploy = await execCli(["deploy", "--create", "--dry-run", "-q", "--json-errors"], {
+      cwd: bigDir,
+      env: baseEnv,
+    });
+    expect(bigDeploy.code).toBe(1);
+    const bigErr = JSON.parse(bigDeploy.stderr) as { error: { code: string; message: string; hint?: string } };
+    expect(bigErr.error.code).toBe("INVALID_QUERY");
+    expect(bigErr.error.message).toContain("site/demo.mp4");
+    expect(bigErr.error.message).toContain("$asset");
+    expect(bigErr.error.hint).toContain("assets put");
   });
 });

@@ -90,6 +90,8 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
 
 Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
 
+> **Git vs. `$asset` for media & binaries:** Keep Git (`site/`) for code, HTML/CSS/JS, config, and small static UI assets (Git rejects single files over **2 MiB**). Store videos, audio, PDFs, large images, and user uploads as `{ "$asset": "ast_..." }` fields on records (`npx @semistrict/flamingo assets put`, `assets_write`, or `Asset.fromFile()`). Expanded `$asset.url` links are served on Flamingo's own origin (`/v1/assets/get/...`), so they work directly in `<video src>`, `<audio src>`, and `<img src>` inside the sandbox (`'self'` in CSP) with full HTTP `Range` (`206`) scrubbing up to **5 GiB**. See [Files & Atomic Partial Edits](assets.md).
+
 ### 2. Iterate Locally with `npx @semistrict/flamingo dev`
 
 Start the local SQLite emulator in your project directory:

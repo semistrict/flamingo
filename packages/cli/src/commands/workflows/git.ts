@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { gitBlobTooLargeMessage, MAX_GIT_BLOB_BYTES } from "@flamingo/core/git";
 import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, requireSiteId, type CliCommand, type CliContext } from "../../cli-command.ts";
@@ -43,15 +44,7 @@ function runGit(
   opts: { cwd: string; env?: Record<string, string | undefined>; stdin?: string; token?: string },
 ): Promise<GitRunResult> {
   const fullArgs = opts.token
-    ? [
-        "-c",
-        "credential.helper=",
-        "-c",
-        `credential.helper=${GIT_ENV_CREDENTIAL_HELPER}`,
-        "-c",
-        "http.postBuffer=52428800",
-        ...args,
-      ]
+    ? ["-c", "credential.helper=", "-c", `credential.helper=${GIT_ENV_CREDENTIAL_HELPER}`, ...args]
     : args;
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn("git", fullArgs, {
@@ -314,6 +307,32 @@ const deployCommand: CliCommand = {
       });
     }
     const commit = headRes.stdout.trim().toLowerCase();
+
+    if (!skipPush) {
+      const treeRes = await runGit(["ls-tree", "-r", "-l", "HEAD"], {
+        cwd: targetDir,
+        env: ctx.io.env,
+      });
+      if (treeRes.code === 0) {
+        for (const line of treeRes.stdout.split(/\r?\n/)) {
+          if (!line) continue;
+          const match = /^\d+\s+blob\s+[0-9a-f]+\s+(\d+)\t(.+)$/.exec(line);
+          if (!match) continue;
+          const sizeBytes = Number(match[1]);
+          const filePath = match[2]!;
+          if (Number.isFinite(sizeBytes) && sizeBytes > MAX_GIT_BLOB_BYTES) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              gitBlobTooLargeMessage(sizeBytes, MAX_GIT_BLOB_BYTES, filePath),
+              {
+                details: { path: filePath, sizeBytes, maxBlobBytes: MAX_GIT_BLOB_BYTES },
+                hint: "Remove the large file from Git history, upload it with `npx @semistrict/flamingo assets put` (or `assets_write` / `Asset.fromFile()`), attach `{ \"$asset\": \"ast_...\" }` to a record, and render the expanded `url` in your page.",
+              },
+            );
+          }
+        }
+      }
+    }
 
     const symRefRes = await runGit(["symbolic-ref", "-q", "HEAD"], {
       cwd: targetDir,
