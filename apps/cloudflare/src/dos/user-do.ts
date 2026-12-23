@@ -235,6 +235,17 @@ export class UserDO extends FlamingoDurableObject {
     return this.oidcGrants.putGrant(input);
   }
 
+  async ensureOidcGrant(input: {
+    grantId: string;
+    issuer: string;
+    sub: string;
+    providerOrgId: string | null;
+    sealedRefreshToken: string;
+    snapshot: OidcGrantSnapshot;
+  }): Promise<{ version: number }> {
+    return this.oidcGrants.ensureGrant(input);
+  }
+
   async refreshOidcGrant(
     grantId: string,
     opts: {

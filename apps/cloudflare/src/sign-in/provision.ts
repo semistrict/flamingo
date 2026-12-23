@@ -110,15 +110,32 @@ export async function provisionOidcIdentity(
         await env.USER_DO.getByName(doNames.orgSlug(previousSlug)).releaseOrgSlug(identity.orgId).catch(() => {});
         await evictOrgSlugEdgeCache(env, previousSlug);
       }
-      if (finalOrgSlug) {
+      if (finalOrgSlug === claimed) {
         await evictOrgSlugEdgeCache(env, finalOrgSlug);
         primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
+      } else {
+        // Org already kept another slug (onlyIfMissing race): release the unused claim and
+        // only prime finalOrgSlug if this org demonstrably owns it.
+        await env.USER_DO.getByName(doNames.orgSlug(claimed)).releaseOrgSlug(identity.orgId).catch(() => {});
+        if (finalOrgSlug) {
+          const ownsFinal = await env.USER_DO.getByName(doNames.orgSlug(finalOrgSlug))
+            .claimOrgSlug(identity.orgId)
+            .catch(() => false);
+          if (ownsFinal) {
+            primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
+          }
+        }
       }
     }
   } else if (finalOrgSlug) {
-    // Ensure the lookup DO is populated for pre-existing orgs that already had an org_slug.
-    await env.USER_DO.getByName(doNames.orgSlug(finalOrgSlug)).claimOrgSlug(identity.orgId).catch(() => {});
-    primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
+    // Ensure the lookup DO is populated for pre-existing orgs that already had an org_slug;
+    // only prime the routing cache if the claim succeeded for this org.
+    const ownsSlug = await env.USER_DO.getByName(doNames.orgSlug(finalOrgSlug))
+      .claimOrgSlug(identity.orgId)
+      .catch(() => false);
+    if (ownsSlug) {
+      primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
+    }
   }
 
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));

@@ -9,7 +9,13 @@ import {
 import type { Env } from "../src/env.ts";
 import { resolveAuthContext } from "../src/auth.ts";
 import { deriveOrgId, deriveUserId } from "../src/identity-ids.ts";
-import { clearOidcDiscoveryCache, clearOidcProvisionCache, getPublicSignInInfo } from "../src/sign-in/index.ts";
+import { sealJson } from "../src/sealed.ts";
+import {
+  clearOidcDiscoveryCache,
+  clearOidcProvisionCache,
+  getPublicSignInInfo,
+  provisionOidcIdentity,
+} from "../src/sign-in/index.ts";
 import { clearOrgSlugCache, resolveOrgIdBySlug } from "../src/sites/routing.ts";
 import { handleWorkerApiRequest } from "../src/worker-api.ts";
 import { env } from "./env.ts";
@@ -21,6 +27,7 @@ import {
   OIDC_CLI_CLIENT_ID,
   OIDC_CLIENT_ID,
   OIDC_ISSUER,
+  OIDC_SESSION_COOKIE,
   oidcSessionCookieFrom,
 } from "./fake-oidc.ts";
 
@@ -726,5 +733,240 @@ describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
     } finally {
       restoreBouncer();
     }
+  });
+
+  it("handles JWKS outages without revoking grants, rejects malformed 200 refresh bodies, and ends device logins on org change", async () => {
+    // Use a dedicated issuer so UserDO's JWKS cache is guaranteed cold on the first refresh.
+    const outageIssuer = "https://idp.jwks-outage.test";
+    const outageProvider = new FakeOidcProvider(outageIssuer);
+    const restoreOutage = outageProvider.install();
+    try {
+      const oidcEnv = makeOidcEnv({
+        OIDC_ISSUER: outageIssuer,
+        OIDC_ALLOWED_ORGS: "ls_org_acme,ls_org_beta",
+      });
+      const loginRes = await send(oidcEnv, "/auth/login?return_to=/console");
+      expect(loginRes.status).toBe(302);
+      const authUrl = new URL(loginRes.headers.get("Location")!);
+      const txCookie = loginRes.headers.getSetCookie()[0]!.split(";")[0]!;
+      const code = outageProvider.issueAuthCode(authUrl);
+      const cbRes = await send(
+        oidcEnv,
+        `/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authUrl.searchParams.get("state")!)}`,
+        { headers: { Cookie: txCookie } },
+      );
+      const cookie = oidcSessionCookieFrom(cbRes)!;
+      expect(cookie).toBeTruthy();
+
+      // Approve a device login bound to ls_org_acme.
+      const startRes = await send(oidcEnv, "/oauth/device_authorization", {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          scope: "org:read data:read",
+          device_name: "JWKS Test CLI",
+        }),
+      });
+      expect(startRes.status).toBe(200);
+      const device = (await startRes.json()) as DeviceAuthorizationResponse;
+      expect(
+        (
+          await send(oidcEnv, "/oauth/device/approve", {
+            method: "POST",
+            headers: { Cookie: cookie, Origin: APP_ORIGIN },
+            body: new URLSearchParams({ user_code: device.user_code }),
+          })
+        ).status,
+      ).toBe(200);
+      const redeemRes = await send(oidcEnv, "/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: DEVICE_CODE_GRANT_TYPE,
+          client_id: FLAMINGO_CLI_CLIENT_ID,
+          device_code: device.device_code,
+        }),
+      });
+      expect(redeemRes.status).toBe(200);
+      let deviceRt = ((await redeemRes.json()) as DeviceLoginTokenResponse).refresh_token;
+
+      const refreshDevice = (rt: string) =>
+        send(oidcEnv, "/oauth/token", {
+          method: "POST",
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            client_id: FLAMINGO_CLI_CLIENT_ID,
+            refresh_token: rt,
+          }),
+        });
+
+      // 1. Malformed HTTP 200 refresh bodies ({} or error envelope) must fail with 502 UPSTREAM_UNAVAILABLE,
+      //    never extending the session or renewing the device login.
+      outageProvider.malformedRefresh200Body = {};
+      const empty200Res = await refreshDevice(deviceRt);
+      expect(empty200Res.status).toBe(502);
+      expect(((await empty200Res.json()) as { error: { code: string } }).error.code).toBe("UPSTREAM_UNAVAILABLE");
+
+      outageProvider.malformedRefresh200Body = { error: "temporarily_unavailable" };
+      const err200Res = await refreshDevice(deviceRt);
+      expect(err200Res.status).toBe(502);
+      expect(((await err200Res.json()) as { error: { code: string } }).error.code).toBe("UPSTREAM_UNAVAILABLE");
+      outageProvider.malformedRefresh200Body = null;
+
+      // 2. Cold JWKS cache + JWKS HTTP 503 after token endpoint rotation: must return 502 UPSTREAM_UNAVAILABLE
+      //    WITHOUT permanently revoking the shared grant, AND persist the rotated token so recovery succeeds
+      //    with zero token-reuse violations.
+      outageProvider.jwksOutageMode = "http503";
+      const jwksOutageRes = await refreshDevice(deviceRt);
+      expect(jwksOutageRes.status).toBe(502);
+      expect(((await jwksOutageRes.json()) as { error: { code: string } }).error.code).toBe("UPSTREAM_UNAVAILABLE");
+
+      // Recover JWKS: next refresh must succeed using the persisted rotated refresh token (zero reuse!).
+      outageProvider.jwksOutageMode = null;
+      const afterJwksRecovery = await refreshDevice(deviceRt);
+      expect(afterJwksRecovery.status).toBe(200);
+      expect(outageProvider.refreshReuseViolations).toBe(0);
+      deviceRt = ((await afterJwksRecovery.json()) as DeviceLoginTokenResponse).refresh_token;
+
+      // 3. Provider moves the user from ls_org_acme to ls_org_beta (both allowed):
+      //    the device login bound to ls_org_acme MUST NOT keep renewing in ls_org_acme.
+      outageProvider.idTokenClaims = {
+        ...outageProvider.idTokenClaims,
+        ls_org_id: "ls_org_beta",
+        ls_org_name: "Beta Corp",
+      };
+      const movedOrgRes = await refreshDevice(deviceRt);
+      expect(movedOrgRes.status).toBe(401);
+      expect(
+        ((await movedOrgRes.json()) as { error: { details: { oauthError?: string } } }).error.details.oauthError,
+      ).toBe("invalid_grant");
+    } finally {
+      restoreOutage();
+    }
+  });
+
+  it("idempotently migrates legacy inline-refresh cookies so device approvals and concurrent tabs never reuse tokens", async () => {
+    const oidcEnv = makeOidcEnv();
+    const legacyRt = fakeOidc.mintRefreshToken();
+    const legacySessionId = crypto.randomUUID();
+    const now = Date.now();
+    const sealedLegacy = await sealJson(oidcEnv, "oidc-session", {
+      v: 1,
+      sessionId: legacySessionId,
+      sub: "ls_user_1",
+      providerOrgId: "ls_org_acme",
+      orgName: "Acme Engineering",
+      orgSlug: null,
+      name: "Ada Lovelace",
+      username: null,
+      email: "ada@acme.example",
+      roles: ["admin"],
+      // Inside the 5-minute refresh window so browser renewals trigger immediately.
+      expiresAt: now + 60_000,
+      refreshToken: legacyRt,
+    });
+    const legacyCookie = `${OIDC_SESSION_COOKIE}=${sealedLegacy}`;
+
+    // Provision identity first (as a pre-rollout browser session would already have been provisioned).
+    const preCheck = await send(oidcEnv, "/auth/me", { headers: { Cookie: legacyCookie } });
+    expect(preCheck.status).toBe(200);
+
+    // 1. Approve a device login using the legacy cookie -> migrates onto a shared UserDO grant (v2 ref).
+    const startRes = await send(oidcEnv, "/oauth/device_authorization", {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: FLAMINGO_CLI_CLIENT_ID,
+        scope: "org:read data:read",
+        device_name: "Legacy-approved CLI",
+      }),
+    });
+    const device = (await startRes.json()) as DeviceAuthorizationResponse;
+    expect(
+      (
+        await send(oidcEnv, "/oauth/device/approve", {
+          method: "POST",
+          headers: { Cookie: legacyCookie, Origin: APP_ORIGIN },
+          body: new URLSearchParams({ user_code: device.user_code }),
+        })
+      ).status,
+    ).toBe(200);
+    const redeemRes = await send(oidcEnv, "/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: DEVICE_CODE_GRANT_TYPE,
+        client_id: FLAMINGO_CLI_CLIENT_ID,
+        device_code: device.device_code,
+      }),
+    });
+    const devTokens = (await redeemRes.json()) as DeviceLoginTokenResponse;
+
+    // 2. Device refreshes first (rotates the shared grant in UserDO).
+    const devRefresh = await send(oidcEnv, "/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: FLAMINGO_CLI_CLIENT_ID,
+        refresh_token: devTokens.refresh_token,
+      }),
+    });
+    expect(devRefresh.status).toBe(200);
+
+    // 3. Two concurrent browser tabs still carrying the legacy cookie renew -> both migrate onto the
+    //    same UserDO grant and succeed without reusing the spent legacy refresh token!
+    const [tab1, tab2] = await Promise.all([
+      send(oidcEnv, "/auth/session", { headers: { Cookie: legacyCookie } }),
+      send(oidcEnv, "/auth/session", { headers: { Cookie: legacyCookie } }),
+    ]);
+    expect(tab1.status).toBe(200);
+    expect(tab2.status).toBe(200);
+    expect(((await tab1.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(((await tab2.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(fakeOidc.refreshReuseViolations).toBe(0);
+  });
+
+  it("does not prime routing cache when claiming a pre-existing org slug owned by another org fails", async () => {
+    const oidcEnv = makeOidcEnv();
+    const orgAId = await deriveOrgId(OIDC_ISSUER, "org|org_owner_a");
+    const orgBId = await deriveOrgId(OIDC_ISSUER, "org|org_stale_b");
+    const userBId = await deriveUserId(OIDC_ISSUER, "user_stale_b");
+
+    // Org A legitimately owns "contested-slug" in the lookup DO.
+    await env.ORG_DO.getByName(doNames.org(orgAId)).initOrg({
+      orgId: orgAId,
+      name: "Owner A",
+      opsLimit: 250_000,
+    });
+    await env.ORG_DO.getByName(doNames.org(orgAId)).setOrgSlug("contested-slug");
+    expect(await env.USER_DO.getByName(doNames.orgSlug("contested-slug")).claimOrgSlug(orgAId)).toBe(true);
+
+    // Simulate Org B still holding stale org_slug="contested-slug" in OrgDO while Org A owns the lookup DO.
+    await env.ORG_DO.getByName(doNames.org(orgBId)).initOrg({
+      orgId: orgBId,
+      name: "Stale B",
+      opsLimit: 250_000,
+    });
+    await env.ORG_DO.getByName(doNames.org(orgBId)).setOrgSlug("contested-slug");
+    clearOrgSlugCache();
+
+    // Provisioning Org B must NOT overwrite the isolate cache with orgBId because claimOrgSlug returns false.
+    await provisionOidcIdentity(oidcEnv, {
+      userId: userBId,
+      orgId: orgBId,
+      bouncerSub: "user_stale_b",
+      bouncerOrgId: "org_stale_b",
+      orgName: "Stale B",
+      orgSlug: null,
+      name: "Stale User",
+      username: null,
+      roles: ["admin"],
+      permissions: [],
+      issuer: OIDC_ISSUER,
+      sessionId: null,
+      appAdmin: false,
+      impersonating: null,
+      temporary: false,
+      temporaryExpiresAt: null,
+    });
+
+    expect(await resolveOrgIdBySlug(oidcEnv, "contested-slug", APP_ORIGIN)).toBe(orgAId);
   });
 });

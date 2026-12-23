@@ -59,6 +59,10 @@ export class FakeOidcProvider {
   refreshDelayMs = 0;
   /** When set, `/oauth/token` fails with a network error or 503 to simulate an unreachable provider. */
   unreachableMode: null | "network" | "http503" = null;
+  /** When set, `/oauth/token` refresh returns HTTP 200 with this JSON body (simulating proxy glitches). */
+  malformedRefresh200Body: Record<string, unknown> | null = null;
+  /** When set, `/.well-known/jwks.json` fails with HTTP 503 or network error. */
+  jwksOutageMode: null | "http503" | "network" = null;
   /** When true, all refresh grants are rejected with `invalid_grant`. */
   revokeAllRefreshes = false;
 
@@ -74,6 +78,8 @@ export class FakeOidcProvider {
     this.refreshReuseViolations = 0;
     this.refreshDelayMs = 0;
     this.unreachableMode = null;
+    this.malformedRefresh200Body = null;
+    this.jwksOutageMode = null;
     this.revokeAllRefreshes = false;
     this.idTokenClaims = {
       sub: "ls_user_1",
@@ -141,6 +147,22 @@ export class FakeOidcProvider {
     return code;
   }
 
+  /** Mint an active rotating refresh token family directly (for testing legacy cookie migration). */
+  mintRefreshToken(): string {
+    const refreshToken = `idp_rt_${crypto.randomUUID()}`;
+    const familyId = `fam_${crypto.randomUUID()}`;
+    const state: RefreshGrantState = {
+      familyId,
+      activeToken: refreshToken,
+      usedTokens: new Set(),
+      revoked: false,
+      claims: { ...this.idTokenClaims },
+    };
+    this.refreshFamilies.set(familyId, state);
+    this.refreshGrantsByToken.set(refreshToken, state);
+    return refreshToken;
+  }
+
   /** Revoke every active refresh family for a subject (simulating user removal at the IdP). */
   revokeSubject(sub: string): void {
     for (const family of this.refreshFamilies.values()) {
@@ -185,6 +207,12 @@ export class FakeOidcProvider {
     }
     if (url.pathname === "/.well-known/jwks.json") {
       this.jwksRequests++;
+      if (this.jwksOutageMode === "network") {
+        throw new TypeError("Simulated JWKS network outage");
+      }
+      if (this.jwksOutageMode === "http503") {
+        return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+      }
       const { jwk } = await this.keys();
       return Response.json({ keys: [jwk] });
     }
@@ -247,6 +275,9 @@ export class FakeOidcProvider {
       }
       if (this.unreachableMode === "http503") {
         return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+      }
+      if (this.malformedRefresh200Body !== null) {
+        return Response.json(this.malformedRefresh200Body, { status: 200 });
       }
       if (this.refreshDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.refreshDelayMs));

@@ -28,7 +28,17 @@ export type UpstreamOidcGrantRefreshOutcome =
       snapshot: OidcGrantSnapshot;
     }
   | { status: "revoked" }
-  | { status: "unreachable"; message: string };
+  | {
+      status: "unreachable";
+      message: string;
+      /**
+       * When the upstream token endpoint already rotated the refresh token before a subsequent
+       * retryable failure (e.g. JWKS timeout), persist the rotated refresh token without
+       * advancing version or publishing unverified claims so the next retry never reuses the
+       * spent token.
+       */
+      updatedSealedRefreshToken?: string;
+    };
 
 export type OidcGrantRefreshResult =
   | {
@@ -124,6 +134,37 @@ export class OidcGrantStore {
     return { version: row?.version ?? 1 };
   }
 
+  /**
+   * Idempotently register a grant only if `grantId` does not already exist (used to migrate
+   * legacy inline-refresh-token cookies onto a single shared `UserDO` grant without overwriting
+   * an already-rotated token).
+   */
+  ensureGrant(input: {
+    grantId: string;
+    issuer: string;
+    sub: string;
+    providerOrgId: string | null;
+    sealedRefreshToken: string;
+    snapshot: OidcGrantSnapshot;
+  }): { version: number } {
+    const now = Date.now();
+    this.deps.sql.exec(
+      `INSERT OR IGNORE INTO _oidc_grants (
+         grant_id, issuer, sub, provider_org_id, sealed_refresh_token,
+         version, status, snapshot_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 1, 'active', ?, ?)`,
+      input.grantId,
+      input.issuer,
+      input.sub,
+      input.providerOrgId,
+      input.sealedRefreshToken,
+      JSON.stringify(input.snapshot),
+      now,
+    );
+    const row = this.getGrant(input.grantId);
+    return { version: row?.version ?? 1 };
+  }
+
   getGrant(grantId: string): OidcGrantRecord | null {
     const row = this.deps.sql
       .exec<OidcGrantRow>("SELECT * FROM _oidc_grants WHERE grant_id = ? LIMIT 1", grantId)
@@ -185,7 +226,17 @@ export class OidcGrantStore {
     const flight = (async (): Promise<OidcGrantRefreshResult> => {
       const outcome = await runUpstream(record);
       if (outcome.status === "unreachable") {
-        return outcome;
+        if (outcome.updatedSealedRefreshToken) {
+          // Persist the already-rotated refresh token without advancing version or snapshot so
+          // a retry after a transient JWKS outage never replays the consumed token.
+          this.deps.sql.exec(
+            `UPDATE _oidc_grants SET sealed_refresh_token = ?, updated_at = ? WHERE grant_id = ? AND status = 'active'`,
+            outcome.updatedSealedRefreshToken,
+            Date.now(),
+            grantId,
+          );
+        }
+        return { status: "unreachable", message: outcome.message };
       }
       if (outcome.status === "revoked") {
         this.deps.sql.exec(

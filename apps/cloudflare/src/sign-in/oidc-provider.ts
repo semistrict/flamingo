@@ -26,7 +26,11 @@ import {
   type OidcTokenClaimMap,
 } from "./oidc-config.ts";
 import { getOidcDiscovery, getOidcJwks } from "./oidc-discovery.ts";
-import { sealOidcRefreshToken } from "./oidc-refresh.ts";
+import {
+  isRetryableJwtVerificationError,
+  sealOidcRefreshToken,
+  validateTokenRefreshBody,
+} from "./oidc-refresh.ts";
 import { provisionOidcIdentity } from "./provision.ts";
 import {
   SignInSessionError,
@@ -710,9 +714,7 @@ export class OidcSignInProvider implements SignInProvider {
     const isExpired = now >= payload.expiresAt;
 
     if (needsRefresh && options.refresh && (payload.grantId || payload.refreshToken)) {
-      const refreshed = payload.grantId
-        ? await this.refreshSharedGrantSession(payload, env)
-        : await this.refreshBrowserSession(payload);
+      const refreshed = await this.refreshSharedGrantSession(payload, env);
       if (refreshed.status === "revoked") {
         return { session: null, setCookie: [clearSession], sessionMismatch: false, impersonationEnded: false };
       }
@@ -722,10 +724,9 @@ export class OidcSignInProvider implements SignInProvider {
           return { session: null, setCookie: [clearSession], sessionMismatch: false, impersonationEnded: false };
         }
         const sealed = await sealJson(env, "oidc-session", payload);
-        const maxAge =
-          payload.grantId || payload.refreshToken
-            ? MAX_COOKIE_AGE_WITH_REFRESH_SEC
-            : Math.max(60, Math.floor((payload.expiresAt - Date.now()) / 1000));
+        const maxAge = payload.grantId
+          ? MAX_COOKIE_AGE_WITH_REFRESH_SEC
+          : Math.max(60, Math.floor((payload.expiresAt - Date.now()) / 1000));
         setCookie.push(formatCookie(cookies.session, sealed, { maxAge, secure: cookies.secure, domain: cookieDomain }));
       } else if (isExpired) {
         // Provider unreachable and session already expired: treat as signed out without deleting the cookie.
@@ -752,6 +753,43 @@ export class OidcSignInProvider implements SignInProvider {
     }
   }
 
+  /**
+   * Resolve the shared `UserDO` grant ID for a browser session, idempotently migrating legacy
+   * inline-refresh-token cookies onto a deterministic per-session grant row so concurrent tabs
+   * and device approvals never duplicate a rotating refresh token.
+   */
+  private async ensureSessionGrantRef(
+    payload: SealedOidcSession,
+    env: Env,
+  ): Promise<{ userId: string; grantId: string; expectedVersion: number | undefined } | null> {
+    if (payload.grantId) {
+      const userId = await deriveUserId(this.issuer, payload.sub);
+      return { userId, grantId: payload.grantId, expectedVersion: payload.grantVersion };
+    }
+    if (!payload.refreshToken) return null;
+    const userId = await deriveUserId(this.issuer, payload.sub);
+    const grantId = `og_sess_${(await sha256Hex(payload.sessionId)).slice(0, 32)}`;
+    const sealedRefreshToken = await sealOidcRefreshToken(env, payload.refreshToken);
+    await env.USER_DO.getByName(doNames.user(userId)).ensureOidcGrant({
+      grantId,
+      issuer: this.issuer,
+      sub: payload.sub,
+      providerOrgId: payload.providerOrgId,
+      sealedRefreshToken,
+      snapshot: {
+        providerOrgId: payload.providerOrgId,
+        orgName: payload.orgName,
+        orgSlug: payload.orgSlug,
+        name: payload.name,
+        username: payload.username,
+        email: payload.email,
+        roles: payload.roles,
+        expiresAt: payload.expiresAt,
+      },
+    });
+    return { userId, grantId, expectedVersion: 1 };
+  }
+
   private async refreshSharedGrantSession(
     current: SealedOidcSession,
     env: Env,
@@ -760,20 +798,21 @@ export class OidcSignInProvider implements SignInProvider {
     | { status: "revoked" }
     | { status: "unreachable" }
   > {
-    if (!current.grantId) return { status: "revoked" };
-    const userId = await deriveUserId(this.issuer, current.sub);
-    const result = await env.USER_DO.getByName(doNames.user(userId)).refreshOidcGrant(current.grantId, {
-      expectedVersion: current.grantVersion,
+    const ref = await this.ensureSessionGrantRef(current, env);
+    if (!ref) return { status: "revoked" };
+    const result = await env.USER_DO.getByName(doNames.user(ref.userId)).refreshOidcGrant(ref.grantId, {
+      expectedVersion: ref.expectedVersion,
       force: false,
       refreshWindowMs: REFRESH_WINDOW_MS,
       envOverrides: extractSignInEnvOverrides(env),
     });
     if (result.status === "revoked") return { status: "revoked" };
     if (result.status === "unreachable") return { status: "unreachable" };
+    const { refreshToken: _migrated, ...rest } = current;
     return {
       status: "ok",
       payload: {
-        ...current,
+        ...rest,
         providerOrgId: result.snapshot.providerOrgId,
         orgName: result.snapshot.orgName,
         orgSlug: result.snapshot.orgSlug,
@@ -782,86 +821,10 @@ export class OidcSignInProvider implements SignInProvider {
         email: result.snapshot.email,
         roles: result.snapshot.roles,
         expiresAt: result.snapshot.expiresAt,
+        grantId: ref.grantId,
         grantVersion: result.version,
       },
     };
-  }
-
-  private async refreshBrowserSession(
-    current: SealedOidcSession,
-  ): Promise<
-    | { status: "ok"; payload: SealedOidcSession }
-    | { status: "revoked" }
-    | { status: "unreachable" }
-  > {
-    if (!current.refreshToken) return { status: "revoked" };
-    let response: Response;
-    try {
-      const discovery = await getOidcDiscovery(this.issuer);
-      const body = new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: current.refreshToken,
-        client_id: this.config.clientId,
-      });
-      if (this.config.clientSecret) {
-        body.set("client_secret", this.config.clientSecret);
-      }
-      response = await fetch(discovery.tokenEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body,
-        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-      });
-    } catch {
-      return { status: "unreachable" };
-    }
-
-    if (response.status >= 500 || response.status === 429) {
-      return { status: "unreachable" };
-    }
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
-      return { status: "revoked" };
-    }
-    if (!response.ok) {
-      return { status: "unreachable" };
-    }
-
-    const tokenRes = (await response.json().catch(() => null)) as TokenEndpointResponse | null;
-    if (!tokenRes) return { status: "unreachable" };
-
-    let next: SealedOidcSession = {
-      ...current,
-      expiresAt: computeExpiryMs({}, tokenRes.expires_in),
-      refreshToken: tokenRes.refresh_token ?? current.refreshToken,
-    };
-
-    if (tokenRes.id_token) {
-      try {
-        const claims = await this.verifyIdTokenJwt(tokenRes.id_token, [this.config.clientId]);
-        const extracted = this.extractIdentityFields(claims, this.config.claims.idToken);
-        if (!extracted.sub || extracted.sub !== current.sub) {
-          return { status: "revoked" };
-        }
-        next = {
-          ...next,
-          providerOrgId: extracted.providerOrgId ?? current.providerOrgId,
-          orgName: extracted.orgName ?? current.orgName,
-          orgSlug: extracted.orgSlug ?? current.orgSlug,
-          name: extracted.name ?? current.name,
-          username: extracted.username ?? current.username,
-          email: extracted.email ?? current.email,
-          roles: extracted.roles,
-          expiresAt: computeExpiryMs(claims, tokenRes.expires_in),
-        };
-      } catch {
-        return { status: "revoked" };
-      }
-    }
-
-    return { status: "ok", payload: next };
   }
 
   async verifyAccessToken(
@@ -1003,28 +966,18 @@ export class OidcSignInProvider implements SignInProvider {
     if (!rawCookie) return null;
     const payload = await unsealJson<SealedOidcSession>(env, "oidc-session", rawCookie);
     if (!payload || payload.v !== 1) return null;
-    if (payload.grantId) {
-      const userId = await deriveUserId(this.issuer, payload.sub);
-      const grant: SealedDeviceGrant = {
-        v: 2,
-        kind: "ref",
-        issuer: this.issuer,
-        userId,
-        grantId: payload.grantId,
-        sub: payload.sub,
-        providerOrgId: payload.providerOrgId,
-      };
-      return sealJson(env, "device-grant", grant);
-    }
-    if (!payload.refreshToken) return null;
-    const legacyGrant: SealedDeviceGrant = {
-      v: 1,
+    const ref = await this.ensureSessionGrantRef(payload, env);
+    if (!ref) return null;
+    const grant: SealedDeviceGrant = {
+      v: 2,
+      kind: "ref",
       issuer: this.issuer,
+      userId: ref.userId,
+      grantId: ref.grantId,
       sub: payload.sub,
       providerOrgId: payload.providerOrgId,
-      refreshToken: payload.refreshToken,
     };
-    return sealJson(env, "device-grant", legacyGrant);
+    return sealJson(env, "device-grant", grant);
   }
 
   async revalidateGrant(sealedGrant: string, env: Env): Promise<string | null> {
@@ -1049,7 +1002,10 @@ export class OidcSignInProvider implements SignInProvider {
       if (result.status === "unreachable") {
         throw new FlamingoError("UPSTREAM_UNAVAILABLE", result.message, { retryable: true });
       }
-      if (!this.isOrgAllowed(result.snapshot.providerOrgId)) {
+      if (
+        !this.isOrgAllowed(result.snapshot.providerOrgId) ||
+        result.snapshot.providerOrgId !== grant.providerOrgId
+      ) {
         return null;
       }
       return sealedGrant;
@@ -1105,28 +1061,35 @@ export class OidcSignInProvider implements SignInProvider {
       );
     }
 
-    const tokenRes = (await response.json().catch(() => null)) as TokenEndpointResponse | null;
-    if (!tokenRes) {
-      throw new FlamingoError(
-        "UPSTREAM_UNAVAILABLE",
-        `${this.name} returned a malformed token response while refreshing device login.`,
-        { retryable: true },
-      );
+    const rawBody = await response.json().catch(() => null);
+    const parsed = validateTokenRefreshBody(rawBody, this.name);
+    if (parsed.status === "revoked") {
+      return null;
+    }
+    if (parsed.status === "unreachable") {
+      throw new FlamingoError("UPSTREAM_UNAVAILABLE", parsed.message, { retryable: true });
     }
 
     let nextOrgId = grant.providerOrgId;
-    if (tokenRes.id_token) {
+    if (parsed.idToken) {
       try {
-        const claims = await this.verifyIdTokenJwt(tokenRes.id_token, [this.config.clientId]);
+        const claims = await this.verifyIdTokenJwt(parsed.idToken, [this.config.clientId]);
         const extracted = this.extractIdentityFields(claims, this.config.claims.idToken);
         if (!extracted.sub || extracted.sub !== grant.sub) {
           return null;
         }
         nextOrgId = extracted.providerOrgId ?? grant.providerOrgId;
-        if (!this.isOrgAllowed(nextOrgId)) {
+        if (!this.isOrgAllowed(nextOrgId) || nextOrgId !== grant.providerOrgId) {
           return null;
         }
-      } catch {
+      } catch (err) {
+        if (isRetryableJwtVerificationError(err)) {
+          throw new FlamingoError(
+            "UPSTREAM_UNAVAILABLE",
+            `${this.name} JWKS verification temporarily unavailable while refreshing device login.`,
+            { retryable: true, cause: err },
+          );
+        }
         return null;
       }
     }
@@ -1136,7 +1099,7 @@ export class OidcSignInProvider implements SignInProvider {
       issuer: this.issuer,
       sub: grant.sub,
       providerOrgId: nextOrgId,
-      refreshToken: tokenRes.refresh_token ?? grant.refreshToken,
+      refreshToken: parsed.refreshToken ?? grant.refreshToken,
     };
     return sealJson(env, "device-grant", nextGrant);
   }

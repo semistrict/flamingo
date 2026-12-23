@@ -1,5 +1,5 @@
-import { jwtVerify } from "jose";
-import { isValidSlug } from "@flamingo/protocol";
+import { errors as joseErrors, jwtVerify } from "jose";
+import { FlamingoError, isValidSlug } from "@flamingo/protocol";
 import type {
   OidcGrantRecord,
   OidcGrantSnapshot,
@@ -24,11 +24,103 @@ interface SealedRefreshTokenPayload {
   refreshToken: string;
 }
 
-interface TokenEndpointResponse {
-  access_token?: string;
-  id_token?: string;
-  refresh_token?: string;
-  expires_in?: number;
+export interface TokenEndpointResponse {
+  access_token?: unknown;
+  id_token?: unknown;
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  error?: unknown;
+}
+
+const REVOCATION_OAUTH_ERRORS = new Set([
+  "invalid_grant",
+  "unauthorized_client",
+  "invalid_client",
+  "access_denied",
+]);
+
+/**
+ * Validate a parsed HTTP 200 JSON payload from an OAuth token endpoint.
+ * Rejects empty objects, non-objects, and error envelopes so proxy/outage glitches never
+ * extend sessions or approve device refreshes.
+ */
+export function validateTokenRefreshBody(
+  raw: unknown,
+  providerName: string,
+):
+  | {
+      status: "ok";
+      accessToken: string | null;
+      idToken: string | null;
+      refreshToken: string | null;
+      expiresIn: number | undefined;
+    }
+  | { status: "revoked" }
+  | { status: "unreachable"; message: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      status: "unreachable",
+      message: `${providerName} returned a malformed token response while refreshing session.`,
+    };
+  }
+  const obj = raw as TokenEndpointResponse;
+  if (typeof obj.error === "string" && obj.error.trim()) {
+    const code = obj.error.trim().toLowerCase();
+    if (REVOCATION_OAUTH_ERRORS.has(code)) {
+      return { status: "revoked" };
+    }
+    return {
+      status: "unreachable",
+      message: `${providerName} returned token error '${obj.error.trim()}' while refreshing session.`,
+    };
+  }
+  const accessToken =
+    typeof obj.access_token === "string" && obj.access_token.trim().length > 0
+      ? obj.access_token.trim()
+      : null;
+  const idToken =
+    typeof obj.id_token === "string" && obj.id_token.trim().length > 0 ? obj.id_token.trim() : null;
+  if (!accessToken && !idToken) {
+    return {
+      status: "unreachable",
+      message: `${providerName} returned an empty token response (missing access_token and id_token).`,
+    };
+  }
+  const refreshToken =
+    typeof obj.refresh_token === "string" && obj.refresh_token.trim().length > 0
+      ? obj.refresh_token.trim()
+      : null;
+  const expiresIn =
+    typeof obj.expires_in === "number" && Number.isFinite(obj.expires_in) && obj.expires_in > 0
+      ? obj.expires_in
+      : undefined;
+  return { status: "ok", accessToken, idToken, refreshToken, expiresIn };
+}
+
+/**
+ * Classify errors from `jwtVerify(idToken, remoteJwks, ...)`:
+ * cryptographic/claim rejections mean the token is invalid (`false`), whereas remote JWKS
+ * fetch/timeout/network failures are transient and retryable (`true`).
+ */
+export function isRetryableJwtVerificationError(err: unknown): boolean {
+  if (err instanceof FlamingoError && err.code === "TOKEN_EXPIRED") {
+    return false;
+  }
+  const inner = err instanceof FlamingoError && err.cause ? err.cause : err;
+  if (
+    inner instanceof joseErrors.JWTExpired ||
+    inner instanceof joseErrors.JWTClaimValidationFailed ||
+    inner instanceof joseErrors.JWSSignatureVerificationFailed ||
+    inner instanceof joseErrors.JWSInvalid ||
+    inner instanceof joseErrors.JWTInvalid ||
+    inner instanceof joseErrors.JOSEAlgNotAllowed ||
+    inner instanceof joseErrors.JWKSNoMatchingKey
+  ) {
+    return false;
+  }
+  // JWKSTimeout, network TypeError, AbortError/TimeoutError, and transient JWKS HTTP failures
+  // are all retryable outages rather than proof the user was revoked.
+  return true;
 }
 
 function normalizeClaimOrgSlug(raw: string | null): string | null {
@@ -142,23 +234,28 @@ export async function performOidcGrantRefresh(
     };
   }
 
-  const tokenRes = (await response.json().catch(() => null)) as TokenEndpointResponse | null;
-  if (!tokenRes) {
-    return {
-      status: "unreachable",
-      message: `${config.name} returned a malformed token response while refreshing session.`,
-    };
+  const rawBody = await response.json().catch(() => null);
+  const parsed = validateTokenRefreshBody(rawBody, config.name);
+  if (parsed.status !== "ok") {
+    return parsed;
   }
+
+  // Seal any rotated refresh token immediately so even if JWKS verification experiences a
+  // transient outage below, the store can persist the rotated token without publishing
+  // unverified claims or losing the token family on retry.
+  const rotatedSealedRefreshToken = parsed.refreshToken
+    ? await sealOidcRefreshToken(env, parsed.refreshToken)
+    : undefined;
 
   let nextSnapshot: OidcGrantSnapshot = {
     ...record.snapshot,
-    expiresAt: computeExpiryMs({}, tokenRes.expires_in),
+    expiresAt: computeExpiryMs({}, parsed.expiresIn),
   };
 
-  if (tokenRes.id_token) {
+  if (parsed.idToken) {
     try {
       const jwks = getOidcJwks(discovery.jwksUri);
-      const { payload } = await jwtVerify(tokenRes.id_token, jwks, {
+      const { payload } = await jwtVerify(parsed.idToken, jwks, {
         issuer: config.issuer,
         audience: config.clientId,
       });
@@ -182,14 +279,23 @@ export async function performOidcGrantRefresh(
         username,
         email: readStringClaim(claims, map.email, "email") ?? record.snapshot.email,
         roles: extractRolesFromClaims(claims, map, providerOrgId, config.defaultRoles),
-        expiresAt: computeExpiryMs(claims, tokenRes.expires_in),
+        expiresAt: computeExpiryMs(claims, parsed.expiresIn),
       };
-    } catch {
+    } catch (err) {
+      if (isRetryableJwtVerificationError(err)) {
+        const detail = err instanceof Error ? err.message : "JWKS unavailable";
+        return {
+          status: "unreachable",
+          message: `${config.name} JWKS verification temporarily unavailable (${detail}).`,
+          ...(rotatedSealedRefreshToken ? { updatedSealedRefreshToken: rotatedSealedRefreshToken } : {}),
+        };
+      }
       return { status: "revoked" };
     }
   }
 
-  const nextSealedRefreshToken = await sealOidcRefreshToken(env, tokenRes.refresh_token ?? refreshToken);
+  const nextSealedRefreshToken =
+    rotatedSealedRefreshToken ?? (await sealOidcRefreshToken(env, refreshToken));
   return {
     status: "ok",
     sealedRefreshToken: nextSealedRefreshToken,
