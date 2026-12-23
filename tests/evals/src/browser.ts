@@ -1,0 +1,34 @@
+import { existsSync } from "node:fs";
+import { chromium, type Browser, type BrowserContext, type FrameLocator } from "@playwright/test";
+import type { EmulatorHandle } from "@flamingo/emulator";
+
+/** A member looking at the site. */
+export interface OpenSite {
+  /** The hosted page itself, inside Flamingo's shell. */
+  page: FrameLocator;
+  close(): Promise<void>;
+}
+
+let browser: Promise<Browser> | undefined;
+
+/** One Chromium for every trial (each member gets a context of their own): Playwright's, else the machine's Chrome. */
+function sharedBrowser(): Promise<Browser> {
+  browser ??= chromium.launch(existsSync(chromium.executablePath()) ? {} : { channel: "chrome" });
+  return browser;
+}
+
+export async function closeBrowser(): Promise<void> {
+  const open = browser;
+  browser = undefined;
+  await (await open)?.close();
+}
+
+export async function openSite(emulator: EmulatorHandle, handle: string): Promise<OpenSite> {
+  const context: BrowserContext = await (await sharedBrowser()).newContext();
+  // A control that is not there within this is missing, not slow.
+  context.setDefaultTimeout(5_000);
+  const page = await context.newPage();
+  // The first load compiles nothing and fetches from this machine, but on a busy one takes longer.
+  await page.goto(emulator.asUser(handle).switchUrl, { timeout: 30_000, waitUntil: "networkidle" });
+  return { page: page.frameLocator("#flamingo-site"), close: () => context.close() };
+}

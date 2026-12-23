@@ -113,6 +113,7 @@ second node with live failover, and running the image without Compose.
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), built-in Git Smart HTTP, `/console/*` UI, `/mcp` |
 | `deploy/workerd` | — | Self-hosting on `workerd` with Docker Compose: image, entrypoint, `init.sh`, cluster overlay |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
+| `tests/evals` | `@flamingo/evals` | Agent evals: real coding agents doing real jobs with Flamingo |
 | `examples/*` | — | Sources of the templates and example apps (Agent Board, issue tracker, polls, and more) |
 
 `@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`,
@@ -128,6 +129,7 @@ pnpm install
 pnpm typecheck
 pnpm test        # unit + Worker tests (vitest, workerd)
 pnpm test:e2e    # Playwright end-to-end
+pnpm evals       # a real coding agent doing jobs with Flamingo (spends tokens)
 pnpm embed:demo  # Flamingo, a side panel and a sample app that shows it
 pnpm dev:cf      # local Worker at http://127.0.0.1:8787
 ```

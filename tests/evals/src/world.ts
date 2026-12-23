@@ -1,0 +1,122 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import type { FlamingoClient } from "@flamingo/client";
+import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
+import { openSite, type OpenSite } from "./browser.ts";
+import type { EvalTask } from "./task.ts";
+
+const execFileAsync = promisify(execFile);
+const BATCH = 100;
+
+export interface SeedDocument {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+/** Flamingo as one trial sees it: an emulator of its own, with the task's site and members. */
+export class World {
+  readonly emulator: EmulatorHandle;
+  readonly #dataDir: string;
+  readonly #openSites: OpenSite[] = [];
+
+  private constructor(emulator: EmulatorHandle, dataDir: string) {
+    this.emulator = emulator;
+    this.#dataDir = dataDir;
+  }
+
+  /** A world with the task's site, members and starting data in it. */
+  static async for(task: EvalTask): Promise<World> {
+    const dataDir = await mkdtemp(join(tmpdir(), "flamingo-eval-data-"));
+    const emulator = await startEmulator({ dataDir, port: 0, siteName: task.id, users: task.members ?? [] });
+    const world = new World(emulator, dataDir);
+    try {
+      await task.setup?.(world);
+    } catch (err) {
+      await world.close();
+      throw err;
+    }
+    return world;
+  }
+
+  /** The site's database, as the member with this handle (`owner` is whom the agent acts for). */
+  as(handle: string): FlamingoClient {
+    return this.emulator.asUser(handle).client();
+  }
+
+  /** Create documents as the owner. */
+  async seed(collection: string, documents: readonly SeedDocument[]): Promise<void> {
+    const db = this.as("owner");
+    const target = db.collection(collection);
+    for (let i = 0; i < documents.length; i += BATCH) {
+      await db.batch(documents.slice(i, i + BATCH).map(({ id, data }) => target.opCreate(data, { id })));
+    }
+  }
+
+  /** Every document of a collection, by ID, as the owner reads them. */
+  async readAll(collection: string): Promise<Map<string, Record<string, unknown>>> {
+    const documents = new Map<string, Record<string, unknown>>();
+    let cursor: string | null = null;
+    do {
+      const page: { records: Array<{ id: string; data: Record<string, unknown> }>; nextCursor: string | null } =
+        await this.as("owner").collection(collection).query({ limit: BATCH, cursor });
+      for (const record of page.records) documents.set(record.id, record.data);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return documents;
+  }
+
+  /** Commit `files` on top of the site's `main` and push, as the owner. */
+  async deploy(message: string, files: Record<string, string>): Promise<void> {
+    await this.#inClone(async (dir, git) => {
+      for (const [path, content] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, path)), { recursive: true });
+        await writeFile(join(dir, path), content);
+      }
+      await git("add", "-A");
+      await git("commit", "-m", message);
+      await git("push", "origin", "HEAD:refs/heads/main");
+    });
+  }
+
+  /** The messages of the commits on the site's `main`, newest first. */
+  async history(): Promise<string[]> {
+    return this.#inClone(async (_dir, git) => (await git("log", "--format=%s", "HEAD")).split("\n"));
+  }
+
+  /** Open the site's home page in Chromium, signed in as this member. */
+  async open(handle: string): Promise<OpenSite> {
+    const site = await openSite(this.emulator, handle);
+    this.#openSites.push(site);
+    return site;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(this.#openSites.map((site) => site.close()));
+    await this.emulator.close();
+    await rm(this.#dataDir, { recursive: true, force: true });
+  }
+
+  async #inClone<T>(use: (dir: string, git: (...args: string[]) => Promise<string>) => Promise<T>): Promise<T> {
+    const dir = await mkdtemp(join(tmpdir(), "flamingo-eval-clone-"));
+    const { gitUrl } = this.emulator;
+    const auth = `http.extraHeader=Authorization: Bearer ${this.emulator.asUser("owner").oauthToken}`;
+    const identity = ["-c", "user.name=Local Owner", "-c", "user.email=owner@local.flamingo"];
+    const git = async (...args: string[]): Promise<string> => {
+      const { stdout } = await execFileAsync("git", ["-c", auth, ...identity, ...args], {
+        cwd: dir,
+        // Nothing of the machine's own Git setup (hooks, signing) applies.
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+      });
+      return stdout.trim();
+    };
+    try {
+      await git("clone", "--quiet", gitUrl, ".");
+      return await use(dir, git);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+}

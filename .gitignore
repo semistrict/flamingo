@@ -14,3 +14,4 @@ test-results/
 .DS_Store
 .cloudflare/
 packages/emulator/generated/
+tests/evals/results/

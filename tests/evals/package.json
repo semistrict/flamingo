@@ -1,0 +1,22 @@
+{
+  "name": "@flamingo/evals",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "eval": "pnpm --filter @flamingo/cli run build && node src/cli.ts"
+  },
+  "dependencies": {
+    "@flamingo/client": "workspace:*",
+    "@flamingo/cli": "workspace:*",
+    "@flamingo/emulator": "workspace:*",
+    "@flamingo/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.0.0"
+  }
+}

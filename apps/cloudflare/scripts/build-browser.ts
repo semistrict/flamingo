@@ -7,11 +7,14 @@
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
  * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
  * - `dist-browser/ui.css.txt`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
- * Each is built separately so none needs shared chunks.
+ * Each is built separately so none needs shared chunks. The emulator's runtime builds its own set,
+ * into the directory it passes as the argument.
  */
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build, type InlineConfig } from "vite";
+
+const outDir = resolve(process.argv[2] ?? "dist-browser");
 
 const entries: Array<{
   entry: string;
@@ -41,7 +44,7 @@ for (const [i, { entry, fileName, format, name, alias }] of entries.entries()) {
     logLevel: "warn",
     resolve: { tsconfigPaths: true, ...(alias ? { alias } : {}) },
     build: {
-      outDir: "dist-browser",
+      outDir,
       emptyOutDir: i === 0,
       target: "es2022",
       minify: true,
@@ -76,6 +79,6 @@ for (const out of outputs) {
   }
 }
 if (!minifiedCss) {
-  throw new Error("Failed to emit minified dist-browser/ui.css.txt from src/browser/ui-kit.css");
+  throw new Error("Failed to emit minified ui.css.txt from src/browser/ui-kit.css");
 }
-await writeFile("dist-browser/ui.css.txt", minifiedCss, "utf8");
+await writeFile(resolve(outDir, "ui.css.txt"), minifiedCss, "utf8");

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 
@@ -18,24 +18,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const emulatorRoot = resolve(__dirname, "..");
 const repoRoot = resolve(emulatorRoot, "../..");
 const cfAppDir = resolve(repoRoot, "apps/cloudflare");
-const distBrowserDir = resolve(cfAppDir, "dist-browser");
 const shimPath = resolve(emulatorRoot, "src/runtime/cloudflare-workers-shim.ts");
 const outFile = resolve(emulatorRoot, "generated/worker-runtime.mjs");
+/** Apart from the Worker's own `dist-browser/`, which its build may be emptying or reading at the same time. */
+const browserDir = resolve(emulatorRoot, "generated/browser");
 
-const requiredBrowserBundles = [
-  "shell.js",
-  "embed.js",
-  "sandbox-bootstrap.js",
-  "client.js",
-  "page-bridge.js",
-  "ui.js",
-  "ui.css.txt",
-];
-
-function ensureBrowserBundles(): void {
-  const missing = requiredBrowserBundles.some((file) => !existsSync(resolve(distBrowserDir, file)));
-  if (!missing) return;
-  execFileSync("node", ["--experimental-strip-types", "scripts/build-browser.ts"], {
+/** Always rebuilt (under a second): bundles left by an older checkout would run against today's Worker. */
+function buildBrowserBundles(): void {
+  execFileSync("node", ["--experimental-strip-types", "scripts/build-browser.ts", browserDir], {
     cwd: cfAppDir,
     stdio: "inherit",
   });
@@ -45,9 +35,9 @@ const rawAssetPlugin: Plugin = {
   name: "flamingo-raw-assets",
   setup(b) {
     b.onResolve({ filter: /\?raw$/ }, (args) => {
-      const clean = args.path.slice(0, -"?raw".length);
+      const path = resolve(args.resolveDir, args.path.slice(0, -"?raw".length));
       return {
-        path: resolve(args.resolveDir, clean),
+        path: dirname(path) === resolve(cfAppDir, "dist-browser") ? resolve(browserDir, basename(path)) : path,
         namespace: "raw-asset",
       };
     });
@@ -94,7 +84,7 @@ const emulatorStubsPlugin: Plugin = {
 };
 
 export async function buildWorkerRuntime(): Promise<void> {
-  ensureBrowserBundles();
+  buildBrowserBundles();
   mkdirSync(dirname(outFile), { recursive: true });
 
   await build({
