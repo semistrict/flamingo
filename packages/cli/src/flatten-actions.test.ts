@@ -164,7 +164,6 @@ describe("Wave 28: Flattened CLI action-dispatched commands", () => {
       "database_manage",
       "rules_inspect",
       "rules_manage",
-      "pages_manage",
       "comments_manage",
       "apis_manage",
       "connections_manage",

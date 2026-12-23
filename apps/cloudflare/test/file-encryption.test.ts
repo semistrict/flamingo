@@ -21,6 +21,7 @@ import {
   setupOrg,
   type DbStub,
 } from "./encryption-helpers.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 /**
  * File encryption: every database stores every object it owns in R2 (files in every state, hosted
@@ -125,16 +126,10 @@ function renderPreview(org: Org, databaseId: string) {
   });
 }
 
-/** A database with a page (an uploaded HTML file), two other files, and a rendered site preview. */
+/** A database with a Git-deployed >64 KiB HTML page (R2-encrypted), two other files, and a rendered site preview. */
 async function populate(org: Org, databaseId: string, dbStub: DbStub) {
-  const html = `<!doctype html><html><head><title>${CANARY}</title></head><body><main>page ${CANARY}</main></body></html>`;
-  const pageAsset = await proxyUpload(org, databaseId, "index.html", "text/html; charset=utf-8", html);
-  await dbStub.createRecord(
-    org.owner,
-    "flamingo:pages",
-    { route: "/", contentType: "text/html; charset=utf-8", asset: { $asset: pageAsset } },
-    { id: "home" },
-  );
+  const html = `<!doctype html><html><head><title>${CANARY}</title></head><body><main>page ${CANARY}</main><!-- ${"p".repeat(66_000)} --></body></html>`;
+  await deployTestSiteDo(dbStub, org.owner, { "index.html": html });
   const notes = await proxyUpload(org, databaseId, "notes.txt", "text/plain", `notes ${CANARY}`);
   const big = await intentUpload(dbStub, org.owner, "big.txt", enc.encode(`intent ${CANARY} `.repeat(100)));
   await dbStub.createRecord(org.owner, "files", { notes: { $asset: notes }, big: { $asset: big } }, { id: "f1" });
@@ -158,17 +153,19 @@ describe("file encryption", () => {
     expect(inline.isError).toBe(false);
     // A file still awaiting its upload.
     const pending = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: 5 })) as AssetIntentResponse;
-    // A text edit of the page writes a new file.
+    // A text edit of a file asset writes a new file, and updating the Git site writes a new R2-encrypted HTML blob.
     const edited = (await dbStub.editRecordAsset(org.owner, {
-      path: "flamingo:pages/home",
-      field: "asset",
-      edits: [{ target: `page ${CANARY}`, replacement: `edited ${CANARY}` }],
+      path: "files/f1",
+      field: "notes",
+      edits: [{ target: `notes ${CANARY}`, replacement: `edited ${CANARY}` }],
     })) as unknown as { replacements: number };
     expect(edited.replacements).toBe(1);
+    const editedHtml = `<!doctype html><html><head><title>${CANARY}</title></head><body><main>edited ${CANARY}</main><!-- ${"e".repeat(66_000)} --></body></html>`;
+    await deployTestSiteDo(dbStub, org.owner, { "index.html": editedHtml });
 
     const keyId = await currentKeyId(dbStub);
     const rows = await assetRows(dbStub);
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(5);
     for (const row of rows) {
       expect(row.object_key_id).toBe(keyId);
       expect(row.object_key.endsWith(`.${keyId}`)).toBe(true);
@@ -191,7 +188,7 @@ describe("file encryption", () => {
     expect(fakeSsec.heads).toEqual([]);
 
     // Everything still reads back, through the Worker and the site.
-    expect((await download(await downloadUrl(dbStub, org.owner, "files/f1", "notes"))).text).toBe(`notes ${CANARY}`);
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/f1", "notes"))).text).toBe(`edited ${CANARY}`);
     const token = await mintSandboxToken(env, org.owner, databaseId);
     const page = await SELF.fetch(`${ORIGIN}/sandbox/${token}/`);
     expect(page.status).toBe(200);
@@ -354,14 +351,21 @@ describe("file encryption", () => {
 
     // A file whose object is gone: its download, a text read and a copy of the database.
     const url = await downloadUrl(dbStub, org.owner, "files/f1", "notes");
-    // `populate` uploads the page's file first, then the notes.
-    await env.ASSETS_BUCKET.delete(rows[1]!.object_key);
+    // `populate` uploads `notes` first into `_assets`, then `big`.
+    await env.ASSETS_BUCKET.delete(rows[0]!.object_key);
     await expectEnvelope(await SELF.fetch(url), 404, "NOT_FOUND");
     expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f1", field: "notes" }))).toMatchObject({ code: "NOT_FOUND" });
     expect(await rejection(cloneDatabase(env, org.owner, { databaseId }))).toMatchObject({ code: "NOT_FOUND" });
 
-    // A page whose file is gone.
-    await env.ASSETS_BUCKET.delete(rows[0]!.object_key);
+    // A page whose R2-backed Git blob object is gone.
+    const gitKeys = await runInDurableObject(dbStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ object_key: string }>("SELECT object_key FROM _git_objects WHERE object_key IS NOT NULL")
+        .toArray()
+        .map((r) => r.object_key),
+    );
+    expect(gitKeys.length).toBeGreaterThan(0);
+    for (const key of gitKeys) await env.ASSETS_BUCKET.delete(key);
     const token = await mintSandboxToken(env, org.owner, databaseId);
     await expectEnvelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`), 404, "NOT_FOUND");
 
@@ -377,18 +381,19 @@ describe("file encryption", () => {
     const caching = async (org: Org, label: string) => {
       const { databaseId, dbStub } = await org.createDatabase(label);
       await populate(org, databaseId, dbStub);
-      await dbStub.createRecord(
-        org.owner,
-        "flamingo:pages",
-        { route: "/cached", contentType: "text/html; charset=utf-8", body: "<p>cached</p>", cacheControl: "max-age=600" },
-        { id: "cached" },
-      );
       const token = await mintSandboxToken(env, org.owner, databaseId);
       const page = async (route: string, headers: Record<string, string> = {}) => {
         const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/${route}`, { headers });
         await res.text();
         return { status: res.status, cacheControl: res.headers.get("Cache-Control"), etag: res.headers.get("ETag") };
       };
+      const home = (await page("")).cacheControl;
+      await deployTestSiteDo(
+        dbStub,
+        org.owner,
+        { "index.html": "<p>home</p>", "cached.html": "<p>cached</p>" },
+        { manifest: { cacheControl: "max-age=600" } },
+      );
       const cached = await page("cached");
       const revalidated = await page("cached", { "If-None-Match": cached.etag! });
       const preview = await renderPreview(org, databaseId);
@@ -402,7 +407,7 @@ describe("file encryption", () => {
         launcher: createFakeLauncher({ title: "Site" }).launcher,
       });
       return {
-        home: (await page("")).cacheControl,
+        home,
         cached: cached.cacheControl,
         revalidated: [revalidated.status, revalidated.cacheControl],
         preview: [preview.headers.get("Cache-Control"), previewHit.headers.get("Cache-Control")],
@@ -419,23 +424,23 @@ describe("file encryption", () => {
     });
   });
 
-  it("gives a hosted page a new ETag whenever its content can change, even at a version a rollback reused", async () => {
+  it("gives a hosted page a new ETag whenever its content can change, even after a rollback", async () => {
     const org = await setupOrg("page-etag");
     const { databaseId, dbStub } = await org.createDatabase("etag");
     const write = (body: string) =>
-      dbStub.updateRecord(org.owner, "flamingo:pages/notes", { route: "/notes", contentType: "text/plain", body });
-    await dbStub.createRecord(org.owner, "flamingo:pages", { route: "/notes", contentType: "text/plain", body: "one" }, { id: "notes" });
+      deployTestSiteDo(dbStub, org.owner, { "notes.txt": body });
+    await write("one");
     const checkpoint = await dbStub.createCheckpoint(org.owner, "one");
     await write("two");
     const token = await mintSandboxToken(env, org.owner, databaseId);
     const page = async (headers: Record<string, string> = {}) => {
-      const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/notes`, { headers });
+      const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/notes.txt`, { headers });
       return { status: res.status, text: await res.text(), etag: res.headers.get("ETag")! };
     };
     const two = await page();
     expect(two.text).toBe("two");
 
-    // Back to "one", then written again: the page is at the version "two" had, with other content.
+    // Back to "one", then written again: content-addressed Git blob OID gives a fresh ETag.
     await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
     await write("three");
     const revalidated = await page({ "If-None-Match": two.etag });

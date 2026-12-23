@@ -1,10 +1,8 @@
 import {
   FlamingoError,
-  isCommentsPath,
   MAX_BATCH_OPS,
   parseDocumentPath,
   RESERVED_APIS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
@@ -141,9 +139,9 @@ export async function batchAttempt(
   const nowIso = new Date().toISOString();
   const nowDate = new Date(nowIso);
 
-  // Phase 1: Async preparation (identity minting, $dbRef, $secret encryption, R2/HTML checks).
+  // Phase 1: Async preparation (identity minting, $dbRef, $secret encryption, R2 checks).
   // No SQLite mutations occur until Phase 2's single atomic transactionSync().
-  const { preparedOps, preReads, touchedPages } = await prepareBatchOperations(
+  const { preparedOps, preReads } = await prepareBatchOperations(
     deps,
     meta,
     hydrated,
@@ -185,10 +183,6 @@ export async function batchAttempt(
       }
       const parsedTarget = parseDocumentPath(docPath);
       if (!alreadyAuthorized) {
-        if (isCommentsPath(docPath)) {
-          const route = deps.sitesStore.resolveCommentRouteSync(docPath, existing.data, batchBefore);
-          deps.sitesStore.assertCommentsPageAccessSync(hydrated, route, { path: docPath, method: "delete" });
-        }
         deps.rulesStore.rulesForPath(docPath).assertAllowed({
           method: "delete",
           path: docPath,
@@ -208,9 +202,6 @@ export async function batchAttempt(
       deps.secretStore.deleteRecordSync(docPath);
       if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
         deps.pageApis.deleteApiSync(parsedTarget.id);
-      }
-      if (parsedTarget.collectionPath === RESERVED_PAGES_COLLECTION) {
-        deps.pageSlugs.deletePageSync(parsedTarget.id);
       }
       deps.assetsStore.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
       deps.chargeUsageSync(hydrated, "op.delete", 1);
@@ -310,9 +301,6 @@ export async function batchAttempt(
           deps.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
         }
 
-        if (collectionPath === RESERVED_PAGES_COLLECTION && staged.pageAliasChange) {
-          deps.pageSlugs.commitAliasChangeSync(docId, staged.pageAliasChange, nowIso);
-        }
         commitDocumentWriteSync(deps, item.path, collectionPath, item.prepared, nowIso);
         deps.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
         deps.chargeUsageSync(hydrated, "op.write", 1);
@@ -355,7 +343,6 @@ export async function batchAttempt(
     meta,
     hydrated,
     txOut.changes,
-    touchedPages,
     opts,
   );
 

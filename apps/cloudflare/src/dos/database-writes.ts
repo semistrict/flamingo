@@ -54,9 +54,8 @@ export class DatabaseWritesStore {
       [{ op: "create", collection: col.collectionPath, id, data: rawData }],
       {
         idempotencyKey: opts?.idempotencyKey,
-        ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         clientMutationId: opts?.clientMutationId,
-        _deferSiteSync: opts?._deferSiteSync,
+        _quiet: opts?._quiet,
         _copy: opts?._copy,
         ...(opts?.idempotencyKey
           ? { _idempotencyPayload: { op: "create", col: col.collectionPath, id, rawData } }
@@ -88,9 +87,8 @@ export class DatabaseWritesStore {
       ],
       {
         idempotencyKey: opts?.idempotencyKey,
-        ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         clientMutationId: opts?.clientMutationId,
-        _deferSiteSync: opts?._deferSiteSync,
+        _quiet: opts?._quiet,
         _inTransaction: opts?._inTransaction,
         ...(opts?.idempotencyKey
           ? {
@@ -128,7 +126,7 @@ export class DatabaseWritesStore {
       {
         idempotencyKey: opts?.idempotencyKey,
         clientMutationId: opts?.clientMutationId,
-        _deferSiteSync: opts?._deferSiteSync,
+        _quiet: opts?._quiet,
         ...(opts?.idempotencyKey
           ? { _idempotencyPayload: { op: "delete", path: parsedDoc.documentPath, ifVersion: opts.ifVersion } }
           : {}),

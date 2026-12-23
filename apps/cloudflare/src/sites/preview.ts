@@ -542,7 +542,7 @@ export async function preparePreview(
   }
   if (!resolved) {
     throw new FlamingoError("NOT_FOUND", `No page matches route '${route.display}' in database '${databaseId}'.`, {
-      hint: "List saved pages with records_query on collection 'flamingo:pages', or pass 'html' to preview unsaved HTML.",
+      hint: "Deploy your site (`npx @semistrict/flamingo deploy` or `git push`), or pass 'html' to preview unsaved HTML.",
     });
   }
   if (!resolved.contentType.toLowerCase().includes("text/html")) {

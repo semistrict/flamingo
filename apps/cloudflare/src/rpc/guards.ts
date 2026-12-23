@@ -107,7 +107,7 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { id?: string; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     const ctx = this[DB_INTERNAL];
     // Only public options cross the RPC boundary (internal ones carry callbacks).
@@ -118,7 +118,6 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
           await ctx.stub(auth.orgId).createRecord(auth, collection, data, {
             id: opts?.id,
             idempotencyKey: opts?.idempotencyKey,
-            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
             clientMutationId: opts?.clientMutationId,
           }),
           ctx.origin,
@@ -130,7 +129,7 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     const ctx = this[DB_INTERNAL];
     return ctx.run(
@@ -140,7 +139,6 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
           await ctx.stub(auth.orgId).updateRecord(auth, path, patch, {
             ifVersion: opts?.ifVersion,
             idempotencyKey: opts?.idempotencyKey,
-            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
             clientMutationId: opts?.clientMutationId,
           }),
           ctx.origin,
@@ -184,7 +182,7 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
 
   batch(
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     const ctx = this[DB_INTERNAL];
     return ctx.run(
@@ -193,7 +191,6 @@ export abstract class GuardedDatabaseCapability extends RpcTarget {
         absolutizeAssetUrls(
           await ctx.stub(auth.orgId).batch(auth, operations, {
             idempotencyKey: opts?.idempotencyKey,
-            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
             clientMutationId: opts?.clientMutationId,
           }),
           ctx.origin,

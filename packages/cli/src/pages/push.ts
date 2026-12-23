@@ -1,13 +1,10 @@
-import { formatHtmlLintSummary, isHtmlPage, lintPageHtml, type HtmlLintDiagnostic } from "@flamingo/core";
 import {
-  FlamingoError,
   MAX_BATCH_OPS,
-  RESERVED_PAGES_COLLECTION,
   type BatchOperation,
 } from "@flamingo/protocol";
 import { uploadAsset } from "../assets.ts";
 import type { FlamingoConnection } from "../connection.ts";
-import { collectSiteFiles, listPageRecords, type CollectedSiteFile } from "./collect.ts";
+import { collectSiteFiles, listPageRecords } from "./collect.ts";
 import {
   CONTENT_FIELDS,
   planPush,
@@ -17,30 +14,8 @@ import {
 
 export type { PushPagesOptions, PushPagesResult } from "./push-plan.ts";
 
+const LEGACY_PAGES_COLLECTION = "flamingo:pages";
 const UPLOAD_CONCURRENCY = 6;
-
-/** Pre-flight HTML linting & validation on all HTML pages (runs even in dry-run/diff unless overridden). */
-function validateHtmlPages(files: readonly CollectedSiteFile[], options: PushPagesOptions): void {
-  const allErrors: Array<{ route: string; errors: HtmlLintDiagnostic[] }> = [];
-  for (const file of files) {
-    const override =
-      options.routes?.[file.route] ?? (file.route === "/index.html" ? options.routes?.["/"] : undefined);
-    const contentType = override?.contentType ?? file.contentType;
-    if (!isHtmlPage({ contentType, route: file.route })) continue;
-    const html = new TextDecoder().decode(file.bytes);
-    const lint = lintPageHtml(html);
-    if (!lint.valid) {
-      allErrors.push({ route: file.route, errors: lint.errors });
-    }
-  }
-  if (allErrors.length > 0) {
-    const summary = allErrors.map((e) => formatHtmlLintSummary(e.errors, e.route)).join("\n");
-    throw new FlamingoError("INVALID_QUERY", `HTML validation failed:\n${summary}`, {
-      details: { pages: allErrors },
-      hint: "Fix the HTML lint errors above, or pass --no-lint (or set pages.lint: false in flamingo.jsonc) to override and push anyway.",
-    });
-  }
-}
 
 /** Run `worker` over `items` with bounded concurrency, preserving output order. */
 async function mapPool<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
@@ -68,10 +43,6 @@ export async function pushPagesDirectory(
   options: PushPagesOptions = {},
 ): Promise<PushPagesResult> {
   const files = await collectSiteFiles(dir, options.ignore);
-
-  if (!options.ignoreHtmlErrors) {
-    validateHtmlPages(files, options);
-  }
 
   const existingRecords = await listPageRecords(connection, databaseId);
   const { existingById, toUpload, unchangedCount, stale, prunedRoutes } = await planPush(
@@ -131,19 +102,18 @@ export async function pushPagesDirectory(
       if (!("theme" in data) && existingData && "theme" in existingData) {
         data.theme = { $unset: true };
       }
-      operations.push({ op: "update", path: `${RESERVED_PAGES_COLLECTION}/${item.id}`, data });
+      operations.push({ op: "update", path: `${LEGACY_PAGES_COLLECTION}/${item.id}`, data });
     } else {
-      operations.push({ op: "create", collection: RESERVED_PAGES_COLLECTION, id: item.id, data });
+      operations.push({ op: "create", collection: LEGACY_PAGES_COLLECTION, id: item.id, data });
     }
   }
 
-  for (const id of stale) operations.push({ op: "delete", path: `${RESERVED_PAGES_COLLECTION}/${id}` });
+  for (const id of stale) operations.push({ op: "delete", path: `${LEGACY_PAGES_COLLECTION}/${id}` });
 
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await connection.call("records_mutate", {
       databaseId,
       operations: operations.slice(i, i + MAX_BATCH_OPS),
-      ...(options.ignoreHtmlErrors ? { ignoreHtmlErrors: true } : {}),
     });
   }
 

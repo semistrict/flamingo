@@ -181,8 +181,7 @@ export async function purgeAllData(
         deps.rulesStore.purgeSync();
         deps.sessions.purgeSync();
         deps.checkpoints.purgeSync();
-        deps.gitStore?.purgeSync();
-        deps.pageSlugs.purgeSync();
+        deps.gitStore.purgeSync();
         deps.liveQuery.purgeSync();
         deps.keyring.purgeSync();
         if (deps.ftsAvailable()) {

@@ -108,7 +108,7 @@ export async function serveSandbox(
   }
   headers.set("Content-Type", page.contentType);
 
-  let body: ReadableStream | string;
+  let body: ReadableStream | Uint8Array<ArrayBuffer> | string;
   if (object) {
     const obj = conditional ? await readAsset() : asset;
     if (!obj?.body) {
@@ -118,12 +118,14 @@ export async function serveSandbox(
       return jsonError(
         new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
           details: { route: `/${route}` },
-          hint: "Publish the page again (pages push, or write its flamingo:pages document with a new file).",
+          hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
         }),
         headers,
       );
     }
     body = inject ? await new Response(obj.body).text() : obj.body;
+  } else if (page.bodyBytes) {
+    body = page.bodyBytes;
   } else {
     body = page.body ?? "";
   }

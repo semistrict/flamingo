@@ -6,8 +6,6 @@ import {
   orderedRecords,
   parseDocumentPath,
   queryOrder,
-  RESERVED_COMMENTS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   validateQueryLimit,
   validateQueryWhere,
   type AuthContext,
@@ -22,20 +20,15 @@ import {
   type UsageMetric,
 } from "@flamingo/protocol";
 import {
-  extractQueryStringFieldValues,
   fromBase64Url,
-  isDatabaseOwner,
   matchesWhere,
   selectRecordFields,
   toBase64Url,
-  type QueryScope,
 } from "@flamingo/core";
 import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import { queryScopeOf, type DatabaseQuery } from "./database-query.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
-import type { DatabaseSitesStore } from "./database-sites.ts";
-import type { RecordStore } from "./record-store.ts";
 
 export interface DatabaseQueryRunnerMeta {
   orgId: string;
@@ -53,19 +46,12 @@ export interface QueryPage {
 }
 
 export interface DatabaseQueryRunnerDependencies {
-  /** Document store for loading `flamingo:pages` when checking `flamingo:comments` page access. */
-  records: Pick<RecordStore, "whereSync">;
   /** Candidate planner/scanner for collection, group, subtree, FTS, and vector queries. */
   query: Pick<DatabaseQuery, "candidatesSync">;
   /** Assets sub-store for expanding `$asset` download URLs on returned documents. */
   assetsStore: Pick<DatabaseAssetsStore, "expandRecordAssets">;
   /** Security Rules sub-store for per-path `get` and `list` authorization. */
   rulesStore: Pick<DatabaseRulesStore, "rulesForPath">;
-  /** Sites sub-store for `flamingo:comments` route resolution and page-access gating. */
-  sitesStore: Pick<
-    DatabaseSitesStore,
-    "resolveCommentRouteSync" | "assertCommentsPageAccessSync" | "assertUnrestrictedCommentsPagesSync"
-  >;
   /** LiveQuery sub-store for long-poll `watchRecords`. */
   liveQuery: Pick<DatabaseLiveQuery, "watchRecords">;
   /** Narrow DatabaseDO metadata, auth, hydration, record, quota, and metering callbacks. */
@@ -92,27 +78,6 @@ export class DatabaseQueryRunner {
 
     const rec = this.deps.getRecordSync(parsed.documentPath);
     this.deps.chargeUsageSync(hydrated, "op.read", 1);
-    if (isCommentsPath(parsed.documentPath)) {
-      if (rec) {
-        const route = this.deps.sitesStore.resolveCommentRouteSync(parsed.documentPath, rec.data);
-        this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, route, { path: parsed.documentPath, method: "get" });
-      } else {
-        const segs = parsed.documentPath.split("/");
-        if (segs.length >= 3) {
-          const parentRoute = this.deps.sitesStore.resolveCommentRouteSync(parsed.documentPath, null);
-          this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, parentRoute, {
-            path: parsed.documentPath,
-            method: "get",
-          });
-        } else {
-          this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, null, {
-            path: parsed.documentPath,
-            method: "get",
-            anyReadablePage: true,
-          });
-        }
-      }
-    }
     if (!rec) return null;
 
     this.deps.rulesStore.rulesForPath(parsed.documentPath).assertAllowed({
@@ -297,67 +262,6 @@ export class DatabaseQueryRunner {
       query: queryAuth,
       ...(onRead ? { onRead } : {}),
     });
-    const isOwnerOrBinding = isDatabaseOwner(hydrated) || Boolean(hydrated.bindingId);
-    let cachedPages: RecordEnvelope[] | null = null;
-    let threadRouteCache: Map<string, string | null> | null = null;
-    if (!isOwnerOrBinding) {
-      if (isCommentsPath(req.collection)) {
-        cachedPages = this.deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-        threadRouteCache = new Map<string, string | null>();
-        const colSegs = req.collection.replace(/^\/+|\/+$/g, "").split("/");
-        if (colSegs.length >= 2) {
-          const parentRoute = this.deps.sitesStore.resolveCommentRouteSync(
-            `${RESERVED_COMMENTS_COLLECTION}/${colSegs[1]!}/_`,
-            null,
-            undefined,
-            threadRouteCache,
-          );
-          this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, parentRoute, {
-            path: req.collection,
-            method: "list",
-            cachedPages,
-            onRead,
-          });
-        } else if (scope.kind !== "collection") {
-          this.deps.sitesStore.assertUnrestrictedCommentsPagesSync(hydrated, {
-            path: req.collection,
-            method: "list",
-            cachedPages,
-            onRead,
-            hint: "Rules are not filters: query `flamingo:comments` with an exact `where: { route }` filter for a page you may read, then retry.",
-          });
-        } else {
-          const scopedRoutes = extractQueryStringFieldValues(req.where, "route");
-          if (scopedRoutes.some((r) => r === null)) {
-            this.deps.sitesStore.assertUnrestrictedCommentsPagesSync(hydrated, {
-              path: req.collection,
-              method: "list",
-              cachedPages,
-              onRead,
-              hint: "Rules are not filters: constrain the query (e.g. with a `where` filter on `route`) so every matching comment belongs to a page you may read, then retry.",
-            });
-          } else {
-            for (const scopedRoute of scopedRoutes) {
-              this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, scopedRoute, {
-                path: req.collection,
-                method: "list",
-                cachedPages,
-                onRead,
-              });
-            }
-          }
-        }
-      } else if (scope.kind !== "collection" && spanOverlapsComments(scope)) {
-        cachedPages = this.deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-        this.deps.sitesStore.assertUnrestrictedCommentsPagesSync(hydrated, {
-          path: req.collection,
-          method: "list",
-          cachedPages,
-          onRead,
-          hint: "Rules are not filters: constrain the query so it does not span comments on pages you may not read, then retry.",
-        });
-      }
-    }
     const { candidates, scoreByPath, indexUsed, bytesScanned } = this.deps.query.candidatesSync(scope, req);
     const matched = candidates.map((rec) => this.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
     if (matched.length > 0) {
@@ -369,23 +273,7 @@ export class DatabaseQueryRunner {
         ...(onRead ? { onRead } : {}),
       });
     }
-    if (isCommentsPath(req.collection)) {
-      if (!isOwnerOrBinding) {
-        const pages = cachedPages ?? this.deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-        const routeCache = threadRouteCache ?? new Map<string, string | null>();
-        for (const rec of matched) {
-          if (!isCommentsPath(rec.path)) continue;
-          const route = this.deps.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, routeCache);
-          this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
-            path: req.collection,
-            method: "list",
-            cachedPages: pages,
-            onRead,
-            hint: "Rules are not filters: constrain the query (e.g. with a `where` filter on `route`) so every matching comment belongs to a page you may read, then retry.",
-          });
-        }
-      }
-    } else if (scope.kind !== "collection") {
+    if (!isCommentsPath(req.collection) && scope.kind !== "collection") {
       for (const rec of matched) {
         if (isCommentsPath(rec.path)) {
           this.deps.rulesStore.rulesForPath(rec.path).assertAllowed({
@@ -396,18 +284,6 @@ export class DatabaseQueryRunner {
             query: { limit: req.limit, orderBy: req.orderBy },
             ...(onRead ? { onRead } : {}),
           });
-          if (!isOwnerOrBinding) {
-            cachedPages ??= this.deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
-            threadRouteCache ??= new Map<string, string | null>();
-            const route = this.deps.sitesStore.resolveCommentRouteSync(rec.path, rec.data, undefined, threadRouteCache);
-            this.deps.sitesStore.assertCommentsPageAccessSync(hydrated, route, {
-              path: req.collection,
-              method: "list",
-              cachedPages,
-              onRead,
-              hint: "Rules are not filters: constrain the query so every matching comment belongs to a page you may read, then retry.",
-            });
-          }
         }
       }
     }
@@ -417,20 +293,6 @@ export class DatabaseQueryRunner {
   async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {
     return this.deps.liveQuery.watchRecords(auth, req);
   }
-}
-
-function spanOverlapsComments(scope: QueryScope): boolean {
-  if (scope.kind === "subtree") {
-    return scope.prefix === "*" || scope.prefix === "" || isCommentsPath(scope.prefix);
-  }
-  if (scope.kind === "group") {
-    return (
-      scope.collectionId === RESERVED_COMMENTS_COLLECTION ||
-      scope.collectionId === "replies" ||
-      scope.collectionId === "reactions"
-    );
-  }
-  return false;
 }
 
 function matchesFreeTextRecord(record: RecordEnvelope, needleLower: string): boolean {

@@ -8,7 +8,6 @@ import {
   parseDocumentPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
@@ -76,7 +75,7 @@ export function assertPreparedVersion(
  * replaced by markers and encrypted.
  */
 export async function prepareDocumentWrite(
-  deps: Pick<DatabaseWritesDependencies, "rolesStore" | "sitesStore" | "secretStore">,
+  deps: Pick<DatabaseWritesDependencies, "rolesStore" | "bindingsStore" | "secretStore">,
   hydrated: AuthContext,
   docPath: string,
   collectionPath: string,
@@ -98,7 +97,7 @@ export async function prepareDocumentWrite(
   }
   if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
     deps.rolesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
-    await deps.sitesStore.assertBindingLoads(parseDocumentPath(docPath).id, data);
+    await deps.bindingsStore.assertBindingLoads(parseDocumentPath(docPath).id, data);
   }
   if (isReservedPath(collectionPath)) {
     // Deleting another document must never change a built-in one (pages delete data as viewers).
@@ -159,7 +158,7 @@ export async function prepareRecordWrite(
     DatabaseWritesDependencies,
     | "env"
     | "rolesStore"
-    | "sitesStore"
+    | "bindingsStore"
     | "secretStore"
     | "verifyStagingAssetsInR2"
     | "mintIdentityForCaller"
@@ -172,7 +171,7 @@ export async function prepareRecordWrite(
   rawData: Record<string, unknown>,
   existing: RecordEnvelope | null,
   nowIso: string,
-  opts?: { ignoreHtmlErrors?: boolean; _copy?: boolean },
+  opts?: { _copy?: boolean },
 ): Promise<PreparedRecordWrite> {
   const withActors = existing
     ? resolveInlineActorMarkers(hydrated, applyAtomicPatch(existing.data, rawData, nowIso))
@@ -243,9 +242,6 @@ export async function prepareRecordWrite(
   }
   const assetIds = extractAssetIds(prepared.data);
   await deps.verifyStagingAssetsInR2(assetIds);
-  await deps.sitesStore.validatePageHtmlIfNeeded(collectionPath, prepared.data, {
-    ignoreHtmlErrors: opts?.ignoreHtmlErrors || (!existing && opts?._copy),
-  });
   const [updatedBy, createdBy] = await Promise.all([
     deps.mintIdentityForCaller(meta, hydrated, docPath, "_updatedBy", false),
     existing ? Promise.resolve(null) : deps.mintIdentityForCaller(meta, hydrated, docPath, "_createdBy", false),
@@ -255,14 +251,14 @@ export async function prepareRecordWrite(
 
 /**
  * Phase 1 of batch execution: async preparation (identity minting, `$dbRef`, `$secret` sealing,
- * R2/HTML checks). No SQLite mutations occur until Phase 2's single atomic `transactionSync()`.
+ * R2 checks). No SQLite mutations occur until Phase 2's single atomic `transactionSync()`.
  */
 export async function prepareBatchOperations(
   deps: Pick<
     DatabaseWritesDependencies,
     | "env"
     | "rolesStore"
-    | "sitesStore"
+    | "bindingsStore"
     | "secretStore"
     | "verifyStagingAssetsInR2"
     | "mintIdentityForCaller"
@@ -277,9 +273,7 @@ export async function prepareBatchOperations(
 ): Promise<{
   preparedOps: PreparedBatchOp[];
   preReads: Map<string, RecordEnvelope | null>;
-  touchedPages: boolean;
 }> {
-  let touchedPages = false;
   const preparedOps: PreparedBatchOp[] = [];
   const previewState = new Map<string, RecordEnvelope | null>();
   // Only the first read of each path comes from storage. Later operations see staged writes.
@@ -294,7 +288,6 @@ export async function prepareBatchOperations(
   for (const opItem of operations) {
     if (opItem.op === "create") {
       const col = parseCollectionPath(opItem.collection);
-      if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
       const id = opItem.id ?? createId("record");
       const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
       if (readPreview(parsedDoc.documentPath)) {
@@ -337,7 +330,6 @@ export async function prepareBatchOperations(
       });
     } else if (opItem.op === "update") {
       const parsedDoc = parseDocumentPath(opItem.path);
-      if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
       const existingBefore = readPreview(parsedDoc.documentPath);
       if (!existingBefore) {
         throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -373,7 +365,6 @@ export async function prepareBatchOperations(
       });
     } else {
       const parsedDoc = parseDocumentPath(opItem.path);
-      if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
       const existingBefore = readPreview(parsedDoc.documentPath);
       if (!existingBefore) {
         throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -388,5 +379,5 @@ export async function prepareBatchOperations(
     }
   }
 
-  return { preparedOps, preReads, touchedPages };
+  return { preparedOps, preReads };
 }

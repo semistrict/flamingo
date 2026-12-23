@@ -5,7 +5,6 @@ import {
   INBOX_EVENT_KINDS,
   InboxBulkKindsSchema,
   MAX_INBOX_BULK_KINDS,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
@@ -99,17 +98,15 @@ describe("Notion-style workspace views (starred, recents) and per-user inbox str
       ...t.owner,
       actorAgent: { id: createId("agent"), name: "Claude", handle: "claude", kind: "coding" },
     };
-    await t.dbStub.createRecord(agentAuth, RESERVED_PAGES_COLLECTION, {
-      route: "/",
-      contentType: "text/html",
-      html: "<!doctype html><html><body>Hello</body></html>",
+    await t.dbStub.createRecord(agentAuth, "notes", {
+      title: "Agent note",
     });
 
-    const orgMetaAfterPublish = await env.ORG_DO.getByName(doNames.org(orgId)).getDatabaseMeta(
+    const orgMetaAfterWrite = await env.ORG_DO.getByName(doNames.org(orgId)).getDatabaseMeta(
       t.databaseId,
     );
-    expect(orgMetaAfterPublish?.updatedAt).toBeTruthy();
-    expect(orgMetaAfterPublish?.lastEditSummary).toContain("/");
+    expect(orgMetaAfterWrite?.updatedAt).toBeTruthy();
+    expect(orgMetaAfterWrite?.lastEditSummary).toContain("notes");
 
     const ownerDbStateAfterWrites = await ownerMember.getDatabaseWorkspaceState(t.databaseId);
     expect(ownerDbStateAfterWrites?.lastEditedAt).toBeTruthy();

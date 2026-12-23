@@ -14,6 +14,7 @@ import {
 import { DEFAULT_RULES_SOURCE, sha256Hex } from "@flamingo/core";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { ORIGIN, rejection, restartFromStorage, setupOrg, type DbStub } from "./encryption-helpers.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 /**
  * A file's life after its upload: kept while records reference it, and for the whole restore window
@@ -160,12 +161,20 @@ describe("files and the restore window", () => {
     const org = await setupOrg("gone");
     const { databaseId, dbStub } = await org.createDatabase("gone");
     const fileId = await proxyUpload(org, databaseId, "notes.txt", "text/plain", "notes");
-    const pageId = await proxyUpload(org, databaseId, "index.html", "text/html", "<!doctype html><title>t</title><p>hi</p>");
     await dbStub.createRecord(org.owner, "files", { file: { $asset: fileId } }, { id: "f" });
-    await dbStub.createRecord(org.owner, "flamingo:pages", { route: "/", asset: { $asset: pageId } }, { id: "home" });
+    await deployTestSiteDo(dbStub, org.owner, {
+      "index.html": `<!doctype html><title>t</title><p>${"x".repeat(70_000)}</p>`,
+    });
     const url = await downloadUrl(dbStub, org.owner, "files/f");
     await env.ASSETS_BUCKET.delete((await assetRow(dbStub, fileId))!.object_key);
-    await env.ASSETS_BUCKET.delete((await assetRow(dbStub, pageId))!.object_key);
+    const gitKeys = await runInDurableObject(dbStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ object_key: string }>("SELECT object_key FROM _git_objects WHERE object_key IS NOT NULL")
+        .toArray()
+        .map((r) => r.object_key),
+    );
+    expect(gitKeys.length).toBeGreaterThan(0);
+    for (const key of gitKeys) await env.ASSETS_BUCKET.delete(key);
 
     for (const init of [{}, { method: "HEAD" }, { headers: { Range: "bytes=0-1" } }]) {
       const res = await SELF.fetch(url, init);
@@ -176,7 +185,7 @@ describe("files and the restore window", () => {
     const token = await mintSandboxToken(env, org.owner, databaseId);
     expect(await envelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`))).toEqual({
       status: 404,
-      error: expect.objectContaining({ code: "NOT_FOUND", hint: expect.stringContaining("Publish the page again") }),
+      error: expect.objectContaining({ code: "NOT_FOUND", hint: expect.stringContaining("flamingo deploy") }),
     });
   });
 });

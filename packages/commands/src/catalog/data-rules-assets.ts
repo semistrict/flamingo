@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  SITE_AUTHORING_HINT,
   AssetTextEditSchema,
   BatchOperationSchema,
   DatabaseRulesBundleSchema,
@@ -14,32 +13,11 @@ import {
   OrderByClauseSchema,
   parseDocumentPath,
   QueryWhereSchema,
-  RESERVED_PAGES_COLLECTION,
   RulesTestInputSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "../command.ts";
 import { databaseId, READ_ONLY, peekStringField, forwardIssues } from "./shared.ts";
-
-/** When a mutation writes to `flamingo:pages`, pick an HTML route to suggest for `pages_preview`. */
-function suggestedPreviewRoute(operations: readonly z.output<typeof BatchOperationSchema>[]): string | null {
-  let touchedPage = false;
-  let htmlRoute: string | null = null;
-  for (const op of operations) {
-    const isPage =
-      (op.op === "create" && op.collection === RESERVED_PAGES_COLLECTION) ||
-      (op.op === "update" && op.path.startsWith(`${RESERVED_PAGES_COLLECTION}/`));
-    if (!isPage) continue;
-    touchedPage = true;
-    const data = op.data as Record<string, unknown> | undefined;
-    const route = typeof data?.route === "string" && data.route.startsWith("/") ? data.route : null;
-    const ct = typeof data?.contentType === "string" ? data.contentType.toLowerCase() : "";
-    if (route && (ct.includes("text/html") || route === "/" || route.endsWith(".html"))) {
-      htmlRoute ??= route === "/index.html" ? "/" : route;
-    }
-  }
-  return touchedPage ? (htmlRoute ?? "/") : null;
-}
 
 export const DATA_RULES_ASSETS_COMMANDS = [
   defineCommand({
@@ -237,28 +215,15 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`). For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `npx @semistrict/flamingo pull` / `sync` (or `pages push`) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`).",
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
       operations: z.array(BatchOperationSchema).min(1).max(100),
       idempotencyKey: z.string().min(1).optional(),
-      ignoreHtmlErrors: z
-        .boolean()
-        .optional()
-        .describe("Override HTML lint/validation errors when writing HTML pages to flamingo:pages."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-    run: async (backend, auth, input) => {
-      const res = await backend.recordsMutate(auth, input);
-      const route = suggestedPreviewRoute(input.operations);
-      return route
-        ? {
-            ...res,
-            next: `Call pages_preview({ databaseId: "${input.databaseId}", route: "${route}" }) (and device: "mobile") to visually inspect the rendered screenshot and check for console/network errors before sharing.`,
-          }
-        : res;
-    },
+    run: (backend, auth, input) => backend.recordsMutate(auth, input),
   }),
 
   defineCommand({
@@ -311,7 +276,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "assets_read",
     title: "Read / Search Text Asset",
     description:
-      "Read a line range or search substring matches inside a text-based $asset field on a record (e.g. HTML/JS/CSS/JSON/Markdown in flamingo:pages) without downloading the whole file.",
+      "Read a line range or search substring matches inside a text-based $asset field on a record (e.g. HTML/JS/CSS/JSON/Markdown) without downloading the whole file.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,
@@ -332,9 +297,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     description: [
       "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
       "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
-      "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
-      SITE_AUTHORING_HINT,
-      "For multi-file edits, recursive search, or local builds when you have shell access, prefer `npx @semistrict/flamingo pull` / `sync` (or `pages push`).",
+      "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`).",
     ].join(" "),
     requiredScopes: ["assets:write"],
     authorize: async (_backend, auth, rawInput) => {
@@ -355,10 +318,6 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         field: z.string().min(1).optional().describe("For action='edit': field name holding the $asset (default 'asset')."),
         edits: z.array(AssetTextEditSchema).min(1).max(100).optional().describe("For action='edit': exact find/replace edits."),
         ifVersion: z.number().int().positive().optional().describe("For action='edit': optimistic concurrency version."),
-        ignoreHtmlErrors: z
-          .boolean()
-          .optional()
-          .describe("For action='edit': override HTML lint/validation errors when editing an HTML page asset."),
       })
       .superRefine((input, ctx) => {
         if (input.action === "upload") {
@@ -381,26 +340,13 @@ export const DATA_RULES_ASSETS_COMMANDS = [
           ...(input.contentText !== undefined ? { contentText: input.contentText } : {}),
         });
       }
-      const res = await backend.assetsEdit(auth, {
+      return backend.assetsEdit(auth, {
         databaseId: input.databaseId,
         path: input.path!,
         field: input.field ?? "asset",
         edits: input.edits!,
         ...(input.ifVersion !== undefined ? { ifVersion: input.ifVersion } : {}),
-        ...(input.ignoreHtmlErrors !== undefined ? { ignoreHtmlErrors: input.ignoreHtmlErrors } : {}),
       });
-      if (
-        input.path!.startsWith(`${RESERVED_PAGES_COLLECTION}/`) &&
-        res !== null &&
-        typeof res === "object" &&
-        !Array.isArray(res)
-      ) {
-        return {
-          ...res,
-          next: `Call pages_preview({ databaseId: "${input.databaseId}", route: "/" }) (and device: "mobile") to visually verify your edit and check for console/network errors before sharing.`,
-        };
-      }
-      return res;
     },
   }),
 ] as const;

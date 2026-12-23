@@ -4,7 +4,6 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   Blocks,
   Database,
-  Globe,
   History,
   Layers,
   LayoutTemplate,
@@ -31,7 +30,6 @@ import {
 import { InspectorHeader } from "@/components/inspector/inspector-header";
 import { INSPECTOR_TABS, OWNER_ONLY_TABS, type InspectorSearch, type InspectorTab } from "@/components/inspector/inspector-types";
 import { InternalsPanel } from "@/components/inspector/internals-panel";
-import { PagesPanel } from "@/components/inspector/pages-panel";
 import { RecordDetailPane } from "@/components/inspector/record-detail-pane";
 import { CollectionsPane, RecordsListPane } from "@/components/inspector/records-list-pane";
 import { useInspectorRealtime } from "@/components/inspector/use-inspector-realtime";
@@ -399,7 +397,6 @@ export function DatabaseInspector({
               <TabsTrigger value="records"><Database className="size-3.5" />Records</TabsTrigger>
               {overview.isOwner && (
                 <>
-                  <TabsTrigger value="pages"><Globe className="size-3.5" />Pages</TabsTrigger>
                   <TabsTrigger value="comments">
                     <MessageSquare className="size-3.5" />
                     <span>Comments</span>
@@ -501,23 +498,6 @@ export function DatabaseInspector({
               />
             </div>
           </TabsContent>
-
-          {overview.isOwner && (
-            <TabsContent value="pages">
-              <PagesPanel
-                databaseId={db.id}
-                databaseName={db.name}
-                orgId={db.orgId}
-                orgSlug={overview.orgSlug}
-                databaseSlug={dbSlug}
-                siteSubdomainBase={overview.siteSubdomainBase}
-                origin={overview.origin}
-                sessionId={overview.sessionId}
-                liveVersion={areaVersions.pages + reconnectCount}
-                onPagesChanged={() => void router.invalidate()}
-              />
-            </TabsContent>
-          )}
 
           {overview.isOwner && (
             <TabsContent value="comments">

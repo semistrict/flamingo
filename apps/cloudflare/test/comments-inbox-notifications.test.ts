@@ -5,13 +5,13 @@ import {
   InboxEventKindSchema,
   InboxNotifySchema,
   RESERVED_COMMENTS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   sanitizeInboxHref,
   type AuthContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { setup } from "./code-setup.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 function asShellComments(auth: AuthContext): AuthContext {
   return { ...auth, surface: "comments" };
@@ -75,11 +75,9 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     await seedUserProfile({ userId: bobUid, displayName: "Bob", email: "bob.builder@acme.test" });
     await seedUserProfile({ userId: charlieUid, displayName: "Charles Xavier", email: "charlie@acme.test" });
 
-    // Publish hosted pages so non-owner comments pass Security Rules
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/pricing",
-      contentType: "text/html",
-      html: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+    // Deploy a hosted page via Git
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
     });
 
     const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, ownerUid));
@@ -279,83 +277,6 @@ describe("Wave 18A: Real-Time Comments → Console Inbox Notifications", () => {
     expect((await bobMember.getWorkspaceState()).inboxLastSeq).toBe(seqBeforeReactions.bob);
   });
 
-  it("blocks comment, mention, reply, and resolve notifications when recipient cannot read the flamingo:pages route (H1)", async () => {
-    const t = await setup("comments-h1", { owner: "Owner", member: "Bob" });
-    const orgId = t.owner.orgId;
-    const bobUid = t.member.uid!;
-    const coOwnerUid = createId("user");
-
-    await registerOrgMember(orgId, coOwnerUid);
-    await t.dbStub.setPrincipalRoles(t.owner, bobUid, ["editor"]);
-    await t.dbStub.setPrincipalRoles(t.owner, coOwnerUid, ["owner"]);
-
-    await seedUserProfile({ userId: bobUid, displayName: "Bob", email: "bob@acme.test" });
-    await seedUserProfile({ userId: coOwnerUid, displayName: "CoOwner", email: "coowner@acme.test" });
-
-    // Owner-only page rule for /secret (while /public remains readable)
-    await t.dbStub.rulesApply(t.owner, {
-      rules: `
-function isOwner() {
-  return request.auth != null && request.auth.token.flamingo.is_owner == true;
-}
-match /flamingo:pages/{pageId} {
-  allow get: if isOwner() || resource.data.route == "/public";
-}
-      `.trim(),
-    });
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/secret",
-      contentType: "text/html",
-      html: "<!doctype html><html><body><h1>Executive Financials</h1></body></html>",
-    });
-
-    const bobMember = env.MEMBER_DO.getByName(doNames.member(orgId, bobUid));
-    const coOwnerMember = env.MEMBER_DO.getByName(doNames.member(orgId, coOwnerUid));
-    await bobMember.markInboxRead({ all: true });
-    await coOwnerMember.markInboxRead({ all: true });
-    const bobSeqBefore = (await bobMember.getWorkspaceState()).inboxLastSeq;
-
-    const ownerAuth = asShellComments(t.owner);
-
-    // Owner creates, replies, and resolves a thread on /secret mentioning @bob and @coowner
-    const secretThread = (await t.dbStub.createRecord(ownerAuth, RESERVED_COMMENTS_COLLECTION, {
-      route: "/secret",
-      status: "open",
-      anchor: { type: "page" },
-      body: "Confidential Q4 numbers — @bob @coowner",
-      author: { $actor: "caller" },
-      resolvedBy: null,
-      resolvedAt: null,
-    })) as unknown as RecordEnvelope;
-    await t.dbStub.flushPendingWork();
-
-    await t.dbStub.createRecord(ownerAuth, `${RESERVED_COMMENTS_COLLECTION}/${secretThread.id}/replies`, {
-      body: "Follow-up on secret board deck @bob",
-      author: { $actor: "caller" },
-    });
-    await t.dbStub.flushPendingWork();
-
-    await t.dbStub.updateRecord(ownerAuth, `${RESERVED_COMMENTS_COLLECTION}/${secretThread.id}`, {
-      status: "resolved",
-      resolvedBy: { $actor: "caller" },
-      resolvedAt: { $serverTimestamp: true },
-    });
-    await t.dbStub.flushPendingWork();
-
-    // Non-owner Bob cannot read /secret -> MUST receive ZERO comment notifications
-    expect((await bobMember.getWorkspaceState()).inboxLastSeq).toBe(bobSeqBefore);
-    const bobAll = await bobMember.queryInbox({ filter: "all" });
-    expect(bobAll.events.filter((e) => e.kind.startsWith("comment."))).toHaveLength(0);
-
-    // Authorized co-owner DOES receive comment.mention and comment.resolve for /secret
-    const coOwnerAll = await coOwnerMember.queryInbox({ filter: "all" });
-    const coOwnerCommentKinds = coOwnerAll.events
-      .filter((e) => e.details?.threadId === secretThread.id)
-      .map((e) => e.kind);
-    expect(coOwnerCommentKinds).toContain("comment.mention");
-    expect(coOwnerCommentKinds).toContain("comment.resolve");
-  });
-
   it("stops comment.reply, comment.mention, and comment.resolve delivery after a member's database role is revoked (H2)", async () => {
     const t = await setup("comments-h2", { owner: "Owner", member: "Alice" });
     const orgId = t.owner.orgId;
@@ -369,10 +290,8 @@ match /flamingo:pages/{pageId} {
     await seedUserProfile({ userId: aliceUid, displayName: "Alice", email: "alice@acme.test" });
     await seedUserProfile({ userId: bobUid, displayName: "Bob", email: "bob@acme.test" });
 
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/pricing",
-      contentType: "text/html",
-      html: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
     });
 
     const aliceAuth = asShellComments(t.member);
@@ -441,10 +360,8 @@ match /flamingo:pages/{pageId} {
     const aliceUid = t.member.uid!;
 
     await t.dbStub.setPrincipalRoles(t.owner, aliceUid, ["editor"]);
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/pricing",
-      contentType: "text/html",
-      html: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
     });
 
     const aliceAuth = asShellComments(t.member);
@@ -504,10 +421,8 @@ match /flamingo:pages/{pageId} {
     const aliceUid = t.member.uid!;
 
     await t.dbStub.setPrincipalRoles(t.owner, aliceUid, ["editor"]);
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/pricing",
-      contentType: "text/html",
-      html: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
     });
 
     const ownerMember = env.MEMBER_DO.getByName(doNames.member(orgId, ownerUid));

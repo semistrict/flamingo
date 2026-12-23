@@ -1,19 +1,14 @@
-import { isHtmlPage } from "@flamingo/core";
 import {
   FlamingoError,
-  MAX_QUERY_LIMIT,
   PREVIEW_DEVICE_PRESETS,
-  RESERVED_PAGES_COLLECTION,
+  type DatabaseSummary,
   type LogEntry,
   type LogsQueryResponse,
   type OrgOverview,
   type PagePreviewFailedRequest,
   type PagePreviewResult,
   type PreviewDevicePreset,
-  type QueryResponse,
-  type RecordEnvelope,
 } from "@flamingo/protocol";
-import { asExpandedAsset } from "../../assets.ts";
 import { printJson, type CliArgs, type CliCommand, type CliContext, type CliOptionSpec } from "../../cli-command.ts";
 import { parsePositiveInt } from "./shared.ts";
 
@@ -130,26 +125,21 @@ function nonEmptyRoute(raw: string | null | undefined): string | null {
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
-function selectHtmlEntryRoute(records: readonly RecordEnvelope[]): string | null {
+function isHtmlRoute(page: { route: string; contentType: string }): boolean {
+  const ct = page.contentType.toLowerCase();
+  if (ct.includes("text/html")) return true;
+  const lower = page.route.toLowerCase();
+  return lower === "/" || lower.endsWith(".html") || lower.endsWith(".htm");
+}
+
+function selectHtmlEntryRoute(pages: ReadonlyArray<{ route: string; contentType: string }>): string | null {
   let hasRoot = false;
   let hasIndexHtml = false;
   const otherHtmlRoutes: string[] = [];
 
-  for (const rec of records) {
-    const data = rec.data;
-    if (!data || typeof data !== "object") continue;
-    const route = nonEmptyRoute(typeof data.route === "string" ? data.route : null);
-    if (!route) continue;
-
-    const asset = asExpandedAsset(data.asset);
-    const contentType =
-      typeof data.contentType === "string"
-        ? data.contentType
-        : asset
-          ? (asset.mimeType ?? "")
-          : "text/html; charset=utf-8";
-    if (!isHtmlPage({ contentType, route })) continue;
-
+  for (const page of pages) {
+    const route = nonEmptyRoute(page.route);
+    if (!route || !isHtmlRoute(page)) continue;
     if (route === "/") {
       hasRoot = true;
     } else if (route === "/index.html") {
@@ -160,7 +150,7 @@ function selectHtmlEntryRoute(records: readonly RecordEnvelope[]): string | null
   }
 
   if (hasRoot) return "/";
-  if (hasIndexHtml) return "/index.html";
+  if (hasIndexHtml) return "/";
   if (otherHtmlRoutes.length === 0) return null;
   otherHtmlRoutes.sort();
   return otherHtmlRoutes[0]!;
@@ -170,19 +160,11 @@ async function resolveDatabaseEntryRoute(
   connection: Awaited<ReturnType<CliContext["connect"]>>,
   databaseId: string,
 ): Promise<string | null> {
-  const records: RecordEnvelope[] = [];
-  let cursor: string | null = null;
-  do {
-    const res = (await connection.call("records_query", {
-      databaseId,
-      collection: RESERVED_PAGES_COLLECTION,
-      limit: MAX_QUERY_LIMIT,
-      ...(cursor ? { cursor } : {}),
-    })) as QueryResponse;
-    records.push(...res.records);
-    cursor = res.nextCursor;
-  } while (cursor);
-  return selectHtmlEntryRoute(records);
+  const summary = (await connection.call("database_inspect", {
+    databaseId,
+    section: "summary",
+  })) as DatabaseSummary;
+  return selectHtmlEntryRoute(summary.pages ?? []);
 }
 
 function noHostedPagesFailure(databaseId: string, name: string): SiteCheckFailure {
@@ -190,7 +172,7 @@ function noHostedPagesFailure(databaseId: string, name: string): SiteCheckFailur
     databaseId,
     name,
     siteUrl: null,
-    pageErrors: [`Database '${databaseId}' has no hosted pages in '${RESERVED_PAGES_COLLECTION}'.`],
+    pageErrors: [`Database '${databaseId}' has no deployed hosted site pages.`],
     consoleErrors: [],
     failedRequests: [],
     recentLogErrors: [],
@@ -283,7 +265,7 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
               databaseId: db.id,
               name: db.name,
               siteUrl: buildSiteUrl(ctx.requireServerUrl(), orgId, db.id),
-              pageErrors: [formatCheckError("records_query", err)],
+              pageErrors: [formatCheckError("database_inspect", err)],
               consoleErrors: [],
               failedRequests: [],
               recentLogErrors: [],
@@ -317,8 +299,16 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
     if (dbMeta?.hasSite === true && (explicitRoute ?? summaryRoute)) {
       resolvedRoute = explicitRoute ?? summaryRoute;
     } else {
-      const entryRoute = await resolveDatabaseEntryRoute(connection, databaseId!);
-      resolvedRoute = entryRoute ? (explicitRoute ?? entryRoute) : null;
+      try {
+        const entryRoute = await resolveDatabaseEntryRoute(connection, databaseId!);
+        resolvedRoute = entryRoute ? (explicitRoute ?? entryRoute) : null;
+      } catch (err) {
+        if (err instanceof FlamingoError && (err.code === "FORBIDDEN_SCOPE" || err.code === "NOT_FOUND")) {
+          resolvedRoute = explicitRoute ?? "/";
+        } else {
+          throw err;
+        }
+      }
     }
     if (!resolvedRoute) {
       return {
@@ -442,7 +432,7 @@ async function runSiteCheck(ctx: CliContext, { options }: CliArgs): Promise<numb
 
 const sitesCheckCommand: CliCommand = {
   path: ["sites", "check"],
-  category: "Hosted Sites (flamingo:pages)",
+  category: "Hosted Sites",
   summary: "Verify live hosted site health (preview runtime errors + error logs) for one DB or --all",
   description: [
     "Runs headless Chromium pages_preview (route '/' or --route) and logs_read (error-level entries) against a single database (--db) or every database with hosted pages in the current organization (--all).",
@@ -454,7 +444,7 @@ const sitesCheckCommand: CliCommand = {
 
 const pagesCheckCommand: CliCommand = {
   path: ["pages", "check"],
-  category: "Hosted Sites (flamingo:pages)",
+  category: "Hosted Sites",
   summary: "Alias for 'sites check': verify live hosted site health for one DB or --all",
   description: sitesCheckCommand.description,
   options: SITE_CHECK_OPTIONS,

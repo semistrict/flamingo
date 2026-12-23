@@ -23,6 +23,7 @@ import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 
 function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInput {
@@ -230,16 +231,15 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
   it("pre-checks saved routes before launching Chromium and closes the browser on errors", async () => {
     const { orgId, databaseId, dbStub, auth } = await seedOrgDb();
-    await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/",
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><h1>Saved Site</h1>",
-    });
-    await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/app.js",
-      contentType: "application/javascript; charset=utf-8",
-      body: "console.log(1);",
-    });
+    await deployTestSiteDo(
+      dbStub,
+      auth,
+      {
+        "index.html": "<!doctype html><h1>Saved Site</h1>",
+        "app.js": "console.log(1);",
+      },
+      { manifest: { spa: false } },
+    );
 
     const neverLaunch = vi.fn<PreviewBrowserLauncher>();
 
@@ -490,38 +490,35 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       sitePreviewCached: false,
     });
 
-    // 2. Non-HTML assets alone in flamingo:pages do not count as a hosted site
-    const cssRec = (await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/styles.css",
-      contentType: "text/css",
-      body: "body { color: pink; }",
-    })) as unknown as RecordEnvelope;
+    // 2. Non-HTML assets alone in Git do not count as a hosted site
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: pink; }",
+    });
     expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
       hasSite: false,
       siteRoute: null,
     });
 
     // 3. Adding a non-root HTML page sets hasSite: true (its route is content: the organization is not told it)
-    const dashRec = (await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/dashboard",
-      contentType: "text/html",
-      body: "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
-    })) as unknown as RecordEnvelope;
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: pink; }",
+      "dashboard.html": "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
+    });
     const withDash = await orgStub.getDatabaseMeta(databaseId);
     expect(withDash).toMatchObject({
       hasSite: true,
       siteRoute: null,
       sitePreviewCached: false,
     });
-    expect(await dbStub.siteEntryRoute()).toBe("/dashboard");
+    expect(await dbStub.siteEntryRoute()).toBe("/dashboard.html");
     expect(withDash?.sitePreviewVersion).toBeTruthy();
 
-    // 4. Adding a root '/' page makes '/' the primary siteRoute and changes sitePreviewVersion
-    const homeRec = (await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/",
-      contentType: "text/html",
-      body: "<!doctype html><title>Home</title><h1>Welcome</h1>",
-    })) as unknown as RecordEnvelope;
+    // 4. Adding a root 'index.html' makes '/' the primary siteRoute and changes sitePreviewVersion
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: pink; }",
+      "dashboard.html": "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
+      "index.html": "<!doctype html><title>Home</title><h1>Welcome</h1>",
+    });
     const withHome = await orgStub.getDatabaseMeta(databaseId);
     expect(withHome).toMatchObject({
       hasSite: true,
@@ -530,8 +527,12 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     });
     expect(withHome?.sitePreviewVersion).not.toBe(withDash?.sitePreviewVersion);
 
-    // 5. Updating a sibling CSS file in flamingo:pages bumps sitePreviewVersion
-    await dbStub.updateRecord(auth, cssRec.path, { body: "body { color: hotpink; }" });
+    // 5. Updating a sibling CSS file in Git bumps sitePreviewVersion
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: hotpink; }",
+      "dashboard.html": "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
+      "index.html": "<!doctype html><title>Home</title><h1>Welcome</h1>",
+    });
     const afterCssUpdate = await orgStub.getDatabaseMeta(databaseId);
     expect(afterCssUpdate?.sitePreviewVersion).not.toBe(withHome?.sitePreviewVersion);
 
@@ -565,13 +566,18 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       sitePreviewCached: false,
     });
 
-    // 9. Deleting all HTML pages flips hasSite back to false
-    await dbStub.deleteRecord(auth, homeRec.path);
+    // 9. Removing all HTML pages flips hasSite back to false
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: hotpink; }",
+      "dashboard.html": "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
+    });
     expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
       hasSite: true,
       siteRoute: null,
     });
-    await dbStub.deleteRecord(auth, dashRec.path);
+    await deployTestSiteDo(dbStub, auth, {
+      "styles.css": "body { color: hotpink; }",
+    });
     expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
       hasSite: false,
       siteRoute: null,
@@ -594,12 +600,10 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
 
-    // Create a root HTML page
-    const pageRec = (await dbStub.createRecord(auth, "flamingo:pages", {
-      route: "/",
-      contentType: "text/html",
-      body: "<!doctype html><title>App</title><main>Hello</main>",
-    })) as unknown as RecordEnvelope;
+    // Deploy a root HTML page via Git
+    await deployTestSiteDo(dbStub, auth, {
+      "index.html": "<!doctype html><title>App</title><main>Hello</main>",
+    });
 
     const firstFake = createFakeLauncher({ title: "App", contentHeight: 800 });
     const launchSpy = vi.fn(firstFake.launcher);
@@ -694,9 +698,9 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       }),
     ).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
 
-    // Editing the page invalidates the cached preview version
-    await dbStub.updateRecord(auth, pageRec.path, {
-      body: "<!doctype html><title>App v2</title><main>Updated</main>",
+    // Updating the site invalidates the cached preview version
+    await deployTestSiteDo(dbStub, auth, {
+      "index.html": "<!doctype html><title>App v2</title><main>Updated</main>",
     });
     expect((await orgStub.getDatabaseMeta(databaseId))?.sitePreviewCached).toBe(false);
 

@@ -12,7 +12,6 @@ import { META_TABLE_SQL, USAGE_OUTBOX_TABLE_SQL } from "./database-lifecycle.ts"
 import { LIVE_QUERY_COLUMN_MIGRATIONS, LIVE_QUERY_TABLES_SQL } from "./database-live-query.ts";
 import { LOG_TABLES_SQL } from "./database-logs.ts";
 import { OBJECT_COLUMN_MIGRATIONS, OBJECT_TABLES_SQL } from "./database-objects.ts";
-import { PAGE_SLUG_TABLES_SQL } from "./database-page-slugs.ts";
 import { ROLES_TABLE_SQL } from "./database-roles.ts";
 import { RULES_TABLES_SQL } from "./database-rules.ts";
 import { SCHEDULE_TABLES_SQL } from "./database-schedules.ts";
@@ -42,7 +41,6 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   sql.exec(KEY_TABLES_SQL);
   sql.exec(SECRET_TABLES_SQL);
   sql.exec(PAGE_API_TABLES_SQL);
-  sql.exec(PAGE_SLUG_TABLES_SQL);
   sql.exec(VIEW_SQL);
   addMissingColumns(sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
   sql.exec(LOG_TABLES_SQL);

@@ -4,7 +4,6 @@ import { printJson, type CliCommand } from "../../cli-command.ts";
 /** Valid database Console Inspector route tabs (matches `/databases/$databaseId/$tab`). */
 export const INSPECTOR_TABS = [
   "records",
-  "pages",
   "comments",
   "rules",
   "bindings",
@@ -156,7 +155,7 @@ function appendSiteRoute(
 
 const openCommand: CliCommand = {
   path: ["open"],
-  category: "Hosted Sites (flamingo:pages)",
+  category: "Hosted Sites",
   summary: "Open the current database's live hosted site (or Console Inspector with --console) in your browser",
   positionals: [{ name: "route", optional: true }],
   options: {

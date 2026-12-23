@@ -31,19 +31,12 @@ import { PENDING_CONSOLE_ACTION_KEY, type PaletteItem } from "./types.ts";
 type NavigateFn = ReturnType<typeof useNavigate>;
 
 export const CURRENT_DB_JUMPS: ReadonlyArray<{
-  tab: "pages" | "comments" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
+  tab: "comments" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
   label: string;
   subtitle: string;
   keywords: string;
   icon: typeof Database;
 }> = [
-  {
-    tab: "pages",
-    label: "Pages",
-    subtitle: "Hosted pages and live site files",
-    keywords: "pages site html live hosted web",
-    icon: Globe,
-  },
   {
     tab: "comments",
     label: "Comments",

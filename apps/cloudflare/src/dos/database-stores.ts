@@ -189,13 +189,42 @@ export function createDatabaseStores(input: {
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
   });
 
+  const gitStore = new DatabaseGitStore({
+    ...storage,
+    objects: core.objects,
+    audit: core.audit,
+    ...authDeps,
+    actorFromAuth,
+    getMetaValue: meta.get,
+    getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
+    ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
+      lifecycle.ensureQuota(dbMeta, neededOps),
+    chargeUsageSync: (auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean) =>
+      lifecycle.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
+      lifecycle.reserveStorageQuota(dbMeta, neededBytes),
+    creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
+    recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
+    recordStorageFreedSync: (bytes: number, eventId?: string) =>
+      lifecycle.recordStorageFreedSync(bytes, eventId),
+    flushUsageOutbox: input.flushUsageOutbox,
+    setOrgDatabaseSiteInfo: (dbMeta, summary) =>
+      orgDo(dbMeta.orgId).setDatabaseSiteInfo({
+        databaseId: dbMeta.databaseId,
+        hasSite: summary.hasSite,
+        siteRoute: summary.siteRoute,
+        siteUpdatedAt: summary.siteUpdatedAt,
+        siteRevision: summary.siteRevision,
+      }),
+    broadcastInvalidation: (areas) => runtime.liveQuery.broadcastInvalidation(areas as never),
+  });
+
   const checkpoints = new DatabaseCheckpointsStore({
     ...storage,
     getCurrentBookmark: () => ctx.storage.getCurrentBookmark(),
     onNextSessionRestoreBookmark: (bookmark) => ctx.storage.onNextSessionRestoreBookmark(bookmark),
     records: core.records,
     indexes: core.indexes,
-    pageSlugs: core.pageSlugs,
     indexRebuild: core.indexRebuild,
     assetsStore: runtime.assetsStore,
     liveQuery: runtime.liveQuery,
@@ -211,7 +240,7 @@ export function createDatabaseStores(input: {
     discardOpsLeaseSync: () => lifecycle.discardOpsLeaseSync(),
     flushUsageOutbox: input.flushUsageOutbox,
     clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
-    syncSiteSummaryToOrg: (dbMeta) => runtime.sitesStore.syncSiteSummaryToOrg(dbMeta),
+    syncSiteSummaryToOrg: (dbMeta) => gitStore.syncSiteSummaryToOrg(dbMeta),
     resetDatabaseSiteInfo: (dbMeta) => orgDo(dbMeta.orgId).resetDatabaseSiteInfo(dbMeta.databaseId).catch(() => {}),
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
   });
@@ -233,27 +262,17 @@ export function createDatabaseStores(input: {
     rulesApply: (auth, bundle) => runtime.rulesStore.rulesApply(auth, bundle),
     openCopySource: (orgId, databaseId) => {
       const source = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-      return { exportCopyPage: (cursor, reader) => source.exportCopyPage(cursor, reader) };
+      return {
+        exportCopyPage: (cursor, reader) => source.exportCopyPage(cursor, reader),
+        exportGitSiteSnapshot: () => source.exportGitSiteSnapshot(),
+      };
     },
     createRecord: (auth, rawCollection, rawData, opts) => runtime.writes.createRecord(auth, rawCollection, rawData, opts),
     batch: (auth, operations) => runtime.writes.batch(auth, operations),
-    syncSiteSummaryToOrg: (dbMeta) => runtime.sitesStore.syncSiteSummaryToOrg(dbMeta),
-  });
-
-  const gitStore = new DatabaseGitStore({
-    ...storage,
-    objects: core.objects,
-    audit: core.audit,
-    ...authDeps,
-    actorFromAuth,
-    getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
-    reserveStorageQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededBytes: number) =>
-      lifecycle.reserveStorageQuota(dbMeta, neededBytes),
-    creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
-    recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
-    recordStorageFreedSync: (bytes: number, eventId?: string) =>
-      lifecycle.recordStorageFreedSync(bytes, eventId),
-    flushUsageOutbox: input.flushUsageOutbox,
+    commitSiteFiles: async (input) => {
+      await gitStore.commitSiteFiles(input);
+    },
+    syncSiteSummaryToOrg: (dbMeta) => gitStore.syncSiteSummaryToOrg(dbMeta),
   });
 
   observability = new DatabaseObservabilityStore({
@@ -280,9 +299,7 @@ export function createDatabaseStores(input: {
     sessions: runtime.sessions,
     checkpoints,
     gitStore,
-    pageSlugs: core.pageSlugs,
     liveQuery: runtime.liveQuery,
-    sitesStore: runtime.sitesStore,
     queryRunner: runtime.queryRunner,
     audit: core.audit,
     tasks: core.tasks,

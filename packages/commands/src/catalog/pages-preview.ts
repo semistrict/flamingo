@@ -19,9 +19,9 @@ export const PAGES_PREVIEW_COMMANDS = [
     name: "pages_preview",
     title: "Preview HTML / Hosted Page",
     description: [
-      "Render a saved flamingo:pages route or inline HTML in headless Chromium and return a PNG screenshot, contentHeight, console output, uncaught pageErrors, and failed/blocked requests so you can visually verify layout and fix runtime errors before sharing a site.",
-      "Pass { databaseId, route } to render a saved hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
-      "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling flamingo:pages assets work).",
+      "Render a deployed hosted site route or inline HTML in headless Chromium and return a PNG screenshot, contentHeight, console output, uncaught pageErrors, and failed/blocked requests so you can visually verify layout and fix runtime errors before sharing a site.",
+      "Pass { databaseId, route } to render a deployed hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
+      "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling deployed site assets work).",
       "Pass { html } without databaseId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
       "Follow org_inspect({ section: 'theme' }) styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),

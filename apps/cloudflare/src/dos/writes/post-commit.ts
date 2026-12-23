@@ -3,7 +3,6 @@ import {
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -29,44 +28,10 @@ export async function flushPendingWork(pendingCommentActivity: Set<Promise<unkno
   }
 }
 
-export function canUserReadCommentPageSync(
-  deps: Pick<DatabaseWritesDependencies, "rolesStore" | "sitesStore">,
-  meta: Pick<DatabaseWritesMeta, "orgId">,
-  userId: string,
-  route: string,
-  cachedPages?: readonly RecordEnvelope[],
-): boolean {
-  const recipientAuth: AuthContext = {
-    orgId: meta.orgId,
-    principalType: "user",
-    uid: userId,
-    issuer: null,
-    member: {
-      id: `mem_${meta.orgId}:${userId}`,
-      roles: ["member"],
-      dbGrants: ["*"],
-    },
-    // Fail-closed on '*' org-wide roles because MemberDO guest status is not checked synchronously here;
-    // concrete direct and folder-inherited usr_* roles are still included.
-    dbRoles: deps.rolesStore.getPrincipalRolesSync(userId, [], false),
-    teams: [],
-    agent: null,
-    actorAgent: null,
-    session: null,
-    claims: {},
-    scopes: ["data:read"],
-  };
-  return deps.sitesStore.canAccessCommentsPageSync(
-    recipientAuth,
-    route,
-    cachedPages ? { cachedPages } : undefined,
-  );
-}
-
 export function scheduleCommentWriteActivity(
   deps: Pick<
     DatabaseWritesDependencies,
-    "env" | "records" | "rolesStore" | "sitesStore" | "getRecordSync" | "actorFromAuth" | "waitUntil"
+    "env" | "records" | "rolesStore" | "getRecordSync" | "actorFromAuth" | "waitUntil"
   >,
   pendingCommentActivity: Set<Promise<unknown>>,
   meta: DatabaseWritesMeta,
@@ -74,7 +39,6 @@ export function scheduleCommentWriteActivity(
   changes: ReadonlyArray<CommentWriteChange>,
 ): void {
   if (hydrated.roleSimulation || changes.length === 0) return;
-  const cachedPages = deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
   const commentDeps = {
     env: deps.env,
     getRecordSync: (docPath: string) => deps.getRecordSync(docPath),
@@ -85,8 +49,6 @@ export function scheduleCommentWriteActivity(
         { orderBy: "created_at DESC", limit: 200 },
       ),
     listStakeholderUserIdsSync: (auth?: AuthContext) => deps.rolesStore.listStakeholderUserIdsSync(auth),
-    canUserReadCommentPageSync: (userId: string, route: string) =>
-      canUserReadCommentPageSync(deps, meta, userId, route, cachedPages),
     actorFromAuth: (auth: AuthContext) => deps.actorFromAuth(auth),
   };
   const tasks = changes.map((ch) =>
@@ -119,22 +81,6 @@ export async function emitRecordWriteActivity(
 ): Promise<void> {
   if (hydrated.roleSimulation) return;
   const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
-  if (collectionPath === RESERVED_PAGES_COLLECTION) {
-    const rawRoute = typeof record?.data?.route === "string" ? record.data.route : null;
-    const route = rawRoute
-      ? rawRoute.startsWith("/")
-        ? rawRoute
-        : `/${rawRoute}`
-      : "/";
-    const siteHref = `/sites/${encodeURIComponent(meta.orgId)}/${encodeURIComponent(meta.databaseId)}${route}`;
-    await deps.emitActivity(meta, hydrated, {
-      kind: op === "delete" ? "pages.delete" : "pages.publish",
-      title: op === "delete" ? `Deleted page ${route}` : `Published ${route}`,
-      href: op === "delete" ? `${dbHref}?collection=${encodeURIComponent(RESERVED_PAGES_COLLECTION)}` : siteHref,
-      details: { route, op },
-    });
-    return;
-  }
   if (collectionPath === RESERVED_APIS_COLLECTION) {
     const apiId = record?.id ?? "api";
     await deps.emitActivity(meta, hydrated, {
@@ -179,7 +125,6 @@ export async function dispatchPostCommitEffects(
     | "env"
     | "records"
     | "rolesStore"
-    | "sitesStore"
     | "liveQuery"
     | "getRecordSync"
     | "actorFromAuth"
@@ -190,41 +135,23 @@ export async function dispatchPostCommitEffects(
   meta: DatabaseWritesMeta,
   hydrated: AuthContext,
   changes: LiveQueryChange[],
-  touchedPages: boolean,
   opts?: WriteBatchOptions,
 ): Promise<void> {
-  const shouldDispatch = changes.length > 0;
-  const shouldSyncSite =
-    !opts?._deferSiteSync &&
-    (touchedPages || changes.some((ch) => ch.collectionPath === RESERVED_PAGES_COLLECTION));
-
-  if (shouldDispatch || shouldSyncSite) {
-    const postCommitTasks: Promise<unknown>[] = [];
-    if (shouldDispatch) {
-      postCommitTasks.push(
-        (async () => {
-          try {
-            await deps.liveQuery.dispatchChanges(changes);
-          } catch (err) {
-            console.error("[post-commit] liveQuery.dispatchChanges failed after commit", err);
-          }
-        })(),
-      );
+  if (changes.length === 0) return;
+  const runSafely = (label: string, fn: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return fn().catch((err) => {
+        console.error(`[post-commit] ${label} failed after commit`, err);
+      });
+    } catch (err) {
+      console.error(`[post-commit] ${label} failed after commit`, err);
+      return Promise.resolve();
     }
-    if (shouldSyncSite) {
-      postCommitTasks.push(
-        (async () => {
-          try {
-            await deps.sitesStore.syncSiteSummaryToOrg(meta);
-          } catch (err) {
-            console.error("[post-commit] syncSiteSummaryToOrg failed after commit", err);
-          }
-        })(),
-      );
-    }
-    await Promise.all(postCommitTasks);
-  }
-  if (!opts?._deferSiteSync && changes.length > 0) {
+  };
+  const tasks: Promise<unknown>[] = [
+    runSafely("liveQuery.dispatchChanges", () => deps.liveQuery.dispatchChanges(changes)),
+  ];
+  if (!opts?._quiet) {
     const grouped = new Map<
       string,
       { op: "create" | "update" | "delete"; record: RecordEnvelope | null; count: number }
@@ -261,17 +188,22 @@ export async function dispatchPostCommitEffects(
       scheduleCommentWriteActivity(deps, pendingCommentActivity, meta, hydrated, commentChanges);
     }
     for (const [colPath, summary] of grouped) {
-      await emitRecordWriteActivity(
-        deps,
-        meta,
-        hydrated,
-        colPath,
-        summary.op,
-        summary.record,
-        summary.count,
+      tasks.push(
+        runSafely("emitRecordWriteActivity", () =>
+          emitRecordWriteActivity(
+            deps,
+            meta,
+            hydrated,
+            colPath,
+            summary.op,
+            summary.record,
+            summary.count,
+          ),
+        ),
       );
     }
   }
+  await Promise.all(tasks);
 }
 
 export function recordReservedWriteAuditSync(
@@ -285,27 +217,7 @@ export function recordReservedWriteAuditSync(
 ): void {
   // Skip noisy per-record audit logs while a copy fills this database.
   if (deps.meta.get("import_token")) return;
-  if (collectionPath === RESERVED_PAGES_COLLECTION) {
-    const route = typeof data.route === "string" ? data.route : id;
-    const contentType = typeof data.contentType === "string" ? data.contentType : null;
-    const hasAsset = Boolean(
-      data.asset && typeof data.asset === "object" && "$asset" in (data.asset as Record<string, unknown>),
-    );
-    deps.audit.recordSync({
-      action: "pages.publish",
-      resourceType: "page",
-      resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
-      resourceName: route,
-      actor: deps.actorFromAuth(auth),
-      details: {
-        op,
-        route,
-        ...(contentType ? { contentType } : {}),
-        storage: hasAsset ? "asset" : "inline",
-      },
-      nowIso,
-    });
-  } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
     deps.audit.recordSync({
       action: "bindings.install",
       resourceType: "binding",
@@ -346,17 +258,7 @@ export function recordReservedDeleteAuditSync(
   data: Record<string, unknown>,
 ): void {
   if (deps.meta.get("import_token")) return;
-  if (collectionPath === RESERVED_PAGES_COLLECTION) {
-    const route = typeof data.route === "string" ? data.route : id;
-    deps.audit.recordSync({
-      action: "pages.delete",
-      resourceType: "page",
-      resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
-      resourceName: route,
-      actor: deps.actorFromAuth(auth),
-      details: { route },
-    });
-  } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+  if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
     deps.audit.recordSync({
       action: "bindings.remove",
       resourceType: "binding",

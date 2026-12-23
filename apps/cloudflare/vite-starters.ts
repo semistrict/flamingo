@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compileRules, inferMime, isHtmlPage, lintPageHtml } from "@flamingo/core";
+import { compileRules, inferMime } from "@flamingo/core";
 import {
   DatabaseProjectManifestSchema,
   DEFAULT_APIS_DIR,
@@ -253,14 +253,8 @@ export function collectStartersFromDisk(examplesDir = DEFAULT_EXAMPLES_DIR): {
         const override = pagesCfg?.routes?.[route] ?? (route === "/index.html" ? pagesCfg?.routes?.["/"] : undefined);
         const contentType = override?.contentType ?? inferMime(rel).type;
         const body = readFileSync(filePath, "utf8");
-        const html = isHtmlPage({ contentType, route });
+        const html = contentType.toLowerCase().includes("text/html") || route === "/" || route.toLowerCase().endsWith(".html");
         if (html) {
-          const lint = lintPageHtml(body);
-          if (!lint.valid) {
-            throw new Error(
-              `Starter '${meta.slug}' page '${route}' failed HTML lint: ${lint.errors.map((e) => e.message).join("; ")}`,
-            );
-          }
           if (!body.includes("/__flamingo/ui.css") || !body.includes("/__flamingo/ui.js")) {
             throw new Error(
               `Starter '${meta.slug}' HTML page '${route}' must include /__flamingo/ui.css and /__flamingo/ui.js.`,

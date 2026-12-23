@@ -14,6 +14,7 @@ import { PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { rollbackDatabase } from "../src/rollback.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
 import { resolveViewerName } from "../src/sites/viewer.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 async function bootstrapOrg(label: string, opts?: { opsLimit?: number }) {
   const orgId = createId("org");
@@ -618,16 +619,9 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       },
       ctx.ownerId,
     );
-    await ctx.dbStub.createRecord(
-      ctx.ownerAuth,
-      "flamingo:pages",
-      {
-        route: "/",
-        contentType: "text/html; charset=utf-8",
-        body: "<!doctype html><html><head><title>Macaw Board</title></head><body><h1>Hello</h1></body></html>",
-      },
-      { id: "index" },
-    );
+    await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
+      "index.html": "<!doctype html><html><head><title>Macaw Board</title></head><body><h1>Hello</h1></body></html>",
+    });
 
     const shellRes = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/`, {
       headers: { Authorization: `Bearer ${ctx.memberKey}` },

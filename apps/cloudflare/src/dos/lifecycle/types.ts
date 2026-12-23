@@ -16,12 +16,11 @@ import type { DatabaseIndexes } from "../database-indexes.ts";
 import type { DatabaseKeyMaterial } from "../database-key-material.ts";
 import type { DatabaseKeyring } from "../database-keyring.ts";
 import type { DatabaseLiveQuery } from "../database-live-query.ts";
-import type { DatabasePageSlugsStore } from "../database-page-slugs.ts";
+import type { DatabaseGitStore } from "../database-git.ts";
 import type { DatabaseQueryRunner } from "../database-query-runner.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
-import type { DatabaseSitesStore } from "../database-sites.ts";
 import type { IndexRebuild } from "../index-rebuild.ts";
 import type { QuotaUsageEvent } from "../org-quota.ts";
 import type { RecordStore } from "../record-store.ts";
@@ -221,13 +220,8 @@ export interface DatabaseLifecycleDependencies {
   rulesStore: Pick<DatabaseRulesStore, "initializeSync" | "purgeSync" | "invalidateCache" | "activeRulesBundle">;
   sessions: Pick<DatabaseSessionsStore, "upsertAgentSync" | "purgeSync" | "listAgentsSync" | "listRecentSessionsSync">;
   checkpoints: Pick<DatabaseCheckpointsStore, "purgeSync" | "listRecentCheckpointsSync">;
-  gitStore?: {
-    purgeAllGitObjects(): Promise<void>;
-    purgeSync(): void;
-  };
-  pageSlugs: Pick<DatabasePageSlugsStore, "purgeSync">;
+  gitStore: Pick<DatabaseGitStore, "purgeAllGitObjects" | "purgeSync" | "computeSiteSummary" | "listSitePages">;
   liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresence" | "listPresenceSync" | "broadcastInvalidation">;
-  sitesStore: Pick<DatabaseSitesStore, "computeSiteSummarySync">;
   queryRunner: Pick<DatabaseQueryRunner, "queryRecords">;
   audit: Pick<AuditLogStore, "recordSync">;
   tasks: Pick<ScheduledTasks, "clear">;

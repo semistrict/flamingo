@@ -1,10 +1,5 @@
 import type { Env } from "../env.ts";
 import {
-  handleConsoleDatabasePagesRequest,
-  type ConsoleDatabasePagesResponse,
-  type ConsolePageSummary,
-} from "./console-pages-api.ts";
-import {
   resolveOrgMembersForSession,
   type ResolvedOrgMember,
   type ResolvedTeamDetails,
@@ -33,9 +28,7 @@ import {
 export type {
   ConsoleBindingInfo,
   ConsoleDatabaseBindingsResponse,
-  ConsoleDatabasePagesResponse,
   ConsoleDatabaseSlugResponse,
-  ConsolePageSummary,
   DatabaseShareState,
   FolderShareState,
   ResolvedInheritedRoleGrant,
@@ -59,7 +52,6 @@ export async function handleConsoleDatabasesRequest(
 ): Promise<Response | null> {
   return (
     (await handleConsoleDatabasesCrudRequest(request, env, url)) ??
-    (await handleConsoleDatabasePagesRequest(request, env, url, requireConsoleDbOwner)) ??
     (await handleConsoleBindingsAndCodeRequest(request, env, url)) ??
     (await handleConsoleRolesRequest(request, env, url))
   );

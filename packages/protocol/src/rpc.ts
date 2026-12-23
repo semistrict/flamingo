@@ -168,12 +168,12 @@ export interface DatabaseRpcApi {
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { id?: string; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope>;
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope>;
   delete(
     path: string,
@@ -182,7 +182,7 @@ export interface DatabaseRpcApi {
   query(req: QueryRequestInput): Promise<QueryResponse>;
   batch(
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: { idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }>;
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse>;
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult>;

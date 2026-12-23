@@ -239,8 +239,14 @@ describe("an embed grant", () => {
     expect(await openEmbed(panel.url.replace("/?", "/nowhere?"), credential)).toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect(await openEmbed(`${APP_ORIGIN}/elsewhere`, credential)).toMatchObject({ code: "NOT_FOUND" });
     expect(await openEmbed("https://evil.example/", credential)).toMatchObject({ code: "NOT_FOUND" });
-    await panel.db.rulesApply(panel.auth, { rules: "match /{path=**} { allow read: if false; }", indexes: [] });
-    expect(await openEmbed(panel.url, credential)).toMatchObject({ code: "RULE_DENIED" });
+    await env.MEMBER_DO.getByName(doNames.member(reader.orgId, reader.uid)).upsertMember({
+      orgId: reader.orgId,
+      principalId: reader.uid,
+      principalType: "user",
+      roles: ["member"],
+      dbGrants: ["db_other"],
+    });
+    expect(await openEmbed(panel.url, credential)).toMatchObject({ status: 403, code: "FORBIDDEN_SCOPE" });
   });
 });
 
@@ -256,10 +262,15 @@ describe("live queries of an embedded page", () => {
     ws.accept();
     return { ws, frames };
   }
-  const subscribe = { op: "subscribe", subId: "pages", collection: "flamingo:pages", includeInitial: false };
+  const subscribe = { op: "subscribe", subId: "notes", collection: "notes", includeInitial: false };
 
-  it("go by the grant, and see the site's own files change", async () => {
+  it("go by the grant, and see the site's records change", async () => {
     const { reader, panel } = await setup();
+    await panel.db.rulesApply(panel.auth, {
+      rules: `match /notes/{id} { allow read: if request.auth.token.flamingo.org_member == true; }`,
+      indexes: [],
+    });
+    await panel.db.createRecord(panel.auth, "notes", { body: "initial" }, { id: "n1" });
     const nobody = await connect(panel);
     nobody.ws.send(JSON.stringify(subscribe));
     await vi.waitFor(() => expect(nobody.frames).toContainEqual(expect.objectContaining({ op: "error", code: "UNAUTHENTICATED" })));
@@ -270,16 +281,21 @@ describe("live queries of an embedded page", () => {
     ws.send(JSON.stringify(subscribe));
     await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "subscribed" })));
     expect(frames.find((frame) => frame.op === "auth_ok")).toMatchObject({ principalId: reader.uid });
-    await panel.db.updateRecord(panel.auth, "flamingo:pages/home", { body: "<h1>New</h1>" });
-    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "event", subId: "pages" })));
+    await panel.db.updateRecord(panel.auth, "notes/n1", { body: "<h1>New</h1>" });
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "event", subId: "notes" })));
     ws.close();
   });
 
   it("go on with the next grant on the same socket, and stop at the end of the last one", async () => {
     const { reader, panel } = await setup();
+    await panel.db.rulesApply(panel.auth, {
+      rules: `match /notes/{id} { allow read: if request.auth.token.flamingo.org_member == true; }`,
+      indexes: [],
+    });
+    await panel.db.createRecord(panel.auth, "notes", { body: "initial" }, { id: "n1" });
     const { ws, frames } = await connect(panel);
     const events = () => frames.filter((frame) => frame.op === "event").length;
-    const publish = (body: string) => panel.db.updateRecord(panel.auth, "flamingo:pages/home", { body });
+    const publish = (body: string) => panel.db.updateRecord(panel.auth, "notes/n1", { body });
     ws.send(JSON.stringify({ op: "auth", token: await embedCredential(reader) }));
     ws.send(JSON.stringify(subscribe));
     await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ op: "subscribed" })));
@@ -301,9 +317,6 @@ describe("live queries of an embedded page", () => {
 
 describe("copying a panel's database", () => {
   const RULES = `match /notes/{id} {
-  allow read: if request.auth.token.flamingo.org_member == true;
-}
-match /flamingo:pages/{id} {
   allow read: if request.auth.token.flamingo.org_member == true;
 }
 match /private/{id} {
@@ -358,7 +371,7 @@ match /unlisted/{id} {
     const copy = await rpc().embeddedSite(site).clone({ name: "Fork", key: "fork:1" });
     expect(copy.partial).toBe(true);
     const { paths, dump, rules } = await contents(reader, copy.databaseId);
-    expect(paths).toEqual(expect.arrayContaining(["flamingo:pages/home", "notes/n1", "notes/n2"]));
+    expect(paths).toEqual(expect.arrayContaining(["notes/n1", "notes/n2"]));
     expect(paths.filter((path) => /private|unlisted/.test(path))).toEqual([]);
     expect(dump).not.toMatch(/secret|hush_4242|only by id/);
     expect(rules).toContain("match /private/{id}");

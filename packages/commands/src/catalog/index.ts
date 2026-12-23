@@ -2,7 +2,6 @@ import type { z } from "zod";
 import { ORG_INBOX_COMMANDS } from "./org-inbox.ts";
 import { DATABASE_COMMANDS } from "./database.ts";
 import { DATA_RULES_ASSETS_COMMANDS } from "./data-rules-assets.ts";
-import { PAGES_COMMANDS } from "./pages.ts";
 import { COMMENTS_COMMANDS } from "./comments.ts";
 import { PAGES_PREVIEW_COMMANDS } from "./pages-preview.ts";
 import { INTEGRATIONS_CODE_COMMANDS } from "./integrations-code.ts";
@@ -14,7 +13,6 @@ export const FLAMINGO_COMMANDS = [
   ...ORG_INBOX_COMMANDS,
   ...DATABASE_COMMANDS,
   ...DATA_RULES_ASSETS_COMMANDS,
-  ...PAGES_COMMANDS,
   ...COMMENTS_COMMANDS,
   ...PAGES_PREVIEW_COMMANDS,
   ...INTEGRATIONS_CODE_COMMANDS,

@@ -1,7 +1,6 @@
 import {
   monotonicIdFactory,
   RESERVED_APIS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import type { PreparedRulesBundle } from "@flamingo/core";
@@ -15,7 +14,6 @@ import { DatabaseKeyMaterial } from "./database-key-material.ts";
 import { DatabaseKeyring } from "./database-keyring.ts";
 import { DatabaseLogStore } from "./database-logs.ts";
 import { DatabaseObjects } from "./database-objects.ts";
-import { DatabasePageSlugsStore } from "./database-page-slugs.ts";
 import { IndexRebuild } from "./index-rebuild.ts";
 import { DatabaseQuery } from "./database-query.ts";
 import { PageApiStore } from "./page-apis.ts";
@@ -66,7 +64,6 @@ export interface DatabaseCoreStores {
   logs: DatabaseLogStore;
   audit: AuditLogStore;
   idempotency: DatabaseIdempotencyStore;
-  pageSlugs: DatabasePageSlugsStore;
   pageApis: PageApiStore;
 }
 
@@ -130,10 +127,6 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     sql: storage.sql,
     scheduleGcSync: (runAt) => hooks.scheduleIdempotencyGcSync(runAt),
   });
-  const pageSlugs = new DatabasePageSlugsStore({
-    sql: storage.sql,
-    listPagesSync: () => records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]),
-  });
   const pageApis = new PageApiStore(storage.sql, secretStore, keyring, () =>
     records
       .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
@@ -155,7 +148,6 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     logs,
     audit,
     idempotency,
-    pageSlugs,
     pageApis,
   };
 }

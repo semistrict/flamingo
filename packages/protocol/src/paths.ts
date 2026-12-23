@@ -8,9 +8,6 @@ const DOC_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 /** Namespace reserved for Flamingo's built-in collections (`flamingo:<name>`). */
 export const RESERVED_NAMESPACE = "flamingo";
 
-/** Special built-in collection that turns a DatabaseDO into a hosted static site. */
-export const RESERVED_PAGES_COLLECTION = `${RESERVED_NAMESPACE}:pages`;
-
 /** Built-in collection of outside APIs (host -> credential mappings) that hosted pages may call. */
 export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
 
@@ -26,7 +23,6 @@ export const RESERVED_COMMENTS_COLLECTION = `${RESERVED_NAMESPACE}:comments`;
 
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
-  RESERVED_PAGES_COLLECTION,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,

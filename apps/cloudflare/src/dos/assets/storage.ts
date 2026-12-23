@@ -2,9 +2,8 @@ import {
   FlamingoError,
   type AuthContext,
   type DatabaseCopyAsset,
-  type StoredObjectRef,
 } from "@flamingo/protocol";
-import { isAuthenticatedOrgMember, MAX_EDITABLE_ASSET_BYTES, sha256Hex } from "@flamingo/core";
+import { isAuthenticatedOrgMember, sha256Hex } from "@flamingo/core";
 import type { CopyAssetSource } from "../database-copy.ts";
 import type { StorageQuotaReservation } from "../database-lifecycle.ts";
 import type { AssetObjectRow, NewObject } from "../database-objects.ts";
@@ -252,39 +251,4 @@ export function summarizeAssetsSync(ctx: AssetStoreContext): { count: number; to
     count: Number(assetRow?.cnt ?? 0),
     totalBytes: Number(assetRow?.total_bytes ?? 0),
   };
-}
-
-export function getAssetMimeTypeSync(ctx: AssetStoreContext, assetId: string): string | null {
-  const row = ctx.deps.sql
-    .exec<{ mime_type: string }>("SELECT mime_type FROM _assets WHERE id = ?", assetId)
-    .toArray()[0];
-  return row ? row.mime_type : null;
-}
-
-export async function resolveAssetForPage(
-  ctx: AssetStoreContext,
-  assetId: string,
-): Promise<{ mimeType: string; object: StoredObjectRef } | null> {
-  const row = ctx.deps.sql
-    .exec<AssetObjectRow & { mime_type: string }>(
-      "SELECT object_key, object_key_id, mime_type FROM _assets WHERE id = ?",
-      assetId,
-    )
-    .toArray()[0];
-  if (!row) return null;
-  return {
-    mimeType: row.mime_type,
-    object: await ctx.deps.objects.ref(row),
-  };
-}
-
-export async function readTextIfEditable(ctx: AssetStoreContext, assetId: string): Promise<string | null> {
-  const row = ctx.deps.sql
-    .exec<AssetObjectRow & { size_bytes: number }>(
-      "SELECT object_key, object_key_id, size_bytes FROM _assets WHERE id = ?",
-      assetId,
-    )
-    .toArray()[0];
-  if (!row || row.size_bytes > MAX_EDITABLE_ASSET_BYTES) return null;
-  return ctx.deps.objects.readText(row);
 }

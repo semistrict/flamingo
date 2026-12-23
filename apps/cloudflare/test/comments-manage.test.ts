@@ -14,6 +14,7 @@ import {
   type CommentDatabaseStub,
 } from "../src/comments-shared.ts";
 import { failure, setup } from "./code-setup.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 const ORIGIN = "https://flamingo.test";
 
@@ -36,20 +37,10 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     const peerAgent = asNamedAgent(t.member, "QA Bot", "qa-bot");
     const peerShell = asShellComments(t.member);
 
-    // Seed two hosted pages
-    await t.backend.pagesManage(t.owner, {
-      databaseId: t.databaseId,
-      action: "create",
-      route: "/",
-      title: "Home",
-      body: "<h1>Home</h1>",
-    });
-    await t.backend.pagesManage(t.owner, {
-      databaseId: t.databaseId,
-      action: "create",
-      route: "/pricing",
-      title: "Pricing",
-      body: "<h1>Pricing</h1><p>Starter tier is free.</p>",
+    // Seed two hosted pages via Git
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "index.html": "<h1>Home</h1>",
+      "pricing.html": "<h1>Pricing</h1><p>Starter tier is free.</p>",
     });
 
     // 1. Create a general page comment on default route '/' and a quoted text comment on '/pricing'
@@ -337,25 +328,14 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
     ).toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("enforces named-agent Security Rules, delete ownership, and flamingo:pages page-access gating", { timeout: 30_000 }, async () => {
+  it("enforces named-agent Security Rules and delete ownership", { timeout: 30_000 }, async () => {
     const t = await setup("comments-manage-security", { owner: "Alice", member: "Bob" });
     const ownerAgent = asNamedAgent(t.owner, "Release Bot", "release-bot");
     const peerNamedAgent = asNamedAgent(t.member, "Triage Bot", "triage-bot");
     const peerGenericAgent = asNamedAgent(t.member, "flamingo-cli", "flamingo-cli");
 
-    await t.backend.pagesManage(t.owner, {
-      databaseId: t.databaseId,
-      action: "create",
-      route: "/",
-      title: "Public Home",
-      body: "<h1>Public</h1>",
-    });
-    await t.backend.pagesManage(t.owner, {
-      databaseId: t.databaseId,
-      action: "create",
-      route: "/secret",
-      title: "Secret Roadmap",
-      body: "<h1>Secret</h1>",
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "index.html": "<h1>Public</h1>",
     });
 
     // 1. Plain member (no surface, no named agent) & generic CLI placeholder CANNOT create comments
@@ -543,97 +523,6 @@ describe("Wave 17B: first-class comments_manage backend & Security Rules", () =>
       action: "delete",
       threadId: directTrailingSlash.id,
     });
-
-    // 3. Page-access gating: restrict `/secret` to owners while `/` stays readable by org members
-    await t.dbStub.rulesApply(t.owner, {
-      rules: `
-function isOwner() {
-  return request.auth != null && request.auth.token.flamingo.is_owner == true;
-}
-match /flamingo:pages/{pageId} {
-  allow get: if isOwner() || resource.data.route == "/";
-}
-      `.trim(),
-    });
-
-    const secretThread = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
-      action: "create",
-      route: "/secret",
-      body: "Owner-only secret feedback",
-    });
-    if (secretThread.action !== "create") throw new Error("expected create result");
-
-    // Non-owner unfiltered `list` fails ("rules are not filters"), while `route: "/"` succeeds with replyCount!
-    expect(
-      await failure(
-        t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
-          action: "list",
-        }),
-      ),
-    ).toMatchObject({ code: "RULE_DENIED" });
-
-    const publicList = await t.backend.commentsManage(peerNamedAgent, {
-      databaseId: t.databaseId,
-      action: "list",
-      route: "/",
-    });
-    expect(publicList.action).toBe("list");
-    if (publicList.action !== "list") throw new Error("expected list result");
-    expect(publicList.threads.map((th) => th.id)).toEqual([ownerThread.thread.id]);
-    expect(publicList.threads[0]?.replyCount).toBe(1);
-
-    // Non-owner cannot get, create, reply, or resolve on `/secret`
-    expect(
-      await failure(
-        t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
-          action: "get",
-          threadId: secretThread.thread.id,
-        }),
-      ),
-    ).toMatchObject({ code: "RULE_DENIED" });
-    expect(
-      await failure(
-        t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
-          action: "create",
-          route: "/secret",
-          body: "Unauthorized secret comment",
-        }),
-      ),
-    ).toMatchObject({ code: "RULE_DENIED" });
-    expect(
-      await failure(
-        t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
-          action: "reply",
-          threadId: secretThread.thread.id,
-          body: "Unauthorized secret reply",
-        }),
-      ),
-    ).toMatchObject({ code: "RULE_DENIED" });
-    expect(
-      await failure(
-        t.backend.commentsManage(peerNamedAgent, {
-          databaseId: t.databaseId,
-          action: "resolve",
-          threadId: secretThread.thread.id,
-        }),
-      ),
-    ).toMatchObject({ code: "RULE_DENIED" });
-
-    // Owner still has full access to both `/` and `/secret`
-    const ownerAll = await t.backend.commentsManage(ownerAgent, {
-      databaseId: t.databaseId,
-      action: "list",
-      status: "all",
-    });
-    if (ownerAll.action !== "list") throw new Error("expected list result");
-    expect(new Set(ownerAll.threads.map((th) => th.id))).toEqual(
-      new Set([ownerThread.thread.id, secretThread.thread.id]),
-    );
   });
 
   it("normalizes comment routes and enforces bounded subtree listing + deepest-first safe deletion", async () => {

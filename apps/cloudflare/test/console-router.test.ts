@@ -86,7 +86,8 @@ describe("Console path routing — pure helpers", () => {
   });
 
   it("validates inspector route tabs and search params", () => {
-    expect(isInspectorRouteTab("pages")).toBe(true);
+    expect(isInspectorRouteTab("pages")).toBe(false);
+    expect(isInspectorRouteTab("records")).toBe(true);
     expect(isInspectorRouteTab("comments")).toBe(true);
     expect(isInspectorRouteTab("rules")).toBe(true);
     expect(isInspectorRouteTab("bogus")).toBe(false);

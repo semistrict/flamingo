@@ -1,11 +1,15 @@
 import { isDatabaseOwner } from "@flamingo/core";
 import {
+  buildGitTreeFromFiles,
   collectReachableOids,
+  createGitCommit,
   handleGitInfoRefs,
   handleGitReceivePack,
   handleGitUploadPack,
   isCommitAncestor,
   isValidOid,
+  parseCommitObject,
+  parseTreeObject,
   ZERO_OID,
   type GitObject,
   type GitObjectType,
@@ -15,10 +19,30 @@ import {
   type GitRepoStore,
   type GitService,
 } from "@flamingo/core/git";
-import { FlamingoError, hasScope, type AuditActor, type AuthContext } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  hasScope,
+  toFlamingoError,
+  type AuditActor,
+  type AuthContext,
+  type UsageMetric,
+} from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
 import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
+import {
+  computeGitSiteSummary,
+  DEPLOY_REF,
+  listGitSitePages,
+  loadGitSiteIndex,
+  MAIN_REF,
+  resolveGitSitePage,
+  type DatabaseSiteSummary,
+  type GitSiteIndex,
+  type ResolvedSitePage,
+} from "./git-site-serving.ts";
+
+export type { DatabaseSiteSummary, ResolvedSitePage } from "./git-site-serving.ts";
 
 /**
  * Per-database Git repository storage inside `DatabaseDO`.
@@ -83,7 +107,10 @@ export interface DatabaseGitDependencies {
   assertOrg(auth: AuthContext): DbMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
+  getMetaValue(key: string): string | null;
   getMetaOrThrow(): DbMeta;
+  ensureQuota(dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number): Promise<void>;
+  chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
   reserveStorageQuota(
     dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
     neededBytes: number,
@@ -92,6 +119,11 @@ export interface DatabaseGitDependencies {
   recordStorageAddedSync(bytes: number): void;
   recordStorageFreedSync(bytes: number, eventId?: string): void;
   flushUsageOutbox(): Promise<{ flushed: number }>;
+  setOrgDatabaseSiteInfo(
+    dbMeta: Pick<DbMeta, "orgId" | "databaseId">,
+    summary: DatabaseSiteSummary,
+  ): Promise<void>;
+  broadcastInvalidation?(areas: string[]): void;
 }
 
 type GitObjectRow = {
@@ -104,15 +136,16 @@ type GitObjectRow = {
 };
 
 function bytesFromBody(body: ArrayBuffer | ArrayBufferView): Uint8Array {
-  return body instanceof ArrayBuffer
-    ? new Uint8Array(body)
-    : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  return ArrayBuffer.isView(body)
+    ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+    : new Uint8Array(body);
 }
 
 export class DatabaseGitStore {
   readonly #deps: DatabaseGitDependencies;
   #activePuts = 0;
   #writeGeneration = 0;
+  #siteIndexCache: GitSiteIndex | null = null;
 
   constructor(deps: DatabaseGitDependencies) {
     this.#deps = deps;
@@ -402,15 +435,24 @@ export class DatabaseGitStore {
       });
 
       let shouldGc = false;
+      let siteRefTouched = false;
+      const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
       for (const r of result.updatedRefs) {
+        if (r.refName === DEPLOY_REF || r.refName === MAIN_REF || r.refName === headRef) {
+          siteRefTouched = true;
+        }
         if (r.newOid === ZERO_OID) {
           shouldGc = true;
-          break;
-        }
-        if (r.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, r.oldOid, r.newOid))) {
+        } else if (r.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, r.oldOid, r.newOid))) {
           shouldGc = true;
-          break;
         }
+      }
+      if (siteRefTouched) {
+        this.#siteIndexCache = null;
+        await this.syncSiteSummaryToOrg(dbMeta);
+        this.#deps.broadcastInvalidation?.(["meta", "audit"]);
+      } else {
+        this.#deps.broadcastInvalidation?.(["audit"]);
       }
       if (shouldGc) {
         await this.gcUnreferencedObjects().catch((err) => {
@@ -643,6 +685,173 @@ export class DatabaseGitStore {
     return { commit, ref, deployedAt, deployedBy };
   }
 
+  /* ----------------------------- Git-Backed Site Serving ----------------------------- */
+
+  async #getSiteIndex(): Promise<GitSiteIndex | null> {
+    const repoStore = this.#repoStore();
+    const index = await loadGitSiteIndex(
+      {
+        sql: this.#deps.sql,
+        getHeadRefSync: () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF,
+        readObject: (oid) => repoStore.readObject(oid),
+      },
+      this.#siteIndexCache,
+    );
+    this.#siteIndexCache = index;
+    return index;
+  }
+
+  async resolveSitePage(auth: AuthContext, rawRoute: string): Promise<ResolvedSitePage | null> {
+    const repoStore = this.#repoStore();
+    const index = await this.#getSiteIndex();
+    return resolveGitSitePage(
+      {
+        sql: this.#deps.sql,
+        objects: this.#deps.objects,
+        getHeadRefSync: () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF,
+        readObject: (oid) => repoStore.readObject(oid),
+        assertOrg: this.#deps.assertOrg,
+        hydrateAuth: this.#deps.hydrateAuth,
+        ensureQuota: this.#deps.ensureQuota,
+        chargeUsageSync: this.#deps.chargeUsageSync,
+      },
+      index,
+      auth,
+      rawRoute,
+    );
+  }
+
+  async computeSiteSummary(): Promise<DatabaseSiteSummary> {
+    if (!this.#deps.getMetaValue("database_id")) {
+      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
+    }
+    const index = await this.#getSiteIndex();
+    return computeGitSiteSummary(index);
+  }
+
+  async getSiteSummary(): Promise<DatabaseSiteSummary> {
+    const summary = await this.computeSiteSummary();
+    return summary.siteRoute === "/" ? summary : { ...summary, siteRoute: null };
+  }
+
+  async siteEntryRoute(): Promise<string | null> {
+    const summary = await this.computeSiteSummary();
+    return summary.siteRoute;
+  }
+
+  async listSitePages(): Promise<Array<{ route: string; contentType: string }>> {
+    const index = await this.#getSiteIndex();
+    return listGitSitePages(index);
+  }
+
+  async syncSiteSummaryToOrg(meta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void> {
+    const summary = await this.getSiteSummary();
+    try {
+      await this.#deps.setOrgDatabaseSiteInfo(meta, summary);
+    } catch (err) {
+      if (toFlamingoError(err).code !== "NOT_FOUND") {
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Commit a flat map of files directly into this database's Git repository (used by starter
+   * imports and internal site seeding). Stores blobs/trees/commit via the normal quota-checked
+   * Git object store, advances `ref` (default `refs/heads/main`), and refreshes the OrgDO summary.
+   */
+  async commitSiteFiles(input: {
+    ref?: string;
+    files: ReadonlyMap<string, Uint8Array | string> | Readonly<Record<string, Uint8Array | string>>;
+    message?: string;
+    syncOrg?: boolean;
+  }): Promise<{ commitOid: string; treeOid: string }> {
+    const refName = input.ref ?? MAIN_REF;
+    const { rootTreeOid, objects } = buildGitTreeFromFiles(input.files);
+    const existingRef = this.#deps.sql
+      .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", refName)
+      .toArray()[0]?.oid;
+    const commit = createGitCommit({
+      tree: rootTreeOid,
+      parents: existingRef && isValidOid(existingRef) ? [existingRef] : [],
+      message: input.message ?? "Seed hosted site",
+    });
+
+    const repoStore = this.#repoStore();
+    await repoStore.putObjects([...objects, commit]);
+
+    const now = new Date().toISOString();
+    this.#deps.transactionSync(() => {
+      this.#deps.sql.exec(
+        "INSERT OR REPLACE INTO _git_refs (name, oid, updated_at) VALUES (?, ?, ?)",
+        refName,
+        commit.oid,
+        now,
+      );
+    });
+    this.#siteIndexCache = null;
+
+    if (input.syncOrg !== false) {
+      const dbMeta = this.#deps.getMetaOrThrow();
+      await this.syncSiteSummaryToOrg(dbMeta);
+    }
+    return { commitOid: commit.oid, treeOid: rootTreeOid };
+  }
+
+  /**
+   * Export the active hosted site tree (`refs/flamingo/deploy` or `refs/heads/main`) as a flat list
+   * of files for database template instantiation and cloning.
+   */
+  async exportSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null> {
+    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const candidates = [DEPLOY_REF, MAIN_REF, ...(headRef !== MAIN_REF ? [headRef] : [])];
+    let activeRef: string | null = null;
+    let commitOid: string | null = null;
+    for (const ref of candidates) {
+      const row = this.#deps.sql
+        .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", ref)
+        .toArray()[0];
+      if (row && isValidOid(row.oid)) {
+        activeRef = ref;
+        commitOid = row.oid;
+        break;
+      }
+    }
+    if (!activeRef || !commitOid) return null;
+    const repoStore = this.#repoStore();
+    const commitObj = await repoStore.readObject(commitOid);
+    if (!commitObj || commitObj.type !== "commit") return null;
+    const { tree } = parseCommitObject(commitObj.content);
+    if (!tree) return null;
+
+    const files: Array<{ path: string; body: Uint8Array }> = [];
+    const stack: Array<{ treeOid: string; prefix: string }> = [{ treeOid: tree, prefix: "" }];
+    let totalBytes = 0;
+    const MAX_COPY_FILES = 1_000;
+    const MAX_COPY_BYTES = 32 * 1024 * 1024;
+
+    while (stack.length > 0 && files.length < MAX_COPY_FILES) {
+      const next = stack.pop()!;
+      const treeObj = await repoStore.readObject(next.treeOid);
+      if (!treeObj || treeObj.type !== "tree") continue;
+      for (const entry of parseTreeObject(treeObj.content)) {
+        const entryPath = next.prefix ? `${next.prefix}/${entry.name}` : entry.name;
+        if (entry.mode === "40000" || entry.mode === "040000") {
+          stack.push({ treeOid: entry.oid, prefix: entryPath });
+        } else if (entry.mode === "100644" || entry.mode === "100755") {
+          const blob = await repoStore.readObject(entry.oid);
+          if (!blob || blob.type !== "blob") continue;
+          totalBytes += blob.content.byteLength;
+          if (totalBytes > MAX_COPY_BYTES) break;
+          files.push({ path: entryPath, body: blob.content });
+          if (files.length >= MAX_COPY_FILES) break;
+        }
+      }
+    }
+    if (files.length === 0) return null;
+    return { ref: activeRef, files };
+  }
+
   /** Delete any R2-backed Git objects before purging the database's SQLite rows. */
   async purgeAllGitObjects(): Promise<void> {
     const keys = this.#deps.sql
@@ -656,6 +865,7 @@ export class DatabaseGitStore {
 
   /** Clear all Git SQLite tables inside `purgeAllData`'s transaction. */
   purgeSync(): void {
+    this.#siteIndexCache = null;
     this.#deps.sql.exec(`
       DELETE FROM _git_refs;
       DELETE FROM _git_objects;

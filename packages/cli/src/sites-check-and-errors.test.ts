@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,14 +8,12 @@ import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import {
   FlamingoError,
+  type DatabaseSummary,
   type LogEntry,
   type OrgOverview,
   type PagePreviewResult,
-  type QueryResponse,
-  type RecordEnvelope,
 } from "@flamingo/protocol";
 import { formatErrorDetails, runCli } from "./cli.ts";
-import { pageIdForRoute } from "./pages.ts";
 import pkg from "../package.json" with { type: "json" };
 
 let workDir: string;
@@ -55,28 +53,30 @@ async function flamingo(
   return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
 }
 
-const emptyPage: QueryResponse = {
-  records: [],
-  nextCursor: null,
-  ops: { read: 0, write: 0, delete: 0, quotaRemaining: 100 },
-};
-
-function makeRecord(path: string, data: Record<string, unknown>, version = 1): RecordEnvelope {
-  const parts = path.split("/");
-  const id = parts.pop()!;
-  const collection = parts.join("/");
+function makeSummary(
+  databaseId: string,
+  pages: Array<{ route: string; contentType: string }>,
+): DatabaseSummary {
   return {
-    id,
-    path,
-    collection,
-    version,
-    data,
-    ownerId: null,
-    sessionId: null,
-    createdAt: "2026-12-06T00:00:00.000Z",
-    updatedAt: "2026-12-06T00:00:00.000Z",
-    createdBy: null,
-    updatedBy: null,
+    database: {
+      id: databaseId,
+      orgId: "org_test",
+      name: databaseId,
+      ownerId: "usr_1",
+      folderId: null,
+      folderName: null,
+      createdAt: "2026-12-06T00:00:00.000Z",
+      rulesVersion: 1,
+      isTemplate: false,
+    },
+    totalRecords: 0,
+    collections: [],
+    pages: pages.map((p) => ({
+      route: p.route,
+      contentType: p.contentType,
+    })),
+    apis: [],
+    assets: { count: 0, totalBytes: 0 },
   };
 }
 
@@ -196,14 +196,11 @@ describe("flamingo sites check / pages check", () => {
       ]),
     );
 
-    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async (_auth, input) => {
+    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) => {
       if (input.databaseId === "db_unknown_site") {
-        return {
-          ...emptyPage,
-          records: [makeRecord("flamingo:pages/pg_1", { route: "/", contentType: "text/html", body: "<h1>Legacy</h1>" })],
-        };
+        return makeSummary("db_unknown_site", [{ route: "/", contentType: "text/html" }]);
       }
-      return emptyPage;
+      return makeSummary(input.databaseId, []);
     });
 
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async (_auth, input) => {
@@ -232,7 +229,7 @@ describe("flamingo sites check / pages check", () => {
 
     const res = await flamingo(["sites", "check", "--all", "--log-limit", "10", "--since", "2026-12-18T00:00:00.000Z"], {
       orgOverview,
-      recordsQuery,
+      databaseSummary,
       pagesPreview,
       logsQuery,
     });
@@ -283,10 +280,7 @@ describe("flamingo sites check / pages check", () => {
     const res = await flamingo(
       ["sites", "check", "--db", "db_1", "--org", "org_direct"],
       {
-        recordsQuery: async () => ({
-          ...emptyPage,
-          records: [makeRecord("flamingo:pages/pg_1", { route: "/", contentType: "text/html", body: "<h1>Hi</h1>" })],
-        }),
+        databaseSummary: async () => makeSummary("db_1", [{ route: "/", contentType: "text/html" }]),
         pagesPreview: async () => makePreview({ status: 404 }),
         logsQuery: async () => ({ entries: [], nextBeforeSeq: null, lastSeq: 0 }),
       },
@@ -345,7 +339,7 @@ describe("flamingo sites check / pages check", () => {
           databaseId: "db_empty",
           name: "Data Only",
           siteUrl: null,
-          pageErrors: ["Database 'db_empty' has no hosted pages in 'flamingo:pages'."],
+          pageErrors: ["Database 'db_empty' has no deployed hosted site pages."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
@@ -356,14 +350,15 @@ describe("flamingo sites check / pages check", () => {
     const fromQueryOnlyAssets = await flamingo(
       ["sites", "check", "--db", "db_css_only", "--org", "org_direct"],
       {
-        recordsQuery: async () => ({
-          ...emptyPage,
-          records: [makeRecord("flamingo:pages/pg_css", { route: "/styles.css", contentType: "text/css", body: "body{}" })],
-        }),
+        orgOverview: async () =>
+          makeOverview([
+            { id: "db_css_only", orgId: "org_test", name: "db_css_only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
+          ]),
+        databaseSummary: async () => makeSummary("db_css_only", [{ route: "/styles.css", contentType: "text/css" }]),
         pagesPreview,
         logsQuery,
       },
-      ["data:read"],
+      ["org:read", "data:read"],
     );
     expect(fromQueryOnlyAssets.code).toBe(1);
     expect(JSON.parse(fromQueryOnlyAssets.stdout)).toEqual({
@@ -374,7 +369,7 @@ describe("flamingo sites check / pages check", () => {
           databaseId: "db_css_only",
           name: "db_css_only",
           siteUrl: null,
-          pageErrors: ["Database 'db_css_only' has no hosted pages in 'flamingo:pages'."],
+          pageErrors: ["Database 'db_css_only' has no deployed hosted site pages."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
@@ -386,20 +381,20 @@ describe("flamingo sites check / pages check", () => {
     expect(logsQuery).not.toHaveBeenCalled();
   });
 
-  it("resolves non-root HTML entry routes from flamingo:pages when siteRoute is null under --all and --db", async () => {
-    const pagesByDb: Record<string, RecordEnvelope[]> = {
+  it("resolves non-root HTML entry routes from database_inspect summary when siteRoute is null under --all and --db", async () => {
+    const pagesByDb: Record<string, Array<{ route: string; contentType: string }>> = {
       db_non_root: [
-        makeRecord("flamingo:pages/pg_js", { route: "/app.js", contentType: "application/javascript", body: "console.log(1)" }),
-        makeRecord("flamingo:pages/pg_settings", { route: "/settings", contentType: "text/html; charset=utf-8", body: "<h1>Settings</h1>" }),
-        makeRecord("flamingo:pages/pg_dash", { route: "/dashboard", contentType: "text/html", body: "<h1>Dashboard</h1>" }),
+        { route: "/app.js", contentType: "application/javascript" },
+        { route: "/settings", contentType: "text/html; charset=utf-8" },
+        { route: "/dashboard", contentType: "text/html" },
       ],
       db_index_html: [
-        makeRecord("flamingo:pages/pg_about", { route: "/about", contentType: "text/html", body: "<h1>About</h1>" }),
-        makeRecord("flamingo:pages/pg_index", { route: "/index.html", contentType: "text/html", body: "<h1>Home</h1>" }),
+        { route: "/about", contentType: "text/html" },
+        { route: "/index.html", contentType: "text/html" },
       ],
       db_root_preferred: [
-        makeRecord("flamingo:pages/pg_index", { route: "/index.html", contentType: "text/html", body: "<h1>Index</h1>" }),
-        makeRecord("flamingo:pages/pg_root", { route: "/", contentType: "text/html", body: "<h1>Root</h1>" }),
+        { route: "/index.html", contentType: "text/html" },
+        { route: "/", contentType: "text/html" },
       ],
     };
 
@@ -410,10 +405,9 @@ describe("flamingo sites check / pages check", () => {
         { id: "db_root_preferred", orgId: "org_test", name: "Root Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
       ]),
     );
-    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async (_auth, input) => ({
-      ...emptyPage,
-      records: pagesByDb[input.databaseId] ?? [],
-    }));
+    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) =>
+      makeSummary(input.databaseId, pagesByDb[input.databaseId] ?? []),
+    );
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async (_auth, input) =>
       makePreview({
         route: input.route ?? "/",
@@ -428,20 +422,20 @@ describe("flamingo sites check / pages check", () => {
 
     const allRes = await flamingo(["sites", "check", "--all"], {
       orgOverview,
-      recordsQuery,
+      databaseSummary,
       pagesPreview,
       logsQuery,
     });
     expect(allRes.code, allRes.stderr).toBe(0);
     expect(JSON.parse(allRes.stdout)).toEqual({ ok: true, checked: 3, failures: [] });
     expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
-    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_index_html", route: "/index.html" }));
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_index_html", route: "/" }));
     expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_root_preferred", route: "/" }));
 
     pagesPreview.mockClear();
     const singleRes = await flamingo(["sites", "check", "--db", "db_non_root"], {
       orgOverview,
-      recordsQuery,
+      databaseSummary,
       pagesPreview,
       logsQuery,
     });
@@ -451,18 +445,18 @@ describe("flamingo sites check / pages check", () => {
     expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
   });
 
-  it("records a failure and continues sweeping under --all when a database without hasSite fails records_query", async () => {
+  it("records a failure and continues sweeping under --all when a database without hasSite fails database_inspect", async () => {
     const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
       makeOverview([
         { id: "db_inaccessible", orgId: "org_test", name: "Restricted Legacy DB", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z" },
         { id: "db_ok", orgId: "org_test", name: "Healthy Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: "/" },
       ]),
     );
-    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async (_auth, input) => {
+    const databaseSummary = vi.fn<FlamingoBackend["databaseSummary"]>(async (_auth, input) => {
       if (input.databaseId === "db_inaccessible") {
-        throw new FlamingoError("RULE_DENIED", "Access denied to flamingo:pages.");
+        throw new FlamingoError("RULE_DENIED", "Access denied to database summary.");
       }
-      return emptyPage;
+      return makeSummary(input.databaseId, []);
     });
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () =>
       makePreview({ siteUrl: "http://127.0.0.1:8787/sites/org_test/db_ok/" }),
@@ -475,7 +469,7 @@ describe("flamingo sites check / pages check", () => {
 
     const res = await flamingo(["sites", "check", "--all"], {
       orgOverview,
-      recordsQuery,
+      databaseSummary,
       pagesPreview,
       logsQuery,
     });
@@ -489,7 +483,7 @@ describe("flamingo sites check / pages check", () => {
           databaseId: "db_inaccessible",
           name: "Restricted Legacy DB",
           siteUrl: "http://127.0.0.1:8787/sites/org_test/db_inaccessible/",
-          pageErrors: ["records_query failed (RULE_DENIED): Access denied to flamingo:pages."],
+          pageErrors: ["database_inspect failed (RULE_DENIED): Access denied to database summary."],
           consoleErrors: [],
           failedRequests: [],
           recentLogErrors: [],
@@ -598,65 +592,5 @@ describe("flamingo CLI: --json-errors and human error details", () => {
       "issues: auth.clientId: Required",
       `cliVersion: ${pkg.version}`,
     ]);
-  });
-});
-
-describe("flamingo pages list: exact UTF-8 sizeBytes calculation", () => {
-  it("reports exact UTF-8 byte length (matching disk bytes, not JSON-escaped or 2x inflated) for a ~28 KB inline HTML page", async () => {
-    const siteDir = join(workDir, "site-28k");
-    await mkdir(siteDir, { recursive: true });
-
-    // Build a ~28 KB HTML file packed with quotes, newlines, backslashes, and multi-byte UTF-8
-    // so any JSON-escaping or UTF-16 bug would noticeably inflate sizeBytes.
-    const row = `<div data-quote="hello \\"world\\" &amp; 'single'" class="card">\n  <p>Metric — café 🚀</p>\n</div>\n`;
-    const body = `<!doctype html><html><head><meta charset="utf-8"><title>Dashboard</title></head><body>\n${row.repeat(260)}</body></html>`;
-    const expectedBytes = Buffer.byteLength(body, "utf8");
-    expect(expectedBytes).toBeGreaterThan(26_000);
-    expect(expectedBytes).toBeLessThan(35_000);
-    expect(expectedBytes).toBeGreaterThan(body.length); // confirms multi-byte UTF-8 characters are present
-
-    await writeFile(join(siteDir, "index.html"), body, "utf8");
-
-    const storedRecords: RecordEnvelope[] = [];
-    const pushed = await flamingo(["pages", "push", siteDir, "--db", "db_1", "--org", "org_1"], {
-      recordsQuery: async () => emptyPage,
-      recordsMutate: async (_auth, input) => {
-        for (const op of input.operations) {
-          if (op.op === "create") {
-            storedRecords.push(makeRecord(`${op.collection}/${op.id ?? "pg_gen"}`, op.data));
-          }
-        }
-        return {
-          results: input.operations.map((_, i) => ({ index: i, id: "pg_1", path: "flamingo:pages/pg_1", version: 1 })),
-          ops: { read: 0, write: input.operations.length, delete: 0, quotaRemaining: 100 },
-        };
-      },
-    });
-    expect(pushed.code, pushed.stderr).toBe(0);
-
-    const emptyId = await pageIdForRoute("/empty.txt");
-    const assetId = await pageIdForRoute("/bundle.js");
-    const listRecords: RecordEnvelope[] = [
-      ...storedRecords,
-      makeRecord(`flamingo:pages/${emptyId}`, { route: "/empty.txt", contentType: "text/plain", body: "" }),
-      makeRecord(`flamingo:pages/${assetId}`, {
-        route: "/bundle.js",
-        contentType: "application/javascript",
-        asset: { $asset: "ast_bundle", sizeBytes: 72_450, sha256: "abc", url: "https://example.test/bundle.js" },
-      }),
-    ];
-
-    const listed = await flamingo(["pages", "list", "--db", "db_1", "--org", "org_1"], {
-      recordsQuery: async () => ({ ...emptyPage, records: listRecords }),
-    });
-    expect(listed.code, listed.stderr).toBe(0);
-
-    const out = JSON.parse(listed.stdout) as {
-      pages: Array<{ route: string; storage: string; sizeBytes: number | null }>;
-    };
-    const byRoute = new Map(out.pages.map((p) => [p.route, p]));
-    expect(byRoute.get("/index.html")).toMatchObject({ storage: "inline", sizeBytes: expectedBytes });
-    expect(byRoute.get("/empty.txt")).toMatchObject({ storage: "inline", sizeBytes: 0 });
-    expect(byRoute.get("/bundle.js")).toMatchObject({ storage: "asset", sizeBytes: 72_450 });
   });
 });

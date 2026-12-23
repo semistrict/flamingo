@@ -2,7 +2,7 @@ import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 
-const CATEGORY = "Hosted Sites (flamingo:pages)" as const;
+const CATEGORY = "Hosted Sites" as const;
 const COMMENT_STATUSES = ["open", "resolved", "all"] as const;
 type CommentStatus = (typeof COMMENT_STATUSES)[number];
 

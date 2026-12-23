@@ -61,7 +61,13 @@ import type { Consumer } from "./connections.ts";
 import type { SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
 import type { StarterImportPayload } from "./database-copy.ts";
-import type { GitDeployInfo, GitHttpReply, GitRepoStatus } from "./database-git.ts";
+import type {
+  DatabaseSiteSummary,
+  GitDeployInfo,
+  GitHttpReply,
+  GitRepoStatus,
+  ResolvedSitePage,
+} from "./database-git.ts";
 import type {
   DatabaseInspectorOverview,
   DatabaseSummarizeCatalog,
@@ -71,7 +77,6 @@ import type {
 import type { DatabaseKeyring } from "./database-keyring.ts";
 import type { DatabaseObjects, NewObject } from "./database-objects.ts";
 import { initializeDatabaseSchemaSync } from "./database-schema.ts";
-import type { DatabaseSiteSummary, ResolvedSitePage } from "./database-sites.ts";
 import { createDatabaseStores, type DatabaseStores } from "./database-stores.ts";
 import type { RecordStore } from "./record-store.ts";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
@@ -318,6 +323,10 @@ export class DatabaseDO extends FlamingoDurableObject {
    */
   async exportCopyPage(cursor: string | null, reader: AuthContext | null = null): Promise<DatabaseCopyPage> {
     return this.stores.copyStore.exportCopyPage(cursor, reader);
+  }
+
+  async exportGitSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null> {
+    return this.stores.gitStore.exportSiteSnapshot();
   }
 
   async isPartialCopy(): Promise<boolean> {
@@ -795,16 +804,16 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.apisRuntime.fulfillSecretRequest(auth, id, value);
   }
 
-  /* ----------------------------- `flamingo:pages` Static Site Resolution ----------------------------- */
+  /* ----------------------------- Git-Backed Static Site Resolution ----------------------------- */
 
   /** The site summary for the organization. */
   async getSiteSummary(): Promise<DatabaseSiteSummary> {
-    return this.stores.sitesStore.getSiteSummary();
+    return this.stores.gitStore.getSiteSummary();
   }
 
   /** The route the site opens at (for the Worker rendering its preview; never stored outside this database). */
   async siteEntryRoute(): Promise<string | null> {
-    return this.stores.sitesStore.siteEntryRoute();
+    return this.stores.gitStore.siteEntryRoute();
   }
 
   /** Wait for any in-flight background comment activity fanout scheduled via `ctx.waitUntil`. */
@@ -816,15 +825,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
-    return this.stores.sitesStore.resolveSitePage(auth, rawRoute);
-  }
-
-  /**
-   * List prior-link redirect aliases (`_page_slug_aliases`) grouped by page ID, filtered to pages
-   * the caller is allowed to `get` under Security Rules (never leaks aliases of private pages).
-   */
-  async listPageSlugAliases(auth: AuthContext, pageId?: string): Promise<Record<string, string[]>> {
-    return this.stores.sitesStore.listPageSlugAliases(auth, pageId);
+    return this.stores.gitStore.resolveSitePage(auth, rawRoute);
   }
 
   /* ----------------------------- Hosted Git Repository ----------------------------- */

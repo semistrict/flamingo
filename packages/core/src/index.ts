@@ -9,7 +9,6 @@ export * from "./adapters.ts";
 export * from "./encoding.ts";
 export * from "./secrets.ts";
 export * from "./keys.ts";
-export * from "./html-lint.ts";
 export * from "./mime.ts";
 export * from "./aws-sigv4.ts";
 export * from "./code/index.ts";

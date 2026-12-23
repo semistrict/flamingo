@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createId,
   doNames,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type LiveQueryServerFrame,
   type MemberContext,
@@ -531,45 +530,42 @@ describe("Wave 30A — Post-commit resilience, write-path RPC batching, and DO h
   });
 
   describe("H1 + M5: Post-commit effects run in parallel and never fail committed writes", () => {
-    it("runs liveQuery.dispatchChanges and syncSiteSummaryToOrg concurrently and isolates rejections from both", async () => {
+    it("runs liveQuery.dispatchChanges and emitActivity concurrently and isolates rejections from both", async () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const dispatchGate = Promise.withResolvers<boolean>();
-      const siteSyncGate = Promise.withResolvers<void>();
+      const activityGate = Promise.withResolvers<void>();
 
       const dispatchChanges = vi.fn(() => dispatchGate.promise);
-      const syncSiteSummaryToOrg = vi.fn(() => siteSyncGate.promise);
-      const emitActivity = vi.fn(async () => undefined);
+      const emitActivity = vi.fn(() => activityGate.promise);
 
       const deps = {
         liveQuery: { dispatchChanges },
-        sitesStore: { syncSiteSummaryToOrg },
         emitActivity,
       } as unknown as Parameters<typeof dispatchPostCommitEffects>[0];
 
       const meta = { orgId: "org_m5", databaseId: "db_m5", name: "M5 DB" };
       const auth = makeAuth(meta.orgId, "usr_owner");
-      const pageRec = makeRecord(RESERVED_PAGES_COLLECTION, "home", { route: "/", body: "<h1>Hi</h1>" });
+      const taskRec = makeRecord("tasks", "t1", { title: "Hi" });
       const changes: LiveQueryChange[] = [
         {
-          collectionPath: RESERVED_PAGES_COLLECTION,
-          collectionName: RESERVED_PAGES_COLLECTION,
+          collectionPath: "tasks",
+          collectionName: "tasks",
           seq: 1,
           before: null,
-          after: pageRec,
+          after: taskRec,
         },
       ];
 
-      // Start post-commit effects: BOTH dispatchChanges and syncSiteSummaryToOrg must start immediately (Promise.all)
-      const pending = dispatchPostCommitEffects(deps, new Set(), meta, auth, changes, true);
+      // Start post-commit effects: BOTH dispatchChanges and emitActivity must start immediately
+      const pending = dispatchPostCommitEffects(deps, new Set(), meta, auth, changes, {});
       expect(dispatchChanges).toHaveBeenCalledTimes(1);
-      expect(syncSiteSummaryToOrg).toHaveBeenCalledTimes(1);
+      expect(emitActivity).toHaveBeenCalledTimes(1);
 
       // Even if BOTH reject, dispatchPostCommitEffects MUST NOT throw!
       dispatchGate.reject(new Error("LiveQuery boom"));
-      siteSyncGate.reject(new Error("OrgDO site sync boom"));
+      activityGate.reject(new Error("Activity boom"));
       await expect(pending).resolves.toBeUndefined();
       expect(errorSpy).toHaveBeenCalledTimes(2);
-      expect(emitActivity).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -16,6 +16,7 @@ import type { DatabaseInspectorOverview } from "../src/dos/database-lifecycle.ts
 import { deriveUserId } from "../src/bouncer.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 function sameOriginHeaders(cookie: string, withJson = false): Record<string, string> {
   return {
@@ -157,16 +158,10 @@ describe("Console Comments Moderation API", () => {
           scopes: ["*"],
         };
 
-        // Seed hosted pages and two comment threads with replies and reactions.
-        await dbStub.createRecord(ownerShellAuth, "flamingo:pages", {
-          route: "/",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><html><body><h1>Home</h1></body></html>",
-        });
-        await dbStub.createRecord(ownerShellAuth, "flamingo:pages", {
-          route: "/pricing",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+        // Seed hosted pages via Git and two comment threads with replies and reactions.
+        await deployTestSiteDo(dbStub, ownerShellAuth, {
+          "index.html": "<!doctype html><html><body><h1>Home</h1></body></html>",
+          "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
         });
 
         const thread1 = (await dbStub.createRecord(memberShellAuth, RESERVED_COMMENTS_COLLECTION, {
@@ -506,10 +501,8 @@ describe("Console Comments Moderation API", () => {
           surface: "comments",
         };
 
-        await dbStub.createRecord(ownerShellAuth, "flamingo:pages", {
-          route: "/pricing",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+        await deployTestSiteDo(dbStub, ownerShellAuth, {
+          "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
         });
 
         const thread = (await dbStub.createRecord(memberShellAuth, RESERVED_COMMENTS_COLLECTION, {
@@ -686,15 +679,9 @@ describe("Console Comments Moderation API", () => {
           surface: "comments",
         };
 
-        await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-          route: "/",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><html><body><h1>Home</h1></body></html>",
-        });
-        await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-          route: "/pricing",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><html><body><h1>Pricing</h1></body></html>",
+        await deployTestSiteDo(dbStub, ownerAuth, {
+          "index.html": "<!doctype html><html><body><h1>Home</h1></body></html>",
+          "pricing.html": "<!doctype html><html><body><h1>Pricing</h1></body></html>",
         });
 
         // Initially openCommentCount is 0

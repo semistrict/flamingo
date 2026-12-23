@@ -4,10 +4,11 @@ import { sha256Hex } from "@flamingo/core";
 import {
   FlamingoError,
   MAX_QUERY_LIMIT,
-  RESERVED_PAGES_COLLECTION,
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+
+const LEGACY_PAGES_COLLECTION = "flamingo:pages";
 import { inferMime } from "../assets.ts";
 import type { FlamingoConnection } from "../connection.ts";
 
@@ -159,7 +160,7 @@ export async function listPageRecords(
   do {
     const page: QueryResponse = await connection.call("records_query", {
       databaseId,
-      collection: RESERVED_PAGES_COLLECTION,
+      collection: LEGACY_PAGES_COLLECTION,
       limit: MAX_QUERY_LIMIT,
       cursor,
     });

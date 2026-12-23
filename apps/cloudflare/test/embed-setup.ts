@@ -6,6 +6,7 @@ import { EMBED_GRANT_PATH, EMBED_OPEN_PATH, type EmbedGranted, type OpenedEmbed 
 import { env } from "./env.ts";
 import { APP_ORIGIN } from "./fake-bouncer.ts";
 import { agentToken, callTool, EMBED_AUDIENCE, fakeIssuer, idsOf, type Vouched } from "./fake-issuer.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 /** An app that shows Flamingo pages. */
 export const HOST = "https://acme.d7.semistrict.com";
@@ -42,7 +43,12 @@ export async function createPanel(owner: Person, name = "Panel") {
   const { id } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name });
   const db = env.DATABASE_DO.getByName(doNames.database(owner.orgId, id));
   const auth = databaseOwner(owner.orgId, owner.uid);
-  await db.createRecord(auth, "flamingo:pages", { route: "/", title: "Panel", body: "<h1>Hi</h1>" }, { id: "home" });
+  await deployTestSiteDo(
+    db,
+    auth,
+    { "index.html": "<!doctype html><html><head><title>Panel</title></head><body><h1>Hi</h1></body></html>" },
+    { manifest: { spa: false } },
+  );
   return { id, db, auth, token, url: `${APP_ORIGIN}/sites/${owner.orgId}/${id}/?flamingo_embed=1` };
 }
 

@@ -12,7 +12,10 @@ import {
   ZERO_OID,
   type GitObject,
 } from "@flamingo/core/git";
+import { doNames } from "@flamingo/protocol";
+import { env } from "./env.ts";
 import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
+import { deployTestSiteHttp } from "./git-site-helper.ts";
 
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
@@ -331,5 +334,152 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
       ),
     });
     expect(fetchOrphan.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("serves hosted sites directly from refs/flamingo/deploy and refs/heads/main (binary inline, >64 KiB R2 streaming, SPA, redirects, ETag, OrgDO sync, GC)", async () => {
+    const org = await setupOrg("git-site-serving");
+    const { databaseId } = await org.createDatabase("git-live-site");
+    const authHeader = { Authorization: `Bearer ${org.accessToken}` };
+    const orgStub = env.ORG_DO.getByName(doNames.org(org.orgId));
+
+    // 1. Push source site to refs/heads/main under `pages/` (fallback when refs/flamingo/deploy is absent)
+    const mainPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+      origin: ORIGIN,
+      orgId: org.orgId,
+      databaseId,
+      headers: authHeader,
+      ref: "refs/heads/main",
+      files: {
+        "flamingo.jsonc": JSON.stringify({ pages: { dir: "web" } }),
+        "web/index.html": "<!doctype html><h1>From Main Branch</h1>",
+        "web/about.html": "<!doctype html><h1>About Main</h1>",
+      },
+    });
+
+    // OrgDO site summary immediately updated on gitReceivePack!
+    const metaAfterMain = await orgStub.getDatabaseMeta(databaseId);
+    expect(metaAfterMain).toMatchObject({
+      hasSite: true,
+      siteRoute: "/",
+    });
+
+    const fetchSandboxPage = async (routePath: string, headers: Record<string, string> = {}) => {
+      const shellRes = await SELF.fetch(`${ORIGIN}/sites/${org.orgId}/${databaseId}${routePath}`, {
+        headers: authHeader,
+        redirect: "manual",
+      });
+      if (shellRes.status === 302) {
+        const loc = shellRes.headers.get("Location")!;
+        return SELF.fetch(`${ORIGIN}${loc}`, { headers });
+      }
+      expect(shellRes.status, `shell ${routePath}`).toBe(200);
+      const shellHtml = await shellRes.text();
+      const cfg = JSON.parse(
+        /<script type="application\/json" id="flamingo-shell-config">(.*?)<\/script>/.exec(shellHtml)![1]!,
+      ) as { sandboxBase: string; chrome: boolean };
+      const res = await SELF.fetch(`${ORIGIN}${cfg.sandboxBase}${routePath}`, { headers });
+      return Object.assign(res, { shellChrome: cfg.chrome });
+    };
+
+    const mainHome = await fetchSandboxPage("/");
+    expect(mainHome.status).toBe(200);
+    expect(await mainHome.text()).toContain("From Main Branch");
+    const mainAbout = await fetchSandboxPage("/about");
+    expect(mainAbout.status).toBe(200);
+    expect(await mainAbout.text()).toContain("About Main");
+
+    // 2. Push compiled site to refs/flamingo/deploy — overrides refs/heads/main!
+    // Include an inline binary PNG (<= 64 KiB) AND a large R2-backed JS bundle (> 64 KiB).
+    const smallPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const largeJs = `// large bundle\nconst payload = "${"A".repeat(70_000)}";\nexport default payload;\n`;
+    const deployPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+      origin: ORIGIN,
+      orgId: org.orgId,
+      databaseId,
+      headers: authHeader,
+      ref: "refs/flamingo/deploy",
+      files: {
+        "index.html": "<!doctype html><h1>From Deploy Ref</h1>",
+        "logo.png": smallPng,
+        "bundle.js": largeJs,
+      },
+      manifest: {
+        sourceCommit: mainPush.commitOid,
+        spa: true,
+        hideChrome: true,
+        cacheControl: "max-age=600",
+        redirects: { "/old": "/new-home" },
+      },
+    });
+    expect(deployPush.commitOid).toMatch(/^[0-9a-f]{40}$/);
+
+    // Deploy ref takes precedence over main, honors hideChrome + cacheControl + ETag + 304
+    const deployHome = await fetchSandboxPage("/");
+    expect(deployHome.status).toBe(200);
+    expect((deployHome as Response & { shellChrome?: boolean }).shellChrome).toBe(false);
+    expect(deployHome.headers.get("Cache-Control")).toBe("private, no-cache");
+    const homeEtag = deployHome.headers.get("ETag")!;
+    expect(homeEtag).toBeTruthy();
+    expect(await deployHome.text()).toContain("From Deploy Ref");
+
+    const home304 = await fetchSandboxPage("/", { "If-None-Match": homeEtag });
+    expect(home304.status).toBe(304);
+
+    // Inline binary PNG served cleanly via bodyBytes
+    const pngRes = await fetchSandboxPage("/logo.png");
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await pngRes.arrayBuffer())).toEqual(smallPng);
+
+    // Large > 64 KiB R2-backed JS blob streamed directly from R2
+    const jsRes = await fetchSandboxPage("/bundle.js");
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get("Content-Type")).toBe("application/javascript; charset=utf-8");
+    expect(await jsRes.text()).toBe(largeJs);
+
+    // SPA fallback serves index.html for client routes, but returns 404 for missing static assets
+    const spaRoute = await fetchSandboxPage("/dashboard/settings");
+    expect(spaRoute.status).toBe(200);
+    expect(await spaRoute.text()).toContain("From Deploy Ref");
+
+    const missingAsset = await SELF.fetch(`${ORIGIN}/sites/${org.orgId}/${databaseId}/missing.js`, {
+      headers: authHeader,
+    });
+    expect(missingAsset.status).toBe(404);
+
+    // Declarative redirect from .flamingo-deploy.json
+    const redir = await SELF.fetch(`${ORIGIN}/sites/${org.orgId}/${databaseId}/old`, {
+      headers: authHeader,
+      redirect: "manual",
+    });
+    expect(redir.status).toBe(308);
+    expect(redir.headers.get("Location")).toBe(`/sites/${org.orgId}/${databaseId}/new-home`);
+
+    // 3. Triggering Git GC (by pushing and deleting a scratch branch) preserves all objects reachable from refs/flamingo/deploy!
+    const scratchPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+      origin: ORIGIN,
+      orgId: org.orgId,
+      databaseId,
+      headers: authHeader,
+      ref: "refs/heads/scratch-gc",
+      files: { "temp.txt": "ephemeral" },
+    });
+    const deleteScratch = await SELF.fetch(
+      `${ORIGIN}/v1/orgs/${org.orgId}/dbs/${databaseId}/git/git-receive-pack`,
+      {
+        method: "POST",
+        headers: { ...authHeader, "Content-Type": "application/x-git-receive-pack-request" },
+        body: new Uint8Array(
+          concatBytes([
+            encodePktLine(`${scratchPush.commitOid} ${ZERO_OID} refs/heads/scratch-gc\0report-status atomic\n`),
+            FLUSH_PKT,
+          ]),
+        ),
+      },
+    );
+    expect(deleteScratch.status).toBe(200);
+    const stillLive = await fetchSandboxPage("/bundle.js");
+    expect(stillLive.status).toBe(200);
+    expect(await stillLive.text()).toBe(largeJs);
   });
 });

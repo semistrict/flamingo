@@ -9,6 +9,7 @@ import { requireFlamingoSignIn, trustedIssuers } from "../src/trusted-issuers/is
 import { env } from "./env.ts";
 import { embedCredential, openEmbed, person } from "./embed-setup.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER } from "./fake-bouncer.ts";
+import { deployTestSiteHttp } from "./git-site-helper.ts";
 import {
   agentToken,
   callTool,
@@ -254,10 +255,14 @@ describe("an agent with an assertion", () => {
     const { uid, orgId } = await idsOf(ada);
     const token = await agentToken(ada);
     const { id: databaseId } = await callTool<{ id: string }>(token, "database_manage", { action: "create", name: "Launch" });
-    const page = await callTool<{ url: string }>(token, "pages_manage", {
-      databaseId, action: "create", route: "/", title: "Launch", body: "<h1>Launch</h1>",
+    await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+      origin: APP_ORIGIN,
+      orgId,
+      databaseId,
+      headers: { Authorization: `Bearer ${token}` },
+      files: { "index.html": "<h1>Launch</h1>" },
     });
-    expect(page.url).toBe(`${APP_ORIGIN}/sites/${orgId}/${databaseId}/`);
+    const pageUrl = `${APP_ORIGIN}/sites/${orgId}/${databaseId}/`;
     await callTool(token, "rules_manage", {
       databaseId,
       action: "apply",
@@ -276,10 +281,10 @@ match /notes/{id} { allow write: if request.auth.token.name == "Ada" && request.
     expect(overview.databases.map(({ id }) => id).sort()).toEqual([databaseId, copy.database.id].sort());
 
     // The same person in a panel, a colleague there too, and the same person again in what they signed.
-    const inPanel = await openEmbed(`${page.url}?flamingo_embed=1`, await embedCredential({ who: ada, uid, orgId }));
+    const inPanel = await openEmbed(`${pageUrl}?flamingo_embed=1`, await embedCredential({ who: ada, uid, orgId }));
     expect(inPanel.opened?.config).toMatchObject({ viewer: { uid, name: "Ada" }, viewerIsOwner: true });
     const bob = await person(`gh:bob_${nth}`, ada.org.id);
-    expect((await openEmbed(`${page.url}?flamingo_embed=1`, await embedCredential(bob))).opened?.config).toMatchObject({
+    expect((await openEmbed(`${pageUrl}?flamingo_embed=1`, await embedCredential(bob))).opened?.config).toMatchObject({
       viewer: { uid: bob.uid },
       viewerIsOwner: false,
     });

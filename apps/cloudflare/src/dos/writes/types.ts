@@ -17,11 +17,10 @@ import type { ChangeLog } from "../change-log.ts";
 import type { DatabaseAssetsStore } from "../database-assets.ts";
 import type { DatabaseIndexes } from "../database-indexes.ts";
 import type { DatabaseLiveQuery } from "../database-live-query.ts";
-import type { DatabasePageSlugsStore, PageAliasChange } from "../database-page-slugs.ts";
+import type { DatabaseBindingsStore } from "../database-bindings.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
-import type { DatabaseSitesStore } from "../database-sites.ts";
 import type { PageApiStore } from "../page-apis.ts";
 import type { RecordStore } from "../record-store.ts";
 import type { SealedFieldSecret, SecretStore } from "../secret-store.ts";
@@ -48,20 +47,18 @@ export interface DatabaseWritesActivityInput {
 export interface CreateRecordOptions {
   id?: string;
   idempotencyKey?: string;
-  ignoreHtmlErrors?: boolean;
   clientMutationId?: string;
-  _deferSiteSync?: boolean;
-  /** The document is a copy (`importCopy`): it was accepted once, so HTML lint is skipped and
-   *  the `$dbRef`s it carries are kept even where their target database is gone. */
+  /** Suppress noisy per-record inbox activity emission (used during bulk copy/starter imports). */
+  _quiet?: boolean;
+  /** The document is a copy (`importCopy`): the `$dbRef`s it carries are kept even where their target database is gone. */
   _copy?: boolean;
 }
 
 export interface UpdateRecordOptions {
   ifVersion?: number;
   idempotencyKey?: string;
-  ignoreHtmlErrors?: boolean;
   clientMutationId?: string;
-  _deferSiteSync?: boolean;
+  _quiet?: boolean;
   /** Runs inside the write transaction (after version checks); throwing aborts the update. */
   _inTransaction?: (current: RecordEnvelope) => void;
 }
@@ -70,12 +67,11 @@ export interface DeleteRecordOptions {
   ifVersion?: number;
   idempotencyKey?: string;
   clientMutationId?: string;
-  _deferSiteSync?: boolean;
+  _quiet?: boolean;
 }
 
 export interface BatchWriteOptions {
   idempotencyKey?: string;
-  ignoreHtmlErrors?: boolean;
   clientMutationId?: string;
 }
 
@@ -97,9 +93,8 @@ export interface PreparedRecordWrite {
 
 export interface WriteBatchOptions {
   idempotencyKey?: string;
-  ignoreHtmlErrors?: boolean;
   clientMutationId?: string;
-  _deferSiteSync?: boolean;
+  _quiet?: boolean;
   _copy?: boolean;
   _inTransaction?: (current: RecordEnvelope) => void;
   _idempotencyPayload?: unknown;
@@ -140,7 +135,6 @@ export interface StagedBatchOp {
   before: RecordEnvelope | null;
   after: RecordEnvelope | null;
   dataJson?: string;
-  pageAliasChange?: PageAliasChange;
 }
 
 export interface CommentWriteChange {
@@ -168,25 +162,13 @@ export interface DatabaseWritesDependencies {
   indexes: Pick<DatabaseIndexes, "writeRecordSync" | "deleteRecordSync" | "incomingDeleteActionsSync">;
   changeLog: Pick<ChangeLog, "appendSync">;
   liveQuery: Pick<DatabaseLiveQuery, "dispatchChanges">;
-  pageSlugs: Pick<
-    DatabasePageSlugsStore,
-    "beginBatchSync" | "normalizePageWriteSync" | "commitAliasChangeSync" | "deletePageSync"
-  >;
   pageApis: Pick<PageApiStore, "validateSync" | "deleteApiSync" | "newGeneration">;
   rulesStore: Pick<
     DatabaseRulesStore,
     "rulesForPath" | "assertReservedDeleteAllowed" | "assertIdempotentRecordReplayAllowedSync"
   >;
   rolesStore: Pick<DatabaseRolesStore, "assertOwner" | "getPrincipalRolesSync" | "listStakeholderUserIdsSync">;
-  sitesStore: Pick<
-    DatabaseSitesStore,
-    | "assertBindingLoads"
-    | "validatePageHtmlIfNeeded"
-    | "resolveCommentRouteSync"
-    | "assertCommentsPageAccessSync"
-    | "canAccessCommentsPageSync"
-    | "syncSiteSummaryToOrg"
-  >;
+  bindingsStore: Pick<DatabaseBindingsStore, "assertBindingLoads">;
   sessions: Pick<DatabaseSessionsStore, "touchAgentFromAuthSync">;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow DatabaseDO auth, quota, idempotency, identity, and activity callbacks. */

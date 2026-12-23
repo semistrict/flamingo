@@ -6,10 +6,10 @@ import {
   DatabaseProjectManifestSchema,
   FlamingoError,
   parseJsonc,
-  RESERVED_PAGES_COLLECTION,
   type BatchOperation,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+const LEGACY_PAGES_COLLECTION = "flamingo:pages";
 import type { FlamingoConnection } from "./connection.ts";
 import { listPages, pullPagesDirectory, pushPagesDirectory } from "./pages.ts";
 import { pullProject } from "./project/pull.ts";
@@ -54,8 +54,8 @@ function createMockPagesConnection(initial: RecordEnvelope[] = []) {
             const id = op.id ?? `pg_${records.size + 1}`;
             records.set(id, {
               id,
-              path: `${RESERVED_PAGES_COLLECTION}/${id}`,
-              collection: RESERVED_PAGES_COLLECTION,
+              path: `${LEGACY_PAGES_COLLECTION}/${id}`,
+              collection: LEGACY_PAGES_COLLECTION,
               version: 1,
               createdAt: "2026-12-19T00:00:00.000Z",
               updatedAt: "2026-12-19T00:00:00.000Z",
@@ -280,8 +280,8 @@ describe("CLI pages title & slug support", () => {
     const { connection } = createMockPagesConnection([
       {
         id: "pg_home",
-        path: `${RESERVED_PAGES_COLLECTION}/pg_home`,
-        collection: RESERVED_PAGES_COLLECTION,
+        path: `${LEGACY_PAGES_COLLECTION}/pg_home`,
+        collection: LEGACY_PAGES_COLLECTION,
         version: 1,
         createdAt: "2026-12-19T00:00:00.000Z",
         updatedAt: "2026-12-19T00:00:00.000Z",
@@ -299,8 +299,8 @@ describe("CLI pages title & slug support", () => {
       },
       {
         id: "pg_guide",
-        path: `${RESERVED_PAGES_COLLECTION}/pg_guide`,
-        collection: RESERVED_PAGES_COLLECTION,
+        path: `${LEGACY_PAGES_COLLECTION}/pg_guide`,
+        collection: LEGACY_PAGES_COLLECTION,
         version: 1,
         createdAt: "2026-12-19T00:00:00.000Z",
         updatedAt: "2026-12-19T00:00:00.000Z",
@@ -338,8 +338,8 @@ describe("CLI pages title & slug support", () => {
   it("rejects unsafe dotfiles, ignored directories, and special segments in pullPagesDirectory without writing any files", async () => {
     const makePageRecord = (id: string, route: string, body: string): RecordEnvelope => ({
       id,
-      path: `${RESERVED_PAGES_COLLECTION}/${id}`,
-      collection: RESERVED_PAGES_COLLECTION,
+      path: `${LEGACY_PAGES_COLLECTION}/${id}`,
+      collection: LEGACY_PAGES_COLLECTION,
       version: 1,
       createdAt: "2026-12-19T00:00:00.000Z",
       updatedAt: "2026-12-19T00:00:00.000Z",
@@ -404,8 +404,8 @@ describe("CLI pages title & slug support", () => {
     const { connection } = createMockPagesConnection([
       {
         id: "pg_home",
-        path: `${RESERVED_PAGES_COLLECTION}/pg_home`,
-        collection: RESERVED_PAGES_COLLECTION,
+        path: `${LEGACY_PAGES_COLLECTION}/pg_home`,
+        collection: LEGACY_PAGES_COLLECTION,
         version: 1,
         createdAt: "2026-12-19T00:00:00.000Z",
         updatedAt: "2026-12-19T00:00:00.000Z",

@@ -25,6 +25,7 @@ import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieF
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
 import { BINDING_SOCKET_HEADER } from "../src/realtime-headers.ts";
 import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
+import { deployTestSiteDo, deployTestSiteHttp } from "./git-site-helper.ts";
 
 const SESSION_TASK_RULES = `function inSession(sessionId) {
   return request.auth != null
@@ -888,7 +889,13 @@ match /channels/{channelId}/threads/{threadId} {
         { title: "Ship it", status: "blocked", dependsOn: [{ $ref: "channels/dev/threads/t_1" }] },
         { id: "t_2" },
       );
-      await sourceDb().create("flamingo:pages", { route: "/app.js", contentType: "application/javascript", asset: { $asset: assetId } }, { id: "pg_app" });
+      await sourceDb().create("files", { name: "app.js", asset: { $asset: assetId } }, { id: "app_js" });
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: source.orgId,
+        databaseId: source.databaseId,
+        headers: { Authorization: `Bearer ${source.ownerKey}` },
+        files: { "app.js": "console.log('board ui');" },
+      });
 
       // 2. Share it with the organization (owners only).
       await expect(
@@ -1056,7 +1063,13 @@ match /channels/{channelId}/threads/{threadId} {
         body: new TextEncoder().encode("console.log('cloned');"),
       });
       const { assetId } = (await uploadRes.json()) as { assetId: string };
-      await sourceDb().create("flamingo:pages", { route: "/app.js", contentType: "application/javascript", asset: { $asset: assetId } }, { id: "pg_app" });
+      await sourceDb().create("files", { name: "app.js", asset: { $asset: assetId } }, { id: "app_js" });
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: { "app.js": "console.log('cloned');" },
+      });
 
       await sourceDb().create(
         "flamingo:apis",
@@ -1245,53 +1258,19 @@ match /channels/{channelId}/threads/{threadId} {
     }
   });
 
-  it("serves `flamingo:pages` as a shell framing the site in a cookie-less, network-less sandbox", async () => {
+  it("serves Git-deployed sites as a shell framing the site in a cookie-less, network-less sandbox", async () => {
     const ctx = await bootstrapOrgAndDb("site");
 
-    // 1. Upload a small JS bundle (<1 MiB) via the binary proxy endpoint
-    const jsBytes = new TextEncoder().encode("console.log('hello from flamingo:pages');");
-    const uploadRes = await SELF.fetch(
-      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=app.js`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${ctx.ownerKey}`,
-          "Content-Type": "application/javascript",
-        },
-        body: jsBytes,
+    // 1. Owner deploys index.html (inline) and /app.js to Git `refs/flamingo/deploy`
+    await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+      orgId: ctx.orgId,
+      databaseId: ctx.databaseId,
+      headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+      files: {
+        "index.html": "<!doctype html><h1>Flamingo Site</h1><script src='./app.js'></script>",
+        "app.js": "console.log('hello from git site');",
       },
-    );
-    expect(uploadRes.status).toBe(201);
-    const { assetId } = (await uploadRes.json()) as { assetId: string };
-    expect(assetId.startsWith("ast_")).toBe(true);
-
-    // 2. Owner writes index.html (inline) and /app.js (R2 $asset) into `flamingo:pages`
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
-      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
-
-    try {
-      const root = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
-      const db = root
-        .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
-
-      // Pipeline both page writes inside ONE single Cap'n Web HTTP batch round-trip!
-      await Promise.all([
-        db.create("flamingo:pages", {
-          route: "/",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><h1>Flamingo Site</h1><script src='./app.js'></script>",
-        }),
-        db.create("flamingo:pages", {
-          route: "/app.js",
-          contentType: "application/javascript; charset=utf-8",
-          asset: { $asset: assetId },
-        }),
-      ]);
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    });
 
     // 3. Hosted site requires a signed-in org member: unauthenticated gets 401, org member gets 200!
     const siteUrl = `https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/`;
@@ -1365,7 +1344,7 @@ match /channels/{channelId}/threads/{threadId} {
     expect(jsRes.status).toBe(200);
     expect(jsRes.headers.get("Content-Type")).toBe("application/javascript; charset=utf-8");
     expect(jsRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
-    expect(await jsRes.text()).toBe("console.log('hello from flamingo:pages');");
+    expect(await jsRes.text()).toBe("console.log('hello from git site');");
 
     // Opening a site file through the shell URL redirects into the sandbox.
     const shellJsRes = await SELF.fetch(`${siteUrl}app.js`, { headers: authHeaders, redirect: "manual" });
@@ -1879,8 +1858,8 @@ match /channels/{channelId}/threads/{threadId} {
         });
       expect((await site().get(settings.path))!.data.apiKey).toEqual(marker);
       expect((await site().create("notes", { text: "from a page" })).data).toEqual({ text: "from a page" });
-      await expect(site().create("flamingo:pages", { route: "/evil", body: "x" })).rejects.toThrow(
-        "Pages and code_execute code cannot write to 'flamingo:pages'",
+      await expect(site().create("flamingo:apis", { hosts: ["evil.com"] })).rejects.toThrow(
+        "Pages and code_execute code cannot write to 'flamingo:apis'",
       );
       await expect(site().update("flamingo:apis/example", { hosts: ["evil.com"] })).rejects.toThrow("FORBIDDEN_SCOPE");
       // Not in the site capability's type: a page could still try it over the bridge.
@@ -1888,13 +1867,14 @@ match /channels/{channelId}/threads/{threadId} {
       await expect(untypedSite.admin()).rejects.toThrow("Pages and code_execute code cannot administer their database");
       const anonUpload = await SELF.fetch(`${base}/assets/upload?filename=a.txt`, { method: "POST", body: "hi" });
       expect(anonUpload.status).toBe(401);
-      // References made before that rule (or restored) are never followed into built-in documents.
-      await db(ctx.ownerKey).create(
-        "flamingo:pages",
-        { route: "/legacy", contentType: "text/html; charset=utf-8", body: "<!doctype html><p>legacy</p>", cacheControl: "public, max-age=60" },
-        { id: "legacy" },
-      );
-      // A page's own cacheControl never makes it public, nor lets browsers skip revalidating it.
+      // A site's own cacheControl never makes it public, nor lets browsers skip revalidating it.
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: { "legacy.html": "<!doctype html><p>legacy</p>" },
+        manifest: { cacheControl: "public, max-age=60" },
+      });
       const legacyShell = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/legacy`, {
         headers: { Authorization: `Bearer ${ctx.endUserKey}` },
       });
@@ -1910,22 +1890,28 @@ match /channels/{channelId}/threads/{threadId} {
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
       expect((await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`)).status).toBe(403);
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["*"] });
+      // Built-in documents cannot be changed by deleting another document they reference.
       const doomed = await db(ctx.ownerKey).create("notes", { text: "delete me" });
       await runInDurableObject(dbStub, async (_instance, state) => {
         state.storage.sql.exec(
           "INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
-          "flamingo:pages/legacy",
+          "flamingo:apis/example",
           "owner",
           doomed.path,
           "cascade",
         );
       });
       await site().delete(doomed.path);
-      expect((await db(ctx.ownerKey).get("flamingo:pages/legacy"))!.data.body).toBe("<!doctype html><p>legacy</p>");
-      // Built-in documents cannot be changed by deleting another document they reference.
+      expect(await db(ctx.ownerKey).get("flamingo:apis/example")).not.toBeNull();
       await expect(
-        db(ctx.ownerKey).create("flamingo:pages", { route: "/x", body: "x", owner: { $ref: settings.path, $onDelete: "cascade" } }),
-      ).rejects.toThrow("Documents in flamingo:pages cannot use $onDelete 'cascade' (field 'owner'); use 'none' or 'restrict'.");
+        db(ctx.ownerKey).create("flamingo:comments", {
+          route: "/",
+          status: "open",
+          anchor: { type: "page" },
+          body: "x",
+          owner: { $ref: settings.path, $onDelete: "cascade" },
+        }),
+      ).rejects.toThrow("Documents in flamingo:comments cannot use $onDelete 'cascade' (field 'owner'); use 'none' or 'restrict'.");
 
       // 7. Copies (templates and clones) never carry secrets; deleting an API deletes its secrets.
       const page = (await dbStub.exportCopyPage(null)) as DatabaseCopyPage;
@@ -3274,10 +3260,13 @@ match /approvals/{approvalId} {
       expect(threadsHtml).toContain("Nested thread");
 
       // 7d-3. Hosted site viewed with the session cookie: the shell acts as the signed-in viewer.
-      await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
-        .authenticate({ orgId: meBody.org.orgId, token: idToken })
-        .database(createdDb.id)
-        .create("flamingo:pages", { route: "/", contentType: "text/html; charset=utf-8", body: "<h1>Team</h1>" });
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        origin: appOrigin,
+        orgId: meBody.org.orgId,
+        databaseId: createdDb.id,
+        headers: { Authorization: `Bearer ${idToken}` },
+        files: { "index.html": "<h1>Team</h1>" },
+      });
       const siteShell = await SELF.fetch(`${appOrigin}/sites/${meBody.org.orgId}/${createdDb.id}/`, {
         headers: { Cookie: sessionCookie, Accept: "text/html" },
       });
@@ -3291,8 +3280,8 @@ match /approvals/{approvalId} {
       const siteRpc = (headers: Record<string, string>) =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>(new Request(`${appOrigin}/rpc`, { headers: { Cookie: sessionCookie, ...headers } }))
           .site({ orgId: meBody.org.orgId, databaseId: createdDb.id })
-          .query({ collection: "flamingo:pages", collectionGroup: false, recursive: false, limit: 10, explain: false });
-      expect((await siteRpc({ Origin: appOrigin })).records.map((r) => r.data.route)).toEqual(["/"]);
+          .query({ collection: "channels/dev/threads", collectionGroup: false, recursive: false, limit: 10, explain: false });
+      expect((await siteRpc({ Origin: appOrigin })).records.length).toBeGreaterThanOrEqual(1);
       // A cross-site request cannot use the cookie: rejected as UNAUTHENTICATED.
       await expect(siteRpc({ Origin: "https://evil.example" })).rejects.toThrow("UNAUTHENTICATED");
       // Unauthenticated browser navigation to a hosted site redirects to Bouncer /auth/login.
@@ -3311,10 +3300,13 @@ match /approvals/{approvalId} {
         .database(otherOrgTarget.databaseId)
         .admin()
         .rulesApply({ rules: "match /{document=**} {\n  allow read: if true;\n}\n", indexes: [] });
-      await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
-        .authenticate({ orgId: otherOrgTarget.orgId, token: otherOrgTarget.ownerKey })
-        .database(otherOrgTarget.databaseId)
-        .create("flamingo:pages", { route: "/", contentType: "text/html; charset=utf-8", body: "<h1>Other Org</h1>" });
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        origin: appOrigin,
+        orgId: otherOrgTarget.orgId,
+        databaseId: otherOrgTarget.databaseId,
+        headers: { Authorization: `Bearer ${otherOrgTarget.ownerKey}` },
+        files: { "index.html": "<h1>Other Org</h1>" },
+      });
       const crossOrgSiteRes = await SELF.fetch(
         `${appOrigin}/sites/${otherOrgTarget.orgId}/${otherOrgTarget.databaseId}/`,
         { headers: { Cookie: sessionCookie } },
@@ -3334,7 +3326,7 @@ match /approvals/{approvalId} {
           new Request(`${appOrigin}/rpc`, { headers: { Cookie: sessionCookie, Origin: appOrigin } }),
         )
           .site({ orgId: otherOrgTarget.orgId, databaseId: otherOrgTarget.databaseId })
-          .query({ collection: "flamingo:pages", collectionGroup: false, recursive: false, limit: 10, explain: false }),
+          .query({ collection: "channels", collectionGroup: false, recursive: false, limit: 10, explain: false }),
       ).rejects.toThrow("ORG_MISMATCH");
 
       // Unauthenticated inspector request prompts for Bouncer login without leaking DB data
@@ -4004,15 +3996,15 @@ match /approvals/{approvalId} {
           .database(ctx.databaseId);
 
       await rpc().create(
-        "flamingo:pages",
-        { route: "/app.js", contentType: "application/javascript; charset=utf-8", asset: { $asset: origAssetId } },
+        "scripts",
+        { name: "app.js", asset: { $asset: origAssetId } },
         { id: "pg_app" },
       );
       await rpc().create("media", { image: { $asset: pngAssetId } }, { id: "img_1" });
 
       // 2. Search/read text asset via Cap'n Web RPC
       const readRes = await rpc().readAssetText({
-        path: "flamingo:pages/pg_app",
+        path: "scripts/pg_app",
         field: "asset",
         query: "Hello",
       });
@@ -4023,7 +4015,7 @@ match /approvals/{approvalId} {
 
       // 3. Apply partial find/replace edit atomically
       const editRes = await rpc().editAsset({
-        path: "flamingo:pages/pg_app",
+        path: "scripts/pg_app",
         field: "asset",
         edits: [{ target: "Hello World", replacement: "Hello Flamingo" }],
         ifVersion: 1,
@@ -4033,18 +4025,17 @@ match /approvals/{approvalId} {
       expect(editRes.replacements).toBe(1);
       expect(editRes.record.version).toBe(2);
 
-      // 4. Hosted /sites/.../app.js immediately serves the edited JS to org members!
-      const liveJs = await SELF.fetch(
-        `https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/app.js`,
-        { headers: { Authorization: `Bearer ${ctx.ownerKey}` } },
-      );
-      expect(liveJs.status).toBe(200);
-      expect(await liveJs.text()).toBe("const heading = 'Hello Flamingo';\nconsole.log(heading);\n");
+      // 4. Subsequent text read returns the edited asset bytes
+      const afterEdit = await rpc().readAssetText({
+        path: "scripts/pg_app",
+        field: "asset",
+      });
+      expect(afterEdit.content).toBe("const heading = 'Hello Flamingo';\nconsole.log(heading);\n");
 
       // 5. Missing target fails cleanly without modifying record version
       await expect(
         rpc().editAsset({
-          path: "flamingo:pages/pg_app",
+          path: "scripts/pg_app",
           field: "asset",
           edits: [{ target: "non-existent-token", replacement: "x" }],
         }),
@@ -5119,16 +5110,20 @@ match /approvals/{approvalId} {
       const db1 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).database(ctx.databaseId);
       const db2 = root.authenticate({ orgId: ctx.orgId, token: ctx.ownerKey }).database(otherDb.id);
       await Promise.all([
-        db1.create("flamingo:pages", {
-          route: "/",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><h1>Private Site 1</h1>",
+        deployTestSiteHttp(SELF.fetch.bind(SELF), {
+          orgId: ctx.orgId,
+          databaseId: ctx.databaseId,
+          headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+          files: { "index.html": "<!doctype html><h1>Private Site 1</h1>" },
+          manifest: { spa: false },
         }),
         db1.create("tasks", { title: "Secret Task 1" }, { id: "t1" }),
-        db2.create("flamingo:pages", {
-          route: "/",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><h1>Private Site 2</h1>",
+        deployTestSiteHttp(SELF.fetch.bind(SELF), {
+          orgId: ctx.orgId,
+          databaseId: otherDb.id,
+          headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+          files: { "index.html": "<!doctype html><h1>Private Site 2</h1>" },
+          manifest: { spa: false },
         }),
         db2.create("tasks", { title: "Secret Task 2" }, { id: "t2" }),
       ]);
@@ -5266,41 +5261,14 @@ match /approvals/{approvalId} {
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
 
     try {
-      const dbStub = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
-        .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-        .database(ctx.databaseId);
-
-      await dbStub.batch([
-        {
-          op: "create",
-          collection: "flamingo:pages",
-          data: {
-            route: "/",
-            contentType: "text/html; charset=utf-8",
-            body: "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
-          },
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: {
+          "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
         },
-        {
-          op: "create",
-          collection: "flamingo:pages",
-          data: {
-            route: "/raw",
-            contentType: "text/html; charset=utf-8",
-            theme: "none",
-            body: "<!doctype html><html><head><title>Raw</title></head><body><h1>Raw</h1></body></html>",
-          },
-        },
-        {
-          op: "create",
-          collection: "flamingo:pages",
-          data: {
-            route: "/pinned",
-            contentType: "text/html; charset=utf-8",
-            theme: "flamingo",
-            body: "<!doctype html><html><head><title>Pinned</title></head><body><h1>Pinned</h1></body></html>",
-          },
-        },
-      ]);
+      });
 
       const siteUrl = `https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}`;
       const fetchPage = async (routePath: string) => {
@@ -5393,12 +5361,43 @@ match /approvals/{approvalId} {
       expect(customized.html).toContain("--ring:#2563eb;");
       expect(customized.html).toContain(".acme-banner { letter-spacing: 0.02em; }");
 
-      // 4. Per-page modes: `theme: "none"` skips injection; `theme: "flamingo"` ignores org overrides.
+      // 4. Site manifest theme modes: `theme: "none"` skips injection; `theme: "flamingo"` ignores org overrides.
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: {
+          "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
+          "raw.html": "<!doctype html><html><head><title>Raw</title></head><body><h1>Raw</h1></body></html>",
+        },
+        manifest: { theme: "none" },
+      });
       const rawPage = await fetchPage("/raw");
       expect(rawPage.html).not.toContain('id="flamingo-theme"');
+
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: {
+          "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
+          "pinned.html": "<!doctype html><html><head><title>Pinned</title></head><body><h1>Pinned</h1></body></html>",
+        },
+        manifest: { theme: "flamingo" },
+      });
       const pinnedPage = await fetchPage("/pinned");
       expect(pinnedPage.html).toContain("--primary:oklch(0.69 0.21 355);");
       expect(pinnedPage.html).not.toContain("#2563eb");
+
+      // Restore default org theme inheritance before resetting org theme
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: {
+          "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
+        },
+      });
 
       // 5. Org admin resets back to native Flamingo default; ETag advances monotonically.
       const reset = await callMcp(adminTok.access_token, "org_manage", { action: "set_theme", theme: null });
@@ -5495,16 +5494,8 @@ match /approvals/{approvalId} {
       scopes: ["*"],
     };
 
-    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-      route: "/",
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body><h1>Architecture</h1><svg id='arch-svg'></svg></body></html>",
-    });
-    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-      route: "/clean",
-      contentType: "text/html; charset=utf-8",
-      comments: false,
-      body: "<!doctype html><html><body><h1>Clean</h1></body></html>",
+    await deployTestSiteDo(dbStub, ownerAuth, {
+      "index.html": "<!doctype html><html><body><h1>Architecture</h1><svg id='arch-svg'></svg></body></html>",
     });
 
     // 1. Verify generic page-bridge bundle serves cleanly (and retired extension-sdk bundle is gone)
@@ -5588,6 +5579,12 @@ match /approvals/{approvalId} {
     expect(sandboxHtmlRes.status).toBe(200);
     expect(await sandboxHtmlRes.text()).toContain("/__flamingo/page-bridge.js");
 
+    await deployTestSiteDo(
+      dbStub,
+      ownerAuth,
+      { "clean.html": "<!doctype html><html><body><h1>Clean</h1></body></html>" },
+      { manifest: { comments: false } },
+    );
     const cleanShellRes = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/clean`, {
       headers: { Authorization: `Bearer ${ownerKey}` },
     });
@@ -5599,6 +5596,10 @@ match /approvals/{approvalId} {
     const cleanSandboxRes = await SELF.fetch(`https://flamingo.test${cleanSandboxMatch![1]!}`);
     expect(cleanSandboxRes.status).toBe(200);
     expect(await cleanSandboxRes.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
+    // Restore comments-enabled index.html
+    await deployTestSiteDo(dbStub, ownerAuth, {
+      "index.html": "<!doctype html><html><body><h1>Architecture</h1><svg id='arch-svg'></svg></body></html>",
+    });
 
     // 4. Mutual distrust over Cap'n Web (`site()` vs `comments()` capabilities)
     const origFetch = globalThis.fetch;
@@ -5907,15 +5908,9 @@ match /approvals/{approvalId} {
     const ownerShellAuth = { ...ownerAuth, surface: "comments" as const };
     const bindingAuth = { ...peerAuth, bindingId: "MODERATOR" };
 
-    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-      route: "/",
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body><h1>Public Home</h1></body></html>",
-    });
-    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
-      route: "/secret",
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body><h1>Secret Page</h1></body></html>",
+    await deployTestSiteDo(dbStub, ownerAuth, {
+      "index.html": "<!doctype html><html><body><h1>Public Home</h1></body></html>",
+      "secret.html": "<!doctype html><html><body><h1>Secret Page</h1></body></html>",
     });
 
     // H1 + M2: Forged `author` and `resolvedBy` are unconditionally overwritten server-side
@@ -6026,91 +6021,6 @@ match /approvals/{approvalId} {
     })) as unknown as RecordEnvelope;
     expect(bindingThread.id).toBeTruthy();
 
-    // H2: Comments are gated on the database's own `flamingo:pages` Security Rules
-    await dbStub.rulesApply(ownerAuth, {
-      rules: `
-function isOwner() {
-  return request.auth != null && request.auth.token.flamingo.is_owner == true;
-}
-match /flamingo:pages/{pageId} {
-  allow get: if isOwner() || resource.data.route == "/";
-}
-      `.trim(),
-    });
-    const secretThread = (await dbStub.createRecord(ownerShellAuth, "flamingo:comments", {
-      route: "/secret",
-      status: "open",
-      anchor: { type: "page" },
-      body: "Owner secret discussion",
-    })) as unknown as RecordEnvelope;
-    // Non-owner cannot read or create comments on `/secret`
-    await expect(Promise.resolve(dbStub.getRecord(peerAuth, secretThread.path))).rejects.toThrow(/RULE_DENIED/);
-    await expect(
-      Promise.resolve(
-        dbStub.createRecord(peerShellAuth, "flamingo:comments", {
-          route: "/secret",
-          status: "open",
-          anchor: { type: "page" },
-          body: "Unauthorized secret comment",
-        }),
-      ),
-    ).rejects.toThrow(/RULE_DENIED/);
-    // Unfiltered query includes `/secret` thread -> denied ("rules are not filters"), while filtered to `/` succeeds
-    await expect(
-      Promise.resolve(
-        dbStub.queryRecords(peerAuth, {
-          collection: "flamingo:comments",
-          collectionGroup: false,
-          recursive: false,
-          limit: 50,
-          explain: false,
-        }),
-      ),
-    ).rejects.toThrow(/RULE_DENIED/);
-    const publicOnly = (await dbStub.queryRecords(peerAuth, {
-      collection: "flamingo:comments",
-      collectionGroup: false,
-      recursive: false,
-      where: { route: "/" },
-      limit: 50,
-      explain: false,
-    })) as unknown as QueryResponse;
-    expect(publicOnly.records.length).toBeGreaterThan(0);
-
-    // Restricting ALL pages to owners blocks non-owners from reading or creating any comments
-    await dbStub.rulesApply(ownerAuth, {
-      rules: `
-function isOwner() {
-  return request.auth != null && request.auth.token.flamingo.is_owner == true;
-}
-match /flamingo:pages/{pageId} {
-  allow get: if isOwner();
-}
-      `.trim(),
-    });
-    await expect(
-      Promise.resolve(
-        dbStub.queryRecords(peerAuth, {
-          collection: "flamingo:comments",
-          collectionGroup: false,
-          recursive: false,
-          where: { route: "/" },
-          limit: 50,
-          explain: false,
-        }),
-      ),
-    ).rejects.toThrow(/RULE_DENIED/);
-    await expect(
-      Promise.resolve(
-        dbStub.createRecord(peerShellAuth, "flamingo:comments", {
-          route: "/",
-          status: "open",
-          anchor: { type: "page" },
-          body: "Blocked when pages are owner-only",
-        }),
-      ),
-    ).rejects.toThrow(/RULE_DENIED/);
-
     const ownerPreviewToken = await mintSitePreviewToken(env, {
       orgId,
       databaseId: dbId,
@@ -6193,82 +6103,6 @@ match /flamingo:pages/{pageId} {
       // 6. Tampered token is rejected with 401
       const badGet = await SELF.fetch(`${asset.url}tampered`);
       expect(badGet.status).toBe(401);
-    } finally {
-      globalThis.fetch = origFetch;
-    }
-  });
-
-  it("lints HTML pages on create, update, batch, and partial assets_edit with ignoreHtmlErrors override", async () => {
-    const ctx = await bootstrapOrgAndDb("html-lint");
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
-      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
-
-    try {
-      const openDb = () =>
-        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
-          .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
-          .database(ctx.databaseId);
-
-      // 1. Inline broken HTML page is rejected on create
-      await expect(
-        openDb().create("flamingo:pages", {
-          route: "/broken.html",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><div><span></div>",
-        }),
-      ).rejects.toThrow(/html\.mismatched-closing-tag/);
-
-      // 2. Explicit ignoreHtmlErrors: true overrides and publishes anyway
-      const forced = await openDb().create(
-        "flamingo:pages",
-        {
-          route: "/broken.html",
-          contentType: "text/html; charset=utf-8",
-          body: "<!doctype html><div><span></div>",
-        },
-        { ignoreHtmlErrors: true },
-      );
-      expect(forced.data.route).toBe("/broken.html");
-
-      // 3. Asset-backed valid HTML page succeeds, then partial `editAsset` breaking the HTML is rejected!
-      const uploadRes = await SELF.fetch(
-        `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=index.html`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${ctx.ownerKey}`,
-            "Content-Type": "text/html; charset=utf-8",
-          },
-          body: "<!doctype html><html><head><title>OK</title></head><body><main><h1>Hello</h1></main></body></html>",
-        },
-      );
-      expect(uploadRes.status).toBe(201);
-      const uploaded = (await uploadRes.json()) as { assetId: string };
-
-      const pageRec = await openDb().create("flamingo:pages", {
-        route: "/index.html",
-        contentType: "text/html; charset=utf-8",
-        asset: { $asset: uploaded.assetId },
-      });
-
-      // Partial edit that introduces an unclosed <script> or external CDN script is rejected!
-      await expect(
-        openDb().editAsset({
-          path: pageRec.path,
-          field: "asset",
-          edits: [{ target: "<h1>Hello</h1>", replacement: '<h1>Hello</h1><script src="https://evil.cdn/x.js"></script>' }],
-        }),
-      ).rejects.toThrow(/html\.external-script-blocked/);
-
-      // Partial edit with ignoreHtmlErrors: true overrides and commits cleanly!
-      const overridden = await openDb().editAsset({
-        path: pageRec.path,
-        field: "asset",
-        edits: [{ target: "<h1>Hello</h1>", replacement: '<h1>Hello</h1><script src="https://evil.cdn/x.js"></script>' }],
-        ignoreHtmlErrors: true,
-      });
-      expect(overridden.replacements).toBe(1);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -6568,12 +6402,13 @@ match /flamingo:pages/{pageId} {
       });
       expect(renamed.name).toBe("customer-portal");
 
-      // 3. Populate data-plane records, hosted page, and checkpoint
+      // 3. Populate data-plane records, hosted site via Git, and checkpoint
       await openDb().create("tasks", { title: "ordinary data plane record" });
-      await openDb().create("flamingo:pages", {
-        route: "/",
-        contentType: "text/html; charset=utf-8",
-        body: "<!doctype html><html><body><h1>Portal</h1></body></html>",
+      await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: { "index.html": "<!doctype html><html><body><h1>Portal</h1></body></html>" },
       });
       await openDb().admin().checkpoint("pre-launch");
 
@@ -6582,9 +6417,9 @@ match /flamingo:pages/{pageId} {
       expect(summary.database.name).toBe("customer-portal");
       expect(summary.database.folderId).toBe(folder.id);
       expect(summary.database.folderName).toBe("Apps");
-      expect(summary.totalRecords).toBe(2);
+      expect(summary.totalRecords).toBe(1);
       expect(summary.collections.map((c) => c.path)).toContain("tasks");
-      expect(summary.pages).toEqual([{ route: "/", contentType: "text/html; charset=utf-8" }]);
+      expect(summary.pages).toEqual([{ route: "/index.html", contentType: "text/html; charset=utf-8" }]);
 
       // 5. Sharded per-DB audit log captures control-plane events & mirrored lifecycle events,
       //    and explicitly excludes ordinary data-plane writes (`tasks/...`)
@@ -6593,7 +6428,7 @@ match /flamingo:pages/{pageId} {
       expect(dbActions).toContain("database.create");
       expect(dbActions).toContain("database.move");
       expect(dbActions).toContain("database.rename");
-      expect(dbActions).toContain("pages.publish");
+      expect(dbActions).toContain("git.push");
       expect(dbActions).toContain("checkpoint.create");
       expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
 
@@ -7011,9 +6846,9 @@ match /flamingo:pages/{pageId} {
           operations: [
             {
               op: "create",
-              collection: "flamingo:pages",
+              collection: "docs",
               id: "home",
-              data: { route: "/", contentType: "text/html", asset: { $asset: asset.assetId } },
+              data: { title: "Home", asset: { $asset: asset.assetId } },
             },
           ],
         }),
@@ -7023,7 +6858,7 @@ match /flamingo:pages/{pageId} {
       const readAssetRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/assets_read`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ databaseId: createdDb.id, path: "flamingo:pages/home" }),
+        body: JSON.stringify({ databaseId: createdDb.id, path: "docs/home" }),
       });
       expect(readAssetRes.status).toBe(200);
       expect((await readAssetRes.json()) as { content?: string }).toMatchObject({

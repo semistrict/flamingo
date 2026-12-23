@@ -69,7 +69,6 @@ const assetsEditCommand: CliCommand = {
     field: { type: "string", valueName: "name", description: "Field name containing the $asset (default 'asset')" },
     edits: { type: "string", valueName: "json", description: "JSON array of { target, replacement, replaceAll? } (@<file> or -)" },
     "if-version": { type: "string", valueName: "number", description: "Optimistic concurrency version" },
-    "ignore-html-errors": { type: "boolean", description: "Override HTML lint/validation errors when editing an HTML page" },
     input: { type: "string", valueName: "json", description: "The whole input as JSON (@<file>, or - for stdin)" },
   },
   async run(ctx, { positionals: [posPath], options }) {
@@ -90,7 +89,6 @@ const assetsEditCommand: CliCommand = {
     }
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
     if (ifVersion !== undefined) input.ifVersion = ifVersion;
-    if (options["ignore-html-errors"] === true) input.ignoreHtmlErrors = true;
     if (input.databaseId === undefined) input.databaseId = await requireDatabaseId(ctx);
     else if (typeof input.databaseId === "string" && !input.databaseId.startsWith("db_")) {
       input.databaseId = await ctx.resolveDatabaseId(input.databaseId);

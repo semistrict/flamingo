@@ -68,7 +68,6 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
       absolutizeAssetUrls(
         await dbStub(auth, input.databaseId).batch(auth, input.operations, {
           idempotencyKey: input.idempotencyKey,
-          ignoreHtmlErrors: input.ignoreHtmlErrors,
         }),
         origin,
       ),
@@ -127,7 +126,6 @@ export function buildRecordsRulesBackend(ctx: BackendContext): RecordsRulesMetho
         field: input.field ?? "asset",
         edits: input.edits,
         ifVersion: input.ifVersion,
-        ignoreHtmlErrors: input.ignoreHtmlErrors,
       }),
     docsGet: async (slug) => ({ slug, markdown: getEmbeddedDoc(slug) }),
   };

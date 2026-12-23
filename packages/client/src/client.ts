@@ -212,7 +212,7 @@ export class FlamingoClient {
 
   async batch(
     operations: BatchOperation[],
-    options?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    options?: { idempotencyKey?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return runBatch(this.transport, this.ledger, operations, options);
   }

@@ -23,6 +23,7 @@ import {
   resolvePrimaryOrigin,
   resolveSessionCookieDomain,
 } from "../src/lib/site-url.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 import {
   clearOrgSlugCache,
   evictOrgSlugEdgeCache,
@@ -67,16 +68,9 @@ async function publishSimpleSite(
     await orgStub.setDatabaseSlug(db.id, opts.dbSlug);
   }
   const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, db.id));
-  await dbStub.createRecord(
-    t.owner,
-    "flamingo:pages",
-    {
-      route: "/",
-      contentType: "text/html; charset=utf-8",
-      body: `<!doctype html><h1>${opts?.heading ?? label}</h1>`,
-    },
-    { id: "index" },
-  );
+  await deployTestSiteDo(dbStub, t.owner, {
+    "index.html": `<!doctype html><h1>${opts?.heading ?? label}</h1>`,
+  });
   const { apiKey } = await orgStub.issueApiKey({
     principalId: t.member.uid!,
     principalType: "user",
@@ -638,7 +632,8 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       dbGrants: ["*"],
     });
     const db = await orgStub.createDatabase({ name: "Portal", ownerId: userId });
-    await env.DATABASE_DO.getByName(doNames.database(orgId, db.id)).createRecord(
+    await deployTestSiteDo(
+      env.DATABASE_DO.getByName(doNames.database(orgId, db.id)),
       {
         orgId,
         principalType: "user",
@@ -651,13 +646,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
         claims: { name: "Alice Subdomain" },
         scopes: ["*"],
       },
-      "flamingo:pages",
-      {
-        route: "/",
-        contentType: "text/html; charset=utf-8",
-        body: "<!doctype html><h1>Acme Subdomain Portal</h1>",
-      },
-      { id: "index" },
+      { "index.html": "<!doctype html><h1>Acme Subdomain Portal</h1>" },
     );
 
     // Deliberately omit PUBLIC_ORIGIN to verify M2: resolveAppOrigin routes through resolvePrimaryOrigin.
@@ -854,7 +843,8 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(otherDb.slug).toBe("taken-app");
     expect(db.slug).toBe("initial-portal");
 
-    await env.DATABASE_DO.getByName(doNames.database(orgId, db.id)).createRecord(
+    await deployTestSiteDo(
+      env.DATABASE_DO.getByName(doNames.database(orgId, db.id)),
       {
         orgId,
         principalType: "user",
@@ -867,13 +857,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
         claims: { name: "Owner" },
         scopes: ["*"],
       },
-      "flamingo:pages",
-      {
-        route: "/",
-        contentType: "text/html; charset=utf-8",
-        body: "<!doctype html><h1>Ops Hub Live</h1>",
-      },
-      { id: "index" },
+      { "index.html": "<!doctype html><h1>Ops Hub Live</h1>" },
     );
 
     const subEnv: Env = {

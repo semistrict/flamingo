@@ -1,12 +1,8 @@
 import {
   FlamingoError,
-  isCommentsPath,
-  MAX_DOCUMENT_BYTES,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import type { PageAliasChange, PageSlugBatchState } from "../database-page-slugs.ts";
 import { assertPreparedVersion } from "./prepare.ts";
 import type {
   DatabaseWritesDependencies,
@@ -17,15 +13,12 @@ import type {
 
 /**
  * Inside the write transaction: verify pre-read versions against current SQLite state,
- * stage every create/update/delete (including page slug normalization and `_inTransaction` hooks),
+ * stage every create/update/delete (including `_inTransaction` hooks),
  * and authorize all operations with full pre-batch (`get`/`exists`) and post-batch
  * (`getAfter`/`existsAfter`) document visibility.
  */
 export function stageAndAuthorizeBatchSync(
-  deps: Pick<
-    DatabaseWritesDependencies,
-    "getRecordSync" | "pageSlugs" | "sitesStore" | "rulesStore"
-  >,
+  deps: Pick<DatabaseWritesDependencies, "getRecordSync" | "rulesStore">,
   hydrated: AuthContext,
   preparedOps: PreparedBatchOp[],
   preReads: Map<string, RecordEnvelope | null>,
@@ -53,56 +46,12 @@ export function stageAndAuthorizeBatchSync(
   const getCurrent = (path: string) => (batchAfter.has(path) ? batchAfter.get(path)! : batchBefore.get(path)!);
 
   const stagedOps: StagedBatchOp[] = [];
-  let pageSlugBatch: PageSlugBatchState | null = null;
-  const ensurePageSlugBatch = (): PageSlugBatchState => {
-    pageSlugBatch ??= deps.pageSlugs.beginBatchSync();
-    return pageSlugBatch;
-  };
-
-  const normalizePageStage = (
-    docId: string,
-    data: Record<string, unknown>,
-    before: RecordEnvelope | null,
-    rawPatch?: Record<string, unknown>,
-  ): { data: Record<string, unknown>; dataJson: string; pageAliasChange?: PageAliasChange } => {
-    const normalized = deps.pageSlugs.normalizePageWriteSync({
-      pageId: docId,
-      data,
-      before,
-      ...(rawPatch ? { rawPatch } : {}),
-      batchState: ensurePageSlugBatch(),
-    });
-    const dataJson = JSON.stringify(normalized.data);
-    if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
-      throw new FlamingoError(
-        "DOCUMENT_TOO_LARGE",
-        before ? "Updated document JSON exceeds 1 MiB limit." : "Document JSON exceeds 1 MiB limit.",
-      );
-    }
-    const pageAliasChange =
-      normalized.oldRouteToAlias || normalized.reclaimedRoute
-        ? {
-            ...(normalized.oldRouteToAlias ? { oldRouteToAlias: normalized.oldRouteToAlias } : {}),
-            ...(normalized.reclaimedRoute ? { reclaimedRoute: normalized.reclaimedRoute } : {}),
-          }
-        : undefined;
-    return { data: normalized.data, dataJson, ...(pageAliasChange ? { pageAliasChange } : {}) };
-  };
 
   for (const item of preparedOps) {
     const current = getCurrent(item.path);
     if (item.op === "create") {
       if (current) {
         throw new FlamingoError("VERSION_CONFLICT", `Document '${item.path}' already exists.`);
-      }
-      let data = item.prepared.data;
-      let dataJson = item.dataJson;
-      let pageAliasChange: PageAliasChange | undefined;
-      if (item.col.collectionPath === RESERVED_PAGES_COLLECTION) {
-        const norm = normalizePageStage(item.id, data, null);
-        data = norm.data;
-        dataJson = norm.dataJson;
-        pageAliasChange = norm.pageAliasChange;
       }
       const created: RecordEnvelope = {
         id: item.id,
@@ -115,15 +64,14 @@ export function stageAndAuthorizeBatchSync(
         sessionId: hydrated.session?.id ?? null,
         createdBy: item.createdBy,
         updatedBy: item.updatedBy,
-        data,
+        data: item.prepared.data,
       };
       batchAfter.set(item.path, created);
       stagedOps.push({
         op: item,
         before: null,
         after: created,
-        dataJson,
-        ...(pageAliasChange ? { pageAliasChange } : {}),
+        dataJson: item.dataJson,
       });
     } else if (item.op === "update") {
       if (!current) {
@@ -137,29 +85,19 @@ export function stageAndAuthorizeBatchSync(
         );
       }
       opts?._inTransaction?.(current);
-      let data = item.prepared.data;
-      let dataJson = item.dataJson;
-      let pageAliasChange: PageAliasChange | undefined;
-      if (item.parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) {
-        const norm = normalizePageStage(item.parsedDoc.id, data, current, item.rawData);
-        data = norm.data;
-        dataJson = norm.dataJson;
-        pageAliasChange = norm.pageAliasChange;
-      }
       const updated: RecordEnvelope = {
         ...current,
         version: current.version + 1,
         updatedAt: nowIso,
         updatedBy: item.updatedBy,
-        data,
+        data: item.prepared.data,
       };
       batchAfter.set(item.path, updated);
       stagedOps.push({
         op: item,
         before: current,
         after: updated,
-        dataJson,
-        ...(pageAliasChange ? { pageAliasChange } : {}),
+        dataJson: item.dataJson,
       });
     } else {
       if (!current) {
@@ -170,9 +108,6 @@ export function stageAndAuthorizeBatchSync(
           details: { expectedVersion: item.ifVersion, actualVersion: current.version },
         });
       }
-      if (item.parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) {
-        ensurePageSlugBatch().stageDelete(item.parsedDoc.id);
-      }
       batchAfter.set(item.path, null);
       stagedOps.push({ op: item, before: current, after: null });
     }
@@ -181,30 +116,6 @@ export function stageAndAuthorizeBatchSync(
   // Authorize every operation with full visibility of both pre-batch (`get`/`exists`) and
   // final post-batch (`getAfter`/`existsAfter`) document states.
   for (const staged of stagedOps) {
-    if (isCommentsPath(staged.op.path)) {
-      if (staged.before) {
-        const beforeRoute = deps.sitesStore.resolveCommentRouteSync(
-          staged.op.path,
-          staged.before.data,
-          batchBefore,
-        );
-        deps.sitesStore.assertCommentsPageAccessSync(hydrated, beforeRoute, {
-          path: staged.op.path,
-          method: staged.op.op,
-        });
-      }
-      if (staged.after) {
-        const afterRoute = deps.sitesStore.resolveCommentRouteSync(
-          staged.op.path,
-          staged.after.data,
-          batchAfter,
-        );
-        deps.sitesStore.assertCommentsPageAccessSync(hydrated, afterRoute, {
-          path: staged.op.path,
-          method: staged.op.op,
-        });
-      }
-    }
     deps.rulesStore.rulesForPath(staged.op.path).assertAllowed({
       method: staged.op.op,
       path: staged.op.path,

@@ -168,13 +168,6 @@ export async function editRecordAsset(
   }
   const { content, replacements } = applyAssetTextEdits(sourceText, input.edits);
 
-  // Lint/validate resulting HTML when partially editing a `flamingo:pages` HTML asset
-  await ctx.deps.validatePageHtmlIfNeeded(existingRec.collection, existingRec.data, {
-    ignoreHtmlErrors: input.ignoreHtmlErrors,
-    assetText: content,
-    mimeType: assetRow.mime_type,
-  });
-
   const newBytes = new TextEncoder().encode(content);
   if (newBytes.byteLength > MAX_EDITABLE_ASSET_BYTES) {
     throw new FlamingoError(
@@ -194,8 +187,6 @@ export async function editRecordAsset(
   const patch = buildAssetFieldUpdatePatch(existingRec.data, input.field, newAssetId);
   const updatedRecord = await ctx.deps.updateRecord(auth, existingRec.path, patch, {
     ifVersion: input.ifVersion ?? existingRec.version,
-    // Already validated above against `content` (or explicitly overridden by caller)
-    ignoreHtmlErrors: true,
   });
 
   return {

@@ -49,7 +49,7 @@ export function createCollectionHandle<TData extends Record<string, unknown> = R
 
     create: async (
       data: Record<string, unknown>,
-      options?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+      options?: { id?: string; idempotencyKey?: string },
     ): Promise<RecordEnvelope<TData>> => {
       const resolved = hasAssetUpload(data)
         ? ((await resolveAssets(data, deps.uploadAsset)) as Record<string, unknown>)
@@ -80,7 +80,7 @@ export function createCollectionHandle<TData extends Record<string, unknown> = R
     update: async (
       id: string,
       patch: Record<string, unknown>,
-      options?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+      options?: { ifVersion?: number; idempotencyKey?: string },
     ): Promise<RecordEnvelope<TData>> => {
       const resolved = hasAssetUpload(patch)
         ? ((await resolveAssets(patch, deps.uploadAsset)) as Record<string, unknown>)
@@ -258,7 +258,7 @@ export async function runBatch(
   transport: FlamingoTransport,
   ledger: MutationLedger,
   operations: BatchOperation[],
-  options?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+  options?: { idempotencyKey?: string },
 ): Promise<{ results: unknown[]; commitSeq?: number }> {
   // Do not inject random IDs when an idempotencyKey is set, or retries will hash differently.
   const preserveRequestHash = Boolean(options?.idempotencyKey);

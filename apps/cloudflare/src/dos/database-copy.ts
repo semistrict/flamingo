@@ -6,7 +6,6 @@ import {
   parseBindingDefinition,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuditActor,
   type AuthContext,
   type BatchOperation,
@@ -32,7 +31,6 @@ import {
   extractDbRefs,
   isDatabaseOwner,
   mapDbRefs,
-  sha256Hex,
   stripSecrets,
 } from "@flamingo/core";
 import type { AuditLogStore } from "./audit-log.ts";
@@ -114,14 +112,23 @@ export interface DatabaseCopyDependencies {
   openCopySource(
     orgId: string,
     databaseId: string,
-  ): { exportCopyPage(cursor: string | null, reader: AuthContext | null): Promise<DatabaseCopyPage> };
+  ): {
+    exportCopyPage(cursor: string | null, reader: AuthContext | null): Promise<DatabaseCopyPage>;
+    exportGitSiteSnapshot(): Promise<{ ref: string; files: Array<{ path: string; body: Uint8Array }> } | null>;
+  };
   createRecord(
     auth: AuthContext,
     rawCollection: string,
     rawData: Record<string, unknown>,
-    opts?: { id?: string; _copy?: boolean; _deferSiteSync?: boolean },
+    opts?: { id?: string; _copy?: boolean; _quiet?: boolean },
   ): Promise<unknown>;
   batch(auth: AuthContext, operations: BatchOperation[]): Promise<unknown>;
+  commitSiteFiles(input: {
+    ref?: string;
+    files: ReadonlyMap<string, Uint8Array | string>;
+    message?: string;
+    syncOrg?: boolean;
+  }): Promise<void>;
   syncSiteSummaryToOrg(meta: Pick<DatabaseCopyMeta, "orgId" | "databaseId">): Promise<void>;
 }
 
@@ -304,7 +311,7 @@ export class DatabaseCopyStore {
         await this.deps.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), {
           id: record.id,
           _copy: true,
-          _deferSiteSync: true,
+          _quiet: true,
         });
       }
       result.records += page.records.length;
@@ -318,6 +325,19 @@ export class DatabaseCopyStore {
       });
     }
     result.assets = copiedAssets.size;
+    const siteSnapshot = await source.exportGitSiteSnapshot();
+    if (siteSnapshot && siteSnapshot.files.length > 0) {
+      const siteFiles = new Map<string, Uint8Array>();
+      for (const file of siteSnapshot.files) {
+        siteFiles.set(file.path, file.body);
+      }
+      await this.deps.commitSiteFiles({
+        ref: siteSnapshot.ref,
+        files: siteFiles,
+        message: "Copy hosted site",
+        syncOrg: false,
+      });
+    }
     await this.deps.syncSiteSummaryToOrg(meta);
     return result;
   }
@@ -381,7 +401,7 @@ export class DatabaseCopyStore {
     for (const { id, api } of payload.apis) {
       await this.deps.createRecord(auth, RESERVED_APIS_COLLECTION, api as unknown as Record<string, unknown>, {
         id,
-        _deferSiteSync: true,
+        _quiet: true,
       });
     }
 
@@ -393,30 +413,45 @@ export class DatabaseCopyStore {
       });
       await this.deps.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
         id: binding.name,
-        _deferSiteSync: true,
+        _quiet: true,
       });
     }
 
-    // 5. Write hosted site files (`flamingo:pages`); sync `hasSite` & `siteRoute` to OrgDO once.
-    for (const page of payload.pages) {
-      const pageId = `pg_${(await sha256Hex(page.route)).slice(0, 20)}`;
-      const data: Record<string, unknown> = {
-        route: page.route,
-        ...(page.title !== undefined ? { title: page.title } : {}),
-        ...(page.slug !== undefined ? { slug: page.slug } : {}),
-        contentType: page.contentType,
-        body: page.body,
-        ...(page.spaFallback ? { spaFallback: true } : {}),
-        ...(page.hideChrome !== undefined ? { hideChrome: page.hideChrome } : {}),
-        ...(page.theme !== undefined ? { theme: page.theme } : {}),
-        ...(page.cacheControl !== undefined ? { cacheControl: page.cacheControl } : {}),
-      };
-      await this.deps.createRecord(auth, RESERVED_PAGES_COLLECTION, data, {
-        id: pageId,
-        _deferSiteSync: true,
-      });
+    // 5. Commit starter hosted site files to Git (`refs/heads/main`) and sync `hasSite` & `siteRoute` to OrgDO.
+    if (payload.pages.length > 0) {
+      const files = new Map<string, string>();
+      const siteConfig: Record<string, unknown> = { dir: "pages" };
+      for (const page of payload.pages) {
+        const cleanRoute = page.route.replace(/^\/+/, "");
+        const relPath =
+          !cleanRoute
+            ? "pages/index.html"
+            : cleanRoute.endsWith("/")
+              ? `pages/${cleanRoute}index.html`
+              : cleanRoute.includes(".")
+                ? `pages/${cleanRoute}`
+                : `pages/${cleanRoute}.html`;
+        files.set(relPath, page.body);
+        if (page.hideChrome !== undefined && siteConfig.hideChrome === undefined) {
+          siteConfig.hideChrome = page.hideChrome;
+        }
+        if (page.theme !== undefined && siteConfig.theme === undefined) {
+          siteConfig.theme = page.theme;
+        }
+        if (page.cacheControl !== undefined && siteConfig.cacheControl === undefined) {
+          siteConfig.cacheControl = page.cacheControl;
+        }
+        if (page.spaFallback === true && siteConfig.spa === undefined) {
+          siteConfig.spa = true;
+        }
+      }
+      if (Object.keys(siteConfig).length > 1) {
+        files.set("flamingo.jsonc", JSON.stringify({ site: siteConfig }, null, 2));
+      }
+      await this.deps.commitSiteFiles({ files, message: "Seed starter site", syncOrg: true });
+    } else {
+      await this.deps.syncSiteSummaryToOrg(meta);
     }
-    await this.deps.syncSiteSummaryToOrg(meta);
   }
 }
 

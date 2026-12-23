@@ -44,6 +44,129 @@ export function hashGitObject(type: GitObjectType, content: Uint8Array): string 
   return hash.digest("hex");
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/** Build a canonical Git blob object from UTF-8 text or raw bytes. */
+export function createGitBlob(content: Uint8Array | string): GitObject {
+  const bytes = typeof content === "string" ? encoder.encode(content) : content;
+  return { oid: hashGitObject("blob", bytes), type: "blob", content: bytes };
+}
+
+/**
+ * Build a canonical Git tree object from entries, sorted according to Git's tree-entry ordering
+ * (directories compare as `name + "/"`).
+ */
+export function createGitTree(entries: ReadonlyArray<ParsedTreeEntry>): GitObject {
+  const sorted = [...entries].sort((a, b) => {
+    const aKey = a.mode === "40000" || a.mode === "040000" ? `${a.name}/` : a.name;
+    const bKey = b.mode === "40000" || b.mode === "040000" ? `${b.name}/` : b.name;
+    return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+  });
+
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+  for (const entry of sorted) {
+    // Git strips leading zero on tree directory modes ("040000" -> "40000").
+    const normalizedMode = entry.mode === "040000" ? "40000" : entry.mode;
+    const prefix = encoder.encode(`${normalizedMode} ${entry.name}\0`);
+    const rawOid = hexToBytes(entry.oid);
+    chunks.push(prefix, rawOid);
+    totalLength += prefix.byteLength + rawOid.byteLength;
+  }
+
+  const content = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    content.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { oid: hashGitObject("tree", content), type: "tree", content };
+}
+
+/** Build a canonical Git commit object. */
+export function createGitCommit(input: {
+  tree: string;
+  parents?: readonly string[];
+  author?: string;
+  committer?: string;
+  message: string;
+  timestampSec?: number;
+}): GitObject {
+  const ts = Math.floor(input.timestampSec ?? Date.now() / 1000);
+  const author = input.author ?? "Flamingo <flamingo@local>";
+  const committer = input.committer ?? author;
+  const lines = [`tree ${input.tree}`];
+  for (const parent of input.parents ?? []) {
+    lines.push(`parent ${parent}`);
+  }
+  lines.push(`author ${author} ${ts} +0000`);
+  lines.push(`committer ${committer} ${ts} +0000`);
+  lines.push("");
+  lines.push(input.message.endsWith("\n") ? input.message : `${input.message}\n`);
+  const content = encoder.encode(lines.join("\n"));
+  return { oid: hashGitObject("commit", content), type: "commit", content };
+}
+
+/**
+ * Convert a flat map of slash-separated relative paths (e.g. `"index.html"`, `"assets/app.js"`)
+ * into canonical Git blob and tree objects, returning the root tree OID and all objects to store.
+ */
+export function buildGitTreeFromFiles(
+  files: ReadonlyMap<string, Uint8Array | string> | Readonly<Record<string, Uint8Array | string>>,
+): { rootTreeOid: string; objects: GitObject[] } {
+  interface DirNode {
+    dirs: Map<string, DirNode>;
+    files: Map<string, GitObject>;
+  }
+  const root: DirNode = { dirs: new Map(), files: new Map() };
+  const byOid = new Map<string, GitObject>();
+
+  const entries = files instanceof Map ? [...files.entries()] : Object.entries(files);
+  for (const [rawPath, body] of entries) {
+    const clean = String(rawPath).replace(/^\/+|\/+$/g, "");
+    if (!clean) continue;
+    const segments = clean.split("/").filter(Boolean);
+    if (segments.some((s: string) => s === "." || s === "..")) continue;
+    let node = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const dirName = segments[i]!;
+      let child = node.dirs.get(dirName);
+      if (!child) {
+        child = { dirs: new Map(), files: new Map() };
+        node.dirs.set(dirName, child);
+      }
+      node = child;
+    }
+    const fileName = segments[segments.length - 1]!;
+    const blob = createGitBlob(body);
+    byOid.set(blob.oid, blob);
+    node.files.set(fileName, blob);
+  }
+
+  const buildDir = (node: DirNode): GitObject => {
+    const treeEntries: ParsedTreeEntry[] = [];
+    for (const [name, child] of node.dirs) {
+      const subtree = buildDir(child);
+      treeEntries.push({ mode: "40000", name, oid: subtree.oid });
+    }
+    for (const [name, blob] of node.files) {
+      treeEntries.push({ mode: "100644", name, oid: blob.oid });
+    }
+    const tree = createGitTree(treeEntries);
+    byOid.set(tree.oid, tree);
+    return tree;
+  };
+
+  const rootTree = buildDir(root);
+  return { rootTreeOid: rootTree.oid, objects: [...byOid.values()] };
+}
+
 export interface ParsedCommit {
   tree: string | null;
   parents: string[];

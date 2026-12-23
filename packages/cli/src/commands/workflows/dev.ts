@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { FlamingoError } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { connectFlamingo } from "../../connection.ts";
-import { pushPagesDirectory } from "../../pages.ts";
+import { pushSiteDirectoryToGitDeploy } from "../../git-deploy.ts";
 import { syncProject, watchProjectDirectory, type SyncSection } from "../../project.ts";
 import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { deriveProjectDatabaseName } from "./project.ts";
@@ -106,10 +106,11 @@ const devCommand: CliCommand = {
     const runSyncOnce = async (initial: boolean) => {
       if (!preflight) {
         if (pagesDirOverride && (await isDir(pagesDirOverride))) {
-          return await pushPagesDirectory(connection, emulator.databaseId, pagesDirOverride, {
-            spa: true,
-            prune: options.prune === true,
-            ignoreHtmlErrors: options["no-lint"] === true,
+          return await pushSiteDirectoryToGitDeploy({
+            gitUrl: emulator.gitUrl,
+            token: owner.oauthToken,
+            dir: pagesDirOverride,
+            manifest: { spa: true },
           });
         }
         return null;
@@ -127,41 +128,37 @@ const devCommand: CliCommand = {
       }
 
       // Skip `bindings` in local emulator (bindings emulation is intentionally omitted)
-      // and skip `pages` when `--upstream` is proxying directly and pagesDir does not exist.
+      // and serve static pages via Git `refs/flamingo/deploy`.
       const sections: SyncSection[] = ["rules", "apis", "template"];
       if (initial && options.seed === true) sections.push("seed");
-
-      const configuredPagesDir = pagesDirOverride ?? resolve(targetDir, activeManifest?.pages?.dir ?? "pages");
-      const hasPagesDir = await isDir(configuredPagesDir);
-      if (!pagesDirOverride && (!upstream || hasPagesDir)) {
-        sections.push("pages");
-      }
 
       const syncRes = await syncProject(connection, emulator.databaseId, targetDir, {
         prune: options.prune === true,
         seed: initial && options.seed === true,
         noCheckpoint: true,
-        ignoreHtmlErrors: options["no-lint"] === true,
         only: sections,
         env: ctx.io.env,
       });
 
-      if (pagesDirOverride && hasPagesDir) {
-        const pagesRes = await pushPagesDirectory(connection, emulator.databaseId, pagesDirOverride, {
-          spa: activeManifest?.pages?.spa ?? true,
-          hideChrome: activeManifest?.pages?.hideChrome,
-          theme: activeManifest?.pages?.theme,
-          cacheControl: activeManifest?.pages?.cacheControl,
-          alwaysAsset: activeManifest?.pages?.alwaysAsset,
+      const configuredPagesDir = pagesDirOverride ?? resolve(targetDir, activeManifest?.pages?.dir ?? "pages");
+      const hasPagesDir = await isDir(configuredPagesDir);
+      if (hasPagesDir && (!upstream || Boolean(pagesDirOverride))) {
+        const siteDeploy = await pushSiteDirectoryToGitDeploy({
+          gitUrl: emulator.gitUrl,
+          token: owner.oauthToken,
+          dir: configuredPagesDir,
           ignore: activeManifest?.pages?.ignore,
-          routes: activeManifest?.pages?.routes,
-          prune: options.prune === true,
-          ignoreHtmlErrors: options["no-lint"] === true || activeManifest?.pages?.lint === false,
+          manifest: {
+            spa: activeManifest?.pages?.spa ?? true,
+            hideChrome: activeManifest?.pages?.hideChrome,
+            theme: activeManifest?.pages?.theme,
+            cacheControl: activeManifest?.pages?.cacheControl,
+          },
         });
         return {
           ...syncRes,
-          hasChanges: syncRes.hasChanges || pagesRes.uploaded > 0 || pagesRes.pruned > 0,
-          pages: pagesRes,
+          hasChanges: syncRes.hasChanges || siteDeploy.filesCount > 0,
+          siteDeploy,
         };
       }
       return syncRes;

@@ -1,20 +1,19 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { lintPageHtml, sha256Hex } from "@flamingo/core";
+import { sha256Hex } from "@flamingo/core";
 import {
   FlamingoError,
   parseJsonc,
   resolveOrgTheme,
-  RESERVED_PAGES_COLLECTION,
   type ActiveRulesBundle,
   type DatabaseTemplateInfo,
   type InstalledBinding,
   type RecordEnvelope,
   type RulesDiagnostic,
 } from "@flamingo/protocol";
+const LEGACY_PAGES_COLLECTION = "flamingo:pages";
 import { runCli, type TransportFactory } from "./cli.ts";
 import { deriveProjectDatabaseName } from "./commands/workflows/project.ts";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
@@ -486,7 +485,7 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
 
     // Verify per-route override reached flamingo:pages
     const liveDb = mock.dbs.get("db_live")!;
-    const embedRec = [...liveDb.records.values()].find((r) => r.collection === RESERVED_PAGES_COLLECTION && r.data.route === "/embed.html");
+    const embedRec = [...liveDb.records.values()].find((r) => r.collection === LEGACY_PAGES_COLLECTION && r.data.route === "/embed.html");
     expect(embedRec?.data.hideChrome).toBe(true);
     expect(embedRec?.data.theme).toBe("none");
 
@@ -697,61 +696,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(missing.stderr).toContain("Binding 'GONE' source file 'bindings/gone.js' not found");
   });
 
-  it("rejects invalid HTML on `sync` and `pages push` by default, and allows `--no-lint` / `pages.lint: false` override", async () => {
-    const mock = makeMockBackend();
-    const projectDir = join(tmpDir, "bad-html-app");
-    await mkdir(join(projectDir, "pages"), { recursive: true });
-    await writeFile(
-      join(projectDir, "flamingo.jsonc"),
-      `{
-  "schemaVersion": 1,
-  "name": "bad-html-app",
-  "pages": { "dir": "pages", "spa": true },
-}
-`,
-    );
-    await writeFile(
-      join(projectDir, "pages", "index.html"),
-      '<!doctype html><div><span></div><script src="https://cdn.example.com/x.js"></script>\n',
-    );
-
-    // Default `sync` rejects with clear HTML diagnostics and does not create a checkpoint or mutate
-    const blocked = await run(["sync", projectDir, "--db", "db_live"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(blocked.code).toBe(1);
-    expect(blocked.stderr).toContain("html.mismatched-closing-tag");
-    expect(blocked.stderr).toContain("html.external-script-blocked");
-    expect(blocked.stderr).toContain("--no-lint");
-    expect(mock.dbs.get("db_live")!.checkpoints.length).toBe(0);
-
-    // Override with `--no-lint` succeeds
-    const forced = await run(["sync", projectDir, "--db", "db_live", "--no-lint"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(forced.code).toBe(0);
-    expect(JSON.parse(forced.stdout).pages.uploaded).toBe(1);
-
-    // Or override via `pages.lint: false` in flamingo.jsonc
-    await writeFile(
-      join(projectDir, "flamingo.jsonc"),
-      `{
-  "schemaVersion": 1,
-  "name": "bad-html-app",
-  "pages": { "dir": "pages", "spa": true, "lint": false },
-}
-`,
-    );
-    const viaManifest = await run(["diff", projectDir, "--db", "db_live"], {
-      transport: mock.transport,
-      fetch: mock.mockFetch,
-    });
-    expect(viaManifest.code).toBe(0);
-    expect(JSON.parse(viaManifest.stdout).hasChanges).toBe(false);
-  });
-
   it("stops a sync whose rules `rules_plan` finds invalid, before any checkpoint or change", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "invalid-rules-app");
@@ -766,15 +710,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(blocked.stderr).toContain("Unknown function 'nope'. (line 2, column 22)");
     expect(live.calls).toEqual(["rules_plan"]);
     expect(live.checkpoints).toEqual([]);
-  });
-
-  it("validates existing repo example HTML pages with zero errors", async () => {
-    for (const rel of ["../../../examples/agent-board/site/index.html", "../../../examples/github-desk/index.html"]) {
-      const html = await readFile(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
-      const res = lintPageHtml(html);
-      expect(res.errors, `${rel} had unexpected HTML lint errors`).toEqual([]);
-      expect(res.valid).toBe(true);
-    }
   });
 
   it("syncs, diffs idempotently, and pulls connection-backed APIs", async () => {

@@ -3,7 +3,6 @@ import {
   parseCollectionPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   toFlamingoError,
   validateQueryLimit,
   type AuthContext,
@@ -60,7 +59,7 @@ export async function inspectOverview(
 
   const activePresence = await deps.liveQuery.listPresence();
 
-  const siteSummary = deps.sitesStore.computeSiteSummarySync();
+  const siteSummary = await deps.gitStore.computeSiteSummary();
   let initialRecords: DatabaseInspectorOverview["initialRecords"];
   if (opts?.includeInitialRecords) {
     const sorted = [...collections].sort((a, b) => {
@@ -170,13 +169,7 @@ export async function summarizeDatabase(
     )
     .toArray();
 
-  const pages: Array<{ route: string; contentType: string }> = [];
-  for (const { data } of deps.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION], { orderBy: "id ASC", limit: 100 })) {
-    if (typeof data.route === "string") {
-      pages.push({ route: data.route, contentType: typeof data.contentType === "string" ? data.contentType : "text/html" });
-    }
-  }
-  pages.sort((a, b) => a.route.localeCompare(b.route));
+  const pages = await deps.gitStore.listSitePages();
 
   const apis = deps.sql
     .exec<{ id: string }>(

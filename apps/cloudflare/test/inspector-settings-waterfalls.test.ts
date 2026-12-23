@@ -1,6 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { doNames, RESERVED_PAGES_COLLECTION, type AuthContext } from "@flamingo/protocol";
+import { doNames, type AuthContext } from "@flamingo/protocol";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 import { resolveAuthFromBouncerSession } from "../src/auth.ts";
 import { readBouncerSession, type FlamingoSession } from "../src/bouncer.ts";
 import type { Env } from "../src/env.ts";
@@ -117,10 +118,8 @@ async function seedInspectorDatabase(sub: string, orgId: string) {
   const auth = ownerAuthFor(created.orgId, created.ownerId);
   const dbStub = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
 
-  await dbStub.createRecord(auth, RESERVED_PAGES_COLLECTION, {
-    route: "/",
-    contentType: "text/html; charset=utf-8",
-    body: "<!doctype html><html><body>Home</body></html>",
+  await deployTestSiteDo(dbStub, auth, {
+    "index.html": "<!doctype html><html><body>Home</body></html>",
   });
   await dbStub.createRecord(auth, "items", { title: "Widget Alpha", sku: "W-1" }, { id: "item_1" });
   await dbStub.createRecord(

@@ -12,7 +12,7 @@ describe("command discovery hints", () => {
   it.each([
     ["view edit strt", "view edit start"],
     ["records mutte", "records mutate"],
-    ["pgaes push", "pages push"],
+    ["rulse push", "rules push"],
   ])("suggests a valid invocation for %s", async (input, expected) => {
     const result = await offline(...input.split(" "));
     expect(result.code).toBe(1);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { doNames } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 import {
   clearBouncerIdentityCaches,
   invalidateBouncerOrgSlugCache,
@@ -11,7 +12,7 @@ import {
   setCachedBouncerOrgSlug,
   syncBouncerIdentityToDos,
 } from "../src/bouncer/identity.ts";
-import { deriveOrgId } from "../src/identity-ids.ts";
+import { deriveOrgId, deriveUserId } from "../src/identity-ids.ts";
 import {
   createBouncerOrg,
   deleteBouncerOrgAsApp,
@@ -344,20 +345,24 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
       const dbMeta = (await createDbRes.json()) as { id: string; slug: string };
       expect(await env.ORG_DO.getByName(doNames.org(flamingoOrgId)).getOrgSlug()).toBe("old-team");
 
-      // Publish a root page so `/s/<orgSlug>/<dbSlug>/` serves 200 end-to-end
-      const pageRes = await SELF.fetch(
-        `${APP_ORIGIN}/api/console/databases/${encodeURIComponent(dbMeta.id)}/pages`,
+      // Deploy a root page via Git so `/s/<orgSlug>/<dbSlug>/` serves 200 end-to-end
+      const ownerUid = await deriveUserId(BOUNCER_ISSUER, "usr_rename_admin");
+      await deployTestSiteDo(
+        env.DATABASE_DO.getByName(doNames.database(flamingoOrgId, dbMeta.id)),
         {
-          method: "POST",
-          headers: sameOriginHeaders(cookie, true),
-          body: JSON.stringify({
-            route: "/index.html",
-            contentType: "text/html; charset=utf-8",
-            body: "<!doctype html><h1>Ops Board</h1>",
-          }),
+          orgId: flamingoOrgId,
+          principalType: "user",
+          uid: ownerUid,
+          issuer: BOUNCER_ISSUER,
+          member: { id: `mem_${flamingoOrgId}:${ownerUid}`, roles: ["admin"], dbGrants: ["*"] },
+          dbRoles: ["owner"],
+          agent: null,
+          session: null,
+          claims: { name: "Admin" },
+          scopes: ["*"],
         },
+        { "index.html": "<!doctype html><h1>Ops Board</h1>" },
       );
-      expect(pageRes.status).toBe(201);
 
       // `/s/old-team/<dbSlug>/` resolves immediately from the primed Worker routing cache (zero listOrgs calls)
       const oldSiteRes = await SELF.fetch(`${APP_ORIGIN}/s/old-team/${dbMeta.slug}/`, {

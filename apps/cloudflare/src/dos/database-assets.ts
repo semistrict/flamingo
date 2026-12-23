@@ -25,11 +25,8 @@ import {
   copyAsset,
   copySource,
   forgetDeclaredHashesSync,
-  getAssetMimeTypeSync,
   listRecentAssetsSync,
   purgeAllAssets,
-  readTextIfEditable,
-  resolveAssetForPage,
   summarizeAssetsSync,
 } from "./assets/storage.ts";
 import { editRecordAsset, readRecordAssetText } from "./assets/text-edit.ts";
@@ -92,18 +89,6 @@ export class DatabaseAssetsStore {
 
   summarizeAssetsSync(): { count: number; totalBytes: number } {
     return summarizeAssetsSync(this.ctx);
-  }
-
-  getAssetMimeTypeSync(assetId: string): string | null {
-    return getAssetMimeTypeSync(this.ctx, assetId);
-  }
-
-  resolveAssetForPage(assetId: string): Promise<{ mimeType: string; object: StoredObjectRef } | null> {
-    return resolveAssetForPage(this.ctx, assetId);
-  }
-
-  readTextIfEditable(assetId: string): Promise<string | null> {
-    return readTextIfEditable(this.ctx, assetId);
   }
 
   /* ----------------------------- Worker-Signed Object & Multipart Handlers ----------------------------- */

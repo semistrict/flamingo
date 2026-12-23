@@ -6,7 +6,8 @@ import { confirmDestructiveAction } from "../../agent-context.ts";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, PROJECT_CONFIG_FILENAMES, updateConfigFile } from "../../config.ts";
-import { loadProject, syncProject, validateProjectOffline } from "../../project.ts";
+import { pushSiteDirectoryToGitDeploy, type PushSiteToGitDeployResult } from "../../git-deploy.ts";
+import { loadProject, syncProject, validateProjectOffline, type SyncSection } from "../../project.ts";
 import { readProjectManifestOnly, runProjectPagesBuild } from "../../project/build.ts";
 import { deriveProjectDatabaseName } from "./project.ts";
 
@@ -409,13 +410,15 @@ const deployCommand: CliCommand = {
 
     if (isDryRun) {
       await runBuildIfNeeded();
+      const nonPageSections: SyncSection[] = ["rules", "apis", "bindings", "template"];
+      if (options.seed === true) nonPageSections.push("seed");
       const syncPreview = await syncProject(connection, databaseId, targetDir, {
         dryRun: true,
         prune: options.prune === true,
         force: isForce,
         seed: options.seed === true,
         noCheckpoint: true,
-        ignoreHtmlErrors: options["no-lint"] === true,
+        only: nonPageSections,
         env: ctx.io.env,
         fetch: ctx.fetch,
       });
@@ -433,9 +436,9 @@ const deployCommand: CliCommand = {
       return;
     }
 
-    // 1. Push Git source FIRST so non-fast-forward conflicts fail before mutating live pages.
+    // 1. Push Git source FIRST so non-fast-forward conflicts fail before mutating live site.
+    const token = await ctx.resolveToken();
     if (!skipPush) {
-      const token = await ctx.resolveToken();
       const refspec = `${isForce ? "+" : ""}HEAD:${targetRef}`;
       ctx.io.stderr(`Pushing ${commit.slice(0, 12)} → ${gitStatus.gitUrl} (${targetRef})...`);
       const pushRes = await runGit(
@@ -476,20 +479,45 @@ const deployCommand: CliCommand = {
     // 2. Build compiled output (`pages.build`) if configured and not already run.
     await runBuildIfNeeded();
 
-    // 3. Sync compiled output, rules, indexes, APIs, and bindings to the live database.
+    // 3. Push compiled static output (if present) directly to `refs/flamingo/deploy`.
+    const loadedForDeploy = await loadProject(targetDir);
+    let siteDeploy: PushSiteToGitDeployResult | undefined;
+    if (loadedForDeploy.pagesDir) {
+      const existingDeployRef = gitStatus.refs.find((r) => r.name === "refs/flamingo/deploy")?.oid;
+      siteDeploy = await pushSiteDirectoryToGitDeploy({
+        gitUrl: gitStatus.gitUrl,
+        token,
+        dir: loadedForDeploy.pagesDir,
+        ...(existingDeployRef ? { oldOid: existingDeployRef } : {}),
+        ignore: loadedForDeploy.manifest.pages?.ignore,
+        manifest: {
+          sourceCommit: commit,
+          spa: loadedForDeploy.manifest.pages?.spa,
+          hideChrome: loadedForDeploy.manifest.pages?.hideChrome,
+          theme: loadedForDeploy.manifest.pages?.theme,
+          cacheControl: loadedForDeploy.manifest.pages?.cacheControl,
+        },
+        message: `Deploy ${commit.slice(0, 12)}`,
+        fetch: ctx.fetch,
+      });
+    }
+
+    // 4. Sync rules, indexes, APIs, bindings, template, and optional seed to the live database.
+    const nonPageSections: SyncSection[] = ["rules", "apis", "bindings", "template"];
+    if (options.seed === true) nonPageSections.push("seed");
     const syncRes = await syncProject(connection, databaseId, targetDir, {
       dryRun: false,
       prune: options.prune === true,
       force: isForce,
       seed: options.seed === true,
       noCheckpoint: options["no-checkpoint"] === true,
-      ignoreHtmlErrors: options["no-lint"] === true,
+      only: nonPageSections,
       isNewDatabase,
       env: ctx.io.env,
       fetch: ctx.fetch,
     });
 
-    // 4. Stamp deployed commit SHA on the database (enforcing ancestry check unless --force).
+    // 5. Stamp deployed commit SHA on the database (enforcing ancestry check unless --force).
     const deployInfo = await connection.call("database_manage", {
       action: "record_deploy",
       databaseId,
@@ -508,6 +536,7 @@ const deployCommand: CliCommand = {
       ref: targetRef,
       pushed: !skipPush,
       ...(isNewDatabase ? { createdDatabase: true } : {}),
+      ...(siteDeploy ? { siteDeploy } : {}),
       deploy: deployInfo,
       sync: syncRes,
       siteUrl,

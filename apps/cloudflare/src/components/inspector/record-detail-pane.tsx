@@ -11,7 +11,7 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { isReservedPath, RESERVED_PAGES_COLLECTION } from "@flamingo/protocol";
+import { isReservedPath } from "@flamingo/protocol";
 import type { CollectionNode } from "@/lib/collection-tree.ts";
 import {
   sanitizeRecordDataForDuplicate,
@@ -229,22 +229,6 @@ export function RecordDetailPane({
               <Badge variant="secondary" className="font-mono text-[10px]">
                 v{selectedRecord.version}
               </Badge>
-              {selectedRecord.collection === RESERVED_PAGES_COLLECTION && selectedRecord.route && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  render={
-                    <a
-                      href={`${siteBaseUrl}${selectedRecord.route.startsWith("/") ? selectedRecord.route : `/${selectedRecord.route}`}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    />
-                  }
-                >
-                  <ExternalLink className="size-3" />
-                  <span>Preview {selectedRecord.route}</span>
-                </Button>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">

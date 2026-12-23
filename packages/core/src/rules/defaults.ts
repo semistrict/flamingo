@@ -5,8 +5,7 @@ import { prepareRulesBundle, type PreparedRulesBundle } from "./flamingo.ts";
  * every document (including the hosted site); only the database's owners can write. Writes need
  * no rule because owners bypass Security Rules.
  */
-export const DEFAULT_RULES_SOURCE = `// Every member of this database's organization can read every document,
-// including the hosted site under /flamingo:pages.
+export const DEFAULT_RULES_SOURCE = `// Every member of this database's organization can read every document.
 // Writes need no rule: the database's owners bypass Security Rules,
 // and everyone else is denied.
 match /{document=**} {

@@ -5,7 +5,6 @@ import {
   doNames,
   RESERVED_BINDINGS_COLLECTION,
   RESERVED_COMMENTS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type BindingSchedule,
   type LiveQueryServerFrame,
@@ -13,6 +12,7 @@ import {
 import { PRE_AUTH_HEADER } from "../src/realtime-headers.ts";
 import { env } from "./env.ts";
 import { holdAlarms } from "./encryption-helpers.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 async function bootstrapDatabase(label: string) {
   const orgId = createId("org");
@@ -140,21 +140,18 @@ async function openRealtimeSocket(
 }
 
 describe("DatabaseDO WebSocket live invalidation pushes", () => {
-  it("pushes { op: 'invalidate', areas } to authenticated inspector sockets when flamingo:pages, bindings, comments, or records change", async () => {
+  it("pushes { op: 'invalidate', areas } to authenticated inspector sockets when Git site deploys, bindings, comments, or records change", async () => {
     const ctx = await bootstrapDatabase("invalidation-records");
     const inspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
 
     try {
-      // 1. Creating a hosted page pushes "pages" + "meta" + "audit"
-      await ctx.dbStub.createRecord(
-        ctx.ownerAuth,
-        RESERVED_PAGES_COLLECTION,
-        { route: "/", contentType: "text/html", body: "<h1>Hello</h1>" },
-        { id: "home" },
-      );
+      // 1. Deploying a hosted site via Git pushes "meta" + "audit"
+      await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
+        "index.html": "<h1>Hello</h1>",
+      });
       const pageFrame = await inspector.reader.nextInvalidation();
-      expect(pageFrame.areas).toEqual(expect.arrayContaining(["pages", "meta"]));
-      expect(pageFrame.seq).toBeGreaterThan(0);
+      expect(pageFrame.areas).toEqual(expect.arrayContaining(["meta", "audit"]));
+      expect(pageFrame.seq).toBeGreaterThanOrEqual(0);
 
       // 2. Creating a stored binding pushes "bindings" + "meta"
       await ctx.dbStub.createRecord(
@@ -306,12 +303,9 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
     const guestReader = createWsReader(guestWs);
 
     try {
-      await ctx.dbStub.createRecord(
-        ctx.ownerAuth,
-        RESERVED_PAGES_COLLECTION,
-        { route: "/", contentType: "text/html", body: "<h1>Site</h1>" },
-        { id: "home" },
-      );
+      await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
+        "index.html": "<h1>Site</h1>",
+      });
       await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, ["editor"]);
       await ctx.dbStub.rulesApply(ctx.ownerAuth, {
         rules: "match /items/{id} { allow read: if request.auth != null; }",
@@ -319,7 +313,7 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
 
       // Inspector socket receives all three control-plane invalidations
       const f1 = await inspector.reader.nextInvalidation();
-      expect(f1.areas).toEqual(expect.arrayContaining(["pages"]));
+      expect(f1.areas).toEqual(expect.arrayContaining(["meta", "audit"]));
       const f2 = await inspector.reader.nextInvalidation();
       expect(f2.areas).toEqual(expect.arrayContaining(["roles", "audit"]));
       const f3 = await inspector.reader.nextInvalidation();

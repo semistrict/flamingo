@@ -83,13 +83,8 @@ export interface DatabaseAssetsDependencies {
     auth: AuthContext,
     rawPath: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; ignoreHtmlErrors?: boolean },
+    opts?: { ifVersion?: number },
   ): Promise<RecordEnvelope>;
-  validatePageHtmlIfNeeded(
-    collectionPath: string,
-    data: Record<string, unknown>,
-    opts?: { ignoreHtmlErrors?: boolean; assetText?: string; mimeType?: string },
-  ): Promise<void>;
 }
 
 /** Narrow internal context passed to `assets/` submodule helpers. */

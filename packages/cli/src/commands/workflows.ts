@@ -7,7 +7,6 @@ import { PROJECT_COMMANDS } from "./workflows/project.ts";
 import { STARTERS_COMMANDS } from "./workflows/starters.ts";
 import { CLI_META_COMMANDS } from "./workflows/cli-meta.ts";
 import { DOCS_COMMANDS } from "./workflows/docs.ts";
-import { PAGES_COMMANDS } from "./workflows/pages.ts";
 import { COMMENTS_COMMANDS } from "./workflows/comments.ts";
 import { INBOX_COMMANDS } from "./workflows/inbox.ts";
 import { SITES_COMMANDS } from "./workflows/sites.ts";
@@ -31,7 +30,6 @@ export {
   type DoctorReport,
 } from "./workflows/doctor.ts";
 export { INSPECTOR_TABS } from "./workflows/open.ts";
-export { formatPagesPushOutput } from "./workflows/pages.ts";
 export {
   checkSites,
   type CheckSitesOptions,
@@ -71,7 +69,6 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...STARTERS_COMMANDS,
   ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,
-  ...PAGES_COMMANDS,
   ...COMMENTS_COMMANDS,
   ...INBOX_COMMANDS,
   ...SITES_COMMANDS,

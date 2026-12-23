@@ -128,8 +128,8 @@ match /secrets/{secret} {
         await env.DB.update(created.path, { text: "hello" });
         const { records } = await env.DB.query({ collection: "notes" });
         const secret = await env.DB.get("secrets/s1").then(() => "read", (err) => [err.name, err.code]);
-        const page = await env.DB.create("flamingo:pages", { html: "x" }).then(() => "wrote", (err) => err.code);
-        return { texts: records.map((r) => r.data.text), secret, page };
+        const apiWrite = await env.DB.create("flamingo:apis", { name: "x" }).then(() => "wrote", (err) => err.code);
+        return { texts: records.map((r) => r.data.text), secret, page: apiWrite };
       }`,
     });
     expect(res.result).toEqual({ texts: ["hello"], secret: ["FlamingoError", "RULE_DENIED"], page: "FORBIDDEN_SCOPE" });

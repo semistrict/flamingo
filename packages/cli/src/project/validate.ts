@@ -1,4 +1,4 @@
-import { formatHtmlLintSummary, isHtmlPage, lintPageHtml, prepareRulesBundle } from "@flamingo/core";
+import { prepareRulesBundle } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
 import { collectSiteFiles } from "../pages.ts";
 import { loadProject, loadSeedDocuments } from "./load.ts";
@@ -75,27 +75,6 @@ export async function validateProjectOffline(
   let pagesOut: OfflineProjectValidationResult["pages"];
   if (wantPages && project.pagesDir) {
     const files = await collectSiteFiles(project.pagesDir, manifest.pages?.ignore ?? []);
-    const ignoreHtml = options.ignoreHtmlErrors === true || manifest.pages?.lint === false;
-    const decoder = new TextDecoder();
-    if (!ignoreHtml) {
-      for (const file of files) {
-        const override = manifest.pages?.routes?.[file.route];
-        const contentType = override?.contentType ?? file.contentType;
-        if (isHtmlPage({ contentType, route: file.route })) {
-          const lint = lintPageHtml(decoder.decode(file.bytes));
-          if (!lint.valid) {
-            throw new FlamingoError(
-              "INVALID_QUERY",
-              `HTML validation failed:\n${formatHtmlLintSummary(lint.errors, file.route)}`,
-              {
-                details: { route: file.route, errors: lint.errors, warnings: lint.warnings },
-                hint: "Fix the HTML lint errors above, or pass --no-lint to override.",
-              },
-            );
-          }
-        }
-      }
-    }
     pagesOut = { count: files.length, routes: files.map((f) => f.route) };
   }
 

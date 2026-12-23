@@ -36,7 +36,6 @@ describe("@flamingo/mcp", () => {
       "logs_read",
       "assets_read",
       "assets_write",
-      "pages_manage",
       "comments_manage",
       "pages_preview",
       "connections_catalog",
@@ -88,7 +87,6 @@ describe("@flamingo/mcp", () => {
       "records_watch",
       "logs_read",
       "assets_read",
-      "pages_manage",
       "comments_manage",
       "pages_preview",
       "apis_manage",
@@ -99,7 +97,7 @@ describe("@flamingo/mcp", () => {
     ]);
 
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_write", "docs_get"]);
-    expect(await toolNames(testAuth(["data:write"]))).toContain("pages_manage");
+    expect(await toolNames(testAuth(["data:write"]))).not.toContain("pages_manage");
     expect(await toolNames(testAuth(["data:write"]))).toContain("comments_manage");
   });
 
@@ -268,55 +266,6 @@ describe("@flamingo/mcp", () => {
     expect(routeOnly.isError).toBe(true);
     expect(JSON.parse((routeOnly.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
       error: { code: "INVALID_QUERY" },
-    });
-  });
-
-  it("nudges agents to call pages_preview when mutating or editing flamingo:pages", async () => {
-    const client = await connect({
-      backend: stubBackend({
-        recordsMutate: async () => ({ results: [{ op: "create" }] }),
-        assetsEdit: async () => ({ version: 2, replacements: 1 }),
-      }),
-      auth: testAuth(["*"]),
-    });
-
-    const pageWrite = await client.callTool({
-      name: "records_mutate",
-      arguments: {
-        databaseId: "db_1",
-        operations: [
-          {
-            op: "create",
-            collection: "flamingo:pages",
-            data: { route: "/dashboard", contentType: "text/html; charset=utf-8", body: "<h1>Hi</h1>" },
-          },
-        ],
-      },
-    });
-    expect(JSON.parse((pageWrite.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
-      next: expect.stringContaining('pages_preview({ databaseId: "db_1", route: "/dashboard" })'),
-    });
-
-    const regularWrite = await client.callTool({
-      name: "records_mutate",
-      arguments: {
-        databaseId: "db_1",
-        operations: [{ op: "create", collection: "tasks", data: { title: "Ship" } }],
-      },
-    });
-    expect(JSON.parse((regularWrite.content as Array<{ text: string }>)[0]!.text)).not.toHaveProperty("next");
-
-    const pageAssetEdit = await client.callTool({
-      name: "assets_write",
-      arguments: {
-        databaseId: "db_1",
-        action: "edit",
-        path: "flamingo:pages/pg_1",
-        edits: [{ target: "a", replacement: "b" }],
-      },
-    });
-    expect(JSON.parse((pageAssetEdit.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
-      next: expect.stringContaining('pages_preview({ databaseId: "db_1", route: "/" })'),
     });
   });
 });

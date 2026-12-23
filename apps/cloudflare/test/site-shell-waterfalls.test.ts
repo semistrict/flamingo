@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   doNames,
   FlamingoError,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type DatabaseTemplateInfo,
 } from "@flamingo/protocol";
@@ -18,6 +17,7 @@ import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
 import { env as realEnv } from "./env.ts";
 import { setup } from "./code-setup.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 function extractShellConfig(html: string): ShellConfig {
   const escapedId = SHELL_CONFIG_ELEMENT_ID.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -269,10 +269,8 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
 
   it("computes viewerIsOwner accurately inside DatabaseDO.resolveSitePage for owner, member, and roleSimulation and reflects MemberDO starred state", async () => {
     const t = await setup("site-shell-owner-sim");
-    await t.dbStub.createRecord(t.owner, RESERVED_PAGES_COLLECTION, {
-      route: "/",
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body>Hello</body></html>",
+    await deployTestSiteDo(t.dbStub, t.owner, {
+      "index.html": "<!doctype html><html><body>Hello</body></html>",
     });
 
     // 1. Real DatabaseDO.resolveSitePage returns viewerIsOwner=true for DB owner (even when auth.dbRoles is empty!)
@@ -353,7 +351,8 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string };
       const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
-      await realDb.createRecord(
+      await deployTestSiteDo(
+        realDb,
         {
           orgId: created.orgId,
           uid: created.ownerId,
@@ -366,8 +365,7 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
           agent: null,
           session: null,
         },
-        RESERVED_PAGES_COLLECTION,
-        { route: "/", contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>Hi</body></html>" },
+        { "index.html": "<!doctype html><html><body>Hi</body></html>" },
       );
 
       const unstarredRes = await SELF.fetch(`${APP_ORIGIN}/sites/${created.orgId}/${created.id}/`, {
@@ -482,7 +480,8 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
       const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
-      await realDb.createRecord(
+      await deployTestSiteDo(
+        realDb,
         {
           orgId: created.orgId,
           uid: created.ownerId,
@@ -495,8 +494,7 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
           agent: null,
           session: null,
         },
-        RESERVED_PAGES_COLLECTION,
-        { route: "/", contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>Hub</body></html>" },
+        { "index.html": "<!doctype html><html><body>Hub</body></html>" },
       );
 
       // Clear isolate slug cache so route resolution must hit Bouncer listOrgs.
@@ -810,7 +808,8 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
       expect(createDbRes.status).toBe(201);
       const created = (await createDbRes.json()) as { id: string; orgId: string; ownerId: string; slug: string };
       const realDb = realEnv.DATABASE_DO.getByName(doNames.database(created.orgId, created.id));
-      await realDb.createRecord(
+      await deployTestSiteDo(
+        realDb,
         {
           orgId: created.orgId,
           uid: created.ownerId,
@@ -823,8 +822,7 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
           agent: null,
           session: null,
         },
-        RESERVED_PAGES_COLLECTION,
-        { route: "/", contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>M2</body></html>" },
+        { "index.html": "<!doctype html><html><body>M2</body></html>" },
       );
 
       // 2. Sign in a fresh viewerSub (not yet in isolate `provisioned` cache so ORG_DO.initOrg runs).

@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { compileRules, isHtmlPage, lintPageHtml } from "@flamingo/core";
+import { compileRules } from "@flamingo/core";
 import {
   createId,
   doNames,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
-  RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type QueryResponse,
 } from "@flamingo/protocol";
@@ -109,13 +108,13 @@ describe("Built-in Day-1 Starter Gallery", () => {
   it.each(BUILTIN_STARTERS)(
     "instantiates starter '$slug' into a fresh DatabaseDO with valid rules, seed data, UI kit HTML, APIs, and bindings",
     async (starter) => {
-      // 1. Rules compile cleanly and all HTML pages pass lint + include Flamingo UI kit.
+      // 1. Rules compile cleanly and all HTML pages include Flamingo UI kit.
       expect(compileRules(starter.rules).diagnostics).toEqual([]);
-      const htmlPages = starter.pages.filter((p) => isHtmlPage({ contentType: p.contentType, route: p.route }));
+      const htmlPages = starter.pages.filter(
+        (p) => p.contentType.toLowerCase().includes("text/html") || p.route === "/" || p.route.endsWith(".html"),
+      );
       expect(htmlPages.length).toBeGreaterThan(0);
       for (const page of htmlPages) {
-        const lint = lintPageHtml(page.body);
-        expect(lint.errors, `${starter.slug}${page.route} HTML lint errors`).toEqual([]);
         expect(page.body, `${starter.slug}${page.route} missing ui.css`).toContain("/__flamingo/ui.css");
         expect(page.body, `${starter.slug}${page.route} missing ui.js`).toContain("/__flamingo/ui.js");
       }
@@ -157,15 +156,14 @@ describe("Built-in Day-1 Starter Gallery", () => {
         expect(stored, `missing seed doc ${doc.collection}/${doc.id}`).not.toBeNull();
       }
 
-      // 5. All hosted site pages are stored in flamingo:pages and index resolves.
-      const pagesRes = (await dbStub.queryRecords(owner, {
-        collection: RESERVED_PAGES_COLLECTION,
-        collectionGroup: false,
-        recursive: false,
-        limit: 100,
-        explain: false,
-      })) as unknown as QueryResponse;
-      expect(pagesRes.records.length).toBe(starter.pages.length);
+      // 5. All hosted site pages are committed to Git and index resolves.
+      const siteSummary = await dbStub.getSiteSummary();
+      expect(siteSummary.hasSite).toBe(true);
+      expect(siteSummary.siteRoute).toBe("/");
+      const indexPage = await dbStub.resolveSitePage(owner, "/");
+      expect(indexPage).not.toBeNull();
+      const summary = await backend.databaseSummary(owner, { databaseId: created.id });
+      expect(summary.pages.length).toBe(starter.pages.length);
 
       // 6. All declared outside APIs are installed in flamingo:apis.
       if (starter.apis.length > 0) {

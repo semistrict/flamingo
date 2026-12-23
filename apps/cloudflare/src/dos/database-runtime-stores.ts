@@ -20,7 +20,6 @@ import { DatabaseRolesStore } from "./database-roles.ts";
 import { DatabaseRulesStore } from "./database-rules.ts";
 import { DatabaseSchedulesStore } from "./database-schedules.ts";
 import { DatabaseSessionsStore } from "./database-sessions.ts";
-import { DatabaseSitesStore } from "./database-sites.ts";
 import { DatabaseWritesStore } from "./database-writes.ts";
 
 export interface DatabaseRuntimeStoreHooks {
@@ -70,7 +69,6 @@ export interface DatabaseRuntimeStores {
   apisRuntime: DatabaseApisRuntimeStore;
   bindingsStore: DatabaseBindingsStore;
   schedulesStore: DatabaseSchedulesStore;
-  sitesStore: DatabaseSitesStore;
   queryRunner: DatabaseQueryRunner;
   writes: DatabaseWritesStore;
 }
@@ -89,7 +87,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
   let rolesStore!: DatabaseRolesStore;
   let rulesStore!: DatabaseRulesStore;
   let identity!: DatabaseIdentityStore;
-  let sitesStore!: DatabaseSitesStore;
   let queryRunner!: DatabaseQueryRunner;
   let writes!: DatabaseWritesStore;
 
@@ -119,8 +116,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     rules: () => rulesStore.rules(),
     getRecordSync,
     updateRecord: (auth, rawPath, patch, opts) => writes.updateRecord(auth, rawPath, patch, opts),
-    validatePageHtmlIfNeeded: (collectionPath, data, opts) =>
-      sitesStore.validatePageHtmlIfNeeded(collectionPath, data, opts),
   });
 
   const liveQuery = new DatabaseLiveQuery({
@@ -193,11 +188,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
     actorFromAuth,
     getRecordSync,
-    canAccessCommentsPageSync: (auth, docPath, recordData, batchState) =>
-      sitesStore.canAccessCommentsPageSync(
-        auth,
-        sitesStore.resolveCommentRouteSync(docPath, recordData, batchState),
-      ),
     checkIdempotencySync: (auth, key, requestHash) => core.idempotency.checkSync(auth, key, requestHash),
     saveIdempotencySync: (auth, key, requestHash, response) =>
       core.idempotency.saveSync(auth, key, requestHash, response),
@@ -255,29 +245,10 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
-  sitesStore = new DatabaseSitesStore({
-    env,
-    records: core.records,
-    assetsStore,
-    pageSlugs: core.pageSlugs,
-    rulesStore,
-    logs: core.logs,
-    bindingsStore,
-    getMetaValue: meta.get,
-    getMetaOrThrow: hooks.getMetaOrThrow,
-    ...authDeps,
-    actorFromAuth,
-    hydrateLiveParticipants: (record) => identity.hydrateLiveParticipants(record),
-    getRecordSync,
-    ...quota,
-  });
-
   queryRunner = new DatabaseQueryRunner({
-    records: core.records,
     query: core.query,
     assetsStore,
     rulesStore,
-    sitesStore,
     liveQuery,
     ...authDeps,
     hydrateLiveParticipants: (record) => identity.hydrateLiveParticipants(record),
@@ -296,11 +267,10 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     indexes: core.indexes,
     changeLog: core.changeLog,
     liveQuery,
-    pageSlugs: core.pageSlugs,
     pageApis: core.pageApis,
     rulesStore,
     rolesStore,
-    sitesStore,
+    bindingsStore,
     sessions,
     audit: core.audit,
     ...authDeps,
@@ -328,7 +298,6 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     apisRuntime,
     bindingsStore,
     schedulesStore,
-    sitesStore,
     queryRunner,
     writes,
   };

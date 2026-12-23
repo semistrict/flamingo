@@ -8,7 +8,7 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Project Sync (flamingo.jsonc)",
   "Local Emulator & Dev",
   "Docs & Agent Skills (Offline)",
-  "Hosted Sites (flamingo:pages)",
+  "Hosted Sites",
   "Realtime Watch",
   "Logs & Errors",
   "Records",
@@ -73,7 +73,7 @@ export function overviewHelp(commands: readonly CliCommand[]): string {
     const cmds = grouped.get(category);
     if (!cmds || cmds.length === 0) continue;
     sections.push("", `${category}:`);
-    if (category === "Hosted Sites (flamingo:pages)") sections.push("  " + SITE_AUTHORING_HINT);
+    if (category === "Hosted Sites") sections.push("  " + SITE_AUTHORING_HINT);
     sections.push(...commandRows(cmds, width));
   }
 

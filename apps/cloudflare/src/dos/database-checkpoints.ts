@@ -16,7 +16,6 @@ import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseIndexes } from "./database-indexes.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import { STORAGE_LEASE_V2_META_KEY } from "./database-lifecycle.ts";
-import type { DatabasePageSlugsStore } from "./database-page-slugs.ts";
 import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
 import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
@@ -52,8 +51,6 @@ export interface CheckpointSnapshot {
   /** Absent in checkpoints taken before `$secret` fields existed. */
   secrets?: Array<Record<string, SqlStorageValue>>;
   apiConnections?: Array<Record<string, SqlStorageValue>>;
-  /** Absent in checkpoints taken before `_page_slug_aliases` existed. */
-  pageSlugAliases?: Array<Record<string, SqlStorageValue>>;
 }
 
 /** What a rollback did; `restart`: a restore is armed, and happens when the object restarts. */
@@ -87,7 +84,6 @@ export interface DatabaseCheckpointsDependencies {
   /** Existing DO sub-stores touched by snapshot capture, restore, and rollback notification. */
   records: Pick<RecordStore, "plainRowsSync" | "deleteAllSync" | "restoreSync">;
   indexes: Pick<DatabaseIndexes, "snapshotRefsSync" | "clearRefsSync" | "restoreRefsSync">;
-  pageSlugs: Pick<DatabasePageSlugsStore, "snapshotAliasesSync" | "purgeSync" | "restoreAliasesSync">;
   indexRebuild: Pick<IndexRebuild, "resetSync">;
   assetsStore: Pick<DatabaseAssetsStore, "recountAssetReferencesSync">;
   liveQuery: Pick<DatabaseLiveQuery, "closeAllSocketsForRollback" | "broadcastInvalidation">;
@@ -349,7 +345,6 @@ export class DatabaseCheckpointsStore {
       dbRoles: this.deps.sql.exec("SELECT * FROM _db_roles").toArray(),
       secrets: this.deps.sql.exec("SELECT * FROM _secrets").toArray(),
       apiConnections: this.deps.sql.exec("SELECT * FROM _api_connections").toArray(),
-      pageSlugAliases: this.deps.pageSlugs.snapshotAliasesSync(),
     };
   }
 
@@ -420,8 +415,6 @@ export class DatabaseCheckpointsStore {
           c.updated_at,
         );
       }
-      this.deps.pageSlugs.purgeSync();
-      this.deps.pageSlugs.restoreAliasesSync(snap.pageSlugAliases ?? []);
       return { discardedBytes, discardedOps };
     });
   }

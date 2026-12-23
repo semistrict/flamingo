@@ -29,7 +29,6 @@ export interface CommentActivityDeps {
   getRecordSync: (docPath: string) => RecordEnvelope | null;
   listRepliesSync: (threadId: string) => RecordEnvelope[];
   listStakeholderUserIdsSync: (auth?: AuthContext) => string[];
-  canUserReadCommentPageSync: (userId: string, route: string) => boolean;
   actorFromAuth: (auth: AuthContext) => AuditActor;
 }
 
@@ -192,18 +191,10 @@ async function resolveMentionedUserIds(
 }
 
 function authorizedStakeholdersSync(
-  deps: Pick<CommentActivityDeps, "listStakeholderUserIdsSync" | "canUserReadCommentPageSync">,
+  deps: Pick<CommentActivityDeps, "listStakeholderUserIdsSync">,
   auth: AuthContext,
-  route: string,
 ): Set<string> {
-  const activeStakeholders = new Set(deps.listStakeholderUserIdsSync(auth).filter(isHumanPrincipalId));
-  const authorized = new Set<string>();
-  for (const uid of activeStakeholders) {
-    if (deps.canUserReadCommentPageSync(uid, route)) {
-      authorized.add(uid);
-    }
-  }
-  return authorized;
+  return new Set(deps.listStakeholderUserIdsSync(auth).filter(isHumanPrincipalId));
 }
 
 /**
@@ -238,7 +229,7 @@ export async function emitCommentWriteActivity(
       const route = safeCommentRoute(record.data.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
-      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth);
       const mentionHandles = extractMentionsFromRecord(record);
       const mentionedUserIds = (
         await resolveMentionedUserIds(deps.env, mentionHandles, authorizedStakeholders, new Map(), actingUserId)
@@ -297,7 +288,7 @@ export async function emitCommentWriteActivity(
       const route = safeCommentRoute(parentThread?.data?.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
-      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth);
 
       const participantIds = new Set<string>();
       const authorHints = new Map<string, AuthorHint>();
@@ -373,7 +364,7 @@ export async function emitCommentWriteActivity(
       const route = safeCommentRoute(record.data.route);
       const href = buildCommentHref(meta.orgId, meta.databaseId, route, threadId);
       const preview = commentPreview(record.data.body);
-      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth, route);
+      const authorizedStakeholders = authorizedStakeholdersSync(deps, auth);
 
       const resolveRecipients = [...authorizedStakeholders].filter((uid) => uid !== actingUserId);
       await reportDatabaseActivity(deps.env, {

@@ -202,15 +202,40 @@ match /secrets/{secretId} {
     handles.push(emu);
 
     const owner = emu.asUser("owner");
-    await owner.mcpCall("pages_manage", {
-      databaseId: emu.databaseId,
-      action: "create",
-      route: "/",
-      title: "Demo App",
-      contentType: "text/html; charset=utf-8",
-      body: `<!doctype html><html><head><title>Demo</title></head><body><h1>Hello Local</h1><script type="module" src="./app.js"></script></body></html>`,
-      spaFallback: true,
+    const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
+      await import("@flamingo/core/git");
+    const deployFiles = new Map<string, Uint8Array>([
+      [
+        "index.html",
+        new TextEncoder().encode(
+          `<!doctype html><html><head><title>Demo</title></head><body><h1>Hello Local</h1><script type="module" src="./app.js"></script></body></html>`,
+        ),
+      ],
+      [".flamingo-deploy.json", new TextEncoder().encode(JSON.stringify({ spa: true }))],
+    ]);
+    const built = buildGitTreeFromFiles(deployFiles);
+    const commit = createGitCommit({
+      tree: built.rootTreeOid,
+      parents: [],
+      author: "Emulator Test <test@flamingo.local> 1734652800 +0000",
+      committer: "Emulator Test <test@flamingo.local> 1734652800 +0000",
+      message: "deploy demo site",
     });
+    const pack = buildPackfile([...built.objects, commit]);
+    const receiveBody = concatBytes([
+      encodePktLine(`${ZERO_OID} ${commit.oid} refs/flamingo/deploy\0report-status\n`),
+      FLUSH_PKT,
+      pack,
+    ]);
+    const pushRes = await fetch(`${emu.gitUrl}/git-receive-pack`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.oauthToken}`,
+        "Content-Type": "application/x-git-receive-pack-request",
+      },
+      body: new Uint8Array(receiveBody),
+    });
+    expect(pushRes.status, await pushRes.clone().text()).toBe(200);
 
     // Browser bundles served directly by the emulator.
     for (const bundlePath of ["/__flamingo/client.js", "/__flamingo/shell.js", "/__flamingo/ui.js", "/__flamingo/ui.css", "/__flamingo/emulator-bar.js"]) {

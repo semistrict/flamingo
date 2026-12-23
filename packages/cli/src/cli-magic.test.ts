@@ -200,7 +200,7 @@ describe("flamingo search & schema (offline)", () => {
     expect(rotateSchema.inputSchema.required ?? []).not.toContain("action");
 
     // Workflow command metadata
-    const wfSchema = await runTestCli(["schema", "pages", "push"], { failOnConnect: true });
+    const wfSchema = await runTestCli(["schema", "rules", "push"], { failOnConnect: true });
     expect(wfSchema.code).toBe(0);
     const wf = JSON.parse(wfSchema.stdout) as {
       command: string;
@@ -208,10 +208,10 @@ describe("flamingo search & schema (offline)", () => {
       positionals: Array<{ name: string }>;
       options: Array<{ name: string }>;
     };
-    expect(wf.command).toBe("pages push");
+    expect(wf.command).toBe("rules push");
     expect(wf.kind).toBe("workflow");
-    expect(wf.positionals).toEqual([{ name: "dir" }]);
-    expect(wf.options.map((o) => o.name)).toContain("spa");
+    expect(wf.positionals).toEqual([{ name: "rules" }]);
+    expect(wf.options.map((o) => o.name)).toContain("checkpoint");
 
     // --list prints compact summary of all commands
     const listRes = await runTestCli(["schema", "--list"], { failOnConnect: true });
@@ -696,23 +696,7 @@ describe("universal --dry-run & destructive guard", () => {
     expect(syncDry.code, syncDry.stderr).toBe(0);
     expect(JSON.parse(syncDry.stdout)).toMatchObject({ dryRun: true, offline: true });
 
-    // 3. pages push --prune: blocked without --force, allowed on --dry-run without --force
-    const pushBlocked = await runTestCli(["pages", "push", pagesDir, "--prune", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(pushBlocked.code).toBe(1);
-    expect(pushBlocked.transport).not.toHaveBeenCalled();
-    expect(JSON.parse(pushBlocked.stderr)).toMatchObject({
-      error: { code: "INVALID_QUERY", details: { command: "pages push --prune", destructive: true } },
-    });
-
-    const pushDry = await runTestCli(["pages", "push", pagesDir, "--prune", "--dry-run", "--db", "db_1", "--org", "org_1"], {
-      backend: { recordsQuery: async () => emptyPage },
-    });
-    expect(pushDry.code, pushDry.stderr).toBe(0);
-    expect(JSON.parse(pushDry.stdout)).toMatchObject({ dryRun: true, uploaded: 1 });
-
-    // 4. pull --clean: blocked without --force, allowed on --dry-run without --force, allowed with --force
+    // 3. pull --clean: blocked without --force, allowed on --dry-run without --force, allowed with --force
     const pullDir = join(workDir, "pulled");
     await mkdir(join(pullDir, "pages"), { recursive: true });
     await writeFile(join(pullDir, "pages", "stale.html"), "<p>stale</p>");
@@ -797,23 +781,6 @@ describe("universal --dry-run & destructive guard", () => {
     });
     expect(pullForced.code, pullForced.stderr).toBe(0);
     await expect(readFile(join(pullDir, "pages", "stale.html"), "utf8")).rejects.toThrow();
-
-    // 5. pages pull --clean: blocked without --force, allowed on --dry-run without --force
-    const pagesPullDir = join(workDir, "pages-pulled");
-    await mkdir(pagesPullDir, { recursive: true });
-    await writeFile(join(pagesPullDir, "old.html"), "<p>old</p>");
-
-    const pagesPullBlocked = await runTestCli(["pages", "pull", pagesPullDir, "--clean", "--db", "db_1", "--json-errors"], {
-      failOnConnect: true,
-    });
-    expect(pagesPullBlocked.code).toBe(1);
-    expect(pagesPullBlocked.transport).not.toHaveBeenCalled();
-
-    const pagesPullDry = await runTestCli(["pages", "pull", pagesPullDir, "--clean", "--dry-run", "--db", "db_1"], {
-      backend: { recordsQuery: async () => emptyPage },
-    });
-    expect(pagesPullDry.code, pagesPullDry.stderr).toBe(0);
-    expect(JSON.parse(pagesPullDry.stdout)).toMatchObject({ dryRun: true, removed: 1 });
   });
 
   it("redacts plain-string headers, query, defaultHeaders, credential-like field names, and nested $secret on --dry-run", async () => {
@@ -990,13 +957,13 @@ describe("--db resolution, agent detection, adaptive JSON, and --quiet", () => {
     expect(JSON.parse(quietRes.stdout)).toEqual(emptyPage);
 
     // Works in workflows too (and shares overview cache across resolveDatabaseId + resolveOrgId)
-    const overviewForPages = vi.fn(async () => overview);
-    const wfRes = await runTestCli(["pages", "list", "--db", "Tasks App"], {
-      backend: { orgOverview: overviewForPages, recordsQuery },
+    const overviewForWf = vi.fn(async () => overview);
+    const wfRes = await runTestCli(["records", "export", "--collection", "items", "--db", "Tasks App"], {
+      backend: { orgOverview: overviewForWf, recordsQuery },
     });
     expect(wfRes.code).toBe(0);
     expect(wfRes.stderr).toContain("Using database: Tasks App (db_tasks_1)");
-    expect(JSON.parse(wfRes.stdout)).toMatchObject({ databaseId: "db_tasks_1" });
+    expect(recordsQuery).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_tasks_1" }));
 
     // Ambiguous name lists all matches
     const ambiguous = await runTestCli(["records", "query", "--db", "Sandbox", "--collection", "items"], {

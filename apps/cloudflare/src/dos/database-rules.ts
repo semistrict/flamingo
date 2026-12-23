@@ -69,51 +69,20 @@ function hasTrustedRulesBypass(auth: AuthContext): boolean {
   );
 }
 
-export type CommentsPageAccessCheck = (
-  auth: AuthContext,
-  docPath: string,
-  recordData?: Record<string, unknown> | null,
-  batchState?: ReadonlyMap<string, RulesDocument | null>,
-) => boolean;
-
 class CommentsDatabaseRules extends DatabaseRules {
   private readonly trusted: DatabaseRules;
-  private readonly canAccessCommentsPage?: CommentsPageAccessCheck;
 
   constructor(
     compiled: CompiledRules,
     documents: { get(docPath: string): RulesDocument | null },
-    canAccessCommentsPage?: CommentsPageAccessCheck,
   ) {
     super(compiled, documents, { bypassOwners: false });
     this.trusted = new DatabaseRules(compiled, documents, { bypassOwners: true });
-    this.canAccessCommentsPage = canAccessCommentsPage;
   }
 
   override authorize(input: AuthorizeInput): AuthorizeResult {
     if (hasTrustedRulesBypass(input.auth)) {
       return this.trusted.authorize(input);
-    }
-    if (this.canAccessCommentsPage) {
-      if (
-        input.resource &&
-        !this.canAccessCommentsPage(input.auth, input.path, input.resource.data, input.batchBefore)
-      ) {
-        return { allowed: false, bypass: null, evaluations: [] };
-      }
-      if (
-        input.requestData &&
-        !this.canAccessCommentsPage(input.auth, input.path, input.requestData, input.batchAfter)
-      ) {
-        return { allowed: false, bypass: null, evaluations: [] };
-      }
-      if (
-        !input.resource &&
-        !input.requestData &&
-        !this.canAccessCommentsPage(input.auth, input.path, null)
-      ) {
-        return { allowed: false, bypass: null, evaluations: [] };
-      }
     }
     return super.authorize(input);
   }
@@ -206,7 +175,6 @@ export interface DatabaseRulesDependencies {
   hydrateAuth(auth: AuthContext): AuthContext;
   actorFromAuth(auth: AuthContext): AuditActor;
   getRecordSync(docPath: string): RecordEnvelope | null;
-  canAccessCommentsPageSync?: CommentsPageAccessCheck;
   checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null;
   saveIdempotencySync(auth: AuthContext, key: string, requestHash: string, response: unknown): void;
   startIndexRebuildSync(): void;
@@ -253,7 +221,6 @@ export class DatabaseRulesStore {
       return new CommentsDatabaseRules(
         compiledCommentsRules(),
         { get: (p) => this.deps.getRecordSync(p) },
-        this.deps.canAccessCommentsPageSync,
       );
     }
     return this.rules();
