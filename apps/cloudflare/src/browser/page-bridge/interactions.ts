@@ -153,7 +153,10 @@ export function attachPageBridgeListeners(state: PageBridgeState): void {
     for (const m of mutations) {
       if (!isOverlayNode(m.target)) {
         if (mutTimer) clearTimeout(mutTimer);
-        mutTimer = setTimeout(() => scheduleRender(state), 140);
+        mutTimer = setTimeout(() => {
+          scheduleRender(state);
+          state.onDomMutated?.();
+        }, 140);
         break;
       }
     }

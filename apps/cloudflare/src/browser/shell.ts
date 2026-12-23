@@ -13,6 +13,7 @@ import { sessionAccess } from "./shell/access.ts";
 import { ApiConnections } from "./shell/api-connections.ts";
 import { createAppearanceController } from "./shell/appearance.ts";
 import { mountShellChrome, readViewAsMember } from "./shell/chrome-wiring.ts";
+import { mountShellCollab, type ShellCollabHandle } from "./shell/collab.ts";
 import { createFrameBridge } from "./shell/frame-bridge.ts";
 import { PageLogBuffer } from "./shell/page-logs.ts";
 import { ServerConnection } from "./shell/server-connection.ts";
@@ -77,9 +78,21 @@ const appearance = createAppearanceController({
 });
 appearance.applyShell();
 
+let requestPageBridge: () => void = () => {};
+const collab: ShellCollabHandle | null =
+  config.chrome && config.presence !== false && realtime && !isolated
+    ? mountShellCollab({
+        config,
+        realtime,
+        navigateToRoute: (route) => shellHistory.handleNavigateMessage({ path: route, replace: false }),
+        requestPageBridge: () => requestPageBridge(),
+      })
+    : null;
+
 const { chrome, requestApiAccess } = mountShellChrome({
   config,
   realtime,
+  collab,
   viewAsMember,
   appearance,
   access,
@@ -107,6 +120,7 @@ const frameBridge = createFrameBridge({
   pageLogs,
   chrome,
   comments,
+  collab,
   getSharedView: () => sharedView,
   createSiteBridge: () =>
     new SiteBridge({
@@ -120,6 +134,7 @@ const frameBridge = createFrameBridge({
     }),
 });
 getFrame = frameBridge.getFrame;
+requestPageBridge = frameBridge.loadPageBridge;
 
 // Following a second invitation to this same URL can be a fragment-only navigation.
 window.addEventListener("hashchange", () => {
@@ -141,6 +156,7 @@ const shellHistory = createShellHistory({
   replaceFrame: frameBridge.replaceFrame,
   onRouteChanged: (path) => {
     chrome?.pageChanged();
+    collab?.routeChanged(path);
     sharedView?.routeChanged();
     comments?.routeChanged(path);
   },

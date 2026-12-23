@@ -11,6 +11,7 @@ import {
 import { envOf, type FlamingoEnv } from "./env.ts";
 import type { LiveQuery, LiveQueryOptions } from "./live.ts";
 import { MutationLedger } from "./mutations.ts";
+import { createPresenceRoom, type PresenceRoom, type PresenceRoomOptions } from "./presence.ts";
 import {
   HttpTransport,
   normalizeRpcError,
@@ -219,6 +220,26 @@ export class FlamingoClient {
 
   async verifyIdentity(identity: IdentityValue, expected?: { path?: string; field?: string }) {
     return this.transport.withDatabase((db) => db.verifyIdentity(identity, expected));
+  }
+
+  /**
+   * Join an ephemeral realtime presence room over this database's WebSocket for multiplayer
+   * cursors, active selections, typing indicators, or custom ephemeral broadcasts (zero SQLite writes).
+   *
+   * ```ts
+   * const room = db.presence<{ cursor: { x: number; y: number } | null }>("canvas:main", {
+   *   initialState: { cursor: null },
+   * });
+   * room.subscribe(({ others }) => renderCursors(others));
+   * room.update({ cursor: { x: 120, y: 240 } });
+   * room.broadcast("reaction", { emoji: "🔥" });
+   * ```
+   */
+  presence<TState extends Record<string, unknown> = Record<string, unknown>>(
+    room: string,
+    options?: PresenceRoomOptions<TState>,
+  ): PresenceRoom<TState> {
+    return createPresenceRoom<TState>(this.transport, room, options);
   }
 }
 

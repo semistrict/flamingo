@@ -6,6 +6,7 @@ import {
   type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
+  type PresenceServerFrame,
   type SiteApiGrantState,
   type SiteApiStatus,
   type SiteBridgeApi,
@@ -20,7 +21,13 @@ import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
 import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
-import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
+import {
+  normalizeRpcError,
+  type DatabaseHandle,
+  type FlamingoTransport,
+  type OrgHandle,
+  type PresenceRoomHandle,
+} from "./transport.ts";
 
 export type { ApiAccessRequestOptions, SiteApiGrantState, SiteApiStatus, SiteHost, SiteLocation, SiteNavigateOptions };
 
@@ -193,6 +200,39 @@ export class BridgeTransport implements FlamingoTransport {
           // Already closed (e.g. the shell went away with the page).
         })
         .finally(() => subscription[Symbol.dispose]());
+    };
+  }
+
+  joinPresence(
+    room: string,
+    opts: { initialState?: Record<string, unknown>; name?: string },
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): PresenceRoomHandle {
+    const remote = this.bridge.joinPresence(room, opts.initialState, onFrame);
+    remote.catch((err: unknown) => {
+      const flg = normalizeRpcError(err);
+      onFrame({ op: "error", room, code: flg.code, message: flg.message, hint: flg.hint });
+    });
+    let closed = false;
+    return {
+      updateState: (state, merge) => {
+        if (closed) return;
+        void remote.updateState(state, merge).catch(() => {});
+      },
+      broadcast: (event, payload, includeSelf) => {
+        if (closed) return;
+        void remote.broadcast(event, payload, includeSelf).catch(() => {});
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        remote
+          .close()
+          .catch(() => {
+            // Already closed (e.g. the shell went away with the page).
+          })
+          .finally(() => remote[Symbol.dispose]());
+      },
     };
   }
 }

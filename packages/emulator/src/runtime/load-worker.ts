@@ -24,6 +24,7 @@ export interface LocalResolvedSitePage {
   viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
+  presence?: boolean;
   themeMode?: "inherit" | "flamingo" | "none";
   body?: string;
   bodyBytes?: Uint8Array<ArrayBuffer>;

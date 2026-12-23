@@ -10,6 +10,7 @@ import { openAccessModal, setAccessModalAppearance } from "../shell-access-modal
 import type { ShellAccess } from "./access.ts";
 import type { ApiConnections } from "./api-connections.ts";
 import type { ShellAppearanceController } from "./appearance.ts";
+import type { ShellCollabHandle } from "./collab.ts";
 
 function viewAsMemberStorageKey(databaseId: string): string {
   return `flamingo:view-as-member:${databaseId}`;
@@ -40,6 +41,7 @@ export function saveViewAsMember(databaseId: string, enabled: boolean): void {
 export interface ShellChromeOptions {
   config: ShellConfig;
   realtime: ShellRealtime | null;
+  collab?: ShellCollabHandle | null;
   viewAsMember: boolean;
   appearance: ShellAppearanceController;
   access: ShellAccess;
@@ -53,7 +55,7 @@ export interface ShellChromeMount {
 }
 
 export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
-  const { config, realtime, viewAsMember, appearance, access, apis, getFrame } = opts;
+  const { config, realtime, collab, viewAsMember, appearance, access, apis, getFrame } = opts;
 
   let chrome: ChromeHandle | null = null;
 
@@ -81,6 +83,7 @@ export function mountShellChrome(opts: ShellChromeOptions): ShellChromeMount {
           databaseName: config.databaseName,
           databaseId: config.databaseId,
           realtime,
+          ...(collab ? { collab } : {}),
           ...(typeof config.starred === "boolean"
             ? {
                 starred: config.starred,

@@ -28,6 +28,8 @@ import type { shareView } from "../shared-view.ts";
 import { dismissAccessModal } from "../shell-access-modal.ts";
 import { isReservedShellHash, type ShellHistoryHandle } from "../shell-history.ts";
 import type { ShellAppearanceController } from "./appearance.ts";
+import type { ShellCollabHandle } from "./collab.ts";
+import { connectShellPageBridge } from "./page-bridge-hub.ts";
 import type { PageLogBuffer } from "./page-logs.ts";
 import type { SiteBridge } from "./site-bridge.ts";
 
@@ -52,6 +54,7 @@ export interface FrameBridgeOptions {
   pageLogs: PageLogBuffer;
   chrome: ChromeHandle | null;
   comments: CommentsHandle | null;
+  collab?: ShellCollabHandle | null;
   getSharedView: () => SharedViewHandle | null;
   createSiteBridge: () => SiteBridge;
   /** Set in another app's page. */
@@ -70,7 +73,7 @@ export interface FrameBridge {
 }
 
 export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
-  const { config, appearance, pageLogs, chrome, comments, getSharedView, createSiteBridge, embed } = opts;
+  const { config, appearance, pageLogs, chrome, comments, collab, getSharedView, createSiteBridge, embed } = opts;
   let frame = opts.initialFrame;
   const frameTitle = frame.title;
   const frameAllow = frame.getAttribute("allow");
@@ -79,11 +82,12 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
   /** Bridges of the document currently in the frame (it may connect more than once). */
   let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
   let pageBridge: RpcStub<SiteBridgeRpcApi> | null = null;
+  let pageBridgePort: MessagePort | null = null;
   let frameReady = false;
   const listening = new AbortController();
 
   function loadPageBridge(): void {
-    if (getSharedView()?.active) {
+    if (getSharedView()?.active || collab?.needsPageBridge()) {
       frame.contentWindow?.postMessage(
         { type: SITE_LOAD_BRIDGE_MESSAGE, sandboxBase: config.sandboxBase },
         "*",
@@ -109,9 +113,12 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
     chrome?.setCollapsed(false);
     for (const { bridge, port } of bridges) bridge.shutdown(port);
     bridges = [];
+    pageBridgePort?.close();
+    pageBridgePort = null;
     pageBridge = null;
     getSharedView()?.connect(null);
     comments?.pageUnloaded();
+    collab?.pageUnloaded();
     embed?.pageGone();
   }
 
@@ -194,9 +201,14 @@ export function createFrameBridge(opts: FrameBridgeOptions): FrameBridge {
           break;
         case SITE_BRIDGE_CONNECT_MESSAGE:
           if (event.ports[0]) {
-            pageBridge =
-              comments?.connectPageBridge(event.ports[0]) ??
-              newMessagePortRpcSession<SiteBridgeRpcApi>(event.ports[0]);
+            pageBridgePort?.close();
+            pageBridgePort = event.ports[0];
+            pageBridge = connectShellPageBridge(pageBridgePort, {
+              comments: comments?.callbacks ?? null,
+              collab: collab?.callbacks ?? null,
+            });
+            comments?.attachPageBridge(pageBridge);
+            collab?.attachPageBridge(pageBridge);
             getSharedView()?.connect(pageBridge);
           }
           break;

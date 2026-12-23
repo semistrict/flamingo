@@ -348,6 +348,171 @@ export const CHROME_STYLE = `
     color: var(--muted-foreground, #8b90ad);
     white-space: nowrap;
   }
+  .pop-route {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #8b90ad);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 96px;
+  }
+  .pop-follow-btn {
+    all: unset;
+    box-sizing: border-box;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: color-mix(in oklab, var(--foreground, #ffffff) 7%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    color: var(--popover-foreground, #f4f4f8);
+    transition: background 110ms ease, border-color 110ms ease;
+  }
+  .pop-follow-btn:hover {
+    background: color-mix(in oklab, var(--foreground, #ffffff) 13%, transparent);
+  }
+  .pop-follow-btn.active {
+    background: color-mix(in oklab, var(--follow-color, #38bdf8) 22%, transparent);
+    border-color: color-mix(in oklab, var(--follow-color, #38bdf8) 65%, transparent);
+    color: var(--popover-foreground, #f4f4f8);
+  }
+  .pop-follow-btn:focus-visible,
+  .pop-collab-btn:focus-visible,
+  .pop-collab-toggle:focus-visible,
+  .following-pill:focus-visible {
+    outline: 2px solid var(--primary, #ff6b9d);
+    outline-offset: 2px;
+  }
+  .pop-collab-section {
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pop-collab-toggle {
+    all: unset;
+    box-sizing: border-box;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--popover-foreground, #f4f4f8);
+    cursor: pointer;
+    transition: background 110ms ease;
+  }
+  .pop-collab-toggle:hover {
+    background: color-mix(in oklab, var(--foreground, #ffffff) 7%, transparent);
+  }
+  .pop-collab-switch {
+    position: relative;
+    width: 28px;
+    height: 16px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    background: color-mix(in oklab, var(--foreground, #ffffff) 18%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+  .pop-collab-switch.on {
+    background: var(--primary, #ff6b9d);
+    border-color: color-mix(in oklab, var(--primary, #ff6b9d) 80%, #000000);
+  }
+  .pop-collab-thumb {
+    position: absolute;
+    top: 1.5px;
+    left: 1.5px;
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 140ms ease;
+  }
+  .pop-collab-switch.on .pop-collab-thumb {
+    transform: translateX(12px);
+  }
+  .pop-collab-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .pop-collab-btn {
+    all: unset;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--popover-foreground, #f4f4f8);
+    background: color-mix(in oklab, var(--foreground, #ffffff) 5%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    cursor: pointer;
+    transition: background 110ms ease, border-color 110ms ease;
+  }
+  .pop-collab-btn:hover {
+    background: color-mix(in oklab, var(--foreground, #ffffff) 11%, transparent);
+  }
+  .pop-kbd {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--muted-foreground, #8b90ad);
+    background: color-mix(in oklab, var(--foreground, #ffffff) 9%, transparent);
+  }
+  .pop-followers-note {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b90ad);
+    padding: 2px 6px;
+  }
+  .following-pill {
+    all: unset;
+    box-sizing: border-box;
+    height: ${CHROME_PILL_HEIGHT_PX}px;
+    border-radius: 999px;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    background: color-mix(in oklab, var(--follow-color, #38bdf8) 18%, transparent);
+    border: 1px solid color-mix(in oklab, var(--follow-color, #38bdf8) 55%, transparent);
+    color: var(--foreground, #f4f4f8);
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .following-pill.active {
+    display: inline-flex;
+  }
+  .following-pill:hover {
+    background: color-mix(in oklab, var(--follow-color, #38bdf8) 28%, transparent);
+  }
+  .following-pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--follow-color, #38bdf8);
+    flex-shrink: 0;
+  }
   /* Unified Page Menu popover */
   .menu-popover {
     min-width: 280px;

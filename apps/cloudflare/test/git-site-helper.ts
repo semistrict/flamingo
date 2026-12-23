@@ -29,6 +29,7 @@ export interface DeployTestSiteOptions {
     spa?: boolean;
     hideChrome?: boolean;
     comments?: boolean;
+    presence?: boolean;
     theme?: SiteThemeMode;
     cacheControl?: string;
     redirects?: Record<string, string>;

@@ -483,6 +483,8 @@ const deployCommand: CliCommand = {
           sourceCommit: commit,
           spa: loadedForDeploy.manifest.site?.spa,
           hideChrome: loadedForDeploy.manifest.site?.hideChrome,
+          comments: loadedForDeploy.manifest.site?.comments,
+          presence: loadedForDeploy.manifest.site?.presence,
           theme: loadedForDeploy.manifest.site?.theme,
           cacheControl: loadedForDeploy.manifest.site?.cacheControl,
         },

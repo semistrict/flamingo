@@ -142,6 +142,7 @@ interface LocalSiteOptions {
   spa: boolean;
   hideChrome: boolean;
   comments: boolean;
+  presence: boolean;
   theme?: SiteThemeMode;
   ignore: string[];
   redirects?: Record<string, string>;
@@ -190,7 +191,7 @@ function parseRedirects(raw: unknown): Record<string, string> | undefined {
 }
 
 async function readLocalSiteOptions(projectDir?: string): Promise<LocalSiteOptions> {
-  const defaults: LocalSiteOptions = { spa: true, hideChrome: false, comments: true, ignore: [] };
+  const defaults: LocalSiteOptions = { spa: true, hideChrome: false, comments: true, presence: true, ignore: [] };
   if (!projectDir) return defaults;
   const manifest = await readManifestObject(projectDir);
   if (!manifest) return defaults;
@@ -203,6 +204,7 @@ async function readLocalSiteOptions(projectDir?: string): Promise<LocalSiteOptio
     spa: siteCfg.spa !== false,
     hideChrome: siteCfg.hideChrome === true,
     comments: siteCfg.comments !== false,
+    presence: siteCfg.presence !== false,
     theme:
       siteCfg.theme === "none" || siteCfg.theme === "flamingo" || siteCfg.theme === "inherit"
         ? siteCfg.theme
@@ -297,6 +299,7 @@ export async function resolveLocalSitePageFromDir(options: {
     viewerIsOwner: options.viewerIsOwner,
     ...(siteOpts.hideChrome ? { hideChrome: true } : {}),
     ...(siteOpts.comments === false ? { comments: false } : {}),
+    ...(siteOpts.presence === false ? { presence: false } : {}),
     ...(themeMode ? { themeMode } : {}),
   };
 

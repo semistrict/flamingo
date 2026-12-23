@@ -145,6 +145,11 @@ If you connect directly over WebSockets instead of `@flamingo/client`:
   `{ "op": "unsubscribe", "subId": "s1" }`
 - Broadcast viewer presence:
   `{ "op": "presence", "page": "/tasks", "name": "Alice" }`
+- Ephemeral presence rooms (cursors, selections, custom app state, and fire-and-forget broadcasts — zero SQLite writes):
+  - `{ "op": "presence_join", "room": "canvas:main", "state": { "cursor": null }, "name": "Alice" }`
+  - `{ "op": "presence_state", "room": "canvas:main", "state": { "cursor": { "x": 120, "y": 240 } }, "merge": true }`
+  - `{ "op": "presence_broadcast", "room": "canvas:main", "event": "reaction", "payload": { "emoji": "🔥" } }`
+  - `{ "op": "presence_leave", "room": "canvas:main" }`
 - Keepalive:
   `{ "op": "ping" }`
 
@@ -156,5 +161,10 @@ If you connect directly over WebSockets instead of `@flamingo/client`:
 - `{ "op": "event", "subId": "s1", "seq": 14, "event": "update", "record": {...}, "previous": {...}, "clientMutationId": "evt_..." }`
 - `{ "op": "overflow", "subId": "s1", "seq": 64, "skipped": 50, "reason": "rate_limit", "code": "SUBSCRIPTION_OVERFLOW", "message": "...", "resyncRequired": true }`
 - `{ "op": "presence", "viewers": [...], "selfId": "..." }`
+- `{ "op": "presence_snapshot", "room": "canvas:main", "selfPeerId": "sock_...", "peers": [...] }`
+- `{ "op": "presence_peer_joined", "room": "canvas:main", "peer": { ... } }`
+- `{ "op": "presence_peer_updated", "room": "canvas:main", "peerId": "sock_...", "state": { ... }, "merge": true, "updatedAt": 1735000000000 }`
+- `{ "op": "presence_peer_left", "room": "canvas:main", "peerId": "sock_..." }`
+- `{ "op": "presence_event", "room": "canvas:main", "peerId": "sock_...", "uid": "usr_...", "name": "Alice", "event": "reaction", "payload": { ... }, "sentAt": 1735000000000 }`
 - `{ "op": "pong" }`
-- `{ "op": "error", "subId": "s1", "code": "RULE_DENIED", "message": "...", "hint": "..." }`
+- `{ "op": "error", "subId": "s1", "room": "canvas:main", "code": "RULE_DENIED", "message": "...", "hint": "..." }`

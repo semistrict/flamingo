@@ -1,5 +1,12 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import { E2E_SECRETS, type Org } from "./flamingo.ts";
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Open a database's hosted site (`/sites/:orgId/:databaseId/`) as a signed-in organization member,
@@ -17,9 +24,17 @@ async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<
   return `${b64u(iv)}.${b64u(new Uint8Array(ct))}`;
 }
 
-/** Give `page` a site preview cookie for one database of `org`, as its owner (a non-admin member). */
-export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">, databaseId: string, ttlMs = 5 * 60_000): Promise<void> {
-  const uid = org.ownerUserId;
+/** Give `page` a site preview cookie for one database of `org`, as its owner (or an explicit org member). */
+export async function signInToSite(
+  page: Page,
+  org: Pick<Org, "baseUrl" | "orgId" | "ownerUserId">,
+  databaseId: string,
+  ttlMs = 5 * 60_000,
+  viewer?: { uid?: string; name?: string; principalType?: "user" | "agent" },
+): Promise<void> {
+  const uid = viewer?.uid ?? org.ownerUserId;
+  const principalType = viewer?.principalType ?? "user";
+  const name = viewer?.name ?? "Owner";
   const token = await sealSitePreviewCookie(E2E_SECRETS.SESSION_SECRET, {
     v: 1,
     orgId: org.orgId,
@@ -28,14 +43,14 @@ export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId
     exp: Date.now() + ttlMs,
     auth: {
       orgId: org.orgId,
-      principalType: "user",
+      principalType,
       uid,
       issuer: null,
       member: { id: `mem_${org.orgId}:${uid}`, roles: ["member"], siteGrants: ["*"] },
       siteRoles: [],
       agent: null,
       session: null,
-      claims: { name: "Owner" },
+      claims: { name },
       scopes: ["*"],
     },
   });
@@ -44,6 +59,36 @@ export async function signInToSite(page: Page, org: Pick<Org, "baseUrl" | "orgId
   ]);
 }
 
-export function siteUrl(org: Org, databaseId: string, route = "/"): string {
-  return `${org.baseUrl}/sites/${org.orgId}/${databaseId}${route}`;
+export function siteUrl(org: Org, siteId: string, route = "/"): string {
+  return `${org.baseUrl}/sites/${org.orgId}/${siteId}${route}`;
+}
+
+/** Deploy hosted site files via Git push to `refs/heads/main` (under `site/`). */
+export async function deploySiteFiles(
+  org: Org,
+  siteId: string,
+  files: Record<string, string>,
+): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-site-"));
+  const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/sites/${encodeURIComponent(siteId)}/git`;
+  const authHeader = `http.extraHeader=Authorization: Bearer ${org.token}`;
+  const git = (args: string[]) => execFileAsync("git", ["-c", authHeader, ...args], { cwd: dir });
+  try {
+    await git(["init", "-b", "main"]);
+    await git(["config", "user.name", "E2E"]);
+    await git(["config", "user.email", "e2e@flamingo.test"]);
+    await git(["remote", "add", "origin", remoteUrl]);
+    await git(["fetch", "origin", "main"]).catch(() => {});
+    await git(["reset", "--hard", "FETCH_HEAD"]).catch(() => {});
+    for (const [relPath, content] of Object.entries(files)) {
+      const target = join(dir, relPath.replace(/^\/+/, ""));
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content, "utf8");
+    }
+    await git(["add", "-A"]);
+    await git(["commit", "--allow-empty", "-m", "Deploy E2E site files"]);
+    await git(["push", "origin", "HEAD:refs/heads/main"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }

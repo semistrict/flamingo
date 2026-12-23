@@ -11,6 +11,7 @@ import {
 } from "./chrome/dom.ts";
 import { ShellRealtime } from "./chrome/realtime.ts";
 import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, CHROME_STYLE } from "./chrome/styles.ts";
+import type { ChromeCollabControls } from "./shell/collab.ts";
 
 /**
  * The Flamingo top bar of a hosted site's shell: console link, database pill, star toggle,
@@ -42,6 +43,10 @@ export interface MountChromeOptions {
   databaseName: string;
   databaseId: string;
   realtime: ShellRealtime;
+  collab?: {
+    getChromeControls(): ChromeCollabControls;
+    onUiChange(listener: () => void): () => void;
+  } | null;
   starred?: boolean;
   onToggleStar?: (nextStarred: boolean) => Promise<boolean> | boolean;
   appearancePreference?: ThemeAppearance;
@@ -95,6 +100,13 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   // Show the amber member preview banner ONLY while `viewAsMember === true`.
   const memberBannerPill =
     opts.viewAsMember && opts.onToggleViewAsMember ? createMemberBannerPill(opts.onToggleViewAsMember) : null;
+
+  const followingPill = el("button", "following-pill");
+  followingPill.type = "button";
+  const followingDot = el("span", "following-pill-dot");
+  followingDot.setAttribute("aria-hidden", "true");
+  const followingLabel = el("span", "following-pill-label", "");
+  appendNodes(followingPill, followingDot, followingLabel);
 
   const copyLink = createCopyLinkControl();
 
@@ -194,6 +206,7 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
     right,
     actionsSlot,
     ...(memberBannerPill ? [memberBannerPill] : []),
+    followingPill,
     copyLink.button,
     copyLink.liveRegion,
     presenceBtn,
@@ -248,10 +261,27 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
   let selfId: string | null = null;
   let status: PresenceStatus = "connecting";
 
+  followingPill.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    opts.collab?.getChromeControls().onStopFollowing();
+  });
+
   const render = () => {
     dot.className = `dot ${status === "live" ? "live" : status === "connecting" ? "connecting" : ""}`;
     avatarsEl.replaceChildren();
     popover.replaceChildren();
+    const collab = opts.collab?.getChromeControls() ?? null;
+    const hasFollowing = Boolean(collab?.followingName && collab.followingColor);
+    followingPill.classList.toggle("active", hasFollowing);
+    if (hasFollowing && collab?.followingName && collab.followingColor) {
+      followingPill.style.setProperty("--follow-color", collab.followingColor);
+      followingPill.title = `Following ${collab.followingName}. Click to stop.`;
+      followingLabel.textContent = `Following ${collab.followingName} · Stop`;
+      setPinned("following", true);
+    } else if (collab) {
+      setPinned("following", false);
+    }
+
     if (status !== "live") {
       labelEl.textContent = status === "connecting" ? "Connecting…" : "Offline";
       appendNodes(popover, el("div", "pop-title", status === "connecting" ? "Connecting to live presence…" : "Presence disconnected"));
@@ -277,11 +307,83 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
       if (v.id === selfId) meta.push("you");
       if (v.tabs > 1) meta.push(`${v.tabs} tabs`);
       const row = el("div", "pop-row");
-      appendNodes(row, avatar(v), el("span", "pop-name", v.name), el("span", "pop-meta", meta.join(" · ")));
+      const matchingPeer =
+        collab && v.id !== selfId
+          ? (collab.peers.find((p) => (v.uid ? p.uid === v.uid : p.peerId === v.id)) ?? null)
+          : null;
+      appendNodes(row, avatar(v), el("span", "pop-name", v.name));
+      if (matchingPeer && matchingPeer.route !== collab!.currentRoute) {
+        const routeEl = el("span", "pop-route", matchingPeer.route);
+        routeEl.title = matchingPeer.route;
+        appendNodes(row, routeEl);
+      }
+      if (meta.length > 0) {
+        appendNodes(row, el("span", "pop-meta", meta.join(" · ")));
+      }
+      if (matchingPeer && collab) {
+        const isFollowing = collab.followingPeerId === matchingPeer.peerId;
+        const followBtn = el("button", isFollowing ? "pop-follow-btn active" : "pop-follow-btn", isFollowing ? "Following" : "Follow");
+        followBtn.type = "button";
+        followBtn.style.setProperty("--follow-color", matchingPeer.color);
+        followBtn.setAttribute("aria-pressed", isFollowing ? "true" : "false");
+        followBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          collab.onToggleFollow(matchingPeer.peerId);
+          setPopOpen(false);
+        });
+        appendNodes(row, followBtn);
+      }
       appendNodes(popover, row);
+    }
+
+    if (collab) {
+      const section = el("div", "pop-collab-section");
+      if (collab.followersCount > 0) {
+        appendNodes(
+          section,
+          el(
+            "div",
+            "pop-followers-note",
+            collab.followersCount === 1 ? "1 teammate is following you" : `${collab.followersCount} teammates are following you`,
+          ),
+        );
+      }
+      const toggleRow = el("button", "pop-collab-toggle");
+      toggleRow.type = "button";
+      toggleRow.setAttribute("role", "switch");
+      toggleRow.setAttribute("aria-checked", collab.showCursors ? "true" : "false");
+      const sw = el("span", collab.showCursors ? "pop-collab-switch on" : "pop-collab-switch");
+      appendNodes(sw, el("span", "pop-collab-thumb"));
+      appendNodes(toggleRow, el("span", undefined, "Live cursors"), sw);
+      toggleRow.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        collab.onToggleCursors();
+      });
+
+      const actions = el("div", "pop-collab-actions");
+      const chatBtn = el("button", "pop-collab-btn");
+      chatBtn.type = "button";
+      appendNodes(chatBtn, el("span", undefined, "Cursor chat"), el("span", "pop-kbd", "/"));
+      chatBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setPopOpen(false);
+        collab.onOpenChat();
+      });
+      const reactBtn = el("button", "pop-collab-btn");
+      reactBtn.type = "button";
+      appendNodes(reactBtn, el("span", undefined, "React"), el("span", "pop-kbd", "E"));
+      reactBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setPopOpen(false);
+        collab.onOpenReactions();
+      });
+      appendNodes(actions, chatBtn, reactBtn);
+      appendNodes(section, toggleRow, actions);
+      appendNodes(popover, section);
     }
   };
   render();
+  opts.collab?.onUiChange(() => render());
 
   opts.realtime.onPresence = (next) => {
     if (typeof next === "string") {

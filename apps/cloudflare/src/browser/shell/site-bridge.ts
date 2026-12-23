@@ -6,9 +6,11 @@ import {
   type ApiAccessRequestOptions,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
+  type PresenceServerFrame,
   type SiteApiStatus,
   type SiteDatabaseRpcApi,
   type SiteInfo,
+  type SitePresenceRoom,
   type SiteSubscription,
 } from "@flamingo/protocol";
 import type { ShellConfig } from "../../sites/shell-config.ts";
@@ -29,6 +31,32 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
 class Subscription extends RpcTarget implements SiteSubscription {
   constructor(private readonly onClose: () => void) {
     super();
+  }
+
+  close(): void {
+    this.onClose();
+  }
+
+  [Symbol.dispose](): void {
+    this.onClose();
+  }
+}
+
+class PresenceRoomCapability extends RpcTarget implements SitePresenceRoom {
+  constructor(
+    private readonly onUpdateState: (state: Record<string, unknown>, merge: boolean) => void,
+    private readonly onBroadcast: (event: string, payload?: unknown, includeSelf?: boolean) => void,
+    private readonly onClose: () => void,
+  ) {
+    super();
+  }
+
+  updateState(state: Record<string, unknown>, merge: boolean): void {
+    this.onUpdateState(state, merge);
+  }
+
+  broadcast(event: string, payload?: unknown, includeSelf?: boolean): void {
+    this.onBroadcast(event, payload, includeSelf);
   }
 
   close(): void {
@@ -98,6 +126,54 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     };
     this.#subscriptions.add(close);
     return new Subscription(close);
+  }
+
+  async joinPresence(
+    room: string,
+    initialState: Record<string, unknown> | undefined,
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): Promise<SitePresenceRoom> {
+    const trimmed = typeof room === "string" ? room.trim() : "";
+    if (trimmed.toLowerCase().startsWith("flamingo:")) {
+      throw new Error(
+        JSON.stringify(
+          new FlamingoError(
+            "FORBIDDEN_SCOPE",
+            "Hosted pages cannot join reserved 'flamingo:' presence rooms.",
+            { hint: "Use any non-reserved room name such as 'canvas:main' or 'board:1'." },
+          ).toEnvelope(),
+        ),
+      );
+    }
+    const callback = (onFrame as unknown as RpcStub<(frame: PresenceServerFrame) => void>).dup();
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      this.#subscriptions.delete(close);
+      handle.close();
+      callback[Symbol.dispose]();
+    };
+    const handle = this.#deps.http.joinPresence(
+      trimmed,
+      {
+        initialState,
+        ...(this.#deps.config.viewer.name ? { name: this.#deps.config.viewer.name } : {}),
+      },
+      (frame) => {
+        callback(frame).catch(() => close());
+      },
+    );
+    this.#subscriptions.add(close);
+    return new PresenceRoomCapability(
+      (state, merge) => {
+        if (!closed) handle.updateState(state, merge);
+      },
+      (event, payload, includeSelf) => {
+        if (!closed) handle.broadcast(event, payload, includeSelf);
+      },
+      close,
+    );
   }
 
   apis(): Promise<SiteApiStatus[]> {

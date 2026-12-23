@@ -77,3 +77,37 @@ On every committed mutation in `DatabaseDO`:
 3. **Per-Subscriber Security Re-Evaluation:** Subscribing runs the query through the database's Security Rules like any query — rules are not filters, so a subscription whose `where` matches a document failing `allow list` is rejected with `RULE_DENIED`. Before sending any event frame, `DatabaseDO` re-checks `allow list` for the document against that socket's `AuthContext`, expands `$asset` GET URLs, and bills `1 rt.event`. A document that stops satisfying the rules is delivered as `leave`; documents the subscriber may not read are withheld.
 4. **Reconnect Catch-Up (Optional `afterSeq`):** When a client reconnects within the `_change_log` retention window, it may pass `afterSeq` on `subscribe` to replay missed events sequentially; if `afterSeq` has been evicted, `DatabaseDO` emits an `overflow` frame (`reason: "backlog_expired"`, `resyncRequired: true`) so the client can resync from a fresh snapshot.
 5. **Snapshot limits and truncation.** `subscribe` and `records_watch` accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. If more records match, the initial snapshot returns the first `limit` records with `truncated: true`. To read all results, use `records_query` or `collection.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`. Paginated queries accept `1..100` records per page (default `25`). Both paths scan at most 5000 candidate documents and 16 MiB per query.
+
+## Ephemeral Presence Rooms & Broadcasts
+
+The same hibernating WebSocket carries **ephemeral presence rooms** for multiplayer cursors, viewport follow, active selection/focus highlights, cursor chat, reactions, and custom application rooms — with **zero SQLite writes**, **zero change-log entries**, and **zero MemberDO round trips on high-frequency updates**.
+
+### Client → Server Frames
+```jsonc
+// Join a room with optional initial state (re-verifies membership on join; max 8 rooms/socket, 4 KiB state)
+{ "op": "presence_join", "room": "canvas:main", "state": { "cursor": null }, "name": "Alice" }
+
+// Update ephemeral peer state (~30 Hz fast path; merge: true shallow-merges into existing state)
+{ "op": "presence_state", "room": "canvas:main", "state": { "cursor": { "x": 240, "y": 380 } }, "merge": true }
+
+// Broadcast an ephemeral fire-and-forget event to room peers (optional includeSelf: true)
+{ "op": "presence_broadcast", "room": "canvas:main", "event": "reaction", "payload": { "emoji": "🔥" } }
+
+// Leave a room
+{ "op": "presence_leave", "room": "canvas:main" }
+```
+
+### Server → Client Frames
+```jsonc
+// Sent to the joining socket
+{ "op": "presence_snapshot", "room": "canvas:main", "selfPeerId": "sock_...", "peers": [ /* PresencePeer[] */ ] }
+
+// Sent to other peers in the room
+{ "op": "presence_peer_joined", "room": "canvas:main", "peer": { /* PresencePeer */ } }
+{ "op": "presence_peer_updated", "room": "canvas:main", "peerId": "sock_...", "state": { /* patch or full */ }, "merge": true, "updatedAt": 1735000000000 }
+{ "op": "presence_peer_left", "room": "canvas:main", "peerId": "sock_..." }
+{ "op": "presence_event", "room": "canvas:main", "peerId": "sock_...", "uid": "usr_...", "name": "Alice", "event": "reaction", "payload": { "emoji": "🔥" }, "sentAt": 1735000000000 }
+```
+
+- **Hibernation-safe membership:** Only room names (`WsAttachment.rooms`) are stored on the WebSocket attachment at `presence_join` / `presence_leave`. High-frequency `presence_state` and `presence_broadcast` frames stay purely in memory and lazily reconstruct room membership from live socket attachments after DO wake-up.
+- **Reserved shell room:** Built-in hosted page collaboration (cursors, Follow mode, cursor chat, reactions, live selection) uses the reserved `flamingo:shell` room; `SiteBridge` blocks sandboxed pages from joining `flamingo:*` rooms.

@@ -273,6 +273,7 @@ export async function serveShell(
       chrome: !page.hideChrome && !previewHideChrome,
     }),
     ...(page.comments === false ? { comments: false } : {}),
+    ...(page.presence === false ? { presence: false } : {}),
     ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
   };

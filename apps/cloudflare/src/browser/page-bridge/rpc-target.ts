@@ -1,5 +1,9 @@
 import { RpcTarget } from "capnweb";
 import type {
+  CollabPageConfig,
+  CollabPeerOverlay,
+  CollabReactionBurst,
+  CollabViewport,
   SiteAnchor,
   SiteBridgeRpcApi,
   SiteHighlightRangeSpec,
@@ -12,12 +16,14 @@ import type {
 } from "@flamingo/protocol";
 import { pageView } from "../view-page.ts";
 import { collectTextNodes, resolveTextRange } from "./anchors.ts";
+import { createPageBridgeCollab, type PageBridgeCollabController } from "./collab.ts";
 import { scrollToAnchor } from "./interactions.ts";
 import { renderVisualControl, scheduleRender, setActiveVisualTarget } from "./overlays.ts";
 import type { PageBridgeState } from "./types.ts";
 
 export class PageBridgeTarget extends RpcTarget implements SiteBridgeRpcApi {
   readonly #view: ReturnType<typeof pageView>;
+  readonly #collab: PageBridgeCollabController;
 
   constructor(
     private readonly state: PageBridgeState,
@@ -32,6 +38,8 @@ export class PageBridgeTarget extends RpcTarget implements SiteBridgeRpcApi {
         nodes.map(({ node }) => node.nodeValue).join(""),
       );
     });
+    this.#collab = createPageBridgeCollab(state);
+    state.onDomMutated = () => this.#collab.scheduleSelectionRender();
   }
 
   async view(request: ViewAction) {
@@ -92,5 +100,29 @@ export class PageBridgeTarget extends RpcTarget implements SiteBridgeRpcApi {
     this.state.lastDetachedByOwner.delete(ownerId);
     if (this.state.activeVisualTarget?.ownerId === ownerId) setActiveVisualTarget(this.state, null);
     scheduleRender(this.state);
+  }
+
+  async setCollabConfig(config: CollabPageConfig): Promise<void> {
+    this.#collab.setConfig(config);
+  }
+
+  async setCollabPeers(peers: CollabPeerOverlay[]): Promise<void> {
+    this.#collab.setPeers(peers);
+  }
+
+  async showCollabReaction(reaction: CollabReactionBurst): Promise<void> {
+    this.#collab.showReaction(reaction);
+  }
+
+  async followViewport(viewport: CollabViewport): Promise<void> {
+    this.#collab.followViewport(viewport);
+  }
+
+  async openCollabChat(): Promise<void> {
+    this.#collab.openChat();
+  }
+
+  async openCollabReactions(): Promise<void> {
+    this.#collab.openReactions();
   }
 }

@@ -275,9 +275,21 @@ site.navigate("?filter=closed", { replace: true });
 | `build` | `string` | Optional shell command run before `deploy` (and `dev` without `--upstream`) to generate `site.dir`. |
 | `spa` | `boolean` | When `true`, serves `/index.html` for unmatched client-side routes. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
+| `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
+| `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Theme injection mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
 | `ignore` | `string[]` | Optional glob patterns excluded from static deploys. |
+
+## Built-In Live Collaboration (Multiplayer Presence)
+
+Every hosted page with Flamingo chrome enabled automatically includes zero-code multiplayer collaboration powered by ephemeral WebSocket presence rooms (zero SQLite writes, zero cursor/scroll history stored):
+
+- **Live multiplayer cursors:** When two or more colleagues are on the same route, each viewer sees smooth, interpolated colored pointers with name badges, click ripples, and automatic idle fade-out.
+- **Follow / Spotlight mode:** Open the presence bar and click **Follow** next to any teammate to mirror their route navigation and viewport scrolling (with a colored viewport frame and **Following** pill). Manual scrolling, clicking, or pressing `Escape` exits Follow mode immediately.
+- **Cursor chat & quick reactions:** Press `/` (outside text inputs) or click **Cursor chat** in the presence popover to type a live speech bubble attached to your cursor (`Enter` pins it briefly, `Escape` closes). Press `E` or click **React** to send ephemeral emoji bursts (`👍`, `🔥`, `🎉`, `❤️`, `👀`, `👏`).
+- **Live selection & active focus highlights:** Text selections and focused non-password elements are highlighted in each teammate's color so colleagues can see what others are reading or editing.
+- **Controls & opt-out:** Viewers can toggle **Live cursors** on/off anytime from the presence popover (persisted per browser). Site authors can opt out by setting `"site": { "presence": false }` (or `"hideChrome": true`) in `flamingo.jsonc`, or build custom multiplayer rooms with `db.presence("my-room")`.
 
 ## Built-In Comments (`flamingo:comments`)
 
@@ -289,7 +301,7 @@ Hosted pages come with **native built-in Comments** rendered directly inside the
   - Only the trusted Flamingo Shell Comments surface (`request.auth.token.flamingo.surface == "comments"`) OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
   - Org members can read threads; authors and site owners can edit/delete their comments; any authorized writer can resolve/reopen threads and toggle their own per-user reaction (`reactions/{uid}`).
 - **Agent & CLI interoperability (`comments_manage`):** Use the first-class `comments_manage` MCP tool (or `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`) to list open/resolved threads (filter by `route`, `status`, or `@mention`), inspect a thread with replies and aggregated reactions, post new threads or replies, resolve/reopen, or delete threads and replies in one call — `author` and `resolvedBy` are stamped automatically by Flamingo. Pass `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when writing as a named agent, or use `records_watch` (`collection: "flamingo:comments"`, `recursive: true`) to long-poll for new mentions in real time.
-- **Opt-out:** Set `"site": { "hideChrome": true }` in `flamingo.jsonc` to hide the Flamingo top bar and Comments UI.
+- **Opt-out:** Set `"site": { "comments": false }` (or `"hideChrome": true`) in `flamingo.jsonc` to disable the built-in Comments UI.
 
 ## Side Panels: Pages Inside Another App
 

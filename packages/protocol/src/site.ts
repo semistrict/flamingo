@@ -3,7 +3,13 @@ import type { BrowserRoleInfo, PreviewRoleUserInput } from "./browser.ts";
 import type { EmbedAppearance, EmbedContext, EmbedHostInfo, EmbedTool } from "./embed.ts";
 import type { SiteRpcApi } from "./rpc.ts";
 import type { SiteLogInput } from "./logs.ts";
-import type { SiteAgentInfo, LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
+import type {
+  SiteAgentInfo,
+  LiveQueryClientFrame,
+  LiveQueryServerFrame,
+  PresenceServerFrame,
+  PrincipalType,
+} from "./types.ts";
 import type { ViewAction, ViewResult } from "./views.ts";
 
 /**
@@ -386,6 +392,79 @@ export interface SiteBridgeListenerApi {
   onDetachedChange(detachedIds: string[]): void;
 }
 
+export interface CollabPointer {
+  /** Document X coordinate (px). */
+  x: number;
+  /** Document Y coordinate (px). */
+  y: number;
+  /** Viewport X ratio in [0, 1] for responsive horizontal alignment. */
+  rx: number;
+  /** Viewport Y ratio in [0, 1]. */
+  ry: number;
+  /** True while the primary pointer button is pressed. */
+  pressed?: boolean;
+}
+
+export interface CollabViewport {
+  scrollX: number;
+  scrollY: number;
+  /** Normalized vertical scroll progress in [0, 1]. */
+  scrollRatioY: number;
+  vw: number;
+  vh: number;
+}
+
+export type CollabSelection =
+  | {
+      type: "text";
+      anchor: SiteTextAnchor;
+    }
+  | {
+      type: "element";
+      selector: string;
+      label?: string;
+    };
+
+export interface CollabPeerOverlay {
+  peerId: string;
+  uid: string | null;
+  name: string;
+  initials: string;
+  color: string;
+  pointer: CollabPointer | null;
+  selection: CollabSelection | null;
+  chat: { text: string; active: boolean; updatedAt: number } | null;
+  updatedAt: number;
+}
+
+export interface CollabReactionBurst {
+  id: string;
+  peerId: string;
+  name: string;
+  color: string;
+  emoji: string;
+  x: number;
+  y: number;
+  rx: number;
+}
+
+export interface CollabFollowState {
+  peerId: string;
+  name: string;
+  color: string;
+}
+
+export interface CollabPageConfig {
+  enabled: boolean;
+  /** True when peers on this route or active followers need live pointer/scroll/selection telemetry. */
+  broadcasting: boolean;
+  /** True when remote cursors and selection highlights should be rendered. */
+  showOverlays: boolean;
+  selfColor: string;
+  selfName: string;
+  following: CollabFollowState | null;
+}
+
 /** Cap'n Web RPC target hosted inside the sandboxed site by Flamingo's frozen Site Bridge. */
 export interface SiteBridgeRpcApi {
   view(request: ViewAction): Promise<ViewResult>;
@@ -397,6 +476,12 @@ export interface SiteBridgeRpcApi {
   setMarkers(ownerId: string, markers: SiteMarkerSpec[], draft?: SitePointAnchor | null): Promise<void>;
   scrollTo(anchor: SiteAnchor, opts?: { pulse?: boolean; itemId?: string }): Promise<void>;
   clearOwner(ownerId: string): Promise<void>;
+  setCollabConfig(config: CollabPageConfig): Promise<void>;
+  setCollabPeers(peers: CollabPeerOverlay[]): Promise<void>;
+  showCollabReaction(reaction: CollabReactionBurst): Promise<void>;
+  followViewport(viewport: CollabViewport): Promise<void>;
+  openCollabChat(): Promise<void>;
+  openCollabReactions(): Promise<void>;
 }
 
 export interface SiteViewer {
@@ -453,6 +538,12 @@ export interface SiteSubscription {
   close(): void;
 }
 
+export interface SitePresenceRoom {
+  updateState(state: Record<string, unknown>, merge: boolean): void;
+  broadcast(event: string, payload?: unknown, includeSelf?: boolean): void;
+  close(): void;
+}
+
 export interface SiteBridgeApi {
   info(): Promise<SiteInfo>;
   database(): SiteDatabaseRpcApi;
@@ -462,6 +553,11 @@ export interface SiteBridgeApi {
     frame: LiveQuerySubscribeFrame,
     onFrame: (frame: LiveQueryServerFrame) => void,
   ): Promise<SiteSubscription>;
+  joinPresence(
+    room: string,
+    initialState: Record<string, unknown> | undefined,
+    onFrame: (frame: PresenceServerFrame) => void,
+  ): Promise<SitePresenceRoom>;
   /** Installed outside APIs and whether this viewer is connected to each. */
   apis(): Promise<SiteApiStatus[]>;
   /** Call an installed outside API; Flamingo adds the credential. */

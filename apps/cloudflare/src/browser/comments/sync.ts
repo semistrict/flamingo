@@ -1,17 +1,14 @@
-import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import type { RpcStub } from "capnweb";
 import type { HttpTransport } from "@flamingo/client";
 import type {
   CommentsDatabaseRpcApi,
   LiveQueryServerFrame,
   SiteAnchor,
-  SiteAnchorTriggerEvent,
-  SiteBridgeRpcApi,
   SiteHighlightRangeSpec,
   SiteMarkerSpec,
   RecordEnvelope,
 } from "@flamingo/protocol";
 import { createScopedShellCache } from "../cache.ts";
-import type { ShellBridgeCallbackApi } from "../page-bridge/types.ts";
 import { normalizeCommentRoute } from "./actions.ts";
 import { colorForId, initialsFor, type CommentAuthorData } from "./format.ts";
 import type { CommentsStore } from "./store.ts";
@@ -70,84 +67,6 @@ export function buildOverlaySpecs(
   }
 
   return { highlights, markers };
-}
-
-export class CommentsBridgeCallbacks extends RpcTarget implements ShellBridgeCallbackApi {
-  private readonly ownerId: string;
-  private readonly onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
-  private readonly onOpenThread: (threadId: string) => void;
-  private readonly onHoverThread: (threadId: string | null) => void;
-  private readonly onDetachedIds: (ids: string[]) => void;
-
-  constructor(opts: {
-    ownerId: string;
-    onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
-    onOpenThread: (threadId: string) => void;
-    onHoverThread: (threadId: string | null) => void;
-    onDetachedIds: (ids: string[]) => void;
-  }) {
-    super();
-    this.ownerId = opts.ownerId;
-    this.onOpenComposer = opts.onOpenComposer;
-    this.onOpenThread = opts.onOpenThread;
-    this.onHoverThread = opts.onHoverThread;
-    this.onDetachedIds = opts.onDetachedIds;
-  }
-
-  onSelectionAction(ownerId: string, event: SiteAnchorTriggerEvent): void {
-    if (ownerId !== this.ownerId) return;
-    this.onOpenComposer(event.anchor, event.x, event.y);
-  }
-
-  onVisualAction(ownerId: string, event: SiteAnchorTriggerEvent): void {
-    if (ownerId !== this.ownerId) return;
-    this.onOpenComposer(event.anchor, event.x, event.y);
-  }
-
-  onHighlightClick(ownerId: string, itemId: string): void {
-    if (ownerId !== this.ownerId) return;
-    this.onOpenThread(itemId);
-  }
-
-  onMarkerClick(ownerId: string, markerId: string): void {
-    if (ownerId !== this.ownerId) return;
-    this.onOpenThread(markerId);
-  }
-
-  onMarkerHover(ownerId: string, markerId: string | null): void {
-    if (ownerId !== this.ownerId) return;
-    this.onHoverThread(markerId);
-  }
-
-  onDetachedChange(ownerId: string, ids: string[]): void {
-    if (ownerId !== this.ownerId) return;
-    this.onDetachedIds(ids);
-  }
-}
-
-export function connectCommentsPageBridge(opts: {
-  port: MessagePort;
-  ownerId: string;
-  selectionActions: Array<{ id: string; label: string; icon: "comment" }>;
-  visualActions: Array<{ id: string; label: string; icon: "pin"; placingHint: string }>;
-  onOpenComposer: (anchor: SiteAnchor, x: number, y: number) => void;
-  onOpenThread: (threadId: string) => void;
-  onHoverThread: (markerId: string | null) => void;
-  onDetachedIds: (ids: string[]) => void;
-}): RpcStub<SiteBridgeRpcApi> {
-  const bridge = newMessagePortRpcSession<SiteBridgeRpcApi>(
-    opts.port,
-    new CommentsBridgeCallbacks({
-      ownerId: opts.ownerId,
-      onOpenComposer: opts.onOpenComposer,
-      onOpenThread: opts.onOpenThread,
-      onHoverThread: opts.onHoverThread,
-      onDetachedIds: opts.onDetachedIds,
-    }),
-  );
-  void bridge.setSelectionActions(opts.ownerId, opts.selectionActions).catch(() => {});
-  void bridge.setVisualActions(opts.ownerId, opts.visualActions).catch(() => {});
-  return bridge;
 }
 
 export function startCommentsSync(opts: {

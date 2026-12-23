@@ -297,6 +297,10 @@ export const ProjectSiteConfigSchema = z
     spa: z.boolean().optional(),
     /** White-label HTML pages by hiding the Flamingo top bar. */
     hideChrome: z.boolean().optional(),
+    /** Enable or disable built-in Shell Comments on HTML pages (defaults to `true` when `hideChrome` is not `true`). */
+    comments: z.boolean().optional(),
+    /** Enable or disable built-in live collaboration overlays (cursors, follow, cursor chat, reactions, selection; defaults to `true` when `hideChrome` is not `true`). */
+    presence: z.boolean().optional(),
     /** Default site theme mode for HTML pages (`"inherit"` | `"flamingo"` | `"none"`). */
     theme: SiteThemeModeSchema.optional(),
     /** Default `Cache-Control` header for deployed site files. */

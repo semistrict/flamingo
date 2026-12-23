@@ -64,6 +64,12 @@ export interface RecordsWatchResponse<TData extends Record<string, unknown> = Re
   reason: RecordsWatchStopReason;
 }
 
+export const MAX_PRESENCE_ROOMS_PER_SOCKET = 8;
+export const MAX_PRESENCE_ROOM_NAME_LEN = 64;
+export const MAX_PRESENCE_STATE_BYTES = 4096;
+export const MAX_PRESENCE_EVENT_NAME_LEN = 64;
+export const RESERVED_SHELL_PRESENCE_ROOM = "flamingo:shell";
+
 export interface PresenceViewer {
   id: string;
   uid: string | null;
@@ -72,6 +78,16 @@ export interface PresenceViewer {
   page: string;
   tabs: number;
   joinedAt: number;
+}
+
+export interface PresencePeer<TState extends Record<string, unknown> = Record<string, unknown>> {
+  peerId: string;
+  uid: string | null;
+  name: string;
+  initials: string;
+  joinedAt: number;
+  updatedAt: number;
+  state: TState;
 }
 
 /**
@@ -111,10 +127,57 @@ export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
     name: z.string().max(120).optional(),
   }),
   z.object({
+    op: z.literal("presence_join"),
+    room: z.string().min(1).max(MAX_PRESENCE_ROOM_NAME_LEN),
+    state: z.record(z.string(), z.unknown()).optional(),
+    name: z.string().max(120).optional(),
+  }),
+  z.object({
+    op: z.literal("presence_state"),
+    room: z.string().min(1).max(MAX_PRESENCE_ROOM_NAME_LEN),
+    state: z.record(z.string(), z.unknown()),
+    merge: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal("presence_broadcast"),
+    room: z.string().min(1).max(MAX_PRESENCE_ROOM_NAME_LEN),
+    event: z.string().min(1).max(MAX_PRESENCE_EVENT_NAME_LEN),
+    payload: z.unknown().optional(),
+    includeSelf: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal("presence_leave"),
+    room: z.string().min(1).max(MAX_PRESENCE_ROOM_NAME_LEN),
+  }),
+  z.object({
     op: z.literal("ping"),
   }),
 ]);
 export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
+
+export type PresenceServerFrame =
+  | { op: "presence_snapshot"; room: string; selfPeerId: string; peers: PresencePeer[] }
+  | { op: "presence_peer_joined"; room: string; peer: PresencePeer }
+  | {
+      op: "presence_peer_updated";
+      room: string;
+      peerId: string;
+      state: Record<string, unknown>;
+      merge?: boolean;
+      updatedAt: number;
+    }
+  | { op: "presence_peer_left"; room: string; peerId: string }
+  | {
+      op: "presence_event";
+      room: string;
+      peerId: string;
+      uid: string | null;
+      name: string;
+      event: string;
+      payload?: unknown;
+      sentAt: number;
+    }
+  | { op: "error"; room?: string; code: string; message: string; hint?: string };
 
 export const SITE_CHANGE_AREAS = [
   "records",
@@ -141,6 +204,27 @@ export type LiveQueryServerFrame =
   | { op: "synced"; subId: string; seq: number }
   | { op: "unsubscribed"; subId: string }
   | { op: "presence"; viewers: PresenceViewer[]; selfId: string }
+  | { op: "presence_snapshot"; room: string; selfPeerId: string; peers: PresencePeer[] }
+  | { op: "presence_peer_joined"; room: string; peer: PresencePeer }
+  | {
+      op: "presence_peer_updated";
+      room: string;
+      peerId: string;
+      state: Record<string, unknown>;
+      merge?: boolean;
+      updatedAt: number;
+    }
+  | { op: "presence_peer_left"; room: string; peerId: string }
+  | {
+      op: "presence_event";
+      room: string;
+      peerId: string;
+      uid: string | null;
+      name: string;
+      event: string;
+      payload?: unknown;
+      sentAt: number;
+    }
   | { op: "snapshot"; subId: string; seq: number; records: RecordEnvelope[]; truncated?: boolean }
   | {
       op: "event";
@@ -164,4 +248,4 @@ export type LiveQueryServerFrame =
     }
   | { op: "invalidate"; areas: SiteChangeArea[]; seq: number }
   | { op: "pong" }
-  | { op: "error"; subId?: string; code: string; message: string; hint?: string };
+  | { op: "error"; subId?: string; room?: string; code: string; message: string; hint?: string };

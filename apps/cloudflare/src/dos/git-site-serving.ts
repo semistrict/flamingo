@@ -37,6 +37,7 @@ export interface ResolvedSitePage {
   viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
+  presence?: boolean;
   themeMode?: SiteThemeMode;
   /** UTF-8 text body for inline Git blobs <= 64 KiB. */
   body?: string;
@@ -59,6 +60,7 @@ export interface GitDeployManifest {
   spa?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
+  presence?: boolean;
   theme?: SiteThemeMode;
   cacheControl?: string;
   redirects?: Record<string, string>;
@@ -308,6 +310,7 @@ function parseDeployManifest(raw: unknown): GitDeployManifest {
   if (typeof obj.spa === "boolean") manifest.spa = obj.spa;
   if (typeof obj.hideChrome === "boolean") manifest.hideChrome = obj.hideChrome;
   if (typeof obj.comments === "boolean") manifest.comments = obj.comments;
+  if (typeof obj.presence === "boolean") manifest.presence = obj.presence;
   if (obj.theme === "none" || obj.theme === "flamingo" || obj.theme === "inherit") {
     manifest.theme = obj.theme;
   }
@@ -658,6 +661,7 @@ export async function resolveGitSitePage(
   const viewerIsOwner = isDatabaseOwner(hydrated);
   const hideChrome = index.manifest.hideChrome === true;
   const commentsDisabled = index.manifest.comments === false;
+  const presenceDisabled = index.manifest.presence === false;
   const themeMode: SiteThemeMode | undefined =
     index.manifest.theme === "none" || index.manifest.theme === "flamingo"
       ? index.manifest.theme
@@ -673,6 +677,7 @@ export async function resolveGitSitePage(
     viewerIsOwner,
     ...(hideChrome ? { hideChrome: true } : {}),
     ...(commentsDisabled ? { comments: false } : {}),
+    ...(presenceDisabled ? { presence: false } : {}),
     ...(themeMode ? { themeMode } : {}),
   };
 

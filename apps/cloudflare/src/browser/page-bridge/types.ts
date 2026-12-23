@@ -1,5 +1,8 @@
 import type { RpcStub } from "capnweb";
 import type {
+  CollabPointer,
+  CollabSelection,
+  CollabViewport,
   SiteAnchor,
   SiteHighlightRangeSpec,
   SiteMarkerSpec,
@@ -16,6 +19,12 @@ export interface ShellBridgeCallbackApi {
   onMarkerClick(ownerId: string, markerId: string): void;
   onMarkerHover(ownerId: string, markerId: string | null): void;
   onDetachedChange(ownerId: string, detachedIds: string[]): void;
+  onCollabPointer(pointer: CollabPointer | null): void;
+  onCollabViewport(viewport: CollabViewport): void;
+  onCollabSelection(selection: CollabSelection | null): void;
+  onCollabChat(chat: { text: string; active: boolean } | null): void;
+  onCollabReaction(reaction: { emoji: string; x: number; y: number; rx: number }): void;
+  onCollabFollowCancel(): void;
 }
 
 export interface ActiveVisualTarget {
@@ -34,6 +43,7 @@ export interface PageBridgeDom {
   host: HTMLElement;
   shadow: ShadowRoot;
   pinsLayer: HTMLDivElement;
+  collabLayer: HTMLDivElement;
   diagramOutline: HTMLDivElement;
   visualBar: HTMLDivElement;
   selBar: HTMLDivElement;
@@ -55,4 +65,5 @@ export interface PageBridgeState {
   selectionFrame: number;
   raf: number | null;
   shellCallbacks: RpcStub<ShellBridgeCallbackApi> | null;
+  onDomMutated?: () => void;
 }

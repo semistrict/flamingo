@@ -79,6 +79,7 @@ export interface PushSiteToGitDeployOptions {
     spa?: boolean;
     hideChrome?: boolean;
     comments?: boolean;
+    presence?: boolean;
     theme?: SiteThemeMode;
     cacheControl?: string;
   };
@@ -136,6 +137,7 @@ export async function pushSiteDirectoryToGitDeploy(
   if (options.manifest?.spa !== undefined) manifestObj.spa = options.manifest.spa;
   if (options.manifest?.hideChrome !== undefined) manifestObj.hideChrome = options.manifest.hideChrome;
   if (options.manifest?.comments !== undefined) manifestObj.comments = options.manifest.comments;
+  if (options.manifest?.presence !== undefined) manifestObj.presence = options.manifest.presence;
   if (options.manifest?.theme !== undefined) manifestObj.theme = options.manifest.theme;
   if (options.manifest?.cacheControl !== undefined) manifestObj.cacheControl = options.manifest.cacheControl;
   if (Object.keys(manifestObj).length > 0) {

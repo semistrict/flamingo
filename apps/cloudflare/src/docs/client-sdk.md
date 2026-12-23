@@ -155,6 +155,24 @@ openTasks.close();
 
 To read the rest, narrow `where` or use paginated `query()`, which accepts `1..100` records per page (default `25`). Pass `{ limit: 100, cursor: page.nextCursor }` until `nextCursor === null`.
 
+## Ephemeral Presence Rooms (`db.presence`)
+
+Join an ephemeral room over the multiplexed WebSocket for multiplayer cursors, active selections, typing indicators, or fire-and-forget broadcasts (zero SQLite writes). Works in both `createClient()` and hosted pages (`createSiteClient()`):
+
+```ts
+const room = db.presence<{ cursor: { x: number; y: number } | null }>("canvas:main", {
+  initialState: { cursor: null },
+});
+
+const unsub = room.subscribe(({ status, self, others }) => renderCursors(others));
+room.update({ cursor: { x: 120, y: 240 } }); // throttled & coalesced shallow merge
+room.onEvent<{ emoji: string }>("reaction", (msg) => showBurst(msg.name, msg.payload.emoji));
+room.broadcast("reaction", { emoji: "🔥" });
+
+unsub();
+room.close();
+```
+
 ## Assets & Partial Text Editing
 
 ```ts

@@ -18,6 +18,8 @@ export interface WsAttachment extends ViewAttachment {
   connectedAt: number;
   origin?: string;
   presence?: WsPresence;
+  /** Joined ephemeral presence room names (reconstructed lazily after DO hibernation). */
+  rooms?: string[];
   authExpiredNotified?: boolean;
   grantRevokedNotified?: boolean;
 }
