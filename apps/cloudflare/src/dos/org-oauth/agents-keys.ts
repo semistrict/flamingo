@@ -168,17 +168,22 @@ export async function verifyApiKey(
   if (!matches) return null;
 
   let agentKind: "coding" | "runtime" | undefined;
+  let agentName: string | undefined;
   if (row.principal_type === "agent") {
     const agt = deps.sql
-      .exec<{ kind: string }>("SELECT kind FROM _agents WHERE id = ?", row.principal_id)
+      .exec<{ kind: string; name: string }>("SELECT kind, name FROM _agents WHERE id = ?", row.principal_id)
       .toArray()[0];
-    if (agt) agentKind = agt.kind as "coding" | "runtime";
+    if (agt) {
+      agentKind = agt.kind as "coding" | "runtime";
+      agentName = agt.name || undefined;
+    }
   }
 
   return {
     orgId,
     principalId: row.principal_id,
     principalType: row.principal_type as PrincipalType,
+    ...(agentName ? { principalName: agentName } : {}),
     scopes: JSON.parse(row.scopes_json) as string[],
     agentKind,
     databaseId: row.database_id ?? undefined,

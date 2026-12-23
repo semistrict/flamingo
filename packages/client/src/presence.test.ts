@@ -192,4 +192,85 @@ describe("FlamingoClient.presence()", () => {
     expect(() => db.presence("room with spaces")).toThrow(FlamingoError);
     expect(() => db.presence("a".repeat(65))).toThrow(FlamingoError);
   });
+
+  it("forwards agentName on auth frames and preserves server-verified agent attribution on peers and events", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    try {
+      const db = createClient({
+        url: "https://api.example.test",
+        orgId: "org_1",
+        siteId: "site_1",
+        getToken: () => "tok_ramon",
+        agentName: "Claude",
+        WebSocket: FakeWebSocket as unknown as typeof WebSocket,
+        cache: false,
+      });
+
+      const room = db.presence("flamingo:shell", { initialState: { route: "/" } });
+      const receivedEvents: Array<{ name: string; agent?: unknown; principalType?: string }> = [];
+      room.onEvent("reaction", (msg) => {
+        receivedEvents.push({ name: msg.name, agent: msg.agent, principalType: msg.principalType });
+      });
+
+      const ws = FakeWebSocket.instances[0]!;
+      ws.open();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(ws.sent[0]).toEqual({
+        op: "auth",
+        token: "tok_ramon",
+        sessionId: undefined,
+        agentName: "Claude",
+      });
+
+      const agentInfo = {
+        id: "mcp_claude",
+        name: "Claude",
+        handle: "claude",
+        kind: "coding" as const,
+        controlledBy: { uid: "usr_ramon", name: "Ramon Nogueira" },
+      };
+
+      ws.receive({
+        op: "presence_snapshot",
+        room: "flamingo:shell",
+        selfPeerId: "sock_agent",
+        peers: [
+          {
+            peerId: "sock_agent",
+            uid: "usr_ramon",
+            name: "Claude",
+            initials: "CL",
+            principalType: "user",
+            agent: agentInfo,
+            joinedAt: 10,
+            updatedAt: 10,
+            state: { route: "/" },
+          },
+        ],
+      });
+      expect(room.getSnapshot().self?.agent).toEqual(agentInfo);
+
+      ws.receive({
+        op: "presence_event",
+        room: "flamingo:shell",
+        peerId: "sock_agent",
+        uid: "usr_ramon",
+        name: "Claude",
+        principalType: "user",
+        agent: agentInfo,
+        event: "reaction",
+        payload: { emoji: "👍" },
+        sentAt: 20,
+      });
+      expect(receivedEvents).toEqual([
+        { name: "Claude", agent: agentInfo, principalType: "user" },
+      ]);
+
+      room.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -137,8 +137,8 @@ Agents connected over `/mcp` (where long-lived WebSockets are not available) can
 If you connect directly over WebSockets instead of `@flamingo/client`:
 
 ### Client → Server
-- Authenticate (optional when using browser session cookie):
-  `{ "op": "auth", "token": "<bearer>", "sessionId": "ses_..." }`
+- Authenticate (optional when using browser session cookie; pass `agentName` when a coding agent connects on behalf of a user so Flamingo stamps verified agent + human controller attribution):
+  `{ "op": "auth", "token": "<bearer>", "sessionId": "ses_...", "agentName": "Claude" }`
 - Subscribe:
   `{ "op": "subscribe", "subId": "s1", "collection": "channels/dev", "collectionGroup": false, "recursive": true, "where": { ... }, "limit": 50, "includeInitial": true, "afterSeq": 12, "maxEventsPerSecond": 250 }`
 - Unsubscribe:
@@ -160,11 +160,11 @@ If you connect directly over WebSockets instead of `@flamingo/client`:
 - `{ "op": "snapshot", "subId": "s1", "seq": 13, "records": [...], "truncated": false }`
 - `{ "op": "event", "subId": "s1", "seq": 14, "event": "update", "record": {...}, "previous": {...}, "clientMutationId": "evt_..." }`
 - `{ "op": "overflow", "subId": "s1", "seq": 64, "skipped": 50, "reason": "rate_limit", "code": "SUBSCRIPTION_OVERFLOW", "message": "...", "resyncRequired": true }`
-- `{ "op": "presence", "viewers": [...], "selfId": "..." }`
+- `{ "op": "presence", "viewers": [...], "selfId": "..." }` (when a participant is an agent, each viewer/peer/event carries server-verified `principalType` and `agent: { id, name, handle, kind, controlledBy: { uid, name } | null }`)
 - `{ "op": "presence_snapshot", "room": "canvas:main", "selfPeerId": "sock_...", "peers": [...] }`
 - `{ "op": "presence_peer_joined", "room": "canvas:main", "peer": { ... } }`
 - `{ "op": "presence_peer_updated", "room": "canvas:main", "peerId": "sock_...", "state": { ... }, "merge": true, "updatedAt": 1735000000000 }`
 - `{ "op": "presence_peer_left", "room": "canvas:main", "peerId": "sock_..." }`
-- `{ "op": "presence_event", "room": "canvas:main", "peerId": "sock_...", "uid": "usr_...", "name": "Alice", "event": "reaction", "payload": { ... }, "sentAt": 1735000000000 }`
+- `{ "op": "presence_event", "room": "canvas:main", "peerId": "sock_...", "uid": "usr_...", "name": "Alice", "agent": null, "event": "reaction", "payload": { ... }, "sentAt": 1735000000000 }`
 - `{ "op": "pong" }`
 - `{ "op": "error", "subId": "s1", "room": "canvas:main", "code": "RULE_DENIED", "message": "...", "hint": "..." }`

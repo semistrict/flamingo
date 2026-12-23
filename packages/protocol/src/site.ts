@@ -7,6 +7,7 @@ import type {
   SiteAgentInfo,
   LiveQueryClientFrame,
   LiveQueryServerFrame,
+  PresenceAgentInfo,
   PresenceServerFrame,
   PrincipalType,
 } from "./types.ts";
@@ -431,6 +432,7 @@ export interface CollabPeerOverlay {
   name: string;
   initials: string;
   color: string;
+  agent?: PresenceAgentInfo | null;
   pointer: CollabPointer | null;
   selection: CollabSelection | null;
   chat: { text: string; active: boolean; updatedAt: number } | null;
@@ -442,6 +444,7 @@ export interface CollabReactionBurst {
   peerId: string;
   name: string;
   color: string;
+  agent?: PresenceAgentInfo | null;
   emoji: string;
   x: number;
   y: number;
@@ -452,6 +455,7 @@ export interface CollabFollowState {
   peerId: string;
   name: string;
   color: string;
+  agent?: PresenceAgentInfo | null;
 }
 
 export interface CollabPageConfig {

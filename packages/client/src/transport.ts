@@ -70,6 +70,12 @@ export interface FlamingoClientConfig {
   siteId: string;
   getToken?: () => string | null | Promise<string | null>;
   sessionId?: string;
+  /**
+   * Optional coding-agent display name (e.g. `"Claude"`, `"Cursor"`) when an agent connects
+   * using a user's token. The server verifies the human controller from the token and stamps
+   * both who the agent is and who controls it in realtime presence.
+   */
+  agentName?: string;
   fetch?: typeof globalThis.fetch;
   WebSocket?: typeof globalThis.WebSocket;
   /**
@@ -143,17 +149,20 @@ class SharedRealtimeSocket {
   private readonly WsCtor: typeof globalThis.WebSocket;
   private readonly getToken?: () => string | null | Promise<string | null>;
   private readonly sessionId?: string;
+  private readonly agentName?: string;
 
   constructor(
     url: string,
     WsCtor: typeof globalThis.WebSocket,
     getToken?: () => string | null | Promise<string | null>,
     sessionId?: string,
+    agentName?: string,
   ) {
     this.url = url;
     this.WsCtor = WsCtor;
     this.getToken = getToken;
     this.sessionId = sessionId;
+    this.agentName = agentName;
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
@@ -392,7 +401,14 @@ class SharedRealtimeSocket {
       if (this.ws !== ws) return;
       if (!token) throw new Error("Missing token");
       this.refresh = "sent";
-      ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
+      ws.send(
+        JSON.stringify({
+          op: "auth",
+          token,
+          sessionId: this.sessionId,
+          ...(this.agentName ? { agentName: this.agentName } : {}),
+        }),
+      );
     } catch (err) {
       if (this.ws !== ws) return;
       // No token for now, by its getter's own account: go on once there is one, missing nothing.
@@ -439,7 +455,14 @@ class SharedRealtimeSocket {
       if (this.ws !== ws) return;
       this.reconnectAttempts = 0;
       if (token) {
-        ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
+        ws.send(
+          JSON.stringify({
+            op: "auth",
+            token,
+            sessionId: this.sessionId,
+            ...(this.agentName ? { agentName: this.agentName } : {}),
+          }),
+        );
       }
       this.resume(ws);
     });
@@ -772,6 +795,7 @@ export class HttpTransport implements FlamingoTransport {
       if (token && this.config.mode === "embed") headers[EMBED_CREDENTIAL_HEADER] = token;
       else if (token) headers.Authorization = `Bearer ${token}`;
       if (this.config.sessionId) headers["X-Flamingo-Session"] = this.config.sessionId;
+      if (this.config.agentName) headers["X-Flamingo-Agent-Name"] = this.config.agentName;
       const res = await this.fetchFn(`${this.siteUrl("/assets/upload")}?${new URLSearchParams({ filename })}`, {
         method: "POST",
         headers,
@@ -795,6 +819,7 @@ export class HttpTransport implements FlamingoTransport {
         this.WsCtor,
         this.config.getToken,
         this.config.sessionId,
+        this.config.agentName,
       );
     }
     return this.realtime;

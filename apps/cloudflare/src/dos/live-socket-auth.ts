@@ -53,6 +53,7 @@ export class LiveSocketAuth {
   constructor(private readonly deps: LiveSocketAuthDependencies) {
     this.store = new SocketAuthStore(deps);
     this.rooms = new PresenceRoomManager({
+      env: this.deps.env,
       getWebSockets: () => this.deps.getWebSockets(),
       getMetaOrThrow: () => this.deps.getMetaOrThrow(),
       socketAuth: (att) => this.socketAuth(att),

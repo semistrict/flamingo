@@ -1,4 +1,4 @@
-import { isReservedShellHash, type PresenceViewer } from "@flamingo/protocol";
+import { isReservedShellHash, type PresenceAgentInfo, type PresenceViewer } from "@flamingo/protocol";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COPY_FEEDBACK_MS = 1_800;
@@ -141,9 +141,32 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function avatar(viewer: PresenceViewer): HTMLSpanElement {
-  const av = el("span", "avatar", viewer.initials || "?");
-  av.style.background = colorForId(viewer.id);
+export function shortControllerName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Unknown";
+  if (trimmed.includes("@") && !trimmed.includes(" ")) return trimmed.slice(0, 24);
+  const first = trimmed.split(/\s+/)[0] ?? trimmed;
+  return first.slice(0, 24);
+}
+
+export function formatAgentControllerFull(agent: PresenceAgentInfo): string {
+  const controller = agent.controlledBy?.name?.trim();
+  return controller ? `Controlled by ${controller}` : "Autonomous agent";
+}
+
+export function formatAgentControllerShort(agent: PresenceAgentInfo): string {
+  const controller = agent.controlledBy?.name?.trim();
+  return controller ? `by ${shortControllerName(controller)}` : "Autonomous";
+}
+
+export function avatar(
+  viewer: Pick<PresenceViewer, "id" | "initials" | "agent">,
+  colorOverride?: string,
+): HTMLSpanElement {
+  const isAgent = Boolean(viewer.agent);
+  const av = el("span", isAgent ? "avatar is-agent" : "avatar", viewer.initials || (isAgent ? "AI" : "?"));
+  if (isAgent) av.setAttribute("data-agent", "true");
+  av.style.background = colorOverride ?? colorForId(viewer.id);
   return av;
 }
 

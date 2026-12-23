@@ -8,10 +8,12 @@ import {
   createMemberBannerPill,
   createStarButton,
   el,
+  formatAgentControllerFull,
+  formatAgentControllerShort,
 } from "./chrome/dom.ts";
 import { ShellRealtime } from "./chrome/realtime.ts";
 import { CHROME_HEIGHT_PX, CHROME_PILL_HEIGHT_PX, CHROME_STYLE } from "./chrome/styles.ts";
-import type { ChromeCollabControls } from "./shell/collab.ts";
+import type { ChromeCollabControls, ChromeCollabPeer } from "./shell/collab.ts";
 
 /**
  * The Flamingo top bar of a hosted site's shell: console link, database pill, star toggle,
@@ -266,6 +268,14 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
     opts.collab?.getChromeControls().onStopFollowing();
   });
 
+  const viewerMatchesPeer = (v: PresenceViewer, p: ChromeCollabPeer): boolean => {
+    const vAgentId = v.agent?.id ?? null;
+    const pAgentId = p.agent?.id ?? null;
+    if (vAgentId !== pAgentId) return false;
+    if (v.uid && p.uid) return v.uid === p.uid;
+    return v.id === p.peerId;
+  };
+
   const render = () => {
     dot.className = `dot ${status === "live" ? "live" : status === "connecting" ? "connecting" : ""}`;
     avatarsEl.replaceChildren();
@@ -275,8 +285,15 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
     followingPill.classList.toggle("active", hasFollowing);
     if (hasFollowing && collab?.followingName && collab.followingColor) {
       followingPill.style.setProperty("--follow-color", collab.followingColor);
-      followingPill.title = `Following ${collab.followingName}. Click to stop.`;
-      followingLabel.textContent = `Following ${collab.followingName} · Stop`;
+      if (collab.followingAgent) {
+        const shortAttr = formatAgentControllerShort(collab.followingAgent);
+        const fullAttr = formatAgentControllerFull(collab.followingAgent);
+        followingPill.title = `Following agent ${collab.followingName} (${fullAttr}). Click to stop.`;
+        followingLabel.textContent = `Following ${collab.followingName} (Agent · ${shortAttr}) · Stop`;
+      } else {
+        followingPill.title = `Following ${collab.followingName}. Click to stop.`;
+        followingLabel.textContent = `Following ${collab.followingName} · Stop`;
+      }
       setPinned("following", true);
     } else if (collab) {
       setPinned("following", false);
@@ -287,11 +304,46 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
       appendNodes(popover, el("div", "pop-title", status === "connecting" ? "Connecting to live presence…" : "Presence disconnected"));
       return;
     }
-    const others = viewers.filter((v) => v.id !== selfId);
-    const self = viewers.find((v) => v.id === selfId) ?? null;
+
+    // Merge headless/SDK peers in `flamingo:shell` (such as participating agents) that did not
+    // send a separate browser-shell `op: "presence"` frame so they appear in the top bar and popover.
+    const extraViewers = new Map<string, PresenceViewer>();
+    if (collab) {
+      for (const peer of collab.peers) {
+        if (viewers.some((v) => viewerMatchesPeer(v, peer))) continue;
+        const syntheticId = peer.agent
+          ? `${peer.uid ?? peer.peerId}:agent:${peer.agent.id}`
+          : (peer.uid ?? peer.peerId);
+        const existing = extraViewers.get(syntheticId);
+        if (existing) {
+          existing.tabs += 1;
+        } else {
+          extraViewers.set(syntheticId, {
+            id: syntheticId,
+            uid: peer.uid,
+            name: peer.name,
+            initials: peer.initials,
+            page: peer.route,
+            joinedAt: 0,
+            tabs: 1,
+            ...(peer.agent
+              ? { principalType: peer.agent.kind === "runtime" ? "agent" : "user", agent: peer.agent }
+              : {}),
+          });
+        }
+      }
+    }
+    const allViewers = [...viewers, ...extraViewers.values()];
+    const others = allViewers.filter((v) => v.id !== selfId);
+    const self = allViewers.find((v) => v.id === selfId) ?? null;
+
     for (const v of others.slice(0, 5)) {
-      const av = avatar(v);
-      av.title = v.name + (v.tabs > 1 ? ` (${v.tabs} tabs)` : "");
+      const matchingPeer = collab ? (collab.peers.find((p) => viewerMatchesPeer(v, p)) ?? null) : null;
+      const av = avatar(v, matchingPeer?.color);
+      const tabSuffix = v.tabs > 1 ? ` (${v.tabs} tabs)` : "";
+      av.title = v.agent
+        ? `${v.name} (Agent · ${formatAgentControllerFull(v.agent)})${tabSuffix}`
+        : `${v.name}${tabSuffix}`;
       appendNodes(avatarsEl, av);
     }
     if (others.length > 5) {
@@ -299,19 +351,38 @@ export function mountChrome(opts: MountChromeOptions): ChromeHandle {
       extra.title = `${others.length - 5} more viewing`;
       appendNodes(avatarsEl, extra);
     }
-    labelEl.textContent =
-      others.length === 0 ? "Just you" : others.length === 1 ? `${others[0]!.name} is here` : `${others.length} others here`;
-    appendNodes(popover, el("div", "pop-title", `On this page (${viewers.length})`));
+    if (others.length === 0) {
+      labelEl.textContent = "Just you";
+    } else if (others.length === 1) {
+      const single = others[0]!;
+      labelEl.textContent = single.agent
+        ? `${single.name} (${formatAgentControllerShort(single.agent)})`
+        : `${single.name} is here`;
+    } else {
+      labelEl.textContent = `${others.length} others here`;
+    }
+
+    appendNodes(popover, el("div", "pop-title", `On this page (${allViewers.length})`));
     for (const v of self ? [...others, self] : others) {
       const meta: string[] = [];
       if (v.id === selfId) meta.push("you");
       if (v.tabs > 1) meta.push(`${v.tabs} tabs`);
-      const row = el("div", "pop-row");
+      const row = el("div", v.agent ? "pop-row is-agent" : "pop-row");
       const matchingPeer =
         collab && v.id !== selfId
-          ? (collab.peers.find((p) => (v.uid ? p.uid === v.uid : p.peerId === v.id)) ?? null)
+          ? (collab.peers.find((p) => viewerMatchesPeer(v, p)) ?? null)
           : null;
-      appendNodes(row, avatar(v), el("span", "pop-name", v.name));
+      if (v.agent) {
+        const identity = el("div", "pop-identity");
+        const nameRow = el("div", "pop-name-row");
+        appendNodes(nameRow, el("span", "pop-name", v.name), el("span", "pop-agent-badge", "Agent"));
+        const controllerLine = el("span", "pop-controller", formatAgentControllerFull(v.agent));
+        controllerLine.title = controllerLine.textContent;
+        appendNodes(identity, nameRow, controllerLine);
+        appendNodes(row, avatar(v, matchingPeer?.color), identity);
+      } else {
+        appendNodes(row, avatar(v, matchingPeer?.color), el("span", "pop-name", v.name));
+      }
       if (matchingPeer && matchingPeer.route !== collab!.currentRoute) {
         const routeEl = el("span", "pop-route", matchingPeer.route);
         routeEl.title = matchingPeer.route;

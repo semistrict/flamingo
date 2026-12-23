@@ -1,8 +1,10 @@
 import {
   FlamingoError,
   MAX_PRESENCE_ROOM_NAME_LEN,
+  type PresenceAgentInfo,
   type PresencePeer,
   type PresenceServerFrame,
+  type PrincipalType,
 } from "@flamingo/protocol";
 import type { FlamingoTransport, PresenceRoomHandle } from "./transport.ts";
 
@@ -21,6 +23,8 @@ export interface PresenceEventMessage<TPayload = unknown> {
   peerId: string;
   uid: string | null;
   name: string;
+  principalType?: PrincipalType;
+  agent?: PresenceAgentInfo | null;
   event: string;
   payload: TPayload;
   sentAt: number;
@@ -192,6 +196,8 @@ export function createPresenceRoom<TState extends Record<string, unknown> = Reco
         peerId: frame.peerId,
         uid: frame.uid,
         name: frame.name,
+        ...(frame.principalType ? { principalType: frame.principalType } : {}),
+        ...(frame.agent !== undefined ? { agent: frame.agent } : {}),
         event: frame.event,
         payload: frame.payload,
         sentAt: frame.sentAt,

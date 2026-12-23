@@ -156,9 +156,11 @@ export async function verifyOAuthToken(
       issuer: string | null;
       claims_json: string | null;
       user_name: string | null;
+      agent_name: string | null;
     }>(
-      `SELECT t.*, d.user_name FROM _oauth_tokens t
+      `SELECT t.*, d.user_name, a.name AS agent_name FROM _oauth_tokens t
          LEFT JOIN _device_logins d ON d.id = t.device_login_id
+         LEFT JOIN _agents a ON t.principal_type = 'agent' AND a.id = t.principal_id
          WHERE t.token_hash = ?`,
       tokenHash,
     )
@@ -172,7 +174,7 @@ export async function verifyOAuthToken(
     orgId,
     principalId: row.principal_id,
     principalType: row.principal_type as PrincipalType,
-    principalName: row.user_name ?? undefined,
+    principalName: row.user_name ?? row.agent_name ?? undefined,
     agentKind: (row.agent_kind as "coding" | "runtime" | null) ?? undefined,
     scopes: JSON.parse(row.scopes_json) as string[],
     databaseId: row.database_id ?? undefined,

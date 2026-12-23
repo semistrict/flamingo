@@ -5,6 +5,7 @@ import type {
   CollabReactionBurst,
   CollabSelection,
   CollabViewport,
+  PresenceAgentInfo,
 } from "@flamingo/protocol";
 import {
   buildCssSelector,
@@ -81,6 +82,41 @@ const COLLAB_CSS = `
     text-overflow: ellipsis;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.22);
   }
+  .collab-cursor-label.is-agent {
+    background: #11131f !important;
+    color: #f8fafc;
+    border: 1.5px solid var(--peer-color, #38bdf8);
+    padding: 2px 8px 2px 4px;
+    gap: 5px;
+    max-width: 268px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+  }
+  .collab-agent-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    background: var(--peer-color, #38bdf8);
+    color: #0b0c14;
+    flex-shrink: 0;
+  }
+  .collab-agent-name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .collab-agent-by {
+    font-weight: 500;
+    color: rgba(248, 250, 252, 0.74);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .collab-cursor-chat {
     display: none;
     padding: 5px 10px;
@@ -93,6 +129,12 @@ const COLLAB_CSS = `
     max-width: 240px;
     overflow-wrap: break-word;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.22);
+  }
+  .collab-cursor-chat.is-agent {
+    background: #11131f !important;
+    color: #f8fafc;
+    border: 1.5px solid var(--peer-color, #38bdf8);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
   }
   .collab-cursor-chat.visible {
     display: block;
@@ -151,6 +193,12 @@ const COLLAB_CSS = `
     text-overflow: ellipsis;
     z-index: 16;
   }
+  .collab-sel-tag.is-agent {
+    background: #11131f;
+    color: #f8fafc;
+    border: 1.5px solid var(--peer-color, #38bdf8);
+    max-width: 240px;
+  }
   .collab-focus-ring {
     position: fixed;
     pointer-events: none;
@@ -184,6 +232,11 @@ const COLLAB_CSS = `
     background: var(--peer-color, #38bdf8);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
     white-space: nowrap;
+  }
+  .collab-reaction-name.is-agent {
+    background: #11131f;
+    color: #f8fafc;
+    border: 1.5px solid var(--peer-color, #38bdf8);
   }
   @keyframes collab-reaction-float {
     0% { transform: translate(-50%, -20%) scale(0.5); opacity: 0; }
@@ -368,6 +421,28 @@ function createPointerSvg(): { svg: SVGSVGElement; path: SVGPathElement } {
   path.setAttribute("stroke-linejoin", "round");
   svg.appendChild(path);
   return { svg, path };
+}
+
+function shortController(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Unknown";
+  if (trimmed.includes("@") && !trimmed.includes(" ")) return trimmed.slice(0, 24);
+  return (trimmed.split(/\s+/)[0] ?? trimmed).slice(0, 24);
+}
+
+function formatAgentByShort(agent: PresenceAgentInfo): string {
+  const controller = agent.controlledBy?.name?.trim();
+  return controller ? `by ${shortController(controller)}` : "Autonomous";
+}
+
+function formatAgentByFull(agent: PresenceAgentInfo): string {
+  const controller = agent.controlledBy?.name?.trim();
+  return controller ? `Controlled by ${controller}` : "Autonomous agent";
+}
+
+function formatPeerInlineTag(name: string, agent?: PresenceAgentInfo | null): string {
+  if (!agent) return name;
+  return `AGENT · ${name} (${formatAgentByShort(agent)})`;
 }
 
 function prefersReducedMotion(): boolean {
@@ -924,11 +999,11 @@ export function createPageBridgeCollab(state: PageBridgeState): PageBridgeCollab
         }
         if (firstRect) {
           const tag = document.createElement("div");
-          tag.className = "collab-sel-tag";
+          tag.className = peer.agent ? "collab-sel-tag is-agent" : "collab-sel-tag";
           tag.style.setProperty("--peer-color", peer.color);
           tag.style.left = `${firstRect.left}px`;
           tag.style.top = `${firstRect.top}px`;
-          tag.textContent = peer.name;
+          tag.textContent = formatPeerInlineTag(peer.name, peer.agent);
           selectionsLayer.append(tag);
         }
       } else if (sel.type === "element" && sel.selector) {
@@ -950,11 +1025,11 @@ export function createPageBridgeCollab(state: PageBridgeState): PageBridgeCollab
         ring.style.width = `${r.width + 4}px`;
         ring.style.height = `${r.height + 4}px`;
         const tag = document.createElement("div");
-        tag.className = "collab-sel-tag";
+        tag.className = peer.agent ? "collab-sel-tag is-agent" : "collab-sel-tag";
         tag.style.setProperty("--peer-color", peer.color);
         tag.style.left = `${Math.max(4, r.left - 2)}px`;
         tag.style.top = `${Math.max(18, r.top - 2)}px`;
-        tag.textContent = peer.name;
+        tag.textContent = formatPeerInlineTag(peer.name, peer.agent);
         selectionsLayer.append(ring, tag);
       }
     }
@@ -1102,10 +1177,26 @@ export function createPageBridgeCollab(state: PageBridgeState): PageBridgeCollab
       }
 
       item.peer = peer;
+      item.el.style.setProperty("--peer-color", peer.color);
       item.arrowPath.setAttribute("fill", peer.color);
       item.labelEl.style.background = peer.color;
-      item.labelEl.textContent = peer.name;
+      item.labelEl.classList.toggle("is-agent", Boolean(peer.agent));
+      if (peer.agent) {
+        const chip = document.createElement("span");
+        chip.className = "collab-agent-chip";
+        chip.textContent = "AGENT";
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "collab-agent-name";
+        nameSpan.textContent = peer.name;
+        const bySpan = document.createElement("span");
+        bySpan.className = "collab-agent-by";
+        bySpan.textContent = `· ${formatAgentByShort(peer.agent)}`;
+        item.labelEl.replaceChildren(chip, nameSpan, bySpan);
+      } else {
+        item.labelEl.textContent = peer.name;
+      }
       item.chatEl.style.background = peer.color;
+      item.chatEl.classList.toggle("is-agent", Boolean(peer.agent));
       if (peer.chat?.text) {
         item.chatEl.textContent = peer.chat.text;
         item.chatEl.classList.add("visible");
@@ -1143,7 +1234,9 @@ export function createPageBridgeCollab(state: PageBridgeState): PageBridgeCollab
     if (config.enabled && config.following) {
       followBorder.style.setProperty("--follow-color", config.following.color);
       followPill.style.setProperty("--follow-color", config.following.color);
-      followText.textContent = `Following ${config.following.name}`;
+      followText.textContent = config.following.agent
+        ? `Following ${config.following.name} (Agent · ${formatAgentByFull(config.following.agent)})`
+        : `Following ${config.following.name}`;
       followBorder.classList.add("active");
       followPill.classList.add("active");
     } else {
@@ -1194,8 +1287,8 @@ export function createPageBridgeCollab(state: PageBridgeState): PageBridgeCollab
       emojiEl.className = "collab-reaction-emoji";
       emojiEl.textContent = reaction.emoji;
       const nameEl = document.createElement("span");
-      nameEl.className = "collab-reaction-name";
-      nameEl.textContent = reaction.name;
+      nameEl.className = reaction.agent ? "collab-reaction-name is-agent" : "collab-reaction-name";
+      nameEl.textContent = formatPeerInlineTag(reaction.name, reaction.agent);
       el.append(emojiEl, nameEl);
       reactionsLayer.append(el);
       setTimeout(() => el.remove(), 1450);

@@ -269,6 +269,12 @@ export const CHROME_STYLE = `
   .avatar:first-child {
     margin-left: 0;
   }
+  .avatar.is-agent {
+    border-radius: 5px;
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--primary, #ff6b9d) 65%, transparent);
+    font-size: 9px;
+    letter-spacing: -0.01em;
+  }
   .avatar.overflow {
     background: var(--secondary, #2b2d42);
     color: var(--secondary-foreground, #e4e6f0);
@@ -297,8 +303,8 @@ export const CHROME_STYLE = `
     position: absolute;
     top: 34px;
     right: 0;
-    min-width: 220px;
-    max-width: min(290px, calc(100vw - 24px));
+    min-width: 240px;
+    max-width: min(328px, calc(100vw - 24px));
     background: var(--popover, #141624);
     color: var(--popover-foreground, #f4f4f8);
     border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
@@ -342,6 +348,46 @@ export const CHROME_STYLE = `
     white-space: nowrap;
     font-size: 12px;
     color: var(--popover-foreground, #f4f4f8);
+  }
+  .pop-identity {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .pop-name-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .pop-name-row .pop-name {
+    flex: 0 1 auto;
+    font-weight: 600;
+  }
+  .pop-agent-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1.25;
+    flex-shrink: 0;
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 16%, transparent);
+    border: 1px solid color-mix(in oklch, var(--primary, #ff6b9d) 38%, transparent);
+    color: color-mix(in oklch, var(--primary, #ff6b9d) 78%, var(--popover-foreground, #f4f4f8));
+  }
+  .pop-controller {
+    font-size: 11px;
+    line-height: 1.25;
+    color: var(--muted-foreground, #8b90ad);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pop-meta {
     font-size: 11px;

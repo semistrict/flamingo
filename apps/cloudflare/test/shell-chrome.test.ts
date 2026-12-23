@@ -1029,6 +1029,142 @@ describe("uniform 28px pill styling & mountChrome top bar", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders participating agents distinctly with controller attribution, merges SDK agent peers, and labels Follow mode", () => {
+    const doc = setupFakeDocument();
+    const realtime = {
+      pageChanged: vi.fn(),
+      onPresence: undefined as
+        | ((next: "connecting" | "offline" | { viewers: Array<Record<string, unknown>>; selfId: string }) => void)
+        | undefined,
+    } as unknown as ShellRealtime;
+
+    let followingPeerId: string | null = null;
+    const uiListeners = new Set<() => void>();
+    const notifyUi = () => {
+      for (const fn of uiListeners) fn();
+    };
+
+    const claudeAgent = {
+      id: "mcp_claude",
+      name: "Claude",
+      handle: "claude",
+      kind: "coding" as const,
+      controlledBy: { uid: "usr_ramon", name: "Ramon Nogueira" },
+    };
+    const triageAgent = {
+      id: "agt_triage",
+      name: "Triage Bot",
+      handle: "triage-bot",
+      kind: "runtime" as const,
+      controlledBy: null,
+    };
+
+    const collabPeers = [
+      {
+        peerId: "sock_claude",
+        uid: "usr_ramon",
+        name: "Claude",
+        initials: "CL",
+        route: "/",
+        color: "#a78bfa",
+        agent: claudeAgent,
+      },
+      {
+        peerId: "sock_triage",
+        uid: "agt_triage",
+        name: "Triage Bot",
+        initials: "TB",
+        route: "/issues",
+        color: "#34d399",
+        agent: triageAgent,
+      },
+    ];
+
+    mountChrome({
+      databaseName: "Roadmap",
+      databaseId: "site_roadmap",
+      realtime,
+      collab: {
+        getChromeControls: () => {
+          const leader = collabPeers.find((p) => p.peerId === followingPeerId) ?? null;
+          return {
+            showCursors: true,
+            currentRoute: "/",
+            followingPeerId: leader?.peerId ?? null,
+            followingName: leader?.name ?? null,
+            followingColor: leader?.color ?? null,
+            followingAgent: leader?.agent ?? null,
+            followersCount: 0,
+            peers: collabPeers,
+            onToggleCursors: vi.fn(),
+            onToggleFollow: (peerId) => {
+              followingPeerId = followingPeerId === peerId ? null : peerId;
+              notifyUi();
+            },
+            onStopFollowing: () => {
+              followingPeerId = null;
+              notifyUi();
+            },
+            onOpenChat: vi.fn(),
+            onOpenReactions: vi.fn(),
+          };
+        },
+        onUiChange: (fn) => {
+          uiListeners.add(fn);
+          return () => {
+            uiListeners.delete(fn);
+          };
+        },
+      },
+    });
+
+    // Only human Ramon sent browser `op: "presence"`; both agents joined `flamingo:shell` via SDK.
+    realtime.onPresence?.({
+      op: "presence",
+      selfId: "usr_ramon",
+      viewers: [{ id: "usr_ramon", uid: "usr_ramon", name: "Ramon Nogueira", initials: "RN", page: "/", joinedAt: 1, tabs: 1 }],
+    });
+
+    const host = doc.body.children[0]!;
+    const shadow = host.shadowRoot!;
+    const avatarsBar = shadow.findAll((n) => n.className === "avatars")[0]!;
+    const avatars = avatarsBar.findAll((n) => n.className.includes("avatar is-agent"));
+    expect(avatars).toHaveLength(2);
+    expect(avatars[0]?.getAttribute("data-agent")).toBe("true");
+    expect(avatars[0]?.title).toContain("Controlled by Ramon Nogueira");
+    expect(avatars[1]?.title).toContain("Autonomous agent");
+
+    const popTitle = shadow.findAll((n) => n.className === "pop-title")[0]!;
+    expect(popTitle.textContent).toBe("On this page (3)");
+
+    const agentRows = shadow.findAll((n) => n.className.includes("pop-row is-agent"));
+    expect(agentRows).toHaveLength(2);
+    const badges = shadow.findAll((n) => n.className === "pop-agent-badge");
+    expect(badges.map((b) => b.textContent)).toEqual(["Agent", "Agent"]);
+    const controllers = shadow.findAll((n) => n.className === "pop-controller");
+    expect(controllers.map((c) => c.textContent)).toEqual([
+      "Controlled by Ramon Nogueira",
+      "Autonomous agent",
+    ]);
+
+    // Clicking Follow on Claude activates Follow mode with explicit agent + controller label.
+    const followButtons = shadow.findAll((n) => n.className.includes("pop-follow-btn"));
+    expect(followButtons).toHaveLength(2);
+    followButtons[0]!.dispatch("click");
+
+    const followingPill = shadow.findAll((n) => n.className.includes("following-pill"))[0]!;
+    expect(followingPill.classList.contains("active")).toBe(true);
+    const followingLabel = shadow.findAll((n) => n.className === "following-pill-label")[0]!;
+    expect(followingLabel.textContent).toBe("Following Claude (Agent · by Ramon) · Stop");
+    expect(followingPill.title).toContain("Controlled by Ramon Nogueira");
+
+    // When a single coding agent is the only other participant, the top-bar label shows controller attribution.
+    collabPeers.pop();
+    notifyUi();
+    const labelEl = shadow.findAll((n) => n.id === "presence-label")[0]!;
+    expect(labelEl.textContent).toBe("Claude (by Ramon)");
+  });
 });
 
 describe("createScrollCollapseController", () => {

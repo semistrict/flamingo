@@ -7,6 +7,7 @@ import {
   type CollabReactionBurst,
   type CollabSelection,
   type CollabViewport,
+  type PresenceAgentInfo,
   type SiteBridgeRpcApi,
   type PresencePeer,
   type PresenceServerFrame,
@@ -31,8 +32,10 @@ export interface ChromeCollabPeer {
   peerId: string;
   uid: string | null;
   name: string;
+  initials: string;
   route: string;
   color: string;
+  agent?: PresenceAgentInfo | null;
 }
 
 export interface ChromeCollabControls {
@@ -41,6 +44,7 @@ export interface ChromeCollabControls {
   followingPeerId: string | null;
   followingName: string | null;
   followingColor: string | null;
+  followingAgent: PresenceAgentInfo | null;
   followersCount: number;
   peers: ChromeCollabPeer[];
   onToggleCursors: () => void;
@@ -91,7 +95,10 @@ function saveShowCursorsPref(show: boolean): void {
   }
 }
 
-function peerColor(peer: Pick<PresencePeer, "uid" | "peerId">): string {
+function peerColor(peer: Pick<PresencePeer, "uid" | "peerId" | "agent">): string {
+  if (peer.agent) {
+    return colorForId(`${peer.uid ?? peer.peerId}:agent:${peer.agent.id}`);
+  }
   return colorForId(peer.uid ?? peer.peerId);
 }
 
@@ -192,6 +199,7 @@ export function mountShellCollab(opts: {
             peerId: leader.peerId,
             name: leader.name,
             color: peerColor(leader),
+            ...(leader.agent ? { agent: leader.agent } : {}),
           }
         : null,
     };
@@ -204,6 +212,7 @@ export function mountShellCollab(opts: {
       name: peer.name,
       initials: peer.initials,
       color: peerColor(peer),
+      ...(peer.agent ? { agent: peer.agent } : {}),
       pointer: peer.state?.pointer ?? null,
       selection: peer.state?.selection ?? null,
       chat: peer.state?.chat ?? null,
@@ -322,11 +331,14 @@ export function mountShellCollab(opts: {
       if (!payload || typeof payload.emoji !== "string") return;
       const eventRoute = normalizeSiteRoute(typeof payload.route === "string" ? payload.route : "/");
       if (eventRoute !== route) return;
+      const senderPeer = peers.get(frame.peerId);
+      const reactionAgent = frame.agent ?? senderPeer?.agent ?? null;
       const burst: CollabReactionBurst = {
         id: `rx_${++reactionCounter}`,
         peerId: frame.peerId,
         name: frame.name,
-        color: colorForId(frame.uid ?? frame.peerId),
+        color: peerColor({ uid: frame.uid, peerId: frame.peerId, agent: reactionAgent }),
+        ...(reactionAgent ? { agent: reactionAgent } : {}),
         emoji: payload.emoji.slice(0, 8),
         x: typeof payload.x === "number" ? payload.x : 0,
         y: typeof payload.y === "number" ? payload.y : 0,
@@ -405,8 +417,10 @@ export function mountShellCollab(opts: {
         peerId: peer.peerId,
         uid: peer.uid,
         name: peer.name,
+        initials: peer.initials,
         route: normalizeSiteRoute(typeof peer.state?.route === "string" ? peer.state.route : "/"),
         color: peerColor(peer),
+        ...(peer.agent ? { agent: peer.agent } : {}),
       }));
     return {
       showCursors,
@@ -414,6 +428,7 @@ export function mountShellCollab(opts: {
       followingPeerId: leader ? leader.peerId : null,
       followingName: leader ? leader.name : null,
       followingColor: leader ? peerColor(leader) : null,
+      followingAgent: leader?.agent ?? null,
       followersCount: countFollowers(),
       peers: peerList,
       onToggleCursors: () => {

@@ -24,6 +24,14 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
       request.headers.get("X-Flamingo-Session") ??
       url.searchParams.get("sessionId") ??
       undefined;
+    const rawAgentName = (
+      request.headers.get("X-Flamingo-Agent-Name") ??
+      url.searchParams.get("agentName") ??
+      ""
+    ).trim();
+    const rtAgentHint = rawAgentName
+      ? { name: rawAgentName.slice(0, 80), kind: "coding" as const, explicit: true }
+      : undefined;
     // Browsers let any site open WebSockets: only same-origin pages may use the session cookie.
     // An embedded page's shell never goes by the cookie: it authenticates with its grant once open.
     const sameOrigin = isSameOriginRequest(request, url) && !url.searchParams.has(EMBED_PARAMETER);
@@ -67,6 +75,7 @@ export async function handleRealtimeRequest(request: Request, env: Env, url: URL
           token: rtToken,
           origin: url.origin,
           sessionId: rtSessionId,
+          ...(rtAgentHint ? { agentHint: rtAgentHint } : {}),
         })
       : preview
         ? preview.auth

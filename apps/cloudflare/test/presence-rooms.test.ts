@@ -101,13 +101,20 @@ function createWsReader(ws: WebSocket) {
     predicate: (frame: Extract<LiveQueryServerFrame, { op: Op }>) => boolean = () => true,
   ): Promise<Extract<LiveQueryServerFrame, { op: Op }>> => {
     const deadline = Date.now() + 3000;
+    const seen: LiveQueryServerFrame[] = [];
     while (Date.now() < deadline) {
-      const frame = await next(Math.max(100, deadline - Date.now()));
+      let frame: LiveQueryServerFrame;
+      try {
+        frame = await next(Math.max(100, deadline - Date.now()));
+      } catch {
+        break;
+      }
+      seen.push(frame);
       if (frame.op === op && predicate(frame as Extract<LiveQueryServerFrame, { op: Op }>)) {
         return frame as Extract<LiveQueryServerFrame, { op: Op }>;
       }
     }
-    throw new Error(`Timed out waiting for op=${op}`);
+    throw new Error(`Timed out waiting for op=${op} (closed=${JSON.stringify(closed)}, seen=${JSON.stringify(seen)})`);
   };
 
   const waitClosed = (timeoutMs = 3000): Promise<{ code: number; reason: string }> => {
@@ -124,8 +131,13 @@ function createWsReader(ws: WebSocket) {
   return { next, nextOf, waitClosed };
 }
 
-async function openRealtimeSocket(orgId: string, siteId: string, token?: string): Promise<WebSocket> {
-  const headers: Record<string, string> = { Upgrade: "websocket" };
+async function openRealtimeSocket(
+  orgId: string,
+  siteId: string,
+  token?: string,
+  extraHeaders?: Record<string, string>,
+): Promise<WebSocket> {
+  const headers: Record<string, string> = { Upgrade: "websocket", ...extraHeaders };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${orgId}/sites/${siteId}/realtime`, { headers });
   expect(res.status).toBe(101);
@@ -281,5 +293,149 @@ describe("DatabaseDO ephemeral presence rooms", () => {
     );
     const quiet = await dbStub.resolveSitePage(ownerAuth, "/");
     expect(quiet?.presence).toBe(false);
+  });
+
+  it("stamps server-verified agent and controller attribution for coding agents and runtime agents", async () => {
+    const { orgId, siteId, orgStub, dbStub, aliceId, aliceKey, ownerAuth } =
+      await bootstrapSite("rooms-agents");
+
+    // Populate Alice's UserDO profile so server resolves her verified controller display name.
+    await env.USER_DO.getByName(doNames.user(aliceId)).upsertUser({
+      userId: aliceId,
+      email: "alice@example.com",
+      displayName: "Alice Rivera",
+    });
+
+    // Register a runtime agent + an AgentSession with Alice as human participant.
+    const runtimeAgent = await orgStub.registerAgent({
+      name: "Triage Bot",
+      kind: "runtime",
+      scopes: ["*"],
+    });
+    await env.MEMBER_DO.getByName(doNames.member(orgId, runtimeAgent.agentId)).upsertMember({
+      orgId,
+      principalId: runtimeAgent.agentId,
+      principalType: "agent",
+      roles: ["member"],
+      siteGrants: ["*"],
+    });
+    const runtimeOAuth = await orgStub.exchangeAgentClientCredentials({
+      clientId: runtimeAgent.clientId,
+      clientSecret: runtimeAgent.clientSecret,
+      scope: "*",
+    });
+    const session = (await dbStub.createSession(ownerAuth, {
+      agentId: runtimeAgent.agentId,
+      participants: [aliceId],
+      metadata: {},
+    })) as unknown as { id: string };
+
+    // 1. Alice (human) + Alice's coding agent ("Claude") authenticate separately.
+    const wsHuman = await openRealtimeSocket(orgId, siteId, aliceKey);
+    const readerHuman = createWsReader(wsHuman);
+
+    const wsCodingAgent = await openRealtimeSocket(orgId, siteId);
+    const readerCodingAgent = createWsReader(wsCodingAgent);
+    wsCodingAgent.send(JSON.stringify({ op: "auth", token: aliceKey, agentName: "Claude" }));
+    await readerCodingAgent.nextOf("auth_ok");
+
+    // In page presence (`op: "presence"`), human Alice and coding agent Claude are kept distinct (never collapsed).
+    wsHuman.send(JSON.stringify({ op: "presence", page: "/", name: "Alice Rivera" }));
+    const humanPres1 = await readerHuman.nextOf("presence");
+    expect(humanPres1.viewers).toHaveLength(1);
+    expect(humanPres1.viewers[0]?.agent).toBeUndefined();
+
+    wsCodingAgent.send(JSON.stringify({ op: "presence", page: "/", name: "Spoofed Human" }));
+    const humanPres2 = await readerHuman.nextOf("presence", (f) => f.viewers.length === 2);
+    const claudeViewer = humanPres2.viewers.find((v) => v.agent?.name === "Claude");
+    expect(claudeViewer).toBeDefined();
+    expect(claudeViewer?.id).not.toBe(humanPres1.selfId);
+    expect(claudeViewer?.name).toBe("Claude");
+    expect(claudeViewer?.agent).toMatchObject({
+      name: "Claude",
+      kind: "coding",
+      controlledBy: { uid: aliceId, name: "Alice Rivera" },
+    });
+
+    // In presence rooms (`flamingo:shell`), coding agent's `agent` & `controlledBy` are stamped and unforgeable.
+    wsHuman.send(JSON.stringify({ op: "presence_join", room: "flamingo:shell", name: "Alice Rivera", state: { route: "/" } }));
+    await readerHuman.nextOf("presence_snapshot");
+
+    wsCodingAgent.send(
+      JSON.stringify({
+        op: "presence_join",
+        room: "flamingo:shell",
+        name: "NotAnAgent",
+        state: { route: "/", pointer: { x: 100, y: 200, rx: 0.2, ry: 0.3 } },
+      }),
+    );
+    const [agentSnap, joinedOnHuman] = await Promise.all([
+      readerCodingAgent.nextOf("presence_snapshot"),
+      readerHuman.nextOf("presence_peer_joined"),
+    ]);
+    expect(agentSnap.peers).toHaveLength(2);
+    expect(joinedOnHuman.peer.name).toBe("Claude");
+    expect(joinedOnHuman.peer.principalType).toBe("user");
+    expect(joinedOnHuman.peer.agent).toMatchObject({
+      name: "Claude",
+      kind: "coding",
+      controlledBy: { uid: aliceId, name: "Alice Rivera" },
+    });
+
+    // Broadcast events from coding agent also carry verified agent & controller attribution.
+    wsCodingAgent.send(
+      JSON.stringify({
+        op: "presence_broadcast",
+        room: "flamingo:shell",
+        event: "reaction",
+        payload: { emoji: "👀", route: "/" },
+      }),
+    );
+    const evOnHuman = await readerHuman.nextOf("presence_event");
+    expect(evOnHuman.name).toBe("Claude");
+    expect(evOnHuman.agent).toMatchObject({
+      name: "Claude",
+      controlledBy: { uid: aliceId, name: "Alice Rivera" },
+    });
+
+    // 2. Runtime agent with an active human-participant session resolves controller from UserDO.
+    const wsSessionAgent = await openRealtimeSocket(orgId, siteId);
+    const readerSessionAgent = createWsReader(wsSessionAgent);
+    wsSessionAgent.send(
+      JSON.stringify({ op: "auth", token: runtimeOAuth.access_token, sessionId: session.id }),
+    );
+    await readerSessionAgent.nextOf("auth_ok");
+    wsSessionAgent.send(JSON.stringify({ op: "presence_join", room: "flamingo:shell", state: { route: "/" } }));
+    const sessionJoined = await readerHuman.nextOf(
+      "presence_peer_joined",
+      (f) => f.peer.principalType === "agent",
+    );
+    expect(sessionJoined.peer.name).toBe("Triage Bot");
+    expect(sessionJoined.peer.agent).toMatchObject({
+      id: runtimeAgent.agentId,
+      name: "Triage Bot",
+      kind: "runtime",
+      controlledBy: { uid: aliceId, name: "Alice Rivera" },
+    });
+
+    // 3. Autonomous runtime agent (no session / no controller claim) has `controlledBy: null`.
+    const wsAutoAgent = await openRealtimeSocket(orgId, siteId, runtimeOAuth.access_token);
+    wsAutoAgent.send(JSON.stringify({ op: "presence_join", room: "flamingo:shell", state: { route: "/" } }));
+    const autoJoined = await readerHuman.nextOf(
+      "presence_peer_joined",
+      (f) => f.peer.peerId !== sessionJoined.peer.peerId && f.peer.principalType === "agent",
+    );
+    expect(autoJoined.peer.name).toBe("Triage Bot");
+    expect(autoJoined.peer.agent).toMatchObject({
+      id: runtimeAgent.agentId,
+      name: "Triage Bot",
+      kind: "runtime",
+      controlledBy: null,
+    });
+
+    wsHuman.close(1000, "done");
+    wsCodingAgent.close(1000, "done");
+    wsSessionAgent.close(1000, "done");
+    wsAutoAgent.close(1000, "done");
   });
 });

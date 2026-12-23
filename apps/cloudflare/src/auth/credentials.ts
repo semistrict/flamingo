@@ -57,7 +57,13 @@ export async function resolveFlamingoOAuthAuth(
     databaseId: opts.databaseId ?? verified.databaseId,
     sessionId: opts.sessionId ?? verified.sessionId,
     skipDatabaseRoles: opts.skipDatabaseRoles,
-    claims: verified.vouched?.claims ?? (verified.principalName ? { name: verified.principalName } : {}),
+    claims:
+      verified.vouched?.claims ??
+      (verified.principalName
+        ? verified.principalType === "agent"
+          ? { name: verified.principalName, agent_name: verified.principalName }
+          : { name: verified.principalName }
+        : {}),
     expiresAt: verified.expiresAt ?? null,
     agentHint: opts.agentHint,
   });
@@ -86,7 +92,12 @@ export async function resolveApiKeyAuth(
     databaseId: opts.databaseId ?? verified.databaseId,
     sessionId: opts.sessionId,
     skipDatabaseRoles: opts.skipDatabaseRoles,
-    claims: {},
+    claims: verified.principalName
+      ? verified.principalType === "agent"
+        ? { name: verified.principalName, agent_name: verified.principalName }
+        : { name: verified.principalName }
+      : {},
+    agentHint: opts.agentHint,
   });
 }
 

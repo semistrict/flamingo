@@ -6,8 +6,9 @@ import {
   type MemberContext,
   type PresenceViewer,
 } from "@flamingo/protocol";
+import { resolvePresenceActor } from "./actor.ts";
 import { applyFreshMember, fetchMembersByUid, memberLookupUid } from "./member-refresh.ts";
-import { computeInitials, isAuthExpired, sendWsFrame } from "./protocol.ts";
+import { isAuthExpired, sendWsFrame } from "./protocol.ts";
 import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } from "./types.ts";
 
 export const PRESENCE_RATE_CAPACITY = 8;
@@ -267,6 +268,8 @@ function collectPresenceSync(
         page: att.presence.page,
         tabs: 1,
         joinedAt: att.presence.joinedAt,
+        ...(att.presence.principalType ? { principalType: att.presence.principalType } : {}),
+        ...(att.presence.agent ? { agent: att.presence.agent } : {}),
       });
     }
   }
@@ -588,36 +591,22 @@ export async function handlePresenceFrame(
 
   if (latest.socketId !== callerSocketId || auth.uid !== callerUid) return;
 
-  const claimName =
-    typeof auth.claims.name === "string" && auth.claims.name.trim()
-      ? auth.claims.name.trim()
-      : typeof auth.claims.preferred_username === "string" &&
-          auth.claims.preferred_username.trim()
-        ? auth.claims.preferred_username.trim()
-        : null;
-  const clientName =
-    typeof frame.name === "string" && frame.name.trim()
-      ? frame.name.trim().slice(0, 80)
-      : null;
-  const fallbackId = auth.uid
-    ? auth.uid.length > 18
-      ? `${auth.uid.slice(0, 12)}…`
-      : auth.uid
-    : "Guest";
-  const displayName = (claimName ?? clientName ?? fallbackId).slice(0, 80);
-  const presenceId = auth.uid ?? latest.socketId;
+  const actor = await resolvePresenceActor(deps.env, auth, latest.socketId, frame.name);
+  if (typeof ws.readyState === "number" && ws.readyState !== 1) return;
   const page =
     typeof frame.page === "string" && frame.page.trim()
       ? frame.page.trim().slice(0, 512)
       : "/";
 
   latest.presence = {
-    id: presenceId,
-    uid: auth.uid,
-    name: displayName,
-    initials: computeInitials(displayName),
+    id: actor.presenceId,
+    uid: actor.uid,
+    name: actor.name,
+    initials: actor.initials,
     page,
     joinedAt: latest.presence?.joinedAt ?? afterFetchNowMs,
+    principalType: actor.principalType,
+    ...(actor.agent ? { agent: actor.agent } : {}),
   };
   serializeAttachmentSafe(ws, latest);
 

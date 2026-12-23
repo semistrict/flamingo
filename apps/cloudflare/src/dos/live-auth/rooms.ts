@@ -9,7 +9,8 @@ import {
   type PresencePeer,
   type PresenceServerFrame,
 } from "@flamingo/protocol";
-import { computeInitials, isAuthExpired, sendWsFrame } from "./protocol.ts";
+import { resolvePresenceActor, resolvePresenceActorSync } from "./actor.ts";
+import { isAuthExpired, sendWsFrame } from "./protocol.ts";
 import type { LiveSocketAuthDependencies, SocketAuthAccessor, WsAttachment } from "./types.ts";
 
 const ROOM_STATE_RATE_CAPACITY = 45;
@@ -30,6 +31,7 @@ interface RoomMember {
 type PendingWsAttachment = WsAttachment & { pendingAuth?: boolean };
 
 export interface PresenceRoomManagerDeps {
+  env: LiveSocketAuthDependencies["env"];
   getWebSockets: LiveSocketAuthDependencies["getWebSockets"];
   getMetaOrThrow: LiveSocketAuthDependencies["getMetaOrThrow"];
   socketAuth: SocketAuthAccessor["socketAuth"];
@@ -99,25 +101,6 @@ function jsonByteLength(value: unknown): number | null {
   }
 }
 
-function displayNameFor(auth: AuthContext, fallbackClientName?: string): string {
-  const claimName =
-    typeof auth.claims.name === "string" && auth.claims.name.trim()
-      ? auth.claims.name.trim()
-      : typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()
-        ? auth.claims.preferred_username.trim()
-        : null;
-  const clientName =
-    typeof fallbackClientName === "string" && fallbackClientName.trim()
-      ? fallbackClientName.trim().slice(0, 80)
-      : null;
-  const fallbackId = auth.uid
-    ? auth.uid.length > 18
-      ? `${auth.uid.slice(0, 12)}…`
-      : auth.uid
-    : "Guest";
-  return (claimName ?? clientName ?? fallbackId).slice(0, 80);
-}
-
 function sendRoomError(ws: WebSocket, room: string | undefined, code: string, message: string, hint?: string): void {
   sendWsFrame(ws, {
     op: "error",
@@ -173,8 +156,12 @@ export class PresenceRoomManager {
       if (!att?.rooms || att.rooms.length === 0) continue;
       const auth = this.isSocketAuthorizedSync(att, nowMs);
       if (!auth) continue;
-      const name = att.presence?.name ?? displayNameFor(auth);
-      const initials = att.presence?.initials ?? computeInitials(name);
+      const actor = resolvePresenceActorSync(
+        auth,
+        att.socketId,
+        att.presence?.name,
+        att.presence?.agent?.controlledBy,
+      );
       const joinedAt = att.presence?.joinedAt ?? att.connectedAt ?? nowMs;
       let joinedSet = this.socketRooms.get(att.socketId);
       if (!joinedSet) {
@@ -194,9 +181,11 @@ export class PresenceRoomManager {
           ws,
           peer: {
             peerId: att.socketId,
-            uid: auth.uid,
-            name,
-            initials,
+            uid: actor.uid,
+            name: actor.name,
+            initials: actor.initials,
+            principalType: actor.principalType,
+            ...(actor.agent ? { agent: actor.agent } : {}),
             joinedAt,
             updatedAt: nowMs,
             state: {},
@@ -310,8 +299,13 @@ export class PresenceRoomManager {
     }
 
     const nowMs = Date.now();
-    const name = displayNameFor(auth, frame.name ?? latest.presence?.name);
-    const initials = computeInitials(name);
+    const actor = await resolvePresenceActor(
+      this.deps.env,
+      auth,
+      callerSocketId,
+      frame.name ?? latest.presence?.name,
+    );
+    if (typeof ws.readyState === "number" && ws.readyState !== 1) return;
     let members = this.rooms.get(room);
     if (!members) {
       members = new Map();
@@ -320,9 +314,11 @@ export class PresenceRoomManager {
     const existing = members.get(callerSocketId);
     const peer: PresencePeer = {
       peerId: callerSocketId,
-      uid: auth.uid,
-      name,
-      initials,
+      uid: actor.uid,
+      name: actor.name,
+      initials: actor.initials,
+      principalType: actor.principalType,
+      ...(actor.agent ? { agent: actor.agent } : {}),
       joinedAt: existing?.peer.joinedAt ?? nowMs,
       updatedAt: nowMs,
       state: { ...initialState },
@@ -528,6 +524,8 @@ export class PresenceRoomManager {
         peerId: attachment.socketId,
         uid: member.peer.uid,
         name: member.peer.name,
+        ...(member.peer.principalType ? { principalType: member.peer.principalType } : {}),
+        ...(member.peer.agent ? { agent: member.peer.agent } : {}),
         event: eventName,
         ...(frame.payload !== undefined ? { payload: frame.payload } : {}),
         sentAt: nowMs,

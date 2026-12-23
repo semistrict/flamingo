@@ -1,4 +1,4 @@
-import type { AuthContext, FlamingoError } from "@flamingo/protocol";
+import type { AuthContext, FlamingoError, PresenceAgentInfo, PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import type { ViewAttachment } from "../page-views.ts";
 
@@ -9,6 +9,8 @@ export interface WsPresence {
   initials: string;
   page: string;
   joinedAt: number;
+  principalType?: PrincipalType;
+  agent?: PresenceAgentInfo;
 }
 
 /** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */

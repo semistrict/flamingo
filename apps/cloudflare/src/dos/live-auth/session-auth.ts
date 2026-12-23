@@ -175,12 +175,23 @@ export function resolveDispatchAuth(
 /** Whom a credential sent over a socket stands for: an embedded page's viewer, or a token's principal. */
 async function resolveSocketCredential(
   deps: AuthFrameDeps,
-  { origin, token, sessionId }: { origin?: string; token: string; sessionId?: string },
+  { origin, token, sessionId, agentName }: { origin?: string; token: string; sessionId?: string; agentName?: string },
 ): Promise<AuthContext> {
   const { orgId, databaseId } = deps.getMetaOrThrow();
+  const cleanAgentName = typeof agentName === "string" ? agentName.trim().slice(0, 80) : "";
+  const agentHint = cleanAgentName
+    ? { name: cleanAgentName, kind: "coding" as const, explicit: true }
+    : undefined;
   return isEmbedCredential(token)
     ? resolveEmbedAuth(deps.env, token, { orgId, databaseId })
-    : resolveAuthContext(deps.env, { orgId, databaseId, token, origin, sessionId });
+    : resolveAuthContext(deps.env, {
+        orgId,
+        databaseId,
+        token,
+        origin,
+        sessionId,
+        ...(agentHint ? { agentHint } : {}),
+      });
 }
 
 /**
@@ -199,7 +210,12 @@ export async function authenticateSocket(
   const meta = deps.getMetaOrThrow();
   const token = typeof frame.token === "string" ? frame.token.trim() : "";
   if (!token) throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
-  const auth = await resolveSocketCredential(deps, { origin, token, sessionId: frame.sessionId ?? sessionId });
+  const auth = await resolveSocketCredential(deps, {
+    origin,
+    token,
+    sessionId: frame.sessionId ?? sessionId,
+    agentName: frame.agentName,
+  });
   if (!isAuthenticatedOrgMember(auth) || auth.orgId !== meta.orgId) {
     throw new FlamingoError(
       "UNAUTHENTICATED",
@@ -232,8 +248,13 @@ export async function handleAuthFrame(
     const existingAuth = store.socketAuth(latest);
     const hadPresence = Boolean(latest.presence);
     let presenceCleared = false;
-    if (existingAuth && existingAuth.uid !== freshAuth.uid) {
-      // Changing principal on a live socket must never inherit the prior caller's subscriptions or presence.
+    if (
+      existingAuth &&
+      (existingAuth.uid !== freshAuth.uid ||
+        existingAuth.principalType !== freshAuth.principalType ||
+        (existingAuth.actorAgent?.id ?? null) !== (freshAuth.actorAgent?.id ?? null))
+    ) {
+      // Changing principal or active agent on a live socket must never inherit prior subscriptions or presence.
       onPrincipalSwap(latest.socketId);
       if (hadPresence) {
         latest.presence = undefined;

@@ -1,3 +1,4 @@
+import { createClient } from "@flamingo/client";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
 import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
@@ -150,5 +151,111 @@ test("hosted pages support live cursors, cursor chat, reactions, selection highl
   } finally {
     await ctxA.close();
     await ctxB.close();
+  }
+});
+
+test("clearly marks participating coding agents and autonomous runtime agents with who controls them", async ({
+  browser,
+  flamingo,
+}) => {
+  const org = await bootstrapOrg(flamingo.url, "Agent Presence Org");
+  const siteId = await createDatabase(org, "Agent Presence Workspace");
+
+  const homeHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8" /><title>Agent Presence</title></head>
+<body>
+  <main style="padding: 40px; max-width: 720px; margin: 0 auto;">
+    <h1 id="heading">Human + Agent Collaboration</h1>
+    <div style="height: 1800px;"></div>
+    <h2 id="agent-section">Agent Target Section</h2>
+    <div style="height: 600px;"></div>
+  </main>
+</body>
+</html>`;
+
+  await deploySiteFiles(org, siteId, { "site/index.html": homeHtml });
+
+  const ctxHuman = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const codingAgentClient = createClient({
+    url: flamingo.url,
+    orgId: org.orgId,
+    siteId,
+    getToken: () => org.ownerApiKey,
+    agentName: "Claude",
+    cache: false,
+  });
+  const runtimeAgentClient = createClient({
+    url: flamingo.url,
+    orgId: org.orgId,
+    siteId,
+    getToken: () => org.token,
+    cache: false,
+  });
+
+  const codingRoom = codingAgentClient.presence("flamingo:shell", {
+    initialState: {
+      route: "/",
+      pointer: { x: 340, y: 180, rx: 0.35, ry: 0.25 },
+      chat: { text: "Auditing layout…", active: false, updatedAt: Date.now() },
+      viewport: { scrollX: 0, scrollY: 880, scrollRatioY: 0.5, vw: 1280, vh: 800 },
+    },
+    throttleMs: 0,
+  });
+  const runtimeRoom = runtimeAgentClient.presence("flamingo:shell", {
+    initialState: {
+      route: "/",
+      pointer: { x: 640, y: 260, rx: 0.55, ry: 0.35 },
+    },
+    throttleMs: 0,
+  });
+
+  try {
+    const page = await ctxHuman.newPage();
+    await signInToSite(page, org, siteId, 5 * 60_000, { uid: org.ownerUserId, name: "Owner" });
+    await page.goto(siteUrl(org, siteId, "/"));
+
+    const frame = page.frameLocator("#flamingo-site");
+    await expect(frame.locator("#heading")).toBeVisible();
+
+    // 1. Both agents appear in the Page Bridge as distinct agent cursors showing who controls them.
+    const agentLabels = frame.locator("flamingo-page-bridge .collab-cursor-label.is-agent");
+    await expect(agentLabels).toHaveCount(2);
+    await expect(agentLabels.filter({ hasText: "Claude" })).toContainText("AGENT");
+    await expect(agentLabels.filter({ hasText: "Claude" })).toContainText("by Owner");
+    await expect(agentLabels.filter({ hasText: "e2e-agent" })).toContainText("AGENT");
+    await expect(agentLabels.filter({ hasText: "e2e-agent" })).toContainText("Autonomous");
+    await expect(frame.locator("flamingo-page-bridge .collab-cursor-chat.is-agent.visible")).toHaveText(
+      "Auditing layout…",
+    );
+
+    // 2. Top bar shows distinct rounded-square agent avatars and Presence popover lists both agents + controller.
+    await expect(page.locator("flamingo-chrome .avatars .avatar.is-agent")).toHaveCount(2);
+    await page.locator("flamingo-chrome .presence-btn").click();
+    await expect(page.locator("flamingo-chrome .pop-title")).toHaveText("On this page (3)");
+
+    const claudeRow = page.locator("flamingo-chrome .pop-row.is-agent", { hasText: "Claude" });
+    await expect(claudeRow.locator(".pop-agent-badge")).toHaveText("Agent");
+    await expect(claudeRow.locator(".pop-controller")).toHaveText("Controlled by Owner");
+
+    const runtimeRow = page.locator("flamingo-chrome .pop-row.is-agent", { hasText: "e2e-agent" });
+    await expect(runtimeRow.locator(".pop-agent-badge")).toHaveText("Agent");
+    await expect(runtimeRow.locator(".pop-controller")).toHaveText("Autonomous agent");
+
+    // 3. Human can Follow a participating agent and see explicit agent + controller attribution while following.
+    await claudeRow.locator(".pop-follow-btn").click();
+    await expect(page.locator("flamingo-chrome .following-pill.active")).toContainText(
+      "Following Claude (Agent · by Owner)",
+    );
+    await expect(frame.locator("flamingo-page-bridge .collab-follow-pill.active")).toContainText(
+      "Following Claude (Agent · Controlled by Owner)",
+    );
+    await expect
+      .poll(async () => frame.locator("body").evaluate(() => Math.round(window.scrollY)), { timeout: 5_000 })
+      .toBeGreaterThan(500);
+  } finally {
+    codingRoom.close();
+    runtimeRoom.close();
+    await ctxHuman.close();
   }
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_LIVE_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT } from "../limits.ts";
+import type { PrincipalType } from "./auth.ts";
 import {
   knownFieldsObject,
   OrderByClauseSchema,
@@ -71,6 +72,22 @@ export const MAX_PRESENCE_STATE_BYTES = 4096;
 export const MAX_PRESENCE_EVENT_NAME_LEN = 64;
 export const RESERVED_SHELL_PRESENCE_ROOM = "flamingo:shell";
 
+export interface PresenceController {
+  /** Verified human controller UID (`usr_...`), when known. */
+  uid: string | null;
+  /** Verified display name of the human controlling or sponsoring this agent. */
+  name: string;
+}
+
+export interface PresenceAgentInfo {
+  id: string;
+  name: string;
+  handle?: string;
+  kind: "coding" | "runtime";
+  /** Verified human controlling this agent, or `null` when operating autonomously. */
+  controlledBy?: PresenceController | null;
+}
+
 export interface PresenceViewer {
   id: string;
   uid: string | null;
@@ -79,6 +96,8 @@ export interface PresenceViewer {
   page: string;
   tabs: number;
   joinedAt: number;
+  principalType?: PrincipalType;
+  agent?: PresenceAgentInfo | null;
 }
 
 export interface PresencePeer<TState extends Record<string, unknown> = Record<string, unknown>> {
@@ -89,6 +108,8 @@ export interface PresencePeer<TState extends Record<string, unknown> = Record<st
   joinedAt: number;
   updatedAt: number;
   state: TState;
+  principalType?: PrincipalType;
+  agent?: PresenceAgentInfo | null;
 }
 
 /**
@@ -110,6 +131,7 @@ export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
     op: z.literal("auth"),
     token: z.string().min(1),
     sessionId: z.string().min(1).optional(),
+    agentName: z.string().trim().min(1).max(80).optional(),
   }),
   LiveQuerySchema.extend({
     op: z.literal("subscribe"),
@@ -174,6 +196,8 @@ export type PresenceServerFrame =
       peerId: string;
       uid: string | null;
       name: string;
+      principalType?: PrincipalType;
+      agent?: PresenceAgentInfo | null;
       event: string;
       payload?: unknown;
       sentAt: number;
@@ -222,6 +246,8 @@ export type LiveQueryServerFrame =
       peerId: string;
       uid: string | null;
       name: string;
+      principalType?: PrincipalType;
+      agent?: PresenceAgentInfo | null;
       event: string;
       payload?: unknown;
       sentAt: number;
