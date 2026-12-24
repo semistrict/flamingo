@@ -115,7 +115,9 @@ describe("InFlight", () => {
 });
 
 describe("checking a credential", () => {
-  let now = Date.now();
+  // A day on, and an hour more with each test: later than any app token that another test, its own
+  // clock ahead by hours, left in the SDK's cache lives. The SDK has no way to clear that cache.
+  let now = Date.now() + 24 * 60 * 60_000;
   let restore: () => void;
   /** Answers Bouncer's token endpoint in place of the fake, while set. */
   let tokenEndpoint: (() => Promise<Response>) | null;
@@ -129,7 +131,6 @@ describe("checking a credential", () => {
       const request = new Request(input, init);
       return tokenEndpoint && new URL(request.url).pathname === "/oauth/token" ? tokenEndpoint() : bouncerFetch(request);
     }) as typeof fetch;
-    // Later than any app token an earlier test left in the SDK's cache lives.
     now += 60 * 60_000;
     vi.useFakeTimers({ toFake: ["Date"], now });
     restore = () => {
