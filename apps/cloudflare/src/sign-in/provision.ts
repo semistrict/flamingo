@@ -8,13 +8,7 @@ import type { Env } from "../env.ts";
 import { resolveAppOrigin } from "../bouncer/client.ts";
 import type { FlamingoSession } from "../bouncer/types.ts";
 import { evictOrgSlugEdgeCache, primeOrgSlugCache } from "../sites/routing.ts";
-
-const provisionedOidc = new Map<string, string>();
-const MAX_PROVISIONED_ENTRIES = 10_000;
-
-export function clearOidcProvisionCache(): void {
-  provisionedOidc.clear();
-}
+import { provisionMember } from "./provision-member.ts";
 
 function normalizeSlug(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
@@ -67,25 +61,41 @@ export async function provisionOidcIdentity(
   env: Env,
   identity: FlamingoSession,
   opts?: { appOrigin?: string; email?: string | null },
-): Promise<string | null> {
-  const explicitOrgSlug = normalizeSlug(identity.orgSlug);
+): Promise<void> {
+  const { orgId, userId, name, orgName } = identity;
+  const orgSlug = normalizeSlug(identity.orgSlug);
   const email = opts?.email?.trim() || null;
-  const key = `${identity.userId}|${identity.orgId}`;
-  const fingerprint = JSON.stringify([
-    identity.roles,
-    identity.name,
-    email,
-    identity.orgName,
-    explicitOrgSlug,
-  ]);
-  const cachedSlug = provisionedOidc.get(key);
-  if (cachedSlug !== undefined && cachedSlug.startsWith(`${fingerprint}\u0000`)) {
-    const slugPart = cachedSlug.slice(fingerprint.length + 1);
-    return slugPart || null;
-  }
+  await provisionMember(
+    env,
+    { orgId, principalId: userId, principalType: "user", roles: identity.roles },
+    { name, email, orgName, orgSlug },
+    async () => {
+      const userStub = env.USER_DO.getByName(doNames.user(userId));
+      await Promise.all([
+        provisionOidcOrg(env, identity, orgSlug, opts?.appOrigin),
+        userStub.upsertUser({
+          userId,
+          issuer: identity.issuer,
+          externalSub: identity.bouncerSub,
+          ...(name !== null ? { displayName: name } : {}),
+          ...(email !== null ? { email } : {}),
+        }),
+        userStub.linkOrg(orgId),
+      ]);
+      return true;
+    },
+  );
+}
 
-  const resolvedOrigin = opts?.appOrigin
-    ? resolveAppOrigin(env, opts.appOrigin)
+/** Create or rename the organization's `OrgDO`, and claim its URL slug. */
+async function provisionOidcOrg(
+  env: Env,
+  identity: FlamingoSession,
+  explicitOrgSlug: string | null,
+  appOrigin: string | undefined,
+): Promise<void> {
+  const resolvedOrigin = appOrigin
+    ? resolveAppOrigin(env, appOrigin)
     : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
   const orgStub = env.ORG_DO.getByName(doNames.org(identity.orgId));
 
@@ -137,26 +147,4 @@ export async function provisionOidcIdentity(
       primeOrgSlugCache(env, finalOrgSlug, identity.orgId);
     }
   }
-
-  const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
-  await Promise.all([
-    userStub.upsertUser({
-      userId: identity.userId,
-      issuer: identity.issuer,
-      externalSub: identity.bouncerSub,
-      ...(identity.name !== null ? { displayName: identity.name } : {}),
-      ...(email !== null ? { email } : {}),
-    }),
-    userStub.linkOrg(identity.orgId),
-    env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
-      orgId: identity.orgId,
-      principalId: identity.userId,
-      principalType: "user",
-      roles: identity.roles,
-    }),
-  ]);
-
-  if (provisionedOidc.size >= MAX_PROVISIONED_ENTRIES) provisionedOidc.clear();
-  provisionedOidc.set(key, `${fingerprint}\u0000${finalOrgSlug ?? ""}`);
-  return finalOrgSlug;
 }

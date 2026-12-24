@@ -1,6 +1,7 @@
 import { createFileRoute, Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { getInspectorState } from "@/server/inspector-fns.ts";
+import { useSessionRefresh } from "@/lib/use-session-refresh.ts";
 import { DatabaseInspector } from "@/components/database-inspector";
 import {
   buildLoginReturnUrl,
@@ -40,6 +41,7 @@ function SiteInspectorLayoutRoute() {
   const search = Route.useSearch();
   const location = useLocation();
   const childParams = useParams({ strict: false }) as { tab?: string };
+  useSessionRefresh(data.signIn.configured && data.authenticated);
   const tabFromPath = isInspectorRouteTab(childParams.tab) ? childParams.tab : undefined;
 
   if (!data.authenticated) {

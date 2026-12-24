@@ -12,7 +12,7 @@ import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant, currentMembership, databaseRoles, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import type { BrowserSession, FlamingoSession } from "../bouncer.ts";
-import { readSignInSession, SignInSessionError } from "../sign-in/index.ts";
+import { readSignInSession, SignInSessionError, type ReadSessionOptions } from "../sign-in/index.ts";
 import { resolveEmbedAuth } from "../embed/grants.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { assertDatabaseOwner } from "../templates.ts";
@@ -88,7 +88,7 @@ export async function resolveSitePreviewCookie(
 
 /**
  * {@link siteViewerAuth} for a request; an embedded page's credential or a bearer token, when sent,
- * authenticates instead of the cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`),
+ * authenticates instead of the cookie. Unless `refresh` is `false` the response must carry `setCookie` (see `readBouncerSession`),
  * including when auth fails with `setCookie` attached on `SiteViewerAuthFailure`.
  */
 export async function resolveSiteViewer(
@@ -96,7 +96,7 @@ export async function resolveSiteViewer(
   request: Request,
   scope: { orgId: string; databaseId: string; sessionId?: string },
   options: {
-    refresh: boolean;
+    refresh: ReadSessionOptions["refresh"];
     skipDatabaseRoles?: boolean;
     preloadedSession?: Promise<BrowserSession>;
   } = { refresh: false },

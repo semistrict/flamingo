@@ -38,6 +38,7 @@ import type { WorkerBindings } from "../env.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns } from "./sql-schema.ts";
+import { holdsFacts, mergeFacts, type IdentityFacts } from "../sign-in/identity-facts.ts";
 
 export interface MemberRecord {
   memberId: string;
@@ -61,9 +62,14 @@ type MemberMetaRow = {
   db_grants_json: string;
   ops_quota_limit: number | null;
   ops_used: number;
+  identity_facts_json: string | null;
   created_at: string;
   updated_at: string;
 };
+
+function parseFacts(json: string | null | undefined): IdentityFacts | null {
+  return json ? (JSON.parse(json) as IdentityFacts) : null;
+}
 
 const ASSERTIONS_PER_WINDOW = 120;
 const ASSERTION_WINDOW_MS = 60_000;
@@ -103,6 +109,8 @@ export class MemberDO extends FlamingoDurableObject {
         ["_member_meta", "teams_revision", "INTEGER NOT NULL DEFAULT 0"],
         // When a trusted issuer last said what the roles are (Unix ms).
         ["_member_meta", "roles_asserted_at", "INTEGER NOT NULL DEFAULT 0"],
+        // The verified identity this member was last provisioned from (`IdentityFacts`).
+        ["_member_meta", "identity_facts_json", "TEXT"],
       ]);
     });
   }
@@ -283,6 +291,18 @@ export class MemberDO extends FlamingoDurableObject {
     };
   }
 
+  /** Whether this member was provisioned from an identity saying the same (see `provisionMember`). */
+  async holdsIdentityFacts(facts: IdentityFacts): Promise<boolean> {
+    const row = this.ctx.storage.sql
+      .exec<{ identity_facts_json: string | null }>("SELECT identity_facts_json FROM _member_meta LIMIT 1")
+      .toArray()[0];
+    return holdsFacts(parseFacts(row?.identity_facts_json), facts);
+  }
+
+  /**
+   * Create or update the member. `identityFacts` records the verified identity it comes from; any
+   * other writer drops the record, so the member's next sign-in is provisioned afresh.
+   */
   async upsertMember(input: {
     orgId: string;
     principalId: string;
@@ -290,6 +310,7 @@ export class MemberDO extends FlamingoDurableObject {
     roles?: string[];
     siteGrants?: string[];
     opsQuotaLimit?: number | null;
+    identityFacts?: IdentityFacts;
   }): Promise<MemberRecord> {
     const memberId = `mem_${input.orgId}:${input.principalId}`;
     const now = new Date().toISOString();
@@ -298,14 +319,17 @@ export class MemberDO extends FlamingoDurableObject {
       const existing = this.ctx.storage.sql
         .exec<MemberMetaRow>("SELECT * FROM _member_meta LIMIT 1")
         .toArray()[0];
+      const identityFacts = input.identityFacts
+        ? JSON.stringify(mergeFacts(parseFacts(existing?.identity_facts_json), input.identityFacts))
+        : null;
 
       if (!existing) {
         const roles = input.roles ?? ["member"];
         const siteGrants = input.siteGrants ?? ["*"];
         this.ctx.storage.sql.exec(
           `INSERT INTO _member_meta
-           (member_id, org_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+           (member_id, org_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, identity_facts_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
           memberId,
           input.orgId,
           input.principalId,
@@ -313,6 +337,7 @@ export class MemberDO extends FlamingoDurableObject {
           JSON.stringify(roles),
           JSON.stringify(siteGrants),
           input.opsQuotaLimit ?? null,
+          identityFacts,
           now,
           now,
         );
@@ -336,11 +361,12 @@ export class MemberDO extends FlamingoDurableObject {
         input.opsQuotaLimit !== undefined ? input.opsQuotaLimit : existing.ops_quota_limit;
 
       this.ctx.storage.sql.exec(
-        `UPDATE _member_meta SET roles_json = ?, db_grants_json = ?, ops_quota_limit = ?, updated_at = ?
+        `UPDATE _member_meta SET roles_json = ?, db_grants_json = ?, ops_quota_limit = ?, identity_facts_json = ?, updated_at = ?
          WHERE member_id = ?`,
         JSON.stringify(roles),
         JSON.stringify(siteGrants),
         opsQuotaLimit,
+        identityFacts,
         now,
         existing.member_id,
       );

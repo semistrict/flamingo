@@ -148,6 +148,7 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
     expect(db.getPrincipalRoles).toHaveBeenCalledTimes(0);
     expect(org.getOrgThemeState).toHaveBeenCalledTimes(1);
     const config = extractShellConfig(await res!.text());
+    expect(config.refreshSession).toBeUndefined();
     expect(config.viewerIsOwner).toBe(true);
     await Promise.all(pending);
     expect(member.recordDatabaseOpen).toHaveBeenCalledTimes(1);
@@ -383,11 +384,26 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
       const starredCfg = extractShellConfig(await starredRes.text());
       expect(starredCfg.viewerIsOwner).toBe(true);
       expect(starredCfg.starred).toBe(true);
+
+      // A session due for a refresh, its claims still good, shows the page without one: the shell renews it.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      const agedRes = await SELF.fetch(`${APP_ORIGIN}/sites/${created.orgId}/${created.id}/`, {
+        headers: { Cookie: cookie },
+      });
+      expect(agedRes.status).toBe(200);
+      expect(sessionCookieFrom(agedRes)).toBeNull();
+      expect(fakeBouncer.tokenRequests.filter((p) => p.get("grant_type") === "refresh_token")).toHaveLength(0);
+      expect(extractShellConfig(await agedRes.text()).refreshSession).toBe(true);
     } finally {
+      vi.useRealTimers();
       restore();
     }
   });
 });
+
+/** Past the claims of a session signed in with a one-hour ID token: only the provider can vouch for it. */
+const EXPIRED_MS = 3_601_000;
 
 describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloading", () => {
   it("starts readBouncerSession concurrently with resolveSlugSiteTarget (not after) and calls it only once", async () => {
@@ -461,9 +477,9 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
         return routeGate.promise;
       });
 
-      // Advance past Bouncer's 300s refresh threshold so readBouncerSession performs a refresh grant.
+      // Advance past the session's claims (1 h) so readBouncerSession performs a refresh grant.
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.userTokens = {
         access_token: "bnc_access_2",
         id_token: idToken(7200),
@@ -540,6 +556,7 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
         // Server-Timing must still record route, viewer, and total cleanly.
         const serverTiming = res!.headers.get("Server-Timing") ?? "";
         expect(serverTiming).toContain("route;dur=");
+        expect(serverTiming).toContain("session;dur=");
         expect(serverTiming).toContain("viewer;dur=");
         expect(serverTiming).toContain("total;dur=");
       } finally {
@@ -583,7 +600,7 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
       fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ object: "list", data: [] }));
 
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.userTokens = {
         access_token: "bnc_access_404_2",
         id_token: idToken(7200),
@@ -607,7 +624,7 @@ describe("Wave 33A — Parallel /s/ & subdomain route + viewer session preloadin
       expect(refreshGrants[0]!.get("refresh_token")).toBe("rt_w33_404_1");
 
       // If Bouncer refuses the refresh on a 404 route, the cleared cookie (Max-Age=0) is still forwarded on the 404.
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.refuseRefresh = true;
       const revokedRes = await handleSitePageRequest(
         new Request(url, { headers: { Cookie: rotatedCookie!, Accept: "text/html" } }),
@@ -806,11 +823,11 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
           }),
         } as unknown as Env["ORG_DO"],
       };
-      primeOrgSlugCache(failingEnv, orgSlug, created.orgId, 60 * 60 * 1000);
+      primeOrgSlugCache(failingEnv, orgSlug, created.orgId, 24 * 60 * 60 * 1000);
 
-      // Advance clock past 300s refresh threshold so Bouncer rotates the single-use refresh token.
+      // Advance clock past the session's claims (1 h) so Bouncer rotates the single-use refresh token.
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.userTokens = {
         access_token: "bnc_m2_access_2",
         id_token: viewerToken(7200),
@@ -833,7 +850,7 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
 
       // (b) Missing /s/unknown-org-m2/nonexistent/ (404) — preloadedSession refreshes then initOrg throws.
       fakeBouncer.onApi("GET", "/api/v1/orgs", () => Response.json({ object: "list", data: [] }));
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.userTokens = {
         access_token: "bnc_m2_access_3",
         id_token: viewerToken(10_800),
@@ -853,7 +870,7 @@ describe("Wave 34C (M2) — Preserve rotated Bouncer Set-Cookie when provisionin
       expect(cookie3).not.toBe(cookie2);
 
       // (c) Canonical /sites/<orgId>/<dbId>/ — direct resolveSiteViewer refreshes then initOrg throws.
-      vi.setSystemTime(Date.now() + 301_000);
+      vi.setSystemTime(Date.now() + EXPIRED_MS);
       fakeBouncer.userTokens = {
         access_token: "bnc_m2_access_4",
         id_token: viewerToken(14_400),

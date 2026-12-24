@@ -4,6 +4,7 @@ import {
   SITE_FRAME_ELEMENT_ID,
   type ShellConfig,
 } from "../sites/shell-config.ts";
+import { keepSessionFresh } from "../lib/session-refresh.ts";
 import { createScopedShellCache } from "./cache.ts";
 import { ShellRealtime } from "./chrome.ts";
 import { mountComments, type CommentsHandle } from "./comments/index.ts";
@@ -164,3 +165,4 @@ const shellHistory = createShellHistory({
 
 frameBridge.mountInitialFrame(initialSandboxUrl, shellHistory.getPageState());
 frameBridge.attachMessageListener(shellHistory);
+if (config.refreshSession) keepSessionFresh();

@@ -81,6 +81,16 @@ describe("readServerFnSession per-request deduplication", () => {
     expect(appendResponseHeaderMock).toHaveBeenCalledTimes(1);
   });
 
+  it("makes pages wait for a refresh only once the claims ran out, and lasting grants for any due one", async () => {
+    readSignInSessionMock.mockResolvedValue({ session: null, setCookie: [] });
+    const page = new Request("https://app.example.com/console");
+    const approval = new Request("https://app.example.com/device");
+    await readServerFnSession(page, env);
+    await readServerFnSession(approval, env, true);
+    expect(readSignInSessionMock).toHaveBeenNthCalledWith(1, page, env, { refresh: "if-expired" });
+    expect(readSignInSessionMock).toHaveBeenNthCalledWith(2, approval, env, { refresh: true });
+  });
+
   it("invokes readBouncerSession independently for distinct Request objects", async () => {
     const s1 = makeSession("usr_a");
     const s2 = makeSession("usr_b");

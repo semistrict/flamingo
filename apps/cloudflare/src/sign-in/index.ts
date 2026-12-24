@@ -26,7 +26,7 @@ export {
 } from "./types.ts";
 export { extractSignInEnvOverrides };
 export { clearOidcDiscoveryCache } from "./oidc-discovery.ts";
-export { claimUniqueOrgSlug, clearOidcProvisionCache, provisionOidcIdentity } from "./provision.ts";
+export { claimUniqueOrgSlug, provisionOidcIdentity } from "./provision.ts";
 
 const NONE_CAPABILITIES: SignInCapabilities = {
   manageOrgs: false,

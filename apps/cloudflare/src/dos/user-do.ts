@@ -214,6 +214,10 @@ export class UserDO extends FlamingoDurableObject {
     return this.orgSlug.resolve();
   }
 
+  async followOrgSlug(orgId: string | null): Promise<void> {
+    return this.orgSlug.follow(orgId);
+  }
+
   async claimOrgSlug(orgId: string): Promise<boolean> {
     return this.orgSlug.claim(orgId);
   }

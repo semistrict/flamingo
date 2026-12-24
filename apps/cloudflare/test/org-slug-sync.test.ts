@@ -424,6 +424,10 @@ describe("Auto-synced Bouncer orgSlug provisioning & console org updates", () =>
       expect(
         await resolveOrgIdBySlug(env, "final-team", APP_ORIGIN, { listOrgs: async () => [] }),
       ).toBe(flamingoOrgId);
+      // Isolates that know nothing find the rename in the slugs' own lookup objects.
+      const lookup = (slug: string) => env.USER_DO.getByName(doNames.orgSlug(slug)).resolveOrgSlug();
+      expect(await lookup("final-team")).toBe(flamingoOrgId);
+      expect(await lookup("new-team")).toBeNull();
       expect(
         await resolveOrgIdBySlug(env, "new-team", APP_ORIGIN, { listOrgs: async () => [] }),
       ).toBeNull();

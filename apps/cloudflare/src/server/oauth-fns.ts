@@ -51,7 +51,7 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
 
     approvalPageHeaders();
 
-    const session = await readServerFnSession(request, env);
+    const session = await readServerFnSession(request, env, true);
     const orgId = params.get("org_id") ?? session?.orgId ?? "";
     const clientId = params.get("client_id") ?? "";
     const redirectUri = params.get("redirect_uri") ?? "";

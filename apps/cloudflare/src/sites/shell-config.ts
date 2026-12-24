@@ -19,6 +19,8 @@ export interface ShellConfig {
   presence?: boolean;
   /** Whether the signed-in viewer has starred this database (omitted for anonymous/simulated viewers). */
   starred?: boolean;
+  /** The viewer came with a browser session, which the shell is to renew (`lib/session-refresh.ts`). */
+  refreshSession?: boolean;
   /** Effective page theme appearance mode (`"system"` enables the viewer dark/light toggle). */
   appearance?: ThemeAppearance;
   /** Optional cache partition key (e.g. role simulation) so preview caches never mix across personas. */

@@ -1,5 +1,6 @@
 import { createFileRoute, Link, Outlet, useLocation, useMatch, useParams } from "@tanstack/react-router";
 import { getHomeState } from "@/server/console-fns.ts";
+import { useSessionRefresh } from "@/lib/use-session-refresh.ts";
 import { ConsoleHome, type ActiveSelection } from "@/components/console-home";
 import {
   buildLoginReturnUrl,
@@ -31,6 +32,7 @@ function ConsoleWorkspaceLayout() {
   const search = Route.useSearch();
   const location = useLocation();
   const params = useParams({ strict: false }) as { folderId?: string };
+  useSessionRefresh(data.signIn.configured && data.session !== null);
   const inboxMatch = useMatch({ from: "/console/_workspace/inbox", shouldThrow: false });
   const initialInbox = inboxMatch?.loaderData ?? null;
 

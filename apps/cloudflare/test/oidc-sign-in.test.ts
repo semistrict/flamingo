@@ -12,11 +12,11 @@ import { deriveOrgId, deriveUserId } from "../src/identity-ids.ts";
 import { sealJson } from "../src/sealed.ts";
 import {
   clearOidcDiscoveryCache,
-  clearOidcProvisionCache,
   getPublicSignInInfo,
   getSignInProvider,
   provisionOidcIdentity,
 } from "../src/sign-in/index.ts";
+import { clearProvisionedMembers } from "../src/sign-in/provision-member.ts";
 import { clearOrgSlugCache, resolveOrgIdBySlug } from "../src/sites/routing.ts";
 import { handleWorkerApiRequest } from "../src/worker-api.ts";
 import { env } from "./env.ts";
@@ -96,7 +96,7 @@ describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
   beforeEach(() => {
     fakeOidc.reset();
     clearOidcDiscoveryCache();
-    clearOidcProvisionCache();
+    clearProvisionedMembers();
     clearOrgSlugCache();
     restoreFetch = fakeOidc.install();
   });

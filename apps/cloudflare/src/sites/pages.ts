@@ -14,7 +14,7 @@ export { injectSandboxBootstrap, renderShell } from "./pages/html.ts";
 export { escapeHtml, jsonForScript } from "./pages/shared.ts";
 
 /**
- * Only start speculative `readSignInSession(..., { refresh: true })` in parallel with slug route
+ * Only start speculative `readSignInSession` in parallel with slug route
  * resolution when the request is same-origin, has no Bearer token or site preview cookie, and
  * actually carries a session cookie for the active sign-in provider — so unauthenticated bots,
  * curl, and HEAD probes make zero extra provider calls and cross-site requests never touch cookie sessions.
@@ -90,7 +90,7 @@ export async function handleSitePageRequest(
   } else {
     const primaryOrigin = resolvePrimaryOrigin(env, url);
     const preloadedSession: Promise<BrowserSession> | undefined = shouldPreloadSession(request, env, url)
-      ? readSignInSession(request, env, { refresh: true })
+      ? timing.measure("session", () => readSignInSession(request, env, { refresh: "if-expired" }))
       : undefined;
     // Prevent unhandled rejection if route resolution completes or throws after a session error.
     preloadedSession?.catch(() => {});

@@ -13,7 +13,7 @@ export interface DeviceLoginPageState {
 export const getDeviceLoginState = createServerFn({ method: "GET" }).handler(
   async (): Promise<DeviceLoginPageState> => {
     approvalPageHeaders();
-    const session = await readServerFnSession(getRequest(), serverFnEnv());
+    const session = await readServerFnSession(getRequest(), serverFnEnv(), true);
     return {
       signInUrl: `/auth/login?return_to=${encodeURIComponent("/device")}`,
       viewer: session

@@ -1,4 +1,9 @@
-import type { BouncerAccessTokenClaims, BouncerIdTokenClaims } from "@bouncer/client";
+import type {
+  BouncerAccessTokenClaims,
+  BouncerClient,
+  BouncerIdTokenClaims,
+  BouncerSessionResult,
+} from "@bouncer/client";
 import { FLAMINGO_ADMIN_SCOPES, FLAMINGO_MCP_SCOPES, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
@@ -11,7 +16,7 @@ import {
   resolveAppOrigin,
 } from "./client.ts";
 import { bouncerIdentity, provisionBouncerIdentity, syncBouncerAccessTokenToDos } from "./identity.ts";
-import { SignInSessionError } from "../sign-in/types.ts";
+import { SignInSessionError, type ReadSessionOptions } from "../sign-in/types.ts";
 import type { BrowserSession, TemporaryWorkspaceProvisionResult } from "./types.ts";
 
 export { SignInSessionError as BouncerSessionError };
@@ -36,7 +41,7 @@ export async function handleBouncerRequest(request: Request, env: Env): Promise<
 
 /**
  * The request's browser session (including any Bouncer-native admin impersonation).
- * With `refresh: true` an aging session is refreshed with Bouncer and the response **must** carry
+ * Unless `refresh` is `false` the session may be refreshed with Bouncer and the response **must** carry
  * `setCookie`: refresh tokens are single use, so dropping the new cookie ends the session at the
  * next refresh. Pass `refresh: false` wherever the response does not forward it (WebSocket
  * upgrades, APIs that never set cookies). Pass `expectSessionId` on writes to reject stale forms
@@ -45,7 +50,7 @@ export async function handleBouncerRequest(request: Request, env: Env): Promise<
 export async function readBouncerSession(
   request: Request,
   env: Env,
-  options: { refresh: boolean; expectSessionId?: string },
+  options: ReadSessionOptions,
 ): Promise<BrowserSession> {
   if (env.EMULATOR?.readSession) {
     return env.EMULATOR.readSession(request);
@@ -54,7 +59,7 @@ export async function readBouncerSession(
   const origin = resolveAppOrigin(env, request);
   const { user, actor, sessionId, setCookie, sessionMismatch, impersonationEnded } = await bouncerAuth(
     "Bouncer session",
-    getBouncerClient(env, origin).getSession(request, options),
+    currentSession(getBouncerClient(env, origin), request, options),
   );
   if (!user) return { session: null, setCookie, sessionMismatch, impersonationEnded };
   try {
@@ -67,6 +72,18 @@ export async function readBouncerSession(
     }
     throw err;
   }
+}
+
+async function currentSession(
+  client: BouncerClient,
+  request: Request,
+  { refresh, expectSessionId }: ReadSessionOptions,
+): Promise<BouncerSessionResult> {
+  if (refresh !== "if-expired") return client.getSession(request, { refresh, expectSessionId });
+  const asIs = await client.getSession(request, { refresh: false, expectSessionId });
+  if (asIs.user || asIs.sessionMismatch) return asIs;
+  // No session, or one that only Bouncer can still vouch for.
+  return client.getSession(request, { refresh: true, expectSessionId });
 }
 
 /* ----------------------------- Token verification ----------------------------- */

@@ -1408,7 +1408,6 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     ).toBe("org_team_edge_1");
     await Promise.all(waitUntilPromises.splice(0));
     expect(listOrgsCalls).toBe(1);
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]!.cacheControl).toBe("public, max-age=300");
     expect(putCalls[0]!.body).toBe("org_team_edge_1");
@@ -1439,16 +1438,53 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     expect(listOrgsCalls).toBe(1);
     expect(matchCalls.length).toBe(matchesBeforeSibling + 1);
 
-    // 5. Evicting from edge cache + clearing isolate memory forces a fresh listOrgs resolution.
+    // 5. The organization behind the slug changed. A cold isolate serves what the slug's lookup
+    // object holds without waiting for the listing, which then corrects every place that knows it.
     catalog = [{ slug: "team", flamingoOrgId: "org_team_edge_2" }];
     await evictOrgSlugEdgeCache(cacheEnv, "team", edgeCache);
     clearOrgSlugCache();
     expect(deleteCalls).toHaveLength(1);
+    const listing = Promise.withResolvers<typeof catalog>();
+    const slowListOrgs = () => {
+      listOrgsCalls++;
+      return listing.promise;
+    };
     expect(
-      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, edgeCache, ctx }),
-    ).toBe("org_team_edge_2");
-    await Promise.all(waitUntilPromises.splice(0));
+      await resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs: slowListOrgs, edgeCache, ctx }),
+    ).toBe("org_team_edge_1");
+    expect(putCalls).toHaveLength(1);
+    listing.resolve(catalog);
+    while (waitUntilPromises.length > 0) await Promise.all(waitUntilPromises.splice(0));
     expect(listOrgsCalls).toBe(2);
+    expect(putCalls.at(-1)!.body).toBe("org_team_edge_2");
+    const resolveAgain = () =>
+      resolveOrgIdBySlug(cacheEnv, "team", "https://flamingo.test", { listOrgs, ctx, edgeCache: createMockEdgeCache().edgeCache });
+    expect(await resolveAgain()).toBe("org_team_edge_2");
+    clearOrgSlugCache();
+    expect(await resolveAgain()).toBe("org_team_edge_2");
+  });
+
+  it("keeps serving a stored slug while the organization directory is down, and drops it once the directory does", async () => {
+    const cacheEnv = { ...env, BOUNCER_ISSUER };
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => void pending.push(p),
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+    const resolve = async (listOrgs: () => Promise<Array<{ slug: string; flamingoOrgId: string }>>) => {
+      clearOrgSlugCache();
+      const orgId = await resolveOrgIdBySlug(cacheEnv, "stored-team", "https://flamingo.test", { listOrgs, ctx });
+      while (pending.length > 0) await Promise.all(pending.splice(0));
+      return orgId;
+    };
+    const down = async () => {
+      throw new Error("upstream 503");
+    };
+    expect(await resolve(async () => [{ slug: "stored-team", flamingoOrgId: "org_stored" }])).toBe("org_stored");
+    expect(await resolve(down)).toBe("org_stored");
+    expect(await resolve(down)).toBe("org_stored");
+    expect(await resolve(async () => [])).toBe("org_stored");
+    expect(await resolve(async () => [])).toBeNull();
   });
 
   it("ignores stale in-flight org-slug listings that resolve after cache clear/evict (Wave 34C M1)", async () => {
@@ -1465,15 +1501,9 @@ describe("Wave 33A — Colo-wide edge cache for resolveOrgIdBySlug", () => {
     const deferred = Promise.withResolvers<Array<{ slug: string; flamingoOrgId: string }>>();
 
     // 1. Start resolving "old-slug" while listing is in flight (do not await yet).
-    const firstLookup = resolveOrgIdBySlug(cacheEnv, "old-slug", "https://flamingo.test", {
-      listOrgs: () => deferred.promise,
-      edgeCache,
-      ctx,
-    });
-
-    // Wait a microtask so edgeCache.match settles and listOrgs is actively in flight.
-    await Promise.resolve();
-    await Promise.resolve();
+    const listOrgs = vi.fn(() => deferred.promise);
+    const firstLookup = resolveOrgIdBySlug(cacheEnv, "old-slug", "https://flamingo.test", { listOrgs, edgeCache, ctx });
+    await vi.waitFor(() => expect(listOrgs).toHaveBeenCalledOnce());
 
     // 2. Clear isolate cache and evict "old-slug" from edge cache while the first listing is still pending.
     clearOrgSlugCache();

@@ -14,6 +14,7 @@ import { sha256Hex } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { deriveOrgId, deriveUserId } from "../identity-ids.ts";
 import { InFlight } from "../in-flight.ts";
+import { clearProvisionedMembers, provisionMember } from "../sign-in/provision-member.ts";
 import { getBouncerClient, isBouncerConfigured, resolveAppOrigin } from "./client.ts";
 import type { BouncerClaims, FlamingoImpersonation, FlamingoSession } from "./types.ts";
 
@@ -119,10 +120,6 @@ export async function bouncerIdentity(
   };
 }
 
-/** What was last provisioned per `(userId, orgId)` in this isolate, so unchanged users skip the DO writes. */
-const provisioned = new Map<string, string>();
-const MAX_PROVISIONED_ENTRIES = 10_000;
-
 interface CachedBouncerOrgSlug {
   slug: string | null;
   expiresAt: number;
@@ -171,7 +168,7 @@ export function invalidateBouncerOrgSlugCache(issuer: string, bouncerOrgId: stri
 export function clearBouncerIdentityCaches(): void {
   bouncerOrgSlugCache.clear();
   bouncerOrgSlugLookups.clear();
-  provisioned.clear();
+  clearProvisionedMembers();
 }
 
 /**
@@ -215,70 +212,84 @@ export async function resolveBouncerOrgSlug(
 }
 
 /**
- * Create or update the user's `OrgDO`, `UserDO` link, and `MemberDO` (idempotent). Skipped when
- * this isolate already provisioned the same identity, so per-request session reads stay cheap.
+ * Create the organization's `OrgDO` if need be and give it its URL slug if it has none. Returns
+ * whether that is settled: `false` while Bouncer does not say what the slug is.
  */
+async function provisionBouncerOrg(
+  env: Env,
+  org: {
+    orgId: string;
+    name: string;
+    issuer: string;
+    bouncerOrgId: string | null;
+    claimedSlug: string | null;
+    temporary?: boolean;
+    temporaryExpiresAt?: number | null;
+  },
+  appOrigin?: string,
+): Promise<boolean> {
+  const resolvedOrigin = appOrigin
+    ? resolveAppOrigin(env, appOrigin)
+    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
+  const orgStub = env.ORG_DO.getByName(doNames.org(org.orgId));
+  const { slug } = await orgStub.initOrg({
+    orgId: org.orgId,
+    name: org.name,
+    opsLimit: 250_000,
+    temporary: org.temporary ?? false,
+    temporaryExpiresAt: org.temporaryExpiresAt ? org.temporaryExpiresAt * 1000 : null,
+    bouncerOrgId: org.bouncerOrgId,
+    appOrigin: resolvedOrigin,
+  });
+  if (slug) return true;
+  const listed = org.bouncerOrgId !== null && !org.temporary;
+  const found =
+    org.claimedSlug ??
+    (listed ? await resolveBouncerOrgSlug(env, org.issuer, org.bouncerOrgId!, resolvedOrigin) : null);
+  if (found) await orgStub.setOrgSlug(found, { onlyIfMissing: true });
+  return Boolean(found) || !listed;
+}
+
+/** Create or update the user's `OrgDO`, `UserDO` link, and `MemberDO` (idempotent; see `provisionMember`). */
 export async function provisionBouncerIdentity(
   env: Env,
   identity: FlamingoSession,
   appOrigin?: string,
 ): Promise<void> {
-  const key = `${identity.userId}|${identity.orgId}`;
-  const fingerprint = JSON.stringify([
-    identity.roles,
-    identity.name,
-    identity.orgName,
-    identity.temporary,
-    identity.temporaryExpiresAt,
-  ]);
-  if (provisioned.get(key) === fingerprint) return;
-
-  const resolvedOrigin = appOrigin
-    ? resolveAppOrigin(env, appOrigin)
-    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
-  const claimOrgSlug = normalizeOrgSlug(identity.orgSlug);
-  const orgStub = env.ORG_DO.getByName(doNames.org(identity.orgId));
-
-  const [, resolvedOrgSlug] = await Promise.all([
-    orgStub.initOrg({
-      orgId: identity.orgId,
-      name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
-      opsLimit: 250_000,
-      temporary: identity.temporary,
-      temporaryExpiresAt: identity.temporaryExpiresAt !== null ? identity.temporaryExpiresAt * 1000 : null,
-      bouncerOrgId: identity.bouncerOrgId,
-      appOrigin: resolvedOrigin,
-    }),
-    claimOrgSlug
-      ? Promise.resolve(claimOrgSlug)
-      : identity.bouncerOrgId && !identity.temporary
-        ? resolveBouncerOrgSlug(env, identity.issuer, identity.bouncerOrgId, resolvedOrigin)
-        : Promise.resolve(null),
-  ]);
-
-  const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
-  // The org link is an independent insert. MemberDO defaults new members to
-  // all databases and preserves existing grants when dbGrants is omitted.
-  await Promise.all([
-    ...(resolvedOrgSlug ? [orgStub.setOrgSlug(resolvedOrgSlug, { onlyIfMissing: true })] : []),
-    userStub.upsertUser({
-      userId: identity.userId,
-      issuer: identity.issuer,
-      externalSub: identity.bouncerSub,
-      // Preserve any displayName already stored on UserDO when a token (or impersonation) omits it.
-      ...(identity.name !== null ? { displayName: identity.name } : {}),
-    }),
-    userStub.linkOrg(identity.orgId),
-    env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
-      orgId: identity.orgId,
-      principalId: identity.userId,
-      principalType: "user",
-      roles: identity.roles,
-    }),
-  ]);
-
-  if (provisioned.size >= MAX_PROVISIONED_ENTRIES) provisioned.clear();
-  provisioned.set(key, fingerprint);
+  const { orgId, userId, name, temporary, temporaryExpiresAt } = identity;
+  // MemberDO defaults new members to all databases and preserves existing grants when they are omitted.
+  await provisionMember(
+    env,
+    { orgId, principalId: userId, principalType: "user", roles: identity.roles },
+    { name, temporary, temporaryExpiresAt },
+    async () => {
+      const userStub = env.USER_DO.getByName(doNames.user(userId));
+      const [orgSettled] = await Promise.all([
+        provisionBouncerOrg(
+          env,
+          {
+            orgId,
+            name: identity.orgName ?? (name ? `${name}'s Workspace` : "Personal Workspace"),
+            issuer: identity.issuer,
+            bouncerOrgId: identity.bouncerOrgId,
+            claimedSlug: normalizeOrgSlug(identity.orgSlug),
+            temporary,
+            temporaryExpiresAt,
+          },
+          appOrigin,
+        ),
+        userStub.upsertUser({
+          userId,
+          issuer: identity.issuer,
+          externalSub: identity.bouncerSub,
+          // Preserve any displayName already stored on UserDO when a token (or impersonation) omits it.
+          ...(name !== null ? { displayName: name } : {}),
+        }),
+        userStub.linkOrg(orgId),
+      ]);
+      return orgSettled;
+    },
+  );
 }
 
 /** Provision the user behind verified Bouncer user claims (an ID token or a user `at+jwt`). */
@@ -347,45 +358,24 @@ export async function syncBouncerAccessTokenToDos(
     (await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`));
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
-  if (!linkedPersonalOrgId) {
-    const resolvedOrigin = appOrigin
-      ? resolveAppOrigin(env, appOrigin)
-      : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null;
-    const claimOrgSlug = extractClaimOrgSlug(claims);
-    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
-    const [, resolvedOrgSlug] = await Promise.all([
-      orgStub.initOrg({
-        orgId,
-        name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
-        opsLimit: 250_000,
-        bouncerOrgId: bouncerOrgId ?? null,
-        appOrigin: resolvedOrigin,
-      }),
-      claimOrgSlug
-        ? Promise.resolve(claimOrgSlug)
-        : bouncerOrgId
-          ? resolveBouncerOrgSlug(env, issuer, bouncerOrgId, resolvedOrigin)
-          : Promise.resolve(null),
-    ]);
-    await Promise.all([
-      ...(resolvedOrgSlug ? [orgStub.setOrgSlug(resolvedOrgSlug, { onlyIfMissing: true })] : []),
-      env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
-        orgId,
-        principalId,
-        principalType: "agent",
-        roles,
-        siteGrants: ["*"],
-      }),
-    ]);
-  } else {
-    await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
-      orgId,
-      principalId,
-      principalType: "agent",
-      roles,
-      siteGrants: ["*"],
-    });
-  }
+  await provisionMember(
+    env,
+    { orgId, principalId, principalType: "agent", roles, siteGrants: ["*"] },
+    {},
+    async () =>
+      linkedPersonalOrgId !== null ||
+      provisionBouncerOrg(
+        env,
+        {
+          orgId,
+          name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
+          issuer,
+          bouncerOrgId: bouncerOrgId ?? null,
+          claimedSlug: extractClaimOrgSlug(claims),
+        },
+        appOrigin,
+      ),
+  );
 
   return {
     principalId,

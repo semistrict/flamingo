@@ -1,5 +1,6 @@
 import { createFileRoute, Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { getSettingsBaseState } from "@/server/console-fns.ts";
+import { useSessionRefresh } from "@/lib/use-session-refresh.ts";
 import { ConsoleSettingsShell } from "@/components/console-settings";
 import {
   buildLoginReturnUrl,
@@ -26,6 +27,7 @@ function SettingsLayoutRoute() {
   const data = Route.useLoaderData();
   const location = useLocation();
   const params = useParams({ strict: false }) as { section?: string };
+  useSessionRefresh(data.signIn.configured && data.session !== null);
 
   if (!data.session || !data.overview) {
     const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr);

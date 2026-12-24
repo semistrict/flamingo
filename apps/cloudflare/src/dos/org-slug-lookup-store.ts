@@ -43,6 +43,15 @@ export class OrgSlugLookupStore {
     return true;
   }
 
+  /** Take the owner (`null`: none) that the organization directory, which decides, gives this slug. */
+  async follow(orgId: string | null): Promise<void> {
+    if (orgId === null) {
+      await this.storage.deleteAll();
+    } else if (this.storage.kv.get<OrgSlugRecord>(SLUG_KEY)?.orgId !== orgId) {
+      this.storage.kv.put<OrgSlugRecord>(SLUG_KEY, { orgId, updatedAt: new Date().toISOString() });
+    }
+  }
+
   /** Release this slug if it is currently owned by `orgId`. */
   async release(orgId: string): Promise<boolean> {
     const existing = this.storage.kv.get<OrgSlugRecord>(SLUG_KEY);

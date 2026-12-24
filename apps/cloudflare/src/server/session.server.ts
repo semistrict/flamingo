@@ -14,14 +14,20 @@ const authCache = new WeakMap<
 /**
  * Read the browser session in a server function. A refreshed session cookie goes out with the
  * server function's response, so the session may be refreshed here.
- * Deduplicated per `Request` object so parent and child SSR loaders share one verification.
+ * Pages wait for that only when they must; pass `refresh: true` before granting lasting access.
+ * Deduplicated per `Request` object so parent and child SSR loaders share one verification, the
+ * first caller's: use one `refresh` throughout a request.
  */
-export function readServerFnSession(request: Request, env: Env): Promise<FlamingoSession | null> {
+export function readServerFnSession(
+  request: Request,
+  env: Env,
+  refresh: true | "if-expired" = "if-expired",
+): Promise<FlamingoSession | null> {
   const cached = sessionCache.get(request);
   if (cached) return cached;
   const pending = (async () => {
     try {
-      const { session, setCookie } = await readSignInSession(request, env, { refresh: true });
+      const { session, setCookie } = await readSignInSession(request, env, { refresh });
       if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
       return session;
     } catch (err) {

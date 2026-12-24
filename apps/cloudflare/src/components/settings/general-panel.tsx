@@ -32,6 +32,7 @@ import {
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 import { OrgMembersPanel } from "./org-members-panel";
+import { sessionRefreshSettled } from "@/lib/session-refresh.ts";
 import { buildSessionHeaders } from "./status-banner";
 
 const DEFAULT_DB_ACCESS_OPTIONS: ReadonlyArray<{
@@ -50,7 +51,8 @@ function labelForDefaultDbAccess(level: OrgDefaultSiteAccess): string {
   );
 }
 
-function switchOrganization(organizationId: string): Promise<Response> {
+async function switchOrganization(organizationId: string): Promise<Response> {
+  await sessionRefreshSettled();
   return fetch("/auth/switch-org", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { sessionRefreshSettled } from "@/lib/session-refresh.ts";
 
 export function ConnectMcpPanel({
   origin,
@@ -193,7 +194,16 @@ export function AccountUsagePanel({
               variant="outline"
               size="sm"
               disabled={signingOut}
-              render={<a href="/auth/logout" onClick={onSignOut} />}
+              render={
+                <a
+                  href="/auth/logout"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onSignOut();
+                    void sessionRefreshSettled().then(() => window.location.assign("/auth/logout"));
+                  }}
+                />
+              }
             >
               {signingOut ? (
                 <>

@@ -706,8 +706,9 @@ export class OidcSignInProvider implements SignInProvider {
 
     const setCookie: string[] = [];
     const now = Date.now();
-    const needsRefresh = now >= payload.expiresAt - REFRESH_WINDOW_MS;
     const isExpired = now >= payload.expiresAt;
+    const needsRefresh =
+      options.refresh === "if-expired" ? isExpired : now >= payload.expiresAt - REFRESH_WINDOW_MS;
 
     if (needsRefresh && options.refresh && (payload.grantId || payload.refreshToken)) {
       const refreshed = await this.refreshSharedGrantSession(payload, env);

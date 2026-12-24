@@ -123,7 +123,7 @@ export const getLandingState = createServerFn({ method: "GET" }).handler(
 
     setResponseHeader("Cache-Control", "no-store");
     try {
-      const { session, setCookie } = await provider.readSession(request, env, { refresh: true });
+      const { session, setCookie } = await provider.readSession(request, env, { refresh: "if-expired" });
       if (setCookie.length > 0) appendResponseHeader("Set-Cookie", setCookie);
       return { origin, signIn, signedIn: Boolean(session) };
     } catch {

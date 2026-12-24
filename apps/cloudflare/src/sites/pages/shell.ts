@@ -56,7 +56,7 @@ export async function serveShell(
   try {
     viewer = await timing.measure("viewer", () =>
       resolveSiteViewer(env, request, site, {
-        refresh: true,
+        refresh: "if-expired",
         skipDatabaseRoles: true,
         ...(options?.preloadedSession ? { preloadedSession: options.preloadedSession } : {}),
       }),
@@ -276,6 +276,7 @@ export async function serveShell(
     ...(page.comments === false ? { comments: false } : {}),
     ...(page.presence === false ? { presence: false } : {}),
     ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
+    ...(session && isSignInConfigured(env) ? { refreshSession: true } : {}),
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
   };
   headers.set("Content-Type", "text/html; charset=utf-8");

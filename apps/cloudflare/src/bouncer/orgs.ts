@@ -55,6 +55,20 @@ function roleSlugs(
   );
 }
 
+/** Point the slug's own lookup object at `orgId`, and free the slugs the organization had before. */
+async function mirrorOrgSlugLookup(
+  env: Env,
+  orgId: string,
+  slug: string | null,
+  previousSlugs: Iterable<string>,
+): Promise<void> {
+  const lookup = (name: string) => env.USER_DO.getByName(doNames.orgSlug(name));
+  await Promise.all([
+    ...(slug ? [lookup(slug).followOrgSlug(orgId)] : []),
+    ...[...previousSlugs].filter((previous) => previous !== slug).map((previous) => lookup(previous).releaseOrgSlug(orgId)),
+  ]).catch((err: unknown) => console.error("[bouncer] failed to mirror org slug lookup:", err));
+}
+
 async function mirrorOrgSlugToFlamingo(
   env: Env,
   bouncerOrg: { id: string; slug: string },
@@ -79,9 +93,9 @@ async function mirrorOrgSlugToFlamingo(
   }
 
   setCachedBouncerOrgSlug(issuer, bouncerOrg.id, normalizedSlug);
+  const slugsToEvict = new Set<string>();
   if (opts?.clearRoutingCache) {
     clearOrgSlugCache();
-    const slugsToEvict = new Set<string>();
     for (const candidate of [previousCachedSlug, previousDoSlug, normalizedSlug, ...(opts.extraEvictSlugs ?? [])]) {
       const clean = typeof candidate === "string" ? candidate.trim().toLowerCase() : "";
       if (clean && isValidSlug(clean)) slugsToEvict.add(clean);
@@ -90,6 +104,7 @@ async function mirrorOrgSlugToFlamingo(
       await Promise.all([...slugsToEvict].map((slug) => evictOrgSlugEdgeCache(env, slug)));
     }
   }
+  await mirrorOrgSlugLookup(env, flamingoOrgId, normalizedSlug, slugsToEvict);
   if (normalizedSlug) {
     primeOrgSlugCache(env, normalizedSlug, flamingoOrgId);
     try {
@@ -236,9 +251,9 @@ export async function deleteBouncerOrgAsApp(
   const previousCachedSlug = getCachedBouncerOrgSlug(issuer, orgId);
   invalidateBouncerOrgSlugCache(issuer, orgId);
   clearOrgSlugCache();
+  const flamingoOrgId = await deriveOrgId(issuer, `org|${orgId}`);
   let previousDoSlug: string | null = null;
   try {
-    const flamingoOrgId = await deriveOrgId(issuer, `org|${orgId}`);
     const orgStub = env.ORG_DO.getByName(doNames.org(flamingoOrgId));
     if (typeof orgStub.getOrgSlug === "function") {
       try {
@@ -261,6 +276,7 @@ export async function deleteBouncerOrgAsApp(
   if (slugsToEvict.size > 0) {
     await Promise.all([...slugsToEvict].map((slug) => evictOrgSlugEdgeCache(env, slug)));
   }
+  await mirrorOrgSlugLookup(env, flamingoOrgId, null, slugsToEvict);
   return { deleted: true, id: orgId };
 }
 

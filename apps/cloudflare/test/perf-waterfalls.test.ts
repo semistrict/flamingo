@@ -119,32 +119,37 @@ describe("hosted site request stages", () => {
 });
 
 describe("independent reads and writes", () => {
-  it("overlaps writes after org initialization and retries an incomplete identity without resetting grants", async () => {
-    const init = Promise.withResolvers<void>();
-    const initOrg = vi.fn(() => init.promise);
-    const user = Promise.withResolvers<void>();
-    const upsertUser = vi.fn(async () => {}).mockReturnValueOnce(user.promise);
+  it("overlaps what provisioning writes, puts the member last, and retries what failed without resetting grants", async () => {
+    const init = Promise.withResolvers<{ slug: string }>();
+    const initOrg = vi.fn(async () => ({ slug: "team" })).mockReturnValueOnce(init.promise);
+    const upsertUser = vi.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
     const linkOrg = vi.fn(async () => {});
     const upsertMember = vi.fn(async () => {});
+    // An object not yet on this version's code has no record to read: the member is provisioned as if new.
+    const holdsIdentityFacts = vi.fn(async (): Promise<boolean> => {
+      throw new TypeError("The RPC receiver does not implement the method");
+    });
     const env = {
       ORG_DO: { getByName: () => ({ initOrg }) },
       USER_DO: { getByName: () => ({ upsertUser, linkOrg }) },
-      MEMBER_DO: { getByName: () => ({ upsertMember }) },
+      MEMBER_DO: { getByName: () => ({ upsertMember, holdsIdentityFacts }) },
     } as unknown as Env;
     const claims = { iss: "https://issuer.test", sub: crypto.randomUUID(), role: "member", aud: "app", exp: 1, iat: 0 };
     const pending = syncBouncerIdentityToDos(env, claims);
+    const failed = expect(pending).rejects.toThrow("offline");
     await vi.waitFor(() => expect(initOrg).toHaveBeenCalledOnce());
-    expect(upsertMember).not.toHaveBeenCalled();
-    expect(upsertUser).not.toHaveBeenCalled();
-    expect(linkOrg).not.toHaveBeenCalled();
-    init.resolve();
-    await vi.waitFor(() => expect(upsertUser).toHaveBeenCalledOnce());
+    expect(upsertUser).toHaveBeenCalledOnce();
     expect(linkOrg).toHaveBeenCalledOnce();
+    init.resolve({ slug: "team" });
+    await failed;
+    expect(upsertMember).not.toHaveBeenCalled();
+
+    await syncBouncerIdentityToDos(env, claims);
+    expect(upsertMember).toHaveBeenCalledOnce();
     expect(upsertMember).toHaveBeenCalledWith(expect.not.objectContaining({ siteGrants: expect.anything() }));
-    user.reject(new Error("offline"));
-    await expect(pending).rejects.toThrow("offline");
+    // This isolate now knows the member: nothing is asked, let alone written.
     await syncBouncerIdentityToDos(env, claims);
-    await syncBouncerIdentityToDos(env, claims);
-    expect(upsertMember).toHaveBeenCalledTimes(2);
+    expect(holdsIdentityFacts).toHaveBeenCalledTimes(2);
+    expect(upsertMember).toHaveBeenCalledOnce();
   });
 });

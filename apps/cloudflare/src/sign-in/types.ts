@@ -20,7 +20,14 @@ export interface PublicSignInInfo {
 }
 
 export interface ReadSessionOptions {
-  refresh: boolean;
+  /**
+   * When to renew the session with the provider, which costs the response a trip there:
+   * - `true`: as soon as it is due. For whatever grants lasting access.
+   * - `"if-expired"`: only once its claims ran out. For pages: they show at once, and the browser
+   *   renews an aging session afterwards (`lib/session-refresh.ts`).
+   * - `false`: never. Required where the response does not forward `setCookie`.
+   */
+  refresh: boolean | "if-expired";
   expectSessionId?: string;
 }
 

@@ -293,10 +293,11 @@ export interface ResolveSlugOptions {
 }
 
 /**
- * Resolve `<orgSlug>` to its Flamingo `orgId` (`org_...`) without any global registry DO:
- * checks isolate-memory primed entries and snapshot first, then the colo-wide edge cache
- * (`caches.default`, positive hits only, 5m TTL) so cold sibling isolates avoid paying a
- * Bouncer org listing, and falls back to one coalesced Bouncer org-slug snapshot per issuer.
+ * Resolve `<orgSlug>` to its Flamingo `orgId` (`org_...`) without any global registry DO, from the
+ * nearest place that knows: isolate memory, the colo-wide edge cache (`caches.default`, positive
+ * hits only, 5m TTL), then the slug's own `slug:<orgSlug>` lookup object. An organization directory
+ * outside Flamingo (Bouncer's) is slow to ask, so a page waits for it only for a slug never seen
+ * before; one the lookup object knows is served at once and checked with the directory afterwards.
  */
 export async function resolveOrgIdBySlug(
   env: Env,
@@ -366,28 +367,66 @@ export async function resolveOrgIdBySlug(
     return null;
   }
 
-  try {
-    const refreshed = await orgSlugListings.run(`${issuer}|${primaryOrigin}`, async () => {
-      const gen = orgSlugCacheGeneration;
-      const orgs = await (options?.listOrgs ? options.listOrgs() : listAllBouncerOrgs(env, primaryOrigin));
-      const next = orgSlugSnapshot(orgs, gen, options?.now ? options.now() : Date.now());
-      if (gen === orgSlugCacheGeneration) orgSlugSnapshots.set(issuer, next);
-      return next;
-    });
-    const resolvedOrgId = refreshed.slugs.get(orgSlug) ?? null;
-    if (resolvedOrgId && edgeCache && refreshed.gen === orgSlugCacheGeneration) {
-      storeOrgSlugAtEdge(edgeCache, issuer, orgSlug, resolvedOrgId, options?.ctx);
+  const lookup = env.USER_DO.getByName(doNames.orgSlug(orgSlug));
+  /** Ask the directory, which decides who has the slug, and correct what is stored if it differs. */
+  const askDirectory = async (storedOrgId: string | null): Promise<string | null> => {
+    const { slugs, gen } = await listOrgSlugs(env, issuer, primaryOrigin, options);
+    const orgId = slugs.get(orgSlug) ?? null;
+    // Slugs changed here while the listing was under way: it may be out of date.
+    if (gen !== orgSlugCacheGeneration) return orgId;
+    if (orgId !== storedOrgId) {
+      const followed = lookup.followOrgSlug(orgId).catch(() => {});
+      if (options?.ctx) options.ctx.waitUntil(followed);
+      else await followed;
+      if (storedOrgId !== null) {
+        await evictOrgSlugEdgeCache(env, orgSlug, edgeCache);
+        setPrimedOrgSlug(issuer, orgSlug, orgId, now + (orgId ? POSITIVE_TTL_MS : MIN_RELIST_INTERVAL_MS));
+      }
     }
-    return resolvedOrgId;
+    if (orgId && edgeCache) storeOrgSlugAtEdge(edgeCache, issuer, orgSlug, orgId, options?.ctx);
+    return orgId;
+  };
+
+  const lookupGen = orgSlugCacheGeneration;
+  const storedOrgId = await lookup.resolveOrgSlug().catch(() => null);
+  if (storedOrgId) {
+    if (lookupGen === orgSlugCacheGeneration) {
+      setPrimedOrgSlug(issuer, orgSlug, storedOrgId, now + POSITIVE_TTL_MS);
+    }
+    // The edge gets the slug only once checked, so an outdated one never spreads.
+    options?.ctx?.waitUntil(askDirectory(storedOrgId).catch(() => {}));
+    return storedOrgId;
+  }
+  try {
+    return await askDirectory(null);
   } catch {
     // Never poison the snapshot on transient upstream failures.
     return null;
   }
 }
 
+/** Every organization's slug, from one listing at a time and none while this isolate has a recent one. */
+async function listOrgSlugs(
+  env: Env,
+  issuer: string,
+  primaryOrigin: string,
+  options: ResolveSlugOptions | undefined,
+): Promise<OrgSlugSnapshot> {
+  const now = options?.now ?? Date.now;
+  const recent = orgSlugSnapshots.get(issuer);
+  if (recent && now() < recent.relistAfter) return recent;
+  return orgSlugListings.run(`${issuer}|${primaryOrigin}`, async () => {
+    const gen = orgSlugCacheGeneration;
+    const orgs = await (options?.listOrgs ? options.listOrgs() : listAllBouncerOrgs(env, primaryOrigin));
+    const listed = orgSlugSnapshot(orgs, gen, now());
+    if (gen === orgSlugCacheGeneration) orgSlugSnapshots.set(issuer, listed);
+    return listed;
+  });
+}
+
 /**
  * Resolve a subdomain or `/s/` site route into its concrete `(orgId, databaseId)` target:
- * 1. `<orgSlug>` -> `orgId` via isolate-memory TTL cache / Bouncer org list (0-RTT on warm hit).
+ * 1. `<orgSlug>` -> `orgId` via `resolveOrgIdBySlug` (0-RTT on warm hit).
  * 2. `<appSlug>` -> `databaseId` via `OrgDO.resolveDatabaseSlug(appSlug)` (accepts slugs and raw `db_...` IDs).
  */
 export async function resolveSlugSiteTarget(
