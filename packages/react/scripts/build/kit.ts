@@ -1,5 +1,6 @@
 import { build, type Metafile, type Plugin } from "esbuild";
 import { basename } from "node:path";
+import { entryName, KIT_ENTRIES } from "./entries.ts";
 import { entryOutput } from "./manifest.ts";
 import { moduleOptions, reactOutside, type Mode } from "./esbuild-options.ts";
 
@@ -9,17 +10,17 @@ export async function buildMermaid(outdir: string): Promise<{ file: string; meta
   return { file: entryOutput(metafile, "mermaid"), metafile };
 }
 
-/** `flamingo/react`. What only some pages need are files of their own, loaded with `import()`. */
+/** `flamingo/react` and the packages beside it. What only some pages of one need are files of their own, loaded with `import()`. */
 export async function buildKit(mode: Mode, outdir: string, mermaidFile: string): Promise<Metafile> {
   const { metafile } = await build({
     ...moduleOptions(mode, outdir),
-    entryPoints: { "flamingo-react": "src/index.ts" },
+    entryPoints: Object.fromEntries(Object.entries(KIT_ENTRIES).map(([specifier, source]) => [entryName(specifier), source])),
     plugins: kitPlugins(mermaidFile),
   });
   return metafile;
 }
 
-/** What `flamingo/react` imports and is not built into it: React from the page, and the file Mermaid was built to. */
+/** What the kit imports and is not built into it: React from the page, and the file Mermaid was built to. */
 export function kitPlugins(mermaidFile: string): Plugin[] {
   const mermaidBeside: Plugin = {
     name: "mermaid-beside",

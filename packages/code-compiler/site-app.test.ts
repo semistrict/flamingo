@@ -88,6 +88,19 @@ export default () => <Row total={sum()} logo={logo} later={Later} />;`,
     ]);
   });
 
+  it("says which of Flamingo's packages the page needs, and which only later", async () => {
+    const result = await build({
+      "app.jsx": `import Rocket from "flamingo/icons/rocket"; import { Card } from "flamingo/react"; import { useState } from "react";
+const Report = () => import("./report"); const Undo = () => import("flamingo/icons/undo"); export default () => <Card title={<Rocket />}>{String([Report, Undo, useState])}</Card>;`,
+      "report.tsx": `import { Chart } from "flamingo/charts"; import type { IconProps } from "flamingo/icons/x"; import Rocket from "flamingo/icons/rocket"; export default (props: IconProps) => <Chart {...props} x="a" y="b" data={[Rocket]} aria-label="a" />;`,
+    });
+    if (!result.ok) throw new Error(result.errors.map(formatSiteError).join("\n"));
+    expect(result.app.packages).toEqual({ page: ["flamingo/icons/rocket"], later: ["flamingo/icons/undo", "flamingo/charts"] });
+
+    const plain = await build({ "app.jsx": APP });
+    expect(plain.ok && "packages" in plain.app).toBe(false);
+  });
+
   it("names files from the site's directory", async () => {
     const files = { "app.jsx": `import "../lib/x"; import "./y"; ${APP}` };
     expect(await errorsOf(files, "./web/site/")).toEqual([
@@ -99,7 +112,7 @@ export default () => <Row total={sum()} logo={logo} later={Later} />;`,
 });
 
 describe("imports an app cannot have", () => {
-  const NPM = "Built-in React has 'react', 'react-dom' and 'flamingo/react'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
+  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
   it.each([
     ["left-pad", `This site cannot import 'left-pad'. ${NPM}`],
     ["bootstrap/dist/bootstrap.css", `This site cannot import 'bootstrap/dist/bootstrap.css'. ${NPM}`],
@@ -111,6 +124,10 @@ describe("imports an app cannot have", () => {
     ["/__flamingo/client.js", "This site cannot import '/__flamingo/client.js'. Use useSite() from 'flamingo/react': it has db and site."],
     ["@flamingo/client", "This site cannot import '@flamingo/client'. Use useSite() from 'flamingo/react': it has db and site."],
     ["/__flamingo/ui.js", "This site cannot import '/__flamingo/ui.js'. Use the hooks and components of 'flamingo/react'."],
+    ["recharts", "This site cannot import 'recharts'. Use 'flamingo/charts', which is built in and has the site's theme."],
+    ["lucide-react", "This site cannot import 'lucide-react'. Import each icon by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'."],
+    ["flamingo/icons/Trash2", "This site cannot import 'flamingo/icons/Trash2'. Icons are named as on lucide.dev/icons, in lower case with dashes: there is 'flamingo/icons/trash-2'."],
+    ["flamingo/icons/left-pad", "This site cannot import 'flamingo/icons/left-pad'. Icons are named as on lucide.dev/icons, in lower case with dashes."],
     ["node:fs", "This site cannot import 'node:fs'. Pages run in the browser, which has no Node.js modules."],
     ["@/row", "This site cannot import '@/row'. Import the site's files by relative path, such as './row.jsx'."],
     ["/parts/row.jsx", "This site cannot import '/parts/row.jsx'. Import the site's files by relative path: './parts/row.jsx'."],

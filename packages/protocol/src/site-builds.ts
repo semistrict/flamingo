@@ -41,12 +41,16 @@ const SitePathSchema = z
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 
+/** `flamingo/charts`, `flamingo/icons/rocket`, `three`, `@react-three/fiber`. One that this Flamingo does not have is left out of the page. */
+const SitePackageSchema = z.string().max(200).regex(/^@?[a-z0-9][a-z0-9./-]*$/);
+
 /** An app compiled into the build; every path is one of the build's files. */
 const SiteAppDescriptorSchema: z.ZodType<SiteAppDescriptor> = z
   .object({
     entry: SitePathSchema,
     modules: z.array(SitePathSchema).min(1),
     styles: z.array(SitePathSchema),
+    packages: z.object({ page: z.array(SitePackageSchema), later: z.array(SitePackageSchema) }).strict().optional(),
   })
   .strict();
 

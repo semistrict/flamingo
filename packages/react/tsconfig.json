@@ -6,6 +6,8 @@
     // The client is compiled along with this package, and uses parameter properties.
     "erasableSyntaxOnly": false,
     "types": ["node"],
+    // For the gallery, which imports icons as sites do.
+    "paths": { "flamingo/icons/*": ["./src/icons/icon.ts"] },
     "rootDir": "../.."
   },
   "include": ["src", "scripts", "test", "gallery"]

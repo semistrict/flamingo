@@ -19,7 +19,7 @@ export function reactRuntimeDir(): string {
 /** Answers a request for one of built-in React's files; null when it is for something else, or there is none. */
 export async function reactFileResponse(request: Request, url: URL): Promise<Response | null> {
   const name = url.pathname.startsWith(REACT_PATH) ? url.pathname.slice(REACT_PATH.length) : "";
-  if (!/^[\w.-]+\.js$/.test(name) || (request.method !== "GET" && request.method !== "HEAD")) return null;
+  if (!/^(?:icons-\w+\/)?[\w.-]+\.js$/.test(name) || (request.method !== "GET" && request.method !== "HEAD")) return null;
   const source = await readFile(join(reactRuntimeDir(), name)).catch(() => null);
   if (!source) return null;
   return new Response(request.method === "HEAD" ? null : new Uint8Array(source), {

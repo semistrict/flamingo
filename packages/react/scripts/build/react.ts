@@ -1,5 +1,6 @@
 import { build, type Metafile } from "esbuild";
 import { createRequire } from "node:module";
+import { entryName } from "./entries.ts";
 import { moduleOptions, REACT_SPECIFIERS, type Mode } from "./esbuild-options.ts";
 
 const require = createRequire(import.meta.url);
@@ -21,8 +22,6 @@ export async function buildReact(mode: Mode, outdir: string): Promise<Metafile> 
   });
   return metafile;
 }
-
-export const entryName = (specifier: string) => specifier.replace("/", "-");
 
 /** A module has to name its exports, and what CommonJS exports is known only when it runs. */
 function entry(specifier: string): string {

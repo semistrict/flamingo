@@ -3,6 +3,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { init, parse } from "es-module-lexer";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ICON_NAMES, SITE_PACKAGES } from "@flamingo/core";
+import { KIT_SPECIFIERS } from "../scripts/build/entries.ts";
+import { iconNames } from "../scripts/build/icons.ts";
 import type { RuntimeManifest } from "../scripts/build/manifest.ts";
 
 const DIST = new URL("../dist-react/", import.meta.url);
@@ -21,11 +24,41 @@ const kilobytes = (files: string[]) => files.reduce((sum, file) => sum + gzipSyn
 beforeAll(() => init);
 
 describe.each(["production", "development"] as const)("the %s build", (mode) => {
-  const { imports, preload } = manifest[mode];
+  const { imports, preload, packages, icons } = manifest[mode];
 
-  it("has a file for every module a site may import", () => {
+  it("has on every page only React and flamingo/react", () => {
     expect(Object.keys(imports).sort()).toEqual([...REACT, "flamingo/react"].sort());
     for (const file of Object.values(imports)) expect(file).toMatch(/^[\w-]+-[A-Z0-9]{8}\.js$/);
+  });
+
+  it("has each other package apart, and says what it loads", () => {
+    expect(Object.keys(packages).sort()).toEqual(KIT_SPECIFIERS.filter((specifier) => specifier !== "flamingo/react").sort());
+    for (const { file, preload: own } of Object.values(packages)) {
+      const loaded = new Set([file]);
+      for (const from of loaded) {
+        for (const { specifier, later } of importsOf(from)) if (!later && specifier.startsWith("./")) loaded.add(specifier.slice(2));
+      }
+      expect([...own].sort()).toEqual([...loaded].filter((name) => !preload.includes(name)).sort());
+    }
+  });
+
+  it("keeps out of every page what is only in one of the packages", () => {
+    const marks = { "flamingo/charts": "ts-chart" };
+    expect(Object.keys(marks).sort()).toEqual(Object.keys(packages).sort());
+    for (const [specifier, mark] of Object.entries(marks)) {
+      expect(preload.filter((file) => read(file).includes(mark)), specifier).toEqual([]);
+      expect(packages[specifier]!.preload.some((file) => read(file).includes(mark)), specifier).toBe(true);
+    }
+  });
+
+  it("has a file for every icon, with nothing but its shape", () => {
+    const files = readdirSync(new URL(`${icons.dir}/`, DIST));
+    expect(files.sort()).toEqual([...ICON_NAMES].map((name) => `${name}.js`).sort());
+    const rocket = `${icons.dir}/rocket.js`;
+    expect(importsOf(rocket)).toEqual([{ specifier: `../${icons.preload[0]}`, later: false }]);
+    expect(read(rocket).length).toBeLessThan(700);
+    // A former name gives the same icon.
+    expect(read(`${icons.dir}/activity-square.js`).replace("activity-square", "square-activity")).toBe(read(`${icons.dir}/square-activity.js`));
   });
 
   it("asks at once for all that is loaded first, and nothing else", () => {
@@ -44,6 +77,12 @@ describe.each(["production", "development"] as const)("the %s build", (mode) => 
     const later = preload.flatMap((file) => importsOf(file)).filter((entry) => entry.later);
     expect(later.map(({ specifier }) => specifier.replace(/-[A-Z0-9]{8}\.js$/, "")).sort()).toEqual(["./draw-diagram", "./highlight", "./markdown-document"]);
   });
+});
+
+it("offers what the compiler lets a site import", () => {
+  expect([...SITE_PACKAGES].sort()).toEqual(["react", "react-dom", ...KIT_SPECIFIERS].sort());
+  // If not: node scripts/write-icon-names.ts
+  expect(iconNames()).toEqual([...ICON_NAMES].sort());
 });
 
 it("leaves only React outside, and requires nothing", () => {
@@ -71,9 +110,8 @@ it("stays small", () => {
 });
 
 describe("the types", () => {
-  const types = read("types/flamingo-react.d.ts");
-
-  it("need nothing but React's", () => {
+  it.each(["flamingo-react", "flamingo-charts", "flamingo-icon"])("of %s need nothing but React's", (name) => {
+    const types = read(`types/${name}.d.ts`);
     const from = [...types.matchAll(/(?:^(?:import|export) .* from |import\()"([^"]+)"/gm)].map((match) => match[1]);
     expect([...new Set(from)]).toEqual(["react"]);
     expect(types).not.toMatch(/\bz\.|base-ui|reference types/);
@@ -96,20 +134,26 @@ describe("the npm package", () => {
   });
 
   it("has every file it leads to", () => {
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./charts", "./icons/*", "./package.json", "./react"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;
       visited.add(file);
       for (const { specifier } of importsOf(file, PACKAGE)) if (specifier.startsWith("./")) visit(specifier.slice(2));
     };
-    const { types, ...modules } = pkg.exports["./react"]!;
-    for (const file of Object.values(modules)) visit(file.slice(2));
-    expect(read(types!.slice(2), PACKAGE)).toBe(read("types/flamingo-react.d.ts"));
+    for (const [path, entry] of Object.entries(pkg.exports)) {
+      if (typeof entry === "string") continue;
+      const { types, ...modules } = entry;
+      expect(read(types!.slice(2), PACKAGE)).toBe(read(`types/${types!.slice(2)}`));
+      for (const file of Object.values(modules)) if (path !== "./icons/*") visit(file.slice(2));
+    }
+    const rocket = pkg.exports["./icons/*"]!.default!.slice(2).replace("*", "rocket");
+    for (const { specifier } of importsOf(rocket, PACKAGE)) visit(specifier.slice("../".length));
     expect(readdirSync(PACKAGE).filter((file) => file.endsWith(".js")).sort()).toEqual([...visited].sort());
   });
 
   it("names the licenses of what is in it", () => {
     const notices = read("THIRD_PARTY_NOTICES.txt", PACKAGE);
-    for (const name of ["@base-ui/react", "capnweb", "highlight.js", "marked", "mermaid"]) expect(notices).toContain(`${name} `);
+    for (const name of ["@base-ui/react", "capnweb", "highlight.js", "marked", "mermaid", "@tanstack/charts", "d3-shape", "lucide-react"]) expect(notices).toContain(`${name} `);
   });
 });

@@ -1,8 +1,10 @@
 import type { Metafile } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { basename, dirname, join, resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import type { RuntimeManifest } from "./manifest.ts";
+import { entryName, ICON_TYPES, KIT_SPECIFIERS, type KitSpecifier } from "./entries.ts";
+import type { ModeManifest, RuntimeManifest } from "./manifest.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../../..");
 
@@ -14,12 +16,16 @@ export function writeNpmPackage(outdir: string, dist: string, manifest: RuntimeM
   mkdirSync(outdir, { recursive: true });
   const files = [...new Set(metafiles.flatMap(({ outputs }) => Object.keys(outputs).map((path) => basename(path))))];
   for (const file of files) cpSync(join(dist, file), join(outdir, file));
-  cpSync(join(dist, "types/flamingo-react.d.ts"), join(outdir, "flamingo-react.d.ts"));
+  const { dir: icons } = manifest.production.icons;
+  cpSync(join(dist, icons), join(outdir, icons), { recursive: true });
+  for (const name of [...KIT_SPECIFIERS.map(entryName), ICON_TYPES.name]) cpSync(join(dist, "types", `${name}.d.ts`), join(outdir, `${name}.d.ts`));
   cpSync(join(REPOSITORY, "LICENSE"), join(outdir, "LICENSE"));
   cpSync("README.md", join(outdir, "README.md"));
   writeFileSync(join(outdir, "THIRD_PARTY_NOTICES.txt"), noticesOf(metafiles));
   writeFileSync(join(outdir, "package.json"), `${JSON.stringify(packageJson(manifest), null, 2)}\n`);
 }
+
+const fileOf = ({ imports, packages }: ModeManifest, specifier: KitSpecifier) => `./${imports[specifier] ?? packages[specifier]!.file}`;
 
 function packageJson({ production, development }: RuntimeManifest) {
   return {
@@ -32,20 +38,23 @@ function packageJson({ production, development }: RuntimeManifest) {
     type: "module",
     sideEffects: false,
     exports: {
-      "./react": {
-        types: "./flamingo-react.d.ts",
-        development: `./${development.imports["flamingo/react"]}`,
-        default: `./${production.imports["flamingo/react"]}`,
-      },
+      ...Object.fromEntries(
+        KIT_SPECIFIERS.map((specifier) => [
+          specifier.replace(/^flamingo/, "."),
+          { types: `./${entryName(specifier)}.d.ts`, development: fileOf(development, specifier), default: fileOf(production, specifier) },
+        ]),
+      ),
+      "./icons/*": { types: `./${ICON_TYPES.name}.d.ts`, default: `./${production.icons.dir}/*.js` },
       "./package.json": "./package.json",
     },
     peerDependencies: pkg.peerDependencies,
   };
 }
 
-/** The licenses of the packages whose code is in the files. */
+/** The licenses of the packages whose code is in the files, or, as lucide's, whose drawings are. */
 function noticesOf(metafiles: readonly Metafile[]): string {
   const roots = new Set<string>();
+  roots.add(dirname(createRequire(import.meta.url).resolve("lucide-react/package.json")));
   for (const { inputs } of metafiles) {
     for (const input of Object.keys(inputs)) {
       const root = /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(input)?.[0];

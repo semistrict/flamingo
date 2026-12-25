@@ -1,3 +1,4 @@
+import type { SiteAppPackages } from "@flamingo/protocol";
 import MANIFEST from "../../dist-browser/react-manifest.json?raw";
 import { SANDBOX_RESOURCE_HEADERS } from "./security.ts";
 
@@ -11,26 +12,48 @@ export interface ReactRuntime {
 
 type RuntimeMode = "production" | "development";
 
+/** What `packages/react/scripts/build/manifest.ts` writes, for one mode. */
+interface ReactManifest extends ReactRuntime {
+  packages: Record<string, { file: string; preload: string[] }>;
+  icons: { dir: string; preload: string[] };
+}
+
 /**
  * Where the files are. They are static assets, which are served without running the Worker
  * (`scripts/react-runtime.ts` puts them there, and `public/_headers` has their headers); the
  * emulator serves them itself.
  */
 const RUNTIME_PATH = "/__flamingo/react/";
+const ICONS = "flamingo/icons/";
 
-const runtimes = Object.fromEntries(
-  Object.entries(JSON.parse(MANIFEST) as Record<RuntimeMode, ReactRuntime>).map(([mode, { imports, preload }]) => [
-    mode,
-    {
-      imports: Object.fromEntries(Object.entries(imports).map(([specifier, file]) => [specifier, RUNTIME_PATH + file])),
-      preload: preload.map((file) => RUNTIME_PATH + file),
-    },
-  ]),
-) as Record<RuntimeMode, ReactRuntime>;
+const manifests = JSON.parse(MANIFEST) as Record<RuntimeMode, ReactManifest>;
 
-/** In `development`, React says what an error is; in `production`, only its number. */
-export function reactRuntime(mode: RuntimeMode): ReactRuntime {
-  return runtimes[mode];
+/**
+ * What the page of an app loads that imports `packages`: React, `flamingo/react`, and of the rest
+ * only those. In `development`, React says what an error is; in `production`, only its number.
+ */
+export function reactRuntime(mode: RuntimeMode, packages: SiteAppPackages = { page: [], later: [] }): ReactRuntime {
+  const manifest = manifests[mode];
+  const imports = { ...manifest.imports };
+  const preload = new Set(manifest.preload);
+  for (const specifier of [...packages.page, ...packages.later]) {
+    const files = packageFiles(manifest, specifier);
+    // One that this Flamingo does not have: the browser says which when it comes to the import.
+    if (!files) continue;
+    imports[specifier] = files.file;
+    if (packages.page.includes(specifier)) for (const file of files.preload) preload.add(file);
+  }
+  return {
+    imports: Object.fromEntries(Object.entries(imports).map(([specifier, file]) => [specifier, RUNTIME_PATH + file])),
+    preload: [...preload].map((file) => RUNTIME_PATH + file),
+  };
+}
+
+function packageFiles({ packages, icons }: ReactManifest, specifier: string): ReactManifest["packages"][string] | undefined {
+  if (Object.hasOwn(packages, specifier)) return packages[specifier];
+  if (!specifier.startsWith(ICONS)) return undefined;
+  const file = `${icons.dir}/${specifier.slice(ICONS.length)}.js`;
+  return { file, preload: [file, ...icons.preload] };
 }
 
 /**

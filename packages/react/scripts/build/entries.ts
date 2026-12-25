@@ -1,0 +1,18 @@
+/**
+ * What `packages/react` offers, by specifier, and the module each is built from. `flamingo/react`
+ * is on every page; each other one is loaded only by pages whose code imports it
+ * (`SITE_PACKAGES` in `packages/core/src/site-app/site-packages.ts` lists them for the compiler).
+ */
+export const KIT_ENTRIES = {
+  "flamingo/react": "src/index.ts",
+  "flamingo/charts": "src/charts/index.ts",
+} as const satisfies Record<string, string>;
+
+export type KitSpecifier = keyof typeof KIT_ENTRIES;
+export const KIT_SPECIFIERS = Object.keys(KIT_ENTRIES) as KitSpecifier[];
+
+/** What the types of every icon are bundled from. */
+export const ICON_TYPES = { name: "flamingo-icon", source: "src/icons/icon.ts" } as const;
+
+/** `flamingo/charts` as the name of its files: `flamingo-charts`. */
+export const entryName = (specifier: string) => specifier.replace(/^@/, "").replaceAll("/", "-");

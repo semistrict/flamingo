@@ -1,5 +1,5 @@
 /** Serves the gallery as Flamingo serves a site: in a sandboxed frame without network, with the import map. */
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -21,7 +21,7 @@ export async function startGallery(port = 0): Promise<{ url(theme: ThemeName): s
   const { production } = JSON.parse(readFileSync(join(DIST, "manifest.json"), "utf8")) as RuntimeManifest;
   rmSync(BUILT, { recursive: true, force: true });
   const [app, css] = await Promise.all([
-    build({ ...moduleOptions("production", BUILT), absWorkingDir: PACKAGE, entryPoints: { gallery: "gallery/entry.tsx" }, plugins: kitPlugins(mermaidFile()) }),
+    build({ ...moduleOptions("production", BUILT), absWorkingDir: PACKAGE, entryPoints: { gallery: "gallery/entry.tsx" }, plugins: [builtIcons(production.icons.dir), ...kitPlugins(mermaidFile())] }),
     build({ entryPoints: [UI_CSS], bundle: true, write: false, logLevel: "warning" }),
   ]);
   const entry = entryOutput(app.metafile, "gallery");
@@ -61,6 +61,16 @@ ${themeMarkup(theme)}
   await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
   const { port: actual } = server.address() as AddressInfo;
   return { url: (theme) => `http://127.0.0.1:${actual}/${theme}`, close: () => server.close() };
+}
+
+/** Icons as they were built: those of the page are bundled into it. */
+function builtIcons(dir: string): Plugin {
+  return {
+    name: "built-icons",
+    setup(build) {
+      build.onResolve({ filter: /^flamingo\/icons\// }, ({ path }) => ({ path: join(DIST, dir, `${basename(path)}.js`) }));
+    },
+  };
 }
 
 const mermaidFile = () => readdirSync(DIST).find((file) => file.startsWith("mermaid-"))!;

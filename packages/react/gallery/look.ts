@@ -1,6 +1,7 @@
 /**
  * Opens the gallery in Chrome, uses it by keyboard, and saves a picture of it in every theme at two
- * widths: `node gallery/look.ts <directory>`.
+ * widths: `node gallery/look.ts <directory>`. Where there is no Chrome, `BROWSER_CHANNEL=chromium` takes
+ * the browser that Playwright installed.
  */
 import { chromium, type Frame, type Page } from "playwright-core";
 import { mkdirSync } from "node:fs";
@@ -13,7 +14,7 @@ if (!outdir) throw new Error("Name the directory for the pictures: node gallery/
 mkdirSync(outdir, { recursive: true });
 
 const gallery = await startGallery();
-const browser = await chromium.launch({ channel: "chrome" });
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? "chrome" });
 const problems: string[] = [];
 
 async function open(theme: ThemeName, width: number, height: number): Promise<{ page: Page; frame: Frame }> {

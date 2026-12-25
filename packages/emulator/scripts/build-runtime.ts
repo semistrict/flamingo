@@ -46,16 +46,17 @@ function buildBrowserBundles(): void {
  */
 async function copyReact(): Promise<void> {
   const { development } = JSON.parse(readFileSync(join(builtReactDir, "manifest.json"), "utf8")) as {
-    development: { imports: Record<string, string> };
+    development: { imports: Record<string, string>; packages: Record<string, { file: string }>; icons: { dir: string; preload: string[] } };
   };
+  const { imports, packages, icons } = development;
   // The files import each other, some only once a component needs them, and only esbuild knows which.
   const { metafile } = await build({
-    entryPoints: Object.values(development.imports),
+    entryPoints: [...Object.values(imports), ...Object.values(packages).map(({ file }) => file), ...icons.preload],
     absWorkingDir: builtReactDir,
     bundle: true,
     splitting: true,
     format: "esm",
-    external: Object.keys(development.imports),
+    external: Object.keys(imports),
     outdir: reactDir,
     write: false,
     metafile: true,
@@ -64,6 +65,7 @@ async function copyReact(): Promise<void> {
   rmSync(reactDir, { recursive: true, force: true });
   mkdirSync(reactDir, { recursive: true });
   for (const file of Object.keys(metafile.inputs)) cpSync(join(builtReactDir, file), join(reactDir, file));
+  cpSync(join(builtReactDir, icons.dir), join(reactDir, icons.dir), { recursive: true });
   cpSync(join(builtReactDir, "types"), join(reactDir, "types"), { recursive: true });
 }
 

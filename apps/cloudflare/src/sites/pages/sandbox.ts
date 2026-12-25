@@ -21,7 +21,7 @@ function withAppDocument(page: ResolvedSitePage, env: Env, sandboxBase: string):
   if (!page.app) return page;
   const body = renderAppDocument({
     descriptor: page.app,
-    runtime: reactRuntime(env.EMULATOR ? "development" : "production"),
+    runtime: reactRuntime(env.EMULATOR ? "development" : "production", page.app.packages),
     base: sandboxBase,
     title: page.databaseName,
     uiCss: UI_CSS_URL,

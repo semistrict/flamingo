@@ -1,6 +1,6 @@
 import type { CompiledSite, CompiledSiteModule, SiteAppDescriptor, SiteError, SiteSource } from "@flamingo/protocol";
 import { entryConflicts, findSiteAppEntry } from "./entry.ts";
-import { followImports } from "./graph.ts";
+import { followImports, importedPackages } from "./graph.ts";
 import { refuseImport } from "./import-rules.ts";
 import { isCompiled, normalizeSiteDir, projectPath } from "./paths.ts";
 
@@ -101,11 +101,12 @@ export async function compileSiteApp({ paths, read, compiler, dir = "site", spa 
   if (found.length > 0) return { ok: false, errors: found.sort(byPlace) };
 
   const encoder = new TextEncoder();
+  const packages = importedPackages(graph, modules);
   const compiled = [...modules.values()].filter(({ path }) => isCompiled(path));
   return {
     ok: true,
     modules: new Map(compiled.map(({ path, js }) => [path, encoder.encode(js)])),
-    app: { entry, modules: graph.modules, styles: graph.styles },
+    app: { entry, modules: graph.modules, styles: graph.styles, ...(packages ? { packages } : {}) },
   };
 }
 

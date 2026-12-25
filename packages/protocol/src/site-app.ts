@@ -15,6 +15,18 @@ export interface SiteAppDescriptor {
   modules: string[];
   /** Every stylesheet the app imports, in the order its HTML links them. */
   styles: string[];
+  /**
+   * What the app imports of Flamingo besides `flamingo/react`, by specifier (`flamingo/charts`,
+   * `flamingo/icons/rocket`): a page has only these. Absent when there is nothing.
+   */
+  packages?: SiteAppPackages;
+}
+
+export interface SiteAppPackages {
+  /** Imported by modules that load with the page, which preloads these too. */
+  page: string[];
+  /** Imported only by modules that load later. */
+  later: string[];
 }
 
 /** One import of a site's module, as listed once types are erased. */

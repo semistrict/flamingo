@@ -37,7 +37,7 @@ const SHAPES = {
   ),
 } satisfies Record<string, ReactNode>;
 
-/** The few icons the components draw themselves. Not exported: a site brings its own set. */
+/** The few icons the components draw themselves. A site has `flamingo/icons/<name>`. */
 export function Icon({ name, size = 15 }: { name: keyof typeof SHAPES; size?: number }) {
   return (
     <svg

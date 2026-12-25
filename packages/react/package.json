@@ -3,7 +3,7 @@
   "version": "0.7.0",
   "private": true,
   "license": "BSD-3-Clause",
-  "description": "flamingo/react: the hooks and components of Flamingo's built-in React, and the files a site gets them from.",
+  "description": "The hooks and components of Flamingo's built-in React, flamingo/react and the packages beside it, and the files a site gets them from.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -17,7 +17,9 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@flamingo/client": "workspace:*",
+    "@tanstack/charts": "1.6.1",
     "highlight.js": "^11.13.0",
+    "lucide-react": "1.96.0",
     "marked": "^18.4.4",
     "mermaid": "13.0.0"
   },
@@ -26,6 +28,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@flamingo/core": "workspace:*",
     "@flamingo/protocol": "workspace:*",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",

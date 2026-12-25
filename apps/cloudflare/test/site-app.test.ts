@@ -305,6 +305,33 @@ describe("the next push", () => {
   });
 });
 
+it("loads on a page only those of Flamingo's packages that its app imports", async () => {
+  const site = await openSite("app-packages");
+  const withApp = (app: string, others: Record<string, string> = {}) => site.push({ ...PROJECT, "site/app.jsx": app, ...others });
+  const loadedBy = async () => {
+    const [, html] = await site.page("");
+    const { imports } = JSON.parse(/<script type="importmap">(.*?)<\/script>/.exec(html)![1]!) as { imports: Record<string, string> };
+    const preloaded = [...html.matchAll(/modulepreload" href="([^"]+)"/g)].map((match) => match[1]!);
+    return { imports, preloaded };
+  };
+
+  await withApp("export default () => <p>Plain</p>;");
+  const plain = await loadedBy();
+  expect(Object.keys(plain.imports).sort()).toEqual(["flamingo/react", "react", "react-dom", "react-dom/client", "react/jsx-runtime"]);
+
+  await withApp(
+    `import Rocket from "flamingo/icons/rocket"; const Report = () => import("./report"); export default () => <Rocket aria-label={String(Report)} />;`,
+    { "site/report.jsx": `import { Chart } from "flamingo/charts"; export default () => <Chart aria-label="" data={[]} x="x" y="y" />;` },
+  );
+  const { imports, preloaded } = await loadedBy();
+  expect(imports["flamingo/icons/rocket"]).toMatch(/^\/__flamingo\/react\/icons-\w+\/rocket\.js$/);
+  expect(preloaded).toContain(imports["flamingo/icons/rocket"]);
+  // Only once the report opens.
+  expect(imports["flamingo/charts"]).toMatch(/^\/__flamingo\/react\/flamingo-charts-\w+\.js$/);
+  expect(preloaded).not.toContain(imports["flamingo/charts"]);
+  expect(preloaded.filter((file) => file.includes("chart"))).toEqual([]);
+});
+
 it("tells a page that asks for a file of an earlier React to reload", async () => {
   const res = await SELF.fetch(`${ORIGIN}/__flamingo/react/react-gone.js`);
   expect([res.status, res.headers.get("Cache-Control"), res.headers.get("Access-Control-Allow-Origin")]).toEqual([404, "no-store", "*"]);

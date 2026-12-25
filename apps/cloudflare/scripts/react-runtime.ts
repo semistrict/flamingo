@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /** Built-in React as `packages/react` builds it: the files Flamingo serves, and `manifest.json`. */
@@ -36,7 +36,7 @@ export function copyReactFiles(dir: string): void {
   buildReactPackage();
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  for (const file of readdirSync(DIST)) {
-    if (file.endsWith(".js")) copyFileSync(join(DIST, file), join(dir, file));
+  for (const entry of readdirSync(DIST)) {
+    if (entry.endsWith(".js") || entry.startsWith("icons-")) cpSync(join(DIST, entry), join(dir, entry), { recursive: true });
   }
 }

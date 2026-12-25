@@ -1,11 +1,8 @@
 import type { ModuleImport } from "@flamingo/protocol";
 import { directoryOf, isModule, joinPath, projectPath, relativeSpecifier, stemOf } from "./paths.ts";
+import { SITE_PACKAGES, isSitePackage, sitePackageInstead } from "./site-packages.ts";
 
-/** The packages an app can import: the import map of its pages has them. */
-const BUILT_IN_PACKAGES = ["react", "react-dom", "flamingo/react"];
-
-const EJECT_HINT =
-  "Built-in React has 'react', 'react-dom' and 'flamingo/react'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
+const EJECT_HINT = `Built in are ${SITE_PACKAGES.map((name) => `'${name}'`).join(", ")} and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.`;
 
 /** Why an import is refused, and what to write instead. */
 export interface Refusal {
@@ -27,7 +24,7 @@ export interface ImportContext {
 export function refuseImport(imported: ModuleImport, context: ImportContext): Refusal | null {
   const { specifier, resolved } = imported;
   if (resolved !== null) return refuseFile(imported, resolved);
-  if (BUILT_IN_PACKAGES.includes(specifier)) return null;
+  if (isSitePackage(specifier)) return null;
   if (/^\.\.?(?:\/|$)/.test(specifier)) return refuseRelative(specifier, context);
   if (specifier.startsWith("/") && !specifier.startsWith("//")) return refuseAbsolute(specifier, context);
   return refusePackage(specifier);
@@ -92,6 +89,8 @@ function refuseAbsolute(specifier: string, { importer, paths }: ImportContext): 
 
 function refusePackage(specifier: string): Refusal {
   const message = `This site cannot import '${specifier}'.`;
+  const instead = sitePackageInstead(specifier);
+  if (instead) return { message, hint: instead };
   if (specifier.startsWith("react-dom/client")) {
     return { message, hint: "Flamingo renders the app: export its component as the default export of app.jsx or app.tsx." };
   }

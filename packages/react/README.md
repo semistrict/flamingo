@@ -1,6 +1,7 @@
 # flamingo/react
 
-Hooks for a Flamingo site's live data, and components in its organization's theme.
+Hooks for a Flamingo site's live data, and components in its organization's theme. Beside it are packages that
+a page loads only when its code imports them: [charts](#charts) and [icons](#icons).
 
 ```tsx
 import { Button, Card, Empty, Page, Skeleton, Stack, useAction, useLive, useSite } from "flamingo/react";
@@ -61,6 +62,33 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 
 Their looks are the `fl-` classes of `/__flamingo/ui.css`, which `className` and `style` add to.
 
+## Charts
+
+```tsx
+import { Chart, Sparkline } from "flamingo/charts";
+
+<Chart type="line" data={visits} x="day" y={["web", "app"]} labels={{ web: "Website", app: "App" }} aria-label="Visits by day" />
+<Chart data={orders} x="month" y="total" series="team" stacked format={{ style: "currency", currency: "EUR" }} aria-label="Orders by team" />
+<Chart type="donut" data={browsers} x="name" y="visits" aria-label="Browsers" />
+<Sparkline values={lastWeek} />
+```
+
+`Chart` draws `bar`, `line`, `area` and `donut`, with a legend, tooltips, keyboard control, and a table for screen readers.
+Times are recognized (`Date`, or ISO text), and `data` that is `undefined` shows as loading. For any other chart, such as a
+scatter plot, a histogram or a heatmap, give `Plot` a `definition` made of the marks and scales of
+[TanStack Charts](https://tanstack.com/charts), which `flamingo/charts` exports: `defineChart`, `dot`, `binX`, `scaleLinear` and so on.
+
+## Icons
+
+```tsx
+import Rocket from "flamingo/icons/rocket";
+
+<Button icon={<Rocket />}>Launch</Button>
+```
+
+There is one for each name on [lucide.dev/icons](https://lucide.dev/icons). `size` is by default a little more than the
+text around it, and the color is the text's. An icon without words needs an `aria-label`, on it or on its button.
+
 ## In an app with a build of its own
 
 ```sh
@@ -81,7 +109,8 @@ Use the version of the package that belongs to your Flamingo: each release is ma
 
 ## Working on it
 
-In Flamingo's repository, this is `packages/react`.
+In Flamingo's repository, this is `packages/react`. `scripts/build/entries.ts` lists the packages; what one imports is in no
+page without it, which the tests check.
 
 - `pnpm run build` (about 3 seconds) writes two directories.
   - `dist-react/` is what Flamingo serves: hashed files, `types/`, and `manifest.json`, which for `production` and

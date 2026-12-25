@@ -1,4 +1,5 @@
-import type { CompiledSiteModule, ModuleImport } from "@flamingo/protocol";
+import type { CompiledSiteModule, ModuleImport, SiteAppPackages } from "@flamingo/protocol";
+import { isAlwaysLoaded } from "./site-packages.ts";
 import { isModule } from "./paths.ts";
 
 /** What an app's entry reaches through imports. */
@@ -43,4 +44,20 @@ export function followImports(entry: string, modules: ReadonlyMap<string, Compil
   // `dynamic` grows while later modules are followed.
   for (const path of dynamic) later.push(...loadedWith(path));
   return { modules: withPage, later, styles: [...styles] };
+}
+
+/** What the modules of `graph` import of Flamingo's packages, besides those every page has. */
+export function importedPackages(graph: AppGraph, modules: ReadonlyMap<string, CompiledSiteModule>): SiteAppPackages | undefined {
+  const page = new Set<string>();
+  const later = new Set<string>();
+  const collect = (paths: readonly string[], whenLoaded: Set<string>) => {
+    for (const { specifier, kind, resolved } of paths.flatMap((path) => modules.get(path)?.imports ?? [])) {
+      if (resolved !== null || isAlwaysLoaded(specifier)) continue;
+      (kind === "dynamic" ? later : whenLoaded).add(specifier);
+    }
+  };
+  collect(graph.modules, page);
+  collect(graph.later, later);
+  if (page.size + later.size === 0) return undefined;
+  return { page: [...page], later: [...later].filter((specifier) => !page.has(specifier)) };
 }
