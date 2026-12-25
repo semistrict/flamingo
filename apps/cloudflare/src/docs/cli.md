@@ -252,7 +252,7 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 
 ### Using npm packages: `eject`
 
-A site in built-in React (`site/app.jsx`) can import `react`, `react-dom`, `flamingo/react` and its own files.
+A site in built-in React (`site/app.jsx`) can import its own files and the [packages Flamingo has](react.md#charts-and-icons).
 When it needs an npm package, eject it:
 
 ```sh
@@ -265,9 +265,9 @@ git add -A && git commit -m "Eject"
 npx @semistrict/flamingo deploy            # builds, then puts the build live
 ```
 
-- **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an `app.jsx` or `app.tsx`, and when the project already has a `package.json` or a `site.build`.
+- **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an `app.jsx`, `app.tsx` or `app.mdx`, and when the project already has a `package.json` or a `site.build`.
 - **Your code stays as it is.** `flamingo/react` is now an npm package, with the same imports.
-- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
+- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. With documents in MDX, Vite gets a plugin for them. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
 - **Other files in `site/`** keep their addresses: images, and pages of plain HTML such as `site/report.html`.
 - **`git push` alone no longer changes the pages.** Only `deploy` runs the build.
 - **Updates are yours now.** The project keeps its versions of React and `flamingo/react` until you change them in `package.json`.

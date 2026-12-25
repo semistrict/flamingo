@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import { isDocument } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
 import { setJsoncValue } from "../project/edit-jsonc.ts";
 import { deriveProjectSiteName } from "../project/site-name.ts";
@@ -20,16 +21,17 @@ export interface EjectedFile {
 export async function planEject(project: EjectableProject): Promise<EjectedFile[]> {
   const { dir, manifest, manifestFile, siteDir, entry } = project;
   const [atTop, inSite] = await Promise.all([readdir(dir), readdir(join(dir, siteDir))]);
+  const hasDocuments = (await readdir(join(dir, siteDir), { recursive: true })).some(isDocument);
   const read = (path: string) => readFile(join(dir, path), "utf8");
   const tsconfig = atTop.includes("tsconfig.json") ? standaloneTsconfig(await read("tsconfig.json"), siteDir) : null;
 
-  const extension = extname(entry);
+  const extension = isDocument(entry) ? ".jsx" : extname(entry);
   const main = `${freeName("main", inSite.map((name) => basename(name, extname(name))))}${extension}`;
   const outDir = freeName("dist", atTop);
 
   const created = {
-    "package.json": packageJson({ isTypeScript: extension === ".tsx" || tsconfig !== null }),
-    "vite.config.js": viteConfig({ siteDir, outDir }),
+    "package.json": packageJson({ isTypeScript: extension === ".tsx" || tsconfig !== null, hasDocuments }),
+    "vite.config.js": viteConfig({ siteDir, outDir, hasDocuments }),
     [`${siteDir}/index.html`]: indexHtml({ title: manifest.name ?? deriveProjectSiteName(dir), entryModule: main }),
     [`${siteDir}/${main}`]: entryModule(entry),
   };

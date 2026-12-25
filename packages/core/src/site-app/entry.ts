@@ -4,6 +4,9 @@ import { projectPath } from "./paths.ts";
 /** The files that make a site an app, by being there. */
 const APP_ENTRIES = ["app.jsx", "app.tsx", "app.mdx"];
 
+/** Whether a module is a document in MDX: text, which as the app's entry gets a page put around it. */
+export const isDocument = (path: string): boolean => path.endsWith(".mdx");
+
 /** The entry of the app among a site's files (paths within the site), or null: the site is no app. */
 export function findSiteAppEntry(paths: Iterable<string>): string | null {
   const all = new Set(paths);
