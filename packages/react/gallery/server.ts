@@ -37,7 +37,7 @@ ${themeMarkup(theme)}
 </head>
 <body><div id="root"></div><script type="module" src="/files/${entry}"></script></body>
 </html>`;
-  const shell = (theme: ThemeName) => `<!doctype html><title>Gallery</title><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>
+  const shell = (theme: ThemeName) => `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Gallery</title><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>
 <iframe sandbox="allow-scripts allow-forms allow-modals" src="/sandbox/${theme}/"></iframe>`;
 
   const server = createServer(({ url = "/" }, response) => {

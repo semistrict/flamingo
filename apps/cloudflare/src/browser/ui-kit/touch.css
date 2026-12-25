@@ -1,0 +1,87 @@
+/*
+ * For fingers: controls of the size that phones have, 44 pixels where one can be hit beside another.
+ * Last, as it changes the sizes that the other files set.
+ */
+
+.fl-btn,
+.fl-menu-item,
+.fl-tab,
+.fl-toggle,
+.fl-select-trigger {
+  /* No wait for a second tap, and no flash of grey. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  .fl-btn,
+  .fl-input,
+  .fl-select,
+  .fl-select-trigger {
+    height: 42px;
+  }
+
+  /* Safari zooms into a field whose text is smaller, and stays there. */
+  .fl-input,
+  .fl-textarea,
+  .fl-select,
+  .fl-select-trigger {
+    font-size: 16px;
+  }
+
+  .fl-btn {
+    font-size: 14.5px;
+  }
+
+  .fl-btn-icon {
+    width: 42px;
+  }
+
+  .fl-btn-sm,
+  .fl-input-sm,
+  .fl-select-sm,
+  .fl-select-trigger-sm {
+    height: 36px;
+  }
+
+  .fl-btn-sm {
+    font-size: 13.5px;
+  }
+
+  .fl-btn-icon.fl-btn-sm {
+    width: 36px;
+  }
+
+  .fl-menu {
+    min-width: 220px;
+    padding: 6px;
+  }
+
+  .fl-menu-item {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 15.5px;
+  }
+
+  .fl-menu-shortcut,
+  .fl-kbd {
+    display: none;
+  }
+
+  .fl-toggle {
+    min-height: 36px;
+    font-size: 15px;
+  }
+
+  .fl-tab {
+    height: 36px;
+    font-size: 14px;
+  }
+
+  .fl-dialog-close {
+    top: 6px;
+    right: 6px;
+    width: 40px;
+    height: 40px;
+  }
+}

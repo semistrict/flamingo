@@ -21,6 +21,7 @@ import {
   RelativeTime,
   Row,
   Select,
+  Sheet,
   Skeleton,
   Stack,
   Stat,
@@ -166,6 +167,7 @@ function Form() {
 
 function Popups() {
   const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState(false);
   const [name, setName] = useState("");
   const [last, setLast] = useState("nothing");
   const close = () => setOpen(false);
@@ -198,6 +200,7 @@ function Popups() {
             <Button icon={dots} label="With a tooltip" />
           </Tooltip>
           <Button onClick={() => setOpen(true)}>Dialog</Button>
+          <Button onClick={() => setDetails(true)}>Sheet</Button>
           <Button onClick={async () => setLast(`confirmed: ${await confirm({ title: "Delete the task?", description: "Its comments go with it. This cannot be undone.", confirmText: "Delete", destructive: true })}`)}>
             Confirm
           </Button>
@@ -240,6 +243,18 @@ function Popups() {
           </Field>
         </Stack>
       </Dialog>
+      <Sheet open={details} onClose={() => setDetails(false)} title="Paint the fence" description="Opened two hours ago" footer={<Button variant="primary">Finish</Button>}>
+        <Stack>
+          {["Buy paint", "Sand the wood", "First coat", "Second coat"].map((step) => (
+            <Checkbox key={step} checked={step === "Buy paint"} onChange={() => {}}>
+              {step}
+            </Checkbox>
+          ))}
+          <Field label="Comment">
+            <Textarea placeholder="Anything to say?" />
+          </Field>
+        </Stack>
+      </Sheet>
     </Card>
   );
 }

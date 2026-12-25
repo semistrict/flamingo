@@ -50,15 +50,19 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 | `useLoad(key, (signal) => load())` | something asked for once, such as from an outside API: `data`, `error`, `loading` and `reload()`. Another `key` asks again |
 | `useAction(run, { success, errorToast })` | `run()`, `pending` and `error` for a write. `success` is the toast after it, or a function of the result that gives one. A failure is a toast too, unless `errorToast` is false because the page shows `error` in place |
 | `useShortcuts({ c: create, "mod+k": search })` | keys that work anywhere on the page, except where they mean something else, as while typing |
+| `useMedia("(max-width: 640px)")` | whether a media query holds now |
 | `useNow()` | the time, again every half minute |
 
 ## Components
 
 - **Layout:** `Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`
 - **Controls:** `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`. `onChange` of `Input` and `Textarea` is React's; the others are called with the value.
-- **Popups:** `Dialog`, `Menu`, `Popover`, `Tooltip`, and the functions `toast()` and `confirm()`
+- **Popups:** `Dialog`, `Sheet` (a panel at the side), `Menu`, `Popover`, `Tooltip`, and the functions `toast()` and `confirm()`
 - **Display:** `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`, `RelativeTime`
 - **Text:** `Markdown` (with the HTML that READMEs use, and safe for what others wrote), `Code`, `Diagram` (Mermaid). Each loads what it needs when it is first shown.
+
+All of them work with a finger as well as with a mouse. On a phone, dialogs and sheets come from the bottom edge and can be
+swiped away, and controls are as large as a phone's own.
 
 Their looks are the `fl-` classes of `/__flamingo/ui.css`, which `className` and `style` add to.
 

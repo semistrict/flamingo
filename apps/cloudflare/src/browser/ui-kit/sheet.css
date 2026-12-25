@@ -1,0 +1,126 @@
+/* Panels along an edge: `<Sheet>` at the side, and on a phone every dialog at the bottom. */
+
+.fl-dialog-handle {
+  display: none;
+}
+
+.fl-sheet-viewport {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.fl-sheet-viewport-left {
+  justify-content: flex-start;
+}
+
+.fl-sheet {
+  width: 440px;
+  max-width: calc(100% - 40px);
+  height: 100%;
+  max-height: none;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  transform: translateX(var(--drawer-swipe-movement-x, 0px));
+  transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+  animation: none;
+}
+
+.fl-sheet-viewport-left .fl-sheet {
+  border-width: 0 1px 0 0;
+}
+
+.fl-sheet:is([data-starting-style], [data-ending-style]) {
+  opacity: 1;
+  transform: translateX(100%);
+}
+
+.fl-sheet-viewport-left .fl-sheet:is([data-starting-style], [data-ending-style]) {
+  transform: translateX(-100%);
+}
+
+.fl-sheet > .fl-dialog-form {
+  height: 100%;
+}
+
+.fl-sheet .fl-dialog-body {
+  flex: 1;
+  overscroll-behavior: contain;
+}
+
+/* The page darkens as far as the panel is there. */
+.fl-backdrop {
+  opacity: calc(1 - var(--drawer-swipe-progress, 0));
+  transition: opacity 320ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.fl-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+:is(.fl-dialog, .fl-backdrop)[data-swiping] {
+  transition-duration: 0ms;
+}
+
+:is(.fl-dialog, .fl-backdrop)[data-ending-style] {
+  transition-duration: calc(var(--drawer-swipe-strength, 1) * 260ms);
+}
+
+/* The same width as `PHONE` in packages/react/src/hooks/use-media.ts. */
+@media (max-width: 640px) {
+  .fl-dialog-viewport:not(:has(> .fl-confirm)),
+  .fl-sheet-viewport {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .fl-dialog:not(.fl-confirm) {
+    /* Whatever width the page gives it for larger screens. */
+    width: 100% !important;
+    max-width: none;
+    height: auto;
+    max-height: calc(100dvh - 28px - var(--drawer-keyboard-inset, 0px));
+    margin-bottom: var(--drawer-keyboard-inset, 0px);
+    border-width: 1px 0 0;
+    border-radius: calc(var(--radius) + 6px) calc(var(--radius) + 6px) 0 0;
+    transform: translateY(var(--drawer-swipe-movement-y, 0px));
+    transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+    animation: none;
+  }
+
+  .fl-dialog:not(.fl-confirm):is([data-starting-style], [data-ending-style]) {
+    opacity: 1;
+    transform: translateY(100%);
+  }
+
+  .fl-dialog:not(.fl-confirm) .fl-dialog-handle {
+    display: block;
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: 8px auto -4px;
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+  }
+
+  .fl-dialog:not(.fl-confirm) .fl-dialog-footer {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* As wide as each other, for either thumb. */
+  .fl-dialog-footer > .fl-btn {
+    flex: 1;
+  }
+
+  .fl-dialog-body {
+    overscroll-behavior: contain;
+  }
+
+  .fl-dialog-body:last-of-type {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+}

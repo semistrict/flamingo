@@ -3,7 +3,7 @@
  * widths: `node gallery/look.ts <directory>`. Where there is no Chrome, `BROWSER_CHANNEL=chromium` takes
  * the browser that Playwright installed.
  */
-import { chromium, type Frame, type Page } from "playwright-core";
+import { chromium, type BrowserContext, type Frame, type Page } from "playwright-core";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { startGallery } from "./server.ts";
@@ -17,8 +17,8 @@ const gallery = await startGallery();
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? "chrome" });
 const problems: string[] = [];
 
-async function open(theme: ThemeName, width: number, height: number): Promise<{ page: Page; frame: Frame }> {
-  const page = await browser.newPage({ viewport: { width, height } });
+async function open(theme: ThemeName, width: number, height: number, context?: BrowserContext): Promise<{ page: Page; frame: Frame }> {
+  const page = await (context ? context.newPage() : browser.newPage({ viewport: { width, height } }));
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => problems.push(`${theme} ${width}: ${error.message}`));
   page.on("console", (message) => {
@@ -59,7 +59,7 @@ async function popups(theme: ThemeName, width: number): Promise<void> {
   };
   const settled = () => frame.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
   const button = (name: string) => frame.getByRole("button", { name, exact: true });
-  for (const name of ["Menu", "Popover", "Dialog", "Confirm"]) {
+  for (const name of ["Menu", "Popover", "Dialog", "Sheet", "Confirm"]) {
     await button(name).click();
     await settled();
     await shot(name.toLowerCase());
@@ -182,8 +182,35 @@ async function keyboard(): Promise<void> {
   await page.close();
 }
 
+/** On a phone, with a finger: what opens comes from the bottom, follows the finger, and goes when it is let go far enough down. */
+async function touch(): Promise<void> {
+  const context = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  const { page, frame } = await open("light", 390, 780, context);
+  const finger = await context.newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) => finger.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 195, y }] });
+  for (const name of ["Dialog", "Sheet"]) {
+    await frame.getByRole("button", { name, exact: true }).tap();
+    const panel = frame.locator(".fl-dialog");
+    await panel.waitFor();
+    await frame.waitForFunction(() => document.querySelector(".fl-dialog")!.getAnimations().length === 0);
+    await page.screenshot({ path: join(outdir!, `touch-${name.toLowerCase()}.png`) });
+    const { y, height } = (await panel.boundingBox())!;
+    if (Math.round(y + height) !== 780) problems.push(`touch: the ${name} is not at the bottom edge`);
+    if (await frame.evaluate(() => document.activeElement!.matches("input, textarea"))) problems.push(`touch: the ${name} opens the keyboard`);
+    await send("touchStart", y + 12);
+    for (let down = 0; down < height * 0.7; down += 20) {
+      await send("touchMove", y + 12 + down);
+      await page.waitForTimeout(16);
+    }
+    if ((await panel.boundingBox())!.y < y + 100) problems.push(`touch: the ${name} does not follow the finger`);
+    await send("touchEnd");
+    await panel.waitFor({ state: "detached" }).catch(() => problems.push(`touch: the ${name} does not go away`));
+  }
+  await context.close();
+}
+
 const themes = Object.keys(THEMES) as ThemeName[];
-await Promise.all([keyboard(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
+await Promise.all([keyboard(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
 await Promise.all(themes.map((theme) => everything(theme, 390)));
 await Promise.all(themes.map((theme) => everything(theme, 1200)));
 await browser.close();

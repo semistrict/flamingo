@@ -15,7 +15,7 @@
     "gallery": "pnpm run build && node gallery/serve.ts"
   },
   "dependencies": {
-    "@base-ui/react": "^1.9.0",
+    "@base-ui/react": "^1.10.0",
     "@flamingo/client": "workspace:*",
     "@tanstack/charts": "1.6.1",
     "highlight.js": "^11.13.0",

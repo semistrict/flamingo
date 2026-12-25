@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { Button, Checkbox, confirm, Dialog, Field, Input, Menu, Popover, Select, Switch, Tabs, toast, Tooltip, type SelectOption } from "../src/index.ts";
+import { Button, Checkbox, confirm, Dialog, Field, Input, Menu, Popover, Select, Sheet, Switch, Tabs, toast, Tooltip, type SelectOption } from "../src/index.ts";
 import { renderApp } from "./support/render-app.tsx";
 
 describe("Field", () => {
@@ -212,4 +212,27 @@ it("an icon button without a label is reported to its author", () => {
   expect(report.mock.calls[0]![0]).toContain("needs a label");
   render(<Button icon={<i />} label="Delete" />);
   expect(screen.getByRole("button", { name: "Delete" }).title).toBe("Delete");
+});
+
+describe("Sheet", () => {
+  it("keeps showing what it had while it closes", async () => {
+    const App = () => {
+      const [task, setTask] = useState<{ title: string } | null>({ title: "Paint" });
+      return (
+        <Sheet open={task !== null} onClose={() => setTask(null)} title={task?.title} aria-label="Task" footer={<Button onClick={() => setTask(null)}>Finish</Button>}>
+          {task ? <p>About {task.title}</p> : null}
+        </Sheet>
+      );
+    };
+    // Without an end to the closing, as while it is animated.
+    const animations = vi.fn(() => [{ finished: new Promise(() => {}), playState: "running", effect: null }]);
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: animations });
+    try {
+      render(<App />);
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Finish" }));
+      expect(screen.getByText("About Paint")).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "getAnimations");
+    }
+  });
 });
