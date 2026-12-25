@@ -47,34 +47,21 @@ export function watchLocalProjectConfig(
     }, debounceMs);
   };
 
-  if (existsSync(root)) {
+  const watchDirectory = (directory: string, isConfig: (filename: string | null) => boolean) => {
+    if (!existsSync(directory)) return;
     try {
-      watchers.push(
-        fsWatch(root, { recursive: false }, (_eventType, filename) => {
-          if (!filename) return;
-          const name = String(filename);
-          if (watchedRootFiles.has(name)) {
-            trigger();
-          }
-        }),
-      );
+      const watcher = fsWatch(directory, { recursive: false }, (_eventType, filename) => {
+        if (isConfig(filename)) trigger();
+      });
+      // As below, but said later: on macOS, when too many files are open.
+      watcher.on("error", () => {});
+      watchers.push(watcher);
     } catch {
-      // Non-fatal if OS watcher unavailable.
+      // The system watches no more: changes then need a restart.
     }
-  }
-
-  if (existsSync(paths.apisDir)) {
-    try {
-      watchers.push(
-        fsWatch(paths.apisDir, { recursive: false }, (_eventType, filename) => {
-          if (filename && String(filename).startsWith(".")) return;
-          trigger();
-        }),
-      );
-    } catch {
-      // Non-fatal if directory watcher unavailable.
-    }
-  }
+  };
+  watchDirectory(root, (filename) => filename !== null && watchedRootFiles.has(filename));
+  watchDirectory(paths.apisDir, (filename) => !filename?.startsWith("."));
 
   return {
     close() {
