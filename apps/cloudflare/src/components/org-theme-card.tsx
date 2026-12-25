@@ -89,20 +89,17 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
   }, [initialTheme, resolved.version, resolved.updatedAt, resolved.customized]);
 
   function buildPayload(): OrgThemeInput {
-    return buildOrgThemePayload(
-      {
-        appearance,
-        darkColors,
-        lightColors,
-        fontSans,
-        fontMono,
-        googleFonts,
-        radius,
-        guidelines,
-        customCss,
-      },
-      resolved.config,
-    );
+    return buildOrgThemePayload({
+      appearance,
+      darkColors,
+      lightColors,
+      fontSans,
+      fontMono,
+      googleFonts,
+      radius,
+      guidelines,
+      customCss,
+    });
   }
 
   async function handleSave(e: FormEvent) {
@@ -244,7 +241,6 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
             onGuidelinesChange={setGuidelines}
             customCss={customCss}
             onCustomCssChange={setCustomCss}
-            stylesheets={resolved.config?.stylesheets}
             disabled={controlsDisabled}
           />
 

@@ -1074,50 +1074,6 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     expect(await shellJs.text()).toContain("flamingo-shell-config");
   });
 
-  it("proxies /npm packages from the jsDelivr npm CDN for sandboxed pages", async () => {
-    const requested: string[] = [];
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (reqUrl.startsWith("https://cdn.jsdelivr.net/")) {
-        requested.push(reqUrl);
-        return new Response('import{options as R}from"/npm/preact@10.24.3/+esm";export{R};', {
-          headers: {
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": "public, max-age=31536000, immutable",
-            "Set-Cookie": "tracking=1",
-          },
-        });
-      }
-      return origFetch(input, init);
-    }) as typeof fetch;
-    try {
-      const res = await SELF.fetch("https://flamingo.test/npm/preact@10.24.3/hooks/+esm?ignored=1");
-      expect(res.status).toBe(200);
-      expect(requested).toEqual(["https://cdn.jsdelivr.net/npm/preact@10.24.3/hooks/+esm"]);
-      expect(res.headers.get("Content-Type")).toBe("application/javascript; charset=utf-8");
-      expect(res.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
-      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
-      // Package files opened as documents (SVG, HTML) are sandboxed, never run as Flamingo.
-      expect(res.headers.get("Content-Security-Policy")).toBe(
-        "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-      );
-      expect(res.headers.get("Set-Cookie")).toBeNull();
-      expect(await res.text()).toBe('import{options as R}from"/npm/preact@10.24.3/+esm";export{R};');
-
-      const scoped = await SELF.fetch("https://flamingo.test/npm/@preact/signals@1.3.0/+esm");
-      expect(scoped.status).toBe(200);
-      expect(requested.at(-1)).toBe("https://cdn.jsdelivr.net/npm/@preact/signals@1.3.0/+esm");
-
-      const bad = await SELF.fetch("https://flamingo.test/npm/preact@10/..%2F..%2Fsecret");
-      expect(bad.status).toBe(400);
-      expect(await bad.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
-      expect(requested.length).toBe(2);
-    } finally {
-      globalThis.fetch = origFetch;
-    }
-  });
-
   it("proxies Google Fonts stylesheets and font files for sandboxed pages", async () => {
     const requested: Array<{ url: string; userAgent: string | null }> = [];
     const origFetch = globalThis.fetch;

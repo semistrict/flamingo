@@ -11,7 +11,6 @@ import { handleCommandApiRequest } from "./command-api.ts";
 import { handleApiRequest } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
-import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
 import { handleReactRuntimeRequest } from "./sites/react-runtime.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
@@ -110,7 +109,6 @@ export async function handleWorkerApiRequest(
       (await handleDocsRequest(request, env, url)) ??
       handleBundleRequest(request, url) ??
       handleReactRuntimeRequest(url) ??
-      (await handleNpmRequest(request, url)) ??
       (await handleFontsRequest(request, url)) ??
       (await handleSitePageRequest(request, env, url, ctx)) ??
       (await handleEmbedRequest(request, env, url)) ??

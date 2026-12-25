@@ -609,12 +609,11 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     );
   });
 
-  it("#16595 & #16596: shell chrome and sandbox pages honor org theme /npm/ stylesheets and customCss :root tokens", async () => {
+  it("#16595 & #16596: shell chrome and sandbox pages honor an org theme's customCss :root tokens", async () => {
     const ctx = await bootstrapOrg("org-theme-chrome");
     await ctx.orgStub.setOrgTheme(
       {
         appearance: "system",
-        stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
         customCss: ":root { --primary: #0ea5e9; }\n.page-only-rule { border: 1px solid red; }",
       },
       ctx.ownerId,
@@ -628,7 +627,6 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     });
     expect(shellRes.status).toBe(200);
     const shellHtml = await shellRes.text();
-    expect(shellHtml).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.0.0/tokens.css">');
     expect(shellHtml).toContain("--primary:#0ea5e9;");
     expect(shellHtml).not.toContain(".page-only-rule");
     expect(shellHtml).toContain(':where(:root[data-flamingo-appearance="dark"])');
@@ -640,13 +638,12 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     expect(shellJs).toContain("var(--primary");
     expect(shellJs).toContain("var(--background");
 
-    // Sandbox HTML also carries the /npm/ token stylesheet and zero-specificity defaults
+    // Sandbox HTML also carries the zero-specificity defaults, and all of customCss
     const sandboxSrcMatch = shellHtml.match(/data-src="([^"]+)"/);
     expect(sandboxSrcMatch).not.toBeNull();
     const sandboxRes = await SELF.fetch(`https://flamingo.test${sandboxSrcMatch![1]}`);
     expect(sandboxRes.status).toBe(200);
     const sandboxHtml = await sandboxRes.text();
-    expect(sandboxHtml).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.0.0/tokens.css">');
     expect(sandboxHtml).toContain(':where(:root[data-flamingo-appearance="dark"])');
     expect(sandboxHtml).toContain(".page-only-rule");
   });

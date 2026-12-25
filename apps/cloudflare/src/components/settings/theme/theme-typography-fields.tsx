@@ -12,7 +12,6 @@ export function ThemeTypographyFields({
   onGuidelinesChange,
   customCss,
   onCustomCssChange,
-  stylesheets,
   disabled,
 }: {
   fontSans: string;
@@ -25,7 +24,6 @@ export function ThemeTypographyFields({
   onGuidelinesChange: (value: string) => void;
   customCss: string;
   onCustomCssChange: (value: string) => void;
-  stylesheets?: readonly string[];
   disabled: boolean;
 }) {
   return (
@@ -94,24 +92,6 @@ export function ThemeTypographyFields({
           className="font-mono text-xs"
         />
       </label>
-
-      {stylesheets && stylesheets.length > 0 && (
-        <div className="rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-          <div className="font-medium text-foreground">
-            Preserved token stylesheets ({stylesheets.length})
-          </div>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {stylesheets.map((sheet) => (
-              <code
-                key={sheet}
-                className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground/90"
-              >
-                {sheet}
-              </code>
-            ))}
-          </div>
-        </div>
-      )}
     </>
   );
 }

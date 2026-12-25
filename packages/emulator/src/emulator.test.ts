@@ -314,7 +314,7 @@ match /secrets/{secretId} {
       const importMap = /<script type="importmap">(.*?)<\/script>/.exec(html)!;
       expect(importMap.index).toBeLessThan(html.indexOf('type="module"'));
       expect(JSON.parse(importMap[1]!)).toEqual({
-        imports: { "/": `${sandboxBase}/`, "/__flamingo/": "/__flamingo/", "/npm/": "/npm/", "/sandbox/": "/sandbox/" },
+        imports: { "/": `${sandboxBase}/`, "/__flamingo/": "/__flamingo/", "/sandbox/": "/sandbox/" },
       });
 
       // Files that modules and stylesheets name by root path are the dev server's, but for Flamingo's own.

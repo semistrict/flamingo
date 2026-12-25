@@ -11,7 +11,7 @@ import { WORKER_RUNTIME } from "./runtime/load-worker.ts";
  */
 
 /** Flamingo's own addresses that modules can be at. */
-const FLAMINGO_MODULE_PREFIXES = ["/__flamingo/", "/npm/", "/sandbox/"];
+const FLAMINGO_MODULE_PREFIXES = ["/__flamingo/", "/sandbox/"];
 /** Google Fonts. All else in `/fonts/` is the site's. */
 const FLAMINGO_FONT_PREFIXES = ["/fonts/css", "/fonts/icon", "/fonts/s/", "/fonts/l/"];
 

@@ -94,7 +94,7 @@ describe("site_preview (Cloudflare Browser Rendering)", () => {
       title: "Standalone Chart",
       contentHeight: 520,
       requests: [
-        { url: "https://flamingo.test/npm/preact@10.24.3/+esm", resourceType: "script" },
+        { url: "https://flamingo.test/__flamingo/client.js", resourceType: "script" },
         { url: "https://flamingo.test/fonts/css2?family=Inter", resourceType: "stylesheet" },
         { url: "https://evil.example/tracker.js", resourceType: "script" },
       ],
@@ -136,9 +136,9 @@ describe("site_preview (Cloudflare Browser Rendering)", () => {
     expect(docRes?.body).toContain("<h1>Hello</h1>");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("sandbox allow-scripts allow-forms allow-modals");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("connect-src 'none'");
-    // Flamingo /npm/ and /fonts/ allowed; external host aborted once without duplicate failedRequest entry.
+    // Flamingo's own /__flamingo/ and /fonts/ allowed; external host aborted once without duplicate failedRequest entry.
     expect(st.continued).toEqual([
-      "https://flamingo.test/npm/preact@10.24.3/+esm",
+      "https://flamingo.test/__flamingo/client.js",
       "https://flamingo.test/fonts/css2?family=Inter",
     ]);
     expect(st.aborted).toEqual([{ url: "https://evil.example/tracker.js", code: "blockedbyclient" }]);

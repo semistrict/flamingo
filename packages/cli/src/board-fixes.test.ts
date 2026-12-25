@@ -92,7 +92,6 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
             config: inp.theme,
             variables: { dark: {}, light: {} },
             fontsUrl: null,
-            stylesheets: (inp.theme?.stylesheets as string[]) ?? [],
             guidelines: (inp.theme?.guidelines as string) ?? null,
             guide: "guide",
           };
@@ -106,13 +105,11 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
             appearance: "system",
             config: {
               appearance: "system",
-              stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
               customCss: ":root { --primary: #2563eb; }\n",
               guidelines: "Use Macaw semantic tokens.",
             },
             variables: { dark: {}, light: {} },
             fontsUrl: null,
-            stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
             guidelines: "Use Macaw semantic tokens.",
             guide: "guide",
           };
@@ -328,7 +325,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
   });
 
-  it("#16596: flamingo org theme push <dir> and org theme pull <dir> manage file-based org themes with /npm/ token sheets", async () => {
+  it("#16596: flamingo org theme push <dir> and org theme pull <dir> manage file-based org themes", async () => {
     const themeDir = join(tmp, "macaw-theme");
     await mkdir(themeDir, { recursive: true });
     await writeFile(
@@ -336,7 +333,6 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       `// LangChain Macaw theme
       {
         "appearance": "system",
-        "stylesheets": ["/npm/@langchain/macaw@1.0.0/tokens.css"],
         "colors": { "primary": "#2563eb" },
       }`,
     );
@@ -355,7 +351,6 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(dryJson.dryRun).toBe(true);
     expect(dryJson.theme).toMatchObject({
       appearance: "system",
-      stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
       colors: { primary: "#2563eb" },
       customCss: ":root { --radius: 6px; }\n",
       guidelines: "Use Macaw semantic tokens.",
@@ -370,7 +365,6 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       input: {
         theme: {
           appearance: "system",
-          stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
           colors: { primary: "#2563eb" },
           customCss: ":root { --radius: 6px; }\n",
           guidelines: "Use Macaw semantic tokens.",
@@ -385,7 +379,6 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(pulled.err).toEqual([]);
     expect(JSON.parse(await readFile(join(pullDir, "theme.json"), "utf8"))).toEqual({
       appearance: "system",
-      stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
     });
     expect(await readFile(join(pullDir, "theme.css"), "utf8")).toBe(":root { --primary: #2563eb; }\n");
     expect(await readFile(join(pullDir, "guidelines.md"), "utf8")).toBe("Use Macaw semantic tokens.\n");

@@ -12,7 +12,7 @@ const orgThemePushCommand: CliCommand = {
     "Reads an organization theme from <dir> (default '.') containing theme.jsonc or theme.json,",
     "optional theme.css (mapped to customCss), and optional guidelines.md (mapped to guidelines),",
     "and applies it with org_manage({ action: 'set_theme' }).",
-    "Theme configs may reference design-system token stylesheets via stylesheets: [\"/npm/<pkg>@<ver>/<file>.css\"].",
+    "The tokens of a design system go into theme.css, as :root variables.",
     "Pass --dry-run to validate offline without writing, or --reset to restore Flamingo's default theme.",
   ].join("\n\n"),
   positionals: [{ name: "dir", optional: true }],
