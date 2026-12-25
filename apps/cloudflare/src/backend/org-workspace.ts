@@ -250,13 +250,11 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
       return withSiteUrl(updated, orgSlug, input.slug !== undefined);
     },
     siteSummary: async (auth, input) => {
-      const [summary, slugCtx] = await Promise.all([
+      const [summary, slugCtx, entryRoute] = await Promise.all([
         summarizeDatabase(env, auth, input.siteId),
         fetchDatabaseSlugContext(auth, input.siteId),
+        dbStub(auth, input.siteId).siteEntryRoute(),
       ]);
-      const hasSite = summary.pages.length > 0;
-      const primaryRoute =
-        summary.pages.find((p) => p.route === "/")?.route ?? summary.pages[0]?.route ?? null;
       const siteUrl = resolveDatabaseSiteUrl({
         origin,
         subdomainBase: siteSubdomainBase,
@@ -264,8 +262,8 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         orgSlug: slugCtx.orgSlug,
         databaseId: input.siteId,
         databaseSlug: slugCtx.databaseSlug,
-        siteRoute: primaryRoute,
-        hasSite,
+        siteRoute: entryRoute,
+        hasSite: entryRoute !== null,
       });
       const siteExtra = siteUrl ? { siteUrl } : {};
       return {

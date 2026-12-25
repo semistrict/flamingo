@@ -1115,6 +1115,16 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(plainEntry?.slug).toBe("plain-db");
     expect(plainEntry?.siteUrl).toBeNull();
 
+    // A site's own summary has the same URL, whatever other files sort before its page
+    const summaryUrl = async (files: Record<string, string>) => {
+      await deployTestSiteDo(site.dbStub, site.owner, files);
+      return (await subBackend.siteSummary(site.owner, { siteId: site.databaseId })) as { siteUrl?: string };
+    };
+    const page = "<!doctype html><h1>Ops</h1>";
+    expect((await summaryUrl({ "app.js": "1;", "desk.html": page })).siteUrl).toBe("https://acme.flamingo.test/ops-hub/desk.html");
+    expect((await summaryUrl({ "app.js": "1;" })).siteUrl).toBeUndefined();
+    expect((await summaryUrl({ "app.js": "1;", "index.html": page })).siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
+
     // Combined { name, slug } update via site_manage is atomic when slug conflicts
     expect(
       (
