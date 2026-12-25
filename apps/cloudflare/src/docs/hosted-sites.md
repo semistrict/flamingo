@@ -109,7 +109,7 @@ npx @semistrict/flamingo dev
 npx @semistrict/flamingo dev --upstream http://localhost:5173
 ```
 
-`flamingo dev` serves `site/` straight from disk, compiling an `app.jsx` or `app.tsx`. It reloads open pages when you save, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
+`flamingo dev` serves `site/` straight from disk, compiling an `app.jsx`, `app.tsx` or `app.mdx`. It reloads open pages when you save, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
 
 **Look at the page here, before you deploy it.** Nobody else can see it yet, it needs no sign-in, and a change shows on the next reload.
 Open the printed address in a browser, or have the Chrome already on your machine take a screenshot:
@@ -140,7 +140,7 @@ npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
 The push activates `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts` and schedules in one step.
 What happens to the pages depends on `site.build`:
 
-- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.) An `app.jsx` or `app.tsx` is compiled during the push. If that fails, the push is refused and says why.
+- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.) An `app.jsx`, `app.tsx` or `app.mdx` is compiled during the push. If that fails, the push is refused and says why.
 - **With `site.build`**, `deploy` then runs the command, stores the files it wrote to `site.dir` as a [build](#builds), and makes that build live. A plain `git push` still activates the configuration, but the pages stay as they are until the next `deploy`.
 
 Either way the new version shows all at once. Nobody sees half of a deploy, and if it fails, the old pages stay.
@@ -304,7 +304,7 @@ site.navigate("?filter=closed", { replace: true });
 | :--- | :--- | :--- |
 | `dir` | `string` | Directory of the page's files (default `"site"`). With `build`, the directory it writes to. |
 | `build` | `string` | Optional shell command that generates `site.dir`. `deploy` runs it and stores the result as a [build](#builds); `dev` runs it too, without `--upstream`. |
-| `spa` | `boolean` | When `true`, serves `/index.html` for addresses that no file answers. An `app.jsx` or `app.tsx` always answers those itself. |
+| `spa` | `boolean` | When `true`, serves `/index.html` for addresses that no file answers. An `app.jsx`, `app.tsx` or `app.mdx` always answers those itself. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
 | `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |

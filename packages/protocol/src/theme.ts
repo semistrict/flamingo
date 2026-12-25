@@ -182,6 +182,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
   ],
   packages: {
     "flamingo/charts": "Charts: Chart (bar, line, area, donut), Sparkline, and Plot for any other. Do not draw charts yourself.",
+    "flamingo/mdx": "How documents look: write a guide, report or article as site/app.mdx (Markdown with components in it), or import ./rules.mdx in an app. You do not import this yourself.",
     "flamingo/icons/<name>": "One icon, by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'.",
   },
   css: "/__flamingo/ui.css",
@@ -229,7 +230,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
 
 /** What agents would otherwise draw by hand, or look for in npm. */
 const SITE_PACKAGES_HINT =
-  "Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. A page loads only the packages it imports.";
+  "Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. A guide, a report or another long text is a document in MDX, `site/app.mdx` in place of `app.jsx`: Markdown with your components in it. A page loads only the packages it imports.";
 
 export const SITE_AUTHORING_HINT =
   "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `Menu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +

@@ -243,6 +243,7 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - \`useSite()\` gives \`db\` and \`site\` as the current viewer; \`useLive("tasks", { orderBy, limit })\` gives records that stay up to date; \`useAction(fn)\` runs a write and shows its failure.
   - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`Menu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own.
   - Charts come from \`flamingo/charts\` (\`<Chart type="line" data={rows} x="month" y="total" series="team" aria-label="…" />\`; also \`bar\`, \`area\`, \`donut\`, \`Sparkline\`), and icons from \`flamingo/icons/<name>\` (\`import Rocket from "flamingo/icons/rocket"\`, named as on lucide.dev/icons). Do not draw either by hand. A page loads only those it imports.
+  - A guide, a report or another long text is a document: \`site/app.mdx\` instead of \`app.jsx\`, Markdown with your components in it (\`import { OnCall } from "./on-call"\`, then \`<OnCall />\`). An app can import one too (\`import Rules from "./rules.mdx"\`). \`flamingo/mdx\` gives documents their look by itself.
   - A static page can be plain \`index.html\` with \`/__flamingo/ui.css\` and its \`fl-\` classes. A script there connects with \`import { createSiteClient } from "/__flamingo/client.js"; const { db, site } = await createSiteClient();\`
   - For other npm packages, \`npx @semistrict/flamingo eject\` turns the site into a Vite project; the code stays as it is.
   - Outside React, prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs. All queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
@@ -341,6 +342,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
   }
   \`\`\`
 - It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\` for charts, \`flamingo/icons/<name>\` for icons (named as on lucide.dev/icons), and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
+- Write a guide, a report or another long text as a document in MDX, \`site/app.mdx\` in place of \`app.jsx\`: Markdown with your components in it. An app can import one too: \`import Rules from "./rules.mdx"\`. \`flamingo/mdx\` gives them their look by itself.
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
