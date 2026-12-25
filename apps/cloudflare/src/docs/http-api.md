@@ -139,12 +139,36 @@ npx @semistrict/flamingo clone "$SITE" ./my-app
 # 2. Develop locally against the exact SQLite emulator
 npx @semistrict/flamingo dev ./my-app
 
-# 3. Commit and push Git source + static output (activates rules, indexes, APIs, bindings & schedules atomically)
+# 3. Commit and deploy: pushes Git source (activates rules, indexes, APIs, bindings & schedules atomically),
+#    then runs site.build if there is one and stores its output as a build
 git -C ./my-app add -A && git -C ./my-app commit -m "Update site"
 npx @semistrict/flamingo deploy ./my-app
 ```
 
 You can also push directly with plain `git push` using HTTP Basic auth (`username=flamingo`, `password=$TOK`).
+Without `site.build`, a push to `main` puts the site live by itself.
+
+### Upload a build without the CLI
+
+`flamingo deploy` stores the output of `site.build` as a [build](hosted-sites.md#builds). These are the requests it makes, for tools that cannot use the CLI.
+They need the access a `git push` needs. Push the source commit first, with the header `X-Flamingo-Build-Follows: 1` (`git -c http.extraHeader="X-Flamingo-Build-Follows: 1" push …`): the site then keeps its old pages until the build is live.
+
+1. `POST /v1/orgs/$ORG/sites/$SITE/builds` names every file. It answers `201` with `{ buildId, missing }`, where `missing` lists the hashes the site does not have yet.
+
+   ```jsonc
+   {
+     "sourceCommit": "<40 hex digits>",   // the commit the build was made from
+     "force": false,                      // true: go live even if the live commit is not an ancestor
+     "settings": { "spa": true },         // spa, hideChrome, comments, presence, theme, cacheControl, redirects
+     "files": [{ "path": "assets/app.js", "hash": "<SHA-256, lowercase hex>", "size": 1234 }]
+   }
+   ```
+
+2. `POST …/builds/$BUILD/files` sends missing contents and answers `{ stored }`. The body is binary: for each file its SHA-256 (32 bytes), its length (4 bytes, big endian) and its contents. A request holds at most 8 MiB. Send as many as you need, in parallel if you like; sending one again is harmless.
+3. `POST …/builds/$BUILD/publish` makes the build live. It fails with `ASSET_NOT_UPLOADED` while contents are missing, and with `VERSION_CONFLICT` if it would replace a commit `sourceCommit` does not contain.
+
+A build has at most 20,000 files of at most 2 MiB each. One that is never published is deleted after a day, or once ten newer ones wait to be published.
+List a site's builds with `site_inspect` (`section: "builds"`) and go back to one with `site_manage` (`action: "publish_build"`, `buildId`).
 
 ### Preview live sites or draft HTML (`site_preview`)
 

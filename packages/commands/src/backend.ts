@@ -22,6 +22,8 @@ import type {
   BatchOperation,
   CheckpointRecord,
   CreateSiteInput,
+  SiteBuildInfo,
+  SiteBuildList,
   SiteFolder,
   SiteMeta,
   SiteSummary,
@@ -246,12 +248,19 @@ export interface FlamingoBackend {
     refs: Array<{ name: string; oid: string }>;
     objectCount: number;
     deploy: {
-      commit: string;
-      ref: string;
+      /** What the site serves, or its live build was made from. Null: not known, or nothing yet. */
+      commit: string | null;
+      /** The branch the site follows; null while a build is live, or is to follow what was pushed. */
+      ref: string | null;
+      /** The live build; null while the site serves `commit` itself. */
+      buildId: string | null;
       deployedAt: string;
       deployedBy: string | null;
     } | null;
   }>;
+  siteBuilds?(auth: AuthContext, input: { siteId: string }): Promise<SiteBuildList>;
+  /** Make a build that has been live before live again. */
+  sitePublishBuild?(auth: AuthContext, input: { siteId: string; buildId: string }): Promise<SiteBuildInfo>;
   rulesGet(auth: AuthContext, input: { siteId: string }): Promise<ActiveRulesBundle>;
   rulesTest(auth: AuthContext, input: RulesTestInput & { siteId: string }): Promise<RulesTestResult>;
   rolesList(

@@ -22,9 +22,10 @@ import { AssetUploads, type NewUpload } from "./asset-uploads.ts";
 import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
 
 /**
- * The objects a database owns in asset storage: its files (`$asset` objects in every state, which
- * include hosted page files) and its site preview image. This module decides each object's name
- * and the key it is stored under; every read and write goes through the {@link AssetStore} seam.
+ * The objects a database owns in asset storage: its files (`$asset` objects in every state), the
+ * large contents of its Git repository and site builds, and its site preview image. This module
+ * decides each object's name and the key it is stored under; every read and write goes through the
+ * {@link AssetStore} seam.
  *
  * Every object is stored with a customer-supplied key (R2 SSE-C) unique to the object:
  * HMAC-SHA-256 of the object's name under the `assets` subkey of the database's platform-wrapped
@@ -40,6 +41,8 @@ import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
  *   reference went (asset GC).
  * - **Files never committed to a record** (an expired upload intent, a small upload never
  *   referenced, an aborted multipart upload) are not restorable content and go once they expire.
+ * - **Git objects and site builds** nothing uses any more lose their row at once, and their object
+ *   once the restore window has passed ({@link DatabaseObjects.queueDeletesSync}).
  * - **The site preview** lives in the organization's records, which a database rollback does not
  *   restore.
  * - **Purging a database** deletes its checkpoints with it.
@@ -156,10 +159,13 @@ export class DatabaseObjects {
     return this.#newObject((keyId) => sitePreviewObjectKey(orgId, databaseId, keyId));
   }
 
-  /** Where a large Git object (`> 64 KiB`) is written in object storage under a per-object SSE-C key. */
-  async newGitObject(oid: string): Promise<NewObject> {
+  /**
+   * Where a content of the site's code is written: `name` says what it is (`git/<oid>`). Each write
+   * gets an object of its own, so deleting one never takes away the same content stored again.
+   */
+  async newContent(name: string): Promise<NewObject> {
     const { orgId, databaseId } = this.#scope();
-    return this.#newObject((keyId) => `orgs/${orgId}/sites/${databaseId}/git/${oid}.${keyId}`);
+    return this.#newObject((keyId) => `orgs/${orgId}/sites/${databaseId}/${name}.${crypto.randomUUID()}.${keyId}`);
   }
 
   /**
@@ -247,13 +253,16 @@ export class DatabaseObjects {
   /* ----------------------------- Deleting ----------------------------- */
 
   /** Delete objects later (at `after`), durably: the deletion survives restarts and is retried. */
-  queueDeleteSync(objectKey: string, after: number): void {
-    this.#sql.exec(
-      `INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)
-       ON CONFLICT(object_key) DO UPDATE SET delete_after = MAX(delete_after, excluded.delete_after)`,
-      objectKey,
-      after,
-    );
+  queueDeletesSync(objectKeys: readonly string[], after: number): void {
+    if (objectKeys.length === 0) return;
+    for (const objectKey of objectKeys) {
+      this.#sql.exec(
+        `INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)
+         ON CONFLICT(object_key) DO UPDATE SET delete_after = MAX(delete_after, excluded.delete_after)`,
+        objectKey,
+        after,
+      );
+    }
     this.#scheduleDeletesSync(after);
   }
 

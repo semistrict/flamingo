@@ -19,6 +19,7 @@ import { THEME_COMMANDS } from "./workflows/theme.ts";
 import { CODE_BINDINGS_COMMANDS } from "./workflows/code-bindings.ts";
 import { DEV_COMMANDS } from "./workflows/dev.ts";
 import { GIT_COMMANDS } from "./workflows/git.ts";
+import { DEPLOY_COMMANDS } from "./workflows/deploy.ts";
 import { ORG_TEAMS_COMMANDS } from "./workflows/org-teams.ts";
 import { APIS_CONNECTIONS_COMMANDS } from "./workflows/apis-connections.ts";
 
@@ -55,6 +56,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...COMPLETE_COMMANDS,
   ...PROJECT_COMMANDS,
   ...GIT_COMMANDS,
+  ...DEPLOY_COMMANDS,
   ...DEV_COMMANDS,
   ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,

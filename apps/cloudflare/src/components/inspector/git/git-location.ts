@@ -32,7 +32,7 @@ export function shortOid(oid: string): string {
 
 const COMMIT_ID_RE = /^[0-9a-f]{40}$/;
 
-/** A full ref name or commit id as people know it: `main`, `tag v1.2`, `flamingo/deploy`, `commit 1a2b3c4`. */
+/** A full ref name or commit id as people know it: `main`, `tag v1.2`, `notes/commits`, `commit 1a2b3c4`. */
 export function revisionLabel(revision: string): string {
   if (revision.startsWith("refs/heads/")) return revision.slice("refs/heads/".length);
   if (revision.startsWith("refs/tags/")) return `tag ${revision.slice("refs/tags/".length)}`;

@@ -5,7 +5,6 @@ export * from "./cli-command.ts";
 export * from "./config.ts";
 export * from "./connection.ts";
 export * from "./docs.ts";
-export * from "./git-deploy.ts";
 export * from "./project.ts";
 export * from "./records.ts";
 export * from "./rules.ts";

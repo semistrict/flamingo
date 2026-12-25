@@ -7,35 +7,46 @@ import {
   FLUSH_PKT,
   ZERO_OID,
 } from "@flamingo/core/git";
+import { sha256Hex } from "@flamingo/core";
 import {
+  encodeSiteBuildFiles,
   isSecretWrite,
+  SiteBuildCreateSchema,
   type AuthContext,
   type BindingScheduleCreateInput,
-  type CompositeIndexSpec,
+  type SiteBuildCreate,
+  type SiteBuildCreated,
+  type SiteBuildInfo,
+  type SiteBuildSettings,
   type SiteRulesBundle,
   type FullTextFieldsSpec,
   type IndexedFieldsSpec,
-  type SiteThemeMode,
   type TriggerSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
-import { DEPLOY_MANIFEST_FILE, DEPLOY_REF, MAIN_REF, type GitDeployManifest } from "../src/dos/git-site-serving.ts";
+import { MAIN_REF } from "../src/dos/git-refs.ts";
 
 export type TestSiteFiles = Record<string, string | Uint8Array> | Map<string, string | Uint8Array>;
 
-export interface DeployTestSiteOptions {
+export interface PushTestFilesOptions {
+  /** Default `refs/heads/main`. */
   ref?: string;
-  manifest?: GitDeployManifest & {
-    spa?: boolean;
-    hideChrome?: boolean;
-    comments?: boolean;
-    presence?: boolean;
-    theme?: SiteThemeMode;
-    cacheControl?: string;
-    redirects?: Record<string, string>;
-  };
   message?: string;
+  /** Replace the branch's history, as `git push --force` does. */
+  force?: boolean;
+}
+
+export interface DeployTestSiteOptions {
+  settings?: SiteBuildSettings;
+  /** Deploy as a build of this commit, unless that is stale. Default: of `main`, whatever is live. */
+  sourceCommit?: string;
+}
+
+interface PushedCommit {
+  commitOid: string;
+  treeOid: string;
+  ref: string;
 }
 
 export interface DeployTestConfigInput {
@@ -60,18 +71,9 @@ export interface DeployTestConfigInput {
 
 const textDecoder = new TextDecoder();
 
-function normalizeFileMap(files: TestSiteFiles, manifest?: GitDeployManifest): Map<string, string | Uint8Array> {
-  const map = new Map<string, string | Uint8Array>();
+function normalizeFileMap(files: TestSiteFiles): Map<string, string | Uint8Array> {
   const entries = files instanceof Map ? [...files.entries()] : Object.entries(files);
-  for (const [rawKey, body] of entries) {
-    const clean = rawKey.replace(/^\/+/, "");
-    const path = clean === "" ? "index.html" : clean;
-    map.set(path, body);
-  }
-  if (manifest && Object.keys(manifest).length > 0 && !map.has(DEPLOY_MANIFEST_FILE)) {
-    map.set(DEPLOY_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
-  }
-  return map;
+  return new Map(entries.map(([key, body]) => [key.replace(/^\/+/, "") || "index.html", body]));
 }
 
 function parseRefOid(infoRefsBody: string, refName: string): string {
@@ -84,14 +86,13 @@ function buildReceivePackPayload(
   files: TestSiteFiles,
   oldOid: string,
   refName: string,
-  options?: DeployTestSiteOptions,
+  options?: PushTestFilesOptions,
 ): { commitOid: string; treeOid: string; body: Uint8Array } {
-  const fileMap = normalizeFileMap(files, options?.manifest);
-  const { rootTreeOid, objects } = buildGitTreeFromFiles(fileMap);
+  const { rootTreeOid, objects } = buildGitTreeFromFiles(normalizeFileMap(files));
   const commit = createGitCommit({
     tree: rootTreeOid,
-    parents: oldOid !== ZERO_OID ? [oldOid] : [],
-    message: options?.message ?? "Deploy test site",
+    parents: oldOid !== ZERO_OID && !options?.force ? [oldOid] : [],
+    message: options?.message ?? "Push test files",
     timestampSec: Math.floor(Date.now() / 1000),
   });
   const pack = buildPackfile([...objects, commit]);
@@ -243,47 +244,100 @@ function buildConfigTree(
   return { files, apiSecrets };
 }
 
-/**
- * Push a static site tree directly to a database's Git repository (`refs/flamingo/deploy` by default)
- * over HTTP (`SELF.fetch`) in integration tests.
- */
-export async function deployTestSiteHttp(
-  fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  params: {
-    origin?: string;
-    orgId: string;
-    databaseId: string;
-    headers: Record<string, string>;
-    files: TestSiteFiles;
-  } & DeployTestSiteOptions,
-): Promise<{ commitOid: string; treeOid: string; ref: string }> {
-  const origin = params.origin ?? "https://flamingo.test";
-  const refName = params.ref ?? DEPLOY_REF;
-  const baseUrl = `${origin}/v1/orgs/${encodeURIComponent(params.orgId)}/sites/${encodeURIComponent(params.databaseId)}/git`;
+type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-  const infoRes = await fetchFn(`${baseUrl}/info/refs?service=git-receive-pack`, {
-    headers: params.headers,
-  });
-  if (!infoRes.ok) {
-    throw new Error(`git info/refs failed (${infoRes.status}): ${await infoRes.text()}`);
-  }
-  const infoText = textDecoder.decode(new Uint8Array(await infoRes.arrayBuffer()));
-  const oldOid = parseRefOid(infoText, refName);
-  const { commitOid, treeOid, body } = buildReceivePackPayload(params.files, oldOid, refName, params);
+export interface TestSiteAddress {
+  origin?: string;
+  orgId: string;
+  databaseId: string;
+  headers: Record<string, string>;
+}
 
-  const pushRes = await fetchFn(`${baseUrl}/git-receive-pack`, {
+function siteApiUrl({ origin = "https://flamingo.test", orgId, databaseId }: TestSiteAddress): string {
+  return `${origin}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(databaseId)}`;
+}
+
+async function refOidHttp(fetchFn: FetchFn, site: TestSiteAddress, refName: string): Promise<string> {
+  const res = await fetchFn(`${siteApiUrl(site)}/git/info/refs?service=git-receive-pack`, { headers: site.headers });
+  if (!res.ok) throw new Error(`git info/refs failed (${res.status}): ${await res.text()}`);
+  return parseRefOid(textDecoder.decode(await res.arrayBuffer()), refName);
+}
+
+/** Commit files to a branch of a site and push it over HTTP (`SELF.fetch`), as `git push` does. */
+export async function pushTestFilesHttp(
+  fetchFn: FetchFn,
+  params: TestSiteAddress & { files: TestSiteFiles } & PushTestFilesOptions,
+): Promise<PushedCommit> {
+  const ref = params.ref ?? MAIN_REF;
+  const { commitOid, treeOid, body } = buildReceivePackPayload(params.files, await refOidHttp(fetchFn, params, ref), ref, params);
+  const pushRes = await fetchFn(`${siteApiUrl(params)}/git/git-receive-pack`, {
     method: "POST",
-    headers: {
-      ...params.headers,
-      "Content-Type": "application/x-git-receive-pack-request",
-    },
+    headers: { ...params.headers, "Content-Type": "application/x-git-receive-pack-request" },
     body: new Uint8Array(body),
   });
-  const replyText = textDecoder.decode(new Uint8Array(await pushRes.arrayBuffer()));
+  const replyText = textDecoder.decode(await pushRes.arrayBuffer());
   if (!pushRes.ok || !replyText.includes("unpack ok") || replyText.includes("ng ")) {
     throw new Error(`git-receive-pack failed (${pushRes.status}): ${replyText}`);
   }
-  return { commitOid, treeOid, ref: refName };
+  return { commitOid, treeOid, ref };
+}
+
+/** The requests that make a build live, over HTTP or on a `DatabaseDO` stub. */
+interface BuildApi {
+  mainOid(): Promise<string>;
+  create(build: SiteBuildCreate): Promise<SiteBuildCreated>;
+  upload(buildId: string, body: Uint8Array<ArrayBuffer>): Promise<unknown>;
+  publish(buildId: string): Promise<SiteBuildInfo>;
+}
+
+/** What {@link deployTestSiteHttp} sends of a file. */
+export async function testBuildFile(path: string, body: string | Uint8Array) {
+  const content = typeof body === "string" ? new TextEncoder().encode(body) : body;
+  return { path, content, hash: await sha256Hex(content), size: content.byteLength };
+}
+
+/** Stands in for the source of a site whose repository is empty. */
+const UNKNOWN_COMMIT = "1".repeat(40);
+
+async function deployTestBuild(
+  api: BuildApi,
+  siteFiles: TestSiteFiles,
+  { settings, sourceCommit }: DeployTestSiteOptions = {},
+): Promise<SiteBuildInfo> {
+  const files = await Promise.all([...normalizeFileMap(siteFiles)].map(([path, body]) => testBuildFile(path, body)));
+  const main = await api.mainOid();
+  const { buildId, missing } = await api.create({
+    sourceCommit: sourceCommit ?? (main === ZERO_OID ? UNKNOWN_COMMIT : main),
+    force: sourceCommit === undefined,
+    settings,
+    files: files.map(({ path, hash, size }) => ({ path, hash, size })),
+  });
+  if (missing.length > 0) {
+    await api.upload(buildId, encodeSiteBuildFiles(missing.map((hash) => files.find((file) => file.hash === hash)!)));
+  }
+  return api.publish(buildId);
+}
+
+/** Deploy files as a build of a site, over HTTP (`SELF.fetch`), as `flamingo deploy` does. */
+export async function deployTestSiteHttp(
+  fetchFn: FetchFn,
+  params: TestSiteAddress & { files: TestSiteFiles } & DeployTestSiteOptions,
+): Promise<SiteBuildInfo> {
+  const post = async <T>(path: string, body?: BodyInit): Promise<T> => {
+    const res = await fetchFn(`${siteApiUrl(params)}/builds${path}`, { method: "POST", headers: params.headers, body });
+    if (!res.ok) throw new Error(`POST builds${path} failed (${res.status}): ${await res.text()}`);
+    return (await res.json()) as T;
+  };
+  return deployTestBuild(
+    {
+      mainOid: () => refOidHttp(fetchFn, params, MAIN_REF),
+      create: (build) => post("", JSON.stringify(build)),
+      upload: (buildId, body) => post(`/${buildId}/files`, body),
+      publish: (buildId) => post(`/${buildId}/publish`),
+    },
+    params.files,
+    params,
+  );
 }
 
 /**
@@ -291,16 +345,11 @@ export async function deployTestSiteHttp(
  * `schedules`) to `refs/heads/main` over HTTP (`SELF.fetch`).
  */
 export async function deployTestConfigHttp(
-  fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  params: {
-    origin?: string;
-    orgId: string;
-    databaseId: string;
-    headers: Record<string, string>;
-  } & DeployTestConfigInput,
-): Promise<{ commitOid: string; treeOid: string; ref: string; apiSecrets: Array<{ apiId: string; field: string; plaintext: string }> }> {
+  fetchFn: FetchFn,
+  params: TestSiteAddress & DeployTestConfigInput,
+): Promise<PushedCommit & { apiSecrets: Array<{ apiId: string; field: string; plaintext: string }> }> {
   const { files, apiSecrets } = buildConfigTree(params);
-  const result = await deployTestSiteHttp(fetchFn, {
+  const result = await pushTestFilesHttp(fetchFn, {
     origin: params.origin,
     orgId: params.orgId,
     databaseId: params.databaseId,
@@ -312,26 +361,42 @@ export async function deployTestConfigHttp(
   return { ...result, apiSecrets };
 }
 
-/**
- * Push a static site tree directly to a `DatabaseDO` stub (for DO-level unit/integration tests).
- */
+async function refOidDo(dbStub: DurableObjectStub<DatabaseDO>, auth: AuthContext, refName: string): Promise<string> {
+  const info = await dbStub.gitInfoRefs(auth, "git-receive-pack");
+  return parseRefOid(textDecoder.decode(info.body), refName);
+}
+
+/** Commit files to a branch of a site and push it to a `DatabaseDO` stub. */
+export async function pushTestFilesDo(
+  dbStub: DurableObjectStub<DatabaseDO>,
+  auth: AuthContext,
+  files: TestSiteFiles,
+  options: PushTestFilesOptions = {},
+): Promise<PushedCommit> {
+  const ref = options.ref ?? MAIN_REF;
+  const { commitOid, treeOid, body } = buildReceivePackPayload(files, await refOidDo(dbStub, auth, ref), ref, options);
+  const replyText = textDecoder.decode((await dbStub.gitReceivePack(auth, body)).body);
+  if (replyText.includes("ng ")) throw new Error(`gitReceivePack failed: ${replyText}`);
+  return { commitOid, treeOid, ref };
+}
+
+/** Deploy files as a build of a site, on a `DatabaseDO` stub. */
 export async function deployTestSiteDo(
   dbStub: DurableObjectStub<DatabaseDO>,
   auth: AuthContext,
   files: TestSiteFiles,
   options?: DeployTestSiteOptions,
-): Promise<{ commitOid: string; treeOid: string; ref: string }> {
-  const refName = options?.ref ?? DEPLOY_REF;
-  const info = await dbStub.gitInfoRefs(auth, "git-receive-pack");
-  const infoText = textDecoder.decode(info.body);
-  const oldOid = parseRefOid(infoText, refName);
-  const { commitOid, treeOid, body } = buildReceivePackPayload(files, oldOid, refName, options);
-  const reply = await dbStub.gitReceivePack(auth, body);
-  const replyText = textDecoder.decode(reply.body);
-  if (replyText.includes("ng ")) {
-    throw new Error(`gitReceivePack failed: ${replyText}`);
-  }
-  return { commitOid, treeOid, ref: refName };
+): Promise<SiteBuildInfo> {
+  return deployTestBuild(
+    {
+      mainOid: () => refOidDo(dbStub, auth, MAIN_REF),
+      create: async (build) => dbStub.createSiteBuild(auth, SiteBuildCreateSchema.parse(build)),
+      upload: async (buildId, body) => dbStub.uploadSiteBuildFiles(auth, buildId, body),
+      publish: async (buildId) => dbStub.publishSiteBuild(auth, buildId),
+    },
+    files,
+    options,
+  );
 }
 
 /**
@@ -347,7 +412,7 @@ export async function deployTestConfigDo(
   dbStub: DurableObjectStub<DatabaseDO>,
   auth: AuthContext,
   config: DeployTestConfigInput,
-): Promise<{ commitOid: string; treeOid: string; ref: string }> {
+): Promise<PushedCommit> {
   const refName = config.ref ?? MAIN_REF;
   let baseFiles: Map<string, string | Uint8Array> | undefined;
   if (config.merge !== false) {
@@ -358,7 +423,7 @@ export async function deployTestConfigDo(
     }
   }
   const { files, apiSecrets } = buildConfigTree(config, baseFiles);
-  const res = await deployTestSiteDo(dbStub, auth, files, {
+  const res = await pushTestFilesDo(dbStub, auth, files, {
     ref: refName,
     message: config.message ?? "Deploy test config",
   });

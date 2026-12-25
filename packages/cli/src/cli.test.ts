@@ -11,7 +11,7 @@ import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
 import { fetchSingleRecord } from "./assets.ts";
 import type { FlamingoConnection } from "./connection.ts";
-import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, runCli } from "./index.ts";
+import { CLI_COMMANDS, GLOBAL_OPTIONS, runCli } from "./index.ts";
 import { OVERRIDDEN_COMMANDS, SERVER_COMMANDS } from "./commands/server-commands.ts";
 import pkg from "../package.json" with { type: "json" };
 

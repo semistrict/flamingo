@@ -15,8 +15,8 @@ import {
   type ParsedTreeEntry,
 } from "@flamingo/core/git";
 import { FlamingoError } from "@flamingo/protocol";
-import type { GitObjectRows } from "./git-objects.ts";
-import { DEPLOY_REF, MAIN_REF } from "./git-site-serving.ts";
+import type { GitObjects } from "./git-objects.ts";
+import { MAIN_REF, type GitRefs } from "./git-refs.ts";
 
 /** Reading a site's repository as people browse it: directories and files, the log, and what a commit changed. */
 
@@ -77,15 +77,14 @@ export interface GitCommitChanges {
 }
 
 export interface GitRepoBrowserDeps {
-  objects: Pick<GitObjectRows, "readObject" | "sizesSync">;
-  headRefSync(): string;
-  listRefsSync(): GitRef[];
+  objects: Pick<GitObjects, "readObject" | "sizesSync">;
+  refs: Pick<GitRefs, "headSync" | "listSync">;
 }
 
 /** The ref shown when none is asked for: `HEAD`'s branch, or what the site has instead. */
 export function defaultGitRef(head: string, refs: readonly GitRef[]): string | null {
   const names = new Set(refs.map((ref) => ref.name));
-  return [head, MAIN_REF, DEPLOY_REF].find((name) => names.has(name)) ?? refs[0]?.name ?? null;
+  return [head, MAIN_REF].find((name) => names.has(name)) ?? refs[0]?.name ?? null;
 }
 
 function entryKind(mode: string): GitEntryKind {
@@ -186,8 +185,8 @@ export class GitRepoBrowser {
    * replaced by a force push, or refused) is not found.
    */
   async #resolveRevision(requested: string | undefined): Promise<{ revision: string; commit: GitCommitDetails }> {
-    const refs = this.#deps.listRefsSync();
-    const revision = requested ?? defaultGitRef(this.#deps.headRefSync(), refs);
+    const refs = this.#deps.refs.listSync();
+    const revision = requested ?? defaultGitRef(this.#deps.refs.headSync(), refs);
     if (revision === null) {
       throw new FlamingoError("NOT_FOUND", "This site's Git repository has no commits yet.", {
         hint: "Push a commit to the site's Git remote (`npx @semistrict/flamingo deploy`).",

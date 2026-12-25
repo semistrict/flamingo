@@ -236,7 +236,7 @@ describe("site_preview (Cloudflare Browser Rendering)", () => {
         "index.html": "<!doctype html><h1>Saved Site</h1>",
         "app.js": "console.log(1);",
       },
-      { manifest: { spa: false } },
+      { settings: { spa: false } },
     );
 
     const neverLaunch = vi.fn<PreviewBrowserLauncher>();

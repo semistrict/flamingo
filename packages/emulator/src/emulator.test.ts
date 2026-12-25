@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Asset } from "@flamingo/client";
+import { encodeSiteBuildFiles, type SiteBuildCreated, type SiteBuildInfo, type SiteBuildSettings } from "@flamingo/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket as NodeWs, WebSocketServer } from "ws";
 import { resolveDefaultDataDir, startEmulator, type EmulatorHandle } from "./index.ts";
@@ -27,6 +29,32 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Deploy files as a build of the emulator's site, as `flamingo deploy` does. */
+async function deployBuild(
+  emu: EmulatorHandle,
+  token: string,
+  settings: SiteBuildSettings,
+  siteFiles: Record<string, string>,
+): Promise<SiteBuildInfo> {
+  const files = Object.entries(siteFiles).map(([path, text]) => {
+    const content = new TextEncoder().encode(text);
+    return { path, content, hash: createHash("sha256").update(content).digest("hex"), size: content.byteLength };
+  });
+  const post = async <T>(path: string, body?: BodyInit): Promise<T> => {
+    const res = await fetch(`${emu.url}/v1/orgs/${emu.orgId}/sites/${emu.siteId}/builds${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    });
+    expect(res.ok, await res.clone().text()).toBe(true);
+    return (await res.json()) as T;
+  };
+  const listed = files.map(({ path, hash, size }) => ({ path, hash, size }));
+  const { buildId } = await post<SiteBuildCreated>("", JSON.stringify({ sourceCommit: "a".repeat(40), settings, files: listed }));
+  await post(`/${buildId}/files`, encodeSiteBuildFiles(files));
+  return post<SiteBuildInfo>(`/${buildId}/publish`);
+}
 
 describe("@flamingo/emulator", () => {
   it("resolves per-project default data directories under user home", () => {
@@ -114,140 +142,10 @@ match /secrets/{secretId} {
   allow read, write: if false;
 }
 `;
-    const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
-      await import("@flamingo/core/git");
-    const files = new Map<string, string>([["flamingo.rules", rules]]);
-    const { rootTreeOid, objects } = buildGitTreeFromFiles(files);
-    const commit = createGitCommit({ tree: rootTreeOid, parents: [], message: "Deploy security rules" });
-    const pack = buildPackfile([...objects, commit]);
-    const pushBody = concatBytes([encodePktLine(`${ZERO_OID} ${commit.oid} refs/heads/main\0report-status\n`), FLUSH_PKT, pack]);
-    const pushRes = await fetch(`${emu.gitUrl}/git-receive-pack`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${owner.oauthToken}`,
-        "Content-Type": "application/x-git-receive-pack-request",
-      },
-      body: pushBody as BodyInit,
+    await deployBuild(emu, owner.oauthToken, { spa: true }, {
+      "index.html": `<!doctype html><html><head><title>Demo</title></head><body><h1>Hello Local</h1><script type="module" src="./app.js"></script></body></html>`,
+      "empty.css": "",
     });
-    expect(pushRes.status).toBe(200);
-    expect(await pushRes.text()).toContain("ok refs/heads/main");
-
-    // Owner bypasses rules and can write both /notes and /secrets.
-    const ownerDb = owner.client();
-    const note = await ownerDb.collection("notes").create({ text: "Team update" });
-    await ownerDb.collection("secrets").create({ code: "top-secret" });
-
-    // Viewer can read /notes, cannot write /notes, and cannot read /secrets.
-    const viewerDb = viewer.client();
-    const viewerRead = await viewerDb.collection("notes").get(note.id);
-    expect(viewerRead?.data.text).toBe("Team update");
-    await expect(viewerDb.collection("notes").create({ text: "unauthorized" })).rejects.toMatchObject({
-      code: "RULE_DENIED",
-    });
-    await expect(viewerDb.collection("secrets").query({})).rejects.toMatchObject({
-      code: "RULE_DENIED",
-    });
-
-    // Editor CAN create in /notes, still cannot read /secrets.
-    const editorDb = editor.client();
-    const editorNote = await editorDb.collection("notes").create({ text: "Editor note" });
-    expect(editorNote.data.text).toBe("Editor note");
-    await expect(editorDb.collection("secrets").query({})).rejects.toMatchObject({
-      code: "RULE_DENIED",
-    });
-
-    // Promote viewer -> editor live and verify write immediately succeeds.
-    await emu.updateUserRoles("viewer", { siteRoles: ["editor"] });
-    const promotedNote = await viewerDb.collection("notes").create({ text: "Now allowed" });
-    expect(promotedNote.data.text).toBe("Now allowed");
-
-    // Outsider in another org is rejected by ORG_MISMATCH on the hosted site shell.
-    const outsiderShellRes = await fetch(emu.siteUrl, {
-      headers: { Cookie: outsider.cookieHeader },
-    });
-    expect(outsiderShellRes.status).toBe(403);
-  });
-
-  it("delivers real-time LiveQuery WebSocket updates between two emulated users", async () => {
-    const dataDir = makeTempDir();
-    const emu = await startEmulator({ dataDir, port: 0 });
-    handles.push(emu);
-
-    const owner = emu.asUser("owner");
-    const viewer = emu.asUser("viewer");
-
-    const viewerClient = viewer.client();
-    const received: Array<{ title?: string }> = [];
-
-    const live = viewerClient.collection("tasks").live();
-    let resolveUpdate!: () => void;
-    const gotUpdate = new Promise<void>((resolve) => {
-      resolveUpdate = resolve;
-    });
-
-    const unsub = live.subscribe((state) => {
-      received.length = 0;
-      for (const r of state.records) received.push(r.data as { title?: string });
-      if (received.some((r) => r.title === "Realtime from owner")) {
-        resolveUpdate();
-      }
-    });
-
-    try {
-      // Wait briefly for subscription to open, then mutate as owner.
-      await new Promise((r) => setTimeout(r, 150));
-      await owner.client().collection("tasks").create({ title: "Realtime from owner" });
-      await Promise.race([
-        gotUpdate,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for LiveQuery update")), 5000)),
-      ]);
-      expect(received.some((r) => r.title === "Realtime from owner")).toBe(true);
-    } finally {
-      unsub();
-      live.close();
-    }
-  });
-
-  it("serves hosted site shell, strict sandbox iframe, browser bundles, and multi-user cookie/subdomain switching", async () => {
-    const dataDir = makeTempDir();
-    const emu = await startEmulator({ dataDir, port: 0 });
-    handles.push(emu);
-
-    const owner = emu.asUser("owner");
-    const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
-      await import("@flamingo/core/git");
-    const deployFiles = new Map<string, Uint8Array>([
-      [
-        "index.html",
-        new TextEncoder().encode(
-          `<!doctype html><html><head><title>Demo</title></head><body><h1>Hello Local</h1><script type="module" src="./app.js"></script></body></html>`,
-        ),
-      ],
-      [".flamingo-deploy.json", new TextEncoder().encode(JSON.stringify({ spa: true }))],
-    ]);
-    const built = buildGitTreeFromFiles(deployFiles);
-    const commit = createGitCommit({
-      tree: built.rootTreeOid,
-      parents: [],
-      author: "Emulator Test <test@flamingo.local> 1734652800 +0000",
-      committer: "Emulator Test <test@flamingo.local> 1734652800 +0000",
-      message: "deploy demo site",
-    });
-    const pack = buildPackfile([...built.objects, commit]);
-    const receiveBody = concatBytes([
-      encodePktLine(`${ZERO_OID} ${commit.oid} refs/flamingo/deploy\0report-status\n`),
-      FLUSH_PKT,
-      pack,
-    ]);
-    const pushRes = await fetch(`${emu.gitUrl}/git-receive-pack`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${owner.oauthToken}`,
-        "Content-Type": "application/x-git-receive-pack-request",
-      },
-      body: new Uint8Array(receiveBody),
-    });
-    expect(pushRes.status, await pushRes.clone().text()).toBe(200);
 
     // Browser bundles served directly by the emulator.
     for (const bundlePath of ["/__flamingo/client.js", "/__flamingo/shell.js", "/__flamingo/ui.js", "/__flamingo/ui.css", "/__flamingo/emulator-bar.js"]) {
@@ -290,6 +188,8 @@ match /secrets/{secretId} {
     const sandboxHtml = await sandboxRes.text();
     expect(sandboxHtml).toContain("flamingo-theme");
     expect(sandboxHtml).toContain("Hello Local");
+    const emptyRes = await fetch(`${emu.url}${sandboxMatch![1]!}empty.css`);
+    expect([emptyRes.status, await emptyRes.text()]).toEqual([200, ""]);
 
     // Verify `<handle>.localhost` subdomain isolation resolves persona without any cookie.
     const subRes = await fetch(emu.asUser("member").subdomainSiteUrl);

@@ -37,7 +37,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `IDENTITY_FORGERY` | 403 | No | Tampered, forged, or transplanted `$identity` token |
 | `NOT_FOUND` | 404 | No | Document, database, asset, checkpoint, or doc slug does not exist, or the server cannot run the command (`details.missingFeature`), as in the local emulator |
 | `CLIENT_VERSION_MISMATCH` | 426 | No | The CLI is older than the server supports (`details.minimumVersion`); update it with `npm install -g @semistrict/flamingo@latest` |
-| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create` |
+| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create`; or a deploy would replace a commit yours does not contain (run `git pull --rebase`, or pass `--force`) |
 | `IDEMPOTENCY_CONFLICT` | 409 | No | Same `idempotencyKey` reused with a different request payload |
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target; or a full-text `search` naming fields no `fullTextFields` entry declares (the hint says what to add) |
@@ -45,7 +45,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents (`details.reason: "documents"`), or documents holding more than 16 MiB (`details.reason: "bytes"`). Add `details.suggestedIndex` to `indexes` (the query then reads only the page it returns) or `details.suggestedIndexedFields` to `indexedFields` in `flamingo.jsonc` and deploy via Git, filter by equality on one of `details.indexableFields`, or query a narrower subcollection; for `bytes`, you can also move large values out of the documents into files |
 | `INDEX_REBUILDING` | 503 | Yes | The database is rebuilding its indexes (after you changed `indexes`, `indexedFields`, `fullTextFields`, or `vectorFields`), and this query cannot be answered completely until it finishes: a full-text search, or a query over a scan limit that they will serve (5,000 documents or 16 MiB) that the new index will serve. Retry with backoff, usually within seconds to minutes |
 | `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
-| `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
+| `ASSET_NOT_UPLOADED` | 400 | Yes | Referenced `$asset` was not uploaded or its staging intent expired; or a [build](http-api.md#upload-a-build-without-the-cli) was published with contents missing (`details.missing`) |
 | `QUOTA_EXCEEDED` | 429 | Yes | Organization operation or storage quota exhausted |
 | `RATE_LIMITED` | 429 | Yes | Temporary request rate limit hit; retry with exponential backoff |
 | `SUBSCRIPTION_OVERFLOW` | 429 | Yes | LiveQuery skipped updates (rate limit or compacted `afterSeq` backlog); resync with `includeInitial: true` |

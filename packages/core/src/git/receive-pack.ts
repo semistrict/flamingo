@@ -210,6 +210,11 @@ interface PushRequest {
   pack: Uint8Array;
 }
 
+/** The refs a `git-receive-pack` request updates, in order. */
+export function readPushedRefNames(requestBody: Uint8Array): string[] {
+  return parsePushRequest(requestBody).commands.map(({ refName }) => refName);
+}
+
 /** Longer names than any ref may have are not worth an answer that names them. */
 const MAX_COMMAND_BYTES = 4096;
 

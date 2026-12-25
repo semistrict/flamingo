@@ -191,14 +191,14 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(statusAfterDelete.refs).toEqual([{ name: "refs/heads/main", oid: commit3 }]);
     expect(statusAfterDelete.objectCount).toBe(statusBeforeBranch.objectCount);
 
-    // 5. Automatic deploy commit tracking on refs/heads/main & refs/flamingo/deploy + ancestry guard.
+    // 5. A push to main is recorded as a deploy. CLI 0.7.0 pushes the files to serve to a ref of their own.
     const statusAfterPush3 = await owner.mcpCall<{
       deploy: { commit: string; ref: string } | null;
     }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(statusAfterPush3.deploy?.commit).toBe(commit3);
     expect(statusAfterPush3.deploy?.ref).toBe("refs/heads/main");
 
-    // Stale refs/flamingo/deploy with sourceCommit = commit1 (not descendant of commit3) is rejected BEFORE mutating.
+    // A deploy of commit1, which does not contain commit3, is refused.
     const { buildGitTreeFromFiles, buildPackfile, concatBytes, createGitCommit, encodePktLine, FLUSH_PKT, ZERO_OID } =
       await import("@flamingo/core/git");
     const pushDeployRef = async (sourceCommit: string, force?: boolean) => {
@@ -225,14 +225,15 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     expect(staleDeployReply).toContain("ng refs/flamingo/deploy");
     expect(staleDeployReply).toContain("not an ancestor");
 
-    // Force deploy rollback to commit1 succeeds and updates deploy_commit.
+    // Forced, it goes live as a build. The ref it was pushed to is not kept.
     const forcedDeployReply = await pushDeployRef(commit1, true);
     expect(forcedDeployReply).toContain("ok refs/flamingo/deploy");
     const statusAfterForce = await owner.mcpCall<{
-      deploy: { commit: string; ref: string } | null;
+      refs: Array<{ name: string; oid: string }>;
+      deploy: { commit: string | null; ref: string | null; buildId: string | null } | null;
     }>("site_inspect", { siteId: emu.siteId, section: "git" });
-    expect(statusAfterForce.deploy?.commit).toBe(commit1);
-    expect(statusAfterForce.deploy?.ref).toBe("refs/flamingo/deploy");
+    expect(statusAfterForce.deploy).toMatchObject({ commit: commit1, ref: null, buildId: expect.any(String) });
+    expect(statusAfterForce.refs).toEqual([{ name: "refs/heads/main", oid: commit3 }]);
     expect(commit2).toBeTruthy();
 
     // 6. Restart emulator on the same `dataDir` and verify full Git + R2 + deploy persistence!

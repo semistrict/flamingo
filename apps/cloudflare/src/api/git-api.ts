@@ -1,9 +1,9 @@
 import { gunzipSync } from "node:zlib";
 import { GitProtocolError, type GitService } from "@flamingo/core/git";
-import { doNames, FlamingoError, toFlamingoError } from "@flamingo/protocol";
+import { BUILD_FOLLOWS_HEADER, doNames, FlamingoError, toFlamingoError } from "@flamingo/protocol";
 import { resolveAuthContext } from "../auth.ts";
 import type { Env } from "../env.ts";
-import { bearerTokenFrom } from "../http.ts";
+import { bearerTokenFrom, decodePathSegment } from "../http.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 
 /**
@@ -18,14 +18,6 @@ import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 
 const GIT_ROUTE_RE =
   /^\/v1\/orgs\/([^/]+)\/sites\/([^/]+)\/git(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/;
-
-function decodeSegment(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
 
 /** Extract a Flamingo bearer token or Git HTTP Basic credential from `Authorization`. */
 function gitTokenFrom(request: Request): string | null {
@@ -85,8 +77,8 @@ export async function handleGitRequest(request: Request, env: Env, url: URL): Pr
   const match = GIT_ROUTE_RE.exec(url.pathname);
   if (!match) return null;
 
-  const orgId = decodeSegment(match[1]!);
-  const siteId = decodeSegment(match[2]!);
+  const orgId = decodePathSegment(match[1]!);
+  const siteId = decodePathSegment(match[2]!);
   const endpoint = match[3] as "info/refs" | "git-upload-pack" | "git-receive-pack";
   if (!orgId || !siteId) {
     throw new FlamingoError("INVALID_QUERY", "Invalid orgId or siteId in Git URL.");
@@ -145,7 +137,7 @@ export async function handleGitRequest(request: Request, env: Env, url: URL): Pr
   const reply =
     endpoint === "git-upload-pack"
       ? await dbStub.gitUploadPack(auth, body, gitProtocol)
-      : await dbStub.gitReceivePack(auth, body);
+      : await dbStub.gitReceivePack(auth, body, { buildFollows: request.headers.get(BUILD_FOLLOWS_HEADER) === "1" });
 
   return new Response(new Uint8Array(reply.body), {
     status: 200,

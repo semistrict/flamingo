@@ -1,7 +1,7 @@
 import { prepareRulesBundle } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
-import { collectSiteFiles } from "../git-deploy.ts";
 import { loadProject, loadSeedDocuments } from "./load.ts";
+import { collectSiteFiles } from "./site-files.ts";
 import type { OfflineProjectValidationResult } from "./types.ts";
 
 /**
@@ -50,8 +50,8 @@ export async function validateProjectOffline(
 
   let siteOut: OfflineProjectValidationResult["site"];
   if (project.siteDir) {
-    const files = await collectSiteFiles(project.siteDir, manifest.site?.ignore ?? []);
-    siteOut = { count: files.length, routes: files.map((f) => f.route) };
+    const files = await collectSiteFiles({ dir: project.dir, siteDir: project.siteDir, ignore: manifest.site?.ignore });
+    siteOut = { count: files.length, routes: files.map((f) => `/${f.path}`) };
   }
 
   let seedOut: OfflineProjectValidationResult["seed"];

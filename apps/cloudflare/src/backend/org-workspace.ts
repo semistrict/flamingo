@@ -50,6 +50,8 @@ type OrgWorkspaceMethods = Pick<
   | "siteCheckpoint"
   | "siteRollback"
   | "siteGitStatus"
+  | "siteBuilds"
+  | "sitePublishBuild"
   | "usageReport"
 >;
 
@@ -335,15 +337,16 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         head: status.head,
         refs: status.refs.map((r) => ({ name: r.name, oid: r.oid })),
         objectCount: status.objectCount,
-        deploy: status.deploy
-          ? {
-              commit: status.deploy.commit,
-              ref: status.deploy.ref,
-              deployedAt: status.deploy.deployedAt,
-              deployedBy: status.deploy.deployedBy,
-            }
-          : null,
+        deploy: status.deploy,
       };
+    },
+    siteBuilds: async (auth, { siteId }) => {
+      assertDatabaseGrant(auth, siteId);
+      return dbStub(auth, siteId).listSiteBuilds(auth);
+    },
+    sitePublishBuild: async (auth, { siteId, buildId }) => {
+      assertDatabaseGrant(auth, siteId);
+      return dbStub(auth, siteId).publishKeptSiteBuild(auth, buildId);
     },
     usageReport: async (auth, { siteId }) => {
       const org = await authorizedCatalog(env, auth, "billing:read", siteId ? [siteId] : undefined);

@@ -19,7 +19,7 @@ Flamingo meters every read, write, realtime delivery, asset byte, and MCP invoca
 | `code.execute` | Code runs | 1 per `code_execute` run, counted when it is authorized; the reads, writes, binding instances and outside API calls it makes are metered on their own. |
 | `binding.open` | Stored binding instances | 1 per Git-deployed stored binding (`bindings/*.ts`) a `code_execute` run starts: one instance per binding per run, however many calls it then serves. |
 
-Storage as implemented today: the organization's `storageBytesUsed` grows by each `asset.ingress_bytes` event (a file's verified size, metered once when it is committed or uploaded in one request) and is not reduced when asset GC deletes a file, so an orphaned file counts as stored throughout its 30-day retention (and beyond). `asset.storage_byte_hours` is defined but not emitted yet.
+Storage as implemented today: the organization's `storageBytesUsed` grows by each `asset.ingress_bytes` event (a file's verified size, metered once when it is committed or uploaded in one request) and is not reduced when asset GC deletes a file, so an orphaned file counts as stored throughout its 30-day retention (and beyond). `asset.storage_byte_hours` is defined but not emitted yet. What a site's Git repository and its [builds](architecture.md#site-builds) hold counts from when it is stored, and is credited when it is deleted.
 
 Every usage event carries attribution tags: `{ eventId, orgId, databaseId, principalId, sessionId, metric, units, ts }`.
 

@@ -13,6 +13,7 @@ export const ID_PREFIXES = {
   asset: "ast",
   upload: "upl",
   checkpoint: "chk",
+  build: "bld",
   event: "evt",
   key: "key",
   dataKey: "dk",

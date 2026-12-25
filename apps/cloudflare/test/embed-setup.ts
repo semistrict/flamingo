@@ -47,7 +47,7 @@ export async function createPanel(owner: Person, name = "Panel") {
     db,
     auth,
     { "index.html": "<!doctype html><html><head><title>Panel</title></head><body><h1>Hi</h1></body></html>" },
-    { manifest: { spa: false } },
+    { settings: { spa: false } },
   );
   return { id, db, auth, token, url: `${APP_ORIGIN}/sites/${owner.orgId}/${id}/?flamingo_embed=1` };
 }

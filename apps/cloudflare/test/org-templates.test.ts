@@ -1,10 +1,11 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { buildGitTreeFromFiles, buildPackfile, createGitCommit, type GitObject } from "@flamingo/core/git";
-import { createId, doNames, type AuditLogQueryResponse, type OrgOverview, type SiteMeta } from "@flamingo/protocol";
+import { createId, doNames, type AuditLogQueryResponse, type AuthContext, type OrgOverview, type SiteMeta } from "@flamingo/protocol";
 import { renameExamplesSync, type OrgTemplatesDependencies } from "../src/dos/org-templates.ts";
 import { failure, setup } from "./code-setup.ts";
 import { env } from "./env.ts";
+import { deployTestSiteDo } from "./git-site-helper.ts";
 
 /** One template over time: each `release` is a commit on top of the last, as a rebuilt Worker would bundle it. */
 function project(name: string) {
@@ -135,6 +136,32 @@ describe("the templates Flamingo ships, in every organization", () => {
     await t.start([tracker.release(files("v2"))]);
     expect(await t.page(site!.id)).toBe("ours");
     expect(await t.ledger()).toMatchObject([{ state: "diverged", due_at: null }]);
+  });
+
+  it("leaves a site alone once someone deployed a build to it", async () => {
+    const t = await organization();
+    const tracker = project("tracker");
+    const v1 = tracker.release(files("v1"));
+    await t.start([v1]);
+    const [site] = await t.sites();
+    const admin: AuthContext = {
+      orgId: t.orgId,
+      principalType: "user",
+      uid: createId("user"),
+      issuer: null,
+      member: { id: createId("member"), roles: ["admin"], siteGrants: ["*"] },
+      siteRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    };
+    const build = await deployTestSiteDo(t.site(site!.id), admin, { "index.html": "built" });
+
+    await t.start([tracker.release(files("v2"))]);
+    expect(await t.page(site!.id)).toBe("v1");
+    expect(await t.site(site!.id).listSiteBuilds(admin)).toMatchObject({ liveBuildId: build.id });
+    expect(await t.ledger()).toMatchObject([{ state: "diverged", due_at: null, applied_commit: v1.commit }]);
   });
 
   it("does not bring back a site someone deleted", async () => {

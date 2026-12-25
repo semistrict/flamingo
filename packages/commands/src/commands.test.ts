@@ -792,6 +792,19 @@ describe("comments_manage", () => {
     });
   });
 
+  it("lists a site's builds, and makes one of them live by its ID", async () => {
+    const list = { liveBuildId: null, builds: [] };
+    const siteBuilds = vi.fn(async () => list);
+    const sitePublishBuild = vi.fn(async () => ({}) as never);
+    const backend = stubBackend({ siteBuilds, sitePublishBuild });
+    expect(await runCommand(commandNamed("site_inspect"), backend, testAuth(), { siteId: "site_1", section: "builds" })).toEqual(list);
+
+    const publish = (input: object) => runCommand(commandNamed("site_manage"), backend, testAuth(), { action: "publish_build", ...input });
+    await expect(publish({ siteId: "site_1" })).rejects.toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["buildId"] }] } });
+    await publish({ siteId: "site_1", buildId: "bld_1" });
+    expect(sitePublishBuild.mock.calls).toEqual([[expect.anything(), { siteId: "site_1", buildId: "bld_1" }]]);
+  });
+
   it("refuses query fields that records_query does not have, instead of ignoring them", async () => {
     const run = (query: object) =>
       runCommand(commandNamed("records_query"), stubBackend({}), testAuth(), { siteId: "site_1", collection: "tasks", ...query });

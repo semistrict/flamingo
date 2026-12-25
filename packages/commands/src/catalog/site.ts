@@ -14,16 +14,17 @@ export const SITE_COMMANDS = [
     name: "site_inspect",
     title: "Inspect Site",
     description: [
-      "Read a site's metadata, Git repo status, or control-plane audit log (choose `section`, default `'summary'`):",
+      "Read a site's metadata, Git repo status, builds, or control-plane audit log (choose `section`, default `'summary'`):",
       "`summary` — name, folder, database collections with document counts and timestamps, deployed routes, installed API IDs, asset count/bytes, and rules version;",
       "`git` — hosted Git remote URL, HEAD, refs, object count, and last deployed commit SHA;",
+      "`builds` — the stored builds `flamingo deploy` made (what `site.build` wrote), newest first, and which one is live (none: the site serves its Git branch);",
       "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, rules, roles, checkpoints/rollbacks, Git deploys, API changes; excludes ordinary record CRUD).",
     ].join(" "),
     requiredScopes: ["org:read"],
     input: z.object({
       siteId,
       section: z
-        .enum(["summary", "git", "audit_log"])
+        .enum(["summary", "git", "builds", "audit_log"])
         .default("summary")
         .describe("Which site view to inspect (default 'summary')."),
       ...AuditFilterShape,
@@ -35,6 +36,12 @@ export const SITE_COMMANDS = [
           throw new Error("Git repository inspection is not supported by this backend.");
         }
         return backend.siteGitStatus(auth, { siteId: input.siteId });
+      }
+      if (input.section === "builds") {
+        if (!backend.siteBuilds) {
+          throw new Error("Site builds are not supported by this backend.");
+        }
+        return backend.siteBuilds(auth, { siteId: input.siteId });
       }
       if (input.section === "audit_log") {
         return backend.siteAuditLog(auth, {
@@ -63,6 +70,7 @@ export const SITE_COMMANDS = [
       "`delete` — permanently delete a site and schedule deletion of its files (requires `siteId` and matching `confirmSiteId`);",
       "`checkpoint` — save a database checkpoint before risky writes or rule updates (`siteId`, optional `label`);",
       `\`rollback\` — restore a site's database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`siteId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
+      "`publish_build` — make a kept build live again, without building (`siteId`, `buildId` from `site_inspect` section `builds`): to go back to an earlier deploy, or forward;",
       "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves sites back to Unfiled) a shared organization folder.",
     ].join(" "),
     requiredScopes: ["site:manage"],
@@ -75,12 +83,13 @@ export const SITE_COMMANDS = [
             "delete",
             "checkpoint",
             "rollback",
+            "publish_build",
             "folder_create",
             "folder_rename",
             "folder_delete",
           ])
           .describe("Site or folder lifecycle action to perform."),
-        siteId: z.string().min(1).optional().describe("The site's ID, name or slug (required for update, delete, checkpoint, rollback)."),
+        siteId: z.string().min(1).optional().describe("The site's ID, name or slug (required for update, delete, checkpoint, rollback, publish_build)."),
         siteIds: z
           .array(z.string().min(1))
           .min(1)
@@ -109,6 +118,7 @@ export const SITE_COMMANDS = [
         confirmSiteId: z.string().min(1).optional().describe("For delete: the site's ID (never its name or slug)."),
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
         checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
+        buildId: z.string().min(1).optional().describe("For publish_build: build ID (bld_...)."),
       })
       .superRefine((input, ctx) => {
         switch (input.action) {
@@ -166,6 +176,11 @@ export const SITE_COMMANDS = [
           case "rollback": {
             if (!input.siteId) ctx.addIssue({ code: "custom", path: ["siteId"], message: "siteId is required for action='rollback'." });
             if (!input.checkpointId) ctx.addIssue({ code: "custom", path: ["checkpointId"], message: "checkpointId is required for action='rollback'." });
+            break;
+          }
+          case "publish_build": {
+            if (!input.siteId) ctx.addIssue({ code: "custom", path: ["siteId"], message: "siteId is required for action='publish_build'." });
+            if (!input.buildId) ctx.addIssue({ code: "custom", path: ["buildId"], message: "buildId is required for action='publish_build'." });
             break;
           }
           case "folder_create": {
@@ -240,6 +255,11 @@ export const SITE_COMMANDS = [
             siteId: input.siteId!,
             checkpointId: input.checkpointId!,
           });
+        case "publish_build":
+          if (!backend.sitePublishBuild) {
+            throw new Error("Site builds are not supported by this backend.");
+          }
+          return backend.sitePublishBuild(auth, { siteId: input.siteId!, buildId: input.buildId! });
         case "folder_create":
           return backend.folderCreate(auth, { name: input.name! });
         case "folder_rename":

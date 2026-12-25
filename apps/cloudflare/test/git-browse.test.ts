@@ -11,7 +11,7 @@ import {
 import { env } from "./env.ts";
 import { rejection, setupOrg } from "./encryption-helpers.ts";
 import { useFakeSsec } from "./fake-r2-ssec.ts";
-import { deployTestSiteDo, type TestSiteFiles } from "./git-site-helper.ts";
+import { pushTestFilesDo, type TestSiteFiles } from "./git-site-helper.ts";
 
 useFakeSsec();
 
@@ -23,7 +23,7 @@ async function setupRepo(label: string) {
   const { databaseId } = await org.createDatabase(label);
   const db = env.DATABASE_DO.getByName(doNames.site(org.orgId, databaseId));
   const push = async (message: string, files: TestSiteFiles, ref = MAIN): Promise<string> =>
-    (await deployTestSiteDo(db, org.owner, files, { ref, message })).commitOid;
+    (await pushTestFilesDo(db, org.owner, files, { ref, message })).commitOid;
   const messages = async (input: { revision?: string; cursor?: string; limit?: number } = {}) => {
     const page = await db.readGitLog(org.owner, input);
     return { messages: page.commits.map((commit) => commit.message), nextCursor: page.nextCursor };

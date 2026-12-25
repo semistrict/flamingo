@@ -5,6 +5,7 @@ import {
   DEFAULT_APIS_DIR,
   DEFAULT_BINDINGS_DIR,
   DEFAULT_RULES_FILENAME,
+  isIgnoredSiteFile,
   parseJsonc,
   PROJECT_MANIFEST_FILENAMES,
   type SiteThemeMode,
@@ -56,8 +57,6 @@ const STATIC_ASSET_EXTENSIONS = new Set([
   "wav",
   "csv",
 ]);
-
-const DEFAULT_IGNORES_LOWER = new Set(["node_modules", "thumbs.db", ".ds_store"]);
 
 function normalizeSiteRoute(rawRoute: string): string | null {
   const withoutQuery = (rawRoute.split(/[?#]/, 1)[0] ?? "").trim();
@@ -122,20 +121,6 @@ function extractHtmlTitle(html: string): string | undefined {
   const match = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html);
   const title = match?.[1]?.trim();
   return title || undefined;
-}
-
-function isIgnoredSegment(relPosix: string, extraIgnores: readonly string[]): boolean {
-  const parts = relPosix.split("/").filter(Boolean);
-  for (const part of parts) {
-    if (part.startsWith(".") || DEFAULT_IGNORES_LOWER.has(part.toLowerCase())) return true;
-  }
-  const leaf = parts[parts.length - 1] ?? "";
-  for (const pattern of extraIgnores) {
-    if (!pattern) continue;
-    if (leaf === pattern || relPosix === pattern || relPosix.startsWith(`${pattern}/`)) return true;
-    if (pattern.startsWith("*.") && leaf.endsWith(pattern.slice(1))) return true;
-  }
-  return false;
 }
 
 interface LocalSiteOptions {
@@ -254,6 +239,7 @@ export async function resolveLocalSitePageFromDir(options: {
   }
 
   const root = resolve(options.siteDir);
+  const isProjectDir = options.projectDir !== undefined && resolve(options.projectDir) === root;
   const candidates =
     cleanRoute === "/"
       ? ["/index.html"]
@@ -263,7 +249,7 @@ export async function resolveLocalSitePageFromDir(options: {
     candidate: string,
   ): Promise<{ route: string; abs: string; stat: { size: number; mtimeMs: number } } | null> => {
     const rel = candidate.replace(/^\/+/, "");
-    if (!rel || isIgnoredSegment(rel, siteOpts.ignore)) return null;
+    if (!rel || isIgnoredSiteFile(rel, siteOpts.ignore, { isProjectDir })) return null;
     const abs = resolve(root, rel);
     if (abs !== root && !abs.startsWith(`${root}${sep}`)) return null;
     const stat = await tryStatFile(abs);

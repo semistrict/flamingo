@@ -16,16 +16,17 @@ import type { DatabaseIndexes } from "../database-indexes.ts";
 import type { DatabaseKeyMaterial } from "../database-key-material.ts";
 import type { DatabaseKeyring } from "../database-keyring.ts";
 import type { DatabaseLiveQuery } from "../database-live-query.ts";
-import type { DatabaseGitStore } from "../database-git.ts";
 import type { DatabaseQueryRunner } from "../database-query-runner.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
+import type { DatabaseSiteStore } from "../database-site.ts";
 import type { IndexRebuild } from "../index-rebuild.ts";
 import type { QuotaUsageEvent } from "../org-quota.ts";
 import type { PageApiStore } from "../page-apis.ts";
 import type { RecordStore } from "../record-store.ts";
 import type { ScheduledTasks } from "../scheduled-tasks.ts";
+import type { SiteCodeStorage } from "../site-code-stores.ts";
 
 export const META_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS _meta (
@@ -217,7 +218,8 @@ export interface DatabaseLifecycleDependencies {
   bindingsStore: Pick<DatabaseBindingsStore, "purgeSync">;
   sessions: Pick<DatabaseSessionsStore, "upsertAgentSync" | "purgeSync" | "listAgentsSync" | "listRecentSessionsSync">;
   checkpoints: Pick<DatabaseCheckpointsStore, "purgeSync" | "listRecentCheckpointsSync">;
-  gitStore: Pick<DatabaseGitStore, "purgeAllGitObjects" | "purgeSync" | "computeSiteSummary" | "listSitePages">;
+  siteStore: Pick<DatabaseSiteStore, "computeSummary" | "listPages">;
+  siteCodeStorage: Pick<SiteCodeStorage, "purgeObjects" | "purgeSync" | "storedBytesSync">;
   liveQuery: Pick<DatabaseLiveQuery, "purgeSync" | "listPresence" | "listPresenceSync" | "broadcastInvalidation">;
   queryRunner: Pick<DatabaseQueryRunner, "queryRecords">;
   audit: Pick<AuditLogStore, "recordSync">;

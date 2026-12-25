@@ -36,7 +36,7 @@ import {
 import type { z } from "zod";
 import { isCallableMethod } from "./binding-call.ts";
 import type { ValidatedBinding } from "./database-bindings.ts";
-import { DEPLOY_REF, MAIN_REF } from "./git-site-serving.ts";
+import { MAIN_REF } from "./git-refs.ts";
 import { API_VIRTUAL_COLLECTION, parsePageApi } from "./page-apis.ts";
 
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -60,19 +60,13 @@ export interface PrepareGitConfigDeps {
 /**
  * Whether updating `refName` should validate and activate declarative Git config
  * (`flamingo.rules`, `flamingo.jsonc`, `apis/*`, `bindings/*`).
- *
- * `refs/flamingo/deploy` holds only compiled static assets and NEVER activates config.
  */
 export function isConfigBranchRef(
   refName: string,
   currentHeadRef: string,
   repoWasEmpty: boolean,
 ): boolean {
-  if (refName === DEPLOY_REF) return false;
-  if (refName === MAIN_REF) return true;
-  if (currentHeadRef !== DEPLOY_REF && refName === currentHeadRef) return true;
-  if (repoWasEmpty && refName.startsWith("refs/heads/")) return true;
-  return false;
+  return refName === MAIN_REF || refName === currentHeadRef || (repoWasEmpty && refName.startsWith("refs/heads/"));
 }
 
 function normalizeRelPath(raw: string, label: string): string {

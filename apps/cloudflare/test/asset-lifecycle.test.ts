@@ -168,14 +168,14 @@ describe("files and the restore window", () => {
     });
     const url = await downloadUrl(dbStub, org.owner, "files/f");
     await env.ASSETS_BUCKET.delete((await assetRow(dbStub, fileId))!.object_key);
-    const gitKeys = await runInDurableObject(dbStub, (_instance, state) =>
+    const buildKeys = await runInDurableObject(dbStub, (_instance, state) =>
       state.storage.sql
-        .exec<{ object_key: string }>("SELECT object_key FROM _git_objects WHERE object_key IS NOT NULL")
+        .exec<{ object_key: string }>("SELECT object_key FROM _site_build_contents WHERE object_key IS NOT NULL")
         .toArray()
         .map((r) => r.object_key),
     );
-    expect(gitKeys.length).toBeGreaterThan(0);
-    for (const key of gitKeys) await env.ASSETS_BUCKET.delete(key);
+    expect(buildKeys.length).toBeGreaterThan(0);
+    for (const key of buildKeys) await env.ASSETS_BUCKET.delete(key);
 
     for (const init of [{}, { method: "HEAD" }, { headers: { Range: "bytes=0-1" } }]) {
       const res = await SELF.fetch(url, init);

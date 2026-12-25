@@ -16,7 +16,7 @@ import { doNames } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
 import { useFakeSsec } from "./fake-r2-ssec.ts";
-import { deployTestSiteHttp } from "./git-site-helper.ts";
+import { deployTestSiteHttp, pushTestFilesHttp } from "./git-site-helper.ts";
 
 useFakeSsec();
 
@@ -333,19 +333,18 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(fetchOrphan.status).toBeGreaterThanOrEqual(400);
   });
 
-  it("serves hosted sites directly from refs/flamingo/deploy and refs/heads/main (binary inline, >64 KiB R2 streaming, SPA, redirects, ETag, OrgDO sync, GC)", async () => {
+  it("serves a site from its live build, or else from main (binary inline, >64 KiB R2 streaming, SPA, redirects, ETag, OrgDO sync, GC)", async () => {
     const org = await setupOrg("git-site-serving");
     const { databaseId } = await org.createDatabase("git-live-site");
     const authHeader = { Authorization: `Bearer ${org.accessToken}` };
     const orgStub = env.ORG_DO.getByName(doNames.org(org.orgId));
 
-    // 1. Push source site to refs/heads/main under `pages/` (fallback when refs/flamingo/deploy is absent)
-    const mainPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+    // 1. Push the site to main: it is served from there, as there is no build.
+    const mainPush = await pushTestFilesHttp(SELF.fetch.bind(SELF), {
       origin: ORIGIN,
       orgId: org.orgId,
       databaseId,
       headers: authHeader,
-      ref: "refs/heads/main",
       files: {
         "flamingo.jsonc": JSON.stringify({ site: { dir: "web" } }),
         "web/index.html": "<!doctype html><h1>From Main Branch</h1>",
@@ -385,39 +384,38 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(mainAbout.status).toBe(200);
     expect(await mainAbout.text()).toContain("About Main");
 
-    // 2. Push compiled site to refs/flamingo/deploy — overrides refs/heads/main!
+    // 2. Deploy a build of that commit: it is served instead of main.
     // Include an inline binary PNG (<= 64 KiB) AND a large R2-backed JS bundle (> 64 KiB).
     const smallPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const largeJs = `// large bundle\nconst payload = "${"A".repeat(70_000)}";\nexport default payload;\n`;
-    const deployPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+    const build = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
       origin: ORIGIN,
       orgId: org.orgId,
       databaseId,
       headers: authHeader,
-      ref: "refs/flamingo/deploy",
       files: {
-        "index.html": "<!doctype html><h1>From Deploy Ref</h1>",
+        "index.html": "<!doctype html><h1>From The Build</h1>",
         "logo.png": smallPng,
         "bundle.js": largeJs,
       },
-      manifest: {
-        sourceCommit: mainPush.commitOid,
+      sourceCommit: mainPush.commitOid,
+      settings: {
         spa: true,
         hideChrome: true,
         cacheControl: "max-age=600",
         redirects: { "/old": "/new-home" },
       },
     });
-    expect(deployPush.commitOid).toMatch(/^[0-9a-f]{40}$/);
+    expect(build).toMatchObject({ live: true, sourceCommit: mainPush.commitOid, fileCount: 3 });
 
-    // Deploy ref takes precedence over main, honors hideChrome + cacheControl + ETag + 304
+    // The build takes precedence over main, and honors hideChrome + cacheControl + ETag + 304
     const deployHome = await fetchSandboxPage("/");
     expect(deployHome.status).toBe(200);
     expect((deployHome as Response & { shellChrome?: boolean }).shellChrome).toBe(false);
     expect(deployHome.headers.get("Cache-Control")).toBe("private, no-cache");
     const homeEtag = deployHome.headers.get("ETag")!;
     expect(homeEtag).toBeTruthy();
-    expect(await deployHome.text()).toContain("From Deploy Ref");
+    expect(await deployHome.text()).toContain("From The Build");
 
     const home304 = await fetchSandboxPage("/", { "If-None-Match": homeEtag });
     expect(home304.status).toBe(304);
@@ -450,14 +448,14 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     // SPA fallback serves index.html for client routes, but returns 404 for missing static assets
     const spaRoute = await fetchSandboxPage("/dashboard/settings");
     expect(spaRoute.status).toBe(200);
-    expect(await spaRoute.text()).toContain("From Deploy Ref");
+    expect(await spaRoute.text()).toContain("From The Build");
 
     const missingAsset = await SELF.fetch(`${ORIGIN}/sites/${org.orgId}/${databaseId}/missing.js`, {
       headers: authHeader,
     });
     expect(missingAsset.status).toBe(404);
 
-    // Declarative redirect from .flamingo-deploy.json
+    // Declarative redirect from the build's settings
     const redir = await SELF.fetch(`${ORIGIN}/sites/${org.orgId}/${databaseId}/old`, {
       headers: authHeader,
       redirect: "manual",
@@ -465,8 +463,8 @@ describe("Git Smart HTTP inside workerd (Cloudflare Workers + SQLite DO + R2 SSE
     expect(redir.status).toBe(308);
     expect(redir.headers.get("Location")).toBe(`/sites/${org.orgId}/${databaseId}/new-home`);
 
-    // 3. Triggering Git GC (by pushing and deleting a scratch branch) preserves all objects reachable from refs/flamingo/deploy!
-    const scratchPush = await deployTestSiteHttp(SELF.fetch.bind(SELF), {
+    // 3. Triggering Git GC (by pushing and deleting a scratch branch) leaves the live build alone.
+    const scratchPush = await pushTestFilesHttp(SELF.fetch.bind(SELF), {
       origin: ORIGIN,
       orgId: org.orgId,
       databaseId,

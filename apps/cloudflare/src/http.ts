@@ -6,6 +6,37 @@ export function jsonError(err: unknown, headers?: HeadersInit): Response {
   return Response.json(flg.toEnvelope(), { status: flg.status, headers });
 }
 
+/** The envelope for a method an endpoint does not take. `allow`: the ones it does. */
+export function methodNotAllowed(allow: string, method: string): Response {
+  return Response.json(
+    {
+      error: {
+        code: "METHOD_NOT_ALLOWED",
+        message: `HTTP method '${method}' is not allowed on this endpoint.`,
+        retryable: false,
+        details: { method, allow },
+        hint: `Use one of the allowed methods: ${allow}.`,
+      },
+    },
+    {
+      status: 405,
+      headers: {
+        Allow: allow,
+        "Cache-Control": "no-store",
+      },
+    },
+  );
+}
+
+/** A segment of a URL's path, decoded; `null` when it is not valid. */
+export function decodePathSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function bearerTokenFrom(request: Request): string | null {
   const h = request.headers.get("Authorization");
   if (!h) return null;

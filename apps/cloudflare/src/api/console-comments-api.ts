@@ -5,7 +5,7 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { jsonError } from "../http.ts";
+import { jsonError, methodNotAllowed } from "../http.ts";
 import { currentMembership, orgMemberOnly, resolveAuthFromBouncerSession } from "../auth.ts";
 import { assertDatabaseOwner } from "../site-catalog.ts";
 import { formatSiteUrl, normalizeSubdomainBase, resolveDatabaseSiteBaseUrl } from "../lib/site-url.ts";
@@ -98,27 +98,6 @@ function assertSafeDocId(raw: string, label: string): string {
     });
   }
   return raw;
-}
-
-function methodNotAllowed(allow: string, method: string): Response {
-  return Response.json(
-    {
-      error: {
-        code: "METHOD_NOT_ALLOWED",
-        message: `HTTP method '${method}' is not allowed on this endpoint.`,
-        retryable: false,
-        details: { method, allow },
-        hint: `Use one of the allowed methods: ${allow}.`,
-      },
-    },
-    {
-      status: 405,
-      headers: {
-        Allow: allow,
-        "Cache-Control": "no-store",
-      },
-    },
-  );
 }
 
 async function requireConsoleDbOwner(request: Request, env: Env, databaseId: string, action: string) {

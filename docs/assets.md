@@ -15,7 +15,7 @@ Every file has its own object: nothing is shared between files, so no upload can
 
 ## One Storage Seam
 
-Every read, write, head and delete of an object a database owns (its files in every state, which include hosted page files, and its site preview) goes through the `AssetStore` adapter (`packages/core/src/adapters.ts`; `R2AssetStore` in `apps/cloudflare/src/asset-store.ts`). Each call names a `StoredObjectRef` (`{ objectKey, encryption }`), and `encryption` is never optional: every write states the object's key, and only a read or re-encryption of a legacy object states `null`. The seam hands out no URL to storage. `DatabaseObjects` (`apps/cloudflare/src/dos/database-objects.ts`) decides every object's name and key; the Worker gets a ref from the owning `DatabaseDO` over Workers RPC at request time and never derives a key itself.
+Every read, write, head and delete of an object a database owns (its files in every state, large Git objects, large files of [site builds](architecture.md#site-builds), and its site preview) goes through the `AssetStore` adapter (`packages/core/src/adapters.ts`; `R2AssetStore` in `apps/cloudflare/src/asset-store.ts`). Each call names a `StoredObjectRef` (`{ objectKey, encryption }`), and `encryption` is never optional: every write states the object's key, and only a read or re-encryption of a legacy object states `null`. The seam hands out no URL to storage. `DatabaseObjects` (`apps/cloudflare/src/dos/database-objects.ts`) decides every object's name and key; the Worker gets a ref from the owning `DatabaseDO` over Workers RPC at request time and never derives a key itself.
 
 ## Encryption Under the Database's Key
 

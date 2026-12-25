@@ -31,6 +31,7 @@ import { handleOAuthRequest } from "./api/oauth-api.ts";
 import { handleDocsRequest } from "./api/docs-api.ts";
 import { handleAssetsRequest } from "./api/assets-api.ts";
 import { handleGitRequest } from "./api/git-api.ts";
+import { handleSiteBuildsRequest } from "./api/site-builds-api.ts";
 import { handleRealtimeRequest } from "./api/realtime-api.ts";
 import { handleEmbedRequest } from "./api/embed-api.ts";
 import { handleWebhookRequest } from "./api/webhooks-api.ts";
@@ -116,6 +117,7 @@ export async function handleWorkerApiRequest(
       (await handleSecretRequestPage(request, env, url)) ??
       (await handleAssetsRequest(request, env, url, ctx)) ??
       (await handleGitRequest(request, env, url)) ??
+      (await handleSiteBuildsRequest(request, env, url)) ??
       (await handleRealtimeRequest(request, env, url));
     if (response) return response;
 

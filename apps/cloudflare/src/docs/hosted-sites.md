@@ -1,6 +1,6 @@
 # Agent-Built Live Sites
 
-Every Flamingo **Site** (`site_...`) has a built-in Git repository, a sandboxed live web app served directly from Git (`refs/flamingo/deploy` or `refs/heads/main`), and an isolated reactive document database (`site.db` / `env.DB`):
+Every Flamingo **Site** (`site_...`) has a built-in Git repository, a sandboxed live web app served from its `main` branch or from a [build](#builds), and an isolated reactive document database (`site.db` / `env.DB`):
 
 ```text
 https://<org>.<base>/<app>/               # Org subdomain (when SITE_SUBDOMAIN_BASE is set)
@@ -83,7 +83,7 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
   "rules": "flamingo.rules",
   "site": {
     "dir": "site",           // static output directory (default "site")
-    // "build": "pnpm build", // optional build step run before deploy
+    // "build": "pnpm build", // optional: `deploy` runs it and stores what it writes to `dir` as a build
     "spa": true,             // fall back to /index.html for unmatched client routes
     "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
     "theme": "inherit",      // "inherit" | "flamingo" | "none"
@@ -133,7 +133,43 @@ git add -A && git commit -m "Build team queue"
 npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
 ```
 
-`deploy` pushes your Git source to the site's built-in Git Smart HTTP repository (atomically activating `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts`, and schedules), runs `site.build` if configured, and pushes compiled static assets to `refs/flamingo/deploy`. Plain `git push` works too when serving straight from `refs/heads/main`.
+`deploy` pushes your commit to the site's Git repository.
+The push activates `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts` and schedules in one step.
+What happens to the pages depends on `site.build`:
+
+- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.)
+- **With `site.build`**, `deploy` then runs the command, stores the files it wrote to `site.dir` as a [build](#builds), and makes that build live. A plain `git push` still activates the configuration, but the pages stay as they are until the next `deploy`.
+
+Either way the new version shows all at once. Nobody sees half of a deploy, and if it fails, the old pages stay.
+
+#### Builds
+
+A build is a stored set of the files a site serves.
+Builds are kept outside Git, so Git holds only your source. Add the output directory (such as `dist/`) to `.gitignore`.
+
+`deploy` also stores a build when the site's `main` does not hold exactly the files to serve:
+
+- you pushed to another branch (`--branch`) or did not push (`--no-push`),
+- the project is not at the top of its Git repository,
+- `site.dir` or `flamingo.jsonc` differs from the commit, because Git ignores a file or you passed `--allow-dirty`, or
+- `main` already has the commit, but something else is live.
+
+Only contents the site does not have yet are uploaded. A file may be at most **2 MiB**, as in Git; larger ones belong in [`$asset` fields](assets.md).
+
+Flamingo keeps the live build and the 5 others that were live last. List them, and go back to one without building again:
+
+```sh
+npx @semistrict/flamingo site inspect builds
+npx @semistrict/flamingo site publish-build --build-id bld_...
+```
+
+Over MCP these are `site_inspect({ siteId, section: "builds" })` and `site_manage({ action: "publish_build", siteId, buildId })`.
+Going back changes only the pages. Rules, indexes, APIs, bindings and schedules stay as last pushed; to undo those, `git revert` and push.
+The next `deploy` works as usual afterwards.
+In the list, `liveBuildId: null` means the live files come from Git. Go back to an earlier version of those with `git revert` and a push.
+
+If someone deployed a commit yours does not contain, `deploy` fails with `VERSION_CONFLICT`. Run `git pull --rebase` and deploy again, or pass `--force` to replace their version.
+With `--no-push` it also fails when the site does not have your commit. Push it first.
 
 ### 4. Verify the Deployed Site (`site_preview`)
 
@@ -293,15 +329,15 @@ site.navigate("?filter=closed", { replace: true });
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `dir` | `string` | Local directory of static files to serve and deploy (default `"site"`). |
-| `build` | `string` | Optional shell command run before `deploy` (and `dev` without `--upstream`) to generate `site.dir`. |
+| `dir` | `string` | Directory of the static files to serve (default `"site"`). With `build`, the directory it writes to. |
+| `build` | `string` | Optional shell command that generates `site.dir`. `deploy` runs it and stores the result as a [build](#builds); `dev` runs it too, without `--upstream`. |
 | `spa` | `boolean` | When `true`, serves `/index.html` for unmatched client-side routes. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
 | `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Theme injection mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
-| `ignore` | `string[]` | Optional glob patterns excluded from static deploys. |
+| `ignore` | `string[]` | Files in `dir` that are not served: a name, a path within `dir`, or `*.ext`. Dotfiles and `node_modules` are never served. |
 
 ## Built-In Live Collaboration (Multiplayer Presence)
 
@@ -361,7 +397,7 @@ What changes for the page is that somebody is around it, and an agent may be wor
 - **Prefer data to tools.** An agent with access to the site can already read and write its records over MCP, whether or not anyone has the page open. Register a tool for what only the open page can do, or to spare the agent from learning your schema.
 - **Who may use it:** with the default Security Rules, colleagues see the panel and only the site's owners change it, so show others a page they can read, without inputs that fail. To take input from several people, allow it in `flamingo.rules`; each record's `createdBy` / `updatedBy`, stamped by Flamingo, says whose it is.
 - **Panels are narrow:** often 320 to 480 px. Lay out in one column, let the page scroll, and don't use `position: fixed` bars. Leave the background unset, and take colors from the theme's CSS variables, which carry the app's values here.
-- **Changes appear by themselves:** an open panel reloads, where it was, shortly after a new Git deploy finishes. Keep what must survive that in the database or in the URL.
+- **Changes appear by themselves:** an open panel reloads, where it was, shortly after a new version goes live. Keep what must survive that in the database or in the URL.
 
 **No sign-in:** the app tells Flamingo who is looking, so a panel never asks anyone to sign in to Flamingo. That works for apps the Flamingo deployment trusts, and for organizations that come from those apps; a page of any other organization shows that the viewer has no access. The app never holds a key to the page, and the browser's own Flamingo session is not used. When someone signs out of the app or leaves the organization there, their panels close within about 20 minutes. Because these viewers have no Flamingo sign-in, a page in a panel can't have them connect accounts to [outside APIs](page-apis.md) or enter secrets (`site.apis.connect()` rejects with `FORBIDDEN_SCOPE`); stored bindings and APIs with the organization's own credential work.
 

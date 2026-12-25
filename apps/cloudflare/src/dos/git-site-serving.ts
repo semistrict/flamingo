@@ -1,689 +1,96 @@
-import { isDatabaseOwner } from "@flamingo/core";
+import { findTreeEntry, isFileMode, isTreeMode, parseTreeObject, readCommit, type GitObjectReader } from "@flamingo/core/git";
 import {
-  findTreeEntry,
-  isFileMode,
-  isTreeMode,
-  isValidOid,
-  parseCommitObject,
-  parseTreeObject,
-  type GitObject,
-  type GitObjectType,
-} from "@flamingo/core/git";
-import {
-  FlamingoError,
-  hasScope,
-  type AuthContext,
-  type SiteThemeMode,
-  type StoredObjectRef,
-  type UsageMetric,
+  DEFAULT_SITE_DIR,
+  isIgnoredSiteFile,
+  MAX_SITE_BUILD_FILES,
+  parseJsonc,
+  PROJECT_MANIFEST_FILENAMES,
 } from "@flamingo/protocol";
-import { contentCacheControl } from "../content-cache.ts";
-import type { DatabaseObjects } from "./database-objects.ts";
+import { inferSiteContentType, readSiteSettings, type SiteFileEntry, type SiteServingSettings } from "./site-serving.ts";
 
-export const DEPLOY_REF = "refs/flamingo/deploy";
-export const MAIN_REF = "refs/heads/main";
-export const DEPLOY_MANIFEST_FILE = ".flamingo-deploy.json";
-
-export interface ResolvedSitePage {
-  pageId: string;
-  route: string;
-  title?: string;
-  /** When matched via a declarative redirect rule, the target route (e.g. `"/new-path"`) to 308 redirect to. */
-  redirectTo?: string;
-  databaseName: string;
-  contentType: string;
-  /** Revalidated on every use, or not stored where the site asks (see `contentCacheControl`). */
-  cacheControl: string;
-  /** Changes whenever the file's content changes (the Git blob OID). */
-  etag: string;
-  /** Whether the resolved viewer holds database owner privileges (respecting role simulation). */
-  viewerIsOwner?: boolean;
-  hideChrome?: boolean;
-  comments?: boolean;
-  presence?: boolean;
-  themeMode?: SiteThemeMode;
-  /** UTF-8 text body for inline Git blobs <= 64 KiB. */
-  body?: string;
-  /** Raw binary body for inline non-UTF-8 Git blobs <= 64 KiB (e.g. small PNG/ICO/WOFF2). */
-  bodyBytes?: Uint8Array<ArrayBuffer>;
-  /** R2-backed Git blob (> 64 KiB), streamed directly by the Worker with zero DO RAM buffering. */
-  object?: StoredObjectRef;
-}
-
-export interface DatabaseSiteSummary {
-  hasSite: boolean;
-  siteRoute: string | null;
-  siteUpdatedAt: string | null;
-  siteRevision: string | null;
-}
-
-export interface GitDeployManifest {
-  sourceCommit?: string;
-  force?: boolean;
-  spa?: boolean;
-  hideChrome?: boolean;
-  comments?: boolean;
-  presence?: boolean;
-  theme?: SiteThemeMode;
-  cacheControl?: string;
-  redirects?: Record<string, string>;
-}
-
-export interface GitSiteFileEntry {
-  oid: string;
-  size: number;
-  contentType: string;
-}
-
-export interface GitSiteIndex {
-  cacheKey: string;
-  commitOid: string;
+/** The site a commit holds: the files of its site directory, and the `site` settings of its `flamingo.jsonc`. */
+export interface CommitSite {
+  /** The commit's root tree: commits with the same one hold the same site. */
   treeOid: string;
-  source: "deploy" | "branch";
-  updatedAt: string;
-  files: Map<string, GitSiteFileEntry>;
-  manifest: GitDeployManifest;
+  /** Whether `site.build` makes what the site is to serve, so that these files are not all of it. */
+  declaresBuild: boolean;
+  files: ReadonlyMap<string, SiteFileEntry>;
+  settings: SiteServingSettings;
 }
 
-export interface GitSiteServingDeps {
-  sql: SqlStorage;
-  objects: Pick<DatabaseObjects, "store" | "ref">;
-  getHeadRefSync(): string;
-  readObject(oid: string): Promise<GitObject | null>;
-  assertOrg(auth: AuthContext): { orgId: string; databaseId: string; name: string };
-  hydrateAuth(auth: AuthContext): AuthContext;
-  ensureQuota(meta: { orgId: string; databaseId: string }, neededOps: number): Promise<void>;
-  chargeUsageSync(auth: AuthContext, metric: UsageMetric, units: number, deductFromOpLease?: boolean): number;
+/** `null` when there is no such commit. */
+export async function readCommitSite(objects: GitObjectReader, commitOid: string): Promise<CommitSite | null> {
+  const treeOid = (await readCommit(objects, commitOid))?.tree;
+  if (!treeOid) return null;
+  const config = await readSiteConfig(objects, treeOid);
+  const ignore = Array.isArray(config.ignore) ? config.ignore.filter((pattern) => typeof pattern === "string") : [];
+  return {
+    treeOid,
+    declaresBuild: typeof config.build === "string" && config.build.trim() !== "",
+    files: await readSiteDirectory(objects, treeOid, config.dir, ignore),
+    settings: readSiteSettings(config),
+  };
 }
 
-type GitObjectMetaRow = {
-  oid: string;
-  type: GitObjectType;
-  size: number;
-  inline_body: ArrayBuffer | null;
-  object_key: string | null;
-  object_key_id: string | null;
-};
-
-const textDecoder = new TextDecoder();
-
-/** Known static asset extensions that must return 404 rather than SPA-falling back to `/index.html`. */
-const STATIC_ASSET_EXTENSIONS = new Set([
-  "js",
-  "mjs",
-  "cjs",
-  "ts",
-  "tsx",
-  "jsx",
-  "css",
-  "map",
-  "json",
-  "xml",
-  "txt",
-  "svg",
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "avif",
-  "ico",
-  "bmp",
-  "woff",
-  "woff2",
-  "ttf",
-  "otf",
-  "eot",
-  "wasm",
-  "pdf",
-  "zip",
-  "gz",
-  "mp3",
-  "mp4",
-  "webm",
-  "ogg",
-  "wav",
-  "csv",
-]);
-
-/** Root-level files/directories excluded when serving directly from repo root on `refs/heads/main`. */
-const ROOT_FALLBACK_EXCLUDED = new Set([
-  "flamingo.json",
-  "flamingo.jsonc",
-  "flamingo.rules",
-  "package.json",
-  "package-lock.json",
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "tsconfig.json",
-  "node_modules",
-  "bindings",
-  "apis",
-]);
-
-function bytesFromBody(body: ArrayBuffer | ArrayBufferView): Uint8Array<ArrayBuffer> {
-  if (!ArrayBuffer.isView(body)) {
-    const copy = new Uint8Array(new ArrayBuffer(body.byteLength));
-    copy.set(new Uint8Array(body));
-    return copy;
-  }
-  const copy = new Uint8Array(new ArrayBuffer(body.byteLength));
-  copy.set(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
-  return copy;
-}
-
-export function normalizeSiteRoute(rawRoute: string): string | null {
-  const withoutQuery = (rawRoute.split(/[?#]/, 1)[0] ?? "").trim();
-  const collapsed = `/${withoutQuery.replace(/^\/+/, "")}`.replace(/\/{2,}/g, "/");
-  const trimmed = collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
-  const segments = trimmed.split("/").filter(Boolean);
-  for (const seg of segments) {
-    if (seg === "." || seg === "..") return null;
-  }
-  return trimmed || "/";
-}
-
-export function inferSiteContentType(route: string): string {
-  const lower = route.toLowerCase();
-  if (lower.endsWith(".html") || lower.endsWith(".htm") || lower === "/") return "text/html; charset=utf-8";
-  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-    return "application/javascript; charset=utf-8";
-  }
-  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
-  if (lower.endsWith(".json") || lower.endsWith(".map")) return "application/json; charset=utf-8";
-  if (lower.endsWith(".svg")) return "image/svg+xml";
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".avif")) return "image/avif";
-  if (lower.endsWith(".gif")) return "image/gif";
-  if (lower.endsWith(".ico")) return "image/x-icon";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".woff2")) return "font/woff2";
-  if (lower.endsWith(".woff")) return "font/woff";
-  if (lower.endsWith(".ttf")) return "font/ttf";
-  if (lower.endsWith(".otf")) return "font/otf";
-  if (lower.endsWith(".wasm")) return "application/wasm";
-  if (lower.endsWith(".pdf")) return "application/pdf";
-  if (lower.endsWith(".xml")) return "application/xml; charset=utf-8";
-  if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
-    return "text/plain; charset=utf-8";
-  }
-  if (lower.endsWith(".mp4")) return "video/mp4";
-  if (lower.endsWith(".webm")) return "video/webm";
-  if (lower.endsWith(".mp3")) return "audio/mpeg";
-  return "application/octet-stream";
-}
-
-export function isTextContentType(contentType: string): boolean {
-  const mime = contentType.split(";", 1)[0]!.trim().toLowerCase();
-  return (
-    mime.startsWith("text/") ||
-    mime === "application/javascript" ||
-    mime === "application/json" ||
-    mime === "application/xml" ||
-    mime === "image/svg+xml"
-  );
-}
-
-function hasStaticAssetExtension(route: string): boolean {
-  const lastSegment = route.slice(route.lastIndexOf("/") + 1);
-  const dotIdx = lastSegment.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === lastSegment.length - 1) return false;
-  const ext = lastSegment.slice(dotIdx + 1).toLowerCase();
-  return STATIC_ASSET_EXTENSIONS.has(ext);
-}
-
-function extractHtmlTitle(html: string): string | undefined {
-  const match = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html);
-  const title = match?.[1]?.trim();
-  return title || undefined;
-}
-
-/** Strip `//` and `/* ... *\/` comments and trailing commas from JSONC safely (preserving strings). */
-export function parseJsonc(raw: string): unknown {
-  let out = "";
-  let inString = false;
-  let escape = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    const next = raw[i + 1];
-    if (inString) {
-      out += ch;
-      if (escape) {
-        escape = false;
-      } else if (ch === "\\") {
-        escape = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < raw.length && raw[i] !== "\n") i++;
-      if (i < raw.length) out += "\n";
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
-      i++;
-      continue;
-    }
-    out += ch;
-  }
-  const withoutTrailingCommas = out.replace(/,\s*([}\]])/g, "$1");
-  return JSON.parse(withoutTrailingCommas);
-}
-
-function parseRedirects(raw: unknown): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const out: Record<string, string> = {};
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (!item || typeof item !== "object") continue;
-      const from = typeof (item as { from?: unknown }).from === "string" ? normalizeSiteRoute((item as { from: string }).from) : null;
-      const to = typeof (item as { to?: unknown }).to === "string" ? normalizeSiteRoute((item as { to: string }).to) : null;
-      if (from && to && from !== to) out[from] = to;
-    }
-  } else {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v !== "string") continue;
-      const from = normalizeSiteRoute(k);
-      const to = normalizeSiteRoute(v);
-      if (from && to && from !== to) out[from] = to;
+/** `site` in the commit's `flamingo.jsonc`; a push with a malformed one was refused. */
+async function readSiteConfig(objects: GitObjectReader, treeOid: string): Promise<Record<string, unknown>> {
+  for (const filename of PROJECT_MANIFEST_FILENAMES) {
+    const entry = await findTreeEntry(objects, treeOid, filename);
+    if (!entry || !isFileMode(entry.mode)) continue;
+    const blob = await objects.readObject(entry.oid);
+    try {
+      const site = parseJsonc<{ site?: unknown } | null>(new TextDecoder().decode(blob?.content), filename)?.site;
+      return site && typeof site === "object" ? (site as Record<string, unknown>) : {};
+    } catch {
+      return {};
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return {};
 }
 
-function parseDeployManifest(raw: unknown): GitDeployManifest {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const obj = raw as Record<string, unknown>;
-  const manifest: GitDeployManifest = {};
-  if (typeof obj.sourceCommit === "string" && isValidOid(obj.sourceCommit)) {
-    manifest.sourceCommit = obj.sourceCommit;
-  }
-  if (typeof obj.force === "boolean") manifest.force = obj.force;
-  if (typeof obj.spa === "boolean") manifest.spa = obj.spa;
-  if (typeof obj.hideChrome === "boolean") manifest.hideChrome = obj.hideChrome;
-  if (typeof obj.comments === "boolean") manifest.comments = obj.comments;
-  if (typeof obj.presence === "boolean") manifest.presence = obj.presence;
-  if (obj.theme === "none" || obj.theme === "flamingo" || obj.theme === "inherit") {
-    manifest.theme = obj.theme;
-  }
-  if (typeof obj.cacheControl === "string" && obj.cacheControl.trim()) {
-    manifest.cacheControl = obj.cacheControl.trim();
-  }
-  const redirects = parseRedirects(obj.redirects);
-  if (redirects) manifest.redirects = redirects;
-  return manifest;
+async function readSiteDirectory(
+  objects: GitObjectReader,
+  rootOid: string,
+  configuredDir: unknown,
+  ignore: readonly string[],
+): Promise<Map<string, SiteFileEntry>> {
+  const files = new Map<string, SiteFileEntry>();
+  const dir =
+    typeof configuredDir === "string"
+      ? configuredDir.split("/").filter((part) => part !== "" && part !== ".").join("/")
+      : await defaultSiteDir(objects, rootOid);
+  if (dir === null) return files;
+  const isProjectDir = dir === "";
+  const entry = isProjectDir ? null : await findTreeEntry(objects, rootOid, dir);
+  const treeOid = isProjectDir ? rootOid : entry && isTreeMode(entry.mode) ? entry.oid : null;
+  if (treeOid) await addFiles(objects, treeOid, "", (path) => isIgnoredSiteFile(path, ignore, { isProjectDir }), files);
+  return files;
 }
 
-/** Read and parse `.flamingo-deploy.json` from a commit's root tree, if present. */
-export async function readDeployManifestFromCommit(
-  readObject: (oid: string) => Promise<GitObject | null>,
-  commitOid: string,
-): Promise<GitDeployManifest> {
-  const commitObj = await readObject(commitOid);
-  if (!commitObj || commitObj.type !== "commit") return {};
-  const { tree } = parseCommitObject(commitObj.content);
-  if (!tree) return {};
-  const rootTreeObj = await readObject(tree);
-  if (!rootTreeObj || rootTreeObj.type !== "tree") return {};
-  const manifestEntry = parseTreeObject(rootTreeObj.content).find(
-    (e) => e.name === DEPLOY_MANIFEST_FILE && isFileMode(e.mode),
-  );
-  if (!manifestEntry) return {};
-  const manifestBlob = await readObject(manifestEntry.oid);
-  if (!manifestBlob || manifestBlob.type !== "blob") return {};
-  try {
-    return parseDeployManifest(JSON.parse(textDecoder.decode(manifestBlob.content)));
-  } catch {
-    return {};
-  }
+/** `site`, or else the top of the repository if it has a page. */
+async function defaultSiteDir(objects: GitObjectReader, rootOid: string): Promise<string | null> {
+  const siteDir = await findTreeEntry(objects, rootOid, DEFAULT_SITE_DIR);
+  if (siteDir && isTreeMode(siteDir.mode)) return DEFAULT_SITE_DIR;
+  const page = await findTreeEntry(objects, rootOid, "index.html");
+  return page && isFileMode(page.mode) ? "" : null;
 }
 
-function parseFlamingoConfig(raw: unknown): { siteDir: string | null; manifest: GitDeployManifest } {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { siteDir: null, manifest: {} };
-  }
-  const obj = raw as Record<string, unknown>;
-  const siteCfg = (obj.site && typeof obj.site === "object" && !Array.isArray(obj.site)
-    ? obj.site
-    : null) as Record<string, unknown> | null;
-
-  const rawDir = typeof siteCfg?.dir === "string" ? siteCfg.dir : null;
-  const siteDir = rawDir !== null ? rawDir.trim().replace(/^\/+|\/+$/g, "") : null;
-
-  const manifest = parseDeployManifest(siteCfg ?? {});
-  return { siteDir, manifest };
-}
-
-function isRefRow(deps: Pick<GitSiteServingDeps, "sql">, refName: string): { oid: string; updated_at: string } | null {
-  return (
-    deps.sql
-      .exec<{ oid: string; updated_at: string }>(
-        "SELECT oid, updated_at FROM _git_refs WHERE name = ?",
-        refName,
-      )
-      .toArray()[0] ?? null
-  );
-}
-
-function getBlobSizeSync(sql: SqlStorage, oid: string): number | null {
-  const row = sql
-    .exec<{ size: number; type: GitObjectType }>("SELECT size, type FROM _git_objects WHERE oid = ?", oid)
-    .toArray()[0];
-  if (!row || row.type !== "blob") return null;
-  return Number(row.size);
-}
-
-const MAX_SITE_FILES = 20_000;
-
-async function walkTreeFiles(
-  sql: SqlStorage,
-  readObject: (oid: string) => Promise<GitObject | null>,
+async function addFiles(
+  objects: GitObjectReader,
   treeOid: string,
   prefix: string,
-  files: Map<string, GitSiteFileEntry>,
-  skipRootEntries?: ReadonlySet<string>,
+  isIgnored: (path: string) => boolean,
+  files: Map<string, SiteFileEntry>,
 ): Promise<void> {
-  const obj = await readObject(treeOid);
-  if (!obj || obj.type !== "tree") return;
-  for (const entry of parseTreeObject(obj.content)) {
-    if (!prefix) {
-      if (entry.name.startsWith(".git")) continue;
-      if (skipRootEntries?.has(entry.name)) continue;
-    }
-    const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (isTreeMode(entry.mode)) {
-      await walkTreeFiles(sql, readObject, entry.oid, relPath, files);
-    } else if (isFileMode(entry.mode)) {
-      if (files.size >= MAX_SITE_FILES) return;
-      const size = getBlobSizeSync(sql, entry.oid);
-      if (size === null) continue;
-      const route = `/${relPath}`;
-      files.set(route, {
-        oid: entry.oid,
-        size,
-        contentType: inferSiteContentType(route),
-      });
+  const tree = await objects.readObject(treeOid);
+  if (tree?.type !== "tree") return;
+  for (const { name, mode, oid } of parseTreeObject(tree.content)) {
+    const path = `${prefix}${name}`;
+    if (isIgnored(path)) continue;
+    if (isTreeMode(mode)) {
+      await addFiles(objects, oid, `${path}/`, isIgnored, files);
+    } else if (isFileMode(mode) && files.size < MAX_SITE_BUILD_FILES) {
+      files.set(`/${path}`, { contentId: oid, contentType: inferSiteContentType(`/${path}`) });
     }
   }
-}
-
-/**
- * Load (or reuse cached) Git site route index for this database.
- * Prefers `refs/flamingo/deploy`, falling back to `refs/heads/main` (or `HEAD`).
- */
-export async function loadGitSiteIndex(
-  deps: Pick<GitSiteServingDeps, "sql" | "getHeadRefSync" | "readObject">,
-  cached: GitSiteIndex | null,
-): Promise<GitSiteIndex | null> {
-  let source: "deploy" | "branch" = "deploy";
-  let refRow = isRefRow(deps, DEPLOY_REF);
-  if (!refRow) {
-    source = "branch";
-    refRow = isRefRow(deps, MAIN_REF);
-    if (!refRow) {
-      const headRef = deps.getHeadRefSync();
-      if (headRef && headRef !== MAIN_REF && headRef !== DEPLOY_REF) {
-        refRow = isRefRow(deps, headRef);
-      }
-    }
-  }
-  if (!refRow || !isValidOid(refRow.oid)) return null;
-
-  const commitObj = await deps.readObject(refRow.oid);
-  if (!commitObj || commitObj.type !== "commit") return null;
-  const parsedCommit = parseCommitObject(commitObj.content);
-  if (!parsedCommit.tree) return null;
-
-  const cacheKey = `${source}:${parsedCommit.tree}`;
-  if (cached && cached.cacheKey === cacheKey) {
-    if (cached.commitOid === refRow.oid && cached.updatedAt === refRow.updated_at) {
-      return cached;
-    }
-    return {
-      ...cached,
-      commitOid: refRow.oid,
-      updatedAt: refRow.updated_at,
-    };
-  }
-
-  const rootTreeObj = await deps.readObject(parsedCommit.tree);
-  if (!rootTreeObj || rootTreeObj.type !== "tree") return null;
-  const rootEntries = parseTreeObject(rootTreeObj.content);
-
-  const files = new Map<string, GitSiteFileEntry>();
-  let manifest: GitDeployManifest = {};
-
-  if (source === "deploy") {
-    const manifestEntry = rootEntries.find((e) => e.name === DEPLOY_MANIFEST_FILE && isFileMode(e.mode));
-    if (manifestEntry) {
-      const manifestBlob = await deps.readObject(manifestEntry.oid);
-      if (manifestBlob && manifestBlob.type === "blob") {
-        try {
-          manifest = parseDeployManifest(JSON.parse(textDecoder.decode(manifestBlob.content)));
-        } catch {
-          // Ignore malformed manifest; serve tree with default settings.
-        }
-      }
-    }
-    await walkTreeFiles(
-      deps.sql,
-      deps.readObject,
-      parsedCommit.tree,
-      "",
-      files,
-      new Set([DEPLOY_MANIFEST_FILE]),
-    );
-  } else {
-    let configuredDir: string | null = null;
-    const configEntry =
-      rootEntries.find((e) => e.name === "flamingo.jsonc" && isFileMode(e.mode)) ??
-      rootEntries.find((e) => e.name === "flamingo.json" && isFileMode(e.mode));
-    if (configEntry) {
-      const configBlob = await deps.readObject(configEntry.oid);
-      if (configBlob && configBlob.type === "blob") {
-        try {
-          const parsed = parseFlamingoConfig(parseJsonc(textDecoder.decode(configBlob.content)));
-          configuredDir = parsed.siteDir;
-          manifest = parsed.manifest;
-        } catch {
-          // Ignore malformed flamingo.jsonc; use default discovery.
-        }
-      }
-    }
-
-    if (configuredDir !== null && configuredDir !== "" && configuredDir !== ".") {
-      const siteDir = await findTreeEntry(deps, parsedCommit.tree, configuredDir);
-      if (siteDir && isTreeMode(siteDir.mode)) {
-        await walkTreeFiles(deps.sql, deps.readObject, siteDir.oid, "", files);
-      }
-    } else if (configuredDir === "" || configuredDir === ".") {
-      await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
-    } else {
-      const siteDirEntry = rootEntries.find((e) => e.name === "site" && isTreeMode(e.mode));
-      if (siteDirEntry) {
-        await walkTreeFiles(deps.sql, deps.readObject, siteDirEntry.oid, "", files);
-      } else if (rootEntries.some((e) => e.name === "index.html" && isFileMode(e.mode))) {
-        await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
-      }
-    }
-  }
-
-  return {
-    cacheKey,
-    commitOid: refRow.oid,
-    treeOid: parsedCommit.tree,
-    source,
-    updatedAt: refRow.updated_at,
-    files,
-    manifest,
-  };
-}
-
-export function computeGitSiteSummary(index: GitSiteIndex | null): DatabaseSiteSummary {
-  if (!index || index.files.size === 0) {
-    return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-  }
-  const hasRootHtml = index.files.has("/index.html");
-  const otherHtmlRoutes: string[] = [];
-  if (!hasRootHtml) {
-    for (const [route, entry] of index.files) {
-      if (entry.contentType.toLowerCase().includes("text/html")) {
-        otherHtmlRoutes.push(route);
-      }
-    }
-  }
-  if (!hasRootHtml && otherHtmlRoutes.length === 0) {
-    return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-  }
-  otherHtmlRoutes.sort();
-  return {
-    hasSite: true,
-    siteRoute: hasRootHtml ? "/" : otherHtmlRoutes[0]!,
-    siteUpdatedAt: index.updatedAt,
-    siteRevision: index.commitOid,
-  };
-}
-
-export function listGitSitePages(index: GitSiteIndex | null): Array<{ route: string; contentType: string }> {
-  if (!index || index.files.size === 0) return [];
-  const pages: Array<{ route: string; contentType: string }> = [];
-  for (const [route, entry] of index.files) {
-    pages.push({ route, contentType: entry.contentType });
-  }
-  pages.sort((a, b) => a.route.localeCompare(b.route));
-  return pages.slice(0, 100);
-}
-
-export async function resolveGitSitePage(
-  deps: GitSiteServingDeps,
-  index: GitSiteIndex | null,
-  auth: AuthContext,
-  rawRoute: string,
-): Promise<ResolvedSitePage | null> {
-  const meta = deps.assertOrg(auth);
-  if (!hasScope(auth, "data:read")) {
-    throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks the 'data:read' scope to access this site.", {
-      details: { requiredScope: "data:read" },
-    });
-  }
-  const hydrated = deps.hydrateAuth(auth);
-  await deps.ensureQuota(meta, 1);
-
-  const cleanRoute = normalizeSiteRoute(rawRoute);
-  deps.chargeUsageSync(hydrated, "op.read", 1);
-  if (!cleanRoute || !index || index.files.size === 0) return null;
-
-  // Declarative redirects from deploy manifest or flamingo.jsonc
-  const redirectTarget = index.manifest.redirects?.[cleanRoute];
-  if (redirectTarget) {
-    return {
-      pageId: cleanRoute,
-      route: redirectTarget,
-      redirectTo: redirectTarget,
-      databaseName: meta.name,
-      contentType: inferSiteContentType(redirectTarget),
-      cacheControl: "no-store",
-      etag: "",
-    };
-  }
-
-  let matchedRoute: string | null = null;
-  let matchedEntry: GitSiteFileEntry | undefined;
-
-  const candidates =
-    cleanRoute === "/"
-      ? ["/index.html"]
-      : [cleanRoute, `${cleanRoute}.html`, `${cleanRoute}/index.html`];
-
-  for (const candidate of candidates) {
-    const found = index.files.get(candidate);
-    if (found) {
-      matchedRoute = candidate;
-      matchedEntry = found;
-      break;
-    }
-  }
-
-  // SPA fallback to `/index.html` when enabled and path looks like a page route (not a missing static asset).
-  if (!matchedEntry && index.manifest.spa !== false && !hasStaticAssetExtension(cleanRoute)) {
-    const rootEntry = index.files.get("/index.html");
-    if (rootEntry) {
-      matchedRoute = "/index.html";
-      matchedEntry = rootEntry;
-    }
-  }
-
-  if (!matchedEntry || !matchedRoute) return null;
-
-  const row = deps.sql
-    .exec<GitObjectMetaRow>(
-      "SELECT oid, type, size, inline_body, object_key, object_key_id FROM _git_objects WHERE oid = ?",
-      matchedEntry.oid,
-    )
-    .toArray()[0];
-  if (!row || row.type !== "blob") return null;
-
-  const cacheControl = contentCacheControl(index.manifest.cacheControl ?? "no-store");
-  const etag = `"${matchedEntry.oid}"`;
-  const viewerIsOwner = isDatabaseOwner(hydrated);
-  const hideChrome = index.manifest.hideChrome === true;
-  const commentsDisabled = index.manifest.comments === false;
-  const presenceDisabled = index.manifest.presence === false;
-  const themeMode: SiteThemeMode | undefined =
-    index.manifest.theme === "none" || index.manifest.theme === "flamingo"
-      ? index.manifest.theme
-      : undefined;
-
-  const base: Omit<ResolvedSitePage, "body" | "bodyBytes" | "object" | "title"> = {
-    pageId: matchedRoute,
-    route: matchedRoute === "/index.html" ? "/" : matchedRoute,
-    databaseName: meta.name,
-    contentType: matchedEntry.contentType,
-    cacheControl,
-    etag,
-    viewerIsOwner,
-    ...(hideChrome ? { hideChrome: true } : {}),
-    ...(commentsDisabled ? { comments: false } : {}),
-    ...(presenceDisabled ? { presence: false } : {}),
-    ...(themeMode ? { themeMode } : {}),
-  };
-
-  // Large Git blob (> 64 KiB) in encrypted R2 — stream straight from R2 in the Worker.
-  if (row.object_key) {
-    const object = await deps.objects.ref({
-      object_key: row.object_key,
-      object_key_id: row.object_key_id,
-    });
-    return { ...base, object };
-  }
-
-  if (row.inline_body === null) return null;
-  const bytes = bytesFromBody(row.inline_body);
-  if (isTextContentType(matchedEntry.contentType)) {
-    const text = textDecoder.decode(bytes);
-    const title = matchedEntry.contentType.toLowerCase().includes("text/html")
-      ? extractHtmlTitle(text)
-      : undefined;
-    return {
-      ...base,
-      ...(title ? { title } : {}),
-      body: text,
-    };
-  }
-
-  return {
-    ...base,
-    bodyBytes: bytes,
-  };
 }

@@ -10,8 +10,8 @@ import {
 } from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
-import { jsonError } from "../../http.ts";
-import { methodNotAllowed, requireConsoleDbOwner } from "./auth.ts";
+import { jsonError, methodNotAllowed } from "../../http.ts";
+import { requireConsoleDbOwner } from "./auth.ts";
 
 export interface ConsoleBindingInfo {
   name: string;

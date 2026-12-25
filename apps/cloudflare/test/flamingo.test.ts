@@ -28,6 +28,7 @@ import {
   deployTestConfigDo,
   deployTestSiteDo,
   deployTestSiteHttp,
+  pushTestFilesHttp,
   type DeployTestConfigInput,
 } from "./git-site-helper.ts";
 
@@ -963,10 +964,10 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     }
   });
 
-  it("serves Git-deployed sites as a shell framing the site in a cookie-less, network-less sandbox", async () => {
+  it("serves deployed sites as a shell framing the site in a cookie-less, network-less sandbox", async () => {
     const ctx = await bootstrapOrgAndDb("site");
 
-    // 1. Owner deploys index.html (inline) and /app.js to Git `refs/flamingo/deploy`
+    // 1. Owner deploys index.html and /app.js
     await deployTestSiteHttp(SELF.fetch.bind(SELF), {
       orgId: ctx.orgId,
       databaseId: ctx.databaseId,
@@ -1615,7 +1616,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         databaseId: ctx.databaseId,
         headers: { Authorization: `Bearer ${ctx.ownerKey}` },
         files: { "legacy.html": "<!doctype html><p>legacy</p>" },
-        manifest: { cacheControl: "public, max-age=60" },
+        settings: { cacheControl: "public, max-age=60" },
       });
       const legacyShell = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/legacy`, {
         headers: { Authorization: `Bearer ${ctx.endUserKey}` },
@@ -4782,7 +4783,7 @@ match /approvals/{approvalId} {
           databaseId: ctx.databaseId,
           headers: { Authorization: `Bearer ${ctx.ownerKey}` },
           files: { "index.html": "<!doctype html><h1>Private Site 1</h1>" },
-          manifest: { spa: false },
+          settings: { spa: false },
         }),
         db1.create("tasks", { title: "Secret Task 1" }, { id: "t1" }),
         deployTestSiteHttp(SELF.fetch.bind(SELF), {
@@ -4790,7 +4791,7 @@ match /approvals/{approvalId} {
           databaseId: otherDb.id,
           headers: { Authorization: `Bearer ${ctx.ownerKey}` },
           files: { "index.html": "<!doctype html><h1>Private Site 2</h1>" },
-          manifest: { spa: false },
+          settings: { spa: false },
         }),
         db2.create("tasks", { title: "Secret Task 2" }, { id: "t2" }),
       ]);
@@ -5037,7 +5038,7 @@ match /approvals/{approvalId} {
           "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
           "raw.html": "<!doctype html><html><head><title>Raw</title></head><body><h1>Raw</h1></body></html>",
         },
-        manifest: { theme: "none" },
+        settings: { theme: "none" },
       });
       const rawPage = await fetchPage("/raw");
       expect(rawPage.html).not.toContain('id="flamingo-theme"');
@@ -5050,7 +5051,7 @@ match /approvals/{approvalId} {
           "index.html": "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
           "pinned.html": "<!doctype html><html><head><title>Pinned</title></head><body><h1>Pinned</h1></body></html>",
         },
-        manifest: { theme: "flamingo" },
+        settings: { theme: "flamingo" },
       });
       const pinnedPage = await fetchPage("/pinned");
       expect(pinnedPage.html).toContain("--primary:oklch(0.69 0.21 355);");
@@ -5250,7 +5251,7 @@ match /approvals/{approvalId} {
       dbStub,
       ownerAuth,
       { "clean.html": "<!doctype html><html><body><h1>Clean</h1></body></html>" },
-      { manifest: { comments: false } },
+      { settings: { comments: false } },
     );
     const cleanShellRes = await SELF.fetch(`https://flamingo.test/sites/${orgId}/${dbId}/clean`, {
       headers: { Authorization: `Bearer ${ownerKey}` },
@@ -6064,8 +6065,14 @@ match /approvals/{approvalId} {
       });
       expect(renamed.name).toBe("customer-portal");
 
-      // 3. Populate data-plane records, hosted site via Git, and checkpoint
+      // 3. Populate data-plane records, source in Git, a deployed site, and checkpoint
       await openDb().create("tasks", { title: "ordinary data plane record" });
+      await pushTestFilesHttp(SELF.fetch.bind(SELF), {
+        orgId: ctx.orgId,
+        databaseId: ctx.databaseId,
+        headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        files: { "README.md": "# Portal" },
+      });
       await deployTestSiteHttp(SELF.fetch.bind(SELF), {
         orgId: ctx.orgId,
         databaseId: ctx.databaseId,
@@ -6091,6 +6098,7 @@ match /approvals/{approvalId} {
       expect(dbActions).toContain("site.move");
       expect(dbActions).toContain("site.rename");
       expect(dbActions).toContain("git.push");
+      expect(dbActions).toContain("git.deploy");
       expect(dbActions).toContain("checkpoint.create");
       expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
 

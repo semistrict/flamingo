@@ -30,7 +30,7 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   "bindings.install": "Installed binding",
   "bindings.remove": "Removed binding",
   "git.push": "Pushed Git refs",
-  "git.deploy": "Deployed Git commit",
+  "git.deploy": "Deployed site build",
 };
 
 export const ORG_FILTER_ACTIONS: AuditAction[] = [
@@ -167,8 +167,8 @@ export function formatDetails(entry: AuditLogEntry): string {
       return typeof d.version === "number" ? `v${d.version}` : "";
     case "git.deploy": {
       const sha = typeof d.commit === "string" ? d.commit.slice(0, 12) : "";
-      const ref = typeof d.ref === "string" ? d.ref : "";
-      return [ref, sha].filter(Boolean).join(" · ");
+      const source = [d.buildId, d.ref].find((value) => typeof value === "string") ?? "";
+      return [source, sha].filter(Boolean).join(" · ");
     }
     case "git.push": {
       const refs = Array.isArray(d.refs) ? d.refs : [];

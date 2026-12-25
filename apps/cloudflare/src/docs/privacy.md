@@ -14,7 +14,7 @@ Flamingo delegates human sign-in to [Bouncer](https://bouncer.semistrict.com) (p
 When you or your agents use Flamingo, we store the content you explicitly create or upload:
 
 - Site database documents, indexes, Security Rules, Git repositories, audit logs, and site console/request logs.
-- Binary and text assets (`$asset` files) and Git-deployed hosted site files.
+- Binary and text assets (`$asset` files) and hosted site files, in Git and in stored builds.
 - Encrypted `$secret` credentials and outside-API OAuth tokens configured for `apis/*.jsonc` (sealed with authenticated encryption).
 
 `$asset` files and site previews are encrypted at rest with a separate key for each file. Database documents, indexes, logs, change history, and checkpoints are stored in plain text.
@@ -29,7 +29,7 @@ Flamingo is operated by its service superadmin (the Bouncer superadmin). **Pleas
 
 ## 4. Sandboxed Hosted Sites & Third-Party APIs
 
-- Hosted sites served from Git run in an opaque-origin, network-less sandbox and access your site's database strictly as the signed-in viewer.
+- Hosted sites run in an opaque-origin, network-less sandbox and access your site's database strictly as the signed-in viewer.
 - If a site declares an outside API (`apis/*.jsonc`), requests you trigger are proxied by Flamingo to that third-party service according to the API's configuration.
 
 ## 5. Retention & Deletion

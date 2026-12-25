@@ -17,6 +17,9 @@ import type {
   CheckpointRecord,
   CreateSessionInput,
   SiteAgentInfo,
+  SiteBuildCreated,
+  SiteBuildInfo,
+  SiteBuildList,
   SiteSummary,
   EditRecordAssetInput,
   EditRecordAssetResult,
@@ -60,13 +63,7 @@ import type { Consumer } from "./connections.ts";
 import type { SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { SiteBindingRecord } from "./database-bindings.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
-import type {
-  DatabaseSiteSummary,
-  GitHttpReply,
-  GitImportOutcome,
-  GitRepoStatus,
-  ResolvedSitePage,
-} from "./database-git.ts";
+import type { GitHttpReply, GitImportOutcome, GitRepoStatus } from "./database-git.ts";
 import type { GitCommitChanges, GitLogPage, GitPathContent } from "./git-browse.ts";
 import type {
   DatabaseInspectorOverview,
@@ -90,7 +87,9 @@ import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
+import type { SiteBuildRequest } from "./site-builds.ts";
 import { importSite, type SiteImportInput } from "./site-import.ts";
+import type { DatabaseSiteSummary, ResolvedSitePage } from "./site-serving.ts";
 
 export type {
   DatabaseInspectorOverview,
@@ -752,16 +751,16 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.apisRuntime.setApiSecret(auth, apiId, field, value);
   }
 
-  /* ----------------------------- Git-Backed Static Site Resolution ----------------------------- */
+  /* ----------------------------- What the Site Serves ----------------------------- */
 
   /** The site summary for the organization. */
   async getSiteSummary(): Promise<DatabaseSiteSummary> {
-    return this.stores.gitStore.getSiteSummary();
+    return this.stores.siteStore.getSummary();
   }
 
   /** The route the site opens at (for the Worker rendering its preview; never stored outside this database). */
   async siteEntryRoute(): Promise<string | null> {
-    return this.stores.gitStore.siteEntryRoute();
+    return this.stores.siteStore.entryRoute();
   }
 
   /** Wait for any in-flight background comment activity fanout scheduled via `ctx.waitUntil`. */
@@ -773,7 +772,32 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
-    return this.stores.gitStore.resolveSitePage(auth, rawRoute);
+    return this.stores.siteStore.resolvePage(auth, rawRoute);
+  }
+
+  /* ----------------------------- Site Builds ----------------------------- */
+
+  async createSiteBuild(auth: AuthContext, request: SiteBuildRequest): Promise<SiteBuildCreated> {
+    return this.stores.siteBuilds.create(auth, request);
+  }
+
+  /** `body` as `encodeSiteBuildFiles` makes it. */
+  async uploadSiteBuildFiles(auth: AuthContext, buildId: string, body: Uint8Array): Promise<{ stored: number }> {
+    return this.stores.siteBuilds.upload(auth, buildId, body);
+  }
+
+  /** Make an uploaded build live, unless that would undo someone's deploy. */
+  async publishSiteBuild(auth: AuthContext, buildId: string): Promise<SiteBuildInfo> {
+    return this.stores.siteBuilds.publish(auth, buildId);
+  }
+
+  /** Go back, or forward, to a build that has been live. */
+  async publishKeptSiteBuild(auth: AuthContext, buildId: string): Promise<SiteBuildInfo> {
+    return this.stores.siteBuilds.publishKept(auth, buildId);
+  }
+
+  async listSiteBuilds(auth: AuthContext): Promise<SiteBuildList> {
+    return this.stores.siteBuilds.list(auth);
   }
 
   /* ----------------------------- Hosted Git Repository ----------------------------- */
@@ -790,8 +814,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.gitStore.gitUploadPack(auth, requestBody, gitProtocol);
   }
 
-  async gitReceivePack(auth: AuthContext, requestBody: Uint8Array): Promise<GitHttpReply> {
-    return this.stores.gitStore.gitReceivePack(auth, requestBody);
+  async gitReceivePack(
+    auth: AuthContext,
+    requestBody: Uint8Array,
+    options?: { buildFollows?: boolean },
+  ): Promise<GitHttpReply> {
+    return this.stores.gitStore.gitReceivePack(auth, requestBody, options);
   }
 
   async getGitStatus(auth: AuthContext): Promise<GitRepoStatus> {

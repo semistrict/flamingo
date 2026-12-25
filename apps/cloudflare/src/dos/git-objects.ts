@@ -1,26 +1,51 @@
-import type { GitObject, GitObjectReader, GitObjectType } from "@flamingo/core/git";
+import {
+  collectReachableOids,
+  type GitObject,
+  type GitObjectReader,
+  type GitObjectType,
+} from "@flamingo/core/git";
+import { RESTORE_WINDOW_MS } from "@flamingo/protocol";
 import type { DatabaseObjects } from "./database-objects.ts";
+import type { LocatedContent, StoredContentRow, StoredContents } from "./stored-contents.ts";
 
-type GitObjectRow = {
-  oid: string;
-  type: GitObjectType;
-  /** At runtime a `Uint8Array` in the emulator, whose SQLite returns blobs as views. */
-  inline_body: ArrayBuffer | null;
-  object_key: string | null;
-  object_key_id: string | null;
-};
+export const GIT_OBJECTS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS _git_objects (
+    oid TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    inline_body BLOB,
+    object_key TEXT,
+    object_key_id TEXT,
+    created_at TEXT NOT NULL
+  );
+`;
 
-export interface GitObjectRowsDeps {
+const MAX_WALKED_OBJECTS = 200_000;
+const DELETE_BATCH = 500;
+
+type GitObjectRow = StoredContentRow & { oid: string; type: GitObjectType };
+
+export interface GitObjectsDeps {
   sql: SqlStorage;
-  objects: Pick<DatabaseObjects, "store" | "ref">;
+  transactionSync<T>(fn: () => T): T;
+  contents: Pick<StoredContents, "storeAll" | "locate" | "read">;
+  objects: Pick<DatabaseObjects, "queueDeletesSync">;
+  recordStorageFreedSync(bytes: number): void;
 }
 
-/** Reads of the Git objects a site stores: inline in `_git_objects`, or in R2 when large. */
-export class GitObjectRows implements GitObjectReader {
-  readonly #deps: GitObjectRowsDeps;
+/** The objects of a site's Git repository: inline in `_git_objects`, or in object storage when large. */
+export class GitObjects implements GitObjectReader {
+  readonly #deps: GitObjectsDeps;
+  /** Writers under way, and how many there have ever been. */
+  #writers = 0;
+  #writerCount = 0;
 
-  constructor(deps: GitObjectRowsDeps) {
+  constructor(deps: GitObjectsDeps) {
     this.#deps = deps;
+  }
+
+  countSync(): number {
+    return Number(this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_objects").one().c ?? 0);
   }
 
   /** The object's type, or `null` when it is not stored. */
@@ -35,12 +60,6 @@ export class GitObjectRows implements GitObjectReader {
     return this.#read(this.#rowSync(oid));
   }
 
-  /** As {@link readObject}, but with blobs left empty: they refer to nothing, so graph walks need no R2 reads for them. */
-  async readGraphObject(oid: string): Promise<GitObject | null> {
-    const row = this.#rowSync(oid);
-    return row?.type === "blob" ? { oid: row.oid, type: "blob", content: new Uint8Array(0) } : this.#read(row);
-  }
-
   /** The stored size in bytes of each of `oids` that is here. */
   sizesSync(oids: readonly string[]): Map<string, number> {
     const rows = this.#deps.sql
@@ -50,6 +69,105 @@ export class GitObjectRows implements GitObjectReader {
       )
       .toArray();
     return new Map(rows.map((row) => [row.oid, Number(row.size)]));
+  }
+
+  /** Where the content of blob `oid` is, for serving it; `null` when there is no such blob. */
+  async locateBlob(oid: string): Promise<LocatedContent | null> {
+    const row = this.#rowSync(oid);
+    return row?.type === "blob" ? this.#deps.contents.locate(row) : null;
+  }
+
+  /** Run `write`, keeping every object it stores until it ends: until then, no ref may lead to them. */
+  async whileWriting<T>(write: () => Promise<T>): Promise<T> {
+    this.#writers += 1;
+    this.#writerCount += 1;
+    try {
+      return await write();
+    } finally {
+      this.#writers -= 1;
+    }
+  }
+
+  /** Store the objects that are not here yet. Call it in {@link whileWriting}. */
+  async put(objects: readonly GitObject[]): Promise<void> {
+    const missing = new Map<string, GitObject>();
+    for (const object of objects) {
+      if (this.typeSync(object.oid) === null) missing.set(object.oid, object);
+    }
+    if (missing.size === 0) return;
+    await this.#deps.contents.storeAll([...missing.values()], {
+      objectName: ({ oid }) => `git/${oid}`,
+      insertSync: ({ oid, type, content }, stored, now) =>
+        this.#deps.sql.exec(
+          `INSERT OR IGNORE INTO _git_objects (oid, type, size, inline_body, object_key, object_key_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          oid,
+          type,
+          content.byteLength,
+          stored.inline_body,
+          stored.object_key,
+          stored.object_key_id,
+          now,
+        ).rowsWritten > 0,
+    });
+  }
+
+  /**
+   * Delete the objects `rootsSync` does not lead to, and give their bytes back. Gives way to a writer
+   * or a ref that moves meanwhile, and answers `null` then. Large objects stay in
+   * object storage as long as a checkpoint may bring their rows back.
+   */
+  async collectGarbage(
+    rootsSync: () => readonly string[],
+  ): Promise<{ deletedObjects: number; freedBytes: number } | null> {
+    if (this.#writers > 0) return null;
+    const writerCount = this.#writerCount;
+    const roots = [...rootsSync()].sort();
+    const reachable = await collectReachableOids({ readObject: (oid) => this.#readForWalk(oid) }, roots, {
+      maxObjects: MAX_WALKED_OBJECTS,
+    });
+
+    return this.#deps.transactionSync(() => {
+      if (this.#writerCount !== writerCount) return null;
+      if ([...rootsSync()].sort().join() !== roots.join()) return null;
+      const { sql, objects } = this.#deps;
+      const unreachable = sql
+        .exec<{ oid: string; size: number; object_key: string | null }>("SELECT oid, size, object_key FROM _git_objects")
+        .toArray()
+        .filter(({ oid }) => !reachable.has(oid));
+      for (let i = 0; i < unreachable.length; i += DELETE_BATCH) {
+        sql.exec(
+          "DELETE FROM _git_objects WHERE oid IN (SELECT value FROM json_each(?))",
+          JSON.stringify(unreachable.slice(i, i + DELETE_BATCH).map(({ oid }) => oid)),
+        );
+      }
+      objects.queueDeletesSync(
+        unreachable.flatMap(({ object_key }) => object_key ?? []),
+        Date.now() + RESTORE_WINDOW_MS,
+      );
+      const freedBytes = unreachable.reduce((total, { size }) => total + Number(size), 0);
+      if (freedBytes > 0) this.#deps.recordStorageFreedSync(freedBytes);
+      return { deletedObjects: unreachable.length, freedBytes };
+    });
+  }
+
+  storedBytesSync(): number {
+    return Number(
+      this.#deps.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM _git_objects").one().total,
+    );
+  }
+
+  /** The names of the objects in object storage. */
+  objectKeysSync(): string[] {
+    return this.#deps.sql
+      .exec<{ object_key: string }>("SELECT object_key FROM _git_objects WHERE object_key IS NOT NULL")
+      .toArray()
+      .map((row) => row.object_key);
+  }
+
+  /** As {@link readObject}, but with blobs left empty: they refer to nothing, so a walk need not read them. */
+  async #readForWalk(oid: string): Promise<GitObject | null> {
+    return this.typeSync(oid) === "blob" ? { oid, type: "blob", content: new Uint8Array(0) } : this.readObject(oid);
   }
 
   #rowSync(oid: string): GitObjectRow | undefined {
@@ -62,14 +180,7 @@ export class GitObjectRows implements GitObjectReader {
   }
 
   async #read(row: GitObjectRow | undefined): Promise<GitObject | null> {
-    if (!row) return null;
-    if (row.inline_body !== null) {
-      return { oid: row.oid, type: row.type, content: new Uint8Array(row.inline_body) };
-    }
-    if (!row.object_key) return null;
-    const ref = await this.#deps.objects.ref({ object_key: row.object_key, object_key_id: row.object_key_id });
-    const stored = await this.#deps.objects.store.get(ref);
-    if (!stored?.body) return null;
-    return { oid: row.oid, type: row.type, content: new Uint8Array(await new Response(stored.body).arrayBuffer()) };
+    const content = row ? await this.#deps.contents.read(row) : null;
+    return row && content ? { oid: row.oid, type: row.type, content } : null;
   }
 }

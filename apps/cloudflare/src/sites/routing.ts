@@ -1,6 +1,7 @@
 import { doNames, isValidSiteId, isValidSlug } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { listAllBouncerOrgs } from "../bouncer.ts";
+import { decodePathSegment } from "../http.ts";
 import { InFlight } from "../in-flight.ts";
 import { getSignInIssuerUrl, getSignInProvider } from "../sign-in/index.ts";
 import { parseSubdomainHost } from "../lib/site-url.ts";
@@ -51,20 +52,12 @@ export interface ResolvedSiteTarget {
   redirectFrom?: string;
 }
 
-function decodeSegment(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Normalize an `<appSlug>` URL segment: accepts either a valid non-reserved lowercase slug
  * or a raw `db_...` database ID (preserving exact ID case).
  */
 function normalizeAppSegment(raw: string): string | null {
-  const decoded = decodeSegment(raw);
+  const decoded = decodePathSegment(raw);
   if (!decoded) return null;
   if (isValidSiteId(decoded)) return decoded;
   const lower = decoded.toLowerCase();
@@ -93,8 +86,8 @@ export function parseSiteRoute(url: URL, subdomainBase?: string | null): ParsedS
 
   const canonical = SITE_RE.exec(url.pathname);
   if (canonical) {
-    const orgId = decodeSegment(canonical[1]!);
-    const databaseId = decodeSegment(canonical[2]!);
+    const orgId = decodePathSegment(canonical[1]!);
+    const databaseId = decodePathSegment(canonical[2]!);
     if (!orgId || !databaseId) return null;
     return {
       kind: "canonical",
@@ -107,7 +100,7 @@ export function parseSiteRoute(url: URL, subdomainBase?: string | null): ParsedS
 
   const shortMatch = SHORT_SITE_RE.exec(url.pathname);
   if (shortMatch) {
-    const rawOrgSlug = decodeSegment(shortMatch[1]!);
+    const rawOrgSlug = decodePathSegment(shortMatch[1]!);
     if (!rawOrgSlug) return null;
     const orgSlug = rawOrgSlug.toLowerCase();
     if (!isValidSlug(orgSlug)) return null;

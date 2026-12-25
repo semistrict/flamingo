@@ -213,14 +213,16 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 ## 4. Git-Backed Site Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps
 
-Every Flamingo Site has a built-in Git repository, a deployed static build, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
+Every Flamingo Site has a built-in Git repository, a sandboxed live web app, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
 
 - \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
 - \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
 - \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
 - \`npx @semistrict/flamingo dev preview [dir] --out page.png\` — screenshot a local page with the Chrome on this machine (\`--route\`, \`--device mobile\`, \`--color-scheme light\`, \`--actions\`)
 - **Look before you deploy:** use \`dev\` and \`dev preview\` until the page is right, on desktop and mobile. Deploying puts it in front of the whole organization.
-- \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), run \`site.build\`, and deploy static output (\`--create\`, \`--seed\`, \`--dry-run\`)
+- \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), then run \`site.build\` if there is one, store its output as a build and make it live (\`--create\`, \`--seed\`, \`--dry-run\`)
+- **Git holds only source:** never commit build output. Without \`site.build\`, a plain \`git push\` to \`main\` puts the site live by itself. With it, only \`deploy\` changes the pages.
+- \`npx @semistrict/flamingo site inspect builds\` — list the stored builds; \`npx @semistrict/flamingo site publish-build --build-id bld_...\` — go back to one without building again
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live site) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at deploy time).
 
 Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
@@ -306,7 +308,8 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 - **Look at the page before you deploy it**, until it is right on desktop and mobile. Open the address \`dev\` prints in a browser, or take screenshots with the Chrome on this machine:
   - \`npx @semistrict/flamingo dev preview --out page.png\`
   - \`npx @semistrict/flamingo dev preview --route / --device mobile --color-scheme light --out mobile.png\`
-- Then deploy Git source and static build: \`npx @semistrict/flamingo deploy\`
+- Then deploy: \`npx @semistrict/flamingo deploy\` pushes the source, runs \`site.build\` if there is one and stores its output as a build. Never commit build output to Git.
+- Went wrong? \`npx @semistrict/flamingo site inspect builds\` lists the stored builds and \`npx @semistrict/flamingo site publish-build --build-id bld_...\` goes back to one. A site without \`site.build\` goes back with \`git revert\` and a push.
 - After deploying, check the live site's data, bindings and APIs before you share it:
   - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console/network for errors.
   - \`npx @semistrict/flamingo site preview --route / --out preview.png\`

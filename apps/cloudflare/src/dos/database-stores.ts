@@ -4,10 +4,10 @@ import { assertGuestGrant } from "../auth.ts";
 import type { Env } from "../env.ts";
 import { DatabaseCheckpointsStore } from "./database-checkpoints.ts";
 import { createDatabaseCoreStores, type DatabaseCoreStores } from "./database-core-stores.ts";
-import { DatabaseGitStore } from "./database-git.ts";
 import { DatabaseLifecycleStore, USAGE_FLUSH_BATCH, type DbMeta } from "./database-lifecycle.ts";
 import { actorFromAuth, DatabaseObservabilityStore } from "./database-observability.ts";
 import { createDatabaseRuntimeStores, type DatabaseRuntimeStores } from "./database-runtime-stores.ts";
+import { createSiteCodeStores, type SiteCodeStores } from "./site-code-stores.ts";
 
 /** The kinds of scheduled task run from `DatabaseDO.alarm()`. */
 export type DatabaseTaskKind =
@@ -15,13 +15,14 @@ export type DatabaseTaskKind =
   | "usage_flush"
   | "idempotency_gc"
   | "asset_gc"
+  | "git_gc"
+  | "site_build_gc"
   | "reindex"
   | "binding_schedules"
   | "triggers";
 
-export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores {
+export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores, SiteCodeStores {
   checkpoints: DatabaseCheckpointsStore;
-  gitStore: DatabaseGitStore;
   observability: DatabaseObservabilityStore;
   lifecycle: DatabaseLifecycleStore;
   scheduleTaskSync(kind: DatabaseTaskKind, runAt: number): void;
@@ -51,6 +52,7 @@ export function createDatabaseStores(input: {
   // Late-bound store references captured only inside callbacks invoked after construction.
   let core!: DatabaseCoreStores;
   let runtime!: DatabaseRuntimeStores;
+  let siteCode!: SiteCodeStores;
   let observability!: DatabaseObservabilityStore;
   let lifecycle!: DatabaseLifecycleStore;
 
@@ -126,6 +128,8 @@ export function createDatabaseStores(input: {
     },
     idempotency_gc: { needsKeys: false, run: (now) => core.idempotency.collectExpiredSync(now) },
     asset_gc: { needsKeys: false, run: (now) => input.runAssetGc(now) },
+    git_gc: { needsKeys: false, run: () => siteCode.gitStore.runScheduledGc() },
+    site_build_gc: { needsKeys: false, run: (now) => siteCode.siteBuilds.cleanUp(now) },
     reindex: { needsKeys: true, run: () => rebuildStaleIndexesSync() },
     binding_schedules: { needsKeys: true, run: (now) => runtime.schedulesStore.runDueSchedules(now) },
     triggers: { needsKeys: true, run: (now) => runtime.triggersStore.runDue(now) },
@@ -187,7 +191,7 @@ export function createDatabaseStores(input: {
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
   });
 
-  const gitStore = new DatabaseGitStore({
+  siteCode = createSiteCodeStores({
     ...storage,
     objects: core.objects,
     audit: core.audit,
@@ -199,7 +203,7 @@ export function createDatabaseStores(input: {
     startIndexRebuildSync,
     ...authDeps,
     actorFromAuth,
-    getMetaValue: meta.get,
+    getMetaSync: () => lifecycle.getMetaSync(),
     getMetaOrThrow: () => lifecycle.getMetaOrThrow(),
     ensureQuota: (dbMeta: Pick<DbMeta, "orgId" | "databaseId">, neededOps: number) =>
       lifecycle.ensureQuota(dbMeta, neededOps),
@@ -209,9 +213,10 @@ export function createDatabaseStores(input: {
       lifecycle.reserveStorageQuota(dbMeta, neededBytes),
     creditStorageQuotaSync: (bytes: number) => lifecycle.creditStorageQuotaSync(bytes),
     recordStorageAddedSync: (bytes: number) => lifecycle.recordStorageAddedSync(bytes),
-    recordStorageFreedSync: (bytes: number, eventId?: string) =>
-      lifecycle.recordStorageFreedSync(bytes, eventId),
+    recordStorageFreedSync: (bytes: number) => lifecycle.recordStorageFreedSync(bytes),
     flushUsageOutbox: input.flushUsageOutbox,
+    scheduleGitGcSync: (at) => scheduleTaskSync("git_gc", at),
+    scheduleBuildCleanUpSync: (at) => scheduleTaskSync("site_build_gc", at),
     setOrgDatabaseSiteInfo: (dbMeta, summary) =>
       orgDo(dbMeta.orgId).setDatabaseSiteInfo({
         databaseId: dbMeta.databaseId,
@@ -244,7 +249,7 @@ export function createDatabaseStores(input: {
     discardOpsLeaseSync: () => lifecycle.discardOpsLeaseSync(),
     flushUsageOutbox: input.flushUsageOutbox,
     clearConnectionGrants: (dbMeta) => orgDo(dbMeta.orgId).clearConnectionGrants(dbMeta.databaseId),
-    syncSiteSummaryToOrg: (dbMeta) => gitStore.syncSiteSummaryToOrg(dbMeta),
+    syncSiteSummaryToOrg: (dbMeta) => siteCode.siteStore.syncSummaryToOrg(dbMeta),
     resetDatabaseSiteInfo: (dbMeta) => orgDo(dbMeta.orgId).resetDatabaseSiteInfo(dbMeta.databaseId).catch(() => {}),
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
   });
@@ -274,7 +279,8 @@ export function createDatabaseStores(input: {
     bindingsStore: runtime.bindingsStore,
     sessions: runtime.sessions,
     checkpoints,
-    gitStore,
+    siteStore: siteCode.siteStore,
+    siteCodeStorage: siteCode.siteCodeStorage,
     liveQuery: runtime.liveQuery,
     queryRunner: runtime.queryRunner,
     audit: core.audit,
@@ -290,8 +296,8 @@ export function createDatabaseStores(input: {
   return {
     ...core,
     ...runtime,
+    ...siteCode,
     checkpoints,
-    gitStore,
     observability,
     lifecycle,
     scheduleTaskSync,

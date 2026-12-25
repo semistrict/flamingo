@@ -190,8 +190,11 @@ function claimCollectableAssetsSync(
   let meteredBytes = 0;
   const deletedByUploads = ctx.deps.objects.uploads.abortSync(ids);
   ctx.deps.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+  ctx.deps.objects.queueDeletesSync(
+    claimed.map((a) => a.object_key).filter((key) => !deletedByUploads.has(key)),
+    now,
+  );
   for (const a of claimed) {
-    if (!deletedByUploads.has(a.object_key)) ctx.deps.objects.queueDeleteSync(a.object_key, now);
     const size = Math.max(0, Number(a.size_bytes));
     if (size <= 0) continue;
     if (a.status === "staging") {

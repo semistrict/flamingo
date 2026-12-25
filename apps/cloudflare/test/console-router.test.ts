@@ -166,9 +166,9 @@ describe("Source tab locations", () => {
   });
 
   it("lists branches, then tags, then other refs, and a commit being looked at first", () => {
-    const refs = ["refs/flamingo/deploy", "refs/heads/draft", "refs/heads/main", "refs/tags/v1"];
+    const refs = ["refs/notes/commits", "refs/heads/draft", "refs/heads/main", "refs/tags/v1"];
     const labels = (current: string | null) => revisionOptions(refs, current).map((option) => option.label);
-    expect(labels("refs/heads/main")).toEqual(["draft", "main", "tag v1", "flamingo/deploy"]);
+    expect(labels("refs/heads/main")).toEqual(["draft", "main", "tag v1", "notes/commits"]);
     expect(labels("a".repeat(40))[0]).toBe("commit aaaaaaa");
   });
 

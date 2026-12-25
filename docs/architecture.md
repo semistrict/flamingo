@@ -34,8 +34,9 @@ Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /si
   ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> site -> admin/CRUD)
   ├── /mcp: OAuth 2.1-only Streamable HTTP MCP server
   ├── /console/*: Flamingo Console UI (/console, /console/sites/:siteId/:tab, /console/inbox, /console/starred, /console/settings/*)
-  ├── /v1/orgs/:org/sites/:site/git/*: Built-in per-site Git Smart HTTP repository (activates flamingo.rules, indexes, apis/*.jsonc, bindings/*.ts, schedules, triggers on push; serves static files from refs/flamingo/deploy or refs/heads/main)
-  ├── /sites/:orgId/:siteId/*: Hosted site shell (holds the viewer's session) framing Git-deployed static files in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its site's database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
+  ├── /v1/orgs/:org/sites/:site/git/*: Built-in per-site Git Smart HTTP repository (activates flamingo.rules, indexes, apis/*.jsonc, bindings/*.ts, schedules, triggers on push)
+  ├── /v1/orgs/:org/sites/:site/builds/*: Uploads of site builds, for what a site serves that is not in Git (see Site Builds below)
+  ├── /sites/:orgId/:siteId/*: Hosted site shell (holds the viewer's session) framing the site's static files in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its site's database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
   ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools and prompts over the app's MessagePort (`packages/protocol/src/embed.ts`)
   ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client,ui}.js browser bundles
   ├── /v1/orgs/:org/sites/:site/apis/*: Outside API proxy (`apis/*.jsonc`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
@@ -58,7 +59,7 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 | `site_` | Site | `ses_` | First-class Agent Session |
 | `usr_` | Global User | `ast_` | Asset |
 | `mem_` | Org Member | `chk_` | PITR Checkpoint Bookmark |
-| `dk_` | Site data key (`_keys`) | | |
+| `dk_` | Site data key (`_keys`) | `bld_` | [Site build](#site-builds) |
 
 ## Durable Object Operational Rules
 
@@ -75,6 +76,41 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`; `RESTORE_WINDOW_MS` (`packages/protocol/src/restore-window.ts`) is that window, and a checkpoint older than it is refused. Agents can call `site_manage({ action: "checkpoint" })` before bulk mutations and `site_manage({ action: "rollback" })` to restore a bookmark. Every entrypoint rolls back through `rollbackDatabase` (`apps/cloudflare/src/rollback.ts`): `rollbackToCheckpoint` arms the restore (`onNextSessionRestoreBookmark`) and answers; the next entry into that session restarts the object (`ctx.abort()` in the entry hook, as the platform documents after arming a restore), so the old session neither serves nor accepts writes the restore would discard; then `recordRestoredRollback` records the `checkpoint.rollback` audit entry in the restored session (one written before the restart would be restored away), retried with a fresh stub. Object storage is not rolled back and need not be: no object a restorable checkpoint's records can reference is deleted (orphaned files are kept for the whole restore window; see [assets](assets.md#reference-counting--orphan-garbage-collection)).
 5. **10 GB Storage Limit Behavior:** On `SQLITE_FULL`, `DatabaseDO` rejects new writes with `STORAGE_LIMIT_EXCEEDED` (`507`) while allowing `GET`, `LIST`, `DELETE`, and asset/record GC to reclaim space.
 
+
+## Site Builds
+
+Git holds a site's source and configuration.
+What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, such as what `site.build` wrote.
+How builds look to users is in [hosted-sites.md](../apps/cloudflare/src/docs/hosted-sites.md#builds); the wire contract and its limits are in `packages/protocol/src/site-builds.ts`.
+
+**What is live.** The deploy record (`dos/site-deploys.ts`, rows of `_git_meta`) says what is live: a build, or a branch's files. It is the only place that does.
+
+- Publishing a build writes the record in one transaction, so nothing partial is ever served.
+- A push that moves the branch makes the branch's files live, in the push's transaction, if the pushed commit can serve by itself: its `flamingo.jsonc` declares no `site.build`, and its site directory holds a file. Otherwise the live build stays until the next one is published.
+- A push with the header `X-Flamingo-Build-Follows: 1` (`BUILD_FOLLOWS_HEADER`) leaves what is live alone, whatever the commit holds. `flamingo deploy` decides before it pushes whether it will upload a build, and sends the header if so, so that nobody sees the commit without the files Git does not have. If the upload then fails, the old pages stay: the record names the commit they come from, which Git clean-up keeps.
+- `dos/database-site.ts` picks what is live and answers pages from one index of files, whichever holds them (`dos/site-serving.ts`; `dos/git-site-serving.ts` makes a commit's).
+- Both ways of serving leave out the same files (`packages/protocol/src/site-files.ts`: dotfiles, `node_modules`, `site.ignore`). The CLI uses the same function when it collects a build.
+
+**Making a build.** `POST …/builds` lists the files by hash and answers which contents are missing, `POST …/builds/:buildId/files` stores those after checking their hashes, and `POST …/builds/:buildId/publish` makes the complete build live (`ASSET_NOT_UPLOADED` while contents are missing).
+A build made on the server goes through the same store: `SiteBuilds.store`, then `deploy`.
+Whoever may push to the site's repository may make builds, and whoever may read the site may list them.
+A build whose `sourceCommit` does not descend from the deployed commit is refused with `VERSION_CONFLICT` unless `force` is set, and so is one whose commit the site does not have. This is checked when the build is created and again when it is published.
+`site_manage({ action: "publish_build" })` skips that check, since it is an explicit choice of an older build. The record then also keeps the commit that was live before, so the next normal deploy may descend from either.
+
+**Storage** (`dos/site-builds.ts`, its SQL in `dos/site-builds/rows.ts`). `_site_builds` has a row per build, `_site_build_files` its paths and their hashes, and `_site_build_contents` each content once per SHA-256: up to 64 KiB in SQLite, larger ones in R2 through `DatabaseObjects`, encrypted like every other object.
+Git objects are stored, counted towards the organization's storage and credited by the same code (`dos/stored-contents.ts`).
+
+**Clean-up.** The live build and the `KEPT_SITE_BUILDS` (5) others published last are kept.
+Publishing a build deletes the older ones, with the contents no other build uses, and credits their storage.
+An upload that is never published goes after a day, or when `MAX_UNPUBLISHED_SITE_BUILDS` (10) newer ones wait; until then the contents it counts on are kept.
+R2 objects go through the `_object_deletes` queue and outlive the restore window, so a rollback finds the files of the build it brings back.
+
+**CLI 0.7.0 and older** (`dos/legacy-deploy-ref.ts`) know no builds. They push a commit with the site's files to `refs/flamingo/deploy`.
+Such a push is turned into a build and answered as Git would, but the ref is never stored or advertised.
+They push `main` first and without the header above, so for a project without `site.build` whose files are not all in Git, the pages are incomplete between their two pushes, as they were before.
+Sites that still have the ref from before builds existed are moved over once, by themselves, before the first request that needs their files or repository: the ref's commit becomes the first live build, then the ref and the objects only it reached are deleted.
+A full storage quota does not stop the move. If it fails, the site is served from the ref's commit as it is, a request some time later goes on where the move stopped, and anything newly deployed takes the ref's place.
+Nothing outside that module may use the ref.
 
 ## Templates in Every Organization
 

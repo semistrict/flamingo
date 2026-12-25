@@ -184,7 +184,7 @@ Example `flamingo.jsonc`:
   ],
   "site": {
     "dir": "site",
-    // Optional build command run before `deploy` (and `dev` without `--upstream`)
+    // Optional command that generates `dir`, run by `deploy` (and `dev` without `--upstream`)
     // "build": "pnpm build",
     "spa": true,
     "hideChrome": false,
@@ -228,8 +228,8 @@ npx @semistrict/flamingo clone site_your_site ./my-app
 npx @semistrict/flamingo dev ./my-app
 npx @semistrict/flamingo dev preview ./my-app --out page.png
 
-# 3. Commit changes, then deploy (pushes Git source to activate rules/indexes/APIs/bindings/schedules,
-#    runs site.build if configured, and pushes static output to refs/flamingo/deploy)
+# 3. Commit changes, then deploy (pushes Git source, which activates rules/indexes/APIs/bindings/schedules,
+#    then runs site.build if there is one and stores its output as a build)
 git -C ./my-app add -A && git -C ./my-app commit -m "Initial site"
 npx @semistrict/flamingo deploy ./my-app --create --seed
 
@@ -241,6 +241,8 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 ```
 
 - **Standard Git works directly:** `flamingo clone` and `flamingo deploy` configure `origin` and `credential.<url>.helper` (`!npx @semistrict/flamingo git-credential`, in place of any helper set for every host, such as a keychain, which would answer with expired tokens), so plain `git push`, `git pull`, branches, tags, and code review work natively. Non-fast-forward pushes are rejected with `VERSION_CONFLICT` so concurrent edits are never silently overwritten.
+- **What goes live:** without `site.build`, a push to `main` is enough, with `deploy` or plain `git push`. With it, `deploy` stores what the command wrote as a build and makes that live. `site inspect builds` lists the builds and `site publish-build` goes back to one. See [Builds](hosted-sites.md#builds).
+- **What `deploy` prints:** JSON with `build` (`{ id, fileCount, uploadedFiles, … }`) when it stored one. Without `build`, the pushed files themselves are live.
 - **Who can open it:** `deploy` ends by saying who can open the site: anyone signed in to your organization. `npx @semistrict/flamingo org members` lists them.
 - **Browse the repository in the Console:** The Site Inspector's **Source** tab (`/console/sites/<siteId>/source`, or `flamingo open --console --tab source`) shows files, the commit log, what each commit changed, and every branch and tag, and marks the deployed commit. Whoever may clone the site may browse it.
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored in SQLite `_secrets` on the live site) or use `npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>` to generate a one-time secret entry link for a site owner.
@@ -541,6 +543,8 @@ npx @semistrict/flamingo inbox mark-read --all                                  
 
 npx @semistrict/flamingo site inspect --site site_...                                # Inspect collections, routes, APIs & assets
 npx @semistrict/flamingo site inspect git --site site_...                            # Inspect Git URL, refs & last deploy SHA
+npx @semistrict/flamingo site inspect builds --site site_...                         # List stored builds & which one is live
+npx @semistrict/flamingo site publish-build --build-id bld_... --site site_...       # Go back (or forward) to a stored build
 npx @semistrict/flamingo site inspect audit-log --site site_...                      # Per-site control-plane audit log
 npx @semistrict/flamingo site create "billing" --folder fld_...                      # Create a site inside a folder
 npx @semistrict/flamingo site create "Team polls" --template polls                 # Create a site from a template, sample records included

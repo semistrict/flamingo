@@ -58,7 +58,7 @@ export async function inspectOverview(
 
   const activePresence = await deps.liveQuery.listPresence();
 
-  const siteSummary = await deps.gitStore.computeSiteSummary();
+  const siteSummary = await deps.siteStore.computeSummary();
   let initialRecords: DatabaseInspectorOverview["initialRecords"];
   if (opts?.includeInitialRecords) {
     const sorted = [...collections].sort((a, b) => {
@@ -168,7 +168,7 @@ export async function summarizeDatabase(
     )
     .toArray();
 
-  const pages = await deps.gitStore.listSitePages();
+  const pages = await deps.siteStore.listPages();
 
   const apis = deps.pageApis.listIdsSync();
 

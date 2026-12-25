@@ -102,7 +102,7 @@ export async function purgeAllData(
       await state.activeUsageFlush.catch(() => {});
     }
     await deps.assetsStore.purgeAllAssets();
-    await deps.gitStore?.purgeAllGitObjects();
+    await deps.siteCodeStorage.purgeObjects();
     const { returnedOps, returnedStorageBytes, freedUsedStorageBytes, quotaResetsAt } =
       deps.transactionSync(() => {
         const quotaResetsAt = getMetaValue(deps.sql, "quota_resets_at");
@@ -118,13 +118,14 @@ export async function purgeAllData(
             )
             .toArray()[0]?.total ?? 0,
         );
-        const meteredBytes = Number(
+        const assetBytes = Number(
           deps.sql
             .exec<{ total: number }>(
               "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM _assets WHERE status IN ('staged_verified', 'committed', 'orphan')",
             )
             .toArray()[0]?.total ?? 0,
         );
+        const meteredBytes = assetBytes + deps.siteCodeStorage.storedBytesSync();
         const outbox = deps.sql
           .exec<{
             pos_ingress: number;
@@ -178,7 +179,7 @@ export async function purgeAllData(
         deps.bindingsStore.purgeSync();
         deps.sessions.purgeSync();
         deps.checkpoints.purgeSync();
-        deps.gitStore.purgeSync();
+        deps.siteCodeStorage.purgeSync();
         deps.liveQuery.purgeSync();
         deps.keyring.purgeSync();
         if (deps.ftsAvailable()) {

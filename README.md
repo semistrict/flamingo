@@ -22,8 +22,8 @@ Flamingo is a shared backend for apps and agents with real-time documents, file 
 - **Assets.** Uploads and downloads through Worker-signed URLs (in parts above 32 MiB), small
   proxy uploads, atomic find/replace text edits, and ref-counted garbage collection.
 - **Site-first & Git-backed.** Every Flamingo **Site** (`site_...`) has a built-in Git Smart HTTP
-  repository, a sandboxed live app served directly from Git (`refs/flamingo/deploy` or
-  `refs/heads/main`), and an isolated reactive document database (`site.db` / `env.DB`). Pages run
+  repository, a sandboxed live app served from its `main` branch or a stored build, and an
+  isolated reactive document database (`site.db` / `env.DB`). Pages run
   in an opaque-origin, network-less sandbox and reach data only as the viewer, through
   `createSiteClient()`. Security Rules (`flamingo.rules`), indexes, outside APIs (`apis/*.jsonc`),
   stored bindings (`bindings/*.ts`), and schedules live in Git and activate atomically on push;

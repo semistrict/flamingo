@@ -289,7 +289,7 @@ describe("DatabaseDO ephemeral presence rooms", () => {
       dbStub,
       ownerAuth,
       { "/index.html": "<!doctype html><html><body>Quiet</body></html>" },
-      { manifest: { presence: false } },
+      { settings: { presence: false } },
     );
     const quiet = await dbStub.resolveSitePage(ownerAuth, "/");
     expect(quiet?.presence).toBe(false);

@@ -125,7 +125,7 @@ function renderPreview(org: Org, databaseId: string) {
   });
 }
 
-/** A database with a Git-deployed >64 KiB HTML page (R2-encrypted), two other files, and a rendered site preview. */
+/** A database with a deployed >64 KiB HTML page (R2-encrypted), two other files, and a rendered site preview. */
 async function populate(org: Org, databaseId: string, dbStub: DbStub) {
   const html = `<!doctype html><html><head><title>${CANARY}</title></head><body><main>page ${CANARY}</main><!-- ${"p".repeat(66_000)} --></body></html>`;
   await deployTestSiteDo(dbStub, org.owner, { "index.html": html });
@@ -152,7 +152,7 @@ describe("file encryption", () => {
     expect(inline.isError).toBe(false);
     // A file still awaiting its upload.
     const pending = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: 5 })) as AssetIntentResponse;
-    // A text edit of a file asset writes a new file, and updating the Git site writes a new R2-encrypted HTML blob.
+    // A text edit of a file asset writes a new file, and deploying the site again writes its new page.
     const edited = (await dbStub.editRecordAsset(org.owner, {
       path: "files/f1",
       field: "notes",
@@ -355,15 +355,15 @@ describe("file encryption", () => {
     await expectEnvelope(await SELF.fetch(url), 404, "NOT_FOUND");
     expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f1", field: "notes" }))).toMatchObject({ code: "NOT_FOUND" });
 
-    // A page whose R2-backed Git blob object is gone.
-    const gitKeys = await runInDurableObject(dbStub, (_instance, state) =>
+    // A page whose object is gone.
+    const buildKeys = await runInDurableObject(dbStub, (_instance, state) =>
       state.storage.sql
-        .exec<{ object_key: string }>("SELECT object_key FROM _git_objects WHERE object_key IS NOT NULL")
+        .exec<{ object_key: string }>("SELECT object_key FROM _site_build_contents WHERE object_key IS NOT NULL")
         .toArray()
         .map((r) => r.object_key),
     );
-    expect(gitKeys.length).toBeGreaterThan(0);
-    for (const key of gitKeys) await env.ASSETS_BUCKET.delete(key);
+    expect(buildKeys.length).toBeGreaterThan(0);
+    for (const key of buildKeys) await env.ASSETS_BUCKET.delete(key);
     const token = await mintSandboxToken(env, org.owner, databaseId);
     await expectEnvelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`), 404, "NOT_FOUND");
 
@@ -390,7 +390,7 @@ describe("file encryption", () => {
         dbStub,
         org.owner,
         { "index.html": "<p>home</p>", "cached.html": "<p>cached</p>" },
-        { manifest: { cacheControl: "max-age=600" } },
+        { settings: { cacheControl: "max-age=600" } },
       );
       const cached = await page("cached");
       const revalidated = await page("cached", { "If-None-Match": cached.etag! });
@@ -438,7 +438,7 @@ describe("file encryption", () => {
     const two = await page();
     expect(two.text).toBe("two");
 
-    // Back to "one", then written again: content-addressed Git blob OID gives a fresh ETag.
+    // Back to "one", then written again: the ETag is of the content, so it is a fresh one.
     await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
     await write("three");
     const revalidated = await page({ "If-None-Match": two.etag });

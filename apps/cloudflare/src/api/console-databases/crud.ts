@@ -1,13 +1,13 @@
 import { SiteSurfaceSchema, doNames, FlamingoError, siteNotFound } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
-import { isSameOriginRequest } from "../../http.ts";
+import { isSameOriginRequest, methodNotAllowed } from "../../http.ts";
 import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
 import { authorizedCatalog, createDatabase } from "../../site-catalog.ts";
 import { validateSlugInput } from "../../dos/org-slugs.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../../lib/site-url.ts";
 import { renderOrServeSitePreview } from "../../sites/site-preview.ts";
 import { requireApiSession } from "../shared.ts";
-import { methodNotAllowed, requireConsoleDbOwner } from "./auth.ts";
+import { requireConsoleDbOwner } from "./auth.ts";
 
 export interface ConsoleDatabaseSlugResponse {
   databaseId: string;

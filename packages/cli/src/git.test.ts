@@ -44,6 +44,12 @@ async function gitOk(args: string[], cwd: string): Promise<string> {
   return res.stdout.trim();
 }
 
+/** The network, but for a server that takes no builds. */
+const fetchWithoutBuilds: typeof globalThis.fetch = (input, init) =>
+  new URL(input instanceof Request ? input.url : input).pathname.includes("/builds")
+    ? Promise.reject(new TypeError("fetch failed"))
+    : fetch(input, init);
+
 describe("flamingo git-credential, clone, and deploy", () => {
   const dirs: string[] = [];
   const emulators: EmulatorHandle[] = [];
@@ -65,11 +71,12 @@ describe("flamingo git-credential, clone, and deploy", () => {
 
   async function execCli(
     argv: string[],
-    opts: { cwd: string; env: Record<string, string | undefined>; stdinText?: string },
+    opts: { cwd: string; env: Record<string, string | undefined>; stdinText?: string; fetch?: typeof globalThis.fetch },
   ) {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const code = await runCli(argv, {
+      fetch: opts.fetch,
       io: {
         stdout: (m) => stdout.push(m),
         stderr: (m) => stderr.push(m),
@@ -95,23 +102,47 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(res.stdout).toBe("username=flamingo\npassword=flgo_test_secret_token");
   });
 
-  it("runs pages.build, pushes Git source, deploys compiled dist/, clones via `flamingo clone`, and rejects stale concurrent deploys", async () => {
+  /** An emulated site, and what the CLI needs to reach it as its owner. */
+  async function startSite() {
     const dataDir = await makeDir("flamingo-cli-git-data-");
     const configDir = await makeDir("flamingo-cli-git-cfg-");
     const workspace = await makeDir("flamingo-cli-git-ws-");
-
     const emu = await startEmulator({ dataDir, port: 0, siteName: "versioned-site" });
     emulators.push(emu);
-    const owner = emu.asUser("owner");
-
     const baseEnv = {
       ...process.env,
       FLAMINGO_CONFIG_DIR: configDir,
       FLAMINGO_URL: emu.url,
       FLAMINGO_ORG_ID: emu.orgId,
       FLAMINGO_SITE_ID: emu.siteId,
-      FLAMINGO_TOKEN: owner.oauthToken,
+      FLAMINGO_TOKEN: emu.asUser("owner").oauthToken,
     };
+
+    const fetchLiveSiteHtml = async () => {
+      const shellRes = await fetch(emu.siteUrl);
+      expect(shellRes.status).toBe(200);
+      const sandboxMatch = /data-src="(\/sandbox\/[^"]+)"/.exec(await shellRes.text());
+      expect(sandboxMatch).not.toBeNull();
+      const sandboxRes = await fetch(`${emu.url}${sandboxMatch![1]!}`);
+      expect(sandboxRes.status).toBe(200);
+      return sandboxRes.text();
+    };
+    /** Run a CLI command that must succeed, and read the JSON it prints. */
+    const cliJson = async <T>(argv: string[], cwd: string): Promise<T> => {
+      const res = await execCli(argv, { cwd, env: baseEnv });
+      expect(res.code, res.stderr).toBe(0);
+      return JSON.parse(res.stdout) as T;
+    };
+    const remoteRefs = async () => {
+      const authorization = `http.extraHeader=Authorization: Bearer ${baseEnv.FLAMINGO_TOKEN}`;
+      const listed = await gitOk(["-c", authorization, "ls-remote", emu.gitUrl], workspace);
+      return listed.split("\n").map((line) => line.split("\t")[1]);
+    };
+    return { emu, dataDir, workspace, baseEnv, fetchLiveSiteHtml, cliJson, remoteRefs };
+  }
+
+  it("runs site.build, pushes Git source, stores dist/ as a build outside Git, clones via `flamingo clone`, and rejects stale concurrent deploys", async () => {
+    const { emu, dataDir, workspace, baseEnv, fetchLiveSiteHtml, remoteRefs } = await startSite();
 
     // 1. Create a Git repo with source in `src/` and a build script that compiles `src/` -> `dist/` (gitignored).
     const devA = join(workspace, "dev-a");
@@ -158,6 +189,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     const dryRunRes = await execCli(["deploy", "--dry-run"], { cwd: devA, env: baseEnv });
     expect(dryRunRes.code, dryRunRes.stderr).toBe(0);
     const dryRunJson = JSON.parse(dryRunRes.stdout) as { dryRun: boolean; commit: string; siteId: string };
+    expect(dryRunJson).toMatchObject({ wouldPush: true, wouldUploadBuild: true, buildReason: "site.build is set" });
     expect(dryRunJson.dryRun).toBe(true);
     expect(dryRunJson.commit).toBe(v1Sha);
     expect(dryRunJson.siteId).toBe(emu.siteId);
@@ -172,26 +204,17 @@ describe("flamingo git-credential, clone, and deploy", () => {
       deployed: boolean;
       commit: string;
       pushed: boolean;
-      deploy: { commit: string };
+      build: { id: string };
+      deploy: { commit: string; ref: string | null; buildId: string | null };
     };
     expect(deploy1Json.deployed).toBe(true);
     expect(deploy1Json.pushed).toBe(true);
     expect(deploy1Json.commit).toBe(v1Sha);
-    expect(deploy1Json.deploy.commit).toBe(v1Sha);
+    expect(deploy1Json.build).toMatchObject({ sourceCommit: v1Sha, live: true, fileCount: 1, uploadedFiles: 1 });
+    expect(deploy1Json.deploy).toMatchObject({ commit: v1Sha, ref: null, buildId: deploy1Json.build.id });
     // It ends with who the link is for.
     expect(deploy1.stderr.split("\n").at(-1)).toBe("Anyone signed in to Local Emulator Org can open this.");
     expect(JSON.parse(deploy1.stdout)).toMatchObject({ access: "Anyone signed in to Local Emulator Org can open this." });
-
-    const fetchLiveSiteHtml = async () => {
-      const shellRes = await fetch(emu.siteUrl);
-      expect(shellRes.status).toBe(200);
-      const shellHtml = await shellRes.text();
-      const sandboxMatch = /data-src="(\/sandbox\/[^"]+)"/.exec(shellHtml);
-      expect(sandboxMatch).not.toBeNull();
-      const sandboxRes = await fetch(`${emu.url}${sandboxMatch![1]!}`);
-      expect(sandboxRes.status).toBe(200);
-      return sandboxRes.text();
-    };
 
     // Verify compiled site is live on the emulator.
     expect(await fetchLiveSiteHtml()).toContain("Version 1 from Git");
@@ -204,6 +227,10 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(cloneJson.cloned).toBe(true);
     expect(cloneJson.gitUrl).toBe(emu.gitUrl);
     expect(await readFile(join(devB, "src/message.txt"), "utf8")).toBe("Version 1 from Git");
+    // Git has the source, and nothing of the build.
+    expect(new Set(await remoteRefs())).toEqual(new Set(["HEAD", "refs/heads/main"]));
+    expect((await gitOk(["ls-tree", "-r", "--name-only", "origin/main"], devB)).split("\n")).not.toContain("dist/index.html");
+    expect(await gitOk(["rev-list", "--all", "--count"], devB)).toBe("1");
     const linkCfg = JSON.parse(await readFile(join(devB, ".flamingo.json"), "utf8")) as { site: string };
     expect(linkCfg.site).toBe(emu.siteId);
     // Plain `git` asks Flamingo alone: the empty value drops a keychain set for every host, which would answer with an expired token.
@@ -244,7 +271,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(seen.stderr).not.toContain("nobody has looked");
     expect(JSON.parse(seen.stdout)).not.toHaveProperty("next");
 
-    // 7. Committing a >2 MiB media file fails early in `flamingo deploy` with $asset guidance.
+    // 6. Committing a >2 MiB media file fails early in `flamingo deploy` with $asset guidance.
     const bigDir = await makeDir("flamingo-big-media-");
     await mkdir(join(bigDir, "site"), { recursive: true });
     await writeFile(join(bigDir, "flamingo.jsonc"), JSON.stringify({ schemaVersion: 1, name: "big-media", site: { dir: "site" } }));
@@ -264,5 +291,144 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(bigErr.error.message).toContain("site/demo.mp4");
     expect(bigErr.error.message).toContain("$asset");
     expect(bigErr.error.hint).toContain("assets put");
+  });
+
+  it("deploys a project without site.build by the push alone, and uploads a build when Git holds something else", async () => {
+    const { workspace, fetchLiveSiteHtml, cliJson, remoteRefs } = await startSite();
+    type Deployed = { build?: { id: string }; deploy: { commit: string; ref: string | null; buildId: string | null } };
+
+    const project = join(workspace, "plain");
+    const page = join(project, "site/index.html");
+    await mkdir(join(project, "site"), { recursive: true });
+    await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "plain", site: { dir: "site" } }));
+    await writeFile(page, "<!doctype html><h1>Committed</h1>");
+    await gitOk(["init", "-b", "main"], project);
+    await gitOk(["add", "-A"], project);
+    await gitOk(["commit", "-m", "page"], project);
+    const commit = await gitOk(["rev-parse", "HEAD"], project);
+
+    expect(await cliJson(["deploy", "--dry-run"], project)).toMatchObject({ wouldPush: true, wouldUploadBuild: false });
+    const pushed = await cliJson<Deployed>(["deploy"], project);
+    expect(pushed).not.toHaveProperty("build");
+    expect(pushed.deploy).toMatchObject({ commit, ref: "refs/heads/main", buildId: null });
+    expect(await fetchLiveSiteHtml()).toContain("Committed");
+    expect(await cliJson(["site", "inspect", "builds"], project)).toEqual({ liveBuildId: null, builds: [] });
+
+    await writeFile(page, "<!doctype html><h1>Not committed</h1>");
+    const dirty = await cliJson<Deployed>(["deploy", "--allow-dirty"], project);
+    expect(dirty.deploy).toMatchObject({ commit, ref: null, buildId: dirty.build!.id });
+    expect(await fetchLiveSiteHtml()).toContain("Not committed");
+    expect(new Set(await remoteRefs())).toEqual(new Set(["HEAD", "refs/heads/main"]));
+
+    // The site already has the commit, so pushing it again cannot replace the build that is live.
+    await gitOk(["checkout", "--", "site/index.html"], project);
+    expect(await cliJson<Deployed>(["deploy"], project)).toHaveProperty("build.live", true);
+    expect(await fetchLiveSiteHtml()).toContain("Committed");
+
+    // A new commit goes live by its push again.
+    await writeFile(page, "<!doctype html><h1>Second commit</h1>");
+    await gitOk(["commit", "-am", "second"], project);
+    const second = await cliJson<Deployed>(["deploy"], project);
+    expect(second).not.toHaveProperty("build");
+    expect(second.deploy).toMatchObject({ ref: "refs/heads/main", buildId: null });
+    expect(await fetchLiveSiteHtml()).toContain("Second commit");
+  });
+
+  it.each([
+    { layout: "a page Git ignores", projectDir: ".", ignored: "site/app.js\n" },
+    { layout: "a project below the top of its repository", projectDir: "app", ignored: "" },
+  ])("keeps the old pages until the build of $layout is stored", async ({ projectDir, ignored }) => {
+    const { workspace, baseEnv, fetchLiveSiteHtml, cliJson } = await startSite();
+    const repo = join(workspace, "repo");
+    const project = join(repo, projectDir);
+    await mkdir(join(project, "site"), { recursive: true });
+    await writeFile(join(repo, ".gitignore"), ignored);
+    await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "partial", site: { dir: "site" } }));
+    await writeFile(join(project, "site/app.js"), "");
+    await gitOk(["init", "-b", "main"], repo);
+    const commitPage = async (text: string) => {
+      await writeFile(join(project, "site/index.html"), `<!doctype html><h1>${text}</h1><script src="./app.js"></script>`);
+      await gitOk(["add", "-A"], repo);
+      await gitOk(["commit", "-m", text], repo);
+    };
+    /** Deploy while the server cannot be reached for builds. */
+    const deployWithoutUpload = async () => {
+      const res = await execCli(["deploy", "--json-errors"], {
+        cwd: project,
+        env: baseEnv,
+        fetch: fetchWithoutBuilds,
+      });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("UPSTREAM_UNAVAILABLE");
+    };
+
+    await commitPage("First");
+    await cliJson(["deploy"], project);
+    expect(await fetchLiveSiteHtml()).toContain("First");
+
+    await commitPage("Second");
+    await deployWithoutUpload();
+    expect(await fetchLiveSiteHtml()).toContain("First");
+
+    await cliJson(["deploy"], project);
+    expect(await fetchLiveSiteHtml()).toContain("Second");
+  });
+
+  it("keeps serving the old commit from Git while the first build is under way, and finishes with the next deploy", async () => {
+    const { workspace, baseEnv, fetchLiveSiteHtml, cliJson } = await startSite();
+    const project = join(workspace, "plain");
+    const page = join(project, "site/index.html");
+    await mkdir(join(project, "site"), { recursive: true });
+    await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "plain", site: { dir: "site" } }));
+    await writeFile(page, "<!doctype html><h1>First</h1>");
+    await gitOk(["init", "-b", "main"], project);
+    await gitOk(["add", "-A"], project);
+    await gitOk(["commit", "-m", "first"], project);
+    expect(await cliJson(["deploy"], project)).not.toHaveProperty("build");
+
+    await writeFile(page, "<!doctype html><h1>Second</h1>");
+    await gitOk(["commit", "-am", "second"], project);
+    await writeFile(join(project, "site/extra.html"), "not committed");
+    const failed = await execCli(["deploy", "--allow-dirty"], {
+      cwd: project,
+      env: baseEnv,
+      fetch: fetchWithoutBuilds,
+    });
+    expect(failed.code).toBe(1);
+    expect(await fetchLiveSiteHtml()).toContain("First");
+
+    // Nothing is left that needs a build, but the branch has moved already: pushing again would change nothing.
+    await rm(join(project, "site/extra.html"));
+    expect(await cliJson(["deploy"], project)).toHaveProperty("build.live", true);
+    expect(await fetchLiveSiteHtml()).toContain("Second");
+  });
+
+  it("goes back to an earlier build, and deploys normally after that", async () => {
+    const { workspace, fetchLiveSiteHtml, cliJson } = await startSite();
+    const project = join(workspace, "built");
+    await mkdir(project, { recursive: true });
+    const build = "node -e \"const fs=require('fs');fs.mkdirSync('dist',{recursive:true});fs.copyFileSync('page.html','dist/index.html')\"";
+    await writeFile(join(project, ".gitignore"), "dist/\n");
+    await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "built", site: { dir: "dist", build } }));
+    await gitOk(["init", "-b", "main"], project);
+
+    const deployPage = async (text: string) => {
+      await writeFile(join(project, "page.html"), `<!doctype html><h1>${text}</h1>`);
+      await gitOk(["add", "-A"], project);
+      await gitOk(["commit", "-m", text], project);
+      const { build } = await cliJson<{ build: { id: string } }>(["deploy"], project);
+      expect(await fetchLiveSiteHtml()).toContain(text);
+      return build.id;
+    };
+    const first = await deployPage("First build");
+    const second = await deployPage("Second build");
+
+    expect(await cliJson(["site", "publish-build", "--build-id", first], project)).toMatchObject({ id: first, live: true });
+    expect(await fetchLiveSiteHtml()).toContain("First build");
+    const kept = await cliJson<{ liveBuildId: string; builds: Array<{ id: string }> }>(["site", "inspect", "builds"], project);
+    expect(kept.liveBuildId).toBe(first);
+    expect(kept.builds.map((b) => b.id).sort()).toEqual([first, second].sort());
+
+    await deployPage("Third build");
   });
 });

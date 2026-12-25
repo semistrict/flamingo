@@ -21,24 +21,3 @@ export async function requireConsoleDbOwner(
     db: env.DATABASE_DO.getByName(doNames.site(session.orgId, databaseId)),
   };
 }
-
-export function methodNotAllowed(allow: string, method: string): Response {
-  return Response.json(
-    {
-      error: {
-        code: "METHOD_NOT_ALLOWED",
-        message: `HTTP method '${method}' is not allowed on this endpoint.`,
-        retryable: false,
-        details: { method, allow },
-        hint: `Use one of the allowed methods: ${allow}.`,
-      },
-    },
-    {
-      status: 405,
-      headers: {
-        Allow: allow,
-        "Cache-Control": "no-store",
-      },
-    },
-  );
-}

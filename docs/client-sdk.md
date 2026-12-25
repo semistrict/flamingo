@@ -20,7 +20,7 @@ const db = createClient({
 ```
 
 ### Hosted Site Client (`createSiteClient`)
-Pages served from a site's Git repository (`refs/flamingo/deploy` or `refs/heads/main`) run in a sandboxed iframe with no network access and no cookies. Flamingo's shell page frames them and is their only channel out: `createSiteClient()` performs a `postMessage` handshake, receives a `MessagePort`, and speaks Cap'n Web RPC to the shell's `SiteBridge`, which acts as the signed-in org-member viewer within this one site (`root.site()`: data plane only, no admin, no `flamingo:` writes; unauthenticated and cross-org callers are rejected).
+A site's pages run in a sandboxed iframe with no network access and no cookies. Flamingo's shell page frames them and is their only channel out: `createSiteClient()` performs a `postMessage` handshake, receives a `MessagePort`, and speaks Cap'n Web RPC to the shell's `SiteBridge`, which acts as the signed-in org-member viewer within this one site (`root.site()`: data plane only, no admin, no `flamingo:` writes; unauthenticated and cross-org callers are rejected).
 ```ts
 import { createSiteClient } from '/__flamingo/client.js';
 
