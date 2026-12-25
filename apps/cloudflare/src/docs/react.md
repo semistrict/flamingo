@@ -358,7 +358,7 @@ const tasks = useLive("tasks", { orderBy: [{ field: "rank", dir: "asc" }], limit
 </Board>
 ```
 
-- **It works** by mouse, by finger (a phone scrolls as usual) and by keyboard, with a handle on each item. Do not write drag and drop yourself.
+- **It works** by mouse, by finger (a phone scrolls as usual) and by keyboard: each item has a handle, where the space bar picks it up and drops it, and the arrow keys move it one place or one column, into empty columns too. Do not write drag and drop yourself, nor another way to move items by keyboard.
 - **`onMove`** stores the new place and returns the write. `previous` and `next` are the item's new neighbors, undefined at an end. The item stays where it was dropped until the write is done, and goes back with a message if it fails.
 - **`rankBetween(previous, next)`** gives a text that sorts between two others, so a move writes one record, and the query sorts by it. Give each new record one: `rankBetween(tasks.records.at(-1)?.data.rank, null)` puts it last. Records without a rank need one first, in order. Do not store positions such as 1, 2, 3.
 - **A column** may also have an `icon` and `actions`, such as a button that adds an item. A board that sorts by something else, such as a date, stores only the column.

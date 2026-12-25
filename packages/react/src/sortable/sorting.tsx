@@ -1,10 +1,12 @@
 import { move } from "@dnd-kit/helpers";
+import { isKeyboardEvent } from "@dnd-kit/dom/utilities";
 import { DragDropProvider, type DragDropEventHandlers } from "@dnd-kit/react";
 import { useState, type ReactNode } from "react";
 import { useAction } from "../hooks/use-action.ts";
 import { useLatest } from "../hooks/use-latest.ts";
-import { isSamePosition, positionOf, withItemAt, type Columns, type Identified, type Position } from "./arrange.ts";
+import { isSamePosition, positionOf, stepFrom, withItemAt, type Columns, type Identified, type Position } from "./arrange.ts";
 import { PLUGINS, SENSORS } from "./dragging.ts";
+import { directionOf, followToPlace } from "./keyboard.ts";
 
 /** Where an item went: the column, and its neighbors there. */
 export interface Move<T extends Identified> {
@@ -34,10 +36,24 @@ export function Sorting<T extends Identified>({ columns, onMove, describe, child
 
   const say = (what: string, columns: Columns<T>, at: Position | null) => at && setMessage(`${what}${describe(at, columns[at.column]!.length)}`);
 
-  const handlers: Pick<DragDropEventHandlers, "onDragStart" | "onDragOver" | "onDragEnd"> = {
-    onDragStart({ operation: { source } }) {
+  const handlers: Pick<DragDropEventHandlers, "onDragStart" | "onDragMove" | "onDragOver" | "onDragEnd"> = {
+    onDragStart({ operation: { source, activatorEvent } }, manager) {
       const { shown } = latest.current;
+      if (isKeyboardEvent(activatorEvent)) manager.collisionObserver.disable();
       say("Picked up. ", shown, positionOf(shown, String(source?.id)));
+    },
+    onDragMove(event, manager) {
+      if (!isKeyboardEvent(event.nativeEvent)) return;
+      // Dnd kit would go to the nearest item in that direction, past an empty column.
+      event.preventDefault();
+      const { shown } = latest.current;
+      const from = positionOf(shown, String(event.operation.source?.id));
+      const direction = directionOf(event.by ?? {});
+      const next = from && direction && stepFrom(shown, from, direction);
+      if (!next || isSamePosition(next, from)) return;
+      setPosition(next);
+      say("", withItemAt(shown, next), next);
+      void followToPlace(manager);
     },
     onDragOver(event) {
       const { shown } = latest.current;
@@ -49,7 +65,8 @@ export function Sorting<T extends Identified>({ columns, onMove, describe, child
       setPosition(next);
       say("", moved, next);
     },
-    onDragEnd({ operation: { source }, canceled }) {
+    onDragEnd({ operation: { source }, canceled }, manager) {
+      manager.collisionObserver.enable();
       const { columns, shown } = latest.current;
       const id = String(source?.id);
       const from = positionOf(columns, id);

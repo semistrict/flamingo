@@ -68,6 +68,14 @@ export async function sortByMouseAndKeyboard({ page, frame }: Opened, report: Re
   if (!(await moved.textContent())!.endsWith("doing")) report(`sortable: the arrow keys give ${await moved.textContent()}`);
   if (!/^Dropped\. Doing, [12] of 2$/.test((await frame.locator(".fl-sortable-status").first().textContent())!)) report(`sortable: a screen reader hears ${await frame.locator(".fl-sortable-status").first().textContent()}`);
 
+  for (const [name, key] of [["Buy", "ArrowLeft"], ["Choose", "ArrowRight"], ["Sand", "ArrowLeft"]] as const) {
+    await card(frame, name).getByRole("button", { name: "Move" }).focus();
+    await press("Space", key, "Space");
+  }
+  await expectText(page, moved, "Sand - - doing", "an arrow key towards an empty column between full ones", report);
+  await press("Space", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowDown", "Space");
+  if (!(await moved.textContent())!.endsWith("done")) report(`sortable: arrow keys to and fro give ${await moved.textContent()}`);
+
   const steps = frame.getByRole("list", { name: "Steps" }).getByRole("listitem");
   await card(frame, "One").getByRole("button", { name: "Move" }).focus();
   await press("Space", "ArrowDown", "Space");

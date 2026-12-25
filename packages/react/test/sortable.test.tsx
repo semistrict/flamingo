@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Board, rankBetween, SortableList } from "../src/sortable/index.ts";
 import { renderApp } from "./support/render-app.tsx";
-import { positionOf, withItemAt } from "../src/sortable/arrange.ts";
+import { positionOf, stepFrom, withItemAt, type Direction } from "../src/sortable/arrange.ts";
 
 describe("rankBetween", () => {
   it("sorts before, between and after what is there", () => {
@@ -45,6 +45,16 @@ describe("moving an item", () => {
     expect(ids(withItemAt(columns, { id: "a", column: "todo", index: 1 }))).toEqual({ todo: "ba", done: "c" });
     expect(ids(withItemAt(columns, { id: "a", column: "done", index: 1 }))).toEqual({ todo: "b", done: "ca" });
     expect(positionOf(columns, "c")).toEqual({ id: "c", column: "done", index: 0 });
+  });
+
+  it("goes one place or one column at a time by keyboard, into empty columns too", () => {
+    const columns = { todo: [{ id: "a" }, { id: "b" }], doing: [], done: [{ id: "c" }] };
+    const step = (id: string, direction: Direction) => {
+      const { column, index } = stepFrom(columns, positionOf(columns, id)!, direction);
+      return `${column} ${index}`;
+    };
+    expect([step("a", "down"), step("b", "down"), step("b", "up"), step("a", "up")]).toEqual(["todo 1", "todo 1", "todo 0", "todo 0"]);
+    expect([step("b", "right"), step("c", "left"), step("a", "left"), step("c", "right")]).toEqual(["doing 0", "doing 0", "todo 0", "done 0"]);
   });
 
   it("leaves all as it is once the item or the column is gone", () => {
