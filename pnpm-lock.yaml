@@ -197,6 +197,12 @@ importers:
         specifier: ^0.13.1
         version: 0.13.1
     devDependencies:
+      '@flamingo/declarations':
+        specifier: workspace:*
+        version: link:../declarations
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -238,6 +244,22 @@ importers:
       fast-check:
         specifier: ^5.0.1
         version: 5.0.1
+
+  packages/declarations:
+    dependencies:
+      rolldown:
+        specifier: ^1.4.0
+        version: 1.4.0
+      rolldown-plugin-dts:
+        specifier: ~0.30.5
+        version: 0.30.5(rolldown@1.4.0)(typescript@7.0.2)
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
 
   packages/emulator:
     dependencies:
@@ -415,6 +437,9 @@ importers:
       '@flamingo/core':
         specifier: workspace:*
         version: link:../core
+      '@flamingo/declarations':
+        specifier: workspace:*
+        version: link:../declarations
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -454,12 +479,6 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
-      rolldown:
-        specifier: ^1.4.0
-        version: 1.4.0
-      rolldown-plugin-dts:
-        specifier: ~0.30.5
-        version: 0.30.5(rolldown@1.4.0)(typescript@7.0.2)
       typescript:
         specifier: ^7.0.2
         version: 7.0.2

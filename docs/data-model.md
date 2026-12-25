@@ -87,7 +87,7 @@ Use `$op` values inside `update` / `patch` mutations to avoid read-modify-write 
 
 ## Querying
 
-Queries accept a structured JSON AST (identical across HTTP, MCP `records_query`, LiveQuery, and `@flamingo/client`):
+Queries accept a structured JSON AST (identical across HTTP, MCP `records_query`, LiveQuery, and `@semistrict/flamingo-client`):
 
 ```json
 {

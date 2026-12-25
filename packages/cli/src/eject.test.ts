@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { parseJsonc } from "@flamingo/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import cloudflare from "../../../apps/cloudflare/package.json" with { type: "json" };
+import client from "../../client/package.json" with { type: "json" };
 import react from "../../react/package.json" with { type: "json" };
 import cli from "../package.json" with { type: "json" };
 import { runCli } from "./cli.ts";
@@ -176,8 +177,8 @@ describe("flamingo eject", () => {
   });
 
   it("writes the versions this Flamingo is made with", () => {
-    // `flamingo/react` is released with the CLI, at its version.
-    expect(react.version).toBe(cli.version);
+    // `flamingo/react` and the client are released with the CLI, at its version.
+    expect([react.version, client.version]).toEqual([cli.version, cli.version]);
     expect(cloudflare.devDependencies).toMatchObject(TOOL_VERSIONS);
     expect(react.devDependencies).toMatchObject(TYPE_VERSIONS);
   });

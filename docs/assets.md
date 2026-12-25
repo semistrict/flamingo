@@ -42,7 +42,7 @@ Every file is limited to **5 GiB** (`MAX_ASSET_BYTES`, `packages/protocol/src/li
 | B, proxy | `< 1 MiB` | one `POST` with the bytes |
 
 ### Mode A: Two-Phase Upload (Default)
-Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. The Worker streams the bytes into R2 (never through `DatabaseDO` memory), under the object's key.
+Used by browsers, `@semistrict/flamingo-client`, and agents handling files ≥ 1 MiB. The Worker streams the bytes into R2 (never through `DatabaseDO` memory), under the object's key.
 
 1. **Create Upload Intent:** `POST /v1/orgs/:org/sites/:site/assets/intents`
    ```json
@@ -102,7 +102,7 @@ A file larger than one part (`UPLOAD_PART_BYTES`, 32 MiB, `apps/cloudflare/src/a
 - **Written once:** completing removes the upload's rows, so a late part, a second completion, an abort or any request once the file is committed fails with `NOT_FOUND`, and storage refuses a part or completion for an upload that is no longer in progress. The single-request `PUT` path refuses a file uploaded in parts. A completion that loses a race (the file moved, expired or was aborted while R2 assembled it) deletes the assembled object and fails.
 - **Interrupted completion:** R2 assembling the object and the transaction recording it are separate steps. If the object restarts between them the upload still looks open: a retried completion finds the storage upload gone and the object there with the file's exact size (only this upload writes the file's object), and completes with it; an abort deletes it (above); a record committing the file verifies it and ends the upload. No object is ever left that no row or queued deletion names.
 - **Expiry:** the URLs and the file's staging row live 15 minutes plus 1 minute per part beyond the first (about 3 hours for 5 GiB, a sustained rate of at least about 0.5 MB/s). An upload left unfinished is aborted with its file by asset GC when the intent expires.
-- **Clients:** `uploadIntentBody` (`packages/protocol/src/asset-upload.ts`) carries out any intent; `@flamingo/client`, the hosted-site shell (`createSiteClient()`) and the `flamingo` CLI use it. It sends 4 parts at a time, retries a part up to 3 times when its request fails in a way that may pass (network error, `408`, `429`, `5xx`, which includes `storage_failed`; never a `4xx` such as `part_size_mismatch`), aborts the upload when one cannot be sent, and reads a `Blob` (a browser `File`, or a local file the CLI opens with `openAsBlob`) part by part.
+- **Clients:** `uploadIntentBody` (`packages/protocol/src/asset-upload.ts`) carries out any intent; `@semistrict/flamingo-client`, the hosted-site shell (`createSiteClient()`) and the `flamingo` CLI use it. It sends 4 parts at a time, retries a part up to 3 times when its request fails in a way that may pass (network error, `408`, `429`, `5xx`, which includes `storage_failed`; never a `4xx` such as `part_size_mismatch`), aborts the upload when one cannot be sent, and reads a `Blob` (a browser `File`, or a local file the CLI opens with `openAsBlob`) part by part.
 
 ### Mode B: Single-Step Proxy Upload (Small Artifacts `< 1 MiB`)
 Designed for runtime agents and MCP tool workflows uploading small artifacts (JSON outputs, screenshots, patches) in one round-trip:

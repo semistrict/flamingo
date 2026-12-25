@@ -77,7 +77,7 @@ export function ApiKeysPanel({ sessionId, trackRequest }: ApiKeysPanelProps) {
         </CardTitle>
         <CardDescription>
           Create an API key (<code className="font-mono text-xs">flg_…</code>) for{" "}
-          <code className="font-mono text-xs">@flamingo/client</code>. Note:{" "}
+          <code className="font-mono text-xs">@semistrict/flamingo-client</code>. Note:{" "}
           <code className="font-mono text-xs">/mcp</code> and the CLI use OAuth 2.1 tokens instead.
         </CardDescription>
       </CardHeader>

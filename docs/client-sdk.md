@@ -1,12 +1,12 @@
-# TypeScript Client SDK (`@flamingo/client`)
+# TypeScript Client SDK (`@semistrict/flamingo-client`)
 
-`@flamingo/client` is a universal TypeScript SDK (Browser, Node, Bun, Deno, Cloudflare Workers) built on **`capnweb`** object-capability RPC (promise pipelining over HTTP batch), standard `fetch` for binary uploads (`<1 MiB` in one request; larger files through an upload intent, in parts with bounded concurrency and retries when it says so, reading a `File`/`Blob` part by part), and `WebSocket` for hibernating LiveQuery.
+`@semistrict/flamingo-client` is a universal TypeScript SDK (Browser, Node, Bun, Deno, Cloudflare Workers) built on **`capnweb`** object-capability RPC (promise pipelining over HTTP batch), standard `fetch` for binary uploads (`<1 MiB` in one request; larger files through an upload intent, in parts with bounded concurrency and retries when it says so, reading a `File`/`Blob` part by part), and `WebSocket` for hibernating LiveQuery.
 
 ## Client Initialization
 
 ### Direct Client (`createClient`)
 ```ts
-import { createClient, Asset, op, ref, siteRef } from '@flamingo/client';
+import { createClient, Asset, op, ref, siteRef } from '@semistrict/flamingo-client';
 
 const db = createClient({
   url: 'https://api.flamingo.dev',
@@ -246,7 +246,7 @@ await db.sessions.close(session.id);
 All SDK methods throw `FlamingoError`, a typed subclass of `Error` matching [docs/errors.md](errors.md):
 
 ```ts
-import { isFlamingoError } from '@flamingo/client';
+import { isFlamingoError } from '@semistrict/flamingo-client';
 
 try {
   await tasks.update(id, { status: 'done' }, { ifVersion: 2 });

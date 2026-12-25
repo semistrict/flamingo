@@ -406,7 +406,7 @@ For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.
 
 const REALTIME_SKILL = `---
 name: flamingo-realtime
-description: Subscribe to Flamingo LiveQuery streams and recursive subtrees from the CLI (long-polling, bounded windows, gapless resume) or @flamingo/client.
+description: Subscribe to Flamingo LiveQuery streams and recursive subtrees from the CLI (long-polling, bounded windows, gapless resume) or @semistrict/flamingo-client.
 ---
 
 # Flamingo Realtime & Watch Skill

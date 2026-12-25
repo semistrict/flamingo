@@ -84,14 +84,14 @@ CLI authentication is OAuth 2.1 like every other `/mcp` client: `npx @semistrict
 
 `pnpm build:cli` bundles the Node.js entrypoint, dependencies, and embedded guides into `packages/cli/dist/flamingo.tgz`.
 
-A release publishes two npm packages at the same version: `@semistrict/flamingo-react` (`packages/react/dist-package`), then `@semistrict/flamingo`, whose `eject` writes the first into projects.
+A release publishes three npm packages at the same version: `@semistrict/flamingo-react` (`packages/react/dist-package`), `@semistrict/flamingo-client` (`packages/client/dist-package`), then `@semistrict/flamingo`, whose `eject` writes the first into projects.
 
 1. Deploy the server first: a new CLI may write settings into `flamingo.jsonc` that an older server refuses.
-2. Set the new version in both `packages/cli/package.json` and `packages/react/package.json` (a CLI test compares them).
+2. Set the new version in `packages/cli/package.json`, `packages/react/package.json` and `packages/client/package.json` (a CLI test compares them).
 3. Push a matching `cli-vX.Y.Z` tag, which runs `release-cli.yml`.
 
-The workflow has to be the trusted publisher of both packages in the registry (repository `semistrict/flamingo`, workflow `release-cli.yml`).
-To publish by hand, run `pnpm publish <path> --access public` for `./packages/react/dist-package` and then for `./packages/cli/dist/flamingo.tgz`.
+The workflow has to be the trusted publisher of all three packages in the registry (repository `semistrict/flamingo`, workflow `release-cli.yml`).
+To publish by hand, run `pnpm publish <path> --access public` for `./packages/react/dist-package`, `./packages/client/dist-package` and then for `./packages/cli/dist/flamingo.tgz`.
 
 ## Agent Workflow Pattern (Recommended Loop)
 

@@ -27,7 +27,7 @@ flowchart TB
   rules --> db
 ```
 
-- **Direct access** is anything a caller does with its own credential: MCP's `records_*` tools, `@flamingo/client` queries and writes, `env.DB` in a page or in agent code, realtime subscriptions. Security Rules check each request ([Permissions & Security Rules](auth-and-permissions.md)).
+- **Direct access** is anything a caller does with its own credential: MCP's `records_*` tools, `@semistrict/flamingo-client` queries and writes, `env.DB` in a page or in agent code, realtime subscriptions. Security Rules check each request ([Permissions & Security Rules](auth-and-permissions.md)).
 - **Through a binding**, a caller calls a binding's methods (`env.TRACKER.issue("ENG-104").move("done")`). Rules decide only whether the caller may use the binding at all; what the binding then reads and writes is up to its code ([Code & Stored Bindings](code.md)).
 
 ## Who Is Asking

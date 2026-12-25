@@ -142,7 +142,7 @@ export const DOCS = [
   },
   {
     slug: "client-sdk",
-    title: "TypeScript SDK (@flamingo/client)",
+    title: "TypeScript SDK (@semistrict/flamingo-client)",
     section: "SDK & Reference",
     description:
       "API reference for createSiteClient, createClient, Standard Schema typing, batches, Asset helpers, and admin().",

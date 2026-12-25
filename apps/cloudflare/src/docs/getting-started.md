@@ -78,14 +78,14 @@ If you're running a headless or scheduled agent outside an interactive coding ha
 
 1. Open **Settings → Agents** in the Flamingo Console (`/console/settings/agents`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
 2. Exchange its client credentials at `POST /oauth/token` for an OAuth 2.1 bearer token.
-3. Connect over `/mcp` or install `@flamingo/client`:
+3. Connect over `/mcp` or install `@semistrict/flamingo-client`:
 
 ```bash
-pnpm add @flamingo/client
+pnpm add @semistrict/flamingo-client
 ```
 
 ```ts
-import { createClient, op } from "@flamingo/client";
+import { createClient, op } from "@semistrict/flamingo-client";
 
 const db = createClient({
   url: "https://flamingo.semistrict.com",

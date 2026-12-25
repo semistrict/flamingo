@@ -8,7 +8,7 @@ wss://flamingo.semistrict.com/v1/orgs/<orgId>/sites/<siteId>/realtime
 
 ## Reactive LiveQuery Store (`live` & `liveTree`)
 
-Prefer `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)`, over manual event callbacks. `@flamingo/client` multiplexes all live queries over a single WebSocket, maintains `orderBy` sorting across live transitions, auto-reconnects with gapless `afterSeq` catch-up, auto-resyncs on `SUBSCRIPTION_OVERFLOW`, hydrates cached snapshots from the shell's scoped IndexedDB in hosted pages, and applies optimistic local mutations across every matching query with automatic rollback on error:
+Prefer `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)`, over manual event callbacks. `@semistrict/flamingo-client` multiplexes all live queries over a single WebSocket, maintains `orderBy` sorting across live transitions, auto-reconnects with gapless `afterSeq` catch-up, auto-resyncs on `SUBSCRIPTION_OVERFLOW`, hydrates cached snapshots from the shell's scoped IndexedDB in hosted pages, and applies optimistic local mutations across every matching query with automatic rollback on error:
 
 ```ts
 const openTasks = db.collection("tasks").live({
@@ -111,7 +111,7 @@ Flamingo never silently drops live updates on a noisy or huge subscription:
 
 - **Live rate-limit overflow (`reason: "rate_limit"`):** Every subscription enforces a per-second delivery cap (`maxEventsPerSecond`, default `250`, max `1000`). If a burst exceeds the cap, excess events are skipped and Flamingo sends an `overflow` frame reporting the exact `skipped` count with `resyncRequired: true`.
 - **Expired reconnect backlog (`reason: "backlog_expired"`):** If you reconnect with `afterSeq` older than the retained change log window, Flamingo sends an `overflow` frame with `reason: "backlog_expired"` and the number of missed changes.
-- **Client behavior (`@flamingo/client`):** If you provide `onOverflow`, it receives `{ subId, seq, skipped, reason, message, resyncRequired }`. If you omit `onOverflow`, `@flamingo/client` raises a `FlamingoError("SUBSCRIPTION_OVERFLOW", ...)` to `onError` (or throws if neither handler is attached) so stale state is never silently ignored.
+- **Client behavior (`@semistrict/flamingo-client`):** If you provide `onOverflow`, it receives `{ subId, seq, skipped, reason, message, resyncRequired }`. If you omit `onOverflow`, `@semistrict/flamingo-client` raises a `FlamingoError("SUBSCRIPTION_OVERFLOW", ...)` to `onError` (or throws if neither handler is attached) so stale state is never silently ignored.
 
 ## Security & Reconnect Catch-Up
 
@@ -142,7 +142,7 @@ Agents connected over `/mcp` (where long-lived WebSockets are not available) can
 
 ## WebSocket Protocol Frames
 
-If you connect directly over WebSockets instead of `@flamingo/client`:
+If you connect directly over WebSockets instead of `@semistrict/flamingo-client`:
 
 ### Client → Server
 - Authenticate (optional when using browser session cookie; pass `agentName` when a coding agent connects on behalf of a user so Flamingo stamps verified agent + human controller attribution):

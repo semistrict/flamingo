@@ -1,6 +1,6 @@
 {
   "name": "@flamingo/client",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "license": "BSD-3-Clause",
   "type": "module",
@@ -8,14 +8,18 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts",
+    "test": "vitest run",
+    "build": "node scripts/build.ts",
+    "test:package": "node scripts/test-package.ts"
   },
   "dependencies": {
     "@flamingo/protocol": "workspace:*",
     "capnweb": "^0.13.1"
   },
   "devDependencies": {
+    "@flamingo/declarations": "workspace:*",
+    "@types/node": "^22.0.0",
     "esbuild": "^0.28.2"
   }
 }

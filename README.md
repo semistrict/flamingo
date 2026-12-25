@@ -107,7 +107,8 @@ second node with live failover, and running the image without Compose.
 | `packages/code-compiler` | `@flamingo/code-compiler` | The compiler isolate's modules: oxc (Rust, built to wasm) turns `code_execute` code, stored bindings and the JSX of sites' apps into JavaScript; `/node` runs it in Node.js |
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
-| `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
+| `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`), published as `@semistrict/flamingo-client` |
+| `packages/declarations` | `@flamingo/declarations` | Bundles the types of the packages that are published |
 | `packages/templates` | `@flamingo/templates` | The projects under `templates/`, extracted with `git subtree split` at build time and bundled with the Worker |
 | `packages/emulator` | `@flamingo/emulator` | Local SQLite (`node:sqlite`) + disk R2 runtime powering `flamingo dev` |
 | `packages/cli` | `@flamingo/cli` | MCP client, local emulator (`dev`), and Git-backed site tools (`init`, `clone`, `deploy`) published as `@semistrict/flamingo` |

@@ -101,7 +101,7 @@ function refusePackage(specifier: string): Refusal {
     return { message, hint: "Flamingo renders the app: export its component as the default export of app.jsx or app.tsx." };
   }
   if (specifier.startsWith("react/jsx-")) return { message, hint: "Write JSX and remove this import: compiling adds what JSX needs." };
-  if (specifier === "@flamingo/client" || specifier === "@semistrict/flamingo" || specifier === "flamingo") {
+  if (specifier === "@flamingo/client" || specifier === "@semistrict/flamingo-client" || specifier === "@semistrict/flamingo" || specifier === "flamingo") {
     return { message, hint: "Use useSite() from 'flamingo/react': it has db and site." };
   }
   if (/^(?:[@~]\/|#)/.test(specifier)) return { message, hint: "Import the site's files by relative path, such as './row.jsx'." };

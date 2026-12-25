@@ -1,11 +1,11 @@
-# TypeScript Client SDK (`@flamingo/client`)
+# TypeScript Client SDK (`@semistrict/flamingo-client`)
 
-`@flamingo/client` is a universal TypeScript SDK that works in browsers, Node.js, Bun, Deno, and edge runtimes with automatic promise pipelining.
+`@semistrict/flamingo-client` is a universal TypeScript SDK that works in browsers, Node.js, Bun, Deno, and edge runtimes with automatic promise pipelining.
 
 ## Installation
 
 ```bash
-pnpm add @flamingo/client
+pnpm add @semistrict/flamingo-client
 ```
 
 ## Creating a Client
@@ -13,7 +13,7 @@ pnpm add @flamingo/client
 ### Standard Client (Server, CLI, or External App)
 
 ```ts
-import { createClient } from "@flamingo/client";
+import { createClient } from "@semistrict/flamingo-client";
 
 const db = createClient({
   url: "https://flamingo.semistrict.com",
@@ -96,7 +96,7 @@ const allNotes = db.collectionGroup("notes");
 ## Queries, Batches & Operators
 
 ```ts
-import { op, ref, siteRef } from "@flamingo/client";
+import { op, ref, siteRef } from "@semistrict/flamingo-client";
 
 // Query with filters, ordering, and cursor pagination (default limit 25, max 100)
 const res = await tasks.query({
@@ -184,7 +184,7 @@ room.close();
 ## Assets & Partial Text Editing
 
 ```ts
-import { Asset } from "@flamingo/client";
+import { Asset } from "@semistrict/flamingo-client";
 
 // Upload & attach in one call
 await db.collection("docs").create({

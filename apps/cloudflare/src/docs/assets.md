@@ -6,12 +6,12 @@ Flamingo models binary and text files as first-class document fields (`{ "$asset
 
 ## Uploading Assets
 
-### 1. From `@flamingo/client`
+### 1. From `@semistrict/flamingo-client`
 
 Pass `Asset.fromFile()` or `Asset.fromBytes()` directly inside any `create()` or `update()` payload — the SDK handles upload and commits the `{ "$asset": "ast_..." }` pointer automatically:
 
 ```ts
-import { Asset } from "@flamingo/client";
+import { Asset } from "@semistrict/flamingo-client";
 
 await db.collection("posts").create({
   title: "Product Screenshot",
@@ -60,7 +60,7 @@ await fetch(multipart.complete.url, { method: multipart.complete.method });
 - Parts can be sent in any order and several at once; sending a part again replaces it, so a part whose request failed is simply retried. A part of the wrong size is refused (`INVALID_QUERY`, `details.reason: "part_size_mismatch"`); a part storage failed to store answers `500` (`INTERNAL_ERROR`, `details.reason: "storage_failed"`): send that part again, the others are kept.
 - Completing checks that every part arrived (otherwise `ASSET_NOT_UPLOADED` with `details.missingParts`). Then attach the file to a record as usual. Once completed, nothing can change the file: more parts or completions answer `NOT_FOUND`.
 - `DELETE` the abort URL to give up; an unfinished upload is also discarded when its URLs expire (15 minutes, plus a minute per part beyond the first).
-- `@flamingo/client`, hosted pages (`createSiteClient()`) and `npx @semistrict/flamingo assets put` do all of this for you: 4 parts at a time, a failed part retried up to 3 times, the upload aborted if a part cannot be sent.
+- `@semistrict/flamingo-client`, hosted pages (`createSiteClient()`) and `npx @semistrict/flamingo assets put` do all of this for you: 4 parts at a time, a failed part retried up to 3 times, the upload aborted if a part cannot be sent.
 
 ### Files are encrypted
 
@@ -119,4 +119,4 @@ const result = await db.editAsset({
 
 - **Strict uniqueness by default:** If `target` matches more than one occurrence and `replaceAll: true` is **not** set, the edit fails cleanly without modifying the record.
 - **All-or-nothing:** Every edit is validated for existence, uniqueness, and non-overlap before writing the new asset version and bumping the record's `version`.
-- **Available everywhere:** Use `db.readAssetText()` / `db.editAsset()` in `@flamingo/client`, `assets_read` / `assets_write(edit)` over MCP, or the **Find & Replace** modal in the Database Inspector.
+- **Available everywhere:** Use `db.readAssetText()` / `db.editAsset()` in `@semistrict/flamingo-client`, `assets_read` / `assets_write(edit)` over MCP, or the **Find & Replace** modal in the Database Inspector.
