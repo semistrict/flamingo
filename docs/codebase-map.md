@@ -38,6 +38,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `database-keyring.ts`, `database-key-material.ts`, `secret-store.ts` | Platform-wrapped database data keys and write-only `$secret` sealing/redaction |
 | `database-objects.ts`, `asset-uploads.ts` | R2 `$asset` lifecycle, ref-counting, per-object SSE-C key derivation, and single/multipart upload coordination |
 | `database-logs.ts`, `change-log.ts`, `checkpoint-parts.ts` | Unified site log (`page`, `request`, `api`, `code`), LiveQuery sequence log, and PITR checkpoint snapshots |
+| `database-git.ts`, `git-objects.ts`, `git-browse.ts`, `git-site-serving.ts`, `git-config-activation.ts` | The site's Git repository: refs, pushes and garbage collection; stored objects (SQLite or R2); reading files, the log and a commit's changes for the Console; serving the live site; activating pushed configuration |
 | `page-apis.ts`, `page-views.ts`, `scheduled-tasks.ts` | Git-activated outside API declarations, shared live page views, and DO alarm/scheduled tasks |
 
 ### Ordered Worker HTTP Domain Handlers (`apps/cloudflare/src/api/`)
@@ -62,13 +63,13 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - `src/command-api.ts` (HTTP command dispatch), `src/mcp-handler.ts` (`/mcp` Streamable HTTP), `src/rpc-gateway.ts` (Cap'n Web RPC), and `src/backend.ts` (`FlamingoBackend` implementation).
 - `src/trusted-issuers/` (apps that vouch for their own users: assertions, keys, provisioning, the JWT bearer grant) and `src/identity-ids.ts` (ids derived from an issuer).
 - `src/workload-identity.ts` (short-lived RS256 OIDC workload identity token issuer for keyless AWS/cloud federation) and `src/lib/startup-secrets.ts` (fail-closed startup validation of deployment secrets and forbidden dev defaults).
-- `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`).
+- `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`) and `src/server/inspector-git.ts` (what the Git tab shows: file views and unified diffs, worked out in the Worker).
 - `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox serving from Git, Connections Hub API broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, `/npm/` & `/fonts/` proxies, and headless Chromium `site_preview`).
 
 ### Console UI (`apps/cloudflare/src/components/`) & Hosted-Page UI Kit (`apps/cloudflare/src/browser/`)
 
 - **`components/ui/`:** Reusable Base UI React primitives (`alert.tsx`, `alert-dialog.tsx`, `badge.tsx`, `button.tsx`, `card.tsx`, `checkbox.tsx`, `dialog.tsx`, `input.tsx`, `menu.tsx`, `popover.tsx`, `select.tsx`, `separator.tsx`, `switch.tsx`, `table.tsx`, `tabs.tsx`, `textarea.tsx`, `toast.tsx`, `tooltip.tsx`) sharing unified dark/light tokens.
-- **Feature views:** Modularized Console surfaces including `provider-picker.tsx` / `connections-panel.tsx` / `connection-setup.tsx` (curated Connections Hub including Cloudflare & keyless `aws_oidc`), `command-palette.tsx` (`Cmd+K` switcher), `console-ux-helpers.ts`, `inbox-view.tsx`, `console-home.tsx` + `home/` (`database-card.tsx`, `share-database-popover.tsx`, `home-dialogs.tsx`), `database-inspector.tsx` + `inspector/`, and `console-settings.tsx` + `settings/` (`settings-panels.tsx`, `teams-panel.tsx`).
+- **Feature views:** Modularized Console surfaces including `provider-picker.tsx` / `connections-panel.tsx` / `connection-setup.tsx` (curated Connections Hub including Cloudflare & keyless `aws_oidc`), `command-palette.tsx` (`Cmd+K` switcher), `console-ux-helpers.ts`, `inbox-view.tsx`, `console-home.tsx` + `home/` (`database-card.tsx`, `share-database-popover.tsx`, `home-dialogs.tsx`), `database-inspector.tsx` + `inspector/` (`inspector/git/` is the Git tab, whose pages live under `/console/sites/:siteId/git/`), and `console-settings.tsx` + `settings/` (`settings-panels.tsx`, `teams-panel.tsx`).
 - **`browser/` & `browser/ui-kit/`:** Client scripts bundled into the Worker for hosted sites:
   - `shell.ts`, `chrome.ts`, `comments/`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
   - `embed.ts` & `embed/` (`/__flamingo/embed.js`): the shell of a page inside another app (host channel, who is looking, tool relay, history). `page-host.ts`, `page-tools.ts` and `host-theme.ts` are the page's side (`site.host`, WebMCP).
@@ -120,6 +121,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | Change keyless AWS OIDC federation or SigV4 signing | `packages/core/src/aws-sigv4.ts`, `apps/cloudflare/src/workload-identity.ts`, `apps/cloudflare/src/api/workload-identity-api.ts`, & `apps/cloudflare/src/sites/oidc-discovery.ts` |
 | Change self-host startup secret validation | `apps/cloudflare/src/lib/startup-secrets.ts` & `deploy/workerd/entrypoint.sh` |
 | Change query execution, scan caps, or indexes | `apps/cloudflare/src/dos/database-query.ts`, `database-indexes.ts`, & `apps/cloudflare/src/server/inspector-query.ts` |
+| Change what the Console shows of a site's Git repository | `packages/core/src/git/history.ts` & `trees.ts`, `apps/cloudflare/src/dos/git-browse.ts`, `apps/cloudflare/src/server/inspector-git.ts`, & `apps/cloudflare/src/components/inspector/git/` |
 | Change Security Rules syntax or evaluation | `packages/core/src/rules/` |
 | Change `flamingo.jsonc` load, build, validate, init, or seed | `packages/cli/src/project/` (`project.ts` thin barrel) & `packages/cli/src/commands/workflows/git.ts` |
 | Add a local CLI workflow or global CLI flag | `packages/cli/src/commands/workflows/` & `packages/cli/src/cli.ts` |

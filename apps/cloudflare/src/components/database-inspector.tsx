@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   Blocks,
   Database,
+  GitBranch,
   History,
   Layers,
   MessageSquare,
@@ -26,6 +27,8 @@ import {
   InspectorDeleteDbDialog,
   RollbackCheckpointDialog,
 } from "@/components/inspector/inspector-dialogs";
+import { GitPanel } from "@/components/inspector/git/git-panel";
+import type { GitLocation } from "@/components/inspector/git/git-location";
 import { InspectorHeader } from "@/components/inspector/inspector-header";
 import { INSPECTOR_TABS, OWNER_ONLY_TABS, type InspectorSearch, type InspectorTab } from "@/components/inspector/inspector-types";
 import { InternalsPanel } from "@/components/inspector/internals-panel";
@@ -64,6 +67,8 @@ interface DatabaseInspectorProps {
   activeTab?: InspectorTab;
   isExplicitTabRoute?: boolean;
   collection?: string;
+  gitLocation: GitLocation;
+  gitRevision?: string;
 }
 
 export function DatabaseInspector({
@@ -75,6 +80,8 @@ export function DatabaseInspector({
   activeTab: requestedTab = "records",
   isExplicitTabRoute = false,
   collection,
+  gitLocation,
+  gitRevision,
 }: DatabaseInspectorProps) {
   const router = useRouter();
   const navigate = useNavigate();
@@ -409,6 +416,11 @@ export function DatabaseInspector({
                   </TabsTrigger>
                   <TabsTrigger value="rules"><ShieldCheck className="size-3.5" />Security Rules</TabsTrigger>
                   <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
+                </>
+              )}
+              <TabsTrigger value="git"><GitBranch className="size-3.5" />Git</TabsTrigger>
+              {overview.isOwner && (
+                <>
                   <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
                   <TabsTrigger value="internals"><Layers className="size-3.5" />Assets, Roles &amp; Indexes</TabsTrigger>
                   <TabsTrigger value="logs"><Terminal className="size-3.5" />Logs</TabsTrigger>
@@ -522,6 +534,15 @@ export function DatabaseInspector({
               />
             </TabsContent>
           )}
+
+          <TabsContent value="git">
+            <GitPanel
+              siteId={db.id}
+              revision={gitRevision}
+              location={gitLocation}
+              liveVersion={areaVersions.git + reconnectCount}
+            />
+          </TabsContent>
 
           {overview.isOwner && (
             <TabsContent value="checkpoints">

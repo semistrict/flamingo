@@ -8,6 +8,7 @@ import {
   isInspectorRouteTab,
   validateInspectorSearch,
 } from "@/components/console-ux-helpers.ts";
+import { GIT_ROOT, parseGitLocation } from "@/components/inspector/git/git-location.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -40,13 +41,16 @@ function SiteInspectorLayoutRoute() {
   const { siteId } = Route.useParams();
   const search = Route.useSearch();
   const location = useLocation();
-  const childParams = useParams({ strict: false }) as { tab?: string };
+  const childParams = useParams({ strict: false }) as { tab?: string; _splat?: string };
   useSessionRefresh(data.signIn.configured && data.authenticated);
-  const tabFromPath = isInspectorRouteTab(childParams.tab) ? childParams.tab : undefined;
+  // Only the Git tab has pages of its own, under `git/$`.
+  const childTab = childParams._splat === undefined ? childParams.tab : "git";
+  const tabFromPath = isInspectorRouteTab(childTab) ? childTab : undefined;
 
   if (!data.authenticated) {
     const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr, {
       collection: search.collection,
+      ref: search.ref,
     });
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-5">
@@ -107,6 +111,8 @@ function SiteInspectorLayoutRoute() {
         activeTab={tabFromPath ?? "records"}
         isExplicitTabRoute={tabFromPath !== undefined}
         collection={search.collection}
+        gitLocation={parseGitLocation(childParams._splat ?? "") ?? GIT_ROOT}
+        gitRevision={search.ref}
       />
       <Outlet />
     </>

@@ -67,12 +67,14 @@ export function siteUrl(org: Pick<Org, "baseUrl" | "orgId">, siteId: string, rou
 /**
  * Deploy hosted site files and/or declarative config (`flamingo.rules`, `flamingo.jsonc`,
  * `bindings/*.ts`, `apis/*.jsonc`, `site/...`) via Git push to `refs/heads/main`.
- * Fetches `origin/main` first so subsequent calls overlay changes on top of prior commits.
+ * Fetches `origin/main` first so subsequent calls overlay changes on top of prior commits. With
+ * `branch`, the commit goes to that branch instead.
  */
 export async function deploySiteFiles(
   org: Pick<Org, "baseUrl" | "orgId" | "token">,
   siteId: string,
   files: Record<string, string>,
+  { message = "Deploy E2E site files", branch = "main" }: { message?: string; branch?: string } = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-site-"));
   const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/sites/${encodeURIComponent(siteId)}/git`;
@@ -91,8 +93,8 @@ export async function deploySiteFiles(
       await writeFile(target, content, "utf8");
     }
     await git(["add", "-A"]);
-    await git(["commit", "--allow-empty", "-m", "Deploy E2E site files"]);
-    await git(["push", "origin", "HEAD:refs/heads/main"]);
+    await git(["commit", "--allow-empty", "-m", message]);
+    await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

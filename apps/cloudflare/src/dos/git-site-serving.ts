@@ -1,5 +1,8 @@
 import { isDatabaseOwner } from "@flamingo/core";
 import {
+  findTreeEntry,
+  isFileMode,
+  isTreeMode,
   isValidOid,
   parseCommitObject,
   parseTreeObject,
@@ -334,7 +337,7 @@ export async function readDeployManifestFromCommit(
   const rootTreeObj = await readObject(tree);
   if (!rootTreeObj || rootTreeObj.type !== "tree") return {};
   const manifestEntry = parseTreeObject(rootTreeObj.content).find(
-    (e) => e.name === DEPLOY_MANIFEST_FILE && isBlobMode(e.mode),
+    (e) => e.name === DEPLOY_MANIFEST_FILE && isFileMode(e.mode),
   );
   if (!manifestEntry) return {};
   const manifestBlob = await readObject(manifestEntry.oid);
@@ -362,14 +365,6 @@ function parseFlamingoConfig(raw: unknown): { siteDir: string | null; manifest: 
   return { siteDir, manifest };
 }
 
-function isTreeMode(mode: string): boolean {
-  return mode === "40000" || mode === "040000";
-}
-
-function isBlobMode(mode: string): boolean {
-  return mode === "100644" || mode === "100755";
-}
-
 function isRefRow(deps: Pick<GitSiteServingDeps, "sql">, refName: string): { oid: string; updated_at: string } | null {
   return (
     deps.sql
@@ -387,23 +382,6 @@ function getBlobSizeSync(sql: SqlStorage, oid: string): number | null {
     .toArray()[0];
   if (!row || row.type !== "blob") return null;
   return Number(row.size);
-}
-
-async function resolveSubtreeOid(
-  readObject: (oid: string) => Promise<GitObject | null>,
-  rootTreeOid: string,
-  subpath: string,
-): Promise<string | null> {
-  const segments = subpath.split("/").filter(Boolean);
-  let currentOid = rootTreeOid;
-  for (const seg of segments) {
-    const obj = await readObject(currentOid);
-    if (!obj || obj.type !== "tree") return null;
-    const entry = parseTreeObject(obj.content).find((e) => e.name === seg && isTreeMode(e.mode));
-    if (!entry) return null;
-    currentOid = entry.oid;
-  }
-  return currentOid;
 }
 
 const MAX_SITE_FILES = 20_000;
@@ -426,7 +404,7 @@ async function walkTreeFiles(
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (isTreeMode(entry.mode)) {
       await walkTreeFiles(sql, readObject, entry.oid, relPath, files);
-    } else if (isBlobMode(entry.mode)) {
+    } else if (isFileMode(entry.mode)) {
       if (files.size >= MAX_SITE_FILES) return;
       const size = getBlobSizeSync(sql, entry.oid);
       if (size === null) continue;
@@ -487,7 +465,7 @@ export async function loadGitSiteIndex(
   let manifest: GitDeployManifest = {};
 
   if (source === "deploy") {
-    const manifestEntry = rootEntries.find((e) => e.name === DEPLOY_MANIFEST_FILE && isBlobMode(e.mode));
+    const manifestEntry = rootEntries.find((e) => e.name === DEPLOY_MANIFEST_FILE && isFileMode(e.mode));
     if (manifestEntry) {
       const manifestBlob = await deps.readObject(manifestEntry.oid);
       if (manifestBlob && manifestBlob.type === "blob") {
@@ -509,8 +487,8 @@ export async function loadGitSiteIndex(
   } else {
     let configuredDir: string | null = null;
     const configEntry =
-      rootEntries.find((e) => e.name === "flamingo.jsonc" && isBlobMode(e.mode)) ??
-      rootEntries.find((e) => e.name === "flamingo.json" && isBlobMode(e.mode));
+      rootEntries.find((e) => e.name === "flamingo.jsonc" && isFileMode(e.mode)) ??
+      rootEntries.find((e) => e.name === "flamingo.json" && isFileMode(e.mode));
     if (configEntry) {
       const configBlob = await deps.readObject(configEntry.oid);
       if (configBlob && configBlob.type === "blob") {
@@ -525,9 +503,9 @@ export async function loadGitSiteIndex(
     }
 
     if (configuredDir !== null && configuredDir !== "" && configuredDir !== ".") {
-      const subTreeOid = await resolveSubtreeOid(deps.readObject, parsedCommit.tree, configuredDir);
-      if (subTreeOid) {
-        await walkTreeFiles(deps.sql, deps.readObject, subTreeOid, "", files);
+      const siteDir = await findTreeEntry(deps, parsedCommit.tree, configuredDir);
+      if (siteDir && isTreeMode(siteDir.mode)) {
+        await walkTreeFiles(deps.sql, deps.readObject, siteDir.oid, "", files);
       }
     } else if (configuredDir === "" || configuredDir === ".") {
       await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
@@ -535,7 +513,7 @@ export async function loadGitSiteIndex(
       const siteDirEntry = rootEntries.find((e) => e.name === "site" && isTreeMode(e.mode));
       if (siteDirEntry) {
         await walkTreeFiles(deps.sql, deps.readObject, siteDirEntry.oid, "", files);
-      } else if (rootEntries.some((e) => e.name === "index.html" && isBlobMode(e.mode))) {
+      } else if (rootEntries.some((e) => e.name === "index.html" && isFileMode(e.mode))) {
         await walkTreeFiles(deps.sql, deps.readObject, parsedCommit.tree, "", files, ROOT_FALLBACK_EXCLUDED);
       }
     }

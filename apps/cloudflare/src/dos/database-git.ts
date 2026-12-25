@@ -7,12 +7,13 @@ import {
   handleGitReceivePack,
   handleGitUploadPack,
   isCommitAncestor,
+  isFileMode,
+  isTreeMode,
   isValidOid,
   parseCommitObject,
   parseTreeObject,
   ZERO_OID,
   type GitObject,
-  type GitObjectType,
   type GitRef,
   type GitRefUpdateCommand,
   type GitRefUpdateResult,
@@ -34,11 +35,13 @@ import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
 import type { DatabaseSchedulesStore } from "./database-schedules.ts";
+import { GitRepoBrowser, type GitCommitChanges, type GitLogPage, type GitPathContent } from "./git-browse.ts";
 import {
   isConfigBranchRef,
   prepareGitConfigFromCommit,
   type PreparedGitConfig,
 } from "./git-config-activation.ts";
+import { GitObjectRows } from "./git-objects.ts";
 import {
   computeGitSiteSummary,
   DEPLOY_REF,
@@ -142,29 +145,33 @@ export interface DatabaseGitDependencies {
   broadcastInvalidation?(areas: readonly SiteChangeArea[]): void;
 }
 
-type GitObjectRow = {
-  oid: string;
-  type: GitObjectType;
-  size: number;
-  inline_body: ArrayBuffer | null;
-  object_key: string | null;
-  object_key_id: string | null;
-};
-
-function bytesFromBody(body: ArrayBuffer | ArrayBufferView): Uint8Array {
-  return ArrayBuffer.isView(body)
-    ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-    : new Uint8Array(body);
-}
-
 export class DatabaseGitStore {
   readonly #deps: DatabaseGitDependencies;
+  readonly #objects: GitObjectRows;
+  readonly #browser: GitRepoBrowser;
   #activePuts = 0;
   #writeGeneration = 0;
   #siteIndexCache: GitSiteIndex | null = null;
 
   constructor(deps: DatabaseGitDependencies) {
     this.#deps = deps;
+    this.#objects = new GitObjectRows(deps);
+    this.#browser = new GitRepoBrowser({
+      objects: this.#objects,
+      headRefSync: () => this.#headRefSync(),
+      listRefsSync: () => this.#listRefsSync(),
+    });
+  }
+
+  /** The branch `HEAD` names, whether or not it exists. */
+  #headRefSync(): string {
+    return this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+  }
+
+  #listRefsSync(): GitRef[] {
+    return this.#deps.sql
+      .exec<{ name: string; oid: string }>("SELECT name, oid FROM _git_refs ORDER BY name ASC")
+      .toArray();
   }
 
   #getGitMetaSync(key: string): string | null {
@@ -185,7 +192,7 @@ export class DatabaseGitStore {
   #assertReadAccess(auth: AuthContext): { dbMeta: DbMeta; hydrated: AuthContext } {
     const dbMeta = this.#deps.assertOrg(auth);
     if (!hasScope(auth, "data:read")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks the 'data:read' scope to clone or fetch Git repos.", {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "This credential lacks the 'data:read' scope to read Git repositories.", {
         details: { requiredScope: "data:read" },
       });
     }
@@ -246,42 +253,13 @@ export class DatabaseGitStore {
     effect: { indexSignatureChanged: boolean; configActivated: boolean; deployRecorded: GitDeployInfo | null };
   }): GitRepoStore {
     const deps = this.#deps;
-    const getHeadSync = () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
     const setHeadSync = (ref: string) => this.#setGitMetaSync("head", ref);
 
     return {
-      getHead: async () => getHeadSync(),
-      listRefs: async () =>
-        deps.sql
-          .exec<{ name: string; oid: string }>("SELECT name, oid FROM _git_refs ORDER BY name ASC")
-          .toArray(),
-      hasObject: async (oid) =>
-        deps.sql
-          .exec<{ oid: string }>("SELECT oid FROM _git_objects WHERE oid = ?", oid)
-          .toArray().length > 0,
-      readObject: async (oid): Promise<GitObject | null> => {
-        const row = deps.sql
-          .exec<GitObjectRow>(
-            "SELECT oid, type, size, inline_body, object_key, object_key_id FROM _git_objects WHERE oid = ?",
-            oid,
-          )
-          .toArray()[0];
-        if (!row) return null;
-        if (row.inline_body !== null) {
-          return { oid: row.oid, type: row.type, content: bytesFromBody(row.inline_body) };
-        }
-        if (row.object_key) {
-          const ref = await deps.objects.ref({
-            object_key: row.object_key,
-            object_key_id: row.object_key_id,
-          });
-          const stored = await deps.objects.store.get(ref);
-          if (!stored?.body) return null;
-          const buf = new Uint8Array(await new Response(stored.body).arrayBuffer());
-          return { oid: row.oid, type: row.type, content: buf };
-        }
-        return null;
-      },
+      getHead: async () => this.#headRefSync(),
+      listRefs: async () => this.#listRefsSync(),
+      hasObject: async (oid) => this.#objects.hasSync(oid),
+      readObject: (oid) => this.#objects.readObject(oid),
       putObjects: async (objects) => {
         if (objects.length === 0) return;
 
@@ -292,11 +270,7 @@ export class DatabaseGitStore {
         for (const obj of objects) {
           if (seen.has(obj.oid)) continue;
           seen.add(obj.oid);
-          const exists =
-            deps.sql
-              .exec<{ oid: string }>("SELECT oid FROM _git_objects WHERE oid = ?", obj.oid)
-              .toArray().length > 0;
-          if (!exists) {
+          if (!this.#objects.hasSync(obj.oid)) {
             missing.push(obj);
             totalNewBytes += obj.content.byteLength;
           }
@@ -457,7 +431,7 @@ export class DatabaseGitStore {
             if (existingCount === 0 && firstCreatedBranch) {
               const headTargetExists =
                 deps.sql
-                  .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", getHeadSync())
+                  .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", this.#headRefSync())
                   .toArray().length > 0;
               if (!headTargetExists) {
                 setHeadSync(firstCreatedBranch);
@@ -526,7 +500,7 @@ export class DatabaseGitStore {
       this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
     );
     const repoWasEmpty = existingRefCount === 0;
-    const headRefBefore = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const headRefBefore = this.#headRefSync();
     const previousDeployCommit = this.#getGitMetaSync("deploy_commit");
     const previousDeployRef = this.#getGitMetaSync("deploy_ref");
     const currentDeployRefOid =
@@ -662,7 +636,7 @@ export class DatabaseGitStore {
       });
 
       let siteRefTouched = false;
-      const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+      const headRef = this.#headRefSync();
       for (const r of result.updatedRefs) {
         if (r.refName === DEPLOY_REF || r.refName === MAIN_REF || r.refName === headRef) {
           siteRefTouched = true;
@@ -676,18 +650,14 @@ export class DatabaseGitStore {
       if (siteRefTouched) {
         this.#siteIndexCache = null;
         await this.syncSiteSummaryToOrg(dbMeta);
-        this.#deps.broadcastInvalidation?.(
-          activationEffect.configActivated
-            ? ["site", "meta", "rules", "bindings", "schedules", "audit"]
-            : ["site", "meta", "audit"],
-        );
-      } else {
-        this.#deps.broadcastInvalidation?.(
-          activationEffect.configActivated
-            ? ["meta", "rules", "bindings", "schedules", "audit"]
-            : ["audit"],
-        );
       }
+      this.#deps.broadcastInvalidation?.([
+        "git",
+        "audit",
+        ...(siteRefTouched ? (["site"] as const) : []),
+        ...(siteRefTouched || activationEffect.configActivated ? (["meta"] as const) : []),
+        ...(activationEffect.configActivated ? (["rules", "bindings", "schedules"] as const) : []),
+      ]);
     }
     if (shouldGc) {
       await this.gcUnreferencedObjects().catch((err) => {
@@ -723,36 +693,7 @@ export class DatabaseGitStore {
     const startRoots = this.#collectRootOidsSync();
     const startRootsKey = startRoots.join(",");
 
-    // Lightweight reader for graph traversal: blobs have no outgoing references, so skip R2 reads for them.
-    const graphReader = {
-      readObject: async (oid: string): Promise<GitObject | null> => {
-        const row = this.#deps.sql
-          .exec<GitObjectRow>(
-            "SELECT oid, type, size, inline_body, object_key, object_key_id FROM _git_objects WHERE oid = ?",
-            oid,
-          )
-          .toArray()[0];
-        if (!row) return null;
-        if (row.type === "blob") {
-          return { oid: row.oid, type: "blob", content: new Uint8Array(0) };
-        }
-        if (row.inline_body !== null) {
-          return { oid: row.oid, type: row.type, content: bytesFromBody(row.inline_body) };
-        }
-        if (row.object_key) {
-          const ref = await this.#deps.objects.ref({
-            object_key: row.object_key,
-            object_key_id: row.object_key_id,
-          });
-          const stored = await this.#deps.objects.store.get(ref);
-          if (!stored?.body) return null;
-          const buf = new Uint8Array(await new Response(stored.body).arrayBuffer());
-          return { oid: row.oid, type: row.type, content: buf };
-        }
-        return null;
-      },
-    };
-
+    const graphReader = { readObject: (oid: string) => this.#objects.readGraphObject(oid) };
     const reachable =
       startRoots.length > 0
         ? await collectReachableOids(graphReader, startRoots, { maxObjects: 200_000 })
@@ -816,10 +757,8 @@ export class DatabaseGitStore {
 
   async getGitStatus(auth: AuthContext): Promise<GitRepoStatus> {
     this.#assertReadAccess(auth);
-    const head = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
-    const refs = this.#deps.sql
-      .exec<{ name: string; oid: string }>("SELECT name, oid FROM _git_refs ORDER BY name ASC")
-      .toArray();
+    const head = this.#headRefSync();
+    const refs = this.#listRefsSync();
     const objectCount = Number(
       this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_objects").one().c ?? 0,
     );
@@ -835,6 +774,23 @@ export class DatabaseGitStore {
     return { head, refs, objectCount, deploy };
   }
 
+  /* ----------------------------- Browsing (whoever may clone may browse) ----------------------------- */
+
+  async readGitPath(auth: AuthContext, input: { revision?: string; path: string }): Promise<GitPathContent> {
+    this.#assertReadAccess(auth);
+    return this.#browser.readPath(input);
+  }
+
+  async readGitLog(auth: AuthContext, input: { revision?: string; cursor?: string; limit?: number }): Promise<GitLogPage> {
+    this.#assertReadAccess(auth);
+    return this.#browser.log(input);
+  }
+
+  async readGitChanges(auth: AuthContext, revision: string): Promise<GitCommitChanges> {
+    this.#assertReadAccess(auth);
+    return this.#browser.readChanges(revision);
+  }
+
   /* ----------------------------- Git-Backed Site Serving ----------------------------- */
 
   async #getSiteIndex(): Promise<GitSiteIndex | null> {
@@ -842,7 +798,7 @@ export class DatabaseGitStore {
     const index = await loadGitSiteIndex(
       {
         sql: this.#deps.sql,
-        getHeadRefSync: () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF,
+        getHeadRefSync: () => this.#headRefSync(),
         readObject: (oid) => repoStore.readObject(oid),
       },
       this.#siteIndexCache,
@@ -858,7 +814,7 @@ export class DatabaseGitStore {
       {
         sql: this.#deps.sql,
         objects: this.#deps.objects,
-        getHeadRefSync: () => this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF,
+        getHeadRefSync: () => this.#headRefSync(),
         readObject: (oid) => repoStore.readObject(oid),
         assertOrg: this.#deps.assertOrg,
         hydrateAuth: this.#deps.hydrateAuth,
@@ -923,7 +879,7 @@ export class DatabaseGitStore {
     const existingRefCount = Number(
       this.#deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
     );
-    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const headRef = this.#headRefSync();
     const existingRef = this.#deps.sql
       .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", refName)
       .toArray()[0]?.oid;
@@ -1013,9 +969,9 @@ export class DatabaseGitStore {
       if (!treeObj || treeObj.type !== "tree") continue;
       for (const entry of parseTreeObject(treeObj.content)) {
         const entryPath = next.prefix ? `${next.prefix}/${entry.name}` : entry.name;
-        if (entry.mode === "40000" || entry.mode === "040000") {
+        if (isTreeMode(entry.mode)) {
           stack.push({ treeOid: entry.oid, prefix: entryPath });
-        } else if (entry.mode === "100644" || entry.mode === "100755") {
+        } else if (isFileMode(entry.mode)) {
           const blob = await repoStore.readObject(entry.oid);
           if (!blob || blob.type !== "blob") continue;
           totalBytes += blob.content.byteLength;
@@ -1034,7 +990,7 @@ export class DatabaseGitStore {
    * then `refs/flamingo/deploy` if present for compiled static assets) for database copying.
    */
   async exportSiteSnapshots(): Promise<Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }>> {
-    const headRef = this.#getGitMetaSync("head") ?? DEFAULT_HEAD_REF;
+    const headRef = this.#headRefSync();
     const orderedRefs = [...new Set([MAIN_REF, ...(headRef !== MAIN_REF ? [headRef] : []), DEPLOY_REF])];
     const snapshots: Array<{ ref: string; files: Array<{ path: string; body: Uint8Array }> }> = [];
     for (const ref of orderedRefs) {

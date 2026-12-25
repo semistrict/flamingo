@@ -7,6 +7,7 @@ export const INSPECTOR_TABS = [
   "comments",
   "rules",
   "bindings",
+  "git",
   "checkpoints",
   "internals",
   "logs",

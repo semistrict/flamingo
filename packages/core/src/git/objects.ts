@@ -6,6 +6,19 @@ import { createHash } from "node:crypto";
 
 export type GitObjectType = "commit" | "tree" | "blob" | "tag";
 
+/** Whether a tree entry's mode names a directory (Git writes `40000`; some tools print `040000`). */
+export function isTreeMode(mode: string): boolean {
+  return mode === "40000" || mode === "040000";
+}
+
+/** Whether a tree entry's mode names a regular file, executable or not. */
+export function isFileMode(mode: string): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
+/** The mode of a tree entry naming a commit of another repository (a submodule), never stored here. */
+export const GITLINK_MODE = "160000";
+
 export interface GitObject {
   oid: string;
   type: GitObjectType;
@@ -64,8 +77,8 @@ export function createGitBlob(content: Uint8Array | string): GitObject {
  */
 export function createGitTree(entries: ReadonlyArray<ParsedTreeEntry>): GitObject {
   const sorted = [...entries].sort((a, b) => {
-    const aKey = a.mode === "40000" || a.mode === "040000" ? `${a.name}/` : a.name;
-    const bKey = b.mode === "40000" || b.mode === "040000" ? `${b.name}/` : b.name;
+    const aKey = isTreeMode(a.mode) ? `${a.name}/` : a.name;
+    const bKey = isTreeMode(b.mode) ? `${b.name}/` : b.name;
     return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
   });
 
@@ -73,7 +86,7 @@ export function createGitTree(entries: ReadonlyArray<ParsedTreeEntry>): GitObjec
   let totalLength = 0;
   for (const entry of sorted) {
     // Git strips leading zero on tree directory modes ("040000" -> "40000").
-    const normalizedMode = entry.mode === "040000" ? "40000" : entry.mode;
+    const normalizedMode = isTreeMode(entry.mode) ? "40000" : entry.mode;
     const prefix = encoder.encode(`${normalizedMode} ${entry.name}\0`);
     const rawOid = hexToBytes(entry.oid);
     chunks.push(prefix, rawOid);
@@ -308,7 +321,7 @@ export async function collectReachableObjects(
       }
     } else if (obj.type === "tree") {
       for (const entry of parseTreeObject(obj.content)) {
-        if (entry.mode === "160000") continue;
+        if (entry.mode === GITLINK_MODE) continue;
         if (!visited.has(entry.oid)) {
           visited.add(entry.oid);
           queue.push(entry.oid);
@@ -373,8 +386,8 @@ export async function collectReachableOids(
       }
     } else if (obj.type === "tree") {
       for (const entry of parseTreeObject(obj.content)) {
-        if (entry.mode === "160000") continue;
-        const isSubtree = entry.mode === "40000" || entry.mode === "040000";
+        if (entry.mode === GITLINK_MODE) continue;
+        const isSubtree = isTreeMode(entry.mode);
         if (markVisited(entry.oid, isSubtree)) return visited;
       }
     } else if (obj.type === "tag") {

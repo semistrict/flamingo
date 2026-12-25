@@ -14,6 +14,14 @@ import {
   validateInspectorSearch,
   validateWorkspaceSearch,
 } from "../src/components/console-ux-helpers.ts";
+import { resolveRouteContext } from "../src/components/command-palette/route-context.ts";
+import {
+  formatGitLocation,
+  GIT_ROOT,
+  parseGitLocation,
+  revisionOptions,
+  type GitLocation,
+} from "../src/components/inspector/git/git-location.ts";
 import { INSPECTOR_TABS } from "../src/components/inspector/inspector-types.ts";
 import { isAllowedSsrPath } from "../src/ssr-gate.ts";
 
@@ -123,6 +131,8 @@ describe("Console path routing — pure helpers", () => {
     expect(validateInspectorSearch({ collection: "  posts  ", tab: "rules" })).toEqual({
       collection: "posts",
     });
+    expect(validateInspectorSearch({ ref: "refs/heads/main" })).toEqual({ ref: "refs/heads/main" });
+    expect(validateInspectorSearch({ ref: 7, collection: "" })).toEqual({});
   });
 
   it("keeps INSPECTOR_ROUTE_TABS in lockstep with INSPECTOR_TABS for every inspector tab", () => {
@@ -130,6 +140,40 @@ describe("Console path routing — pure helpers", () => {
     for (const tab of INSPECTOR_TABS) {
       expect(isInspectorRouteTab(tab), tab).toBe(true);
     }
+  });
+});
+
+describe("Git tab locations", () => {
+  it("round-trips every view through its path, and knows no others", () => {
+    const locations: Array<[string, GitLocation]> = [
+      ["", GIT_ROOT],
+      ["files/site/index.html", { view: "files", path: "site/index.html" }],
+      ["files/commits", { view: "files", path: "commits" }],
+      ["commits", { view: "commits" }],
+      ["commits/abc", { view: "commit", oid: "abc" }],
+    ];
+    for (const [path, location] of locations) {
+      expect(parseGitLocation(path), path).toEqual(location);
+      expect(formatGitLocation(location)).toBe(path);
+    }
+    expect(parseGitLocation("files/")).toEqual(GIT_ROOT);
+    expect(parseGitLocation("branches")).toBeNull();
+    expect(parseGitLocation("commits/abc/def")).toBeNull();
+  });
+
+  it("lists branches, then tags, then other refs, and a commit being looked at first", () => {
+    const refs = ["refs/flamingo/deploy", "refs/heads/draft", "refs/heads/main", "refs/tags/v1"];
+    const labels = (current: string | null) => revisionOptions(refs, current).map((option) => option.label);
+    expect(labels("refs/heads/main")).toEqual(["draft", "main", "tag v1", "flamingo/deploy"]);
+    expect(labels("a".repeat(40))[0]).toBe("commit aaaaaaa");
+  });
+
+  it("keeps the site and tab of deeper Git pages in the command palette", () => {
+    expect(resolveRouteContext("/console/sites/site_1/git/files/site/a.html")).toEqual({
+      databaseId: "site_1",
+      activeTab: "git",
+    });
+    expect(resolveRouteContext("/console/sites/site_1")).toEqual({ databaseId: "site_1", activeTab: "records" });
   });
 });
 

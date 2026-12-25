@@ -240,6 +240,7 @@ function createInitialAreaVersions(): Record<SiteChangeArea, number> {
   return {
     records: 0,
     site: 0,
+    git: 0,
     bindings: 0,
     comments: 0,
     rules: 0,

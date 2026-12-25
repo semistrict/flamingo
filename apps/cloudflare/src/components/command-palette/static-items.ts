@@ -6,6 +6,7 @@ import {
   Building2,
   Clock,
   Database,
+  GitBranch,
   Globe,
   History,
   Inbox,
@@ -24,13 +25,14 @@ import {
   User,
 } from "lucide-react";
 import type { ThemeAppearance } from "@flamingo/protocol";
+import type { InspectorTab } from "../inspector/inspector-types.ts";
 import { setAppearancePreference } from "../appearance-toggle.tsx";
 import { PENDING_CONSOLE_ACTION_KEY, type PaletteItem } from "./types.ts";
 
 type NavigateFn = ReturnType<typeof useNavigate>;
 
 export const CURRENT_DB_JUMPS: ReadonlyArray<{
-  tab: "comments" | "records" | "rules" | "bindings" | "checkpoints" | "logs";
+  tab: InspectorTab;
   label: string;
   subtitle: string;
   keywords: string;
@@ -63,6 +65,13 @@ export const CURRENT_DB_JUMPS: ReadonlyArray<{
     subtitle: "Stored bindings and sandboxed code runner",
     keywords: "bindings code runner execute scripts modules",
     icon: Blocks,
+  },
+  {
+    tab: "git",
+    label: "Git",
+    subtitle: "Files, commits, and what each commit changed",
+    keywords: "git repository code source files tree commits log history diff branches tags",
+    icon: GitBranch,
   },
   {
     tab: "checkpoints",

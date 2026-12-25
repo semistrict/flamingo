@@ -3,7 +3,6 @@ import {
   collectReachableOids,
   isValidOid,
   isValidRefName,
-  parseCommitObject,
   parseTagObject,
   type GitObject,
 } from "./objects.ts";
@@ -594,37 +593,4 @@ export async function handleGitReceivePack(
 function sanitizeGitStatusError(message: string): string {
   const singleLine = message.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
   return singleLine.slice(0, 500) || "rejected";
-}
-
-/**
- * Returns true if `ancestorOid` is equal to or reachable along parent links from `descendantOid`.
- * Used to guard against deploying stale commits that do not include the currently deployed commit.
- */
-export async function isCommitAncestor(
-  store: Pick<GitRepoStore, "readObject">,
-  ancestorOid: string,
-  descendantOid: string,
-  maxCommits = 4096,
-): Promise<boolean> {
-  if (ancestorOid === descendantOid) return true;
-  if (!isValidOid(ancestorOid) || !isValidOid(descendantOid)) return false;
-
-  const visited = new Set<string>([descendantOid]);
-  const queue: string[] = [descendantOid];
-
-  let head = 0;
-  while (head < queue.length && visited.size <= maxCommits) {
-    const current = queue[head++]!;
-    const obj = await store.readObject(current);
-    if (!obj || obj.type !== "commit") continue;
-    const { parents } = parseCommitObject(obj.content);
-    for (const parent of parents) {
-      if (parent === ancestorOid) return true;
-      if (!visited.has(parent)) {
-        visited.add(parent);
-        queue.push(parent);
-      }
-    }
-  }
-  return false;
 }

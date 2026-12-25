@@ -30,6 +30,15 @@ export default defineConfig((ctx) => {
         // Apps that vouch for their own users (docs/auth-and-sessions.md, "Trusted issuers"). End-to-end
         // tests start one of their own, at another address each run (`tests/e2e/src/support/fake-issuer.ts`).
         TRUSTED_ISSUERS: ctx.mode === "e2e" ? bindings.secret() : bindings.text(trustedIssuers[target]),
+        // End-to-end tests that sign in to the Console do so with an OpenID Connect provider of their
+        // own (`tests/e2e/src/support/fake-identity-provider.ts`).
+        ...(ctx.mode === "e2e"
+          ? {
+              SIGN_IN_PROVIDER: bindings.secret(),
+              OIDC_ISSUER: bindings.secret(),
+              OIDC_CLIENT_ID: bindings.secret(),
+            }
+          : {}),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
         SESSION_SECRET: bindings.secret(),

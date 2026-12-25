@@ -23,6 +23,10 @@ const BASE_ENV: Record<string, string> = {
   BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
   // Nobody is vouched for unless a test starts a `FakeIssuer` and names it here.
   TRUSTED_ISSUERS: "",
+  // People sign in with Bouncer unless a test starts a `FakeIdentityProvider` and names it here.
+  SIGN_IN_PROVIDER: "",
+  OIDC_ISSUER: "",
+  OIDC_CLIENT_ID: "",
 };
 
 const live = new Set<ChildProcess>();

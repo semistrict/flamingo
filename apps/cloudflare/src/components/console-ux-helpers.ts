@@ -5,7 +5,7 @@ import type {
   ThemeColorKey,
   ThemeColorOverrides,
 } from "@flamingo/protocol";
-import { INSPECTOR_TABS, type InspectorTab } from "./inspector/inspector-types.ts";
+import { INSPECTOR_TABS, type InspectorSearch, type InspectorTab } from "./inspector/inspector-types.ts";
 
 export interface InboxListState {
   events: InboxEvent[];
@@ -347,11 +347,11 @@ export function isInspectorRouteTab(value: string | undefined | null): value is 
   return Boolean(value && INSPECTOR_ROUTE_TAB_SET.has(value));
 }
 
-export interface InspectorCollectionSearch {
-  collection?: string;
-}
-
-export function validateInspectorSearch(search: Record<string, unknown>): InspectorCollectionSearch {
-  const rawCollection = typeof search.collection === "string" ? search.collection.trim() : "";
-  return rawCollection ? { collection: rawCollection } : {};
+export function validateInspectorSearch(search: Record<string, unknown>): InspectorSearch {
+  const out: InspectorSearch = {};
+  for (const key of ["collection", "ref"] as const) {
+    const value = search[key];
+    if (typeof value === "string" && value.trim()) out[key] = value.trim();
+  }
+  return out;
 }

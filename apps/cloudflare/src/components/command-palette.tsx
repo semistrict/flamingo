@@ -5,7 +5,8 @@ import { Loader2, Search } from "lucide-react";
 import { getHomeState, type ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { useAppearance } from "@/components/appearance-toggle";
 import { cn } from "@/lib/utils";
-import { buildPaletteItems, resolveRouteContext } from "./command-palette/build-items";
+import { buildPaletteItems } from "./command-palette/build-items";
+import { resolveRouteContext } from "./command-palette/route-context";
 import { filterPaletteItems, groupPaletteItems } from "./command-palette/fuzzy";
 import { CommandPaletteResults } from "./command-palette/results-list";
 import {

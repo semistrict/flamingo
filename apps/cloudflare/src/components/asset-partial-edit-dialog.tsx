@@ -19,6 +19,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
+import { formatBytes } from "@/lib/format-bytes.ts";
 
 interface EditRow {
   target: string;
@@ -34,12 +35,6 @@ interface AssetPartialEditDialogProps {
   field: string;
   assetId: string;
   onApplied: (updatedRecord: InspectorRecordItem) => void;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function AssetPartialEditDialog({

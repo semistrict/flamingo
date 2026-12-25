@@ -63,6 +63,7 @@ import type {
   GitRepoStatus,
   ResolvedSitePage,
 } from "./database-git.ts";
+import type { GitCommitChanges, GitLogPage, GitPathContent } from "./git-browse.ts";
 import type {
   DatabaseInspectorOverview,
   DatabaseSummarizeCatalog,
@@ -774,6 +775,18 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async getGitStatus(auth: AuthContext): Promise<GitRepoStatus> {
     return this.stores.gitStore.getGitStatus(auth);
+  }
+
+  async readGitPath(auth: AuthContext, input: { revision?: string; path: string }): Promise<GitPathContent> {
+    return this.stores.gitStore.readGitPath(auth, input);
+  }
+
+  async readGitLog(auth: AuthContext, input: { revision?: string; cursor?: string; limit?: number }): Promise<GitLogPage> {
+    return this.stores.gitStore.readGitLog(auth, input);
+  }
+
+  async readGitChanges(auth: AuthContext, revision: string): Promise<GitCommitChanges> {
+    return this.stores.gitStore.readGitChanges(auth, revision);
   }
 
   async commitSiteFiles(input: {

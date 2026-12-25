@@ -144,12 +144,12 @@ describe("DatabaseDO WebSocket live invalidation pushes", () => {
     const inspector = await openRealtimeSocket(ctx.orgId, ctx.databaseId, ctx.ownerKey, "?mode=inspector");
 
     try {
-      // 1. Deploying a hosted site via Git pushes "site" + "meta" + "audit"
+      // 1. Deploying a hosted site via Git pushes "site" + "meta" + "audit" + "git"
       await deployTestSiteDo(ctx.dbStub, ctx.ownerAuth, {
         "index.html": "<h1>Hello</h1>",
       });
       const pageFrame = await inspector.reader.nextInvalidation();
-      expect(pageFrame.areas).toEqual(expect.arrayContaining(["site", "meta", "audit"]));
+      expect(pageFrame.areas).toEqual(expect.arrayContaining(["site", "meta", "audit", "git"]));
       expect(pageFrame.seq).toBeGreaterThanOrEqual(0);
 
       // 2. Deploying a stored binding via Git pushes "bindings" + "meta"

@@ -24,3 +24,11 @@ export {
   runInspectorAudit,
   testInspectorRules,
 } from "./inspector/admin.ts";
+
+export {
+  getInspectorGitCommit,
+  getInspectorGitLog,
+  getInspectorGitPath,
+  getInspectorGitRepo,
+  type GitReadResult,
+} from "./inspector/git.ts";

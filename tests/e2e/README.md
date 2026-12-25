@@ -16,7 +16,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
   `e2e-logs` artifact.
 - **Build once.** Global setup (`src/support/global-setup.ts`) builds `apps/cloudflare` in the `e2e`
   build mode, which declares the test-only bindings (`PLATFORM_ADMIN_SECRET` for
-  `/_admin/bootstrap`, `TRUSTED_ISSUERS`; see `apps/cloudflare/cloudflare.config.ts`), and the CLI as
+  `/_admin/bootstrap`, `TRUSTED_ISSUERS`, an OpenID Connect provider to sign in with; see `apps/cloudflare/cloudflare.config.ts`), and the CLI as
   it is published. Specs run that CLI with `runCli` (`src/support/cli.ts`).
 - **Workers.** `src/support/worker-process.ts` serves a build with `vite preview` on a free port, with
   its own state directory (`FLAMINGO_STATE_DIR`, read by `apps/cloudflare/vite.config.ts`), and
@@ -47,6 +47,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | `bindings.spec.ts` | A Git-deployed hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
 | `code.spec.ts` | `code_execute` code's `env.DB` is the caller's database, as a page's is: it writes and reads as the agent, `flamingo:` writes are refused as `FlamingoError`s the code can catch (or that fail the run with Flamingo's own code), and a read-only token reads but cannot write |
 | `examples.spec.ts` | `examples/polls`, `examples/issue-tracker`, `examples/charts`, and `examples/workspace-calendar`, deployed with the real CLI (`npx @semistrict/flamingo deploy --create` + `seed`), used through their pages and bindings (`db.env()`) |
+| `console-git.spec.ts` | The Console's Git tab, signed in through an OpenID Connect provider (`support/fake-identity-provider.ts`): files, commits, diffs, branches, addresses that survive a reload, and pushes showing up live |
 | `presence-collab.spec.ts` | Live multiplayer cursors, cursor chat, reactions, focus highlights, follow mode, and SDK `db.presence()` |
 | `site-history.spec.ts` | Real browser Back/Forward history, URL state, multi-page links, and URL confinement in hosted sites |
 | `ui-kit-colors.spec.ts` | UI kit `color-mix` neutral tint preservation across light and dark themes |

@@ -26,6 +26,7 @@ import { Route as ConsoleSitesSiteIdRouteImport } from './routes/console.sites.$
 import { Route as ConsoleWorkspaceFoldersFolderIdRouteImport } from './routes/console._workspace.folders.$folderId'
 import { Route as ConsoleSitesSiteIdIndexRouteImport } from './routes/console.sites.$siteId.index'
 import { Route as ConsoleSitesSiteIdTabRouteImport } from './routes/console.sites.$siteId.$tab'
+import { Route as ConsoleSitesSiteIdGitSplatRouteImport } from './routes/console.sites.$siteId.git.$'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -113,6 +114,12 @@ const ConsoleSitesSiteIdTabRoute = ConsoleSitesSiteIdTabRouteImport.update({
   path: '/$tab',
   getParentRoute: () => ConsoleSitesSiteIdRoute,
 } as any)
+const ConsoleSitesSiteIdGitSplatRoute =
+  ConsoleSitesSiteIdGitSplatRouteImport.update({
+    id: '/git/$',
+    path: '/git/$',
+    getParentRoute: () => ConsoleSitesSiteIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -132,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/console/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId/': typeof ConsoleSitesSiteIdIndexRoute
+  '/console/sites/$siteId/git/$': typeof ConsoleSitesSiteIdGitSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -148,6 +156,7 @@ export interface FileRoutesByTo {
   '/console/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId': typeof ConsoleSitesSiteIdIndexRoute
+  '/console/sites/$siteId/git/$': typeof ConsoleSitesSiteIdGitSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -168,6 +177,7 @@ export interface FileRoutesById {
   '/console/_workspace/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId/': typeof ConsoleSitesSiteIdIndexRoute
+  '/console/sites/$siteId/git/$': typeof ConsoleSitesSiteIdGitSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -189,6 +199,7 @@ export interface FileRouteTypes {
     | '/console/folders/$folderId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId/'
+    | '/console/sites/$siteId/git/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -205,6 +216,7 @@ export interface FileRouteTypes {
     | '/console/folders/$folderId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId'
+    | '/console/sites/$siteId/git/$'
   id:
     | '__root__'
     | '/'
@@ -224,6 +236,7 @@ export interface FileRouteTypes {
     | '/console/_workspace/folders/$folderId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId/'
+    | '/console/sites/$siteId/git/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -359,6 +372,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleSitesSiteIdTabRouteImport
       parentRoute: typeof ConsoleSitesSiteIdRoute
     }
+    '/console/sites/$siteId/git/$': {
+      id: '/console/sites/$siteId/git/$'
+      path: '/git/$'
+      fullPath: '/console/sites/$siteId/git/$'
+      preLoaderRoute: typeof ConsoleSitesSiteIdGitSplatRouteImport
+      parentRoute: typeof ConsoleSitesSiteIdRoute
+    }
   }
 }
 
@@ -396,11 +416,13 @@ const ConsoleSettingsRouteWithChildren = ConsoleSettingsRoute._addFileChildren(
 interface ConsoleSitesSiteIdRouteChildren {
   ConsoleSitesSiteIdTabRoute: typeof ConsoleSitesSiteIdTabRoute
   ConsoleSitesSiteIdIndexRoute: typeof ConsoleSitesSiteIdIndexRoute
+  ConsoleSitesSiteIdGitSplatRoute: typeof ConsoleSitesSiteIdGitSplatRoute
 }
 
 const ConsoleSitesSiteIdRouteChildren: ConsoleSitesSiteIdRouteChildren = {
   ConsoleSitesSiteIdTabRoute: ConsoleSitesSiteIdTabRoute,
   ConsoleSitesSiteIdIndexRoute: ConsoleSitesSiteIdIndexRoute,
+  ConsoleSitesSiteIdGitSplatRoute: ConsoleSitesSiteIdGitSplatRoute,
 }
 
 const ConsoleSitesSiteIdRouteWithChildren =

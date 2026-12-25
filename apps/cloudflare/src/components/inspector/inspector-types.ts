@@ -3,6 +3,7 @@ export const INSPECTOR_TABS = [
   "comments",
   "rules",
   "bindings",
+  "git",
   "checkpoints",
   "internals",
   "logs",
@@ -13,6 +14,8 @@ export type InspectorTab = (typeof INSPECTOR_TABS)[number];
 
 export interface InspectorSearch {
   collection?: string;
+  /** In the Git tab: the full ref name or commit id to look at, when not the default branch. */
+  ref?: string;
 }
 
 export const OWNER_ONLY_TABS = new Set<InspectorTab>([

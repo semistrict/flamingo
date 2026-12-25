@@ -207,6 +207,7 @@ export type PresenceServerFrame =
 export const SITE_CHANGE_AREAS = [
   "records",
   "site",
+  "git",
   "bindings",
   "comments",
   "rules",

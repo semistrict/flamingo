@@ -65,7 +65,7 @@ Your agent uses Git (`flamingo init` / `flamingo clone` / `flamingo dev` / `flam
 
 ### 4. Inspect & Collaborate Live
 - **Hosted Site:** Open `/sites/<orgId>/<siteId>/` (accessible only to signed-in members of your organization).
-- **Site Inspector:** Open `/console/sites/<siteId>` to watch records stream in live, inspect and simulate Security Rules in the **Security Rules** tab, view Git deploy history, read logs, and capture or restore checkpoints.
+- **Site Inspector:** Open `/console/sites/<siteId>` to watch records stream in live, inspect and simulate Security Rules in the **Security Rules** tab, browse files, commits, diffs and branches in the **Git** tab, read logs, and capture or restore checkpoints.
 
 ---
 

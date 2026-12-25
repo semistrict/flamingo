@@ -4,6 +4,9 @@ import {
   type PreparedRulesBundle,
 } from "@flamingo/core";
 import {
+  findTreeEntry,
+  isFileMode,
+  isTreeMode,
   parseCommitObject,
   parseTreeObject,
   type GitObject,
@@ -80,35 +83,13 @@ function normalizeRelPath(raw: string, label: string): string {
   return parts.join("/");
 }
 
-async function resolveTreeEntry(
-  readObject: PrepareGitConfigDeps["readObject"],
-  rootTreeOid: string,
-  relPath: string,
-): Promise<{ mode: string; oid: string } | null> {
-  const segments = relPath.split("/").filter(Boolean);
-  let currentTreeOid = rootTreeOid;
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    const treeObj = await readObject(currentTreeOid);
-    if (!treeObj || treeObj.type !== "tree") return null;
-    const entry = parseTreeObject(treeObj.content).find((e) => e.name === seg);
-    if (!entry) return null;
-    if (i === segments.length - 1) {
-      return { mode: entry.mode, oid: entry.oid };
-    }
-    if (entry.mode !== "40000" && entry.mode !== "040000") return null;
-    currentTreeOid = entry.oid;
-  }
-  return null;
-}
-
 async function readTextFile(
   readObject: PrepareGitConfigDeps["readObject"],
   rootTreeOid: string,
   relPath: string,
 ): Promise<string | null> {
-  const entry = await resolveTreeEntry(readObject, rootTreeOid, relPath);
-  if (!entry || (entry.mode !== "100644" && entry.mode !== "100755")) return null;
+  const entry = await findTreeEntry({ readObject }, rootTreeOid, relPath);
+  if (!entry || !isFileMode(entry.mode)) return null;
   const blob = await readObject(entry.oid);
   if (!blob || blob.type !== "blob") return null;
   return textDecoder.decode(blob.content);
@@ -119,16 +100,16 @@ async function listDirectoryFiles(
   rootTreeOid: string,
   dirPath: string,
 ): Promise<Array<{ name: string; relPath: string; oid: string }> | null> {
-  const entry = await resolveTreeEntry(readObject, rootTreeOid, dirPath);
+  const entry = await findTreeEntry({ readObject }, rootTreeOid, dirPath);
   if (!entry) return null;
-  if (entry.mode !== "40000" && entry.mode !== "040000") {
+  if (!isTreeMode(entry.mode)) {
     throw new FlamingoError("INVALID_QUERY", `Expected '${dirPath}' to be a directory in Git.`);
   }
   const treeObj = await readObject(entry.oid);
   if (!treeObj || treeObj.type !== "tree") return null;
   const files: Array<{ name: string; relPath: string; oid: string }> = [];
   for (const child of parseTreeObject(treeObj.content)) {
-    if (child.mode === "100644" || child.mode === "100755") {
+    if (isFileMode(child.mode)) {
       files.push({
         name: child.name,
         relPath: `${dirPath}/${child.name}`,
