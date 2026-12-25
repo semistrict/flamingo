@@ -122,10 +122,15 @@ export class World {
     return this.#inClone(async (_dir, git) => (await git("log", "--format=%s", "HEAD")).split("\n"));
   }
 
+  /** The paths of the files on the site's `main`. */
+  async paths(): Promise<string[]> {
+    return this.#inClone(async (_dir, git) => (await git("ls-files")).split("\n"));
+  }
+
   /** The packages that the files on the site's `main` import, such as `flamingo/charts`. */
   async packages(): Promise<Set<string>> {
     return this.#inClone(async (dir, git) => {
-      const paths = (await git("ls-files")).split("\n").filter((path) => /\.(?:html|[cm]?jsx?|tsx?)$/.test(path));
+      const paths = (await git("ls-files")).split("\n").filter((path) => /\.(?:html|mdx|[cm]?jsx?|tsx?)$/.test(path));
       return packagesImportedBy(await Promise.all(paths.map((path) => readFile(join(dir, path), "utf8"))));
     });
   }
