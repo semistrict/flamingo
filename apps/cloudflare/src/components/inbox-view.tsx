@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Inbox as InboxIcon, Loader2 } from "lucide-react";
 import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
@@ -63,18 +63,12 @@ export function InboxView({
   });
 
   const { events, nextBeforeSeq } = listState;
-  const visibleEvents = useMemo(
-    () => filterInboxEventsByCategory(events, categoryFilter),
-    [events, categoryFilter],
-  );
-  const dbById = useMemo(() => new Map(databases.map((db) => [db.id, db])), [databases]);
+  const visibleEvents = filterInboxEventsByCategory(events, categoryFilter);
+  const dbById = new Map(databases.map((db) => [db.id, db]));
   const selectedDatabase = databaseFilter ? (dbById.get(databaseFilter) ?? null) : null;
   const selectedCategoryLabel =
     INBOX_CATEGORY_OPTIONS.find((opt) => opt.value === categoryFilter)?.label ?? "this category";
-  const effectiveUnreadByKind = useMemo(
-    () => (unreadCount === 0 ? {} : unreadByKind),
-    [unreadCount, unreadByKind],
-  );
+  const effectiveUnreadByKind = unreadCount === 0 ? {} : unreadByKind;
 
   const { busyAction, handleMarkRead, handleMarkAllRead, handleArchive, handleArchiveRead } =
     useInboxActions({
@@ -133,10 +127,7 @@ export function InboxView({
         ? unreadCountForInboxCategory(effectiveUnreadByKind, categoryFilter) > 0
         : hasUnreadVisible;
   const hasReadEvents = visibleEvents.some((e) => e.readAt !== null);
-  const groupedEvents = useMemo(
-    () => groupInboxEvents(visibleEvents, nowMs),
-    [visibleEvents, nowMs],
-  );
+  const groupedEvents = groupInboxEvents(visibleEvents, nowMs);
 
   return (
     <div className="space-y-5">

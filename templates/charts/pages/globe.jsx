@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "flamingo/react";
 import { Html, Scene, THREE, useFrame, useThemeColor } from "flamingo/3d";
 import { LAND, pointAt } from "./land.js";
@@ -60,7 +60,7 @@ function placed(place, radius, length = 1) {
 }
 
 function Dots({ places, color }) {
-  const matrices = useMemo(() => places.map((place) => placed(place, 0.992)), [places]);
+  const matrices = places.map((place) => placed(place, 0.992));
   const ref = useInstances(matrices);
   return (
     <instancedMesh ref={ref} args={[null, null, matrices.length]}>
@@ -71,7 +71,7 @@ function Dots({ places, color }) {
 }
 
 function Needles({ quakes, color, onChoose }) {
-  const matrices = useMemo(() => quakes.map((quake) => placed(quake, 1 + lengthOf(quake) / 2, lengthOf(quake))), [quakes]);
+  const matrices = quakes.map((quake) => placed(quake, 1 + lengthOf(quake) / 2, lengthOf(quake)));
   const ref = useInstances(matrices);
   const choose = (event) => {
     event.stopPropagation();
@@ -93,7 +93,7 @@ function Turn({ to }) {
 }
 
 function Turning({ to, onThere }) {
-  const goal = useMemo(() => new THREE.Vector3(...pointAt(to, 1)).add(new THREE.Vector3(0, 0.15, 0)).setLength(DISTANCE), [to]);
+  const goal = new THREE.Vector3(...pointAt(to, 1)).add(new THREE.Vector3(0, 0.15, 0)).setLength(DISTANCE);
   // While this is here, every frame is drawn.
   useFrame(({ camera }, seconds) => {
     camera.position.lerp(goal, 1 - Math.exp(-6 * seconds)).setLength(DISTANCE);

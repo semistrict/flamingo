@@ -8,7 +8,7 @@ use oxc_span::GetSpan;
 use oxc_str::JSStr;
 
 use super::files::{SiteFiles, browser_specifier, extension, file_name};
-use super::{Language, SiteError};
+use super::{Language, SiteError, memoize};
 use crate::MAX_ERRORS;
 use crate::position::{Position, Positions};
 
@@ -139,7 +139,7 @@ impl<'a> Rewriter<'a, '_> {
     fn statement(&mut self, statement: &mut Statement<'a>) -> bool {
         match statement {
             Statement::ImportDeclaration(import) if import.span.is_empty() => {
-                self.compiled_jsx(&import.source);
+                self.added(&import.source);
                 true
             }
             Statement::ImportDeclaration(import) => {
@@ -156,9 +156,9 @@ impl<'a> Rewriter<'a, '_> {
         }
     }
 
-    /// An import that compiling JSX added: always React's, unless a comment asks for another library.
-    fn compiled_jsx(&mut self, source: &StringLiteral<'a>) {
-        if source.value != "react/jsx-runtime" && source.value != "react" {
+    /// An import that compiling added: always React's, unless a comment asks for another library's JSX.
+    fn added(&mut self, source: &StringLiteral<'a>) {
+        if !matches!(source.value.as_str(), Some("react/jsx-runtime" | "react" | memoize::RUNTIME)) {
             let offset = self.module.source.find("@jsxImportSource").unwrap_or(0);
             self.error(offset, "JSX is always React's here. Remove this @jsxImportSource comment.".into());
         }

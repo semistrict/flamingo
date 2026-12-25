@@ -7,6 +7,7 @@ import {
   type InboxListState,
 } from "@/components/console-ux-helpers.ts";
 import { toastManager } from "@/components/ui/toast";
+import { whilePending } from "@/lib/pending.ts";
 
 interface UseInboxActionsOptions {
   filter: InboxFilter;
@@ -123,82 +124,81 @@ export function useInboxActions({
     const activeKindSet = activeKinds ? new Set<InboxEventKind>(activeKinds) : null;
     const dbLabel = selectedDatabase?.name ?? activeDbFilter;
     if (!activeDbFilter && !activeKinds && unreadCount === 0) return;
-    setBusyAction(true);
     setError(null);
-    try {
-      const res = await fetch("/api/console/inbox/read", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          all: true,
-          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
-          ...(activeKinds ? { kinds: activeKinds } : {}),
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        unreadCount?: number;
-        unreadByKind?: Partial<Record<InboxEventKind, number>>;
-        updated?: number;
-        error?: { message?: string };
-      };
-      if (!res.ok) {
-        const msg = data.error?.message ?? `Could not mark items as read (HTTP ${res.status})`;
+    await whilePending(setBusyAction, async () => {
+      try {
+        const res = await fetch("/api/console/inbox/read", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            all: true,
+            ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
+            ...(activeKinds ? { kinds: activeKinds } : {}),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          unreadCount?: number;
+          unreadByKind?: Partial<Record<InboxEventKind, number>>;
+          updated?: number;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          const msg = data.error?.message ?? `Could not mark items as read (HTTP ${res.status})`;
+          setError(msg);
+          toastManager.add({ title: "Could not mark items as read", description: msg, type: "error" });
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        if (typeof data.unreadCount === "number") {
+          onUnreadCountChangeRef.current(data.unreadCount);
+        } else if (!activeDbFilter && !activeKinds) {
+          onUnreadCountChangeRef.current(0);
+        }
+        applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
+        if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
+          const matchesScope = (item: InboxEvent) =>
+            (!activeDbFilter || item.siteId === activeDbFilter) &&
+            (!activeKindSet || activeKindSet.has(item.kind));
+          setListState((prev) => ({
+            ...prev,
+            events:
+              activeFilter === "unread"
+                ? !activeDbFilter && !activeKindSet
+                  ? []
+                  : prev.events.filter((item) => !matchesScope(item))
+                : prev.events.map((item) =>
+                    item.readAt || !matchesScope(item) ? item : { ...item, readAt: nowIso },
+                  ),
+            ...(activeFilter === "unread" && !activeKindSet
+              ? { nextBeforeSeq: null, hasLoadedMore: false }
+              : {}),
+          }));
+        }
+        const hasUpdated = Boolean(data.updated && data.updated > 0);
+        const toastTitle =
+          activeCategory !== "all"
+            ? activeDbFilter
+              ? hasUpdated
+                ? `Marked ${activeCategory} in "${dbLabel}" as read`
+                : `No unread ${activeCategory} in "${dbLabel}"`
+              : hasUpdated
+                ? `Marked ${activeCategory} as read`
+                : `No unread ${activeCategory}`
+            : activeDbFilter
+              ? hasUpdated
+                ? `Marked items in "${dbLabel}" as read`
+                : `No unread items in "${dbLabel}"`
+              : "Marked all inbox items as read";
+        toastManager.add({
+          title: toastTitle,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error while marking items read";
         setError(msg);
         toastManager.add({ title: "Could not mark items as read", description: msg, type: "error" });
-        return;
       }
-      const nowIso = new Date().toISOString();
-      if (typeof data.unreadCount === "number") {
-        onUnreadCountChangeRef.current(data.unreadCount);
-      } else if (!activeDbFilter && !activeKinds) {
-        onUnreadCountChangeRef.current(0);
-      }
-      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
-      if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
-        const matchesScope = (item: InboxEvent) =>
-          (!activeDbFilter || item.siteId === activeDbFilter) &&
-          (!activeKindSet || activeKindSet.has(item.kind));
-        setListState((prev) => ({
-          ...prev,
-          events:
-            activeFilter === "unread"
-              ? !activeDbFilter && !activeKindSet
-                ? []
-                : prev.events.filter((item) => !matchesScope(item))
-              : prev.events.map((item) =>
-                  item.readAt || !matchesScope(item) ? item : { ...item, readAt: nowIso },
-                ),
-          ...(activeFilter === "unread" && !activeKindSet
-            ? { nextBeforeSeq: null, hasLoadedMore: false }
-            : {}),
-        }));
-      }
-      const hasUpdated = Boolean(data.updated && data.updated > 0);
-      const toastTitle =
-        activeCategory !== "all"
-          ? activeDbFilter
-            ? hasUpdated
-              ? `Marked ${activeCategory} in "${dbLabel}" as read`
-              : `No unread ${activeCategory} in "${dbLabel}"`
-            : hasUpdated
-              ? `Marked ${activeCategory} as read`
-              : `No unread ${activeCategory}`
-          : activeDbFilter
-            ? hasUpdated
-              ? `Marked items in "${dbLabel}" as read`
-              : `No unread items in "${dbLabel}"`
-            : "Marked all inbox items as read";
-      toastManager.add({
-        title: toastTitle,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error while marking items read";
-      setError(msg);
-      toastManager.add({ title: "Could not mark items as read", description: msg, type: "error" });
-    } finally {
-      setBusyAction(false);
-    }
+    });
   }
 
   async function handleArchive(event: InboxEvent, archived = true) {
@@ -265,73 +265,72 @@ export function useInboxActions({
     const activeKinds = kindsForInboxCategory(activeCategory);
     const activeKindSet = activeKinds ? new Set<InboxEventKind>(activeKinds) : null;
     const dbLabel = selectedDatabase?.name ?? activeDbFilter;
-    setBusyAction(true);
     setError(null);
-    try {
-      const res = await fetch("/api/console/inbox/archive", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          allRead: true,
-          ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
-          ...(activeKinds ? { kinds: activeKinds } : {}),
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        updated?: number;
-        unreadCount?: number;
-        unreadByKind?: Partial<Record<InboxEventKind, number>>;
-        error?: { message?: string };
-      };
-      if (!res.ok) {
-        const msg = data.error?.message ?? `Could not archive read events (HTTP ${res.status})`;
-        setError(msg);
-        toastManager.add({
-          title: "Could not archive read events",
-          description: msg,
-          type: "error",
+    await whilePending(setBusyAction, async () => {
+      try {
+        const res = await fetch("/api/console/inbox/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            allRead: true,
+            ...(activeDbFilter ? { siteId: activeDbFilter } : {}),
+            ...(activeKinds ? { kinds: activeKinds } : {}),
+          }),
         });
-        return;
+        const data = (await res.json().catch(() => ({}))) as {
+          updated?: number;
+          unreadCount?: number;
+          unreadByKind?: Partial<Record<InboxEventKind, number>>;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          const msg = data.error?.message ?? `Could not archive read events (HTTP ${res.status})`;
+          setError(msg);
+          toastManager.add({
+            title: "Could not archive read events",
+            description: msg,
+            type: "error",
+          });
+          return;
+        }
+        if (typeof data.unreadCount === "number") {
+          onUnreadCountChangeRef.current(data.unreadCount);
+        }
+        applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
+        if (
+          activeFilter === "all" &&
+          filterRef.current === activeFilter &&
+          databaseFilterRef.current === activeDbFilter
+        ) {
+          const matchesScope = (item: InboxEvent) =>
+            (!activeDbFilter || item.siteId === activeDbFilter) &&
+            (!activeKindSet || activeKindSet.has(item.kind));
+          setListState((prev) => ({
+            ...prev,
+            events: prev.events.filter((item) => item.readAt === null || !matchesScope(item)),
+          }));
+        }
+        const updatedCount = data.updated ?? 0;
+        const eventNoun = updatedCount === 1 ? "event" : "events";
+        const scopeNoun = activeCategory !== "all" ? `${activeCategory} ` : "";
+        const toastTitle =
+          updatedCount > 0
+            ? activeDbFilter
+              ? `Archived ${updatedCount} read ${scopeNoun}${eventNoun} in "${dbLabel}"`
+              : `Archived ${updatedCount} read ${scopeNoun}${eventNoun}`
+            : activeDbFilter
+              ? `No read ${scopeNoun}events to archive in "${dbLabel}"`
+              : `No read ${scopeNoun}events to archive`;
+        toastManager.add({
+          title: toastTitle,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error while archiving read events";
+        setError(msg);
+        toastManager.add({ title: "Could not archive read events", description: msg, type: "error" });
       }
-      if (typeof data.unreadCount === "number") {
-        onUnreadCountChangeRef.current(data.unreadCount);
-      }
-      applyAuthoritativeUnreadByKind(activeDbFilter, data.unreadByKind);
-      if (
-        activeFilter === "all" &&
-        filterRef.current === activeFilter &&
-        databaseFilterRef.current === activeDbFilter
-      ) {
-        const matchesScope = (item: InboxEvent) =>
-          (!activeDbFilter || item.siteId === activeDbFilter) &&
-          (!activeKindSet || activeKindSet.has(item.kind));
-        setListState((prev) => ({
-          ...prev,
-          events: prev.events.filter((item) => item.readAt === null || !matchesScope(item)),
-        }));
-      }
-      const updatedCount = data.updated ?? 0;
-      const eventNoun = updatedCount === 1 ? "event" : "events";
-      const scopeNoun = activeCategory !== "all" ? `${activeCategory} ` : "";
-      const toastTitle =
-        updatedCount > 0
-          ? activeDbFilter
-            ? `Archived ${updatedCount} read ${scopeNoun}${eventNoun} in "${dbLabel}"`
-            : `Archived ${updatedCount} read ${scopeNoun}${eventNoun}`
-          : activeDbFilter
-            ? `No read ${scopeNoun}events to archive in "${dbLabel}"`
-            : `No read ${scopeNoun}events to archive`;
-      toastManager.add({
-        title: toastTitle,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error while archiving read events";
-      setError(msg);
-      toastManager.add({ title: "Could not archive read events", description: msg, type: "error" });
-    } finally {
-      setBusyAction(false);
-    }
+    });
   }
 
   return {

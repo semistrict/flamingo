@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Shield, Users } from "lucide-react";
 import type { Team, TeamRole } from "@flamingo/protocol";
 import type {
@@ -26,6 +26,7 @@ import {
 import { TeamDetailCard } from "./teams/team-detail-card";
 import { DeleteTeamDialog, TeamFormDialog } from "./teams/team-dialogs";
 import type { TeamDialogMode } from "./teams/team-types";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface TeamsPanelProps {
   orgName: string;
@@ -64,10 +65,7 @@ export function TeamsPanel({
     setOrgMembers(initialMembers);
   }, [initialMembers]);
 
-  const memberById = useMemo(
-    () => new Map(orgMembers.map((m) => [m.userId, m])),
-    [orgMembers],
-  );
+  const memberById = new Map(orgMembers.map((m) => [m.userId, m]));
 
   // Expanded team details cache
   const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
@@ -149,7 +147,7 @@ export function TeamsPanel({
     const target = deleteTarget;
     setDeletingTeam(true);
     await runTracked(async () => {
-      try {
+      await withCleanup(async () => {
         const result = await deleteTeamRequest(target.id, sessionHeaders);
         if (!result.ok) {
           toastManager.add({
@@ -172,9 +170,9 @@ export function TeamsPanel({
           description: "Team memberships and database role grants were revoked.",
           type: "success",
         });
-      } finally {
+      }, () => {
         setDeletingTeam(false);
-      }
+      });
     });
   }
 
@@ -185,7 +183,7 @@ export function TeamsPanel({
 
     setAddingMember(true);
     await runTracked(async () => {
-      try {
+      await withCleanup(async () => {
         const result = await addTeamMemberRequest(teamId, userId, addMemberRole, sessionHeaders);
         if (!result.ok) {
           toastManager.add({
@@ -212,9 +210,9 @@ export function TeamsPanel({
         setManualUserId("");
         setAddMemberRole("member");
         toastManager.add({ title: "Added member to team", type: "success" });
-      } finally {
+      }, () => {
         setAddingMember(false);
-      }
+      });
     });
   }
 
@@ -223,7 +221,7 @@ export function TeamsPanel({
     if (busyMemberKey) return;
     setBusyMemberKey(key);
     await runTracked(async () => {
-      try {
+      await withCleanup(async () => {
         const result = await updateTeamMemberRoleRequest(teamId, userId, nextRole, sessionHeaders);
         if (!result.ok) {
           toastManager.add({
@@ -249,9 +247,9 @@ export function TeamsPanel({
           title: nextRole === "lead" ? "Promoted to team lead" : "Changed role to member",
           type: "success",
         });
-      } finally {
+      }, () => {
         setBusyMemberKey(null);
-      }
+      });
     });
   }
 
@@ -260,7 +258,7 @@ export function TeamsPanel({
     if (busyMemberKey) return;
     setBusyMemberKey(key);
     await runTracked(async () => {
-      try {
+      await withCleanup(async () => {
         const result = await removeTeamMemberRequest(teamId, userId, sessionHeaders);
         if (!result.ok) {
           toastManager.add({
@@ -285,9 +283,9 @@ export function TeamsPanel({
           ),
         );
         toastManager.add({ title: "Removed member from team", type: "success" });
-      } finally {
+      }, () => {
         setBusyMemberKey(null);
-      }
+      });
     });
   }
 

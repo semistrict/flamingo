@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { DOC_SECTIONS } from "@flamingo/protocol";
 import { Link } from "@tanstack/react-router";
 import {
@@ -22,6 +22,17 @@ import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Input } from "@/components/ui/input.tsx";
 
+function findPages(filter: string): readonly DocPage[] {
+  const q = filter.trim().toLowerCase();
+  if (!q) return DOC_PAGES;
+  return DOC_PAGES.filter(
+    (p) =>
+      p.title.toLowerCase().includes(q) ||
+      p.slug.toLowerCase().includes(q) ||
+      p.description.toLowerCase().includes(q),
+  );
+}
+
 function groupPages(pages: readonly DocPage[]) {
   return DOC_SECTIONS.map((section) => ({
     section,
@@ -40,18 +51,9 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
   const [filter, setFilter] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const filteredPages = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return DOC_PAGES;
-    return DOC_PAGES.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        p.slug.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q),
-    );
-  }, [filter]);
+  const filteredPages = findPages(filter);
 
-  const sections = useMemo(() => groupPages(filteredPages), [filteredPages]);
+  const sections = groupPages(filteredPages);
   const activePageTitle = activeSlug
     ? (DOC_PAGES.find((p) => p.slug === activeSlug)?.title ?? "Guides")
     : "Documentation Home";
@@ -212,7 +214,7 @@ export function DocsIndexView({
   origin?: string;
   sessionId?: string | null;
 } = {}) {
-  const sections = useMemo(() => groupPages(DOC_PAGES), []);
+  const sections = groupPages(DOC_PAGES);
   const [resolvedOrigin, setResolvedOrigin] = useState<string | null>(origin ?? null);
 
   useEffect(() => {
@@ -368,7 +370,7 @@ export function DocsArticleView({
   page: DocPage;
   sessionId?: string | null;
 }) {
-  const headings = useMemo(() => extractTocHeadings(page.markdown), [page.markdown]);
+  const headings = extractTocHeadings(page.markdown);
 
   const idx = DOC_PAGES.findIndex((p) => p.slug === page.slug);
   const prevPage = idx > 0 ? DOC_PAGES[idx - 1]! : null;

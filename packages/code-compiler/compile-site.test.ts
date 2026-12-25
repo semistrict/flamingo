@@ -16,19 +16,48 @@ const listed = (imports: ModuleImport[] | undefined) =>
 
 describe("compiling a site's modules", () => {
   it("turns JSX into calls of React's JSX runtime", () => {
-    const { js, module } = compile("app.jsx", `export default function App() {\n  return <p className="a">é &amp; 😀</p>;\n}\n`);
+    const { js, module } = compile("app.jsx", `export const page = <p className="a">é &amp; 😀</p>;\nexport default page;\n`);
     expect(js).toBe(
       `import { jsx as _jsx } from "react/jsx-runtime";
-export default function App() {
-	return /* @__PURE__ */ _jsx("p", {
-		className: "a",
-		children: "é & 😀"
-	});
-}
+export const page = /* @__PURE__ */ _jsx("p", {
+	className: "a",
+	children: "é & 😀"
+});
+export default page;
 `,
     );
     // What compiling adds is no import of the module's own.
     expect(module).toMatchObject({ imports: [], hasDefaultExport: true });
+  });
+
+  it("has components and hooks remember what they made, with React Compiler", () => {
+    const app = `import { useState } from "react";
+export default function App({ rows }) {
+  const [on, setOn] = useState(false);
+  const shown = rows.filter((row) => row.on === on);
+  return <List rows={shown} onToggle={() => setOn(!on)} />;
+}`;
+    const { js, module, errors } = compile("app.jsx", app);
+    expect(errors).toEqual([]);
+    expect(js).toContain(`import { c as _c } from "react/compiler-runtime";`);
+    expect(js).toMatch(/if \(\$\[0\] !== on \|\| \$\[1\] !== rows\)/);
+    // What compiling adds is no import of the module's own, and those it has keep their place.
+    expect(module).toMatchObject({ hasDefaultExport: true });
+    expect(listed(module?.imports)).toEqual(["1:26 static react -> null"]);
+
+    expect(compile("use-open.ts", "import { useState } from 'react'; export function useOpen(): () => void { const [, set] = useState(false); return () => set(true); }").js).toContain("_c(");
+    // Neither code that is no component, nor JavaScript, which is served as it is written.
+    expect(compile("sum.ts", "export const sum = (a: number[]) => a.map((x) => x + 1);").js).not.toContain("_c(");
+    expect(compile("app.js", "export function useRows(rows) { return rows.map(String); }").js).toBe("export function useRows(rows) { return rows.map(String); }");
+  });
+
+  it.each([
+    ["breaks React's rules", `import { useRef } from "react"; export function App({ on }) { const last = useRef(on); last.current = on; return <p>{last.current}</p>; }`],
+    ["asks for it", `export function App({ rows }) { "use no memo"; return <p>{rows.map(String)}</p>; }`],
+  ])("leaves a component as it is written that %s", (_why, source) => {
+    const { js, errors } = compile("app.jsx", source);
+    expect(errors).toEqual([]);
+    expect(js).not.toContain("compiler-runtime");
   });
 
   it("erases types from .tsx and .ts, where <string>x is a cast only in .ts", () => {
@@ -215,9 +244,9 @@ describe("what does not compile", () => {
   });
 });
 
-// 0.8 MB of it is for MDX, whose compiler has a parser of its own inside.
-it("stays small enough to load for a push: under 2.3 MB", () => {
-  expect(statSync(new URL("./wasm/compiler.wasm", import.meta.url)).size).toBeLessThan(2_300_000);
+// 1.1 MB of it is React Compiler, and 0.8 MB is for MDX, whose compiler has a parser of its own inside.
+it("stays small enough to load for a push: under 3.4 MB", () => {
+  expect(statSync(new URL("./wasm/compiler.wasm", import.meta.url)).size).toBeLessThan(3_400_000);
 });
 
 describe("compiling documents in MDX", () => {

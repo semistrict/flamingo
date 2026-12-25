@@ -1,5 +1,5 @@
 import { slugifyMentionHandle } from "@flamingo/protocol";
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type * as React from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "../../lib/utils.ts";
@@ -199,52 +199,37 @@ export function MentionTextarea({
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
 
-  const setRefs = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      innerRef.current = node;
-      if (typeof ref === "function") ref(node);
-      else if (ref) ref.current = node;
-    },
-    [ref],
-  );
+  const setRefs = (node: HTMLTextAreaElement | null) => {
+    innerRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  };
 
-  const syncMentionFromElement = useCallback(
-    (el: HTMLTextAreaElement) => {
-      const nextPos = el.selectionStart ?? el.value.length;
-      setCursor(nextPos);
-      const nextMention = detectActiveMention(el.value, nextPos);
-      if (!nextMention || nextMention.start !== dismissedStart) setDismissedStart(null);
-    },
-    [dismissedStart],
-  );
+  const syncMentionFromElement = (el: HTMLTextAreaElement) => {
+    const nextPos = el.selectionStart ?? el.value.length;
+    setCursor(nextPos);
+    const nextMention = detectActiveMention(el.value, nextPos);
+    if (!nextMention || nextMention.start !== dismissedStart) setDismissedStart(null);
+  };
 
-  const activeMention = useMemo(
-    () => (!disabled && cursor !== null ? detectActiveMention(value, cursor) : null),
-    [disabled, cursor, value],
-  );
-  const filtered = useMemo(
-    () => (activeMention ? filterMentionCandidates(candidates, activeMention.query) : []),
-    [activeMention, candidates],
-  );
+  const activeMention = !disabled && cursor !== null ? detectActiveMention(value, cursor) : null;
+  const filtered = activeMention ? filterMentionCandidates(candidates, activeMention.query) : [];
   const isOpen =
     activeMention !== null && activeMention.start !== dismissedStart && filtered.length > 0;
   const safeIndex = filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : 0;
 
-  const selectCandidate = useCallback(
-    (candidate: MentionCandidate) => {
-      if (!activeMention) return;
-      const { nextValue, nextCursor } = applyMentionInsertion(value, activeMention, candidate.handle);
-      onValueChange(nextValue);
-      setCursor(nextCursor);
-      setDismissedStart(null);
-      setActiveIndex(0);
-      requestAnimationFrame(() => {
-        innerRef.current?.focus();
-        innerRef.current?.setSelectionRange(nextCursor, nextCursor);
-      });
-    },
-    [activeMention, value, onValueChange],
-  );
+  const selectCandidate = (candidate: MentionCandidate) => {
+    if (!activeMention) return;
+    const { nextValue, nextCursor } = applyMentionInsertion(value, activeMention, candidate.handle);
+    onValueChange(nextValue);
+    setCursor(nextCursor);
+    setDismissedStart(null);
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      innerRef.current?.focus();
+      innerRef.current?.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
 
   return (
     <div className="relative">

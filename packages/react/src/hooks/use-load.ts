@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { FlamingoError } from "@flamingo/client";
 import { useConnection } from "../app/connection.ts";
 import { wantedKey } from "./content-key.ts";
@@ -61,6 +61,6 @@ export function useLoad<T>(key: unknown, load: (signal: AbortSignal) => Promise<
     data: known?.data,
     error: answered ? known.error : null,
     loading: wanted !== null && !answered,
-    reload: useCallback(() => setRound((round) => round + 1), []),
+    reload: () => setRound((round) => round + 1),
   };
 }

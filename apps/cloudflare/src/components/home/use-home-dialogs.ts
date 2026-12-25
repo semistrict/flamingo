@@ -10,6 +10,7 @@ import {
   toConsoleItem,
   type ActiveSelection,
 } from "@/components/home/home-helpers";
+import { whilePending } from "@/lib/pending.ts";
 
 export function useHomeDialogs(params: {
   selection: ActiveSelection;
@@ -124,66 +125,64 @@ export function useHomeDialogs(params: {
       return;
     }
 
-    setSavingDbRename(true);
     setRenameDbError(null);
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(renamingDb.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setRenameDbError(formatApiError(data, res.status));
-        return;
+    await whilePending(setSavingDbRename, async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(renamingDb.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ name: trimmed }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setRenameDbError(formatApiError(data, res.status));
+          return;
+        }
+        const updated = data as { id: string; name: string };
+        setDatabases((prev) =>
+          prev.map((d) => (d.id === updated.id ? { ...d, name: updated.name } : d)),
+        );
+        setRenamingDb(null);
+        toastManager.add({ title: `Renamed site to "${updated.name}"`, type: "success" });
+      } catch (err) {
+        setRenameDbError(err instanceof Error ? err.message : "Network error");
       }
-      const updated = data as { id: string; name: string };
-      setDatabases((prev) =>
-        prev.map((d) => (d.id === updated.id ? { ...d, name: updated.name } : d)),
-      );
-      setRenamingDb(null);
-      toastManager.add({ title: `Renamed site to "${updated.name}"`, type: "success" });
-    } catch (err) {
-      setRenameDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbRename(false);
-    }
+    });
   }
 
   async function handleConfirmDeleteDatabase() {
     if (!deletingDb || deletingDatabase) return;
     if (deleteDbConfirmInput !== deletingDb.name) return;
     const target = deletingDb;
-    setDeletingDatabase(true);
     setDeleteDbError(null);
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(target.id)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmSiteId: target.id }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await whilePending(setDeletingDatabase, async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(target.id)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ confirmSiteId: target.id }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setDeleteDbError(msg);
+          toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
+          return;
+        }
+        setDatabases((prev) => prev.filter((item) => item.id !== target.id));
+        setDeletingDb(null);
+        setDeleteDbConfirmInput("");
+        toastManager.add({
+          title: `Deleted site "${target.name}"`,
+          description: target.id,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setDeleteDbError(msg);
-        toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
-        return;
+        toastManager.add({ title: "Network error", description: msg, type: "error" });
       }
-      setDatabases((prev) => prev.filter((item) => item.id !== target.id));
-      setDeletingDb(null);
-      setDeleteDbConfirmInput("");
-      toastManager.add({
-        title: `Deleted site "${target.name}"`,
-        description: target.id,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setDeleteDbError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setDeletingDatabase(false);
-    }
+    });
   }
 
   async function handleCreateDatabase(e: FormEvent) {
@@ -191,43 +190,42 @@ export function useHomeDialogs(params: {
     const trimmed = dbName.trim();
     if ((!trimmed && !templateName) || creatingDb) return;
 
-    setCreatingDb(true);
     setCreateError(null);
-    try {
-      const res = await fetch("/api/console/sites", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({
-          ...(trimmed ? { name: trimmed } : {}),
-          ...(templateName ? { template: templateName } : {}),
-          ...(dbFolderId ? { folderId: dbFolderId } : {}),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await whilePending(setCreatingDb, async () => {
+      try {
+        const res = await fetch("/api/console/sites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({
+            ...(trimmed ? { name: trimmed } : {}),
+            ...(templateName ? { template: templateName } : {}),
+            ...(dbFolderId ? { folderId: dbFolderId } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setCreateError(msg);
+          toastManager.add({ title: "Site creation failed", description: msg, type: "error" });
+          return;
+        }
+        const created = data as SiteMeta;
+        setReferenceNowMs(Date.now());
+        setDatabases((prev) => [toConsoleItem(created), ...prev]);
+        setNewDbIds((prev) => new Set(prev).add(created.id));
+        setCreateOpen(false);
+        toastManager.add({
+          title: `Created "${created.name}"`,
+          description: created.id,
+          type: "success",
+        });
+        onOpenDatabase(created.id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setCreateError(msg);
-        toastManager.add({ title: "Site creation failed", description: msg, type: "error" });
-        return;
+        toastManager.add({ title: "Network error", description: msg, type: "error" });
       }
-      const created = data as SiteMeta;
-      setReferenceNowMs(Date.now());
-      setDatabases((prev) => [toConsoleItem(created), ...prev]);
-      setNewDbIds((prev) => new Set(prev).add(created.id));
-      setCreateOpen(false);
-      toastManager.add({
-        title: `Created "${created.name}"`,
-        description: created.id,
-        type: "success",
-      });
-      onOpenDatabase(created.id);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setCreateError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setCreatingDb(false);
-    }
+    });
   }
 
   async function handleSaveFolder(e: FormEvent) {
@@ -235,82 +233,80 @@ export function useHomeDialogs(params: {
     const trimmed = folderNameInput.trim();
     if (!trimmed || savingFolder || !folderDialogMode) return;
 
-    setSavingFolder(true);
     setFolderError(null);
-    try {
-      const isRename = folderDialogMode === "rename" && editingFolder;
-      const url = isRename
-        ? `/api/console/folders/${encodeURIComponent(editingFolder.id)}`
-        : "/api/console/folders";
-      const res = await fetch(url, {
-        method: isRename ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await whilePending(setSavingFolder, async () => {
+      try {
+        const isRename = folderDialogMode === "rename" && editingFolder;
+        const url = isRename
+          ? `/api/console/folders/${encodeURIComponent(editingFolder.id)}`
+          : "/api/console/folders";
+        const res = await fetch(url, {
+          method: isRename ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setFolderError(msg);
+          return;
+        }
+        const saved = data as SiteFolder;
+        setFolders((prev) =>
+          sortFolders(isRename ? prev.map((f) => (f.id === saved.id ? saved : f)) : [...prev, saved]),
+        );
+        setFolderDialogMode(null);
+        setEditingFolder(null);
+        toastManager.add({
+          title: isRename ? `Renamed folder to "${saved.name}"` : `Created folder "${saved.name}"`,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setFolderError(msg);
-        return;
       }
-      const saved = data as SiteFolder;
-      setFolders((prev) =>
-        sortFolders(isRename ? prev.map((f) => (f.id === saved.id ? saved : f)) : [...prev, saved]),
-      );
-      setFolderDialogMode(null);
-      setEditingFolder(null);
-      toastManager.add({
-        title: isRename ? `Renamed folder to "${saved.name}"` : `Created folder "${saved.name}"`,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setFolderError(msg);
-    } finally {
-      setSavingFolder(false);
-    }
+    });
   }
 
   async function handleConfirmDeleteFolder() {
     if (!deletingFolder || confirmingDeleteFolder) return;
     const target = deletingFolder;
-    setConfirmingDeleteFolder(true);
-    try {
-      const res = await fetch(`/api/console/folders/${encodeURIComponent(target.id)}`, {
-        method: "DELETE",
-        headers: sessionHeaders,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+    await whilePending(setConfirmingDeleteFolder, async () => {
+      try {
+        const res = await fetch(`/api/console/folders/${encodeURIComponent(target.id)}`, {
+          method: "DELETE",
+          headers: sessionHeaders,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toastManager.add({
+            title: "Could not delete folder",
+            description: formatApiError(data, res.status),
+            type: "error",
+          });
+          return;
+        }
+        setFolders((prev) => prev.filter((f) => f.id !== target.id));
+        setDatabases((prev) =>
+          prev.map((db) => (db.folderId === target.id ? { ...db, folderId: null } : db)),
+        );
+        if (selection.kind === "folder" && selection.folderId === target.id) {
+          onSelect({ kind: "magic", view: "databases" });
+        }
+        setDeletingFolder(null);
         toastManager.add({
-          title: "Could not delete folder",
-          description: formatApiError(data, res.status),
+          title: `Deleted folder "${target.name}"`,
+          description: "Sites inside were moved to Unfiled.",
+          type: "success",
+        });
+      } catch (err) {
+        toastManager.add({
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Network error",
           type: "error",
         });
-        return;
       }
-      setFolders((prev) => prev.filter((f) => f.id !== target.id));
-      setDatabases((prev) =>
-        prev.map((db) => (db.folderId === target.id ? { ...db, folderId: null } : db)),
-      );
-      if (selection.kind === "folder" && selection.folderId === target.id) {
-        onSelect({ kind: "magic", view: "databases" });
-      }
-      setDeletingFolder(null);
-      toastManager.add({
-        title: `Deleted folder "${target.name}"`,
-        description: "Sites inside were moved to Unfiled.",
-        type: "success",
-      });
-    } catch (err) {
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setConfirmingDeleteFolder(false);
-    }
+    });
   }
 
   return {

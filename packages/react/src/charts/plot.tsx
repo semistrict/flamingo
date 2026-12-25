@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 import { classNames } from "../class-names.ts";
 
 export interface PlotProps<T, X extends ChartValue, Y extends ChartValue> extends Omit<ComponentProps<"figure">, "children" | "onSelect"> {
-  /** What `defineChart()` returned. Make it outside of the component, or with `useMemo`. */
+  /** What `defineChart()` returned. A new one is drawn anew. */
   definition: ChartDefinition<T, X, Y>;
   /** In pixels. By default 280. */
   height?: number;

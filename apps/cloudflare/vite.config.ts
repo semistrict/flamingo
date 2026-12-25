@@ -30,7 +30,8 @@ export default defineConfig({
       inspectorPort: e2eStateDir ? false : undefined,
     }),
     tanstackStart(),
-    viteReact(),
+    // A component React Compiler cannot compile fails the build: nobody would notice that it remembers nothing.
+    viteReact({ compiler: { panicThreshold: "all_errors" } }),
     tailwindcss(),
   ],
 });

@@ -1,5 +1,5 @@
 /** What `<Markdown>` shows: a file of its own, loaded by the first page that has any. */
-import { createElement, Fragment, useMemo, type CSSProperties, type ReactNode } from "react";
+import { createElement, Fragment, type CSSProperties, type ReactNode } from "react";
 import { allowedAttributes, isAllowed } from "./allowed-html.ts";
 import { Code } from "./code.tsx";
 import { applyRules } from "./inline-rules.tsx";
@@ -18,7 +18,7 @@ const HTML = "http://www.w3.org/1999/xhtml";
 const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
 
 export function MarkdownDocument({ text, breaks = false, ...options }: Options & { text: string; breaks?: boolean }) {
-  const body = useMemo(() => parseMarkdown(text, breaks), [text, breaks]);
+  const body = parseMarkdown(text, breaks);
   return contentOf(body, options);
 }
 
@@ -113,5 +113,7 @@ function alignmentOf(cell: Element): CSSProperties | undefined {
  * what it shows when the page writes `components={{ … }}` inline and so passes a new function each time.
  */
 function Custom<P>({ render, props }: { render: (props: P) => ReactNode; props: P }) {
+  // It may have hooks, which have to be called each time.
+  "use no memo";
   return render(props);
 }

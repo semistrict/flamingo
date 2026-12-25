@@ -1,5 +1,5 @@
 import { Select as Base } from "@base-ui/react/select";
-import { Children, createContext, isValidElement, use, useMemo, type ComponentProps, type ReactNode } from "react";
+import { Children, createContext, isValidElement, use, type ComponentProps, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { useFieldControl } from "./field.tsx";
 import { Icon } from "./icon.tsx";
@@ -34,7 +34,7 @@ export interface SelectProps<V> extends OpenProps {
  */
 export function Select<V extends string | number | boolean | null = string>({ onValueChange, items, children, ...props }: SelectProps<V>) {
   reportMisnamed("Select", props, { onChange: "onValueChange={(value) => …}", options: "a <SelectItem value> for each option, in its <SelectContent>" });
-  const choices = useMemo(() => items ?? choicesIn(children), [items, children]);
+  const choices = items ?? choicesIn(children);
   // Left out, the select keeps the value itself. Given as undefined, nothing is chosen yet.
   const controlled = "value" in props ? { value: props.value ?? null } : {};
   return (

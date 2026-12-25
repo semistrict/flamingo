@@ -27,6 +27,7 @@ import { toastManager } from "@/components/ui/toast";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { createInspectorRecord, deleteInspectorRecord } from "@/server/inspector-fns.ts";
 import { formatJsonEditor } from "../inspector-types";
+import { withCleanup } from "@/lib/pending.ts";
 
 export function CreateRecordDialog({
   open,
@@ -64,7 +65,7 @@ export function CreateRecordDialog({
     setSaving(true);
     onBusyChange?.(true);
     setError(null);
-    try {
+    await withCleanup(async () => {
       const res = await createRecordFn({
         data: {
           databaseId,
@@ -80,10 +81,10 @@ export function CreateRecordDialog({
       onOpenChange(false);
       toastManager.add({ title: `Created ${res.record.path}`, type: "success" });
       await onCreated(res.record);
-    } finally {
+    }, () => {
       setSaving(false);
       onBusyChange?.(false);
-    }
+    });
   }
 
   return (
@@ -173,7 +174,7 @@ export function DeleteRecordDialog({
     if (!target || deleting) return;
     setDeleting(true);
     onBusyChange?.(true);
-    try {
+    await withCleanup(async () => {
       const res = await deleteRecordFn({
         data: { databaseId, path: target.path },
       });
@@ -184,10 +185,10 @@ export function DeleteRecordDialog({
       toastManager.add({ title: `Deleted ${target.path}`, type: "success" });
       onClose();
       await onDeleted(target.path);
-    } finally {
+    }, () => {
       setDeleting(false);
       onBusyChange?.(false);
-    }
+    });
   }
 
   return (

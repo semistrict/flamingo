@@ -1,5 +1,5 @@
 import { Tooltip as Base } from "@base-ui/react/tooltip";
-import { createContext, use, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, use, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { asElement, type AsElement } from "./as-element.ts";
 import { reportMisnamed } from "./misnamed.ts";
@@ -19,13 +19,12 @@ export function Tooltip({ open: given, defaultOpen = false, onOpenChange, childr
   const id = useId();
   const [own, setOwn] = useState(defaultOpen);
   const open = given ?? own;
-  const state = useMemo(() => ({ id, open }), [id, open]);
   const change = (next: boolean) => {
     setOwn(next);
     onOpenChange?.(next);
   };
   return (
-    <TooltipContext value={state}>
+    <TooltipContext value={{ id, open }}>
       <Base.Root open={open} onOpenChange={change}>
         {children}
       </Base.Root>

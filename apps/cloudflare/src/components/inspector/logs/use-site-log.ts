@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LogEntry, LogLevel, LogSource, LogsQueryResponse, LogsWatchResponse } from "@flamingo/protocol";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface SiteLogFilter {
   minLevel: LogLevel | "";
@@ -37,22 +38,19 @@ export function useSiteLog({ siteId, enabled, live, minLevel, source, search }: 
   const [error, setError] = useState<string | null>(null);
   const olderControllerRef = useRef<AbortController | null>(null);
 
-  const filterParams = useCallback(() => {
+  const filterParams = () => {
     const params = new URLSearchParams();
     if (minLevel) params.set("minLevel", minLevel);
     if (source) params.set("source", source);
     return params;
-  }, [minLevel, source]);
+  };
 
-  const readPage = useCallback(
-    (signal: AbortSignal, beforeSeq?: number) => {
-      const params = filterParams();
-      if (search) params.set("search", search);
-      if (beforeSeq !== undefined) params.set("beforeSeq", String(beforeSeq));
-      return fetchJson<LogsQueryResponse>(`${base}?${params}`, signal);
-    },
-    [base, filterParams, search],
-  );
+  const readPage = (signal: AbortSignal, beforeSeq?: number) => {
+    const params = filterParams();
+    if (search) params.set("search", search);
+    if (beforeSeq !== undefined) params.set("beforeSeq", String(beforeSeq));
+    return fetchJson<LogsQueryResponse>(`${base}?${params}`, signal);
+  };
 
   // The newest entries, read again whenever the filter changes.
   useEffect(() => {
@@ -63,17 +61,19 @@ export function useSiteLog({ siteId, enabled, live, minLevel, source, search }: 
     if (!enabled) return;
     const controller = new AbortController();
     void (async () => {
-      try {
-        const page = await readPage(controller.signal);
-        if (controller.signal.aborted) return;
-        setEntries(page.entries);
-        setNextBeforeSeq(page.nextBeforeSeq);
-        setLastSeq(page.lastSeq);
-      } catch (err) {
-        if (!controller.signal.aborted) setError(messageOf(err));
-      } finally {
+      await withCleanup(async () => {
+        try {
+          const page = await readPage(controller.signal);
+          if (controller.signal.aborted) return;
+          setEntries(page.entries);
+          setNextBeforeSeq(page.nextBeforeSeq);
+          setLastSeq(page.lastSeq);
+        } catch (err) {
+          if (!controller.signal.aborted) setError(messageOf(err));
+        }
+      }, () => {
         if (!controller.signal.aborted) setLoading(false);
-      }
+      });
     })();
     return () => {
       controller.abort();
@@ -119,16 +119,18 @@ export function useSiteLog({ siteId, enabled, live, minLevel, source, search }: 
     const controller = new AbortController();
     olderControllerRef.current = controller;
     setLoadingOlder(true);
-    try {
-      const page = await readPage(controller.signal, nextBeforeSeq);
-      if (controller.signal.aborted) return;
-      setEntries((prev) => [...prev, ...page.entries]);
-      setNextBeforeSeq(page.nextBeforeSeq);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(messageOf(err));
-    } finally {
+    await withCleanup(async () => {
+      try {
+        const page = await readPage(controller.signal, nextBeforeSeq);
+        if (controller.signal.aborted) return;
+        setEntries((prev) => [...prev, ...page.entries]);
+        setNextBeforeSeq(page.nextBeforeSeq);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(messageOf(err));
+      }
+    }, () => {
       if (!controller.signal.aborted) setLoadingOlder(false);
-    }
+    });
   }
 
   return {

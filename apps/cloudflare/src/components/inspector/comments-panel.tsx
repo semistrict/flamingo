@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, MessageSquare, Plus, Search } from "lucide-react";
 import type { ConsoleCommentThread } from "@/api/console-comments-api.ts";
 import { Alert } from "@/components/ui/alert";
@@ -73,7 +73,7 @@ export function CommentsPanel({ databaseId, sessionId, liveVersion, onOpenCountC
   const openCount = data?.openCount ?? 0, resolvedCount = data?.resolvedCount ?? 0, totalCount = data?.totalCount ?? 0;
   const threads = data?.threads ?? [], needle = searchQuery.trim().toLowerCase();
 
-  const visibleThreads = useMemo(() => threads.filter((t) => {
+  const visibleThreads = threads.filter((t) => {
     if (statusFilter !== "all" && t.status !== statusFilter) return false;
     if (!needle) return true;
     return (
@@ -82,7 +82,7 @@ export function CommentsPanel({ databaseId, sessionId, liveVersion, onOpenCountC
       (t.anchor.quote ?? "").toLowerCase().includes(needle) || (t.anchor.label ?? "").toLowerCase().includes(needle) ||
       t.replies.some((r) => r.body.toLowerCase().includes(needle) || r.author.name.toLowerCase().includes(needle))
     );
-  }), [threads, statusFilter, needle]);
+  });
 
   const toggleExpand = (id: string) => setExpandedIds((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
   const handleReplyClick = (id: string) => {
@@ -90,14 +90,11 @@ export function CommentsPanel({ databaseId, sessionId, liveVersion, onOpenCountC
     setReplyFocus((prev) => ({ threadId: id, tick: prev.tick + 1 }));
   };
 
-  const handleThreadCreated = useCallback(
-    (created: ConsoleCommentThread) => {
-      setComposerOpen(false);
-      if (statusFilter === "resolved") setStatusFilter("open");
-      registerCreatedThread(created);
-    },
-    [registerCreatedThread, statusFilter],
-  );
+  const handleThreadCreated = (created: ConsoleCommentThread) => {
+    setComposerOpen(false);
+    if (statusFilter === "resolved") setStatusFilter("open");
+    registerCreatedThread(created);
+  };
 
   return (
     <div className="space-y-4">

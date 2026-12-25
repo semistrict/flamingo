@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { Button } from "../components/button.tsx";
 import { Checkbox } from "../components/checkbox.tsx";
@@ -50,9 +50,9 @@ export function DataTable<Row extends object>({ data, columns: given, pageSize =
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 
   const { getRowId } = props;
-  const rows = useMemo(() => (data ?? NO_ROWS).map((original, index) => ({ id: getRowId?.(original) ?? ownId(original) ?? String(index), original })), [data, getRowId]);
-  const columns = useMemo(() => resolveColumns(given, language).map((column) => ({ ...column, align: alignmentOf(column, rows) })), [given, language, rows]);
-  const found = useMemo(() => rowsInView(rows, columns, view, language), [rows, columns, view, language]);
+  const rows = (data ?? NO_ROWS).map((original, index) => ({ id: getRowId?.(original) ?? ownId(original) ?? String(index), original }));
+  const columns = resolveColumns(given, language).map((column) => ({ ...column, align: alignmentOf(column, rows) }));
+  const found = rowsInView(rows, columns, view, language);
 
   const pages = Math.max(1, Math.ceil(found.length / pageSize));
   // Rows may have gone since the viewer turned to this page.

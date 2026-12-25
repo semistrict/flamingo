@@ -301,6 +301,9 @@ page without it, which the tests check.
   - `dist-react/` is what Flamingo serves: hashed files, `types/`, and `manifest.json`, which for `production` and
     `development` names the file of each `import` and what to `preload`.
   - `dist-package/` is the npm package. It contains the same files without React.
+- React Compiler compiles every module, in the build and in the tests, and one that it cannot compile fails both. Write no
+  `useMemo`, `useCallback` or `memo`, and keep `ref.current` out of rendering (`useLatest`). An object that must stay the same, because an effect that renders
+  again depends on it, is state: `useState(() => …)`.
 - `pnpm test` builds, then tests the hooks against a fake site, the components, and what was built, sizes included.
 - `pnpm run gallery` serves a page with every component, in the frame and under the security policy of a real site.
 - `node gallery/look.ts <directory>` uses that page by keyboard in Chrome, and saves pictures of it in four themes

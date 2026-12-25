@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type {
   SiteChangeArea,
   LiveQueryClientFrame,
@@ -281,17 +282,12 @@ export function useInspectorRealtime({
 
   const wsRef = useRef<WebSocket | null>(null);
   const machineRef = useRef<InspectorRealtimeMachineState>(createInitialRealtimeState(initialSeq));
-  const initialSeqRef = useRef(initialSeq);
-  const selectedCollectionRef = useRef<string | null>(selectedCollection);
-  const onRecordUpsertRef = useRef(onRecordUpsert);
-  const onRecordDeleteRef = useRef(onRecordDelete);
-  const onErrorRef = useRef(onError);
+  const initialSeqRef = useLatest(initialSeq);
+  const selectedCollectionRef = useLatest(selectedCollection);
+  const onRecordUpsertRef = useLatest(onRecordUpsert);
+  const onRecordDeleteRef = useLatest(onRecordDelete);
+  const onErrorRef = useLatest(onError);
 
-  initialSeqRef.current = initialSeq;
-  selectedCollectionRef.current = selectedCollection;
-  onRecordUpsertRef.current = onRecordUpsert;
-  onRecordDeleteRef.current = onRecordDelete;
-  onErrorRef.current = onError;
 
   useEffect(() => {
     const nextSeq = Math.max(machineRef.current.liveSeq, initialSeq);

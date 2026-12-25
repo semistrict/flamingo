@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Search, X } from "lucide-react";
 import { PROVIDER_CATALOG, type Provider, type ProviderId } from "@flamingo/protocol";
 import { Button } from "./ui/button";
@@ -21,31 +21,33 @@ export interface ProviderPickerProps {
   selectedId?: ProviderId;
 }
 
+function findProviders(search: string, category: ProviderCategory): Provider[] {
+  const q = search.trim().toLowerCase();
+  return PROVIDER_CATALOG.filter((provider) => {
+    const meta = getProviderPresentation(provider.id);
+    if (category !== "All" && meta.category !== category) return false;
+    if (!q) return true;
+    const haystack = [
+      provider.name,
+      provider.id,
+      meta.category,
+      meta.tagline,
+      ...provider.hosts,
+      provider.oauth ? "oauth oauth2" : "",
+      provider.service ? `api key token ${provider.service.label}` : "",
+      provider.awsOidc ? "oidc keyless sigv4 iam sts aws_oidc zero static keys" : "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
 export function ProviderPicker({ onSelect, selectedId }: ProviderPickerProps) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<ProviderCategory>("All");
 
-  const filteredProviders = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return PROVIDER_CATALOG.filter((provider) => {
-      const meta = getProviderPresentation(provider.id);
-      if (category !== "All" && meta.category !== category) return false;
-      if (!q) return true;
-      const haystack = [
-        provider.name,
-        provider.id,
-        meta.category,
-        meta.tagline,
-        ...provider.hosts,
-        provider.oauth ? "oauth oauth2" : "",
-        provider.service ? `api key token ${provider.service.label}` : "",
-        provider.awsOidc ? "oidc keyless sigv4 iam sts aws_oidc zero static keys" : "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [category, search]);
+  const filteredProviders = findProviders(search, category);
 
   const customProvider = PROVIDER_CATALOG.find((p) => p.id === "custom");
 

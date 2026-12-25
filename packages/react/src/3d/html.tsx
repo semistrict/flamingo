@@ -1,5 +1,5 @@
 import { useFrame, useThree, type ThreeElements } from "@react-three/fiber";
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Vector3, type Group } from "three";
 import { StageContext } from "./stage.ts";
 
@@ -18,13 +18,10 @@ export function Html({ position, center = false, children }: HtmlProps) {
   const invalidate = useThree((state) => state.invalidate);
   const anchor = useRef<Group>(null);
   const element = useRef<HTMLElement>(null);
-  const place = useCallback(
-    (placed: HTMLElement | null) => {
-      element.current = placed;
-      invalidate();
-    },
-    [invalidate],
-  );
+  const place = (placed: HTMLElement | null) => {
+    element.current = placed;
+    invalidate();
+  };
 
   useLayoutEffect(() => labels?.show({ id, content: children, place }), [labels, id, children, place]);
   useLayoutEffect(() => () => labels?.remove(id), [labels, id]);

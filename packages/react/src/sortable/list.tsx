@@ -37,9 +37,9 @@ export function SortableList<T extends Identified>({ items, children, onMove, di
   if (items.length === 0 && empty != null) return empty;
   return (
     <Sorting columns={{ [ALL]: items }} onMove={(item, { previous, next }) => onMove(item, { previous, next })} describe={({ index }, count) => `${index + 1} of ${count}`}>
-      {({ [ALL]: shown }) => (
+      {(columns) => (
         <ul className={classNames("fl-sortable", className)} aria-label={label}>
-          {shown!.map((item, index) => (
+          {columns[ALL]!.map((item, index) => (
             <SortableItem key={item.id} id={item.id} index={index} column={ALL} disabled={disabled} className="fl-sortable-row">
               {children(item)}
             </SortableItem>

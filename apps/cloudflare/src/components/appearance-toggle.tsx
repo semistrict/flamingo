@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { ThemeAppearance } from "@flamingo/protocol";
 import { Button, type ButtonProps } from "@/components/ui/button";
@@ -122,9 +122,9 @@ export function useAppearance(): {
     };
   }, []);
 
-  const setAppearance = useCallback((next: ThemeAppearance) => {
+  const setAppearance = (next: ThemeAppearance) => {
     setAppearancePreference(next);
-  }, []);
+  };
 
   return { appearance, resolved, setAppearance };
 }

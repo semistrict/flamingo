@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import type { FlamingoError } from "@flamingo/client";
 import { useConnection } from "../app/connection.ts";
 import { toast } from "../components/toast.tsx";
@@ -31,7 +31,7 @@ export function useAction<Args extends unknown[], Result>(run: (...args: Args) =
   const latest = useLatest({ run, options });
   const [{ running, error }, setState] = useState<{ running: number; error: FlamingoError | null }>({ running: 0, error: null });
 
-  const start = useCallback(async (...args: Args): Promise<boolean> => {
+  const start = async (...args: Args): Promise<boolean> => {
     setState((state) => ({ running: state.running + 1, error: null }));
     let error: FlamingoError | null = null;
     try {
@@ -46,7 +46,7 @@ export function useAction<Args extends unknown[], Result>(run: (...args: Args) =
     }
     setState((state) => ({ running: state.running - 1, error }));
     return !error;
-  }, [env, latest]);
+  };
 
   return { run: start, pending: running > 0, error };
 }

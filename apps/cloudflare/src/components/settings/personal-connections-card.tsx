@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound, Loader2, Plus } from "lucide-react";
 import type { PersonalConnectionCreateBody, PersonalConnectionSummary } from "@flamingo/protocol";
 import type { PublicSessionUser } from "@/server/console-fns";
@@ -9,6 +9,7 @@ import { AddPersonalConnectionDialog } from "./personal-connections/add-personal
 import { DeletePersonalConnectionDialog } from "./personal-connections/delete-personal-connection-dialog";
 import { callPersonalApi, type TestResult } from "./personal-connections/helpers";
 import { PersonalConnectionRow } from "./personal-connections/personal-connection-row";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export function PersonalConnectionsCard({ session }: { session: PublicSessionUser }) {
   const [connections, setConnections] = useState<PersonalConnectionSummary[]>([]);
@@ -26,9 +27,9 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
   const [deleteTarget, setDeleteTarget] = useState<PersonalConnectionSummary | null>(null);
   const [deleteError, setDeleteError] = useState("");
 
-  const refresh = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadError("");
+  const refresh = async (signal?: AbortSignal) => {
+    setLoadError("");
+    await withCleanup(async () => {
       try {
         const res = await callPersonalApi<{ connections: PersonalConnectionSummary[] }>(
           session.sessionId,
@@ -38,12 +39,11 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
         if (!signal?.aborted) setConnections(res.connections);
       } catch (err) {
         if (!signal?.aborted) setLoadError((err as Error).message);
-      } finally {
-        if (!signal?.aborted) setLoading(false);
       }
-    },
-    [session.sessionId],
-  );
+    }, () => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,8 +62,7 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
   }
 
   async function handleSaveConnection(body: PersonalConnectionCreateBody) {
-    setBusy(true);
-    try {
+    await whilePending(setBusy, async () => {
       await callPersonalApi(session.sessionId, "/api/console/personal-connections", {
         method: "POST",
         body: JSON.stringify(body),
@@ -81,74 +80,75 @@ export function PersonalConnectionsCard({ session }: { session: PublicSessionUse
           : `Saved personal "${body.name}" token`,
         type: "success",
       });
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handleTest(conn: PersonalConnectionSummary) {
     if (testingName) return;
     setTestingName(conn.name);
-    try {
-      const result = await callPersonalApi<TestResult>(
-        session.sessionId,
-        `/api/console/personal-connections/${encodeURIComponent(conn.name)}/test`,
-        { method: "POST" },
-      );
-      setTestResults((prev) => ({ ...prev, [conn.name]: result }));
-    } catch (err) {
-      setTestResults((prev) => ({
-        ...prev,
-        [conn.name]: { ok: false, error: (err as Error).message },
-      }));
-    } finally {
+    await withCleanup(async () => {
+      try {
+        const result = await callPersonalApi<TestResult>(
+          session.sessionId,
+          `/api/console/personal-connections/${encodeURIComponent(conn.name)}/test`,
+          { method: "POST" },
+        );
+        setTestResults((prev) => ({ ...prev, [conn.name]: result }));
+      } catch (err) {
+        setTestResults((prev) => ({
+          ...prev,
+          [conn.name]: { ok: false, error: (err as Error).message },
+        }));
+      }
+    }, () => {
       setTestingName(null);
-    }
+    });
   }
 
   async function handleRevokeGrant(connName: string, databaseId: string, apiAlias: string) {
     const key = `${connName}:${databaseId}:${apiAlias}`;
     if (revokingKey) return;
     setRevokingKey(key);
-    try {
-      await callPersonalApi(
-        session.sessionId,
-        `/api/console/personal-connections/${encodeURIComponent(connName)}/grants/${encodeURIComponent(databaseId)}/${encodeURIComponent(apiAlias)}`,
-        { method: "DELETE" },
-      );
-      await refresh();
-      toastManager.add({ title: `Revoked database access for "${connName}"`, type: "success" });
-    } catch (err) {
-      toastManager.add({ title: (err as Error).message, type: "error" });
-    } finally {
+    await withCleanup(async () => {
+      try {
+        await callPersonalApi(
+          session.sessionId,
+          `/api/console/personal-connections/${encodeURIComponent(connName)}/grants/${encodeURIComponent(databaseId)}/${encodeURIComponent(apiAlias)}`,
+          { method: "DELETE" },
+        );
+        await refresh();
+        toastManager.add({ title: `Revoked database access for "${connName}"`, type: "success" });
+      } catch (err) {
+        toastManager.add({ title: (err as Error).message, type: "error" });
+      }
+    }, () => {
       setRevokingKey(null);
-    }
+    });
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || busy) return;
     const target = deleteTarget;
-    setBusy(true);
     setDeleteError("");
-    try {
-      await callPersonalApi(
-        session.sessionId,
-        `/api/console/personal-connections/${encodeURIComponent(target.name)}`,
-        { method: "DELETE" },
-      );
-      setDeleteTarget(null);
-      setTestResults((prev) => {
-        const next = { ...prev };
-        delete next[target.name];
-        return next;
-      });
-      await refresh();
-      toastManager.add({ title: `Deleted personal "${target.name}" token`, type: "success" });
-    } catch (err) {
-      setDeleteError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    await whilePending(setBusy, async () => {
+      try {
+        await callPersonalApi(
+          session.sessionId,
+          `/api/console/personal-connections/${encodeURIComponent(target.name)}`,
+          { method: "DELETE" },
+        );
+        setDeleteTarget(null);
+        setTestResults((prev) => {
+          const next = { ...prev };
+          delete next[target.name];
+          return next;
+        });
+        await refresh();
+        toastManager.add({ title: `Deleted personal "${target.name}" token`, type: "success" });
+      } catch (err) {
+        setDeleteError((err as Error).message);
+      }
+    });
   }
 
   return (

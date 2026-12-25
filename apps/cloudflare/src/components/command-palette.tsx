@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Loader2, Search } from "lucide-react";
@@ -42,10 +42,7 @@ export function CommandPalette({
   const effectiveOrgId = orgId ?? fetchedOrgId;
   const effectiveDatabases = databases ?? fetchedDatabases ?? [];
 
-  const routeContext = useMemo(
-    () => resolveRouteContext({ pathname: location.pathname, searchStr: location.searchStr }, currentDatabaseId),
-    [currentDatabaseId, location.pathname, location.searchStr],
-  );
+  const routeContext = resolveRouteContext({ pathname: location.pathname, searchStr: location.searchStr }, currentDatabaseId);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -102,26 +99,22 @@ export function CommandPalette({
       });
   }, [open, databases, fetchedDatabases]);
 
-  const closeAndRun = useCallback((fn: () => void) => {
+  const closeAndRun = (fn: () => void) => {
     setOpen(false);
     fn();
-  }, []);
+  };
 
-  const allItems = useMemo<PaletteItem[]>(
-    () =>
-      buildPaletteItems({
-        appearance,
-        effectiveDatabases,
-        effectiveOrgId,
-        navigate,
-        onCreateDatabase,
-        routeContext,
-      }),
-    [appearance, effectiveDatabases, effectiveOrgId, navigate, onCreateDatabase, routeContext],
-  );
+  const allItems: PaletteItem[] = buildPaletteItems({
+    appearance,
+    effectiveDatabases,
+    effectiveOrgId,
+    navigate,
+    onCreateDatabase,
+    routeContext,
+  });
 
-  const filteredItems = useMemo(() => filterPaletteItems(allItems, query), [allItems, query]);
-  const grouped = useMemo(() => groupPaletteItems(filteredItems), [filteredItems]);
+  const filteredItems = filterPaletteItems(allItems, query);
+  const grouped = groupPaletteItems(filteredItems);
 
   // Clamp activeIndex whenever results shrink.
   useEffect(() => {

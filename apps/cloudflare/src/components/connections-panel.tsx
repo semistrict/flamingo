@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMatches } from "@tanstack/react-router";
 import { Loader2, Plug, Plus, RotateCw } from "lucide-react";
 import type {
@@ -31,6 +31,7 @@ import {
 import { PendingRequestsCard } from "./connections/pending-requests-card";
 import { ViewerAccountsCard } from "./connections/viewer-accounts-card";
 import { PersonalConnectionsCard } from "./settings/personal-connections-card";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export { ConnectionCard } from "./connections/connection-card";
 export {
@@ -67,52 +68,40 @@ export function ConnectionsPanel({
   const [deleteTarget, setDeleteTarget] = useState<Connection | null>(null);
   const [deleteError, setDeleteError] = useState("");
 
-  const enrichedConnections = useMemo<Connection[]>(() => {
-    if (!data) return [];
-    const dbById = new Map((overview?.databases ?? []).map((db) => [db.id, db]));
-    return data.connections.map((c) => ({
-      ...c,
-      grants: c.grants.map((g) => {
-        const dbMeta = dbById.get(g.db);
-        const siteUrl = g.hasSite
-          ? (dbMeta?.siteUrl ??
-            resolveDatabaseSiteUrl({
-              origin,
-              subdomainBase: overview?.siteSubdomainBase ?? null,
-              orgId: session.orgId,
-              orgSlug: overview?.orgSlug ?? null,
-              databaseId: g.db,
-              databaseSlug: dbMeta?.slug ?? null,
-              siteRoute: dbMeta?.siteRoute ?? null,
-              hasSite: true,
-            }))
-          : null;
-        return {
-          ...g,
-          siteUrl,
-        };
-      }),
-    }));
-  }, [data, origin, overview, session.orgId]);
+  const databasesById = new Map((overview?.databases ?? []).map((db) => [db.id, db]));
+  const siteUrlOf = (databaseId: string) => {
+    const database = databasesById.get(databaseId);
+    return (
+      database?.siteUrl ??
+      resolveDatabaseSiteUrl({
+        origin,
+        subdomainBase: overview?.siteSubdomainBase ?? null,
+        orgId: session.orgId,
+        orgSlug: overview?.orgSlug ?? null,
+        databaseId,
+        databaseSlug: database?.slug ?? null,
+        siteRoute: database?.siteRoute ?? null,
+        hasSite: true,
+      })
+    );
+  };
+  const enrichedConnections: Connection[] = (data?.connections ?? []).map((c) => ({
+    ...c,
+    grants: c.grants.map((g) => ({ ...g, siteUrl: g.hasSite ? siteUrlOf(g.db) : null })),
+  }));
 
-  const existingNames = useMemo(
-    () => new Set(enrichedConnections.map((c) => c.name)),
-    [enrichedConnections],
-  );
+  const existingNames = new Set(enrichedConnections.map((c) => c.name));
 
-  const refresh = useCallback(
-    async (signal?: AbortSignal) => {
-      setFailure("");
-      try {
-        const fresh = await callConnectionsApi<ConnectionsDashboard>(session, undefined, "", signal);
-        if (!signal?.aborted) setData(fresh);
-        return fresh;
-      } catch (e) {
-        if (!signal?.aborted) setFailure((e as Error).message);
-      }
-    },
-    [session],
-  );
+  const refresh = async (signal?: AbortSignal) => {
+    setFailure("");
+    try {
+      const fresh = await callConnectionsApi<ConnectionsDashboard>(session, undefined, "", signal);
+      if (!signal?.aborted) setData(fresh);
+      return fresh;
+    } catch (e) {
+      if (!signal?.aborted) setFailure((e as Error).message);
+    }
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -134,7 +123,10 @@ export function ConnectionsPanel({
           const connection = fresh.connections.find(
             (c) => c.name === draft.name && c.manages && c.revision === draft.revision,
           );
-          if (!connection) throw new Error("Connection changed. Request a new link.");
+          if (!connection) {
+            setFailure("Connection changed. Request a new link.");
+            return;
+          }
           setEdit({ action: "rotate", connection });
         }
         history.replaceState(history.state, "", location.pathname + location.search);
@@ -151,16 +143,13 @@ export function ConnectionsPanel({
     setEdit(next);
   }
 
-  const handleDiscoverIssuer = useCallback(
-    async (issuer: string): Promise<DiscoveredOAuthMetadata> => {
-      const body = new FormData();
-      body.set("uid", session.userId);
-      body.set("action", "discover");
-      body.set("issuer", issuer);
-      return callConnectionsApi<DiscoveredOAuthMetadata>(session, body);
-    },
-    [session],
-  );
+  const handleDiscoverIssuer = async (issuer: string): Promise<DiscoveredOAuthMetadata> => {
+    const body = new FormData();
+    body.set("uid", session.userId);
+    body.set("action", "discover");
+    body.set("issuer", issuer);
+    return callConnectionsApi<DiscoveredOAuthMetadata>(session, body);
+  };
 
   async function handleTestConnection(connection: Connection) {
     if (testingName) return;
@@ -170,44 +159,45 @@ export function ConnectionsPanel({
     body.set("action", "test");
     body.set("name", connection.name);
     body.set("revision", connection.revision);
-    try {
-      const result = await callConnectionsApi<ConnectionTestResult>(session, body);
-      setTestResults((prev) => ({ ...prev, [connection.name]: result }));
-    } catch (e) {
-      setTestResults((prev) => ({
-        ...prev,
-        [connection.name]: { ok: false, error: (e as Error).message },
-      }));
-    } finally {
+    await withCleanup(async () => {
+      try {
+        const result = await callConnectionsApi<ConnectionTestResult>(session, body);
+        setTestResults((prev) => ({ ...prev, [connection.name]: result }));
+      } catch (e) {
+        setTestResults((prev) => ({
+          ...prev,
+          [connection.name]: { ok: false, error: (e as Error).message },
+        }));
+      }
+    }, () => {
       setTestingName(null);
-    }
+    });
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || busy) return;
     const target = deleteTarget;
-    setBusy(true);
     setDeleteError("");
     const body = new FormData();
     body.set("uid", session.userId);
     body.set("action", "delete");
     body.set("name", target.name);
     body.set("revision", target.revision);
-    try {
-      await callConnectionsApi(session, body);
-      setDeleteTarget(null);
-      setTestResults((prev) => {
-        const next = { ...prev };
-        delete next[target.name];
-        return next;
-      });
-      await refresh();
-      toastManager.add({ title: `Deleted connection "${target.name}"`, type: "success" });
-    } catch (e) {
-      setDeleteError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    await whilePending(setBusy, async () => {
+      try {
+        await callConnectionsApi(session, body);
+        setDeleteTarget(null);
+        setTestResults((prev) => {
+          const next = { ...prev };
+          delete next[target.name];
+          return next;
+        });
+        await refresh();
+        toastManager.add({ title: `Deleted connection "${target.name}"`, type: "success" });
+      } catch (e) {
+        setDeleteError((e as Error).message);
+      }
+    });
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -228,44 +218,43 @@ export function ConnectionsPanel({
       body.set("alias", alias);
       body.set("generation", generation);
     }
-    setBusy(true);
     setError("");
-    try {
-      await callConnectionsApi(session, body);
-      if ("connection" in edit && (edit.action === "rotate" || edit.action === "suspend")) {
-        const clearedName = edit.connection.name;
-        setTestResults((prev) => {
-          const next = { ...prev };
-          delete next[clearedName];
-          return next;
+    return whilePending(setBusy, async () => {
+      try {
+        await callConnectionsApi(session, body);
+        if ("connection" in edit && (edit.action === "rotate" || edit.action === "suspend")) {
+          const clearedName = edit.connection.name;
+          setTestResults((prev) => {
+            const next = { ...prev };
+            delete next[clearedName];
+            return next;
+          });
+        }
+        open();
+        const fresh = await refresh();
+        if (edit.action === "create" && edit.request) {
+          const connection = fresh?.connections.find(
+            (c) => c.name === edit.request?.name && c.manages,
+          );
+          const request = fresh?.requests.find(
+            (r) =>
+              r.db === edit.request?.db &&
+              r.alias === edit.request.alias &&
+              r.name === connection?.name,
+          );
+          if (connection && request) return open({ action: "grant", request, connection });
+        }
+        toastManager.add({
+          title:
+            edit.action === "grant"
+              ? "Access approved for " + edit.request.title
+              : "Connections updated",
+          type: "success",
         });
+      } catch (e) {
+        setError((e as Error).message);
       }
-      open();
-      const fresh = await refresh();
-      if (edit.action === "create" && edit.request) {
-        const connection = fresh?.connections.find(
-          (c) => c.name === edit.request?.name && c.manages,
-        );
-        const request = fresh?.requests.find(
-          (r) =>
-            r.db === edit.request?.db &&
-            r.alias === edit.request.alias &&
-            r.name === connection?.name,
-        );
-        if (connection && request) return open({ action: "grant", request, connection });
-      }
-      toastManager.add({
-        title:
-          edit.action === "grant"
-            ? "Access approved for " + edit.request.title
-            : "Connections updated",
-        type: "success",
-      });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (

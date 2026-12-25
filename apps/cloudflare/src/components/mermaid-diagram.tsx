@@ -1,8 +1,11 @@
 import * as React from "react";
 
+/** Never in the Worker, whose bundle then has none of it. */
+const loadMermaid = import.meta.env.SSR ? null : () => import("mermaid");
+
 /**
  * A ```mermaid block in the docs, drawn in the browser. Mermaid loads only on pages that have a
- * diagram, and never in the Worker (`import.meta.env.SSR`). Until it draws (or if it fails), the
+ * diagram, and never in the Worker. Until it draws (or if it fails), the
  * reader sees the diagram's source.
  */
 export function MermaidDiagram({ source }: { source: string }) {
@@ -11,10 +14,10 @@ export function MermaidDiagram({ source }: { source: string }) {
   const [state, setState] = React.useState<"loading" | "drawn" | { error: string }>("loading");
 
   React.useEffect(() => {
-    if (import.meta.env.SSR) return;
+    if (!loadMermaid) return;
     let cancelled = false;
     void (async () => {
-      const { default: mermaid } = await import("mermaid");
+      const { default: mermaid } = await loadMermaid();
       // Labels are measured as they're drawn: drawn before the page's fonts load, they're sized
       // for a fallback font and come out cut off.
       await document.fonts.ready;

@@ -26,6 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { toastManager } from "@/components/ui/toast";
 import { saveTeamRequest } from "./team-api";
 import { slugifyTeamName, TEAM_COLORS, type TeamDialogMode } from "./team-types";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface TeamFormDialogProps {
   orgName: string;
@@ -88,7 +89,7 @@ export function TeamFormDialog({
     setSavingTeam(true);
     setTeamFormError(null);
     await runTracked(async () => {
-      try {
+      await withCleanup(async () => {
         const isEdit = dialogMode === "edit" && Boolean(editingTeam);
         const result = await saveTeamRequest(
           isEdit && editingTeam ? editingTeam.id : null,
@@ -112,9 +113,9 @@ export function TeamFormDialog({
           description: `@${saved.slug}`,
           type: "success",
         });
-      } finally {
+      }, () => {
         setSavingTeam(false);
-      }
+      });
     });
   }
 

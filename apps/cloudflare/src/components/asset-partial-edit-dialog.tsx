@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { formatBytes } from "@/lib/format-bytes.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 interface EditRow {
   target: string;
@@ -101,8 +102,7 @@ export function AssetPartialEditDialog({
     e.preventDefault();
     const q = searchTerm.trim();
     if (!q || searching) return;
-    setSearching(true);
-    try {
+    await whilePending(setSearching, async () => {
       const res = await readAssetFn({
         data: { databaseId, path: record.path, field, query: q, startLine: 1, endLine: 40 },
       });
@@ -112,9 +112,7 @@ export function AssetPartialEditDialog({
       }
       setLoadError(null);
       setAssetInfo(res.asset);
-    } finally {
-      setSearching(false);
-    }
+    });
   }
 
   function updateRow(idx: number, patch: Partial<EditRow>) {
@@ -154,9 +152,8 @@ export function AssetPartialEditDialog({
       return;
     }
 
-    setApplying(true);
     setApplyError(null);
-    try {
+    await whilePending(setApplying, async () => {
       const res = await editAssetFn({
         data: {
           databaseId,
@@ -177,9 +174,7 @@ export function AssetPartialEditDialog({
       });
       onApplied(res.record);
       onOpenChange(false);
-    } finally {
-      setApplying(false);
-    }
+    });
   }
 
   return (

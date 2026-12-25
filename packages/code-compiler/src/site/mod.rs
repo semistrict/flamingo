@@ -5,6 +5,7 @@
 mod files;
 mod imports;
 mod mdx;
+mod memoize;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Program, Statement};
@@ -111,14 +112,20 @@ fn compile_module(path: &str, source: &str, language: Language, files: &SiteFile
         return Err(vec![SiteError { position, message }]);
     }
 
-    let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&program);
+    let semantic = SemanticBuilder::new().with_check_syntax_error(true).with_build_nodes(true).build(&program);
     check(source, &semantic.diagnostics)?;
     if language != Language::JavaScript {
+        let memoized = memoize::memoize(&program, &semantic.semantic, &allocator);
+        let mut scoping = semantic.semantic.into_scoping();
+        if let Some(memoized) = memoized {
+            memoized.transform(&mut program);
+            scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
+        }
         // No target: types are erased, JSX becomes calls, and the rest is left as written.
         let mut options = TransformOptions::default();
         options.typescript.only_remove_type_imports = language == Language::Jsx;
         let transformed = Transformer::new(&allocator, std::path::Path::new(path), &options)
-            .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
+            .build_with_scoping(scoping, &mut program);
         check(source, &transformed.diagnostics)?;
     }
 

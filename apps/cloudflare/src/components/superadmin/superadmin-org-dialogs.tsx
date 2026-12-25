@@ -17,6 +17,7 @@ import {
   parseDomainsCsv,
   type SuperadminOrgItem,
 } from "./superadmin-orgs-shared";
+import { whilePending } from "@/lib/pending.ts";
 
 interface EditOrgDialogProps {
   org: SuperadminOrgItem | null;
@@ -42,8 +43,7 @@ export function EditOrgDialog({ org, onClose, onUpdated }: EditOrgDialogProps) {
     if (!org || saving) return;
     const trimmedName = name.trim();
     if (!trimmedName) return;
-    setSaving(true);
-    try {
+    await whilePending(setSaving, async () => {
       const parsedDomains = parseDomainsCsv(domains);
       const preserveHiddenAutoDomain =
         org.auto_domain_org && org.domains.length === 0 && parsedDomains.length === 0;
@@ -85,9 +85,7 @@ export function EditOrgDialog({ org, onClose, onUpdated }: EditOrgDialogProps) {
             : "Domain auto-join settings saved.",
         type: "success",
       });
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
@@ -165,8 +163,7 @@ export function DeleteOrgDialog({ org, onClose, onDeleted }: DeleteOrgDialogProp
 
   async function handleConfirmDelete() {
     if (!org || deleting) return;
-    setDeleting(true);
-    try {
+    await whilePending(setDeleting, async () => {
       const res = await fetch(
         `/v1/superadmin/bouncer/orgs/${encodeURIComponent(org.id)}`,
         { method: "DELETE" },
@@ -186,9 +183,7 @@ export function DeleteOrgDialog({ org, onClose, onDeleted }: DeleteOrgDialogProp
         type: "success",
       });
       onClose();
-    } finally {
-      setDeleting(false);
-    }
+    });
   }
 
   return (

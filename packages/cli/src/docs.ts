@@ -354,6 +354,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
   }
   \`\`\`
 - It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\` for charts, \`flamingo/icons/<name>\` for icons (named as on lucide.dev/icons), \`flamingo/table\` for records to sort, search and export, \`flamingo/csv\`, \`flamingo/command\` (command palette), \`flamingo/combobox\`, \`flamingo/calendar\` (\`DatePicker\`), \`flamingo/editor\` (formatted text, as Markdown), \`flamingo/sortable\` (boards and lists to drag), \`flamingo/3d\` (\`Scene\`, \`Model\`), and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
+- React Compiler compiles the page: write plain values, and inline objects and functions, never \`useMemo\`, \`useCallback\` or \`memo\`.
 - Write a guide, a report or another long text as a document in MDX, \`site/app.mdx\` in place of \`app.jsx\`: Markdown with your components in it. An app can import one too: \`import Rules from "./rules.mdx"\`. \`flamingo/mdx\` gives them their look by itself.
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.

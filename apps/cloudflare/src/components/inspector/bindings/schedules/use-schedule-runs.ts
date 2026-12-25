@@ -1,6 +1,8 @@
-import { useCallback, useRef, useState, type MutableRefObject } from "react";
+import { useState, type MutableRefObject } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { BindingScheduleRun } from "@flamingo/protocol";
 import { fetchScheduleRuns } from "./helpers";
+import { withCleanup } from "@/lib/pending.ts";
 
 export function useScheduleRuns({
   databaseId,
@@ -16,18 +18,17 @@ export function useScheduleRuns({
   const [runsLoadingId, setRunsLoadingId] = useState<string | null>(null);
   const [runsErrorBySchedule, setRunsErrorBySchedule] = useState<Record<string, string>>({});
 
-  const expandedHistoryIdRef = useRef<string | null>(expandedHistoryId);
-  expandedHistoryIdRef.current = expandedHistoryId;
+  const expandedHistoryIdRef = useLatest(expandedHistoryId);
 
-  const loadRunsForSchedule = useCallback(
-    async (scheduleId: string, opts?: { silent?: boolean }) => {
-      const targetDb = databaseId;
-      if (!opts?.silent) setRunsLoadingId(scheduleId);
-      setRunsErrorBySchedule((prev) => {
-        const next = { ...prev };
-        delete next[scheduleId];
-        return next;
-      });
+  const loadRunsForSchedule = async (scheduleId: string, opts?: { silent?: boolean }) => {
+    const targetDb = databaseId;
+    if (!opts?.silent) setRunsLoadingId(scheduleId);
+    setRunsErrorBySchedule((prev) => {
+      const next = { ...prev };
+      delete next[scheduleId];
+      return next;
+    });
+    await withCleanup(async () => {
       try {
         const runs = await fetchScheduleRuns(targetDb, scheduleId, sessionId);
         if (activeDbRef.current !== targetDb) return;
@@ -38,43 +39,39 @@ export function useScheduleRuns({
           ...prev,
           [scheduleId]: err instanceof Error ? err.message : String(err),
         }));
-      } finally {
-        if (activeDbRef.current === targetDb && !opts?.silent) {
-          setRunsLoadingId((cur) => (cur === scheduleId ? null : cur));
-        }
       }
-    },
-    [activeDbRef, databaseId, sessionId],
-  );
-
-  const handleToggleHistory = useCallback(
-    (scheduleId: string) => {
-      if (expandedHistoryId === scheduleId) {
-        setExpandedHistoryId(null);
-        return;
+    }, () => {
+      if (activeDbRef.current === targetDb && !opts?.silent) {
+        setRunsLoadingId((cur) => (cur === scheduleId ? null : cur));
       }
-      setExpandedHistoryId(scheduleId);
-      void loadRunsForSchedule(scheduleId);
-    },
-    [expandedHistoryId, loadRunsForSchedule],
-  );
+    });
+  };
 
-  const prependRun = useCallback((scheduleId: string, run: BindingScheduleRun) => {
+  const handleToggleHistory = (scheduleId: string) => {
+    if (expandedHistoryId === scheduleId) {
+      setExpandedHistoryId(null);
+      return;
+    }
+    setExpandedHistoryId(scheduleId);
+    void loadRunsForSchedule(scheduleId);
+  };
+
+  const prependRun = (scheduleId: string, run: BindingScheduleRun) => {
     setRunsBySchedule((prev) => ({
       ...prev,
       [scheduleId]: [run, ...(prev[scheduleId] ?? []).filter((r) => r.id !== run.id)].slice(0, 20),
     }));
-  }, []);
+  };
 
-  const resetRuns = useCallback(() => {
+  const resetRuns = () => {
     setExpandedHistoryId(null);
     setRunsBySchedule({});
     setRunsErrorBySchedule({});
-  }, []);
+  };
 
-  const collapseHistoryIfMatches = useCallback((scheduleId: string) => {
+  const collapseHistoryIfMatches = (scheduleId: string) => {
     setExpandedHistoryId((cur) => (cur === scheduleId ? null : cur));
-  }, []);
+  };
 
   return {
     expandedHistoryId,

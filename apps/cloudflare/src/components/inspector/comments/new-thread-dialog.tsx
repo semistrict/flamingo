@@ -16,6 +16,7 @@ import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 import { MentionTextarea, type MentionCandidate } from "../mention-textarea";
+import { withCleanup } from "@/lib/pending.ts";
 
 export function NewThreadDialog({
   databaseId,
@@ -49,45 +50,47 @@ export function NewThreadDialog({
     if (!bodyText || creatingThreadRef.current) return;
     creatingThreadRef.current = true;
     setSubmitting(true);
-    try {
-      const routeText = route.trim() || "/";
-      const quoteText = quote.trim();
-      const res = await fetch(
-        `/api/console/sites/${encodeURIComponent(databaseId)}/comments`,
-        {
-          method: "POST",
-          headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            route: routeText,
-            body: bodyText,
-            ...(quoteText ? { quote: quoteText } : {}),
-          }),
-        },
-      );
-      const resBody = await res.json().catch(() => ({}));
-      if (!res.ok) {
+    await withCleanup(async () => {
+      try {
+        const routeText = route.trim() || "/";
+        const quoteText = quote.trim();
+        const res = await fetch(
+          `/api/console/sites/${encodeURIComponent(databaseId)}/comments`,
+          {
+            method: "POST",
+            headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              route: routeText,
+              body: bodyText,
+              ...(quoteText ? { quote: quoteText } : {}),
+            }),
+          },
+        );
+        const resBody = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toastManager.add({
+            title: "Could not start thread",
+            description: consoleApiError(resBody, res.status).message,
+            type: "error",
+          });
+          return;
+        }
+        const created = resBody as ConsoleCommentThread;
+        setRoute("/");
+        setQuote("");
+        setBody("");
+        onCreated(created);
+      } catch (err) {
         toastManager.add({
           title: "Could not start thread",
-          description: consoleApiError(resBody, res.status).message,
+          description: err instanceof Error ? err.message : "Request failed",
           type: "error",
         });
-        return;
       }
-      const created = resBody as ConsoleCommentThread;
-      setRoute("/");
-      setQuote("");
-      setBody("");
-      onCreated(created);
-    } catch (err) {
-      toastManager.add({
-        title: "Could not start thread",
-        description: err instanceof Error ? err.message : "Request failed",
-        type: "error",
-      });
-    } finally {
+    }, () => {
       creatingThreadRef.current = false;
       setSubmitting(false);
-    }
+    });
   }
 
   return (

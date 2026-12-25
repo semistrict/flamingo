@@ -34,6 +34,7 @@ import { formatApiError } from "@/lib/api-error.ts";
 import { OrgMembersPanel } from "./org-members-panel";
 import { sessionRefreshSettled } from "@/lib/session-refresh.ts";
 import { buildSessionHeaders } from "./status-banner";
+import { withCleanup } from "@/lib/pending.ts";
 
 const DEFAULT_DB_ACCESS_OPTIONS: ReadonlyArray<{
   value: OrgDefaultSiteAccess;
@@ -135,37 +136,39 @@ export function GeneralPanel({
     setDefaultDbAccess(nextValue);
     setSavingDefaultAccess(true);
     await trackRequest(async () => {
-      try {
-        const res = await fetch("/api/console/org/default-access", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ defaultSiteAccess: nextValue }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
+      await withCleanup(async () => {
+        try {
+          const res = await fetch("/api/console/org/default-access", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json", ...sessionHeaders },
+            body: JSON.stringify({ defaultSiteAccess: nextValue }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setDefaultDbAccess(previous);
+            toastManager.add({
+              title: "Failed to update default site access",
+              description: formatApiError(data, res.status),
+              type: "error",
+            });
+            return;
+          }
+          toastManager.add({
+            title: "Updated default site access",
+            description: labelForDefaultDbAccess(nextValue),
+            type: "success",
+          });
+        } catch (err) {
           setDefaultDbAccess(previous);
           toastManager.add({
-            title: "Failed to update default site access",
-            description: formatApiError(data, res.status),
+            title: "Network error",
+            description: err instanceof Error ? err.message : "Failed to update default access",
             type: "error",
           });
-          return;
         }
-        toastManager.add({
-          title: "Updated default site access",
-          description: labelForDefaultDbAccess(nextValue),
-          type: "success",
-        });
-      } catch (err) {
-        setDefaultDbAccess(previous);
-        toastManager.add({
-          title: "Network error",
-          description: err instanceof Error ? err.message : "Failed to update default access",
-          type: "error",
-        });
-      } finally {
+      }, () => {
         setSavingDefaultAccess(false);
-      }
+      });
     });
   }
 
@@ -176,58 +179,60 @@ export function GeneralPanel({
     setCreatingOrg(true);
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch("/api/console/orgs", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ name: trimmed }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
+      await withCleanup(async () => {
+        try {
+          const res = await fetch("/api/console/orgs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...sessionHeaders },
+            body: JSON.stringify({ name: trimmed }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            toastManager.add({
+              title: "Failed to create organization",
+              description: msg,
+              type: "error",
+            });
+            return;
+          }
+          const created = data as { organization: { id: string; name: string; slug: string } };
+          setNewOrgName("");
+          setOrgs((prev) => [
+            ...prev,
+            {
+              id: created.organization.id,
+              name: created.organization.name,
+              slug: created.organization.slug,
+              domains: [],
+              auto_join_domains: false,
+              auto_domain_org: false,
+              roles: ["admin"],
+              status: "active",
+            },
+          ]);
           toastManager.add({
-            title: "Failed to create organization",
-            description: msg,
+            title: `Created organization "${created.organization.name}"`,
+            description: "Switching active org…",
+            type: "success",
+          });
+          const switched = await switchOrganization(created.organization.id);
+          if (!switched.ok) {
+            const msg = formatApiError(await switched.json().catch(() => ({})), switched.status);
+            toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
+            return;
+          }
+          window.location.reload();
+        } catch (err) {
+          toastManager.add({
+            title: "Network error",
+            description: err instanceof Error ? err.message : "Failed to create organization",
             type: "error",
           });
-          return;
         }
-        const created = data as { organization: { id: string; name: string; slug: string } };
-        setNewOrgName("");
-        setOrgs((prev) => [
-          ...prev,
-          {
-            id: created.organization.id,
-            name: created.organization.name,
-            slug: created.organization.slug,
-            domains: [],
-            auto_join_domains: false,
-            auto_domain_org: false,
-            roles: ["admin"],
-            status: "active",
-          },
-        ]);
-        toastManager.add({
-          title: `Created organization "${created.organization.name}"`,
-          description: "Switching active org…",
-          type: "success",
-        });
-        const switched = await switchOrganization(created.organization.id);
-        if (!switched.ok) {
-          const msg = formatApiError(await switched.json().catch(() => ({})), switched.status);
-          toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
-          return;
-        }
-        window.location.reload();
-      } catch (err) {
-        toastManager.add({
-          title: "Network error",
-          description: err instanceof Error ? err.message : "Failed to create organization",
-          type: "error",
-        });
-      } finally {
+      }, () => {
         setCreatingOrg(false);
-      }
+      });
     });
   }
 

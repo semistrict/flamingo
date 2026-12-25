@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { OrgChangeArea, OrgWatchResult } from "@/dos/org-events.ts";
 
 export type { OrgChangeArea, OrgWatchResult };
@@ -36,12 +37,9 @@ export function useOrgWatcher(params?: {
   const initialEpoch = params?.initialEpoch?.trim() || null;
   const onChange = params?.onChange;
 
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const initialSeqRef = useRef<number | null>(initialSeq);
-  initialSeqRef.current = initialSeq;
-  const initialEpochRef = useRef<string | null>(initialEpoch);
-  initialEpochRef.current = initialEpoch;
+  const onChangeRef = useLatest(onChange);
+  const initialSeqRef = useLatest(initialSeq);
+  const initialEpochRef = useLatest(initialEpoch);
   const epochRef = useRef<string | null>(initialEpoch);
 
   useEffect(() => {
@@ -178,10 +176,6 @@ export function useOrgWatcher(params?: {
           const delay = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
           backoffIndex = Math.min(backoffIndex + 1, BACKOFF_MS.length - 1);
           await waitDelay(delay);
-        } finally {
-          if (activeFetch === controller) {
-            activeFetch = null;
-          }
         }
       }
     })();

@@ -4,7 +4,7 @@ export const MODES = ["production", "development"] as const;
 export type Mode = (typeof MODES)[number];
 
 /** What `react` and its parts are imported as. Everything else is built in. */
-export const REACT_SPECIFIERS = ["react", "react/jsx-runtime", "react-dom", "react-dom/client"] as const;
+export const REACT_SPECIFIERS = ["react", "react/jsx-runtime", "react/compiler-runtime", "react-dom", "react-dom/client"] as const;
 const IS_REACT = /^react(-dom)?(\/|$)/;
 
 /** ES modules for browsers, each named by its content so that it can be cached forever. */

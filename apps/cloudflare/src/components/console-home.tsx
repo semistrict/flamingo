@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
 import type { SiteFolder, SiteTemplate } from "@flamingo/protocol";
@@ -125,27 +125,24 @@ export function ConsoleHome({
     };
   }, []);
 
-  const handleOrgChange = useCallback(
-    (areas: OrgChangeArea[]) => {
-      const relevant = areas.some(
-        (area) =>
-          area === "databases" || area === "folders" || area === "theme" || area === "access",
-      );
-      if (!relevant) return;
-      if (invalidateTimerRef.current !== null) return;
-      const elapsed = Date.now() - lastInvalidateAtRef.current;
-      const delayMs =
-        elapsed >= ORG_INVALIDATE_COOLDOWN_MS
-          ? ORG_INVALIDATE_DEBOUNCE_MS
-          : ORG_INVALIDATE_COOLDOWN_MS - elapsed;
-      invalidateTimerRef.current = setTimeout(() => {
-        invalidateTimerRef.current = null;
-        lastInvalidateAtRef.current = Date.now();
-        void router.invalidate();
-      }, delayMs);
-    },
-    [router],
-  );
+  const handleOrgChange = (areas: OrgChangeArea[]) => {
+    const relevant = areas.some(
+      (area) =>
+        area === "databases" || area === "folders" || area === "theme" || area === "access",
+    );
+    if (!relevant) return;
+    if (invalidateTimerRef.current !== null) return;
+    const elapsed = Date.now() - lastInvalidateAtRef.current;
+    const delayMs =
+      elapsed >= ORG_INVALIDATE_COOLDOWN_MS
+        ? ORG_INVALIDATE_DEBOUNCE_MS
+        : ORG_INVALIDATE_COOLDOWN_MS - elapsed;
+    invalidateTimerRef.current = setTimeout(() => {
+      invalidateTimerRef.current = null;
+      lastInvalidateAtRef.current = Date.now();
+      void router.invalidate();
+    }, delayMs);
+  };
 
   useOrgWatcher({
     enabled: !initialOverview.isGuest,
@@ -167,9 +164,9 @@ export function ConsoleHome({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by canonical serialized filter list
   }, [routeFilterKey]);
 
-  const handleInboxEvents = useCallback(() => {
+  const handleInboxEvents = () => {
     setReferenceNowMs(Date.now());
-  }, []);
+  };
 
   const { unreadInboxCount, setUnreadInboxCount, inboxLiveConnected, inboxLiveVersion } =
     useInboxWatcher({
@@ -178,36 +175,20 @@ export function ConsoleHome({
       onEventsReceived: handleInboxEvents,
     });
 
-  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const folderById = new Map(folders.map((f) => [f.id, f]));
 
-  const selection: ActiveSelection = useMemo(() => {
-    if (routeSelection.kind === "folder") {
-      return folderById.has(routeSelection.folderId)
-        ? routeSelection
-        : { kind: "magic", view: "databases" };
-    }
-    return routeSelection;
-  }, [routeSelection, folderById]);
+  const folderIsGone = routeSelection.kind === "folder" && !folderById.has(routeSelection.folderId);
+  const selection: ActiveSelection = folderIsGone ? { kind: "magic", view: "databases" } : routeSelection;
 
-  const effectiveFilters = useMemo(
-    () => resolveEffectiveFilters(activeFilters, selection, folders.length),
-    [activeFilters, selection, folders.length],
-  );
+  const effectiveFilters = resolveEffectiveFilters(activeFilters, selection, folders.length);
 
-  const filterSearch = useMemo(() => buildFilterSearch(filter), [filter]);
-  const workspaceSearch = useMemo(
-    () => buildWorkspaceSearch({ q: filter, sort, filters: effectiveFilters }),
-    [filter, sort, effectiveFilters],
-  );
-  const folderWorkspaceSearch = useMemo(
-    () =>
-      buildWorkspaceSearch({
-        q: filter,
-        sort,
-        filters: effectiveFilters.filter((f) => f !== "unfiled"),
-      }),
-    [filter, sort, effectiveFilters],
-  );
+  const filterSearch = buildFilterSearch(filter);
+  const workspaceSearch = buildWorkspaceSearch({ q: filter, sort, filters: effectiveFilters });
+  const folderWorkspaceSearch = buildWorkspaceSearch({
+    q: filter,
+    sort,
+    filters: effectiveFilters.filter((f) => f !== "unfiled"),
+  });
 
   function navigateToSelection(
     next: ActiveSelection,
@@ -283,92 +264,49 @@ export function ConsoleHome({
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
 
-  const counts = useMemo(
-    () =>
-      computeHomeCounts({
-        databases,
-        folderById,
-        unreadInboxCount,
-      }),
-    [databases, folderById, unreadInboxCount],
-  );
+  const counts = computeHomeCounts({
+    databases,
+    folderById,
+    unreadInboxCount,
+  });
 
-  const scopeDatabases = useMemo(
-    () => selectScopeDatabases(databases, selection),
-    [databases, selection],
-  );
+  const scopeDatabases = selectScopeDatabases(databases, selection);
 
-  const filterCounts = useMemo(
-    () =>
-      computeFilterCounts(scopeDatabases, {
-        currentUserId,
-        referenceNowMs,
-        folderById,
-      }),
-    [scopeDatabases, currentUserId, referenceNowMs, folderById],
-  );
+  const filterCounts = computeFilterCounts(scopeDatabases, {
+    currentUserId,
+    referenceNowMs,
+    folderById,
+  });
 
-  const starredSidebarItems = useMemo(() => getStarredSidebarItems(databases), [databases]);
+  const starredSidebarItems = getStarredSidebarItems(databases);
 
-  const viewDatabases = useMemo(
-    () =>
-      selectViewDatabases({
-        databases,
-        selection,
-        currentUserId,
-        referenceNowMs,
-        folderById,
-        sort,
-        activeFilters: effectiveFilters,
-      }),
-    [
-      databases,
-      selection,
-      currentUserId,
-      referenceNowMs,
-      folderById,
-      sort,
-      effectiveFilters,
-    ],
-  );
+  const viewDatabases = selectViewDatabases({
+    databases,
+    selection,
+    currentUserId,
+    referenceNowMs,
+    folderById,
+    sort,
+    activeFilters: effectiveFilters,
+  });
 
-  const filteredDatabases = useMemo(
-    () => filterDatabasesByQuery(viewDatabases, filter),
-    [viewDatabases, filter],
-  );
+  const filteredDatabases = filterDatabasesByQuery(viewDatabases, filter);
 
-  const totalMatchesAcrossAll = useMemo(
-    () => countMatchingDatabases(databases, filter),
-    [databases, filter],
-  );
+  const totalMatchesAcrossAll = countMatchingDatabases(databases, filter);
 
-  const magicItems = useMemo(() => buildMagicNavItems(counts), [counts]);
+  const magicItems = buildMagicNavItems(counts);
 
-  const viewHeader = useMemo(
-    () =>
-      getViewHeader({
-        selection,
-        activeFolder,
-        viewDatabaseCount: viewDatabases.length,
-        scopeDatabaseCount: scopeDatabases.length,
-        totalDatabaseCount: databases.length,
-        orgName: initialOverview.name,
-        unreadInboxCount,
-        sort,
-        activeFilters: effectiveFilters,
-      }),
-    [
-      selection,
-      activeFolder,
-      viewDatabases.length,
-      scopeDatabases.length,
-      databases.length,
-      initialOverview.name,
-      unreadInboxCount,
-      sort,
-      effectiveFilters,
-    ],
-  );
+  const viewHeader = getViewHeader({
+    selection,
+    activeFolder,
+    viewDatabaseCount: viewDatabases.length,
+    scopeDatabaseCount: scopeDatabases.length,
+    totalDatabaseCount: databases.length,
+    orgName: initialOverview.name,
+    unreadInboxCount,
+    sort,
+    activeFilters: effectiveFilters,
+  });
 
   const actions = useDatabaseActions({
     databases,

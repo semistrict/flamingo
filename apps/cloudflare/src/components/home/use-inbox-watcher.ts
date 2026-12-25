@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { InboxWatchResponse } from "@flamingo/protocol";
 
 type InboxWatchPayload = InboxWatchResponse & { evicted?: boolean };
@@ -16,8 +17,7 @@ export function useInboxWatcher(params: {
   const [inboxLiveConnected, setInboxLiveConnected] = useState(false);
   const [inboxLiveVersion, setInboxLiveVersion] = useState(0);
 
-  const onEventsRef = useRef(onEventsReceived);
-  onEventsRef.current = onEventsReceived;
+  const onEventsRef = useLatest(onEventsReceived);
 
   // Background live watcher for the current user's inbox stream.
   // Pauses long-polling while the tab is hidden and resumes immediately on visibilitychange.
@@ -134,10 +134,6 @@ export function useInboxWatcher(params: {
           connected = false;
           setInboxLiveConnected(false);
           await waitDelay(RETRY_DELAY_MS);
-        } finally {
-          if (activeFetch === controller) {
-            activeFetch = null;
-          }
         }
       }
     })();

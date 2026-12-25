@@ -15,6 +15,7 @@ import {
   StatusBannerAlert,
   type StatusBanner,
 } from "./status-banner";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface ApiKeysPanelProps {
   sessionId?: string | null;
@@ -37,34 +38,36 @@ export function ApiKeysPanel({ sessionId, trackRequest }: ApiKeysPanelProps) {
     });
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch("/api/console/api-keys", {
-          method: "POST",
-          headers: sessionHeaders,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
+      await withCleanup(async () => {
+        try {
+          const res = await fetch("/api/console/api-keys", {
+            method: "POST",
+            headers: sessionHeaders,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            setKeyStatus({ kind: "destructive", title: "Failed to issue API key", detail: msg });
+            toastManager.add({ title: "Failed to issue API key", description: msg, type: "error" });
+            return;
+          }
+          const issued = data as { apiKey: string };
+          setKeyStatus({
+            kind: "success",
+            title: "API Key minted (copy now — shown once)",
+            detail: issued.apiKey,
+            copyValue: issued.apiKey,
+            copyLabel: "Copy Key",
+          });
+          toastManager.add({ title: "User API key minted", type: "success" });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Network error";
           setKeyStatus({ kind: "destructive", title: "Failed to issue API key", detail: msg });
-          toastManager.add({ title: "Failed to issue API key", description: msg, type: "error" });
-          return;
+          toastManager.add({ title: "Network error", description: msg, type: "error" });
         }
-        const issued = data as { apiKey: string };
-        setKeyStatus({
-          kind: "success",
-          title: "API Key minted (copy now — shown once)",
-          detail: issued.apiKey,
-          copyValue: issued.apiKey,
-          copyLabel: "Copy Key",
-        });
-        toastManager.add({ title: "User API key minted", type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setKeyStatus({ kind: "destructive", title: "Failed to issue API key", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
+      }, () => {
         setIssuingKey(false);
-      }
+      });
     });
   }
 

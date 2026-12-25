@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import {
   AWS_OIDC_DEFAULT_AUDIENCE,
@@ -53,17 +53,13 @@ export function AwsOidcFields({
   }, [awsDraft, resetToken]);
 
   const awsPreviewSubject = `org:${orgId || "<ORG_ID>"}:connection:<assigned-on-create>`;
-  const awsPreviewTrustPolicyJson = useMemo(
-    () =>
-      buildAwsPreviewTrustPolicyJson({
-        issuer: effectiveWorkloadIssuer,
-        subject: awsPreviewSubject,
-        audience: awsAudience,
-        roleArn: awsRoleArn,
-        region,
-      }),
-    [awsAudience, awsPreviewSubject, awsRoleArn, effectiveWorkloadIssuer, region],
-  );
+  const awsPreviewTrustPolicyJson = buildAwsPreviewTrustPolicyJson({
+    issuer: effectiveWorkloadIssuer,
+    subject: awsPreviewSubject,
+    audience: awsAudience,
+    roleArn: awsRoleArn,
+    region,
+  });
 
   return (
     <div className="min-w-0 space-y-4">

@@ -142,7 +142,7 @@ describe("flamingo eject", () => {
     commit({ "flamingo.jsonc": "{}", "site/app.mdx": "# Hello\n" });
     expect((await eject()).code).toBe(0);
     expect(read("site/main.jsx")).toContain("mount(documentPage(App));");
-    expect(read("vite.config.js")).toContain("plugins: [documents(), react(), otherFiles()]");
+    expect(read("vite.config.js")).toMatch(/plugins: \[\s*documents\(\),[^\]]*react\(\{ compiler: true \}\)/);
     expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: MDX_VERSIONS });
   });
 

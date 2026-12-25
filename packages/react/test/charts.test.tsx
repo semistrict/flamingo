@@ -120,13 +120,8 @@ describe("Chart", () => {
     expect(screen.getByText("Nobody came")).toBeTruthy();
   });
 
-  it("does not draw again for options that say the same", () => {
-    const format = vi.fn((value: number) => `${value}!`);
-    const draw = () => <Chart data={MONTHS} x="month" y={["web"]} labels={{ web: "Web" }} format={format} aria-label="Visits" />;
-    const { container, rerender } = render(draw());
-    const svg = container.querySelector("svg")!.innerHTML;
-    rerender(draw());
-    expect(container.querySelector("svg")!.innerHTML).toBe(svg);
+  it("writes numbers with a function", () => {
+    render(<Chart data={MONTHS} x="month" y={["web"]} format={(value) => `${value}!`} aria-label="Visits" />);
     expect(screen.getByRole("table").textContent).toContain("1200!");
   });
 });

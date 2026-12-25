@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { runInspectorAudit } from "@/server/inspector-fns.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 interface RulesViewerPanelProps {
   databaseId: string;
@@ -91,15 +92,12 @@ export function RulesViewerPanel({ databaseId, rules }: RulesViewerPanelProps) {
               variant="outline"
               disabled={auditing}
               onClick={async () => {
-                setAuditing(true);
                 setAuditError(null);
-                try {
+                await whilePending(setAuditing, async () => {
                   const res = await auditFn({ data: { databaseId } });
                   if (res.ok) setAudit(res.report);
                   else setAuditError(res.error);
-                } finally {
-                  setAuditing(false);
-                }
+                });
               }}
             >
               {auditing && <Loader2 className="size-3 animate-spin" />}

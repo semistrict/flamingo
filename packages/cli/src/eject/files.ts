@@ -5,7 +5,7 @@ import pkg from "../../package.json" with { type: "json" };
 /** What eject writes into a project, each a function of the project alone. */
 
 /** The versions Flamingo itself is built and tested with (`files.test.ts` compares them). */
-export const TOOL_VERSIONS = { "@vitejs/plugin-react": "^6.3.1", vite: "^8.4.1" };
+export const TOOL_VERSIONS = { "@vitejs/plugin-react": "^6.4.0", "oxc-transform-react": "0.164.0", vite: "^8.4.1" };
 /** What compiles documents in MDX as Flamingo does, for projects that have one. */
 export const MDX_VERSIONS = { "@mdx-js/rollup": "^3.1.1", "remark-frontmatter": "^5.0.0", "remark-gfm": "^4.0.1" };
 export const TYPE_VERSIONS = { "@types/react": "^19.3.3", "@types/react-dom": "^19.3.0" };
@@ -47,7 +47,11 @@ export default defineConfig({
   assetsInclude: ["**/*.glb"],
   // flamingo/react and React are most of the first file, which is a little over Vite's limit of 500 kB.
   build: { outDir: resolve(out), emptyOutDir: true, chunkSizeWarningLimit: 1000, assetsInlineLimit: (file) => (file.endsWith(".glb") ? false : undefined) },
-  plugins: [${hasDocuments ? "documents(), " : ""}react(), otherFiles()],
+  plugins: [${hasDocuments ? "\n    documents()," : ""}
+    // React Compiler, as in Flamingo: components remember what they made, without useMemo or useCallback.
+    react({ compiler: true }),
+    otherFiles(),
+  ],
 });
 
 ${hasDocuments ? MDX_PLUGIN : ""}/** Images, pages of plain HTML and all else that is not compiled keeps its address in the site. */

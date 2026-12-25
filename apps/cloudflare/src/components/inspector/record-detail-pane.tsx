@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useParams, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -29,6 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { createInspectorRecord } from "@/server/inspector-fns.ts";
 import { formatJsonEditor, parseJsonSafe, shortId } from "./inspector-types";
+import { whilePending } from "@/lib/pending.ts";
 
 function formatTwoSpaceJson(raw: string): string {
   try {
@@ -101,23 +102,12 @@ export function RecordDetailPane({
 
   const resolvedDatabaseId = databaseId ?? routeParams.databaseId;
 
-  const selectedParsedData = useMemo(
-    () => (selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null),
-    [selectedRecord],
-  );
+  const selectedParsedData = selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null;
 
-  const formattedRecordJson = useMemo(
-    () => (selectedRecord ? formatTwoSpaceJson(selectedRecord.dataJson) : ""),
-    [selectedRecord],
-  );
+  const formattedRecordJson = selectedRecord ? formatTwoSpaceJson(selectedRecord.dataJson) : "";
 
-  const copyJsonValue = useMemo(() => {
-    if (!selectedRecord) return "";
-    if (detailMode === "json" && isDirty) {
-      return formatTwoSpaceJson(editJson);
-    }
-    return formattedRecordJson;
-  }, [selectedRecord, detailMode, isDirty, editJson, formattedRecordJson]);
+  const showsEdits = selectedRecord !== null && detailMode === "json" && isDirty;
+  const copyJsonValue = showsEdits ? formatTwoSpaceJson(editJson) : formattedRecordJson;
 
   const canDuplicate =
     selectedRecord !== null &&
@@ -126,53 +116,52 @@ export function RecordDetailPane({
 
   async function handleDuplicate() {
     if (!selectedRecord || duplicating) return;
-    setDuplicating(true);
-    try {
-      if (onDuplicateRecord) {
-        await onDuplicateRecord(selectedRecord);
-        return;
-      }
-      if (!resolvedDatabaseId) return;
-      const sanitized = selectedParsedData
-        ? sanitizeRecordDataForDuplicate(selectedParsedData)
-        : null;
-      const duplicateJson = sanitized
-        ? JSON.stringify(sanitized.data, null, 2)
-        : formattedRecordJson;
-      const clearedFields = sanitized?.clearedFields ?? [];
-      const res = await createRecordFn({
-        data: {
-          databaseId: resolvedDatabaseId,
-          collection: selectedRecord.collection,
-          dataJson: duplicateJson,
-        },
-      });
-      if (!res.ok) {
+    await whilePending(setDuplicating, async () => {
+      try {
+        if (onDuplicateRecord) {
+          await onDuplicateRecord(selectedRecord);
+          return;
+        }
+        if (!resolvedDatabaseId) return;
+        const sanitized = selectedParsedData
+          ? sanitizeRecordDataForDuplicate(selectedParsedData)
+          : null;
+        const duplicateJson = sanitized
+          ? JSON.stringify(sanitized.data, null, 2)
+          : formattedRecordJson;
+        const clearedFields = sanitized?.clearedFields ?? [];
+        const res = await createRecordFn({
+          data: {
+            databaseId: resolvedDatabaseId,
+            collection: selectedRecord.collection,
+            dataJson: duplicateJson,
+          },
+        });
+        if (!res.ok) {
+          toastManager.add({
+            title: "Could not duplicate record",
+            description: res.error,
+            type: "error",
+          });
+          return;
+        }
+        toastManager.add({
+          title: `Duplicated to ${res.record.path}`,
+          ...(clearedFields.length > 0
+            ? { description: `Cleared secret/identity fields: ${clearedFields.join(", ")}` }
+            : {}),
+          type: "success",
+        });
+        await router.invalidate();
+        onSelectCollection(res.record.collection);
+      } catch (err) {
         toastManager.add({
           title: "Could not duplicate record",
-          description: res.error,
+          description: err instanceof Error ? err.message : String(err),
           type: "error",
         });
-        return;
       }
-      toastManager.add({
-        title: `Duplicated to ${res.record.path}`,
-        ...(clearedFields.length > 0
-          ? { description: `Cleared secret/identity fields: ${clearedFields.join(", ")}` }
-          : {}),
-        type: "success",
-      });
-      await router.invalidate();
-      onSelectCollection(res.record.collection);
-    } catch (err) {
-      toastManager.add({
-        title: "Could not duplicate record",
-        description: err instanceof Error ? err.message : String(err),
-        type: "error",
-      });
-    } finally {
-      setDuplicating(false);
-    }
+    });
   }
 
   return (

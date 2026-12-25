@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { ChevronRight } from "lucide-react";
 import type { FileDiffLoadedFiles } from "@pierre/diffs";
@@ -84,27 +84,25 @@ function PatchBody({ siteId, commit, file, body }: GitFileDiffProps & { body: In
   const { path, status } = file;
   const { patch, reachesEnd } = body;
   const readPath = useServerFn(getInspectorGitPath);
-  const fileDiff = useMemo(() => parsePatch({ path, status, patch }), [path, status, patch]);
+  const fileDiff = parsePatch({ path, status, patch });
   const parent = commit.parents[0];
-  const options = useMemo(() => {
-    const readFile = async (revision: string) => {
-      const result = await readPath({ data: { databaseId: siteId, revision, path } });
-      if (!result.ok) throw new Error(result.error);
-      if (result.value.kind === "directory" || result.value.file.kind !== "text") throw new Error(`'${path}' is not text.`);
-      return { name: path, contents: result.value.file.text };
-    };
-    /** The lines between hunks, read when someone asks to see them. */
-    const loadDiffFiles = async (): Promise<FileDiffLoadedFiles> => {
-      const [oldFile, newFile] = await Promise.all([readFile(parent!), readFile(commit.oid)]);
-      return { oldFile, newFile };
-    };
-    return {
-      ...CODE_OPTIONS,
-      diffStyle: "unified" as const,
-      ...(reachesEnd ? { unsafeCSS: NOTHING_AFTER_LAST_HUNK } : {}),
-      ...(parent && status === "modified" ? { loadDiffFiles } : {}),
-    };
-  }, [readPath, siteId, path, status, reachesEnd, parent, commit.oid]);
+  const readFile = async (revision: string) => {
+    const result = await readPath({ data: { databaseId: siteId, revision, path } });
+    if (!result.ok) throw new Error(result.error);
+    if (result.value.kind === "directory" || result.value.file.kind !== "text") throw new Error(`'${path}' is not text.`);
+    return { name: path, contents: result.value.file.text };
+  };
+  /** The lines between hunks, read when someone asks to see them. */
+  const loadDiffFiles = async (): Promise<FileDiffLoadedFiles> => {
+    const [oldFile, newFile] = await Promise.all([readFile(parent!), readFile(commit.oid)]);
+    return { oldFile, newFile };
+  };
+  const options = {
+    ...CODE_OPTIONS,
+    diffStyle: "unified" as const,
+    ...(reachesEnd ? { unsafeCSS: NOTHING_AFTER_LAST_HUNK } : {}),
+    ...(parent && status === "modified" ? { loadDiffFiles } : {}),
+  };
 
   return <FileDiff fileDiff={fileDiff} options={options} style={CODE_STYLE} />;
 }

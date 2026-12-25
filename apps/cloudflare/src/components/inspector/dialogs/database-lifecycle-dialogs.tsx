@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 import { rollbackInspectorCheckpoint } from "@/server/inspector-fns.ts";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export function RollbackCheckpointDialog({
   databaseId,
@@ -35,8 +36,7 @@ export function RollbackCheckpointDialog({
 
   async function handleConfirm() {
     if (!target || rollingBack) return;
-    setRollingBack(true);
-    try {
+    await whilePending(setRollingBack, async () => {
       const res = await rollbackCheckpointFn({
         data: { databaseId, checkpointId: target.checkpointId },
       });
@@ -50,9 +50,7 @@ export function RollbackCheckpointDialog({
       });
       onClose();
       await onRolledBack();
-    } finally {
-      setRollingBack(false);
-    }
+    });
   }
 
   return (
@@ -122,30 +120,32 @@ export function InspectorDeleteDbDialog({
     const sessionHeaders: Record<string, string> = sessionId
       ? { "X-Flamingo-Session-Id": sessionId }
       : {};
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmSiteId: databaseId }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ confirmSiteId: databaseId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setError(msg);
+          toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
+          return;
+        }
+        onClose();
+        toastManager.add({ title: `Deleted site "${databaseName}"`, type: "success" });
+        onDeleted();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setError(msg);
-        toastManager.add({ title: "Could not delete site", description: msg, type: "error" });
-        return;
+        toastManager.add({ title: "Network error", description: msg, type: "error" });
       }
-      onClose();
-      toastManager.add({ title: `Deleted site "${databaseName}"`, type: "success" });
-      onDeleted();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
+    }, () => {
       setDeleting(false);
       onBusyChange?.(false);
-    }
+    });
   }
 
   return (

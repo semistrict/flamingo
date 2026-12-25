@@ -26,6 +26,8 @@ const OXC = mit("Copyright (c) 2024-present VoidZero Inc. & Contributors", "Copy
 const SATTERI = mit("Copyright (c) 2026 Bruits");
 /** `github.com/Nugine/simd`. */
 const NUGINE_SIMD = mit("Copyright (c) 2021 Nugine");
+/** `github.com/Canop/lazy-regex`, whose other crate includes it. */
+const LAZY_REGEX = mit("Copyright (c) 2018 Canop");
 
 /** Packages and crates that name their license without including its text. */
 function unshippedLicense(name: string): string | undefined {
@@ -34,6 +36,7 @@ function unshippedLicense(name: string): string | undefined {
   }
   if (/^oxc[_-]/.test(name)) return OXC;
   if (/^satteri-/.test(name)) return SATTERI;
+  if (name === "lazy-regex-proc_macros") return LAZY_REGEX;
   return ["base64-simd", "vsimd"].includes(name) ? NUGINE_SIMD : undefined;
 }
 

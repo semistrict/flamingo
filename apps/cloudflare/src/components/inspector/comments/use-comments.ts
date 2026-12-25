@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type {
   ConsoleCommentReply,
   ConsoleCommentThread,
@@ -8,6 +9,7 @@ import { toastManager } from "@/components/ui/toast";
 import { consoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 import { buildMentionCandidates, type MentionCandidate } from "../mention-textarea";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export type CommentsResponse = ConsoleDatabaseCommentsResponse & { truncated?: boolean };
 
@@ -62,36 +64,38 @@ export function useComments({
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef<Set<string>>(new Set());
-  const onOpenCountChangeRef = useRef(onOpenCountChange);
-  onOpenCountChangeRef.current = onOpenCountChange;
+  const onOpenCountChangeRef = useLatest(onOpenCountChange);
 
-  const load = useCallback(async (opts?: { isRefresh?: boolean }) => {
+  const load = async (opts?: { isRefresh?: boolean }) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     if (opts?.isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/comments`, {
-        signal: controller.signal,
-        headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (controller.signal.aborted) return;
-      if (!res.ok) {
-        const parsed = consoleApiError(body, res.status);
-        throw new Error(parsed.hint ? `${parsed.message} (${parsed.hint})` : parsed.message);
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/comments`, {
+          signal: controller.signal,
+          headers: buildSessionHeaders(sessionId, { Accept: "application/json" }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          const parsed = consoleApiError(body, res.status);
+          setError(parsed.hint ? `${parsed.message} (${parsed.hint})` : parsed.message);
+          return;
+        }
+        const next = body as CommentsResponse;
+        setData(next);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
       }
-      const next = body as CommentsResponse;
-      setData(next);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
-    } finally {
+    }, () => {
       if (abortRef.current === controller) abortRef.current = null;
       if (!controller.signal.aborted) { setLoading(false); setRefreshing(false); }
-    }
-  }, [databaseId, sessionId]);
+    });
+  };
 
   useEffect(() => {
     setData(null);
@@ -163,100 +167,96 @@ export function useComments({
     onOpenCountChangeRef.current?.(reportedOpenCount);
   }, [reportedOpenCount]);
 
-  const handleDraftChange = useCallback(
-    (id: string, value: string) => setReplyDrafts((prev) => ({ ...prev, [id]: value })),
-    [],
-  );
+  const handleDraftChange = (id: string, value: string) => setReplyDrafts((prev) => ({ ...prev, [id]: value }));
 
-  const registerCreatedThread = useCallback(
-    (created: ConsoleCommentThread) => {
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              openCount: prev.openCount + 1,
-              totalCount: prev.totalCount + 1,
-              threads: [created, ...prev.threads],
-            }
-          : prev,
-      );
-      toastManager.add({ title: "Discussion thread started", type: "success" });
-      void load({ isRefresh: true });
-    },
-    [load],
-  );
+  const registerCreatedThread = (created: ConsoleCommentThread) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            openCount: prev.openCount + 1,
+            totalCount: prev.totalCount + 1,
+            threads: [created, ...prev.threads],
+          }
+        : prev,
+    );
+    toastManager.add({ title: "Discussion thread started", type: "success" });
+    void load({ isRefresh: true });
+  };
 
   async function handleSubmitReply(thread: ConsoleCommentThread) {
     const bodyText = (replyDrafts[thread.id] ?? "").trim();
     if (!bodyText || submittingRef.current.has(thread.id)) return;
     submittingRef.current.add(thread.id);
     setSubmittingIds((prev) => new Set(prev).add(thread.id));
-    try {
-      const res = await fetch(
-        `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`,
-        {
-          method: "POST",
-          headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
-          body: JSON.stringify({ body: bodyText }),
-        },
-      );
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastManager.add({ title: "Could not post reply", description: consoleApiError(body, res.status).message, type: "error" });
-        return;
-      }
-      const created = body as ConsoleCommentReply;
-      setReplyDrafts((prev) => { const next = { ...prev }; delete next[thread.id]; return next; });
-      setData((prev) => (prev ? { ...prev, threads: appendReply(prev.threads, thread.id, created) } : prev));
-      toastManager.add({ title: "Reply posted", type: "success" });
-      void load({ isRefresh: true });
-    } catch (err) { toastError("Could not post reply", err); }
-    finally {
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(
+          `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}/replies`,
+          {
+            method: "POST",
+            headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
+            body: JSON.stringify({ body: bodyText }),
+          },
+        );
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toastManager.add({ title: "Could not post reply", description: consoleApiError(body, res.status).message, type: "error" });
+          return;
+        }
+        const created = body as ConsoleCommentReply;
+        setReplyDrafts((prev) => { const next = { ...prev }; delete next[thread.id]; return next; });
+        setData((prev) => (prev ? { ...prev, threads: appendReply(prev.threads, thread.id, created) } : prev));
+        toastManager.add({ title: "Reply posted", type: "success" });
+        void load({ isRefresh: true });
+      } catch (err) { toastError("Could not post reply", err); }
+    }, () => {
       submittingRef.current.delete(thread.id);
       setSubmittingIds((prev) => { const next = new Set(prev); next.delete(thread.id); return next; });
-    }
+    });
   }
 
   async function handleToggleStatus(thread: ConsoleCommentThread) {
     const nextStatus = thread.status === "resolved" ? "open" : "resolved";
     setTogglingId(thread.id);
-    try {
-      const res = await fetch(
-        `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}`,
-        {
-          method: "PATCH",
-          headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
-          body: JSON.stringify({ status: nextStatus }),
-        },
-      );
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastManager.add({ title: "Could not update comment", description: consoleApiError(body, res.status).message, type: "error" });
-        return;
-      }
-      toastManager.add({ title: nextStatus === "resolved" ? "Comment thread resolved" : "Comment thread reopened", type: "success" });
-      await load({ isRefresh: true });
-    } catch (err) { toastError("Could not update comment", err); }
-    finally { setTogglingId(null); }
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(
+          `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(thread.id)}`,
+          {
+            method: "PATCH",
+            headers: buildSessionHeaders(sessionId, { "Content-Type": "application/json" }),
+            body: JSON.stringify({ status: nextStatus }),
+          },
+        );
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toastManager.add({ title: "Could not update comment", description: consoleApiError(body, res.status).message, type: "error" });
+          return;
+        }
+        toastManager.add({ title: nextStatus === "resolved" ? "Comment thread resolved" : "Comment thread reopened", type: "success" });
+        await load({ isRefresh: true });
+      } catch (err) { toastError("Could not update comment", err); }
+    }, () => { setTogglingId(null); });
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    try {
-      const base = `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(deleteTarget.thread.id)}`;
-      const url = deleteTarget.kind === "thread" ? base : `${base}/replies/${encodeURIComponent(deleteTarget.reply.id)}`;
-      const res = await fetch(url, { method: "DELETE", headers: buildSessionHeaders(sessionId) });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastManager.add({ title: "Delete failed", description: consoleApiError(body, res.status).message, type: "error" });
-        return;
-      }
-      setDeleteTarget(null);
-      toastManager.add({ title: deleteTarget.kind === "thread" ? "Comment thread deleted" : "Reply deleted", type: "success" });
-      await load({ isRefresh: true });
-    } catch (err) { toastError("Delete failed", err); }
-    finally { setDeleting(false); }
+    await whilePending(setDeleting, async () => {
+      try {
+        const base = `/api/console/sites/${encodeURIComponent(databaseId)}/comments/${encodeURIComponent(deleteTarget.thread.id)}`;
+        const url = deleteTarget.kind === "thread" ? base : `${base}/replies/${encodeURIComponent(deleteTarget.reply.id)}`;
+        const res = await fetch(url, { method: "DELETE", headers: buildSessionHeaders(sessionId) });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toastManager.add({ title: "Delete failed", description: consoleApiError(body, res.status).message, type: "error" });
+          return;
+        }
+        setDeleteTarget(null);
+        toastManager.add({ title: deleteTarget.kind === "thread" ? "Comment thread deleted" : "Reply deleted", type: "success" });
+        await load({ isRefresh: true });
+      } catch (err) { toastError("Delete failed", err); }
+    });
   }
 
   return {

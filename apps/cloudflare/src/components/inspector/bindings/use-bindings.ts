@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConsoleDatabaseBindingsResponse } from "@/api/console-databases-api.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
+import { withCleanup } from "@/lib/pending.ts";
 
 export function useBindings({
   databaseId,
@@ -16,16 +17,16 @@ export function useBindings({
   const [error, setError] = useState<string | null>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(
-    async (opts?: { isRefresh?: boolean }) => {
-      requestAbortRef.current?.abort();
-      const controller = new AbortController();
-      requestAbortRef.current = controller;
-      const { signal } = controller;
+  const load = async (opts?: { isRefresh?: boolean }) => {
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
+    const { signal } = controller;
 
-      if (opts?.isRefresh) setRefreshing(true);
-      else setLoading(true);
-      setError(null);
+    if (opts?.isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    await withCleanup(async () => {
       try {
         const res = await fetch(
           `/api/console/sites/${encodeURIComponent(databaseId)}/bindings`,
@@ -39,7 +40,8 @@ export function useBindings({
         } & Partial<ConsoleDatabaseBindingsResponse>;
         if (signal.aborted) return;
         if (!res.ok) {
-          throw new Error(body.error?.message ?? `Failed to load bindings (${res.status})`);
+          setError(body.error?.message ?? `Failed to load bindings (${res.status})`);
+          return;
         }
         const next: ConsoleDatabaseBindingsResponse = {
           bindings: Array.isArray(body.bindings) ? body.bindings : [],
@@ -52,18 +54,17 @@ export function useBindings({
         );
       } catch (err) {
         if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (requestAbortRef.current === controller) {
-          requestAbortRef.current = null;
-        }
-        if (!signal.aborted) {
-          setLoading(false);
-          setRefreshing(false);
-        }
       }
-    },
-    [databaseId, sessionId],
-  );
+    }, () => {
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null;
+      }
+      if (!signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    });
+  };
 
   useEffect(() => {
     setData(null);

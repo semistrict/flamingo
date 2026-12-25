@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useId, useLayoutEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, use, useId, useLayoutEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { Label } from "./label.tsx";
 import { reportMisnamed } from "./misnamed.ts";
@@ -33,13 +33,12 @@ export function Field({ orientation = "vertical", className, ...props }: FieldPr
   reportMisnamed("Field", props, { label: "<FieldLabel> in it", hint: "<FieldDescription> in it", error: "<FieldError> in it" });
   const id = useId();
   const [ids, setIds] = useState<PartIds>({});
-  const add = useCallback((kind: Kind, partId: string) => {
+  const add = (kind: Kind, partId: string) => {
     setIds((ids) => ({ ...ids, [kind]: partId }));
     return () => setIds((ids) => ({ ...ids, [kind]: undefined }));
-  }, []);
-  const parts = useMemo<FieldParts>(() => ({ id, ids, add }), [id, ids, add]);
+  };
   return (
-    <FieldContext value={parts}>
+    <FieldContext value={{ id, ids, add }}>
       <div role="group" {...props} className={classNames("fl-field", orientation !== "vertical" && `fl-field-${orientation}`, className)} />
     </FieldContext>
   );

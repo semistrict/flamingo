@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { InboxEventKind, InboxFilter, InboxQueryResponse } from "@flamingo/protocol";
 import { mergeInboxLivePage, type InboxListState } from "../console-ux-helpers.ts";
+import { withCleanup } from "../../lib/pending.ts";
 
 export type InitialInboxData = InboxQueryResponse & {
   filter: InboxFilter;
@@ -80,11 +82,7 @@ export function useInboxFeed({
   liveVersion,
   onUnreadCountChange,
 }: UseInboxFeedOptions) {
-  const initialStateRef = useRef<InitialInboxFeedState | null>(null);
-  if (initialStateRef.current === null) {
-    initialStateRef.current = resolveInitialInboxState({ initialInbox, initialUnreadCount });
-  }
-  const initial = initialStateRef.current;
+  const [initial] = useState(() => resolveInitialInboxState({ initialInbox, initialUnreadCount }));
 
   const [filter, setFilter] = useState<InboxFilter>(initial.filter);
   const [databaseFilter, setDatabaseFilter] = useState<string>("");
@@ -102,13 +100,10 @@ export function useInboxFeed({
   );
   const lastInitialInboxRef = useRef<InitialInboxData | null>(initialInbox);
 
-  const filterRef = useRef(filter);
-  filterRef.current = filter;
-  const databaseFilterRef = useRef(databaseFilter);
-  databaseFilterRef.current = databaseFilter;
+  const filterRef = useLatest(filter);
+  const databaseFilterRef = useLatest(databaseFilter);
   const prevDatabaseFilterRef = useRef(databaseFilter);
-  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
-  onUnreadCountChangeRef.current = onUnreadCountChange;
+  const onUnreadCountChangeRef = useLatest(onUnreadCountChange);
 
   // Keep the header/sidebar unread badge in sync with SSR-seeded or freshly reloaded loader data.
   useEffect(() => {
@@ -144,7 +139,7 @@ export function useInboxFeed({
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const lastLiveVersionRef = useRef(liveVersion);
 
-  const loadFirstPage = useCallback(async () => {
+  const loadFirstPage = async () => {
     const epoch = ++epochRef.current;
     const reqSeq = ++requestSeqRef.current;
     primaryAbortRef.current?.abort();
@@ -156,52 +151,54 @@ export function useInboxFeed({
     setLoading(true);
     setLoadingMore(false);
     setError(null);
-    try {
-      const params = new URLSearchParams({ filter, limit: "40" });
-      if (databaseFilter) params.set("siteId", databaseFilter);
-      const res = await fetch(`/api/console/inbox?${params.toString()}`, {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
-        error?: { message?: string };
-      };
-      if (
-        controller.signal.aborted ||
-        reqSeq !== requestSeqRef.current ||
-        epoch !== epochRef.current
-      ) {
-        return;
+    await withCleanup(async () => {
+      try {
+        const params = new URLSearchParams({ filter, limit: "40" });
+        if (databaseFilter) params.set("siteId", databaseFilter);
+        const res = await fetch(`/api/console/inbox?${params.toString()}`, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
+          error?: { message?: string };
+        };
+        if (
+          controller.signal.aborted ||
+          reqSeq !== requestSeqRef.current ||
+          epoch !== epochRef.current
+        ) {
+          return;
+        }
+        if (!res.ok) {
+          setError(data.error?.message ?? `Failed to load inbox (HTTP ${res.status})`);
+          return;
+        }
+        setNowMs(Date.now());
+        setListState({
+          events: data.events ?? [],
+          nextBeforeSeq: data.nextBeforeSeq ?? null,
+          hasLoadedMore: false,
+        });
+        if (typeof data.unreadCount === "number") {
+          onUnreadCountChangeRef.current(data.unreadCount);
+        }
+        if (data.unreadByKind && typeof data.unreadByKind === "object") {
+          setUnreadByKind(data.unreadByKind);
+        }
+      } catch (err) {
+        if (controller.signal.aborted || reqSeq !== requestSeqRef.current) return;
+        setError(err instanceof Error ? err.message : "Network error");
       }
-      if (!res.ok) {
-        setError(data.error?.message ?? `Failed to load inbox (HTTP ${res.status})`);
-        return;
-      }
-      setNowMs(Date.now());
-      setListState({
-        events: data.events ?? [],
-        nextBeforeSeq: data.nextBeforeSeq ?? null,
-        hasLoadedMore: false,
-      });
-      if (typeof data.unreadCount === "number") {
-        onUnreadCountChangeRef.current(data.unreadCount);
-      }
-      if (data.unreadByKind && typeof data.unreadByKind === "object") {
-        setUnreadByKind(data.unreadByKind);
-      }
-    } catch (err) {
-      if (controller.signal.aborted || reqSeq !== requestSeqRef.current) return;
-      setError(err instanceof Error ? err.message : "Network error");
-    } finally {
+    }, () => {
       if (reqSeq === requestSeqRef.current) {
         setLoading(false);
       }
-    }
-  }, [filter, databaseFilter]);
+    });
+  };
 
   const { nextBeforeSeq } = listState;
 
-  const loadOlderEvents = useCallback(async () => {
+  const loadOlderEvents = async () => {
     if (nextBeforeSeq === null || loadingMore) return;
     const epoch = epochRef.current;
     loadMoreAbortRef.current?.abort();
@@ -210,50 +207,52 @@ export function useInboxFeed({
 
     setLoadingMore(true);
     setError(null);
-    try {
-      const params = new URLSearchParams({
-        filter: filterRef.current,
-        limit: "40",
-        beforeSeq: String(nextBeforeSeq),
-      });
-      if (databaseFilterRef.current) params.set("siteId", databaseFilterRef.current);
-      const res = await fetch(`/api/console/inbox?${params.toString()}`, {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
-        error?: { message?: string };
-      };
-      if (controller.signal.aborted || epoch !== epochRef.current) return;
-      if (!res.ok) {
-        setError(data.error?.message ?? `Failed to load older inbox items (HTTP ${res.status})`);
-        return;
-      }
-      setNowMs(Date.now());
-      setListState((prev) => {
-        const existingIds = new Set(prev.events.map((item) => item.id));
-        const appended = (data.events ?? []).filter((item) => !existingIds.has(item.id));
-        return {
-          events: [...prev.events, ...appended],
-          nextBeforeSeq: data.nextBeforeSeq ?? null,
-          hasLoadedMore: true,
+    await withCleanup(async () => {
+      try {
+        const params = new URLSearchParams({
+          filter: filterRef.current,
+          limit: "40",
+          beforeSeq: String(nextBeforeSeq),
+        });
+        if (databaseFilterRef.current) params.set("siteId", databaseFilterRef.current);
+        const res = await fetch(`/api/console/inbox?${params.toString()}`, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
+          error?: { message?: string };
         };
-      });
-      if (typeof data.unreadCount === "number") {
-        onUnreadCountChangeRef.current(data.unreadCount);
+        if (controller.signal.aborted || epoch !== epochRef.current) return;
+        if (!res.ok) {
+          setError(data.error?.message ?? `Failed to load older inbox items (HTTP ${res.status})`);
+          return;
+        }
+        setNowMs(Date.now());
+        setListState((prev) => {
+          const existingIds = new Set(prev.events.map((item) => item.id));
+          const appended = (data.events ?? []).filter((item) => !existingIds.has(item.id));
+          return {
+            events: [...prev.events, ...appended],
+            nextBeforeSeq: data.nextBeforeSeq ?? null,
+            hasLoadedMore: true,
+          };
+        });
+        if (typeof data.unreadCount === "number") {
+          onUnreadCountChangeRef.current(data.unreadCount);
+        }
+        if (data.unreadByKind && typeof data.unreadByKind === "object") {
+          setUnreadByKind(data.unreadByKind);
+        }
+      } catch (err) {
+        if (controller.signal.aborted || epoch !== epochRef.current) return;
+        setError(err instanceof Error ? err.message : "Network error");
       }
-      if (data.unreadByKind && typeof data.unreadByKind === "object") {
-        setUnreadByKind(data.unreadByKind);
-      }
-    } catch (err) {
-      if (controller.signal.aborted || epoch !== epochRef.current) return;
-      setError(err instanceof Error ? err.message : "Network error");
-    } finally {
+    }, () => {
       if (epoch === epochRef.current) {
         setLoadingMore(false);
       }
-    }
-  }, [nextBeforeSeq, loadingMore]);
+    });
+  };
 
   useEffect(() => {
     if (shouldFetchInboxFirstPage(seededQueryKeyRef.current, filter, databaseFilter)) {

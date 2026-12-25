@@ -24,6 +24,7 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/compo
 import { toastManager } from "@/components/ui/toast";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
 import type { LiveConnectionStatus } from "./inspector-types";
+import { whilePending } from "@/lib/pending.ts";
 
 function compactPresenceRoute(page: string): string {
   if (!page) return "/";
@@ -79,54 +80,52 @@ export function InspectorHeader({
   async function handleToggleStar() {
     if (togglingStar) return;
     const next = !starred;
-    setTogglingStar(true);
     setStarred(next);
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
-        method: "POST",
-        headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
-        body: JSON.stringify({ starred: next }),
-      });
-      if (!res.ok) {
+    await whilePending(setTogglingStar, async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
+          method: "POST",
+          headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ starred: next }),
+        });
+        if (!res.ok) {
+          setStarred(!next);
+          toastManager.add({ title: "Could not update star", type: "error" });
+        }
+      } catch {
         setStarred(!next);
-        toastManager.add({ title: "Could not update star", type: "error" });
+        toastManager.add({ title: "Network error", type: "error" });
       }
-    } catch {
-      setStarred(!next);
-      toastManager.add({ title: "Network error", type: "error" });
-    } finally {
-      setTogglingStar(false);
-    }
+    });
   }
 
   async function handleToggleMute() {
     if (togglingMute) return;
     const next = !muted;
-    setTogglingMute(true);
     setMuted(next);
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/mute`, {
-        method: "POST",
-        headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
-        body: JSON.stringify({ muted: next }),
-      });
-      if (!res.ok) {
+    await whilePending(setTogglingMute, async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/mute`, {
+          method: "POST",
+          headers: buildSessionHeaders(overview.sessionId, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ muted: next }),
+        });
+        if (!res.ok) {
+          setMuted(!next);
+          toastManager.add({ title: "Could not update inbox alert preference", type: "error" });
+          return;
+        }
+        toastManager.add({
+          title: next
+            ? `Muted inbox alerts for "${db.name}"`
+            : `Unmuted inbox alerts for "${db.name}"`,
+          type: "success",
+        });
+      } catch {
         setMuted(!next);
-        toastManager.add({ title: "Could not update inbox alert preference", type: "error" });
-        return;
+        toastManager.add({ title: "Network error", type: "error" });
       }
-      toastManager.add({
-        title: next
-          ? `Muted inbox alerts for "${db.name}"`
-          : `Unmuted inbox alerts for "${db.name}"`,
-        type: "success",
-      });
-    } catch {
-      setMuted(!next);
-      toastManager.add({ title: "Network error", type: "error" });
-    } finally {
-      setTogglingMute(false);
-    }
+    });
   }
 
   const isLive = liveStatus === "live";

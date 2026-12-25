@@ -1,9 +1,7 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -117,27 +115,24 @@ export function ConsoleSettingsShell({
     };
   }, []);
 
-  const handleOrgChange = useCallback(
-    (areas: OrgChangeArea[]) => {
-      const relevant = areas.some(
-        (area) =>
-          area === "teams" ||
-          area === "theme" ||
-          area === "access" ||
-          area === "databases" ||
-          area === "connections",
-      );
-      if (!relevant) return;
-      if (invalidateTimerRef.current !== null) {
-        clearTimeout(invalidateTimerRef.current);
-      }
-      invalidateTimerRef.current = setTimeout(() => {
-        invalidateTimerRef.current = null;
-        void router.invalidate();
-      }, 250);
-    },
-    [router],
-  );
+  const handleOrgChange = (areas: OrgChangeArea[]) => {
+    const relevant = areas.some(
+      (area) =>
+        area === "teams" ||
+        area === "theme" ||
+        area === "access" ||
+        area === "databases" ||
+        area === "connections",
+    );
+    if (!relevant) return;
+    if (invalidateTimerRef.current !== null) {
+      clearTimeout(invalidateTimerRef.current);
+    }
+    invalidateTimerRef.current = setTimeout(() => {
+      invalidateTimerRef.current = null;
+      void router.invalidate();
+    }, 250);
+  };
 
   useOrgWatcher({
     initialSeq: initialOverview.orgEventsSeq,
@@ -145,31 +140,24 @@ export function ConsoleSettingsShell({
     onChange: handleOrgChange,
   });
 
-  const trackRequest = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+  const trackRequest = <T,>(fn: () => Promise<T>): Promise<T> => {
     setActiveRequests((n) => n + 1);
     return fn().finally(() => setActiveRequests((n) => Math.max(0, n - 1)));
-  }, []);
+  };
 
   const isBusy = activeRequests > 0 || signingOut;
-  const visibleTabs = useMemo(
-    () =>
-      SETTINGS_TABS.filter((tab) =>
-        tab.id === "agents" ? signIn.capabilities.manageClients : true,
-      ),
-    [signIn.capabilities.manageClients],
+  const visibleTabs = SETTINGS_TABS.filter((tab) =>
+    tab.id === "agents" ? signIn.capabilities.manageClients : true,
   );
-  const ctxValue = useMemo<SettingsShellContextValue>(
-    () => ({
-      origin,
-      signIn,
-      session,
-      initialOverview,
-      trackRequest,
-      signingOut,
-      setSigningOut,
-    }),
-    [origin, signIn, session, initialOverview, trackRequest, signingOut],
-  );
+  const ctxValue: SettingsShellContextValue = {
+    origin,
+    signIn,
+    session,
+    initialOverview,
+    trackRequest,
+    signingOut,
+    setSigningOut,
+  };
 
   return (
     <SettingsShellContext.Provider value={ctxValue}>
@@ -251,13 +239,8 @@ export function ConsoleSettingsSection({
     setOrgTheme(sectionData.orgTheme);
   }, [sectionData.orgTheme]);
 
-  const quotaPct = useMemo(() => {
-    if (!initialOverview.quota.opsLimit) return 0;
-    return Math.min(
-      100,
-      Math.round((initialOverview.quota.opsUsed / initialOverview.quota.opsLimit) * 100),
-    );
-  }, [initialOverview.quota.opsLimit, initialOverview.quota.opsUsed]);
+  const { opsUsed, opsLimit } = initialOverview.quota;
+  const quotaPct = opsLimit ? Math.min(100, Math.round((opsUsed / opsLimit) * 100)) : 0;
 
   const orgName = session.orgName ?? initialOverview.name;
 

@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../../../apps/cloudflare/src/sites/security.ts";
 import { moduleOptions } from "../scripts/build/esbuild-options.ts";
-import { kitPlugins } from "../scripts/build/kit.ts";
+import { compiledModules, kitPlugins } from "../scripts/build/kit.ts";
 import { entryOutput, type RuntimeManifest } from "../scripts/build/manifest.ts";
 import { appearanceOf, themeMarkup, THEMES, type ThemeName } from "./themes.ts";
 
@@ -24,7 +24,7 @@ export async function startGallery(port = 0): Promise<{ url(theme: ThemeName, pa
   const { production } = JSON.parse(readFileSync(join(DIST, "manifest.json"), "utf8")) as RuntimeManifest;
   rmSync(BUILT, { recursive: true, force: true });
   const [app, css] = await Promise.all([
-    build({ ...moduleOptions("production", BUILT), absWorkingDir: PACKAGE, entryPoints: { gallery: "gallery/entry.tsx" }, plugins: [builtIcons(production.icons.dir), ...kitPlugins(mermaidFile())] }),
+    build({ ...moduleOptions("production", BUILT), absWorkingDir: PACKAGE, entryPoints: { gallery: "gallery/entry.tsx" }, plugins: [builtIcons(production.icons.dir), compiledModules(join(PACKAGE, "src")), compiledModules(join(PACKAGE, "gallery")), ...kitPlugins(mermaidFile())] }),
     build({ entryPoints: [UI_CSS], bundle: true, write: false, logLevel: "warning" }),
   ]);
   const entry = entryOutput(app.metafile, "gallery");

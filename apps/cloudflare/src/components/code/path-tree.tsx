@@ -1,4 +1,5 @@
 import { useEffect, useRef, type CSSProperties } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { FileTree as FileTreeModel, GitStatusEntry } from "@pierre/trees";
 import { FileTree, useFileTree, useFileTreeSelector } from "@pierre/trees/react";
 
@@ -33,8 +34,7 @@ const SEARCH_HEIGHT = 48;
 
 /** Files by directory, with a search for their paths. As high as its rows, up to the height of the screen. */
 export default function PathTree({ label, paths, openPath = "", changes, expanded, onOpenFile }: PathTreeProps) {
-  const latest = useRef({ openPath, onOpenFile });
-  latest.current = { openPath, onOpenFile };
+  const latest = useLatest({ openPath, onOpenFile });
 
   const { model } = useFileTree({
     paths,

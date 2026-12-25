@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Folder, Share2 } from "lucide-react";
 import type { SiteFolder, Team } from "@flamingo/protocol";
 import type {
@@ -21,6 +21,7 @@ import { formatApiError } from "../../lib/api-error.ts";
 import { GrantRoleForm } from "./share/grant-role-form";
 import { RoleGrantsList } from "./share/role-grants-list";
 import { sortRoleGrants } from "./share/share-helpers";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export interface FolderShareDialogProps {
   folder: SiteFolder | null;
@@ -47,31 +48,30 @@ export function FolderShareDialog({
 
   const folderId = folder?.id ?? null;
 
-  const fetchFolderRoles = useCallback(async (targetFolderId: string) => {
-    setLoading(true);
+  const fetchFolderRoles = async (targetFolderId: string) => {
     setError(null);
-    try {
-      const res = await fetch(
-        `/api/console/folders/${encodeURIComponent(targetFolderId)}/roles`,
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(formatApiError(data, res.status));
-        return;
+    await whilePending(setLoading, async () => {
+      try {
+        const res = await fetch(
+          `/api/console/folders/${encodeURIComponent(targetFolderId)}/roles`,
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(formatApiError(data, res.status));
+          return;
+        }
+        const parsed = data as FolderShareState;
+        setGrants(parsed.grants);
+        setMembers(parsed.members);
+        setTeams(parsed.teams);
+        setCanManage(parsed.canManage);
+        setLoadedFolderId(targetFolderId);
+        onGrantsCountChange?.(targetFolderId, parsed.grants.length);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Network error");
       }
-      const parsed = data as FolderShareState;
-      setGrants(parsed.grants);
-      setMembers(parsed.members);
-      setTeams(parsed.teams);
-      setCanManage(parsed.canManage);
-      setLoadedFolderId(targetFolderId);
-      onGrantsCountChange?.(targetFolderId, parsed.grants.length);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setLoading(false);
-    }
-  }, [onGrantsCountChange]);
+    });
+  };
 
   useEffect(() => {
     if (open && folderId && loadedFolderId !== folderId) {
@@ -86,10 +86,7 @@ export function FolderShareDialog({
     }
   }, [open]);
 
-  const activeMembers = useMemo(
-    () => members.filter((m) => m.status === "active"),
-    [members],
-  );
+  const activeMembers = members.filter((m) => m.status === "active");
 
   async function applyFolderRole(targetFolderId: string, principalId: string, roles: string[]) {
     const res = await fetch(
@@ -114,94 +111,97 @@ export function FolderShareDialog({
 
   async function handleGrant(principal: string, roleValue: string): Promise<boolean> {
     if (!folderId || savingGrant) return false;
-    setSavingGrant(true);
     setError(null);
-    try {
-      const result = await applyFolderRole(folderId, principal, [roleValue]);
-      if (result.grant) {
-        const updatedGrant = result.grant;
-        setGrants((prev) => {
-          const next = sortRoleGrants([
-            ...prev.filter((g) => g.principalId !== updatedGrant.principalId),
-            updatedGrant,
-          ]);
-          onGrantsCountChange?.(folderId, next.length);
-          return next;
+    return whilePending(setSavingGrant, async () => {
+      try {
+        const result = await applyFolderRole(folderId, principal, [roleValue]);
+        if (result.grant) {
+          const updatedGrant = result.grant;
+          setGrants((prev) => {
+            const next = sortRoleGrants([
+              ...prev.filter((g) => g.principalId !== updatedGrant.principalId),
+              updatedGrant,
+            ]);
+            onGrantsCountChange?.(folderId, next.length);
+            return next;
+          });
+        }
+        toastManager.add({
+          title: `Granted "${roleValue}" on folder`,
+          description: result.grant?.displayName ?? result.principalId,
+          type: "success",
         });
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not update folder access";
+        setError(msg);
+        toastManager.add({ title: "Could not grant folder access", description: msg, type: "error" });
+        return false;
       }
-      toastManager.add({
-        title: `Granted "${roleValue}" on folder`,
-        description: result.grant?.displayName ?? result.principalId,
-        type: "success",
-      });
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not update folder access";
-      setError(msg);
-      toastManager.add({ title: "Could not grant folder access", description: msg, type: "error" });
-      return false;
-    } finally {
-      setSavingGrant(false);
-    }
+    });
   }
 
   async function handleUpdateRole(grant: ResolvedRoleGrant, nextRole: string) {
     if (!folderId || busyPrincipalId || !nextRole.trim()) return;
     setBusyPrincipalId(grant.principalId);
     setError(null);
-    try {
-      const result = await applyFolderRole(folderId, grant.principalId, [nextRole.trim()]);
-      if (result.grant) {
-        const updated = result.grant;
-        setGrants((prev) =>
-          prev.map((g) => (g.principalId === updated.principalId ? updated : g)),
-        );
+    await withCleanup(async () => {
+      try {
+        const result = await applyFolderRole(folderId, grant.principalId, [nextRole.trim()]);
+        if (result.grant) {
+          const updated = result.grant;
+          setGrants((prev) =>
+            prev.map((g) => (g.principalId === updated.principalId ? updated : g)),
+          );
+        }
+        toastManager.add({
+          title: `Updated ${grant.displayName} to "${nextRole.trim()}"`,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not update folder role";
+        setError(msg);
+        toastManager.add({ title: "Could not update role", description: msg, type: "error" });
       }
-      toastManager.add({
-        title: `Updated ${grant.displayName} to "${nextRole.trim()}"`,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not update folder role";
-      setError(msg);
-      toastManager.add({ title: "Could not update role", description: msg, type: "error" });
-    } finally {
+    }, () => {
       setBusyPrincipalId(null);
-    }
+    });
   }
 
   async function handleRevoke(grant: ResolvedRoleGrant) {
     if (!folderId || busyPrincipalId) return;
     setBusyPrincipalId(grant.principalId);
     setError(null);
-    try {
-      const res = await fetch(
-        `/api/console/folders/${encodeURIComponent(folderId)}/roles/${encodeURIComponent(grant.principalId)}`,
-        { method: "DELETE" },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(
+          `/api/console/folders/${encodeURIComponent(folderId)}/roles/${encodeURIComponent(grant.principalId)}`,
+          { method: "DELETE" },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setError(msg);
+          toastManager.add({ title: "Could not revoke folder access", description: msg, type: "error" });
+          return;
+        }
+        setGrants((prev) => {
+          const next = prev.filter((g) => g.principalId !== grant.principalId);
+          onGrantsCountChange?.(folderId, next.length);
+          return next;
+        });
+        toastManager.add({
+          title: `Revoked folder access for ${grant.displayName}`,
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setError(msg);
-        toastManager.add({ title: "Could not revoke folder access", description: msg, type: "error" });
-        return;
+        toastManager.add({ title: "Network error", description: msg, type: "error" });
       }
-      setGrants((prev) => {
-        const next = prev.filter((g) => g.principalId !== grant.principalId);
-        onGrantsCountChange?.(folderId, next.length);
-        return next;
-      });
-      toastManager.add({
-        title: `Revoked folder access for ${grant.displayName}`,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
+    }, () => {
       setBusyPrincipalId(null);
-    }
+    });
   }
 
   return (

@@ -1,5 +1,5 @@
 import { Drawer } from "@base-ui/react/drawer";
-import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { createContext, use, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { authorError, reportToAuthor } from "../author-error.ts";
 import { classNames } from "../class-names.ts";
 import { PHONE, TOUCH, useMedia } from "../hooks/use-media.ts";
@@ -33,13 +33,12 @@ export function Panel({ open: given, defaultOpen = false, onOpenChange, children
   const [away, setAway] = useState<Side>("bottom");
   const phone = useMedia(PHONE);
   const open = given ?? own;
-  const state = useMemo(() => ({ open, setAway }), [open]);
   const change = (next: boolean) => {
     setOwn(next);
     onOpenChange?.(next);
   };
   return (
-    <PanelContext value={state}>
+    <PanelContext value={{ open, setAway }}>
       <Drawer.Root open={open} onOpenChange={change} swipeDirection={phone ? "down" : DIRECTIONS[away]}>
         {children}
       </Drawer.Root>
@@ -82,8 +81,8 @@ export function PanelContent({ look, showCloseButton = true, className, children
   const firstFocus = useMedia(TOUCH) ? popup : true;
 
   // It shows what it did while it closes: the page often has nothing more to put in it.
-  const shown = useRef(children);
-  if (open) shown.current = children;
+  const [shown, setShown] = useState(children);
+  if (open && shown !== children) setShown(children);
   return (
     <Drawer.VirtualKeyboardProvider>
       <Drawer.Portal>
@@ -102,7 +101,7 @@ export function PanelContent({ look, showCloseButton = true, className, children
           >
             <div className="fl-dialog-handle" aria-hidden="true" />
             {/* A mouse selects the text in it, where a finger moves the panel. */}
-            <Drawer.Content className="fl-dialog-content">{shown.current}</Drawer.Content>
+            <Drawer.Content className="fl-dialog-content">{shown}</Drawer.Content>
             {/* Last, so that the focus starts at the first control of the content. */}
             {showCloseButton ? (
               <Drawer.Close className="fl-dialog-close" aria-label="Close">

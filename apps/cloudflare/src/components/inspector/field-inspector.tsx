@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Filter } from "lucide-react";
 import {
   FieldValueRenderer,
@@ -195,8 +195,8 @@ export function FieldInspector({
   onSelectRef,
   onSelectCollection,
 }: FieldInspectorProps) {
-  const entries = useMemo(() => Object.entries(data), [data]);
-  const hasContainers = useMemo(() => entries.some(([, value]) => isExpandableContainer(value)), [entries]);
+  const entries = Object.entries(data);
+  const hasContainers = entries.some(([, value]) => isExpandableContainer(value));
   const [expandAll, setExpandAll] = useState(false);
 
   if (entries.length === 0) {

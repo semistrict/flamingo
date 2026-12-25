@@ -26,6 +26,7 @@ import { ThemeColorGrid } from "./settings/theme/theme-color-grid";
 import { initialDarkColors, initialLightColors } from "./settings/theme/theme-fields";
 import { ThemePreview } from "./settings/theme/theme-preview";
 import { ThemeTypographyFields } from "./settings/theme/theme-typography-fields";
+import { whilePending } from "@/lib/pending.ts";
 
 interface OrgThemeCardProps {
   orgName: string;
@@ -105,66 +106,64 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     if (!isOrgAdmin || saving || resetting) return;
-    setSaving(true);
     setError(null);
-    try {
-      const res = await fetch("/api/console/org/theme", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ theme: buildPayload() }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await whilePending(setSaving, async () => {
+      try {
+        const res = await fetch("/api/console/org/theme", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ theme: buildPayload() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setError(msg);
+          toastManager.add({ title: "Failed to save theme", description: msg, type: "error" });
+          return;
+        }
+        const nextTheme = data as ResolvedOrgTheme;
+        applyResolved(nextTheme);
+        onThemeChange?.(nextTheme);
+        void router.invalidate();
+        toastManager.add({
+          title: "Saved organization styling",
+          description: "All hosted pages in this organization now inherit this theme.",
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setError(msg);
-        toastManager.add({ title: "Failed to save theme", description: msg, type: "error" });
-        return;
       }
-      const nextTheme = data as ResolvedOrgTheme;
-      applyResolved(nextTheme);
-      onThemeChange?.(nextTheme);
-      void router.invalidate();
-      toastManager.add({
-        title: "Saved organization styling",
-        description: "All hosted pages in this organization now inherit this theme.",
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   async function handleReset() {
     if (!isOrgAdmin || saving || resetting) return;
-    setResetting(true);
     setError(null);
-    try {
-      const res = await fetch("/api/console/org/theme", { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await whilePending(setResetting, async () => {
+      try {
+        const res = await fetch("/api/console/org/theme", { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setError(msg);
+          toastManager.add({ title: "Failed to reset theme", description: msg, type: "error" });
+          return;
+        }
+        const nextTheme = data as ResolvedOrgTheme;
+        applyResolved(nextTheme);
+        onThemeChange?.(nextTheme);
+        void router.invalidate();
+        toastManager.add({
+          title: "Reset to native Flamingo styling",
+          description: "Hosted pages now use Flamingo's default theme.",
+          type: "success",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setError(msg);
-        toastManager.add({ title: "Failed to reset theme", description: msg, type: "error" });
-        return;
       }
-      const nextTheme = data as ResolvedOrgTheme;
-      applyResolved(nextTheme);
-      onThemeChange?.(nextTheme);
-      void router.invalidate();
-      toastManager.add({
-        title: "Reset to native Flamingo styling",
-        description: "Hosted pages now use Flamingo's default theme.",
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-    } finally {
-      setResetting(false);
-    }
+    });
   }
 
   const controlsDisabled = !isOrgAdmin || saving || resetting;

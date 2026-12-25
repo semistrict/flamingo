@@ -7,6 +7,7 @@ import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { whilePending } from "@/lib/pending.ts";
 
 type Preview = ReturnType<typeof parseCsvImport>;
 
@@ -29,16 +30,15 @@ export default function ImportCsvDialog({ databaseId, initialCollection, close, 
 
   async function prepare() {
     if (!file || busy) return;
-    setBusy(true);
     setError("");
-    try {
-      setPreview(parseCsvImport(await file.text(), collection.trim(), { ...(idColumn ? { idColumn } : {}), allText }));
-      setBatchKey(crypto.randomUUID());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    await whilePending(setBusy, async () => {
+      try {
+        setPreview(parseCsvImport(await file.text(), collection.trim(), { ...(idColumn ? { idColumn } : {}), allText }));
+        setBatchKey(crypto.randomUUID());
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   }
 
   async function submit() {
@@ -51,7 +51,11 @@ export default function ImportCsvDialog({ databaseId, initialCollection, close, 
       for (let i = confirmed; i < records.length; i += MAX_BATCH_OPS) {
         const rows = records.slice(i, i + MAX_BATCH_OPS).map(({ id, data }) => ({ id, data }));
         const result = await send({ data: { databaseId, collection: target, key: batchKey + "-" + i, rows } });
-        if (!result.ok) throw new Error(result.error);
+        if (!result.ok) {
+          setError(result.error);
+          setBusy(false);
+          return;
+        }
         setConfirmed(i + rows.length);
       }
     } catch (err) {

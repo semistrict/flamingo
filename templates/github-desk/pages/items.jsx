@@ -8,7 +8,7 @@ import StickyNote from "flamingo/icons/sticky-note";
 import { NoteEditor, useNote } from "./notes.jsx";
 
 /** Pull requests and issues. `repo` when all are of one, which their rows then do not name. */
-export function ItemList({ Icon, title, items, total = items.length, repo }) {
+export function ItemList({ Icon, title, items, total, repo }) {
   return (
     <section>
       <h2>

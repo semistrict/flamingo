@@ -29,6 +29,7 @@ import {
   StatusBannerAlert,
   type StatusBanner,
 } from "./status-banner";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface OrgMembersPanelProps {
   orgName: string;
@@ -66,37 +67,39 @@ export function OrgMembersPanel({
     setInviteStatus({ kind: "default", title: `Sending invitation to ${email}…` });
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch("/api/console/orgs/invitations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ email, role: inviteRole }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
+      await withCleanup(async () => {
+        try {
+          const res = await fetch("/api/console/orgs/invitations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...sessionHeaders },
+            body: JSON.stringify({ email, role: inviteRole }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            setInviteStatus({ kind: "destructive", title: "Invitation failed", detail: msg });
+            toastManager.add({ title: "Invitation failed", description: msg, type: "error" });
+            return;
+          }
+          const inv = data as BouncerOrgInvitationItem;
+          setInviteEmail("");
+          setOrgInvitations((prev) => [inv, ...prev]);
+          setInviteStatus({
+            kind: "success",
+            title: `Invitation sent to ${email}`,
+            detail: inv.accept_invitation_url ?? `Invitation ID: ${inv.id}`,
+            copyValue: inv.accept_invitation_url,
+            copyLabel: "Copy Invite Link",
+          });
+          toastManager.add({ title: `Invited ${email}`, type: "success" });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Network error";
           setInviteStatus({ kind: "destructive", title: "Invitation failed", detail: msg });
-          toastManager.add({ title: "Invitation failed", description: msg, type: "error" });
-          return;
+          toastManager.add({ title: "Network error", description: msg, type: "error" });
         }
-        const inv = data as BouncerOrgInvitationItem;
-        setInviteEmail("");
-        setOrgInvitations((prev) => [inv, ...prev]);
-        setInviteStatus({
-          kind: "success",
-          title: `Invitation sent to ${email}`,
-          detail: inv.accept_invitation_url ?? `Invitation ID: ${inv.id}`,
-          copyValue: inv.accept_invitation_url,
-          copyLabel: "Copy Invite Link",
-        });
-        toastManager.add({ title: `Invited ${email}`, type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setInviteStatus({ kind: "destructive", title: "Invitation failed", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
+      }, () => {
         setSendingInvite(false);
-      }
+      });
     });
   }
 
@@ -104,7 +107,7 @@ export function OrgMembersPanel({
     if (revokingInviteId) return;
     setRevokingInviteId(invitationId);
     await trackRequest(async () => {
-      try {
+      await withCleanup(async () => {
         const res = await fetch(
           `/api/console/orgs/invitations/${encodeURIComponent(invitationId)}`,
           { method: "DELETE", headers: sessionHeaders },
@@ -120,9 +123,9 @@ export function OrgMembersPanel({
         }
         setOrgInvitations((prev) => prev.filter((i) => i.id !== invitationId));
         toastManager.add({ title: "Invitation revoked", type: "success" });
-      } finally {
+      }, () => {
         setRevokingInviteId(null);
-      }
+      });
     });
   }
 

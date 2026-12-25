@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarClock, Loader2, Save } from "lucide-react";
 import {
   FORBIDDEN_SCHEDULE_METHODS,
@@ -34,6 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { consoleApiError, type ConsoleApiError } from "@/lib/api-error.ts";
 import { buildSessionHeaders } from "@/lib/session-headers.ts";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface ScheduleDialogProps {
   open: boolean;
@@ -52,6 +53,42 @@ function formatUtcTimestamp(isoOrMs: string | number): string {
   const date = typeof isoOrMs === "number" ? new Date(isoOrMs) : new Date(isoOrMs);
   if (Number.isNaN(date.getTime())) return String(isoOrMs);
   return `${date.toISOString().replace("T", " ").slice(0, 16)} UTC`;
+}
+
+/** What a schedule expression means and when it next runs, or what is wrong with it. */
+function previewSchedule(expression: string) {
+  if (!expression) {
+    return { ok: false as const, error: "Enter a schedule expression." };
+  }
+  try {
+    const parsed = parseScheduleExpression(expression);
+    const label = describeScheduleExpression(parsed.normalized);
+    const nextMs = computeNextRunAt(parsed.normalized, Date.now());
+    return {
+      ok: true as const,
+      normalized: parsed.normalized,
+      label,
+      nextUtc: formatUtcTimestamp(nextMs),
+    };
+  } catch (err) {
+    return {
+      ok: false as const,
+      error: err instanceof Error ? err.message : "Invalid schedule expression.",
+    };
+  }
+}
+
+/** What is wrong with a method's name, if anything. */
+function checkMethodName(method: string): string | null {
+  const trimmed = method.trim();
+  if (!trimmed) return null;
+  if (!SCHEDULE_METHOD_RE.test(trimmed)) {
+    return "Method must be a valid JavaScript identifier (1–64 chars).";
+  }
+  if (FORBIDDEN_SCHEDULE_METHODS.has(trimmed)) {
+    return "Method cannot be '__proto__', 'constructor', or 'prototype'.";
+  }
+  return null;
 }
 
 function findPresetIdForExpression(expr: string): string {
@@ -132,84 +169,40 @@ export function ScheduleDialog({
     setSaveError(null);
   }, [open, schedule, bindings]);
 
-  const bindingOptions = useMemo<SelectOption[]>(() => {
-    const opts = bindings.map((b) => ({
-      value: b.name,
-      label: `env.${b.name}`,
-    }));
-    if (bindingName && !opts.some((o) => o.value === bindingName)) {
-      opts.unshift({ value: bindingName, label: `env.${bindingName} (missing)` });
+  const isMissing = bindingName !== "" && !bindings.some((b) => b.name === bindingName);
+  const bindingOptions: SelectOption[] = [
+    ...(isMissing ? [{ value: bindingName, label: `env.${bindingName} (missing)` }] : []),
+    ...bindings.map((b) => ({ value: b.name, label: `env.${b.name}` })),
+  ];
+
+  const selectedBinding = bindings.find((b) => b.name === bindingName) ?? null;
+
+  const presetOptions: SelectOption[] = [
+    ...SCHEDULE_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+    { value: CUSTOM_PRESET_ID, label: "Custom cron or interval…" },
+  ];
+
+  const effectiveExpression =
+    presetId === CUSTOM_PRESET_ID
+      ? customExpr.trim()
+      : (SCHEDULE_PRESETS.find((p) => p.id === presetId)?.expression ?? "every 15m");
+
+  const schedulePreview = previewSchedule(effectiveExpression);
+
+  const argsCheck = parseArgsText(argsText);
+
+  const methodError = checkMethodName(method);
+
+  const handleBindingChange = (nextBindingName: string) => {
+    setBindingName(nextBindingName);
+    if (saveError) setSaveError(null);
+    const nextBinding = bindings.find((b) => b.name === nextBindingName);
+    if (nextBinding && nextBinding.methods.length > 0 && !nextBinding.methods.includes(method.trim())) {
+      setMethod(nextBinding.methods[0]!);
     }
-    return opts;
-  }, [bindings, bindingName]);
+  };
 
-  const selectedBinding = useMemo(
-    () => bindings.find((b) => b.name === bindingName) ?? null,
-    [bindings, bindingName],
-  );
-
-  const presetOptions = useMemo<SelectOption[]>(
-    () => [
-      ...SCHEDULE_PRESETS.map((p) => ({ value: p.id, label: p.label })),
-      { value: CUSTOM_PRESET_ID, label: "Custom cron or interval…" },
-    ],
-    [],
-  );
-
-  const effectiveExpression = useMemo(() => {
-    if (presetId === CUSTOM_PRESET_ID) return customExpr.trim();
-    return SCHEDULE_PRESETS.find((p) => p.id === presetId)?.expression ?? "every 15m";
-  }, [presetId, customExpr]);
-
-  const schedulePreview = useMemo(() => {
-    if (!effectiveExpression) {
-      return { ok: false as const, error: "Enter a schedule expression." };
-    }
-    try {
-      const parsed = parseScheduleExpression(effectiveExpression);
-      const label = describeScheduleExpression(parsed.normalized);
-      const nextMs = computeNextRunAt(parsed.normalized, Date.now());
-      return {
-        ok: true as const,
-        normalized: parsed.normalized,
-        label,
-        nextUtc: formatUtcTimestamp(nextMs),
-      };
-    } catch (err) {
-      return {
-        ok: false as const,
-        error: err instanceof Error ? err.message : "Invalid schedule expression.",
-      };
-    }
-  }, [effectiveExpression]);
-
-  const argsCheck = useMemo(() => parseArgsText(argsText), [argsText]);
-
-  const methodError = useMemo(() => {
-    const trimmed = method.trim();
-    if (!trimmed) return null;
-    if (!SCHEDULE_METHOD_RE.test(trimmed)) {
-      return "Method must be a valid JavaScript identifier (1–64 chars).";
-    }
-    if (FORBIDDEN_SCHEDULE_METHODS.has(trimmed)) {
-      return "Method cannot be '__proto__', 'constructor', or 'prototype'.";
-    }
-    return null;
-  }, [method]);
-
-  const handleBindingChange = useCallback(
-    (nextBindingName: string) => {
-      setBindingName(nextBindingName);
-      if (saveError) setSaveError(null);
-      const nextBinding = bindings.find((b) => b.name === nextBindingName);
-      if (nextBinding && nextBinding.methods.length > 0 && !nextBinding.methods.includes(method.trim())) {
-        setMethod(nextBinding.methods[0]!);
-      }
-    },
-    [bindings, method, saveError],
-  );
-
-  const handleSave = useCallback(async () => {
+  const handleSave = async () => {
     if (submittingRef.current) return;
     const cleanName = name.trim();
     const cleanMethod = method.trim();
@@ -252,73 +245,61 @@ export function ScheduleDialog({
     submittingRef.current = true;
     setSaving(true);
     setSaveError(null);
-    try {
-      const endpoint = isEdit
-        ? `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(schedule.id)}`
-        : `/api/console/sites/${encodeURIComponent(databaseId)}/schedules`;
-      const res = await fetch(endpoint, {
-        method: isEdit ? "PATCH" : "POST",
-        headers: buildSessionHeaders(sessionId, {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        }),
-        body: JSON.stringify({
-          name: cleanName,
-          bindingName,
-          method: cleanMethod,
-          args: argsCheck.value,
-          schedule: schedulePreview.normalized,
-          enabled,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setSaveError(consoleApiError(json, res.status));
-        return;
-      }
-      const payload = json as Partial<ConsoleScheduleMutationResponse>;
-      if (!payload.schedule) {
+    await withCleanup(async () => {
+      try {
+        const endpoint = isEdit
+          ? `/api/console/sites/${encodeURIComponent(databaseId)}/schedules/${encodeURIComponent(schedule.id)}`
+          : `/api/console/sites/${encodeURIComponent(databaseId)}/schedules`;
+        const res = await fetch(endpoint, {
+          method: isEdit ? "PATCH" : "POST",
+          headers: buildSessionHeaders(sessionId, {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          }),
+          body: JSON.stringify({
+            name: cleanName,
+            bindingName,
+            method: cleanMethod,
+            args: argsCheck.value,
+            schedule: schedulePreview.normalized,
+            enabled,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setSaveError(consoleApiError(json, res.status));
+          return;
+        }
+        const payload = json as Partial<ConsoleScheduleMutationResponse>;
+        if (!payload.schedule) {
+          setSaveError({
+            code: null,
+            message: "Server returned an unexpected schedule payload.",
+            hint: "Refresh the schedules list to confirm your change.",
+          });
+          return;
+        }
+        toastManager.add({
+          title: isEdit ? `Updated "${payload.schedule.name}"` : `Scheduled "${payload.schedule.name}"`,
+          description: payload.schedule.enabled
+            ? `${payload.schedule.scheduleLabel} · env.${payload.schedule.bindingName}.${payload.schedule.method}()`
+            : `Saved paused schedule for env.${payload.schedule.bindingName}.${payload.schedule.method}().`,
+          type: "success",
+        });
+        onSaved(payload.schedule, !isEdit);
+        onOpenChange(false);
+      } catch (err) {
         setSaveError({
           code: null,
-          message: "Server returned an unexpected schedule payload.",
-          hint: "Refresh the schedules list to confirm your change.",
+          message: err instanceof Error ? err.message : "Network error while saving schedule.",
+          hint: "Your form values are preserved. Retry when connected.",
         });
-        return;
       }
-      toastManager.add({
-        title: isEdit ? `Updated "${payload.schedule.name}"` : `Scheduled "${payload.schedule.name}"`,
-        description: payload.schedule.enabled
-          ? `${payload.schedule.scheduleLabel} · env.${payload.schedule.bindingName}.${payload.schedule.method}()`
-          : `Saved paused schedule for env.${payload.schedule.bindingName}.${payload.schedule.method}().`,
-        type: "success",
-      });
-      onSaved(payload.schedule, !isEdit);
-      onOpenChange(false);
-    } catch (err) {
-      setSaveError({
-        code: null,
-        message: err instanceof Error ? err.message : "Network error while saving schedule.",
-        hint: "Your form values are preserved. Retry when connected.",
-      });
-    } finally {
+    }, () => {
       submittingRef.current = false;
       setSaving(false);
-    }
-  }, [
-    argsCheck,
-    bindingName,
-    databaseId,
-    enabled,
-    isEdit,
-    method,
-    methodError,
-    name,
-    onOpenChange,
-    onSaved,
-    schedule,
-    schedulePreview,
-    sessionId,
-  ]);
+    });
+  };
 
   const canSubmit =
     !saving &&

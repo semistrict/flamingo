@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Bookmark, BookmarkPlus, ChevronDown, ChevronRight, Link2, Trash2 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -121,29 +121,12 @@ export function SavedQueriesBar({
   const trimmedQuery = searchQuery.trim();
   const canSave = Boolean(selectedCollection && trimmedQuery.length > 0);
 
-  const { currentQueries, otherQueries } = useMemo(() => {
-    const current: SavedInspectorQuery[] = [];
-    const other: SavedInspectorQuery[] = [];
-    for (const item of queries) {
-      if (selectedCollection && item.collection === selectedCollection) {
-        current.push(item);
-      } else {
-        other.push(item);
-      }
-    }
-    return { currentQueries: current, otherQueries: other };
-  }, [queries, selectedCollection]);
+  const isCurrent = (item: SavedInspectorQuery) => Boolean(selectedCollection) && item.collection === selectedCollection;
+  const currentQueries = queries.filter(isCurrent);
+  const otherQueries = queries.filter((item) => !isCurrent(item));
 
-  const existingMatch = useMemo(() => {
-    const normalized = draftName.trim().toLowerCase();
-    if (!normalized || !selectedCollection) return null;
-    return (
-      queries.find(
-        (item) =>
-          item.collection === selectedCollection && item.name.toLowerCase() === normalized,
-      ) ?? null
-    );
-  }, [draftName, queries, selectedCollection]);
+  const normalizedName = draftName.trim().toLowerCase();
+  const existingMatch = currentQueries.find((item) => item.name.toLowerCase() === normalizedName) ?? null;
 
   function openSaveDialog() {
     setSaveError(null);

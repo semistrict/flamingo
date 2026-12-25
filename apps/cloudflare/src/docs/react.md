@@ -61,6 +61,38 @@ Save a file, and the page reloads.
 
 Every release of Flamingo has one version of React, and sites move to it with the release.
 
+## No useMemo, useCallback or memo
+
+Flamingo compiles `.jsx`, `.tsx` and `.ts` files with [React Compiler](https://react.dev/learn/react-compiler).
+Components and hooks remember each value, function and element they made until what it was made from changes.
+So write the plain thing:
+
+```jsx
+export function Orders({ orders, onOpen }) {
+  const [search, setSearch] = useState("");
+  const found = orders.filter(({ data }) => data.customer.includes(search)).sort(byDate);
+  const open = (order) => onOpen(order.id);
+  return <DataTable data={found} columns={[{ accessorKey: "customer", header: "Customer" }]} onRowClick={open} />;
+}
+```
+
+- **Leave out** `useMemo`, `useCallback` and `memo()`. Do not move a value or a component elsewhere only to save renders either.
+- **Write inline** objects, arrays and functions as props, as context values and as options of hooks.
+- **Effects** still need their list of dependencies. A function or object made in the component can be in it.
+
+What does not follow [React's rules](https://react.dev/reference/rules) is left as you wrote it, without an error: it works, but remembers nothing.
+
+- **Refs:** read and write `ref.current` in events and effects, not while rendering.
+- **Props, state and records** are not changed in place: `[...records].sort()`, not `records.sort()`.
+- **A ref given to another component** has a prop whose name ends in `Ref`, such as `groupRef`, so that it can be written to.
+- **The time** and other things that change by themselves come from a hook, such as `useNow()`. `Date.now()` in a component may be the time of an earlier render.
+- **Your own components** are elements, `<Item />`, never calls, `Item()`. Hooks start with `use`.
+- **`try` with `finally`** in a component's function keeps the component from being compiled. `useAction()` has `pending` and `error`, so you rarely need one.
+- **`.js` files** are served as they are written. Name a file with components or hooks `.jsx`, `.tsx` or `.ts`.
+
+What is remembered saves work, but is no promise.
+Keep an object that has to stay the same one, such as a timer, a game or a connection, in state: `const [game] = useState(() => new Game())`.
+
 ## When Something Does Not Compile
 
 A mistake is reported with its file, line and column, and what to write instead.
@@ -438,4 +470,5 @@ npx @semistrict/flamingo eject
 This adds a `package.json`, a Vite configuration and the page's HTML.
 Your code stays as it is, `flamingo/react` included, and `dev` and `deploy` work as before.
 From then on the versions of React and `flamingo/react` are yours to update.
+The build it sets up has React Compiler too.
 There is no command for the way back; use Git.

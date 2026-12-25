@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { Globe, ShieldCheck, Terminal } from "lucide-react";
 import { matchProviderByHosts } from "@flamingo/protocol";
 import { Badge } from "../ui/badge";
@@ -21,18 +20,14 @@ export function CloudflareAgentInstructionsBanner({
   accountHint,
   isRotation = false,
 }: CloudflareCliAgentInstructionsInput) {
-  const instructions = useMemo(
-    () =>
-      buildCloudflareCliAgentInstructions({
-        connectionName,
-        mode,
-        origin,
-        scopes,
-        accountHint,
-        isRotation,
-      }),
-    [accountHint, connectionName, isRotation, mode, origin, scopes],
-  );
+  const instructions = buildCloudflareCliAgentInstructions({
+    connectionName,
+    mode,
+    origin,
+    scopes,
+    accountHint,
+    isRotation,
+  });
 
   const isOAuthMode = mode === "oauth";
   const title = isOAuthMode
@@ -86,19 +81,15 @@ export function AwsTrustPolicyPanel({
   region?: string;
   isPreview?: boolean;
 }) {
-  const agentInstructions = useMemo(
-    () =>
-      buildAwsCliAgentInstructions({
-        issuer,
-        audience,
-        subject,
-        roleArn,
-        connectionName,
-        region,
-        isPreview,
-      }),
-    [audience, connectionName, isPreview, issuer, region, roleArn, subject],
-  );
+  const agentInstructions = buildAwsCliAgentInstructions({
+    issuer,
+    audience,
+    subject,
+    roleArn,
+    connectionName,
+    region,
+    isPreview,
+  });
 
   return (
     <div className="min-w-0 space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3.5 text-xs">

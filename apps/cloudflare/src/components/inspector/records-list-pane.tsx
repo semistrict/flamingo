@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Clock,
   Copy,
@@ -176,7 +176,7 @@ export function RecordsListPane({
   onExportJson: () => void;
   onCopyJson: () => void;
 }) {
-  const liveFacets = useMemo(() => inferQuickFilterFacets(records), [records]);
+  const liveFacets = inferQuickFilterFacets(records);
   const [cachedFacets, setCachedFacets] = useState<{
     collection: string;
     facets: QuickFilterFacet[];

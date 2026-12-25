@@ -1,4 +1,4 @@
-import { createContext, use, useEffect, useMemo, useState } from "react";
+import { createContext, use, useEffect, useState } from "react";
 import { Empty, useAction, useEnv, useLive, useSite } from "flamingo/react";
 import { useClaims } from "./claims.js";
 import { withoutCode } from "./refusals.js";
@@ -58,7 +58,7 @@ function Opened({ env, children }) {
 /** The board as yourself, or as your `profile`, and who that is: `{ board, me }`, or null until it is known. */
 function useActing(env, profile, act) {
   const [acting, setActing] = useState(null);
-  const board = useMemo(() => (profile ? env.BOARD.as(profile) : env.BOARD.me()), [env, profile]);
+  const board = profile ? env.BOARD.as(profile) : env.BOARD.me();
   useEffect(() => {
     let current = true;
     act(async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import {
   findProviderById,
@@ -58,7 +58,7 @@ export function AddPersonalConnectionDialog({
     setFormError("");
   }, [open, rotatingTarget]);
 
-  const selectedProvider = useMemo(() => findProviderById(form.preset), [form.preset]);
+  const selectedProvider = findProviderById(form.preset);
   const isCustomPreset = form.preset === "custom";
 
   function handlePresetChange(next: string | null) {

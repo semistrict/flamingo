@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { Archive, CheckCheck } from "lucide-react";
 import type { InboxEvent, InboxEventKind, InboxFilter } from "@flamingo/protocol";
 import {
@@ -57,18 +56,14 @@ export function InboxToolbar({
   onMarkAllRead,
   onArchiveRead,
 }: InboxToolbarProps) {
-  const categorySelectOptions = useMemo(
-    () =>
-      visibleInboxCategoryOptions({
-        events,
-        unreadByKind,
-        activeCategory: categoryFilter,
-      }).map((opt) => {
-        const count = unreadCountForInboxCategory(unreadByKind, opt.value);
-        return count > 0 ? { ...opt, label: `${opt.label} (${count})` } : opt;
-      }),
-    [events, unreadByKind, categoryFilter],
-  );
+  const categorySelectOptions = visibleInboxCategoryOptions({
+    events,
+    unreadByKind,
+    activeCategory: categoryFilter,
+  }).map((opt) => {
+    const count = unreadCountForInboxCategory(unreadByKind, opt.value);
+    return count > 0 ? { ...opt, label: `${opt.label} (${count})` } : opt;
+  });
   const dbName = selectedDatabase?.name ?? "selected database";
   const isCategoryScoped = categoryFilter !== "all";
   const categoryLabel =

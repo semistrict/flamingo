@@ -1,5 +1,5 @@
 import type { ThreeElements } from "@react-three/fiber";
-import { use, useContext, useLayoutEffect, useMemo } from "react";
+import { use, useContext, useLayoutEffect } from "react";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { useSite } from "../hooks/use-site.ts";
 import { sharedModel, type ModelSource } from "./shared-model.ts";
@@ -15,9 +15,9 @@ export function Model({ src, ...props }: ModelProps) {
   const { site } = useSite();
   const model = use(sharedModel(site, src));
   // A thing is in one place of a scene only. What it is made of is the same for all copies.
-  const copy = useMemo(() => clone(model), [model]);
+  const copy = clone(model);
   const stage = useContext(StageContext);
-  useLayoutEffect(() => stage?.fit(), [stage, copy]);
+  useLayoutEffect(() => stage?.fit(), [stage, model]);
   return (
     <group {...props}>
       <primitive object={copy} dispose={null} />

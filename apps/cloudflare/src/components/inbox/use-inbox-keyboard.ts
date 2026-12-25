@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { InboxEvent, InboxFilter } from "@flamingo/protocol";
 
 interface UseInboxKeyboardOptions {
@@ -67,7 +68,7 @@ export function useInboxKeyboard({
     }
   }, [focusedEventId, listContainerRef]);
 
-  const triageStateRef = useRef({
+  const triageStateRef = useLatest({
     events,
     filter,
     focusedEventId,
@@ -75,14 +76,6 @@ export function useInboxKeyboard({
     onMarkRead,
     onArchive,
   });
-  triageStateRef.current = {
-    events,
-    filter,
-    focusedEventId,
-    onOpenEvent,
-    onMarkRead,
-    onArchive,
-  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Loader2, Plus, Shield, UserCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import {
   type SuperadminOrgItem,
 } from "./superadmin/superadmin-orgs-shared";
 import { SuperadminOrgsTable } from "./superadmin/superadmin-orgs-table";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 /**
  * Superadmin-only card for managing auto-join email domains, entering any organization,
@@ -46,26 +47,28 @@ export function SuperadminOrgsCard() {
 
   const inFlightRef = useRef(false);
 
-  const loadOrgs = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadOrgs = async (opts?: { silent?: boolean }) => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     if (!opts?.silent) setLoading(true);
     setLoadError(null);
-    try {
-      const res = await fetch("/v1/superadmin/bouncer/orgs");
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setLoadError(formatApiError(data, res.status));
-        return;
+    await withCleanup(async () => {
+      try {
+        const res = await fetch("/v1/superadmin/bouncer/orgs");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setLoadError(formatApiError(data, res.status));
+          return;
+        }
+        setOrgs((data as { orgs: SuperadminOrgItem[] }).orgs ?? []);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load organizations.");
       }
-      setOrgs((data as { orgs: SuperadminOrgItem[] }).orgs ?? []);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load organizations.");
-    } finally {
+    }, () => {
       inFlightRef.current = false;
       setLoading(false);
-    }
-  }, []);
+    });
+  };
 
   useEffect(() => {
     void loadOrgs();
@@ -88,30 +91,28 @@ export function SuperadminOrgsCard() {
     setMembersOrg(org);
     setMembers([]);
     setMembersError(null);
-    setLoadingMembers(true);
-    try {
-      const res = await fetch(
-        `/v1/superadmin/bouncer/orgs/${encodeURIComponent(org.id)}/members`,
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setMembersError(formatApiError(data, res.status));
-        return;
+    await whilePending(setLoadingMembers, async () => {
+      try {
+        const res = await fetch(
+          `/v1/superadmin/bouncer/orgs/${encodeURIComponent(org.id)}/members`,
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMembersError(formatApiError(data, res.status));
+          return;
+        }
+        setMembers((data as { members: SuperadminMemberItem[] }).members ?? []);
+      } catch (err) {
+        setMembersError(err instanceof Error ? err.message : "Failed to load members.");
       }
-      setMembers((data as { members: SuperadminMemberItem[] }).members ?? []);
-    } catch (err) {
-      setMembersError(err instanceof Error ? err.message : "Failed to load members.");
-    } finally {
-      setLoadingMembers(false);
-    }
+    });
   }
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     const name = createName.trim();
     if (!name || creating) return;
-    setCreating(true);
-    try {
+    await whilePending(setCreating, async () => {
       const domains = parseDomainsCsv(createDomains);
       const res = await fetch("/v1/superadmin/bouncer/orgs", {
         method: "POST",
@@ -144,9 +145,7 @@ export function SuperadminOrgsCard() {
         type: "success",
       });
       void loadOrgs({ silent: true });
-    } finally {
-      setCreating(false);
-    }
+    });
   }
 
   return (

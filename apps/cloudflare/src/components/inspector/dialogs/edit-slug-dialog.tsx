@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 import { resolveDatabaseSiteBaseUrl } from "@/lib/site-url.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 function validateClientSlug(raw: string): string | null {
   const candidate = raw.trim().toLowerCase();
@@ -113,39 +114,38 @@ export function EditSlugDialog({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (saving || clientError || unchanged) return;
-    setSaving(true);
     setServerError(null);
     const sessionHeaders: Record<string, string> = sessionId
       ? { "X-Flamingo-Session-Id": sessionId }
       : {};
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ slug: normalized }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        slug?: string | null;
-        siteUrl?: string | null;
-        error?: { code?: string; message?: string; hint?: string };
-      };
-      if (!res.ok) {
-        setServerError(formatApiError(data, res.status));
-        return;
+    await whilePending(setSaving, async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ slug: normalized }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          slug?: string | null;
+          siteUrl?: string | null;
+          error?: { code?: string; message?: string; hint?: string };
+        };
+        if (!res.ok) {
+          setServerError(formatApiError(data, res.status));
+          return;
+        }
+        const nextSlug = typeof data.slug === "string" ? data.slug : normalized;
+        const nextSiteUrl = typeof data.siteUrl === "string" ? data.siteUrl : null;
+        toastManager.add({
+          title: `Updated URL slug to "${nextSlug}"`,
+          type: "success",
+        });
+        onSaved({ slug: nextSlug, siteUrl: nextSiteUrl });
+        onOpenChange(false);
+      } catch (err) {
+        setServerError(err instanceof Error ? err.message : "Network error");
       }
-      const nextSlug = typeof data.slug === "string" ? data.slug : normalized;
-      const nextSiteUrl = typeof data.siteUrl === "string" ? data.siteUrl : null;
-      toastManager.add({
-        title: `Updated URL slug to "${nextSlug}"`,
-        type: "success",
-      });
-      onSaved({ slug: nextSlug, siteUrl: nextSiteUrl });
-      onOpenChange(false);
-    } catch (err) {
-      setServerError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (

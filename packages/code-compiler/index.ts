@@ -38,7 +38,7 @@ export interface CompilerModules {
   modules: Record<string, string | { wasm: WebAssembly.Module }>;
 }
 
-/** The compiler isolate's modules. The wasm (2.2 MB) loads only when this is first called. */
+/** The compiler isolate's modules. The wasm (3.3 MB) loads only when this is first called. */
 export async function compilerModules(): Promise<CompilerModules> {
   const { default: wasm } = await import("./wasm/compiler.wasm?module");
   return {

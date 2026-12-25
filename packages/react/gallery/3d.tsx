@@ -67,7 +67,7 @@ function Turning() {
   return (
     <Stack>
       <Scene aria-label="A knot">
-        {turns ? <Turn target={group} /> : null}
+        {turns ? <Turn groupRef={group} /> : null}
         <group ref={group}>{file ? <Model src={file} /> : null}</group>
       </Scene>
       <Button variant="outline" onClick={() => setTurns(!turns)}>{turns ? "Stop" : "Turn"}</Button>
@@ -75,9 +75,9 @@ function Turning() {
   );
 }
 
-function Turn({ target }: { target: { current: THREE.Group | null } }) {
+function Turn({ groupRef }: { groupRef: { current: THREE.Group | null } }) {
   useFrame((_state, seconds) => {
-    if (target.current) target.current.rotation.y += seconds / 2;
+    if (groupRef.current) groupRef.current.rotation.y += seconds / 2;
   });
   return null;
 }

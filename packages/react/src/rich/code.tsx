@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps, type ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { dedent, parseLineRanges } from "./code-source.ts";
 import { CopyButton } from "./copy-button.tsx";
@@ -24,13 +24,10 @@ const MAX_COLORED = 200_000;
 /** Source code in the theme's colors, with a button that copies it. */
 export function Code({ lang, file, mark, className, children, ...props }: CodeProps) {
   const text = textOf("Code", children);
-  const source = useMemo(() => dedent(text), [text]);
+  const source = dedent(text);
   const language = lang ?? file?.split(".").slice(1).pop() ?? "";
   const highlighter = useHighlighter(language !== "");
-  const html = useMemo(
-    () => (language && source.length <= MAX_COLORED ? (highlighter?.highlightCode(source, language) ?? null) : null),
-    [highlighter, source, language],
-  );
+  const html = language && source.length <= MAX_COLORED ? (highlighter?.highlightCode(source, language) ?? null) : null;
   const marked = mark ? parseLineRanges(mark, source.split("\n").length) : [];
   return (
     <div {...props} className={classNames("fl-code", className)}>

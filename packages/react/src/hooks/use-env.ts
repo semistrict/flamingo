@@ -8,7 +8,7 @@ import { useConnection } from "../app/connection.ts";
  * call is not in it. Type it with your bindings: `useEnv<{ TRACKER: Tracker }>()`.
  *
  * When the connection breaks, objects you got from a binding and callbacks you gave it are gone, and
- * your component renders with a new `env`: make them in an effect or a `useMemo` that depends on `env`.
+ * your component renders with a new `env`: make them from `env` while rendering, or in an effect.
  */
 export function useEnv<Bindings extends object = {}>(): FlamingoEnv<Bindings> {
   const { env } = useConnection("useEnv()");

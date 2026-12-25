@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { classNames } from "../class-names.ts";
 import { useFieldControl } from "../components/field.tsx";
 import { canEdit } from "./from-markdown.ts";
@@ -29,7 +29,7 @@ export function Editor({ value, onChange, onBlur, className, name, placeholder, 
   const [source, setSource] = useState(false);
   // What was written as formatted text can be edited as that, whatever it is on the way.
   const [written, setWritten] = useState<string>();
-  const formatted = useMemo(() => text === written || canEdit(text), [text, written]);
+  const formatted = text === written || canEdit(text);
   // It stays so until someone changes it back: not while they type.
   if (!formatted && !source) setSource(true);
 

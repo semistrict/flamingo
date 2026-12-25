@@ -36,6 +36,7 @@ import {
   StatusBannerAlert,
   type StatusBanner,
 } from "./status-banner";
+import { withCleanup } from "@/lib/pending.ts";
 
 export interface AgentsPanelProps {
   sessionId?: string | null;
@@ -80,79 +81,81 @@ export function AgentsPanel({
     });
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch("/api/console/agents", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ name: trimmed, kind: "coding", scopes: ["*"] }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
-          setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
-          toastManager.add({
-            title: "Agent registration failed",
-            description: msg,
-            type: "error",
+      await withCleanup(async () => {
+        try {
+          const res = await fetch("/api/console/agents", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...sessionHeaders },
+            body: JSON.stringify({ name: trimmed, kind: "coding", scopes: ["*"] }),
           });
-          return;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
+            toastManager.add({
+              title: "Agent registration failed",
+              description: msg,
+              type: "error",
+            });
+            return;
+          }
+          const created = data as {
+            clientId: string;
+            clientSecret: string;
+            name: string;
+            kind: string;
+            scopes: string[];
+            accessToken: string;
+            tokenEndpoint: string;
+            resource: string;
+            orgId?: string | null;
+          };
+          sessionSecretsRef.current.set(created.clientId, created.clientSecret);
+          setAgentName("");
+          setAgents((prev) => [
+            {
+              client_id: created.clientId,
+              client_name: created.name,
+              client_type: "confidential",
+              org_id: created.orgId ?? null,
+              scopes: created.scopes,
+              scope: created.scopes.join(" "),
+              agent_name: created.name,
+              agent_kind: created.kind,
+            },
+            ...prev,
+          ]);
+          setNewAgentIds((prev) => new Set(prev).add(created.clientId));
+
+          const detail = [
+            created.accessToken,
+            "",
+            `client_id=${created.clientId}`,
+            `client_secret=${created.clientSecret}`,
+            `token_endpoint=${created.tokenEndpoint}`,
+            `resource=${created.resource}`,
+          ].join("\n");
+
+          setAgentStatus({
+            kind: "success",
+            title: `Registered "${created.name}" & minted bearer token`,
+            detail,
+            copyValue: created.accessToken,
+            copyLabel: "Copy Token",
+          });
+          toastManager.add({
+            title: `Registered "${created.name}"`,
+            description: created.clientId,
+            type: "success",
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Network error";
+          setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
+          toastManager.add({ title: "Network error", description: msg, type: "error" });
         }
-        const created = data as {
-          clientId: string;
-          clientSecret: string;
-          name: string;
-          kind: string;
-          scopes: string[];
-          accessToken: string;
-          tokenEndpoint: string;
-          resource: string;
-          orgId?: string | null;
-        };
-        sessionSecretsRef.current.set(created.clientId, created.clientSecret);
-        setAgentName("");
-        setAgents((prev) => [
-          {
-            client_id: created.clientId,
-            client_name: created.name,
-            client_type: "confidential",
-            org_id: created.orgId ?? null,
-            scopes: created.scopes,
-            scope: created.scopes.join(" "),
-            agent_name: created.name,
-            agent_kind: created.kind,
-          },
-          ...prev,
-        ]);
-        setNewAgentIds((prev) => new Set(prev).add(created.clientId));
-
-        const detail = [
-          created.accessToken,
-          "",
-          `client_id=${created.clientId}`,
-          `client_secret=${created.clientSecret}`,
-          `token_endpoint=${created.tokenEndpoint}`,
-          `resource=${created.resource}`,
-        ].join("\n");
-
-        setAgentStatus({
-          kind: "success",
-          title: `Registered "${created.name}" & minted bearer token`,
-          detail,
-          copyValue: created.accessToken,
-          copyLabel: "Copy Token",
-        });
-        toastManager.add({
-          title: `Registered "${created.name}"`,
-          description: created.clientId,
-          type: "success",
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
+      }, () => {
         setCreatingAgent(false);
-      }
+      });
     });
   }
 
@@ -168,67 +171,69 @@ export function AgentsPanel({
     });
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch(
-          `/api/console/agents/${encodeURIComponent(clientId)}/token`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...sessionHeaders },
-            body: JSON.stringify(cachedSecret ? { clientSecret: cachedSecret } : {}),
-          },
-        );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
+      await withCleanup(async () => {
+        try {
+          const res = await fetch(
+            `/api/console/agents/${encodeURIComponent(clientId)}/token`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...sessionHeaders },
+              body: JSON.stringify(cachedSecret ? { clientSecret: cachedSecret } : {}),
+            },
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            setAgentTokenStatus({
+              kind: "destructive",
+              title: "Failed to mint bearer token",
+              detail: msg,
+            });
+            toastManager.add({ title: "Mint token failed", description: msg, type: "error" });
+            return;
+          }
+          const minted = data as {
+            clientId: string;
+            clientSecret?: string;
+            rotated?: boolean;
+            accessToken: string;
+            tokenEndpoint: string;
+            resource: string;
+          };
+          if (minted.clientSecret) {
+            sessionSecretsRef.current.set(minted.clientId, minted.clientSecret);
+          }
+          const detail = [
+            minted.accessToken,
+            "",
+            `client_id=${minted.clientId}`,
+            ...(minted.clientSecret ? [`client_secret=${minted.clientSecret}`] : []),
+            `token_endpoint=${minted.tokenEndpoint}`,
+            `resource=${minted.resource}`,
+          ].join("\n");
+
+          setAgentTokenStatus({
+            kind: "success",
+            title: minted.rotated
+              ? `Rotated secret & minted bearer token for ${clientId}`
+              : `Minted fresh bearer token for ${clientId}`,
+            detail,
+            copyValue: minted.accessToken,
+            copyLabel: "Copy Token",
+          });
+          toastManager.add({ title: `Bearer token minted for ${clientId}`, type: "success" });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Network error";
           setAgentTokenStatus({
             kind: "destructive",
             title: "Failed to mint bearer token",
             detail: msg,
           });
-          toastManager.add({ title: "Mint token failed", description: msg, type: "error" });
-          return;
+          toastManager.add({ title: "Network error", description: msg, type: "error" });
         }
-        const minted = data as {
-          clientId: string;
-          clientSecret?: string;
-          rotated?: boolean;
-          accessToken: string;
-          tokenEndpoint: string;
-          resource: string;
-        };
-        if (minted.clientSecret) {
-          sessionSecretsRef.current.set(minted.clientId, minted.clientSecret);
-        }
-        const detail = [
-          minted.accessToken,
-          "",
-          `client_id=${minted.clientId}`,
-          ...(minted.clientSecret ? [`client_secret=${minted.clientSecret}`] : []),
-          `token_endpoint=${minted.tokenEndpoint}`,
-          `resource=${minted.resource}`,
-        ].join("\n");
-
-        setAgentTokenStatus({
-          kind: "success",
-          title: minted.rotated
-            ? `Rotated secret & minted bearer token for ${clientId}`
-            : `Minted fresh bearer token for ${clientId}`,
-          detail,
-          copyValue: minted.accessToken,
-          copyLabel: "Copy Token",
-        });
-        toastManager.add({ title: `Bearer token minted for ${clientId}`, type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setAgentTokenStatus({
-          kind: "destructive",
-          title: "Failed to mint bearer token",
-          detail: msg,
-        });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
+      }, () => {
         setMintingClientId(null);
-      }
+      });
     });
   }
 
@@ -238,31 +243,33 @@ export function AgentsPanel({
     setRevokingClientId(target.client_id);
 
     await trackRequest(async () => {
-      try {
-        const res = await fetch(
-          `/api/console/agents/${encodeURIComponent(target.client_id)}`,
-          { method: "DELETE", headers: sessionHeaders },
-        );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
-          toastManager.add({ title: "Revoke failed", description: msg, type: "error" });
-          return;
+      await withCleanup(async () => {
+        try {
+          const res = await fetch(
+            `/api/console/agents/${encodeURIComponent(target.client_id)}`,
+            { method: "DELETE", headers: sessionHeaders },
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = formatApiError(data, res.status);
+            toastManager.add({ title: "Revoke failed", description: msg, type: "error" });
+            return;
+          }
+          sessionSecretsRef.current.delete(target.client_id);
+          setAgents((prev) => prev.filter((a) => a.client_id !== target.client_id));
+          setRevokeTarget(null);
+          toastManager.add({
+            title: `Revoked ${target.agent_name ?? target.client_name}`,
+            description: target.client_id,
+            type: "success",
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Network error";
+          toastManager.add({ title: "Network error", description: msg, type: "error" });
         }
-        sessionSecretsRef.current.delete(target.client_id);
-        setAgents((prev) => prev.filter((a) => a.client_id !== target.client_id));
-        setRevokeTarget(null);
-        toastManager.add({
-          title: `Revoked ${target.agent_name ?? target.client_name}`,
-          description: target.client_id,
-          type: "success",
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
+      }, () => {
         setRevokingClientId(null);
-      }
+      });
     });
   }
 

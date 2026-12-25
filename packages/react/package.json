@@ -7,6 +7,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./use-latest": "./src/hooks/use-latest.ts",
     "./versions": "./versions.ts"
   },
   "scripts": {
@@ -62,6 +63,7 @@
     "es-module-lexer": "^2.3.2",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
+    "oxc-transform-react": "0.164.0",
     "playwright-core": "1.65.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

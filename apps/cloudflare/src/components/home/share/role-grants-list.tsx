@@ -46,6 +46,15 @@ function PrincipalAvatar({ grant }: { grant: ResolvedRoleGrant }) {
   );
 }
 
+const ROLES_IN_RULES = (
+  <>
+    Roles appear in{" "}
+    <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code> for your
+    Security Rules. Database management always requires the{" "}
+    <code className="font-mono text-[10px]">owner</code> role (or org admin).
+  </>
+);
+
 export function RoleGrantsList({
   grants,
   inheritedGrants = [],
@@ -58,14 +67,7 @@ export function RoleGrantsList({
   busyPrincipalId,
   readOnly = false,
   emptyMessage = "No explicit database-scoped roles yet. Organization admins automatically act as owners.",
-  footerNote = (
-    <>
-      Roles appear in{" "}
-      <code className="font-mono text-[10px]">request.auth.token.flamingo.roles</code> for your
-      Security Rules. Database management always requires the{" "}
-      <code className="font-mono text-[10px]">owner</code> role (or org admin).
-    </>
-  ),
+  footerNote = ROLES_IN_RULES,
   onUpdateRole,
   onRevoke,
 }: RoleGrantsListProps) {

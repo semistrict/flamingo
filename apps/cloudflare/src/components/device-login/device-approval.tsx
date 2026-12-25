@@ -3,6 +3,7 @@ import { errorFromResponse } from "@flamingo/protocol";
 import type { DeviceLoginPageState } from "@/server/device-login-fns.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { whilePending } from "@/lib/pending.ts";
 
 async function approve(form: FormData): Promise<string> {
   const res = await fetch("/oauth/device/approve", {
@@ -34,15 +35,14 @@ export function DeviceApproval({ signInUrl, viewer }: DeviceLoginPageState) {
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    setSubmitting(true);
     setError(null);
-    try {
-      setSignedIn(await approve(form));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
+    await whilePending(setSubmitting, async () => {
+      try {
+        setSignedIn(await approve(form));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   // `method="post"`: submitted before the page's script runs, the fields still stay out of the URL.

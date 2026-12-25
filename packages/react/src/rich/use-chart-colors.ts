@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 export interface ChartColors {
   series: string[];
@@ -11,10 +11,8 @@ const TOKENS = ["--background", "--foreground", "--chart-1", "--chart-2", "--cha
 /** The theme's colors for parts of a chart, as they are now. New ones when the theme changes. */
 export function useChartColors(): ChartColors {
   const colors = useSyncExternalStore(subscribe, readColors);
-  return useMemo(() => {
-    const [background = "", foreground = "", ...series] = colors.split(";");
-    return { series, texts: [background, foreground] };
-  }, [colors]);
+  const [background = "", foreground = "", ...series] = colors.split(";");
+  return { series, texts: [background, foreground] };
 }
 
 /** As one text, which stays equal while the colors do. */

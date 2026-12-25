@@ -11,6 +11,7 @@ import { Input } from "../ui/input";
 import { SelectField } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
+import { whilePending } from "@/lib/pending.ts";
 
 const TOKEN_AUTH_OPTIONS: ReadonlyArray<{ value: OAuthTokenAuthMethod; label: string }> = [
   { value: "client_secret_post", label: "Client secret in body (client_secret_post)" },
@@ -88,38 +89,37 @@ export function OAuthFields({
       setDiscoverError("Enter an HTTPS OIDC or OAuth 2.0 issuer URL first.");
       return;
     }
-    setDiscovering(true);
     setDiscoverError("");
     setDiscoverSummary("");
-    try {
-      const meta = await onDiscoverIssuer(issuer);
-      setIssuerInput(meta.issuer);
-      if (meta.authorizeUrl) setAuthorizeUrl(meta.authorizeUrl);
-      setTokenUrl(meta.tokenUrl);
-      if (meta.userInfoUrl) setUserInfoUrl(meta.userInfoUrl);
-      setPkceEnabled(meta.pkceSupported);
-      if (
-        meta.tokenAuthMethodsSupported?.includes("client_secret_basic") &&
-        !meta.tokenAuthMethodsSupported?.includes("client_secret_post")
-      ) {
-        setTokenAuthMethod("client_secret_basic");
-      } else if (meta.tokenAuthMethodsSupported?.includes("client_secret_post")) {
-        setTokenAuthMethod("client_secret_post");
+    await whilePending(setDiscovering, async () => {
+      try {
+        const meta = await onDiscoverIssuer(issuer);
+        setIssuerInput(meta.issuer);
+        if (meta.authorizeUrl) setAuthorizeUrl(meta.authorizeUrl);
+        setTokenUrl(meta.tokenUrl);
+        if (meta.userInfoUrl) setUserInfoUrl(meta.userInfoUrl);
+        setPkceEnabled(meta.pkceSupported);
+        if (
+          meta.tokenAuthMethodsSupported?.includes("client_secret_basic") &&
+          !meta.tokenAuthMethodsSupported?.includes("client_secret_post")
+        ) {
+          setTokenAuthMethod("client_secret_basic");
+        } else if (meta.tokenAuthMethodsSupported?.includes("client_secret_post")) {
+          setTokenAuthMethod("client_secret_post");
+        }
+        if (!meta.authorizeUrl && meta.grantTypesSupported?.includes("client_credentials")) {
+          onGrantTypeChange("client_credentials");
+        }
+        const parts = [
+          "Endpoints discovered",
+          meta.pkceSupported ? "PKCE S256" : "No PKCE advertised",
+          meta.scopesSupported.length ? `${meta.scopesSupported.length} scopes` : "",
+        ].filter(Boolean);
+        setDiscoverSummary(parts.join(" · "));
+      } catch (err) {
+        setDiscoverError((err as Error).message);
       }
-      if (!meta.authorizeUrl && meta.grantTypesSupported?.includes("client_credentials")) {
-        onGrantTypeChange("client_credentials");
-      }
-      const parts = [
-        "Endpoints discovered",
-        meta.pkceSupported ? "PKCE S256" : "No PKCE advertised",
-        meta.scopesSupported.length ? `${meta.scopesSupported.length} scopes` : "",
-      ].filter(Boolean);
-      setDiscoverSummary(parts.join(" · "));
-    } catch (err) {
-      setDiscoverError((err as Error).message);
-    } finally {
-      setDiscovering(false);
-    }
+    });
   }
 
   return (

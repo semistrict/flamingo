@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLiveAll } from "flamingo/react";
 import { useBoard } from "./board.jsx";
 import { ChannelMenu } from "./channel-menu.jsx";
@@ -22,7 +22,7 @@ export function Stream() {
   const scopes = channel ? wanted.map(({ id }) => ({ channel: { $eq: id } })) : [undefined];
   const limit = Math.min(1000, pages * PAGE);
   const latest = useLiveAll(scopes.map((where) => ({ collection: "messages", where, orderBy: [{ field: "sort", dir: "desc" }], limit })));
-  const records = useMemo(() => inOrder(latest.records), [latest.records]);
+  const records = inOrder(latest.records);
   const found = useFound(find, channel, records.at(-1)?.id);
 
   const shown = find ? (found?.records ?? []) : records;

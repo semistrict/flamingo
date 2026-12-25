@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -11,6 +11,7 @@ import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorTab } from "@flamingo/protocol";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 export interface UseInspectorRecordsOptions {
   databaseId: string;
@@ -76,82 +77,43 @@ export function useInspectorRecords({
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  const collectionIndex = useMemo(() => buildCollectionIndex(collections), [collections]);
+  const collectionIndex = buildCollectionIndex(collections);
 
   // Documents in the selected collection that hold subcollections but are not among the listed
   // records: they have no data of their own (or lie beyond the listed page when truncated).
-  const dataLessDocumentIds = useMemo(() => {
-    if (!selectedCollection) return [];
-    const listed = new Set(records.map((r) => r.id));
-    return collectionIndex
-      .documentsWithSubcollections(selectedCollection)
-      .filter((id) => !listed.has(id));
-  }, [collectionIndex, selectedCollection, records]);
+  const parentIds = selectedCollection ? collectionIndex.documentsWithSubcollections(selectedCollection) : [];
+  const listedIds = new Set(records.map((r) => r.id));
+  const dataLessDocumentIds = parentIds.filter((id) => !listedIds.has(id));
 
-  const subcollectionCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    if (!selectedCollection) return counts;
-    for (const id of collectionIndex.documentsWithSubcollections(selectedCollection)) {
-      counts.set(id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length);
-    }
-    return counts;
-  }, [collectionIndex, selectedCollection]);
+  const subcollectionCounts = new Map(
+    parentIds.map((id) => [id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length]),
+  );
 
   const trimmedSearch = searchQuery.trim();
   const normalizedSearch = trimmedSearch.toLowerCase();
   // Once the debounced server search matches `trimmedSearch`, `records` already reflects that query.
   // While mid-keystroke (before debounce settles), apply instant local filtering on plain text.
-  const filteredRecords = useMemo(() => {
-    if (!normalizedSearch || trimmedSearch === activeServerSearch || trimmedSearch.includes("==")) {
-      return records;
-    }
-    return records.filter(
-      (r) =>
-        r.id.toLowerCase().includes(normalizedSearch) ||
-        r.path.toLowerCase().includes(normalizedSearch) ||
-        r.preview.toLowerCase().includes(normalizedSearch) ||
-        r.dataJson.toLowerCase().includes(normalizedSearch),
-    );
-  }, [records, normalizedSearch, trimmedSearch, activeServerSearch]);
+  const filtersLocally =
+    normalizedSearch !== "" && trimmedSearch !== activeServerSearch && !trimmedSearch.includes("==");
+  const filteredRecords = filtersLocally
+    ? records.filter((r) =>
+        [r.id, r.path, r.preview, r.dataJson].some((text) => text.toLowerCase().includes(normalizedSearch)),
+      )
+    : records;
 
-  const filteredDataLessIds = useMemo(
-    () =>
-      normalizedSearch
-        ? dataLessDocumentIds.filter((id) => id.toLowerCase().includes(normalizedSearch))
-        : dataLessDocumentIds,
-    [dataLessDocumentIds, normalizedSearch],
-  );
+  const filteredDataLessIds = dataLessDocumentIds.filter((id) => id.toLowerCase().includes(normalizedSearch));
 
   // Keep an explicit selection while it still names a document here; otherwise select the first.
-  const selectedDocumentPath = useMemo(() => {
-    const isDataLess = (path: string) =>
-      selectedCollection !== null &&
-      dataLessDocumentIds.some((id) => `${selectedCollection}/${id}` === path);
-    if (selectedPath && (records.some((r) => r.path === selectedPath) || isDataLess(selectedPath))) {
-      return selectedPath;
-    }
-    if (filteredRecords[0]) return filteredRecords[0].path;
-    return selectedCollection && filteredDataLessIds[0]
-      ? `${selectedCollection}/${filteredDataLessIds[0]}`
-      : null;
-  }, [
-    selectedPath,
-    selectedCollection,
-    records,
-    dataLessDocumentIds,
-    filteredRecords,
-    filteredDataLessIds,
-  ]);
+  const pathOf = (id: string) => `${selectedCollection}/${id}`;
+  const isHere =
+    records.some((r) => r.path === selectedPath) || dataLessDocumentIds.some((id) => pathOf(id) === selectedPath);
+  const firstPath =
+    filteredRecords[0]?.path ?? (filteredDataLessIds[0] ? pathOf(filteredDataLessIds[0]) : null);
+  const selectedDocumentPath = selectedPath && isHere ? selectedPath : firstPath;
 
-  const selectedRecord = useMemo(
-    () => records.find((r) => r.path === selectedDocumentPath) ?? null,
-    [records, selectedDocumentPath],
-  );
+  const selectedRecord = records.find((r) => r.path === selectedDocumentPath) ?? null;
 
-  const selectedSubcollections = useMemo(
-    () => (selectedDocumentPath ? collectionIndex.subcollections(selectedDocumentPath) : []),
-    [collectionIndex, selectedDocumentPath],
-  );
+  const selectedSubcollections = selectedDocumentPath ? collectionIndex.subcollections(selectedDocumentPath) : [];
 
   async function loadCollection(colPath: string, preferPath?: string, initialSearch?: string) {
     const seq = ++recordsReqSeqRef.current;
@@ -161,7 +123,7 @@ export function useInspectorRecords({
     setActiveServerSearch(nextSearch);
     setSearchingServer(false);
     setLoadingRecords(true);
-    try {
+    await withCleanup(async () => {
       const res = await listRecordsFn({
         data: {
           databaseId,
@@ -186,9 +148,9 @@ export function useInspectorRecords({
       setQueryExplain(res.explain);
       // An unknown preferred path falls back to the first document (see selectedDocumentPath).
       setSelectedPath(preferPath ?? null);
-    } finally {
+    }, () => {
       if (seq === recordsReqSeqRef.current) setLoadingRecords(false);
-    }
+    });
   }
 
   // Debounced server-side search so records past the first page and unindexed fields stay searchable.
@@ -201,7 +163,7 @@ export function useInspectorRecords({
       const seq = ++recordsReqSeqRef.current;
       setSearchingServer(true);
       void (async () => {
-        try {
+        await withCleanup(async () => {
           const res = await listRecordsFn({
             data: {
               databaseId,
@@ -224,9 +186,9 @@ export function useInspectorRecords({
           setRecordsTruncated(res.truncated);
           setNextCursor(res.nextCursor);
           setQueryExplain(res.explain);
-        } finally {
+        }, () => {
           if (seq === recordsReqSeqRef.current) setSearchingServer(false);
-        }
+        });
       })();
     }, 250);
     return () => clearTimeout(timer);
@@ -235,8 +197,7 @@ export function useInspectorRecords({
   async function handleLoadMore() {
     if (!selectedCollection || !nextCursor || loadingMore) return;
     const seq = recordsReqSeqRef.current;
-    setLoadingMore(true);
-    try {
+    await whilePending(setLoadingMore, async () => {
       const res = await listRecordsFn({
         data: {
           databaseId,
@@ -262,9 +223,7 @@ export function useInspectorRecords({
       setNextCursor(res.nextCursor);
       setRecordsTruncated(res.truncated);
       if (res.explain) setQueryExplain(res.explain);
-    } finally {
-      setLoadingMore(false);
-    }
+    });
   }
 
   async function selectCollection(colPath: string, preferPath?: string, initialSearch?: string) {

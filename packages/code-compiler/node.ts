@@ -5,7 +5,7 @@ import { createCompiler } from "./compiler.js";
 /**
  * Flamingo's compiler of sites' modules in this process, for Node.js (`flamingo dev`,
  * `flamingo deploy`): the same wasm as the server's compiler isolate runs (`./index.ts`), and a
- * `SiteCompiler` for `buildSiteApp` (`@flamingo/core`). The wasm (2.2 MB) loads at the first call.
+ * `SiteCompiler` for `buildSiteApp` (`@flamingo/core`). The wasm (3.3 MB) loads at the first call.
  *
  * `wasm` is where it is: a bundle that carries its own copy of `compiler.wasm` says where.
  */

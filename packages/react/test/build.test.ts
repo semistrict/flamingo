@@ -12,7 +12,7 @@ const DIST = new URL("../dist-react/", import.meta.url);
 const PACKAGE = new URL("../dist-package/", import.meta.url);
 const read = (file: string, dir = DIST) => readFileSync(new URL(file, dir), "utf8");
 const manifest = JSON.parse(read("manifest.json")) as RuntimeManifest;
-const REACT = ["react", "react/jsx-runtime", "react-dom", "react-dom/client"];
+const REACT = ["react", "react/jsx-runtime", "react/compiler-runtime", "react-dom", "react-dom/client"];
 
 /** What a file imports: at once, or later. */
 function importsOf(file: string, dir = DIST) {
@@ -99,7 +99,7 @@ it("stays small", () => {
   const { preload } = manifest.production;
   const react = preload.filter((file) => file.startsWith("react"));
   expect(kilobytes(react)).toBeLessThan(72);
-  expect(kilobytes(preload)).toBeLessThan(240);
+  expect(kilobytes(preload)).toBeLessThan(250);
 
   const later = (name: string) => {
     const loaded = preload.flatMap((file) => importsOf(file)).find(({ specifier }) => specifier.startsWith(`./${name}-`));
@@ -112,7 +112,7 @@ it("stays small", () => {
 it("adds little for a page that imports a package, and nothing for one that does not", () => {
   // What every page has stays in one file, however many packages use parts of it.
   expect(manifest.production.preload.length).toBeLessThan(15);
-  const most = { charts: 110, mdx: 2, table: 6, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, sortable: 48, "3d": 300 };
+  const most = { charts: 110, mdx: 2, table: 7, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, sortable: 48, "3d": 300 };
   expect(Object.keys(manifest.production.packages).sort()).toEqual(Object.keys(most).map((name) => `flamingo/${name}`).sort());
   for (const [name, size] of Object.entries(most)) {
     expect(kilobytes(manifest.production.packages[`flamingo/${name}`]!.preload), name).toBeLessThan(size);

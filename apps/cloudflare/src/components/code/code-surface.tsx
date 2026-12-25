@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { Virtualizer } from "@pierre/diffs";
 import { VirtualizerContext, WorkerPoolContextProvider } from "@pierre/diffs/react";
 import CodeWorker from "@pierre/diffs/worker/worker.js?worker";
@@ -20,7 +20,7 @@ const HIGHLIGHTER = { theme: CODE_THEME };
 /** What files and diffs that scroll with the page are drawn in; `lines` is how many they have together. */
 export function CodeSurface({ lines, children }: { lines: number; children: ReactNode }) {
   const isLong = lines > MAX_LINES_DRAWN;
-  const virtualizer = useMemo(() => (isLong ? new Virtualizer() : undefined), [isLong]);
+  const virtualizer = isLong ? new Virtualizer() : undefined;
   useEffect(() => {
     virtualizer?.setup(document);
     return () => virtualizer?.cleanUp();

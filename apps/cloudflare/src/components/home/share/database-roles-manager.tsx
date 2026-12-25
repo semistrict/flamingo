@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
 import type {
   DatabaseShareState,
@@ -12,6 +12,8 @@ import { formatApiError } from "../../../lib/api-error.ts";
 import { GrantRoleForm } from "./grant-role-form";
 import { RoleGrantsList } from "./role-grants-list";
 import { sortRoleGrants } from "./share-helpers";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
+import { buildSessionHeaders } from "@/lib/session-headers.ts";
 
 export interface DatabaseRolesManagerProps {
   databaseId: string;
@@ -39,11 +41,7 @@ export function DatabaseRolesManager({
   compact = false,
   onRolesChanged,
 }: DatabaseRolesManagerProps) {
-  const sessionHeaders = useMemo<Record<string, string>>(() => {
-    const headers: Record<string, string> = {};
-    if (sessionId) headers["X-Flamingo-Session-Id"] = sessionId;
-    return headers;
-  }, [sessionId]);
+  const sessionHeaders = buildSessionHeaders(sessionId);
 
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -55,31 +53,30 @@ export function DatabaseRolesManager({
   const [savingGrant, setSavingGrant] = useState(false);
   const [busyPrincipalId, setBusyPrincipalId] = useState<string | null>(null);
 
-  const fetchShareState = useCallback(async () => {
-    setLoading(true);
+  const fetchShareState = async () => {
     setError(null);
-    try {
-      const res = await fetch(
-        `/api/console/sites/${encodeURIComponent(databaseId)}/roles`,
-        { headers: sessionHeaders },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(formatApiError(data, res.status));
-        return;
+    await whilePending(setLoading, async () => {
+      try {
+        const res = await fetch(
+          `/api/console/sites/${encodeURIComponent(databaseId)}/roles`,
+          { headers: sessionHeaders },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(formatApiError(data, res.status));
+          return;
+        }
+        const parsed = data as DatabaseShareState;
+        setGrants(parsed.grants);
+        setInheritedGrants(parsed.inheritedGrants ?? []);
+        setMembers(parsed.members);
+        setTeams(parsed.teams);
+        setLoaded(true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Network error");
       }
-      const parsed = data as DatabaseShareState;
-      setGrants(parsed.grants);
-      setInheritedGrants(parsed.inheritedGrants ?? []);
-      setMembers(parsed.members);
-      setTeams(parsed.teams);
-      setLoaded(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setLoading(false);
-    }
-  }, [databaseId, sessionHeaders]);
+    });
+  };
 
   useEffect(() => {
     if (active && !loaded && !loading) {
@@ -87,18 +84,11 @@ export function DatabaseRolesManager({
     }
   }, [active, loaded, loading, fetchShareState]);
 
-  const ownerGrantCount = useMemo(
-    () =>
-      grants.filter(
-        (g) => g.principalId !== ORG_MEMBERS_PRINCIPAL_ID && g.roles.includes("owner"),
-      ).length,
-    [grants],
-  );
+  const ownerGrantCount = grants.filter(
+    (g) => g.principalId !== ORG_MEMBERS_PRINCIPAL_ID && g.roles.includes("owner"),
+  ).length;
 
-  const activeMembers = useMemo(
-    () => members.filter((m) => m.status === "active"),
-    [members],
-  );
+  const activeMembers = members.filter((m) => m.status === "active");
 
   async function applyPrincipalRoles(principalId: string, nextRoles: string[]) {
     const res = await fetch(
@@ -118,94 +108,97 @@ export function DatabaseRolesManager({
 
   async function handleGrant(principal: string, roleValue: string): Promise<boolean> {
     if (savingGrant) return false;
-    setSavingGrant(true);
     setError(null);
-    try {
-      const result = await applyPrincipalRoles(principal, [roleValue]);
-      if (result.grant) {
-        const updatedGrant = result.grant;
-        setGrants((prev) =>
-          sortRoleGrants([
-            ...prev.filter((g) => g.principalId !== updatedGrant.principalId),
-            updatedGrant,
-          ]),
-        );
+    return whilePending(setSavingGrant, async () => {
+      try {
+        const result = await applyPrincipalRoles(principal, [roleValue]);
+        if (result.grant) {
+          const updatedGrant = result.grant;
+          setGrants((prev) =>
+            sortRoleGrants([
+              ...prev.filter((g) => g.principalId !== updatedGrant.principalId),
+              updatedGrant,
+            ]),
+          );
+        }
+        toastManager.add({
+          title: `Granted "${roleValue}" access`,
+          description: result.grant?.displayName ?? result.principalId,
+          type: "success",
+        });
+        onRolesChanged?.();
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not grant role";
+        setError(msg);
+        toastManager.add({ title: "Could not grant access", description: msg, type: "error" });
+        return false;
       }
-      toastManager.add({
-        title: `Granted "${roleValue}" access`,
-        description: result.grant?.displayName ?? result.principalId,
-        type: "success",
-      });
-      onRolesChanged?.();
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not grant role";
-      setError(msg);
-      toastManager.add({ title: "Could not grant access", description: msg, type: "error" });
-      return false;
-    } finally {
-      setSavingGrant(false);
-    }
+    });
   }
 
   async function handleUpdateGrantRole(grant: ResolvedRoleGrant, nextRole: string) {
     if (busyPrincipalId || !nextRole.trim()) return;
     setBusyPrincipalId(grant.principalId);
     setError(null);
-    try {
-      const result = await applyPrincipalRoles(grant.principalId, [nextRole.trim()]);
-      if (result.grant) {
-        const updated = result.grant;
-        setGrants((prev) =>
-          prev.map((g) => (g.principalId === updated.principalId ? updated : g)),
-        );
+    await withCleanup(async () => {
+      try {
+        const result = await applyPrincipalRoles(grant.principalId, [nextRole.trim()]);
+        if (result.grant) {
+          const updated = result.grant;
+          setGrants((prev) =>
+            prev.map((g) => (g.principalId === updated.principalId ? updated : g)),
+          );
+        }
+        toastManager.add({
+          title: `Updated ${grant.displayName} to "${nextRole.trim()}"`,
+          type: "success",
+        });
+        onRolesChanged?.();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not update role";
+        setError(msg);
+        toastManager.add({ title: "Could not update role", description: msg, type: "error" });
       }
-      toastManager.add({
-        title: `Updated ${grant.displayName} to "${nextRole.trim()}"`,
-        type: "success",
-      });
-      onRolesChanged?.();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not update role";
-      setError(msg);
-      toastManager.add({ title: "Could not update role", description: msg, type: "error" });
-    } finally {
+    }, () => {
       setBusyPrincipalId(null);
-    }
+    });
   }
 
   async function handleRevokeGrant(grant: ResolvedRoleGrant) {
     if (busyPrincipalId) return;
     setBusyPrincipalId(grant.principalId);
     setError(null);
-    try {
-      const res = await fetch(
-        `/api/console/sites/${encodeURIComponent(databaseId)}/roles/${encodeURIComponent(grant.principalId)}`,
-        {
-          method: "DELETE",
-          headers: sessionHeaders,
-        },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(
+          `/api/console/sites/${encodeURIComponent(databaseId)}/roles/${encodeURIComponent(grant.principalId)}`,
+          {
+            method: "DELETE",
+            headers: sessionHeaders,
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          setError(msg);
+          toastManager.add({ title: "Could not revoke access", description: msg, type: "error" });
+          return;
+        }
+        setGrants((prev) => prev.filter((g) => g.principalId !== grant.principalId));
+        toastManager.add({
+          title: `Revoked access for ${grant.displayName}`,
+          type: "success",
+        });
+        onRolesChanged?.();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Network error";
         setError(msg);
-        toastManager.add({ title: "Could not revoke access", description: msg, type: "error" });
-        return;
+        toastManager.add({ title: "Network error", description: msg, type: "error" });
       }
-      setGrants((prev) => prev.filter((g) => g.principalId !== grant.principalId));
-      toastManager.add({
-        title: `Revoked access for ${grant.displayName}`,
-        type: "success",
-      });
-      onRolesChanged?.();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
+    }, () => {
       setBusyPrincipalId(null);
-    }
+    });
   }
 
   return (

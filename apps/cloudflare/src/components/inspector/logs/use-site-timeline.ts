@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { logLevelAtLeast, type LogLevel } from "@flamingo/protocol";
 import { ACTION_LABELS, describeSiteChange } from "@/components/audit-log/constants.ts";
 import { useAuditLog } from "@/components/audit-log/use-audit-log.ts";
@@ -20,6 +20,20 @@ interface UseSiteTimelineOptions {
   auditLiveVersion: number;
 }
 
+/** The site changes of the audit log that mention `search`. */
+function searchFeed(feed: ReturnType<typeof auditFeed>, search: string): ReturnType<typeof auditFeed> {
+  if (!search) return feed;
+  const needle = search.toLowerCase();
+  return {
+    ...feed,
+    entries: feed.entries.filter(
+      ({ entry, kind }) =>
+        kind === "audit" &&
+        `${ACTION_LABELS[entry.action] ?? entry.action} ${describeSiteChange(entry)}`.toLowerCase().includes(needle),
+    ),
+  };
+}
+
 /** A site's log and its audit log, read and filtered as one. */
 export function useSiteTimeline({ siteId, isOwner, live, auditLiveVersion }: UseSiteTimelineOptions) {
   const [filter, setFilter] = useState<TimelineFilter>({ minLevel: "", source: "", search: "" });
@@ -33,20 +47,8 @@ export function useSiteTimeline({ siteId, isOwner, live, auditLiveVersion }: Use
   const log = useSiteLog({ siteId, enabled: !auditOnly, live, minLevel, source: auditOnly ? "" : source, search });
   const audit = useAuditLog({ siteId, liveVersion: live ? auditLiveVersion : 0 });
 
-  const auditEntries = useMemo(() => {
-    const feed = auditFeed(audit.entries, audit.hasOlder);
-    if (!search) return feed;
-    const needle = search.toLowerCase();
-    return {
-      ...feed,
-      entries: feed.entries.filter(
-        ({ entry, kind }) =>
-          kind === "audit" &&
-          `${ACTION_LABELS[entry.action] ?? entry.action} ${describeSiteChange(entry)}`.toLowerCase().includes(needle),
-      ),
-    };
-  }, [audit.entries, audit.hasOlder, search]);
-  const logEntries = useMemo(() => logFeed(log.entries, log.hasOlder), [log.entries, log.hasOlder]);
+  const auditEntries = searchFeed(auditFeed(audit.entries, audit.hasOlder), search);
+  const logEntries = logFeed(log.entries, log.hasOlder);
 
   const shown = [
     ...(auditOnly ? [] : [{ ...log, feed: logEntries }]),

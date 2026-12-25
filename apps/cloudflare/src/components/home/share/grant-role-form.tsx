@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { ORG_MEMBERS_PRINCIPAL_ID, type Team } from "@flamingo/protocol";
 import type { ResolvedOrgMember } from "../../../api/console-databases-api.ts";
@@ -47,17 +47,11 @@ export function GrantRoleForm({
   const [selectedRolePreset, setSelectedRolePreset] = useState<string>("viewer");
   const [customRoleInput, setCustomRoleInput] = useState("");
 
-  const pickerLabelMap = useMemo(() => {
-    const map = new Map<string, string>();
-    map.set(ORG_MEMBERS_PRINCIPAL_ID, "All org members");
-    for (const m of activeMembers) {
-      map.set(m.userId, formatMemberPickerLabel(m));
-    }
-    for (const t of teams) {
-      map.set(`team:${t.id}`, formatTeamPickerLabel(t));
-    }
-    return map;
-  }, [activeMembers, teams]);
+  const pickerLabelMap = new Map<string, string>([
+    [ORG_MEMBERS_PRINCIPAL_ID, "All org members"],
+    ...activeMembers.map((m) => [m.userId, formatMemberPickerLabel(m)] as const),
+    ...teams.map((t) => [`team:${t.id}`, formatTeamPickerLabel(t)] as const),
+  ]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();

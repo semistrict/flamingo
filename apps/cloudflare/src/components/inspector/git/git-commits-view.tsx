@@ -9,6 +9,7 @@ import { GitLink, type GitScope } from "./git-link";
 import { shortOid } from "./git-location.ts";
 import { CommitByline, commitSubject, DeployedBadge, GitLoading, GitReadError } from "./git-shared";
 import { useGitRead } from "./use-git-read.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 /** The pages after the first, valid while the first still starts at the same commit. */
 interface OlderCommits {
@@ -40,21 +41,20 @@ export function GitCommitsView({ scope, deployedCommit, liveVersion }: {
   const cursor = older ? older.nextCursor : value.nextCursor;
 
   async function loadOlder(from: string) {
-    setLoadingOlder(true);
     setOlderError(null);
-    try {
-      const result = await readLog({ data: { databaseId: siteId, cursor: from } });
-      if (!result.ok) return setOlderError(result.error);
-      setOlderCommits({
-        tipOid,
-        commits: [...(older?.commits ?? []), ...result.value.commits],
-        nextCursor: result.value.nextCursor,
-      });
-    } catch (err) {
-      setOlderError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingOlder(false);
-    }
+    return whilePending(setLoadingOlder, async () => {
+      try {
+        const result = await readLog({ data: { databaseId: siteId, cursor: from } });
+        if (!result.ok) return setOlderError(result.error);
+        setOlderCommits({
+          tipOid,
+          commits: [...(older?.commits ?? []), ...result.value.commits],
+          nextCursor: result.value.nextCursor,
+        });
+      } catch (err) {
+        setOlderError(err instanceof Error ? err.message : String(err));
+      }
+    });
   }
 
   return (

@@ -1,5 +1,5 @@
 import { Canvas } from "@react-three/fiber";
-import { Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { NeutralToneMapping } from "three";
 import { reportToAuthor } from "../author-error.ts";
 import { classNames } from "../class-names.ts";
@@ -10,7 +10,7 @@ import { Guard } from "./guard.tsx";
 import { LabelLayer, Labels } from "./labels.tsx";
 import { Lights } from "./lights.tsx";
 import { Orbit } from "./orbit.ts";
-import { StageContext } from "./stage.ts";
+import { StageContext, type Stage } from "./stage.ts";
 
 export interface SceneProps {
   /** What it shows, for people who do not see it. */
@@ -39,18 +39,15 @@ export function Scene({ camera = [4, 3, 5], fit = true, orbit = true, lights = t
   const [fits, setFits] = useState(0);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState<Error | null>(null);
-  const stage = useMemo(
-    () => ({
-      animate() {
-        setAnimations((count) => count + 1);
-        return () => setAnimations((count) => count - 1);
-      },
-      fit: () => setFits((count) => count + 1),
-      labels: new Labels(),
-    }),
-    [],
-  );
-  const onLoading = useCallback((now: boolean) => setLoading(now), []);
+  // State, because effects that render the scene again depend on it: it has to stay the same object.
+  const [stage] = useState<Stage>(() => ({
+    animate() {
+      setAnimations((count) => count + 1);
+      return () => setAnimations((count) => count - 1);
+    },
+    fit: () => setFits((count) => count + 1),
+    labels: new Labels(),
+  }));
 
   return (
     <div role="figure" aria-label={label} aria-busy={loading || undefined} className={classNames("fl-scene", className)} style={style}>
@@ -61,7 +58,7 @@ export function Scene({ camera = [4, 3, 5], fit = true, orbit = true, lights = t
               {lights ? <Lights shadows={shadows} /> : null}
               {orbit ? <Orbit /> : null}
               <Guard onProblem={setProblem} shows={children}>
-                <Suspense fallback={<Loading onChange={onLoading} />}>{fit ? <Fit time={fits}>{children}</Fit> : children}</Suspense>
+                <Suspense fallback={<Loading onChange={setLoading} />}>{fit ? <Fit time={fits}>{children}</Fit> : children}</Suspense>
               </Guard>
             </StageContext>
           </Canvas>

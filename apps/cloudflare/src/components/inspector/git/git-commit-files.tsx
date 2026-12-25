@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useRef } from "react";
 import { CodeSurface } from "@/components/code/code-surface";
 import PathTree from "@/components/code/path-tree";
 import { countLines } from "@/lib/count-lines.ts";
@@ -9,7 +9,7 @@ import { GitTreeLayout } from "./git-tree-layout";
 /** What a commit changed, file by file, beside a tree of the files that leads to each. */
 export default function GitCommitFiles({ siteId, value: { commit, files } }: { siteId: string; value: InspectorGitCommit }) {
   const list = useRef<HTMLDivElement>(null);
-  const paths = useMemo(() => files.map((file) => file.path), [files]);
+  const paths = files.map((file) => file.path);
   const lines = files.reduce((sum, { body }) => sum + (body.kind === "patch" ? countLines(body.patch) : 0), 0);
   const diffs = (
     <div ref={list} className="space-y-4">

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
 import { resolveAuditDateRange, type AuditDatePreset } from "@/lib/audit-export.ts";
 import { useDebouncedValue } from "@/lib/use-debounced-value.ts";
+import { withCleanup } from "@/lib/pending.ts";
 
 interface UseAuditLogOptions {
   /** Whose audit log: this site's, or without it the organization's. */
@@ -29,17 +30,17 @@ export function useAuditLog({ siteId, liveVersion }: UseAuditLogOptions = {}) {
   const hasPaginatedRef = useRef(false);
   const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
-  const fetchEntries = useCallback(
-    async (opts: { cursor?: string | null; append?: boolean; silent?: boolean } = {}) => {
-      const targetAbortRef = opts.append ? loadMoreAbortRef : abortControllerRef;
-      targetAbortRef.current?.abort();
-      const controller = new AbortController();
-      targetAbortRef.current = controller;
+  const fetchEntries = async (opts: { cursor?: string | null; append?: boolean; silent?: boolean } = {}) => {
+    const targetAbortRef = opts.append ? loadMoreAbortRef : abortControllerRef;
+    targetAbortRef.current?.abort();
+    const controller = new AbortController();
+    targetAbortRef.current = controller;
 
-      if (opts.append) setLoadingMore(true);
-      else if (!opts.silent) setLoading(true);
-      setError(null);
+    if (opts.append) setLoadingMore(true);
+    else if (!opts.silent) setLoading(true);
+    setError(null);
 
+    await withCleanup(async () => {
       try {
         const params = new URLSearchParams({ limit: "40" });
         if (actionFilter) params.set("action", actionFilter);
@@ -87,18 +88,17 @@ export function useAuditLog({ siteId, liveVersion }: UseAuditLogOptions = {}) {
         if (controller.signal.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Network error");
-      } finally {
-        if (targetAbortRef.current === controller) {
-          targetAbortRef.current = null;
-        }
-        if (!controller.signal.aborted) {
-          if (opts.append) setLoadingMore(false);
-          else setLoading(false);
-        }
       }
-    },
-    [siteId, actionFilter, actorFilter, datePreset, customSince, customUntil],
-  );
+    }, () => {
+      if (targetAbortRef.current === controller) {
+        targetAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        if (opts.append) setLoadingMore(false);
+        else setLoading(false);
+      }
+    });
+  };
 
   useEffect(() => {
     hasPaginatedRef.current = false;
@@ -145,13 +145,13 @@ export function useAuditLog({ siteId, liveVersion }: UseAuditLogOptions = {}) {
     };
   }, [siteId, fetchEntries]);
 
-  const clearActor = useCallback(() => setActorInput(""), []);
+  const clearActor = () => setActorInput("");
 
-  const resetFilters = useCallback(() => {
+  const resetFilters = () => {
     setActionFilter("");
     setDatePreset("all");
     clearActor();
-  }, [clearActor]);
+  };
 
   return {
     entries,

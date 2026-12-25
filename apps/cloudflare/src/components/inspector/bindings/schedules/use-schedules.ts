@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { BindingSchedule } from "@flamingo/protocol";
 import { toastManager } from "@/components/ui/toast";
 import {
@@ -10,6 +11,7 @@ import {
   triggerScheduleRunNow,
 } from "./helpers";
 import { useScheduleRuns } from "./use-schedule-runs";
+import { whilePending, withCleanup } from "@/lib/pending.ts";
 
 function withoutKey(record: Record<string, boolean>, key: string): Record<string, boolean> {
   const next = { ...record };
@@ -40,8 +42,7 @@ export function useSchedules({
   const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
 
   const requestAbortRef = useRef<AbortController | null>(null);
-  const activeDbRef = useRef(databaseId);
-  activeDbRef.current = databaseId;
+  const activeDbRef = useLatest(databaseId);
   const lastLiveVersionRef = useRef(liveVersion ?? 0);
 
   const {
@@ -57,15 +58,15 @@ export function useSchedules({
     collapseHistoryIfMatches,
   } = useScheduleRuns({ databaseId, sessionId, activeDbRef });
 
-  const loadSchedules = useCallback(
-    async (opts?: { isRefresh?: boolean }) => {
-      requestAbortRef.current?.abort();
-      const controller = new AbortController();
-      requestAbortRef.current = controller;
-      const { signal } = controller;
+  const loadSchedules = async (opts?: { isRefresh?: boolean }) => {
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
+    const { signal } = controller;
 
-      if (!opts?.isRefresh) setLoading(true);
-      setError(null);
+    if (!opts?.isRefresh) setLoading(true);
+    setError(null);
+    await withCleanup(async () => {
       try {
         const nextSchedules = await fetchDatabaseSchedules(databaseId, sessionId, signal);
         if (signal.aborted) return;
@@ -74,17 +75,16 @@ export function useSchedules({
         if (!signal.aborted) {
           setError(err instanceof Error ? err.message : String(err));
         }
-      } finally {
-        if (requestAbortRef.current === controller) {
-          requestAbortRef.current = null;
-        }
-        if (!signal.aborted) {
-          setLoading(false);
-        }
       }
-    },
-    [databaseId, sessionId],
-  );
+    }, () => {
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null;
+      }
+      if (!signal.aborted) {
+        setLoading(false);
+      }
+    });
+  };
 
   useEffect(() => {
     setSchedules([]);
@@ -116,10 +116,10 @@ export function useSchedules({
     return () => clearTimeout(timer);
   }, [expandedHistoryIdRef, liveVersion, loadSchedules, loadRunsForSchedule]);
 
-  const handleToggleEnabled = useCallback(
-    async (schedule: BindingSchedule, nextEnabled: boolean) => {
-      const targetDb = databaseId;
-      setTogglingIds((prev) => ({ ...prev, [schedule.id]: true }));
+  const handleToggleEnabled = async (schedule: BindingSchedule, nextEnabled: boolean) => {
+    const targetDb = databaseId;
+    setTogglingIds((prev) => ({ ...prev, [schedule.id]: true }));
+    await withCleanup(async () => {
       try {
         const result = await patchScheduleEnabled(targetDb, schedule.id, nextEnabled, sessionId);
         if (activeDbRef.current !== targetDb) return;
@@ -150,17 +150,16 @@ export function useSchedules({
           description: err instanceof Error ? err.message : "Network error.",
           type: "error",
         });
-      } finally {
-        setTogglingIds((prev) => withoutKey(prev, schedule.id));
       }
-    },
-    [databaseId, sessionId],
-  );
+    }, () => {
+      setTogglingIds((prev) => withoutKey(prev, schedule.id));
+    });
+  };
 
-  const handleRunNow = useCallback(
-    async (schedule: BindingSchedule) => {
-      const targetDb = databaseId;
-      setRunningIds((prev) => ({ ...prev, [schedule.id]: true }));
+  const handleRunNow = async (schedule: BindingSchedule) => {
+    const targetDb = databaseId;
+    setRunningIds((prev) => ({ ...prev, [schedule.id]: true }));
+    await withCleanup(async () => {
       try {
         const result = await triggerScheduleRunNow(targetDb, schedule.id, sessionId);
         if (activeDbRef.current !== targetDb) return;
@@ -188,64 +187,62 @@ export function useSchedules({
           description: err instanceof Error ? err.message : "Network error.",
           type: "error",
         });
-      } finally {
-        setRunningIds((prev) => withoutKey(prev, schedule.id));
       }
-    },
-    [databaseId, prependRun, sessionId],
-  );
+    }, () => {
+      setRunningIds((prev) => withoutKey(prev, schedule.id));
+    });
+  };
 
-  const handleConfirmDelete = useCallback(async () => {
+  const handleConfirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     const target = deleteTarget;
     const targetDb = databaseId;
-    setDeleting(true);
-    try {
-      const result = await deleteDatabaseSchedule(targetDb, target.id, sessionId);
-      if (activeDbRef.current !== targetDb) return;
-      if (!result.ok) {
+    await whilePending(setDeleting, async () => {
+      try {
+        const result = await deleteDatabaseSchedule(targetDb, target.id, sessionId);
+        if (activeDbRef.current !== targetDb) return;
+        if (!result.ok) {
+          toastManager.add({
+            title: `Could not delete "${target.name}"`,
+            description: result.message,
+            type: "error",
+          });
+          return;
+        }
+        setSchedules((prev) => prev.filter((s) => s.id !== target.id));
+        collapseHistoryIfMatches(target.id);
+        setDeleteTarget(null);
+        toastManager.add({
+          title: `Deleted "${target.name}"`,
+          description: "Removed schedule and its run history.",
+          type: "success",
+        });
+      } catch (err) {
+        if (activeDbRef.current !== targetDb) return;
         toastManager.add({
           title: `Could not delete "${target.name}"`,
-          description: result.message,
+          description: err instanceof Error ? err.message : "Network error.",
           type: "error",
         });
-        return;
       }
-      setSchedules((prev) => prev.filter((s) => s.id !== target.id));
-      collapseHistoryIfMatches(target.id);
-      setDeleteTarget(null);
-      toastManager.add({
-        title: `Deleted "${target.name}"`,
-        description: "Removed schedule and its run history.",
-        type: "success",
-      });
-    } catch (err) {
-      if (activeDbRef.current !== targetDb) return;
-      toastManager.add({
-        title: `Could not delete "${target.name}"`,
-        description: err instanceof Error ? err.message : "Network error.",
-        type: "error",
-      });
-    } finally {
-      setDeleting(false);
-    }
-  }, [collapseHistoryIfMatches, databaseId, deleteTarget, deleting, sessionId]);
+    });
+  };
 
-  const handleScheduleSaved = useCallback((saved: BindingSchedule, created: boolean) => {
+  const handleScheduleSaved = (saved: BindingSchedule, created: boolean) => {
     setSchedules((prev) =>
       created ? [saved, ...prev] : prev.map((s) => (s.id === saved.id ? saved : s)),
     );
-  }, []);
+  };
 
-  const openCreateDialog = useCallback(() => {
+  const openCreateDialog = () => {
     setEditingSchedule(null);
     setDialogOpen(true);
-  }, []);
+  };
 
-  const openEditDialog = useCallback((schedule: BindingSchedule) => {
+  const openEditDialog = (schedule: BindingSchedule) => {
     setEditingSchedule(schedule);
     setDialogOpen(true);
-  }, []);
+  };
 
   return {
     schedules,

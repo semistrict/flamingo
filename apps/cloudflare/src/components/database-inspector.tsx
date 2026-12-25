@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -52,6 +53,7 @@ import {
   type InspectorOverviewDto,
   type InspectorRecordsPage,
 } from "@/server/inspector-fns.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 const ImportCsvDialog = lazy(() => import("./import-csv-dialog"));
 
@@ -186,10 +188,8 @@ export function DatabaseInspector({
       },
     });
 
-  const routerRef = useRef(router);
-  routerRef.current = router;
-  const reloadActiveCollectionRef = useRef(recordsState.reloadActiveCollection);
-  reloadActiveCollectionRef.current = recordsState.reloadActiveCollection;
+  const routerRef = useLatest(router);
+  const reloadActiveCollectionRef = useLatest(recordsState.reloadActiveCollection);
 
   const overviewSyncSignal =
     areaVersions.meta +
@@ -252,9 +252,8 @@ export function DatabaseInspector({
   async function handleSaveInlineEdit(e: FormEvent) {
     e.preventDefault();
     if (!selectedRecord || savingEdit) return;
-    setSavingEdit(true);
     setEditError(null);
-    try {
+    await whilePending(setSavingEdit, async () => {
       const res = await updateRecordFn({
         data: { databaseId: db.id, path: selectedRecord.path, dataJson: editJson, ifVersion: selectedRecord.version },
       });
@@ -263,16 +262,13 @@ export function DatabaseInspector({
       setEditDraft(null);
       toastManager.add({ title: `Saved ${res.record.path} (v${res.record.version})`, type: "success" });
       await router.invalidate();
-    } finally {
-      setSavingEdit(false);
-    }
+    });
   }
 
   async function handleCreateCheckpoint(e: FormEvent) {
     e.preventDefault();
     if (creatingCheckpoint) return;
-    setCreatingCheckpoint(true);
-    try {
+    await whilePending(setCreatingCheckpoint, async () => {
       const res = await createCheckpointFn({ data: { databaseId: db.id, label: checkpointLabel.trim() || undefined } });
       if (!res.ok) {
         toastManager.add({ title: "Checkpoint failed", description: res.error, type: "error" });
@@ -281,9 +277,7 @@ export function DatabaseInspector({
       setCheckpoints((prev) => [res.checkpoint, ...prev]);
       setCheckpointLabel("");
       toastManager.add({ title: "Created checkpoint", description: res.checkpoint.checkpointId, type: "success" });
-    } finally {
-      setCreatingCheckpoint(false);
-    }
+    });
   }
 
   const busyBar =

@@ -1,8 +1,9 @@
-import { useCallback, useState, type Dispatch, type DragEvent, type SetStateAction } from "react";
+import { useState, type Dispatch, type DragEvent, type SetStateAction } from "react";
 import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { toastManager } from "@/components/ui/toast";
 import { buildSessionHeaders, formatApiError } from "@/components/home/home-helpers";
+import { withCleanup } from "@/lib/pending.ts";
 
 export function useDatabaseActions(params: {
   databases: ConsoleDatabaseItem[];
@@ -29,45 +30,47 @@ export function useDatabaseActions(params: {
       prev.map((item) => (item.id === db.id ? { ...item, folderId: normalized } : item)),
     );
 
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/folder`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ folderId: normalized }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/folder`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ folderId: normalized }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setDatabases((prev) =>
+            prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
+          );
+          toastManager.add({
+            title: "Could not move site",
+            description: formatApiError(data, res.status),
+            type: "error",
+          });
+          return;
+        }
+        const destName = normalized ? (folderById.get(normalized)?.name ?? "folder") : "Unfiled";
+        toastManager.add({
+          title: `Moved "${db.name}" to ${destName}`,
+          type: "success",
+        });
+      } catch (err) {
         setDatabases((prev) =>
           prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
         );
         toastManager.add({
-          title: "Could not move site",
-          description: formatApiError(data, res.status),
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Network error",
           type: "error",
         });
-        return;
       }
-      const destName = normalized ? (folderById.get(normalized)?.name ?? "folder") : "Unfiled";
-      toastManager.add({
-        title: `Moved "${db.name}" to ${destName}`,
-        type: "success",
-      });
-    } catch (err) {
-      setDatabases((prev) =>
-        prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
-      );
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
+    }, () => {
       setMovingDbIds((prev) => {
         const next = new Set(prev);
         next.delete(db.id);
         return next;
       });
-    }
+    });
   }
 
   async function handleToggleStar(db: ConsoleDatabaseItem) {
@@ -85,14 +88,29 @@ export function useDatabaseActions(params: {
           : item,
       ),
     );
-    try {
-      const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ starred: nextStarred }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
+    await withCleanup(async () => {
+      try {
+        const res = await fetch(`/api/console/sites/${encodeURIComponent(db.id)}/star`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ starred: nextStarred }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setDatabases((prev) =>
+            prev.map((item) =>
+              item.id === db.id
+                ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
+                : item,
+            ),
+          );
+          toastManager.add({
+            title: "Could not update star",
+            description: formatApiError(data, res.status),
+            type: "error",
+          });
+        }
+      } catch (err) {
         setDatabases((prev) =>
           prev.map((item) =>
             item.id === db.id
@@ -101,67 +119,51 @@ export function useDatabaseActions(params: {
           ),
         );
         toastManager.add({
-          title: "Could not update star",
-          description: formatApiError(data, res.status),
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Network error",
           type: "error",
         });
       }
-    } catch (err) {
-      setDatabases((prev) =>
-        prev.map((item) =>
-          item.id === db.id
-            ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
-            : item,
-        ),
-      );
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
+    }, () => {
       setStarringDbIds((prev) => {
         const next = new Set(prev);
         next.delete(db.id);
         return next;
       });
-    }
+    });
   }
 
-  const handleToggleMute = useCallback(
-    async (databaseId: string, muted: boolean) => {
-      const target = databases.find((item) => item.id === databaseId);
-      const prevMuted = target?.muted ?? false;
-      setDatabases((prev) =>
-        prev.map((item) => (item.id === databaseId ? { ...item, muted } : item)),
-      );
-      try {
-        const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/mute`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...buildSessionHeaders(sessionId) },
-          body: JSON.stringify({ muted }),
-        });
-        if (!res.ok) {
-          setDatabases((prev) =>
-            prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
-          );
-          toastManager.add({ title: "Could not update mute setting", type: "error" });
-          return;
-        }
-        toastManager.add({
-          title: muted
-            ? `Muted inbox alerts for "${target?.name ?? databaseId}"`
-            : `Unmuted inbox alerts for "${target?.name ?? databaseId}"`,
-          type: "success",
-        });
-      } catch {
+  const handleToggleMute = async (databaseId: string, muted: boolean) => {
+    const target = databases.find((item) => item.id === databaseId);
+    const prevMuted = target?.muted ?? false;
+    setDatabases((prev) =>
+      prev.map((item) => (item.id === databaseId ? { ...item, muted } : item)),
+    );
+    try {
+      const res = await fetch(`/api/console/sites/${encodeURIComponent(databaseId)}/mute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...buildSessionHeaders(sessionId) },
+        body: JSON.stringify({ muted }),
+      });
+      if (!res.ok) {
         setDatabases((prev) =>
           prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
         );
+        toastManager.add({ title: "Could not update mute setting", type: "error" });
+        return;
       }
-    },
-    [databases, sessionId, setDatabases],
-  );
+      toastManager.add({
+        title: muted
+          ? `Muted inbox alerts for "${target?.name ?? databaseId}"`
+          : `Unmuted inbox alerts for "${target?.name ?? databaseId}"`,
+        type: "success",
+      });
+    } catch {
+      setDatabases((prev) =>
+        prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
+      );
+    }
+  };
 
   function handleRecordSiteOpen(db: ConsoleDatabaseItem) {
     const nowIso = new Date().toISOString();

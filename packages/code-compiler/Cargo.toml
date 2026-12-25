@@ -3,7 +3,7 @@ name = "flamingo-code-compiler"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Flamingo's code compiler (oxc, for wasm): TypeScript to JavaScript, and a module's declarations."
+description = "Flamingo's code compiler (oxc, for wasm): TypeScript and React to JavaScript, and a module's declarations."
 license = "BSD-3-Clause"
 
 [lib]
@@ -20,6 +20,7 @@ oxc_codegen = { version = "0.162.0", default-features = false }
 oxc_diagnostics = "0.162.0"
 oxc_isolated_declarations = "0.162.0"
 oxc_parser = "0.162.0"
+oxc_react_compiler = "0.162.0"
 oxc_semantic = "0.162.0"
 oxc_span = "0.162.0"
 oxc_str = "0.162.0"

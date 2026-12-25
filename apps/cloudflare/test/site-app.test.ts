@@ -317,7 +317,7 @@ it("loads on a page only those of Flamingo's packages that its app imports", asy
 
   await withApp("export default () => <p>Plain</p>;");
   const plain = await loadedBy();
-  expect(Object.keys(plain.imports).sort()).toEqual(["flamingo/react", "react", "react-dom", "react-dom/client", "react/jsx-runtime"]);
+  expect(Object.keys(plain.imports).sort()).toEqual(["flamingo/react", "react", "react-dom", "react-dom/client", "react/compiler-runtime", "react/jsx-runtime"]);
 
   await withApp(
     `import Rocket from "flamingo/icons/rocket"; const Report = () => import("./report"); export default () => <Rocket aria-label={String(Report)} />;`,

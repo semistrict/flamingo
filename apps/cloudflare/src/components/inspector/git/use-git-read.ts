@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useLatest } from "@flamingo/react/use-latest";
 import type { GitReadResult } from "@/server/inspector-fns.ts";
 
 export interface GitRead<T> {
@@ -20,20 +21,19 @@ export function useGitRead<T>(
   read: (signal: AbortSignal) => Promise<GitReadResult<T>>,
 ): GitRead<T> {
   const [state, setState] = useState<GitRead<T> & { key: string }>({ key, ...LOADING });
-  const readRef = useRef(read);
-  readRef.current = read;
+  const latestRead = useLatest(read);
 
   useEffect(() => {
     const controller = new AbortController();
     const settle = (value: T | null, error: string | null) => {
       if (!controller.signal.aborted) setState({ key, value, error, loadedAt: Date.now() });
     };
-    readRef.current(controller.signal).then(
+    latestRead.current(controller.signal).then(
       (result) => (result.ok ? settle(result.value, null) : settle(null, result.error)),
       (err: unknown) => settle(null, err instanceof Error ? err.message : String(err)),
     );
     return () => controller.abort();
-  }, [key, liveVersion]);
+  }, [key, latestRead, liveVersion]);
 
   return state.key === key ? state : LOADING;
 }

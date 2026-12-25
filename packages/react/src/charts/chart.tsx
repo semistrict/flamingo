@@ -1,10 +1,8 @@
 import { Chart as Drawing } from "@tanstack/charts/react";
 import type { ComponentProps, ReactNode } from "react";
-import { useMemo } from "react";
 import { classNames } from "../class-names.ts";
 import { Empty } from "../components/empty.tsx";
 import { Skeleton } from "../components/skeleton.tsx";
-import { contentKey } from "../hooks/content-key.ts";
 import { cartesianDefinition, placeFormats, type Stacked } from "./cartesian.ts";
 import { donutDefinition, slicesOf } from "./donut.ts";
 import { numberFormats, pageLanguage, percentFormat, type NumberFormat } from "../formats/numbers.ts";
@@ -54,9 +52,7 @@ export function Chart<T>({
   empty = "No data yet", className, "aria-label": label, ...props
 }: ChartProps<T>) {
   const language = pageLanguage();
-  // Options are written inline, and are new objects each time.
-  const options = contentKey([y, x, series, labels, format, colors, stacked].map((option) => (typeof option === "function" ? String(option) : option)));
-  const drawn = useMemo(() => {
+  const draw = () => {
     if (!data?.length) return null;
     const numbers = numberFormats(format, language);
     const percent = percentFormat(language);
@@ -71,8 +67,8 @@ export function Chart<T>({
       numbers,
       rowsOf: (point: { datum: unknown }) => [(point.datum as { row: T }).row],
     };
-    // `options` stands for those that are objects.
-  }, [data, type, horizontal, language, options]);
+  };
+  const drawn = draw();
 
   if (!data) return <Skeleton height={height ?? 280} className="fl-chart-loading" />;
   if (!drawn) return <Empty>{empty}</Empty>;

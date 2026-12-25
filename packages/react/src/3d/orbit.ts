@@ -1,5 +1,5 @@
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 /**
@@ -8,12 +8,11 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
  */
 export function Orbit() {
   const camera = useThree((state) => state.camera);
-  const canvas = useThree((state) => state.gl.domElement);
-  const invalidate = useThree((state) => state.invalidate);
-  const set = useThree((state) => state.set);
-  const controls = useMemo(() => Object.assign(new OrbitControls(camera), { enableDamping: true }), [camera]);
+  const get = useThree((state) => state.get);
+  const controls = Object.assign(new OrbitControls(camera), { enableDamping: true });
 
   useEffect(() => {
+    const { gl: { domElement: canvas }, invalidate, set } = get();
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) event.stopImmediatePropagation();
     };
@@ -29,7 +28,7 @@ export function Orbit() {
       controls.dispose();
       set({ controls: null });
     };
-  }, [canvas, controls, invalidate, set]);
+  }, [controls, get]);
 
   useFrame(() => void controls.update(), -1);
   return null;
